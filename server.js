@@ -80,11 +80,32 @@ if (fs.existsSync(DBFILE)) {
 }
 let saveTimer = null;
 function save() { if (!saveTimer) saveTimer = setTimeout(flush, 250); }
+/* Windows 上杀毒软件、系统索引、OneDrive 等网盘同步会短暂锁住刚写的文件，写入或改名会报 EPERM / EBUSY。
+   这里先原地重试几次；还不行就记一条警告、过一会儿再存，绝不能因为保存失败让整个程序退出。 */
+const LOCKED = new Set(["EPERM", "EBUSY", "EACCES"]);
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function withRetry(fn) {
+  for (let i = 0; ; i++) {
+    try { return fn(); }
+    catch (e) { if (i >= 5 || !LOCKED.has(e.code)) throw e; sleepSync(50 * (i + 1)); }
+  }
+}
+let saveFailures = 0;
 function flush() {
   saveTimer = null;
   const tmp = DBFILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db));
-  fs.renameSync(tmp, DBFILE);
+  try {
+    withRetry(() => fs.writeFileSync(tmp, JSON.stringify(db)));
+    withRetry(() => fs.renameSync(tmp, DBFILE));
+    if (saveFailures) console.log("数据已重新保存成功。");
+    saveFailures = 0;
+    return true;
+  } catch (e) {
+    saveFailures++;
+    console.warn(`保存数据失败（${e.code || e.message}），${saveFailures >= 3 ? "请检查杀毒软件或网盘同步是否锁住了 data 文件夹，" : ""}稍后自动重试。`);
+    if (!saveTimer) saveTimer = setTimeout(flush, Math.min(30000, 1000 * saveFailures));
+    return false;
+  }
 }
 // 每天备份一次：按备份文件的时间判断，服务经常重启也不会漏掉
 function backupIfDue() {
