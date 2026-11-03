@@ -1,0 +1,187 @@
+/* ================= Liquid Glass =================
+   玻璃面板浮在一层柔和的彩色背景上：半透明 + 背景模糊 + 饱和度提升 + 边缘高光。
+   红笔记号（✓ ✗、分数印章、原图标注）保持原样。 */
+:root{
+  --bg:#e9eef6;
+  --surface:rgba(255,255,255,.58); --surface-2:rgba(255,255,255,.46);
+  --line:rgba(255,255,255,.65); --line-soft:rgba(30,45,70,.10);
+  --ink:#141b26; --muted:#556172;
+  --red:#d2342a; --red-soft:rgba(210,52,42,.12);
+  --green:#1f8150; --green-soft:rgba(31,129,80,.13);
+  --amber:#a7650a; --amber-soft:rgba(224,138,0,.15);
+  --btn:rgba(20,28,40,.82); --btn-fg:#fff; --focus:#2f7cf6;
+  --glass-fill:rgba(255,255,255,.52); --glass-fill-strong:rgba(255,255,255,.74);
+  --glass-rim:rgba(255,255,255,.95); --glass-rim-2:rgba(255,255,255,.22);
+  --glass-shade:rgba(20,32,56,.10);
+  --sheen-hi:rgba(255,255,255,.6); --sheen-lo:rgba(255,255,255,.16);
+  --glass-shadow:0 1px 1px rgba(20,32,56,.04),0 10px 30px -8px rgba(20,32,56,.18),0 30px 60px -30px rgba(20,32,56,.22);
+  --glass-blur:blur(26px) saturate(185%);
+  --blob-1:rgba(255,140,120,.55); --blob-2:rgba(110,170,255,.55); --blob-3:rgba(150,230,200,.50); --blob-4:rgba(255,210,120,.45);
+  --shadow:var(--glass-shadow);
+  --f-display:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --f-body:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  --f-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0b0f17;
+  --surface:rgba(38,44,58,.50); --surface-2:rgba(60,68,86,.40);
+  --line:rgba(255,255,255,.16); --line-soft:rgba(255,255,255,.08);
+  --ink:#eef2f8; --muted:#a3adbd;
+  --red:#ff6b5e; --red-soft:rgba(255,107,94,.16); --green:#5fd394; --green-soft:rgba(95,211,148,.15);
+  --amber:#ffbe55; --amber-soft:rgba(255,190,85,.15);
+  --btn:rgba(240,244,250,.88); --btn-fg:#0b0f17; --focus:#7cb4ff;
+  --glass-fill:rgba(36,42,56,.46); --glass-fill-strong:rgba(44,50,66,.72);
+  --glass-rim:rgba(255,255,255,.34); --glass-rim-2:rgba(255,255,255,.05);
+  --glass-shade:rgba(0,0,0,.35);
+  --sheen-hi:rgba(255,255,255,.16); --sheen-lo:rgba(255,255,255,.03);
+  --glass-shadow:0 1px 1px rgba(0,0,0,.3),0 12px 34px -10px rgba(0,0,0,.6),0 30px 70px -30px rgba(0,0,0,.6);
+  --blob-1:rgba(255,90,80,.30); --blob-2:rgba(70,120,255,.38); --blob-3:rgba(40,190,150,.28); --blob-4:rgba(200,120,255,.26);
+  color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0b0f17;
+  --surface:rgba(38,44,58,.50); --surface-2:rgba(60,68,86,.40);
+  --line:rgba(255,255,255,.16); --line-soft:rgba(255,255,255,.08);
+  --ink:#eef2f8; --muted:#a3adbd;
+  --red:#ff6b5e; --red-soft:rgba(255,107,94,.16); --green:#5fd394; --green-soft:rgba(95,211,148,.15);
+  --amber:#ffbe55; --amber-soft:rgba(255,190,85,.15);
+  --btn:rgba(240,244,250,.88); --btn-fg:#0b0f17; --focus:#7cb4ff;
+  --glass-fill:rgba(36,42,56,.46); --glass-fill-strong:rgba(44,50,66,.72);
+  --glass-rim:rgba(255,255,255,.34); --glass-rim-2:rgba(255,255,255,.05);
+  --glass-shade:rgba(0,0,0,.35);
+  --sheen-hi:rgba(255,255,255,.16); --sheen-lo:rgba(255,255,255,.03);
+  --glass-shadow:0 1px 1px rgba(0,0,0,.3),0 12px 34px -10px rgba(0,0,0,.6),0 30px 70px -30px rgba(0,0,0,.6);
+  --blob-1:rgba(255,90,80,.30); --blob-2:rgba(70,120,255,.38); --blob-3:rgba(40,190,150,.28); --blob-4:rgba(200,120,255,.26);
+  color-scheme:dark}
+
+/* 背景：几团柔和的彩色光斑，玻璃才有东西可以“透” */
+body{background-color:var(--bg);background-image:none;-webkit-font-smoothing:antialiased;letter-spacing:.005em}
+html::before{content:"";position:fixed;inset:-20vmax;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(38vmax 32vmax at 12% 18%,var(--blob-1),transparent 70%),
+    radial-gradient(42vmax 36vmax at 88% 12%,var(--blob-2),transparent 70%),
+    radial-gradient(40vmax 38vmax at 78% 88%,var(--blob-3),transparent 70%),
+    radial-gradient(34vmax 30vmax at 18% 92%,var(--blob-4),transparent 70%),
+    var(--bg);
+  filter:saturate(120%);animation:drift 40s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate3d(2vmax,-1.5vmax,0) rotate(2deg) scale(1.04)}}
+@media (prefers-reduced-motion:reduce){html::before{animation:none}}
+h1,h2,h3{font-family:var(--f-display);font-weight:700;letter-spacing:-.01em}
+.brand .name{font-family:var(--f-display);font-weight:800;letter-spacing:.02em}
+
+/* 通用玻璃材质 */
+.panel,.top,.dialog,.imgview,.bulk,.toast,.auth-card{
+  background:linear-gradient(160deg,rgba(255,255,255,.22),rgba(255,255,255,0) 38%),var(--glass-fill);
+  -webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
+  border:1px solid transparent;
+  box-shadow:inset 0 1px 0 0 var(--glass-rim),inset 0 -1px 0 0 var(--glass-rim-2),inset 1px 0 0 0 var(--glass-rim-2),inset -1px 0 0 0 var(--glass-rim-2),var(--glass-shadow);
+}
+.panel{border-radius:24px;position:relative}
+/* 边缘的高光描边：上亮下暗，像玻璃折射的光 */
+.panel::after,.dialog::after,.auth-card::after,.bulk::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;
+  background:linear-gradient(150deg,var(--glass-rim),var(--glass-rim-2) 32%,transparent 55%,var(--glass-rim-2) 78%,var(--glass-rim));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.dialog,.auth-card{position:relative}
+
+/* 顶栏：浮起的玻璃条 */
+body::before{background:transparent}
+.top{position:sticky;top:calc(env(safe-area-inset-top,0px) + 10px);margin:10px auto 0;width:min(1180px,calc(100% - 24px));border-radius:22px;border-bottom:0}
+.top-in{padding-block:8px}
+.tabs{background:var(--surface-2);border-radius:999px;padding:4px;gap:2px;box-shadow:inset 0 1px 2px var(--glass-shade),inset 0 0 0 1px var(--line-soft)}
+.tab{border-radius:999px;padding:7px 16px;transition:background .25s,color .25s,box-shadow .25s}
+.tab:hover{background:transparent;color:var(--ink)}
+/* 选中的标签：一片小“透镜” */
+.tab[aria-selected="true"]{background:linear-gradient(180deg,var(--sheen-hi),var(--sheen-lo)),var(--glass-fill-strong);color:var(--ink);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 -1px 1px var(--glass-rim-2),0 2px 8px -2px var(--glass-shade),0 0 0 .5px var(--line-soft)}
+.badge{background:var(--red);box-shadow:0 2px 6px -1px rgba(210,52,42,.5)}
+.tab{white-space:nowrap}
+@media (max-width:600px){
+  .top-in{gap:10px}
+  .tabs{order:3;width:100%;overflow-x:auto;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:1 0 auto;justify-content:center;padding:7px 12px}
+}
+.userbtn{border:0;background:var(--surface-2);box-shadow:inset 0 1px 0 var(--glass-rim),0 0 0 .5px var(--line-soft);padding:5px 14px}
+main{padding-block:28px 72px}
+/* 上传面板只在左右两栏时吸顶。单栏时不能带 top：玻璃面板是 position:relative，
+   top 会把整块面板往下挪，下面的批改结果就盖住了“开始批改”按钮 */
+@media (min-width:881px){.input-panel{position:sticky;top:calc(env(safe-area-inset-top,0px) + 92px)}}
+@media (max-width:880px){.input-panel{top:auto}}
+.bulk{top:calc(env(safe-area-inset-top,0px) + 86px);border-radius:999px;padding:8px 10px 8px 18px}
+/* 窄屏时顶栏变成两行，吸顶的工具条要再往下让一点（必须写在上面两条之后才能生效） */
+@media (max-width:600px){.bulk{top:calc(env(safe-area-inset-top,0px) + 128px)}}
+
+/* 按钮：胶囊形玻璃 */
+.btn{border-radius:999px;border:0;padding:8px 16px;background:linear-gradient(180deg,var(--sheen-hi),var(--sheen-lo)),var(--surface-2);
+  box-shadow:inset 0 1px 0 var(--glass-rim),inset 0 -1px 0 var(--glass-rim-2),0 0 0 .5px var(--line-soft),0 2px 6px -2px var(--glass-shade);
+  transition:transform .15s,box-shadow .2s,background .2s}
+.btn:hover{background:linear-gradient(180deg,var(--sheen-hi),var(--sheen-hi)),var(--surface-2)}
+.btn:active:not([disabled]){transform:scale(.97)}
+.btn.primary{background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 50%),var(--btn);color:var(--btn-fg);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 16px -6px var(--glass-shade),0 0 0 .5px rgba(0,0,0,.08)}
+.btn.primary:hover{opacity:1;filter:brightness(1.08)}
+.btn.red{color:var(--red);box-shadow:inset 0 1px 0 var(--glass-rim),0 0 0 1px var(--red-soft),0 2px 6px -2px var(--glass-shade)}
+.btn.big{padding:13px 18px;font-weight:600}
+.btn.small{padding:5px 12px}
+
+/* 输入框：内凹的玻璃 */
+select,input[type="text"],input[type="search"],input[type="password"],input[type="number"],textarea{
+  background:var(--surface-2);border:0;border-radius:14px;padding:9px 12px;
+  box-shadow:inset 0 1px 3px var(--glass-shade),inset 0 0 0 1px var(--line-soft);transition:box-shadow .2s,background .2s}
+select:focus,input:focus,textarea:focus{outline:none;background:var(--glass-fill-strong);box-shadow:inset 0 1px 3px var(--glass-shade),0 0 0 3px color-mix(in srgb,var(--focus) 35%,transparent)}
+details.more{border:0;border-radius:16px;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.seg{border:0;border-radius:999px;background:var(--surface-2);padding:3px;gap:2px;box-shadow:inset 0 1px 2px var(--glass-shade),inset 0 0 0 1px var(--line-soft)}
+.seg label{border-radius:999px;transition:background .2s,color .2s}
+.seg label:has(input:checked){background:linear-gradient(180deg,var(--sheen-hi),var(--sheen-lo)),var(--glass-fill-strong);color:var(--ink);
+  box-shadow:inset 0 1px 0 var(--glass-rim),0 2px 6px -2px var(--glass-shade),0 0 0 .5px var(--line-soft)}
+.chk input{accent-color:var(--focus)}
+
+/* 上传区 */
+.drop{border:1.5px dashed color-mix(in srgb,var(--muted) 35%,transparent);border-radius:20px;background:var(--surface-2)}
+.drop:hover,.drop.over{border-color:var(--red);background:var(--red-soft)}
+.thumb{border-radius:12px;border:0;box-shadow:0 0 0 1px var(--line-soft),0 4px 10px -4px var(--glass-shade)}
+.thumb .x{background:rgba(20,28,40,.7);color:#fff;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.thumb .pg{background:var(--glass-fill-strong);border:0}
+
+/* 卡片里的小块：浅浅的玻璃 */
+.ans>div,.sim,.stu,.keyrow input{border-radius:14px}
+.ans>div,.sim{background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.stu{border:0;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line-soft)}
+.chip{border:0;background:var(--surface-2);box-shadow:inset 0 0 0 .5px var(--line-soft);padding:2px 10px}
+.chip.ok,.chip.bad,.chip.part{box-shadow:none}
+button.chip[aria-pressed="true"]{background:var(--btn);color:var(--btn-fg)}
+.q,.keyrow,.qacc-row{border-bottom-color:var(--line-soft)}
+.sheet-head,.pages-sec{border-bottom-color:var(--line-soft)}
+.matrix th,.matrix td{border-bottom-color:var(--line-soft)}
+.matrix th:first-child,.matrix td:first-child{background:transparent;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+tr.detail td{background:var(--surface-2)}
+.bar{background:var(--red-soft);box-shadow:inset 0 1px 2px var(--glass-shade)}
+.bar>i{background:linear-gradient(180deg,color-mix(in srgb,var(--green) 70%,#fff),var(--green))}
+.anno,.crop{border-radius:16px;border:0;box-shadow:0 0 0 1px var(--line-soft),0 8px 24px -10px var(--glass-shade)}
+.stamp{box-shadow:inset 0 0 0 4px transparent,inset 0 0 0 5px color-mix(in srgb,var(--red) 50%,transparent)}
+
+/* 弹窗与提示 */
+.overlay{background:rgba(8,12,20,.28);-webkit-backdrop-filter:blur(6px) saturate(120%);backdrop-filter:blur(6px) saturate(120%)}
+.dialog{border-radius:28px;background:linear-gradient(160deg,rgba(255,255,255,.25),rgba(255,255,255,0) 40%),var(--glass-fill-strong)}
+.imgview{border-radius:24px;background:var(--glass-fill-strong)}
+.toast{border-radius:999px;background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,0)),rgba(22,28,40,.72);color:#fff;padding:11px 20px}
+.auth-card{border-radius:30px}
+.progress .pen-anim{filter:drop-shadow(0 4px 10px rgba(210,52,42,.25))}
+
+/* 用户在系统里开了“降低透明度”时，换成不透明的面板，保证看得清 */
+@media (prefers-reduced-transparency:reduce){
+  :root{--glass-fill:rgba(250,251,253,.97);--glass-fill-strong:#fff;--surface-2:rgba(236,240,245,.97)}
+  :root[data-theme="dark"]{--glass-fill:rgba(30,35,46,.97);--glass-fill-strong:#262c38;--surface-2:rgba(48,55,70,.97)}
+  .panel,.top,.dialog,.imgview,.bulk,.auth-card{-webkit-backdrop-filter:none;backdrop-filter:none}
+  html::before{opacity:.35}
+}
+@media (prefers-reduced-transparency:reduce) and (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--glass-fill:rgba(30,35,46,.97);--glass-fill-strong:#262c38;--surface-2:rgba(48,55,70,.97)}
+}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  :root{--glass-fill:rgba(255,255,255,.92);--glass-fill-strong:#fff}
+  :root[data-theme="dark"]{--glass-fill:rgba(30,35,46,.92);--glass-fill-strong:#262c38}
+}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--glass-fill:rgba(30,35,46,.92);--glass-fill-strong:#262c38}
+}}

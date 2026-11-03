@@ -1,0 +1,5 @@
+data/
+node_modules/
+*.log
+backup/
+.DS_Store

@@ -1,0 +1,15 @@
+services:
+  hongbi:
+    build: .
+    container_name: hongbi
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      # 放在 Nginx / Caddy 后面时打开：
+      # - TRUST_PROXY=1
+      # 配好 HTTPS 后打开：
+      # - COOKIE_SECURE=1

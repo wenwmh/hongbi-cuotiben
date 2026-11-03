@@ -1,0 +1,143 @@
+/* 工具函数、全局状态、提示条、服务器接口、错题存储、公式排版 */
+"use strict";
+const $=(s,r=document)=>r.querySelector(s);
+const $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const fmtDate=t=>{try{return new Date(t).toLocaleDateString("zh-CN",{month:"numeric",day:"numeric"})}catch(e){return""}};
+const VERDICT={correct:{mark:"✓",label:"正确",cls:"ok"},partial:{mark:"半",label:"部分正确",cls:"part"},wrong:{mark:"✗",label:"错误",cls:"bad"},blank:{mark:"✗",label:"未作答",cls:"bad"}};
+const vinfo=v=>VERDICT[v]||VERDICT.wrong;
+const strArr=a=>Array.isArray(a)?a.map(x=>String(x||"").trim()).filter(Boolean).slice(0,6):(a?[String(a)]:[]);
+
+const MAX_IMAGES=6;
+let me=null, providers=[], authInfo={};
+const state={view:"grade",files:[],result:null,gradeCtl:null,grading:false,selected:new Set(),
+  filters:{q:"",subject:"",status:"active",kp:"",student:""},genBusy:new Set(),genCtl:null};
+
+/* ---------------- toast ---------------- */
+let toastTimer;
+function toast(msg,actLabel,act){
+  $("#toastMsg").textContent=msg;const b=$("#toastAct");
+  if(actLabel){b.hidden=false;b.textContent=actLabel;b.onclick=()=>{$("#toast").hidden=true;act()}}else b.hidden=true;
+  $("#toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$("#toast").hidden=true},actLabel?6000:3500);
+}
+
+/* ---------------- 服务器接口 ---------------- */
+async function api(method,url,body){
+  const opt={method,headers:{},credentials:"same-origin"};
+  if(body===undefined&&method!=="GET")body={};
+  if(body!==undefined){opt.headers["Content-Type"]="application/json";opt.body=JSON.stringify(body)}
+  let r;
+  try{r=await fetch(url,opt)}catch(e){throw {code:"network",message:"连不上服务器，请检查网络，或确认服务器还在运行。"}}
+  let j=null;try{j=await r.json()}catch(e){}
+  if(r.status===401&&me&&!/\/api\/(login|password)/.test(url)){me=null;showAuth("登录已过期，请重新登录。")}
+  if(!r.ok)throw {code:"http",status:r.status,message:(j&&j.error)||("服务器出错了（"+r.status+"）")};
+  return j||{};
+}
+function downloadFile(name,data){
+  const type=name.endsWith(".html")?"text/html;charset=utf-8":name.endsWith(".csv")?"text/csv;charset=utf-8":"text/markdown;charset=utf-8";
+  const blob=data instanceof Blob?data:new Blob([data],{type});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},3000);
+  toast("已导出 "+name);
+}
+
+/* ---------------- 错题存储（服务器） ---------------- */
+const Store={
+  mistakes:[],loaded:false,error:null,
+  async init(){
+    try{const j=await api("GET","/api/mistakes");this.mistakes=j.mistakes||[];this.error=null}
+    catch(e){this.error=e.message}
+    this.loaded=true;render();
+  },
+  async add(m){
+    const j=await api("POST","/api/mistakes",m);const x=j.items[0];m.id=x.id;
+    this.mistakes.unshift(x);render();return x;
+  },
+  async update(id,patch){
+    await api("PATCH","/api/mistakes/"+encodeURIComponent(id),patch);
+    const m=this.mistakes.find(x=>x.id===id);if(m)Object.assign(m,patch);render();
+  },
+  async remove(id){
+    await api("DELETE","/api/mistakes/"+encodeURIComponent(id));
+    this.mistakes=this.mistakes.filter(x=>x.id!==id);render();
+  },
+  async saveImage(dataUrl){try{return (await api("POST","/api/images",{data:dataUrl})).id}catch(e){return null}},
+  imageUrl(id){return "/api/images/"+encodeURIComponent(id)},
+  async getImage(id){
+    try{
+      const r=await fetch(this.imageUrl(id),{credentials:"same-origin"});if(!r.ok)return null;
+      const b=await r.blob();
+      return await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>res(null);fr.readAsDataURL(b)});
+    }catch(e){return null}
+  },
+  async saveBatch(b){await api("PUT","/api/batches/"+encodeURIComponent(b.id),b)},
+  async loadBatch(){try{return (await api("GET","/api/batches/latest")).batch}catch(e){return null}}
+};
+
+/* ---------------- 数学公式排版 ----------------
+   AI 把公式写成 $...$ 里的 LaTeX，这里用 KaTeX 排成课本上的样子（上标、分数线、根号）。
+   旧数据里的 5^(2p)、x^2、a_1 这类写法也会转成上标、下标。 */
+const MATH_RULE=`数学式子写成 LaTeX 并放在 $ 符号之间，例如 $25^{p}=5^{2p}=9$、$\\frac{1}{2}(x^2+y^2)$、$\\sqrt{3}$、$\\angle ABC=90^\\circ$、$\\triangle ABC\\cong\\triangle DEF$；中文和普通文字不要放进 $ 里。JSON 字符串里每个反斜杠都要写成两个，例如 "$\\\\frac{1}{2}$"。`;
+const TEX_CMDS="frac|dfrac|tfrac|sqrt|times|cdot|cdots|ldots|div|pm|mp|leq|le|geq|ge|neq|ne|approx|equiv|cong|sim|angle|triangle|perp|parallel|pi|alpha|beta|gamma|theta|varphi|phi|omega|lambda|mu|sigma|Delta|circ|degree|left|right|text|mathrm|overline|overrightarrow|vec|because|therefore|infty|sum|log|ln|lg|sin|cos|tan|in|notin|cup|cap|subset|Rightarrow|rightarrow|Leftrightarrow|quad|qquad|prime|lt|gt|binom|odot|bot|square|boxed|underline|hat|bar|dot|ddot|exists|forall|emptyset|mathbb|operatorname|begin|end|cases|displaystyle";
+const TEX_FIX=new RegExp("(?<!\\\\)\\\\(?=(?:"+TEX_CMDS+")(?![a-zA-Z]))","g");
+/* AI 常把 LaTeX 的反斜杠只写一个，JSON 会把 \f \t \b 当成转义字符吃掉；解析前补成两个 */
+function fixTexEscapes(t){return String(t||"").replace(TEX_FIX,"\\\\")}
+/* 普通文字里的 ^、_ 写法：5^(m+n) → 5<sup>m+n</sup> */
+function plainMath(h){
+  return h
+    .replace(/\^\(([^()]{1,30})\)/g,"<sup>$1</sup>")
+    .replace(/\^\{([^{}]{1,30})\}/g,"<sup>$1</sup>")
+    .replace(/\^(-?[0-9A-Za-z]{1,4})/g,"<sup>$1</sup>")
+    .replace(/(?<=[A-Za-z])_\{([^{}]{1,12})\}/g,"<sub>$1</sub>")
+    .replace(/(?<=[A-Za-z])_([0-9A-Za-z]{1,3})/g,"<sub>$1</sub>")
+    .replace(/sqrt\(([^()]{1,30})\)/g,'√<span class="ovl">$1</span>');
+}
+function texHtml(tex,display,mode){
+  const k=window.katex;
+  if(k&&typeof k.renderToString==="function"){
+    try{return k.renderToString(tex,{throwOnError:false,displayMode:!!display,output:mode||"html",strict:"ignore"})}catch(e){}
+  }
+  return `<span class="tex-fallback">${plainMath(esc(tex.replace(/\\(?:left|right)/g,"").replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,"($1)/($2)").replace(/\\(?:times)/g,"×").replace(/\\cdot/g,"·").replace(/\\div/g,"÷").replace(/\\pm/g,"±").replace(/\\(?:leq|le)\b/g,"≤").replace(/\\(?:geq|ge)\b/g,"≥").replace(/\\(?:neq|ne)\b/g,"≠").replace(/\\angle/g,"∠").replace(/\\triangle/g,"△").replace(/\\pi/g,"π").replace(/\\circ/g,"°").replace(/\\sqrt\{([^{}]*)\}/g,"sqrt($1)").replace(/[{}]/g,"").replace(/\\/g,"")))}</span>`;
+}
+/* 旧数据：没有 $ 的文字里，把“5^(m+n)=24”这样的算式片段找出来，转成 LaTeX 再排版 */
+const MATH_RUN=/[A-Za-z0-9(√][A-Za-z0-9+\-−×·÷=<>≤≥≠()^_.\/√' ⁰¹²³⁴⁵⁶⁷⁸⁹⁻]*[A-Za-z0-9)'⁰¹²³⁴⁵⁶⁷⁸⁹]|[A-Za-z0-9]/g;
+const SUPS={"⁰":"0","¹":"1","²":"2","³":"3","⁴":"4","⁵":"5","⁶":"6","⁷":"7","⁸":"8","⁹":"9","⁻":"-"};
+function runToTex(r){
+  return r.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+/g,m=>"^{"+[...m].map(c=>SUPS[c]).join("")+"}").replace(/sqrt\(([^()]*)\)/g,"\\sqrt{$1}").replace(/√\(([^()]*)\)/g,"\\sqrt{$1}").replace(/√([A-Za-z0-9]+)/g,"\\sqrt{$1}")
+    .replace(/\^\(([^()]*)\)/g,"^{$1}").replace(/\^(-?[0-9]+|[A-Za-z])/g,"^{$1}")
+    .replace(/_\(([^()]*)\)/g,"_{$1}").replace(/_([0-9]+|[A-Za-z])/g,"_{$1}")
+    .replace(/·/g,"\\cdot ").replace(/×/g,"\\times ").replace(/÷/g,"\\div ").replace(/≤/g,"\\le ").replace(/≥/g,"\\ge ").replace(/≠/g,"\\neq ").replace(/−/g,"-");
+}
+function autoMath(raw,mode){
+  let out="",last=0,m;
+  MATH_RUN.lastIndex=0;
+  while((m=MATH_RUN.exec(raw))){
+    const run=m[0];
+    if(!/[=^+\-−×·÷<>≤≥≠_√⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(run)||/[A-Za-z]{4,}/.test(run.replace(/sqrt/g,""))||!window.katex){continue}
+    out+=plainMath(esc(raw.slice(last,m.index)));
+    const h=texHtml(runToTex(run),false,mode);
+    out+=/katex-error/.test(h)?plainMath(esc(run)):h;
+    last=m.index+run.length;
+  }
+  return out+plainMath(esc(raw.slice(last)));
+}
+/* 把一段文字排版成 HTML：$…$、$$…$$、\(…\)、\[…\] 里的按公式排，其余转义后处理上下标 */
+function mt(text,mode){
+  const s=String(text??"");
+  if(!s)return "";
+  const re=/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
+  let out="",last=0,m;
+  const hasDollar=re.test(s);re.lastIndex=0;
+  if(!hasDollar)return autoMath(s,mode);
+  while((m=re.exec(s))){
+    out+=plainMath(esc(s.slice(last,m.index)));
+    const disp=m[1]!=null||m[4]!=null;
+    out+=texHtml(m[1]??m[2]??m[3]??m[4],disp,mode);
+    last=re.lastIndex;
+  }
+  return out+plainMath(esc(s.slice(last)));
+}
+/* 纯文本场合（搜索、导出 Markdown）去掉 $ 符号 */
+const plainTex=t=>String(t??"").replace(/\$\$?([^$]+?)\$\$?/g,"$1");
