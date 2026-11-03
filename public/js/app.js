@@ -145,7 +145,7 @@ const PRESETS={
   custom:{name:"",type:"openai",base:"",model:"",vision:true},
   openai:{name:"OpenAI",type:"openai",base:"https://api.openai.com/v1",model:"gpt-4o",vision:true},
   claude:{name:"Claude",type:"anthropic",base:"https://api.anthropic.com",model:"claude-sonnet-5-5",vision:true},
-  deepseek:{name:"DeepSeek",type:"openai",base:"https://api.deepseek.com",model:"deepseek-chat",vision:false},
+  deepseek:{name:"DeepSeek",type:"openai",base:"https://api.deepseek.com",model:"deepseek-flash",vision:true},
   qwen:{name:"通义千问",type:"openai",base:"https://dashscope.aliyuncs.com/compatible-mode/v1",model:"qwen-vl-max",vision:true},
   zhipu:{name:"智谱 GLM",type:"openai",base:"https://open.bigmodel.cn/api/paas/v4",model:"glm-4v-plus",vision:true},
   kimi:{name:"Kimi",type:"openai",base:"https://api.moonshot.cn/v1",model:"",vision:false},
@@ -211,7 +211,7 @@ $("#pvPreset").addEventListener("change",ev=>{
   const x=PRESETS[ev.target.value]||PRESETS.custom;
   $("#pvName").value=x.name;$("#pvType").value=x.type;$("#pvBase").value=x.base;$("#pvVision").checked=x.vision;
   $("#pvModel").value="";$("#pvModel").placeholder=x.model?"例如 "+x.model:"";
-  $("#pvModelHint").textContent=ev.target.value==="doubao"?"豆包填控制台里的模型名或推理接入点 ID（ep- 开头）。":ev.target.value==="deepseek"?"DeepSeek 目前的对话模型不能看图片，适合用来生成类题，批改照片请另配一个识图模型。":"以服务商控制台里的模型名为准，批改照片要选带视觉/识图能力的模型。";
+  $("#pvModelHint").textContent=ev.target.value==="doubao"?"豆包填控制台里的模型名或推理接入点 ID（ep- 开头）。":ev.target.value==="deepseek"?"DeepSeek 填 deepseek-flash，能看图片，可以直接批改作业照片，也能生成类题。":"以服务商控制台里的模型名为准，批改照片要选带视觉/识图能力的模型。";
 });
 $("#provForm").addEventListener("submit",async ev=>{
   ev.preventDefault();

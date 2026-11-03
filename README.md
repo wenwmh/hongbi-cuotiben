@@ -40,7 +40,7 @@
 | 豆包（火山方舟） | `https://ark.cn-beijing.volces.com/api/v3` | 模型名填控制台的模型名或接入点 ID |
 | 硅基流动 | `https://api.siliconflow.cn/v1` | 有多种开源识图模型 |
 | Kimi | `https://api.moonshot.cn/v1` | |
-| DeepSeek | `https://api.deepseek.com` | 目前不能看图，适合生成类题 |
+| DeepSeek | `https://api.deepseek.com` | 模型填 deepseek-flash，能识图，可调思考强度 |
 | OpenAI | `https://api.openai.com/v1` | |
 | Claude | `https://api.anthropic.com`（类型选 Claude） | |
 | 中转站 / 其他 | 填对方给的地址 | 只要是 OpenAI 兼容格式都能用 |
