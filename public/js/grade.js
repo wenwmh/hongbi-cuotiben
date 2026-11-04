@@ -1,11 +1,12 @@
 /* 批改作业：提示词、批改流程、几何配图、原图标注与截取 */
 "use strict";
 /* ---------------- grading ---------------- */
-function gradePrompt(pageDims,text,opts){
+function gradePrompt(pageDims,text,opts,focus){
   const lines=[];
   lines.push("你是一位经验丰富、认真细致的老师，正在批改学生的作业。");
   if(pageDims.length)lines.push(`附件是学生作业的 ${pageDims.length} 张图片，按顺序依次是：${pageDims.map(d=>`第 ${d.n} 张（宽 ${d.w} 像素、高 ${d.h} 像素）`).join("，")}。`);
   if(opts.merge&&pageDims.length>1)lines.push("这几张图片是连在一起的同一份作业：一道大题可能跨了好几页，后面页上的小问会用到前面页的已知条件和图，请把几页连起来读题。跨页的大题照常按小问逐一给出，每一问的 page 填这一问所在的那一页。");
+  if(focus&&pageDims.length>1)lines.push(`【这次只批改第 ${focus} 张图片上的题目和小问】其他图片同时在批改，附上它们只是为了让你看到完整的题干、已知条件和图；其他图片上的题和小问一律不要输出。如果第 ${focus} 张图片上只有题干、没有要作答的题，就返回 {"questions":[]}。`);
   if(text)lines.push("学生提交的文字内容如下：\n<<<\n"+text.slice(0,60000)+"\n>>>");
   lines.push("科目："+(opts.subject||"请自行判断")+"。年级："+(opts.grade||"未指定")+"。");
   if(opts.key)lines.push("老师提供的参考答案或批改要求（以此为准）：\n<<<\n"+opts.key.slice(0,20000)+"\n>>>");
@@ -31,10 +32,10 @@ knowledge_points 写 1-3 个具体知识点。
 async function runGrade(retry){
   if(state.grading)return;
   const prov=$("#gradeProv").value;if(!provById(prov)){setStatus("还没有可用的 AI 接口。请先到「设置」里添加一个。",true);return}
-  let pages,text,opts,merging=false;
+  let pages,text,opts,merging=false,ctx=null;
   if(retry&&state.result&&state.result.failed&&state.result.failed.length){
     // 只重批上次失败的页，结果合并进当前批改
-    merging=true;pages=state.result.failed;text=state.result.failedText||"";opts=state.result.opts||{};
+    merging=true;pages=state.result.failed;text=state.result.failedText||"";opts=state.result.opts||{};ctx=state.result.ctxPages||null;
   }else{
     pages=[];state.files.forEach(f=>f.pages.forEach(p=>pages.push({blob:p.blob,preview:p.preview,name:f.name})));
     text=[$("#pasteText").value.trim(),...state.files.filter(f=>f.kind==="text").map(f=>`【${f.name}】\n${f.text}`)].filter(Boolean).join("\n\n");
@@ -45,10 +46,12 @@ async function runGrade(retry){
   }
   if(pages.length&&!provById(prov).vision){setStatus(`「${provById(prov).name}」不支持图片。请换一个识图模型，或改为粘贴文字题目。`,true);return}
 
-  // 默认每页一个任务，几页同时批；勾了“合起来批改”就几页放进同一个任务（每个任务最多 8 页）。粘贴的文字跟第一个任务一起
-  const groups=[];
-  if(opts.merge)for(let i=0;i<pages.length;i+=8)groups.push(pages.slice(i,i+8));else pages.forEach(p=>groups.push([p]));
-  const jobs=groups.length?groups.map((g,i)=>({pages:g,text:i===0?text:"",preview:g[0].preview,label:g.length>1?`第 ${g[0].n}–${g[g.length-1].n} 页`:`第 ${g[0].n} 页`,status:"queued",items:[],think:0}))
+  // 每页一个任务，几页同时批；粘贴的文字跟第一个任务一起。
+  // 勾了“合起来批改”：仍然每页一个任务同时批，但每个任务都附上同一组（最多 8 页）的所有页，只批自己那一页上的小问，
+  // 这样后面页的小问能看到前面页的题干，又不用一个任务从头做到尾
+  if(opts.merge&&!ctx)ctx=pages;
+  const ctxOf=p=>{if(!opts.merge)return [p];const i=ctx.findIndex(x=>x.n===p.n);const s=Math.floor(Math.max(0,i)/8)*8;return ctx.slice(s,s+8)};
+  const jobs=pages.length?pages.map((p,i)=>({pages:ctxOf(p),focus:p.n,text:i===0?text:"",preview:p.preview,label:`第 ${p.n} 页`,status:"queued",items:[],think:0}))
     :[{pages:[],text,preview:null,label:"文字作业",status:"queued",items:[],think:0}];
   const conc=Math.max(1,Math.min(8,(me&&me.prefs&&me.prefs.concurrency)||3));
   const L={jobs,conc,t0:Date.now()};
@@ -60,7 +63,7 @@ async function runGrade(retry){
     j.status="sending";paintLive(L);
     try{
       for(const p of j.pages){const d=await prepImage(p.blob);p.w=d.w;p.h=d.h}
-      const prompt=gradePrompt(j.pages.map(p=>({n:p.n,w:p.w,h:p.h})),j.text,opts);
+      const prompt=gradePrompt(j.pages.map(p=>({n:p.n,w:p.w,h:p.h})),j.text,opts,j.pages.length>1?j.focus:0);
       j.status="thinking";
       let last=0;
       const res=await aiStream(prompt,{signal,provider:prov,images:j.pages.length?j.pages.map(p=>p.blob):undefined,
@@ -73,7 +76,7 @@ async function runGrade(retry){
         if(!meta.title&&res.title)meta.title=String(res.title);
         if(res.summary&&!meta.summary)meta.summary=String(res.summary);
         j.items=(Array.isArray(res.questions)?res.questions:[]).filter(q=>q&&q.question);
-        if(j.pages.length)j.items.forEach(q=>{if(j.pages.length===1||!j.pages.some(p=>p.n===Number(q.page)))q.page=j.pages[0].n});
+        if(j.focus)j.items.forEach(q=>{q.page=j.focus});
       }
       j.status="done";
     }catch(e){
@@ -97,6 +100,10 @@ async function runGrade(retry){
       verdict:VERDICT[q.verdict]?q.verdict:"wrong",explanation:String(q.explanation??""),
       knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??""),
       group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000)}));
+    /* 几页同时批时，同一道大题的小问来自不同任务，AI 起的大题号可能不一样：按题干开头对齐成同一道大题 */
+    const stemKey=t=>String(t||"").replace(/[\s$\\{}，。、,.；;：:（）()]/g,"").slice(0,24);
+    const canon={};
+    [...(merging?state.result.questions:[]),...questions].forEach(q=>{const k=q.stem&&stemKey(q.stem);if(!k)return;const c=canon[k]||(canon[k]={group:q.group||"大题1",stem:q.stem});q.group=c.group;q.stem=c.stem});
     const failedJobs=jobs.filter(j=>j.status==="error");
     let result;
     if(merging){
@@ -109,22 +116,24 @@ async function runGrade(retry){
       result={subject:opts.subject||meta.subject||"其他",grade:opts.grade,title:meta.title||"作业批改",summary:"",opts,
         questions,pages:pages.map(p=>({n:p.n,preview:p.preview,ar:p.w&&p.h?Math.round(p.w/p.h*10000)/10000:null})),created_at:Date.now(),imageIds:{}};
     }
-    result.failed=failedJobs.flatMap(j=>j.pages);
+    result.failed=failedJobs.map(j=>j.pages.find(p=>p.n===j.focus)).filter(Boolean);
+    if(opts.merge)result.ctxPages=ctx;
     result.failedText=failedJobs.map(j=>j.text).filter(Boolean).join("\n\n");
     result.failNote=failedJobs.length?failedJobs.map(j=>`${j.label}：${j.err}`).join("；"):"";
     // 评语：按错因汇总
     const qs=result.questions,wrongAll=qs.filter(q=>q.verdict!=="correct");
     const et={};wrongAll.forEach(q=>{if(q.error_type)et[q.error_type]=(et[q.error_type]||0)+1});
     const top=Object.entries(et).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,n])=>`${k} ${n} 题`).join("、");
-    result.summary=!qs.length?"":wrongAll.length?`共 ${qs.length} 题，做错 ${wrongAll.length} 题${top?`，主要是${top}`:""}。${meta.summary&&!merging?"\n"+meta.summary:""}`:`共 ${qs.length} 题，全部正确。`;
+    result.summary=!qs.length?"":wrongAll.length?`共 ${countText(qs,qUnit)}，做错 ${countText(wrongAll,qUnit)}${top?`，主要是${top}`:""}。${meta.summary&&!merging?"\n"+meta.summary:""}`:`共 ${countText(qs,qUnit)}，全部正确。`;
     state.result=result;state.grading=false;
     if(!qs.length){renderResults();setStatus(result.failNote||meta.summary||"没有识别到题目，请换一张更清晰的照片。",true);return}
     let added=0;
-    for(const q of questions.filter(q=>q.verdict!=="correct")){if(await addToBook(q,result,true))added++}
+    const addedQs=[];
+    for(const q of questions.filter(q=>q.verdict!=="correct")){if(await addToBook(q,result,true)){added++;addedQs.push(q)}}
     renderResults();
     setStatus(result.failNote?`有 ${failedJobs.length} 页没批成（${result.failNote}）。可以点结果上方的“重批失败的页”。`:"",!!result.failNote);
     const sec=Math.round((Date.now()-L.t0)/1000);
-    if(added)toast(`批完了，用时 ${sec} 秒。已把 ${added} 道错题收进错题本`,"去看看",()=>go("book"));
+    if(added)toast(`批完了，用时 ${sec} 秒。已把 ${countText(addedQs,qUnit).replace(" 题"," 道错题")}收进错题本`,"去看看",()=>go("book"));
     else if(!wrongAll.length)toast(`全对！用时 ${sec} 秒`);
     if(!merging){state.files=[];renderThumbs();$("#pasteText").value=""}
     drawFiguresAfter(result,questions);
@@ -369,7 +378,7 @@ function renderResults(){
   const qs=r.questions||[];
   const ok=qs.filter(q=>q.verdict==="correct").length;
   const head=`<div class="sheet-head"><div style="min-width:0">
-      <div class="eyebrow">${r.example?'<span class="ex">示例</span>':""}${esc(r.subject||"")} · 共 ${qs.length} 题 · 错 ${qs.length-ok} 题</div>
+      <div class="eyebrow">${r.example?'<span class="ex">示例</span>':""}${esc(r.subject||"")} · 共 ${countText(qs,qUnit)} · 错 ${countText(qs.filter(q=>q.verdict!=="correct"),qUnit)}</div>
       <h2>${esc(r.title)}</h2>${r.summary?`<p class="summary">${mt(r.summary)}</p>`:""}</div>
       ${qs.length?`<div class="stamp${r.example?"":" stamp-in"}" aria-label="得分 ${ok} / ${qs.length}"><span class="n">${ok}</span><span class="d">/${qs.length}</span></div>`:""}</div>`;
   const items=qs.map((q,i)=>{

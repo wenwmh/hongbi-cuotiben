@@ -182,3 +182,9 @@ function groupUnits(list){
 }
 /* 大题共用的题干，显示在这道大题各小问的上面 */
 const stemHtml=(no,stem)=>`<div class="q-stem"><span class="q-stem-no">${no&&!/^大题/.test(no)?`第 ${esc(no)} 题`:"大题"}</span><p class="q-text">${mt(stem)}</p></div>`;
+/* 计数时同一道大题只算一题：key 取出所属大题，取不到就单独算一题 */
+function unitCount(list,key){const s=new Set();let n=0;for(const x of list){const k=key(x);if(k)s.add(k);else n++}return n+s.size}
+const qUnit=q=>q.group?"g:"+q.group:"";   // 批改结果里的题
+const mUnit=m=>m.group_id||"";             // 错题本里的题
+/* “3 题”，有大题时写成“1 题（5 个小问）” */
+const countText=(list,key)=>{const u=unitCount(list,key);return u===list.length?`${u} 题`:`${u} 题（${list.length} 个小问）`};

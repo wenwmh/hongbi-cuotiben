@@ -15,13 +15,13 @@ function filtered(){
 }
 function renderBook(){
   const all=Store.mistakes,active=all.filter(m=>!m.mastered);
-  const badge=$("#bookBadge");badge.hidden=!active.length;badge.textContent=active.length;
+  const badge=$("#bookBadge");badge.hidden=!active.length;badge.textContent=unitCount(active,mUnit);
   const kpCount={};active.forEach(m=>(m.knowledge_points||[]).forEach(k=>kpCount[k]=(kpCount[k]||0)+1));
   const topKp=Object.entries(kpCount).sort((a,b)=>b[1]-a[1]).slice(0,10);
   const errCount={};active.forEach(m=>{if(m.error_type)errCount[m.error_type]=(errCount[m.error_type]||0)+1});
   const topErr=Object.entries(errCount).sort((a,b)=>b[1]-a[1])[0];
-  $("#stats").innerHTML=`<div class="stat red"><div class="v">${active.length}</div><div class="k">待攻克</div></div>
-    <div class="stat"><div class="v">${all.length-active.length}</div><div class="k">已掌握</div></div>
+  $("#stats").innerHTML=`<div class="stat red"><div class="v">${unitCount(active,mUnit)}</div><div class="k">待攻克</div></div>
+    <div class="stat"><div class="v">${unitCount(all.filter(m=>m.mastered),mUnit)}</div><div class="k">已掌握</div></div>
     <div class="stat"><div class="v">${all.reduce((s,m)=>s+((m.similar||[]).length),0)}</div><div class="k">类题</div></div>
     ${topErr?`<div class="stat"><div class="v" style="font-family:var(--f-display);font-size:20px;line-height:1.55">${esc(topErr[0])}</div><div class="k">最常见错因</div></div>`:""}`;
 
@@ -50,7 +50,7 @@ function renderBook(){
 
   const bulkHtml=`<div class="bulk">
     <label class="chk"><input type="checkbox" id="selAll" ${allSel?"checked":""} ${list.length?"":"disabled"}> 全选</label>
-    <span class="count">${selN?`已选 <b>${selN}</b> 题`:`显示 <b>${list.length}</b> 题`}</span>
+    <span class="count">${selN?`已选 <b>${selN}</b> 题`:`显示 <b>${countText(list,mUnit).replace(/^(\d+)/,"$1</b>")}`}</span>
     <select id="genN" aria-label="每题生成几道类题" style="width:auto"><option value="1">每题 1 道</option><option value="2" selected>每题 2 道</option><option value="3">每题 3 道</option></select>
     ${busy?`<button class="btn" id="genStop">停止生成</button>`:`<button class="btn red" id="genSel" ${selN&&hasAI()?"":"disabled"}>为所选生成类题</button>`}
     <button class="btn primary" id="openExport">导出错题本</button>
