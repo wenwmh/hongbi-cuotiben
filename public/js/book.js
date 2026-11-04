@@ -120,6 +120,7 @@ async function genSimilar(ids,k,signal,onStep){
 - 考查同样的知识点，针对学生同样的易错点（参考 error_type 和 student_wrong_answer），让学生能检验自己是否真的改正了；
 - 题型相近，但换数字、换情境或换问法，不要和原题或 avoid 里的题重复；难度与原题相当，可以稍有提高；
 - 每道题给出答案和简明解析；${MATH_RULE}
+- ${LEVEL_RULE("")}错题里有 grade 字段时以它为准；类题的难度和方法也不能超出这个年级。
 - 原题带图（几何图形等）时，类题也要配图：用 figure 字段描述新题的图形，字母和题干一致；不需要图的题 figure 填 null。
 ${FIG_SPEC}
 

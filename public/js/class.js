@@ -95,6 +95,7 @@ ${ch.length?`附件是这份作业的 ${ch.length} 张图片${chunks.length>1?`�
 
 逐题识别题目（沿用原题号，小题写成 3(1) 这样），认真独立解答，给出标准答案。
 ${MATH_RULE}
+${LEVEL_RULE(cls.grade)}
 只输出 JSON，不要其他文字：
 {"subject":"数学","title":"作业名称，如：七年级第三单元练习","questions":[{"no":"1","question":"完整题目","answer":"标准答案（简洁，解答题写最终结果和得分要点）","explanation":"关键步骤 1-3 句","knowledge_points":["知识点"],"figure":null}]}
 几何题和其他需要图形的题，按题干用 figure 画出图形（参照原图的形状和字母位置）；不需要图形的题 figure 填 null。

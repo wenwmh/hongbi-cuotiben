@@ -16,6 +16,7 @@ function gradePrompt(pageDims,text,opts,focus){
 3. 每道题给出正确答案和简明解析（关键步骤），错题要点明错在哪一步、为什么错。
 4. 主观题（作文、简答）按要点判断，partial 时说明缺什么。
 ${MATH_RULE}
+${LEVEL_RULE(opts.grade)}
 
 只输出一个 JSON 对象，不要其他文字，格式：
 {"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 2-3 句，指出主要问题和建议",
