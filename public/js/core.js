@@ -79,7 +79,7 @@ const Store={
 /* ---------------- 数学公式排版 ----------------
    AI 把公式写成 $...$ 里的 LaTeX，这里用 KaTeX 排成课本上的样子（上标、分数线、根号）。
    旧数据里的 5^(2p)、x^2、a_1 这类写法也会转成上标、下标。 */
-const MATH_RULE=`数学式子写成 LaTeX 并放在 $ 符号之间，例如 $25^{p}=5^{2p}=9$、$\\frac{1}{2}(x^2+y^2)$、$\\sqrt{3}$、$\\angle ABC=90^\\circ$、$\\triangle ABC\\cong\\triangle DEF$；中文和普通文字不要放进 $ 里。JSON 字符串里每个反斜杠都要写成两个，例如 "$\\\\frac{1}{2}$"。`;
+const MATH_RULE=`数学式子写成 LaTeX 并放在 $ 符号之间，例如 $25^{p}=5^{2p}=9$、$\\frac{1}{2}(x^2+y^2)$、$\\sqrt{3}$、$\\angle ABC=90^\\circ$、$\\triangle ABC\\cong\\triangle DEF$；每一个式子都必须完整放在 $ 里，\\frac、\\cdot、\\sqrt 这类带反斜杠的写法绝不能出现在 $ 外面；度数写成 $60^\\circ$；中文和普通文字不要放进 $ 里。JSON 字符串里每个反斜杠都要写成两个，例如 "$\\\\frac{1}{2}$"。`;
 const TEX_CMDS="frac|dfrac|tfrac|sqrt|times|cdot|cdots|ldots|div|pm|mp|leq|le|geq|ge|neq|ne|approx|equiv|cong|sim|angle|triangle|perp|parallel|pi|alpha|beta|gamma|theta|varphi|phi|omega|lambda|mu|sigma|Delta|circ|degree|left|right|text|mathrm|overline|overrightarrow|vec|because|therefore|infty|sum|log|ln|lg|sin|cos|tan|in|notin|cup|cap|subset|Rightarrow|rightarrow|Leftrightarrow|quad|qquad|prime|lt|gt|binom|odot|bot|square|boxed|underline|hat|bar|dot|ddot|exists|forall|emptyset|mathbb|operatorname|begin|end|cases|displaystyle";
 const TEX_FIX=new RegExp("(?<!\\\\)\\\\(?=(?:"+TEX_CMDS+")(?![a-zA-Z]))","g");
 /* AI 常把 LaTeX 的反斜杠只写一个，JSON 会把 \f \t \b 当成转义字符吃掉；解析前补成两个 */
@@ -94,12 +94,35 @@ function plainMath(h){
     .replace(/(?<=[A-Za-z])_([0-9A-Za-z]{1,3})/g,"<sub>$1</sub>")
     .replace(/sqrt\(([^()]{1,30})\)/g,'√<span class="ovl">$1</span>');
 }
+function texPlain(tex){
+  return `<span class="tex-fallback">${plainMath(esc(tex.replace(/\\(?:left|right)/g,"").replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,"($1)/($2)").replace(/\\(?:times)/g,"×").replace(/\\cdot/g,"·").replace(/\\div/g,"÷").replace(/\\pm/g,"±").replace(/\\(?:leq|le)\b/g,"≤").replace(/\\(?:geq|ge)\b/g,"≥").replace(/\\(?:neq|ne)\b/g,"≠").replace(/\\angle/g,"∠").replace(/\\triangle/g,"△").replace(/\\pi/g,"π").replace(/\^?\\circ/g,"°").replace(/\\sqrt\{([^{}]*)\}/g,"sqrt($1)").replace(/[{}]/g,"").replace(/\\/g,"")))}</span>`;
+}
 function texHtml(tex,display,mode){
+  tex=tex.replace(/([0-9])\s*\\circ(?![a-zA-Z])/g,"$1^\\circ"); // AI 常把 60^\circ 写成 60\circ
   const k=window.katex;
   if(k&&typeof k.renderToString==="function"){
     try{return k.renderToString(tex,{throwOnError:false,displayMode:!!display,output:mode||"html",strict:"ignore"})}catch(e){}
   }
-  return `<span class="tex-fallback">${plainMath(esc(tex.replace(/\\(?:left|right)/g,"").replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,"($1)/($2)").replace(/\\(?:times)/g,"×").replace(/\\cdot/g,"·").replace(/\\div/g,"÷").replace(/\\pm/g,"±").replace(/\\(?:leq|le)\b/g,"≤").replace(/\\(?:geq|ge)\b/g,"≥").replace(/\\(?:neq|ne)\b/g,"≠").replace(/\\angle/g,"∠").replace(/\\triangle/g,"△").replace(/\\pi/g,"π").replace(/\\circ/g,"°").replace(/\\sqrt\{([^{}]*)\}/g,"sqrt($1)").replace(/[{}]/g,"").replace(/\\/g,"")))}</span>`;
+  return texPlain(tex);
+}
+/* AI 有时把 LaTeX 写在 $ 外面（\frac{DE}{AC}、2\cdot CE、\cos60\circ）：找出带反斜杠命令的算式片段，照样排成公式，其余文字交给 rest 处理 */
+const TEX_CMD_RE=new RegExp("\\\\(?:"+TEX_CMDS+")(?![a-zA-Z])");
+const TEX_RUN=/[A-Za-z0-9+\-−=<>^_{}()\[\]|.,'\/!\\ ×·÷≤≥≠]+/g;
+function bareTex(raw,mode,rest){
+  let out="",last=0,m;
+  TEX_RUN.lastIndex=0;
+  while((m=TEX_RUN.exec(raw))){
+    if(!TEX_CMD_RE.test(m[0]))continue;
+    const lead=m[0].match(/^[\s.,]*/)[0].length;
+    const run=m[0].slice(lead).replace(/[\s.,]+$/,"");
+    const start=m.index+lead;
+    out+=rest(raw.slice(last,start));
+    const balanced=[...run].reduce((d,c)=>d<0?d:d+(c==="{")-(c==="}"),0)===0;
+    const h=balanced?texHtml(run,false,mode):"";
+    out+=h&&!/katex-error/.test(h)?h:texPlain(run);
+    last=start+run.length;
+  }
+  return out+rest(raw.slice(last));
 }
 /* 旧数据：没有 $ 的文字里，把“5^(m+n)=24”这样的算式片段找出来，转成 LaTeX 再排版 */
 const MATH_RUN=/[A-Za-z0-9(√][A-Za-z0-9+\-−×·÷=<>≤≥≠()^_.\/√' ⁰¹²³⁴⁵⁶⁷⁸⁹⁻]*[A-Za-z0-9)'⁰¹²³⁴⁵⁶⁷⁸⁹]|[A-Za-z0-9]/g;
@@ -130,14 +153,15 @@ function mt(text,mode){
   const re=/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
   let out="",last=0,m;
   const hasDollar=re.test(s);re.lastIndex=0;
-  if(!hasDollar)return autoMath(s,mode);
+  const plain=t=>plainMath(esc(t));
+  if(!hasDollar)return bareTex(s,mode,t=>autoMath(t,mode));
   while((m=re.exec(s))){
-    out+=plainMath(esc(s.slice(last,m.index)));
+    out+=bareTex(s.slice(last,m.index),mode,plain);
     const disp=m[1]!=null||m[4]!=null;
     out+=texHtml(m[1]??m[2]??m[3]??m[4],disp,mode);
     last=re.lastIndex;
   }
-  return out+plainMath(esc(s.slice(last)));
+  return out+bareTex(s.slice(last),mode,plain);
 }
 /* 纯文本场合（搜索、导出 Markdown）去掉 $ 符号 */
 const plainTex=t=>String(t??"").replace(/\$\$?([^$]+?)\$\$?/g,"$1");

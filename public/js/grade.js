@@ -216,7 +216,7 @@ function flashMark(scope,i){
             2) AI 用坐标描述图形（figure），这里画成 SVG。类题和没有原图的题用这种。 */
 const FIG_SPEC=`figure 用坐标描述图形，格式：
 {"points":{"A":[0,4],"B":[0,0],"C":[4,0]},"segments":[["A","B"],["B","C"],["A","C","dash"]],"polygons":[{"points":["A","B","C"],"shade":true}],"circles":[{"center":"O","r":2}],"right_angles":[["A","B","C"]],"arcs":[]}
-画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；“连接AG”这类辅助线要画出来；求阴影面积的题要把阴影部分用 polygons 标出来。
+画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；点不要挤在一起：在满足题意的前提下，任意两个有名字的点之间的距离至少是整张图宽度的 1/8（例如圆画大一些、交点和垂足不要贴着端点或圆心）；“连接AG”这类辅助线要画出来；求阴影面积的题要把阴影部分用 polygons 标出来。
 规则：坐标系 y 轴向上；字母必须和题目里的一致，一个都不能少；虚线在线段末尾加 "dash"；阴影部分用 polygons 的 shade:true；直角标记 right_angles 写 [边上一点, 直角顶点, 另一边上一点]；不需要的字段可以省略。`;
 const isGeoText=t=>/如图|图中|△|∠|⊙|三角形|正方形|长方形|矩形|菱形|平行四边形|梯形|多边形|圆心|半径|直径|弦|切线|线段|射线|垂直|平行|中点|对称|全等|相似|阴影|坐标系|抛物线|函数图象|[A-Z]{2}[⊥∥=]/.test(String(t||""));
 function cleanFigure(f){
@@ -243,7 +243,7 @@ function figureSvg(f,cap){
   const grow=(x,y)=>{x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y)};
   names.forEach(k=>grow(...P[k]));
   f.circles.forEach(c=>{const [cx,cy]=P[c.center];grow(cx-c.r,cy-c.r);grow(cx+c.r,cy+c.r)});
-  const W=260,H=210,pad=26;
+  const W=260,H=210,pad=30;
   const sw=Math.max(x1-x0,1e-6),sh=Math.max(y1-y0,1e-6);
   const s=Math.min((W-2*pad)/sw,(H-2*pad)/sh);
   const ox=(W-sw*s)/2,oy=(H-sh*s)/2;
@@ -272,20 +272,31 @@ function figureSvg(f,cap){
     return ds;
   };
   const angGap=(a,b)=>{let d=Math.abs(a-b)%(2*Math.PI);return d>Math.PI?2*Math.PI-d:d};
-  names.forEach(k=>{
-    const px=X(P[k][0]),py=Y(P[k][1]);
-    out.push(`<circle cx="${px}" cy="${py}" r="2.2" class="pt"/>`);
-    if(k.startsWith("_"))return;
-    const ds=dirsAt(k);const away=Math.atan2(P[k][1]-cy,P[k][0]-cx);
-    let best=away,score=-1;
-    for(let i=0;i<16;i++){
+  const S={};names.forEach(k=>{S[k]=[X(P[k][0]),Y(P[k][1])];out.push(`<circle cx="${S[k][0]}" cy="${S[k][1]}" r="2.2" class="pt"/>`)});
+  const segScr=f.segments.map(([a,b])=>[...S[a],...S[b]]);
+  const segDist=(x,y,[ax,ay,bx,by])=>{const dx=bx-ax,dy=by-ay,l2=dx*dx+dy*dy;const t=l2?Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/l2)):0;return Math.hypot(x-ax-t*dx,y-ay-t*dy)};
+  /* 点挨得近时字母容易叠在一起：先放最挤的点；每个字母避开别的点、已放好的字母、不经过它的线段和画面边缘，实在挤就往外挪一点 */
+  const placed=[];
+  const crowd=k=>names.filter(o=>o!==k&&Math.hypot(S[o][0]-S[k][0],S[o][1]-S[k][1])<30).length;
+  names.filter(k=>!k.startsWith("_")).sort((a,b)=>crowd(b)-crowd(a)).forEach(k=>{
+    const [px,py]=S[k];const ds=dirsAt(k);const away=Math.atan2(P[k][1]-cy,P[k][0]-cx);
+    const hw=4.5*k.length+2,hh=7;
+    let best=null,score=-Infinity;
+    for(const r of [13,19,26])for(let i=0;i<16;i++){
       const a=-Math.PI+i*Math.PI/8;
+      const lx=px+Math.cos(a)*r,ly=py-Math.sin(a)*r;
       const gap=ds.length?Math.min(...ds.map(d=>angGap(a,d))):Math.PI;
-      const sc=gap+0.35*(Math.PI-angGap(a,away))/Math.PI;
-      if(sc>score){score=sc;best=a}
+      let sc=gap+0.35*(Math.PI-angGap(a,away))/Math.PI-(r-13)*0.05;
+      names.forEach(o=>{if(o===k)return;const ox=S[o][0]-lx,oy=S[o][1]-ly;
+        if(Math.abs(ox)<hw+3&&Math.abs(oy)<hh+3)sc-=3;
+        else if(Math.hypot(ox,oy)<r+6)sc-=1.5}); // 字母离别的点比离自己的点还近，会看错是哪个点
+      placed.forEach(([qx,qy,qw])=>{if(Math.abs(qx-lx)<qw+hw+1&&Math.abs(qy-ly)<2*hh)sc-=3});
+      segScr.forEach(sg=>{if(segDist(lx,ly,sg)<hh)sc-=1});
+      if(lx-hw<1||lx+hw>W-1||ly-hh<1||ly+hh>H-1)sc-=2;
+      if(sc>score){score=sc;best=[lx,ly]}
     }
-    const dx=Math.cos(best),dy=Math.sin(best);
-    out.push(`<text x="${(px+dx*13).toFixed(1)}" y="${(py-dy*13+5).toFixed(1)}" class="lb">${esc(k)}</text>`);
+    placed.push([best[0],best[1],hw]);
+    out.push(`<text x="${best[0].toFixed(1)}" y="${(best[1]+5).toFixed(1)}" class="lb">${esc(k)}</text>`);
   });
   return `<svg class="figsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cap||"题目配图")}">${out.join("")}</svg>`;
 }

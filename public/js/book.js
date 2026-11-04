@@ -194,8 +194,8 @@ async function buildHtml(items,o){
       ${qWithFig(p(m.question),figOf(imgs[m.image_id],m.img_ar,m.figure_box,m.figure))}${o.img&&imgs[m.image_id]?annoHtml(imgs[m.image_id],[{i:0,no:m.no||"",verdict:m.verdict||"wrong",box:m.box,error_box:m.error_box}],"作业原图").replace(/<button type="button" class="hl/g,'<span class="hl').replace(/<\/span><\/button>/g,"</span></span>"):""}
       ${o.orig?`<div class="mine"><span class="k">我的答案</span>${p(m.student_answer||"（空）")}</div>`:""}
       ${o.ans==="inline"?ans:""}${sims}</section>`}).join("");
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>错题本 ${dateTag()}</title>
-<style>body{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;color:#1b2530;max-width:780px;margin:0 auto;padding:32px 20px;line-height:1.7;font-size:15px}
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>错题本 ${dateTag()}</title>
+<style>html{background:#fff}body{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;color:#1b2530;max-width:780px;margin:0 auto;padding:32px 20px;line-height:1.7;font-size:15px}
 h1{font-family:"Noto Serif SC",serif;font-size:28px;margin:0}.meta{color:#5a6775;margin:4px 0 24px;font-size:13px}
 .item{border-top:1.5px solid #1b2530;padding:14px 0 18px;break-inside:avoid-page}h2{font-family:"Noto Serif SC",serif;font-size:17px;margin:0 0 4px;display:flex;align-items:baseline;gap:10px}
 h2 .no{color:#c42d24;font-size:22px}h2 small{font-family:"Noto Sans SC",sans-serif;font-weight:400;color:#5a6775;font-size:13px}
