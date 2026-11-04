@@ -4,8 +4,11 @@
 function go(v){state.view=v;try{if(location.hash!=="#"+v)history.replaceState(null,"","#"+v)}catch(e){}render();window.scrollTo(0,0);if(v==="settings"&&me&&me.is_admin)loadAdmin()}
 function render(){
   $$(".tab").forEach(t=>t.setAttribute("aria-selected",String(t.dataset.view===state.view)));
+  // 手机上标签栏横向滚动时，让选中的标签露出来；刚启动时顶栏可能还没排好，过一会儿再对一次
+  const showTab=()=>{const at=$(".tab[aria-selected='true']"),bar=$(".tabs");if(at&&bar&&bar.scrollWidth>bar.clientWidth)bar.scrollLeft=Math.max(0,at.offsetLeft-(bar.clientWidth-at.offsetWidth)/2)};
+  showTab();setTimeout(showTab,60);
   $("#view-grade").hidden=state.view!=="grade";$("#view-book").hidden=state.view!=="book";$("#view-class").hidden=state.view!=="class";
-  $("#view-settings").hidden=state.view!=="settings";
+  $("#view-settings").hidden=state.view!=="settings";$("#view-fix").hidden=state.view!=="fix";
   if(me)$("#userBox").innerHTML=`<button class="userbtn" data-goto="settings" title="账号与设置">${esc(me.username)}</button>`;
   if(!state.grading){const no=!hasAI();$("#gradeBtn").disabled=no;
     if(no)setStatus("还没有可用的 AI 接口。请先到「设置」里添加一个。",true);else if(/还没有可用的 AI 接口/.test($("#gradeStatus").textContent))setStatus("")}
@@ -13,11 +16,12 @@ function render(){
   if(!state.grading&&!$("#results").children.length)renderResults();
   renderBook();
   if(state.view==="class")renderClass();
+  if(state.view==="fix")renderFix();
 }
 
 /* ---------------- events ---------------- */
 $$(".tab").forEach(t=>t.addEventListener("click",()=>go(t.dataset.view)));
-window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(["grade","book","class","settings"].includes(h)){state.view=h;render()}});
+window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(["grade","book","class","fix","settings"].includes(h)){state.view=h;render()}});
 const fi=$("#fileInput");fi.addEventListener("change",()=>{addFiles(fi.files);fi.value=""});
 const drop=$("#drop");
 ["dragenter","dragover"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add("over")}));
@@ -176,6 +180,7 @@ document.addEventListener("change",ev=>{
   const sel=ev.target.closest(".prov-select");
   if(sel){savePref({[sel.dataset.role+"Provider"]:sel.value});return}
   if(ev.target.id==="prefConc")savePref({concurrency:Number(ev.target.value)});
+  if(ev.target.id==="prefHideAns")savePref({hideAnswers:ev.target.checked}).then(renderResults); // 批改结果不随 render() 重画，这里单独刷新
   if(ev.target.id==="allowReg")api("PUT","/api/admin/settings",{allowRegister:ev.target.checked}).then(()=>toast(ev.target.checked?"已允许注册":"已关闭注册")).catch(e=>toast(e.message));
 });
 function renderSettings(){
@@ -191,6 +196,7 @@ function renderSettings(){
     :`<div class="empty" style="padding:20px 0"><p>还没有 AI 接口。点右上角“添加接口”，填上服务商给的地址、API Key 和模型名称。</p></div>`;
   fillProvSelects();
   $("#prefConc").value=String((me.prefs&&me.prefs.concurrency)||3);
+  $("#prefHideAns").checked=!!(me.prefs&&me.prefs.hideAnswers);
   $("#meName").textContent=me.username;$("#meAdmin").textContent=me.is_admin?"（管理员）":"";
   $("#adminSec").hidden=!me.is_admin;
 }
@@ -301,7 +307,7 @@ async function enterApp(u){
   Store.init().then(restoreBatch);
 }
 async function boot(){
-  {const h=location.hash.slice(1);if(["book","class","settings"].includes(h))state.view=h}
+  {const h=location.hash.slice(1);if(["book","class","fix","settings"].includes(h))state.view=h}
   let j;
   try{j=await api("GET","/api/me")}catch(e){authInfo={};showAuth(e.message);return}
   authInfo=j;

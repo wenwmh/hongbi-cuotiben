@@ -19,12 +19,13 @@ ${MATH_RULE}
 
 只输出一个 JSON 对象，不要其他文字，格式：
 {"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 2-3 句，指出主要问题和建议",
- "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","group":"","stem":""}]}
+ "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","hint":"先检查 $(-3)^2$ 的符号","group":"","stem":""}]}
 page 填题目所在图片的编号（上面给出的编号；纯文字题填 0）。
 一道大题下面分了 (1)(2)、①② 这样的小问时：每个小问单独作为一题输出，no 写完整的小问编号（如“51(1)②”）；question 只写这一小问本身；group 填大题题号（如“51”，作业上没有题号就写“大题1”“大题2”区分）；stem 原样转写大题开头各小问共用的已知条件和说明（不含任何小问），同一道大题每个小问的 stem 都完全一样。小问里又给了新条件（如“（2）如图2，当D在BC延长线上…”）就写进这一小问的 question。独立的普通题目 group 和 stem 都填 ""。
 ${BOX_RULES}
 error_type 从以下选一个：概念不清、计算错误、审题错误、方法错误、书写规范、知识遗漏、未作答；答对的题填 ""。
 knowledge_points 写 1-3 个具体知识点。
+hint 给做错（含部分正确、未作答）的题写一句启发提示：点出该回头检查哪一步、该用什么定理或思路，引导学生自己改对；绝不能写出答案、关键结果或完整步骤。答对的题 hint 填 ""。
 如果内容不是作业或认不出任何题目，返回 {"questions":[],"summary":"说明原因"}。`);
   return lines.join("\n\n");
 }
@@ -99,7 +100,7 @@ async function runGrade(retry){
       student_answer:String(q.student_answer??""),correct_answer:String(q.correct_answer??""),
       verdict:VERDICT[q.verdict]?q.verdict:"wrong",explanation:String(q.explanation??""),
       knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??""),
-      group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000)}));
+      group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000),hint:String(q.hint??"").trim().slice(0,600)}));
     /* 几页同时批时，同一道大题的小问来自不同任务，AI 起的大题号可能不一样：按题干开头对齐成同一道大题 */
     const stemKey=t=>String(t||"").replace(/[\s$\\{}，。、,.；;：:（）()]/g,"").slice(0,24);
     const canon={};
@@ -181,7 +182,7 @@ async function addToBook(q,result,silent){
     question:q.question,student_answer:q.student_answer,correct_answer:q.correct_answer,explanation:q.explanation,
     verdict:q.verdict,knowledge_points:q.knowledge_points,error_type:q.error_type||(q.verdict==="blank"?"未作答":""),
     image_id,box:image_id?q.box||null:null,error_box:image_id?q.error_box||null:null,img_ar:image_id&&pg?pg.ar||null:null,figure_box:image_id?q.figure_box||null:null,figure:q.figure||null,created_at:Date.now(),mastered:false,similar:[],
-    group_id:q.group?`g${result.created_at}-${q.group}`:"",group_no:q.group||"",stem:q.stem||""};
+    group_id:q.group?`g${result.created_at}-${q.group}`:"",group_no:q.group||"",stem:q.stem||"",hint:q.hint||""};
   try{await Store.add(m);q._mid=m.id;return true}
   catch(e){if(!silent)toast(e&&e.message?e.message:"没能保存这道错题，请重试");return false}
 }
@@ -395,8 +396,8 @@ function renderResults(){
       ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);const figShown=q.stem&&qs.slice(0,i).some(o=>o.group===q.group&&o.stem===q.stem&&(o.figure||o.figure_box));
         return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figShown?"":figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
       <dl class="ans"><div><dt>作答</dt><dd class="${q.verdict==="correct"?"":"wavy"}">${mt(q.student_answer||"（空）")}</dd></div>
-      ${q.verdict!=="correct"?`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`:""}</dl>
-      ${q.explanation&&q.verdict!=="correct"?`<p class="expl">${mt(q.explanation)}</p>`:""}
+      ${q.verdict==="correct"?"":hideAns()?`<div><dt>提示</dt><dd>${q.hint?mt(q.hint):`<span class="hint">答案已隐藏</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`}</dl>
+      ${q.explanation&&q.verdict!=="correct"&&!hideAns()?`<p class="expl">${mt(q.explanation)}</p>`:""}
       <div class="q-foot"><div class="tags">${(q.knowledge_points||[]).map(k=>`<span class="chip">${esc(k)}</span>`).join("")}</div>
         <div class="m-actions" style="align-items:center">${q.page>0&&(q.box||q.error_box)&&(r.pages||[]).length?`<button class="loc" data-loc="${i}">在原图中查看</button>`:""}${act}</div></div>
     </div></li>`}).join("");

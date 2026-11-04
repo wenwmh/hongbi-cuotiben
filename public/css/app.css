@@ -399,3 +399,17 @@ tr.detail td:first-child{position:static}
 .mgroup .mpart{padding:12px 0 0;border-top:1px dashed var(--line)}
 .mgroup .mpart.done{opacity:.72}
 .mgroup .q-no{font-weight:600;font-size:14px}
+/* 订正页 */
+.fx-intro{margin:0 0 12px}
+.fx-card{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.fx-part{display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:1px dashed var(--line)}
+.fx-card>.q-meta+.fx-part{border-top:0;padding-top:0}
+.fx-hint{padding:10px 12px;border-radius:10px;background:var(--amber-soft);color:var(--ink);font-size:14.5px;white-space:pre-wrap;word-break:break-word}
+.fx-hint .k{display:block;font-size:12px;font-weight:600;color:var(--amber);margin-bottom:2px}
+.fx-part textarea{min-height:76px}
+.fx-actions{flex-wrap:wrap}
+.fx-fb{padding:10px 12px;border-radius:10px;font-size:14.5px;white-space:pre-wrap;word-break:break-word}
+.fx-fb b{margin-right:6px}
+.fx-fb.ok{background:var(--green-soft)}.fx-fb.ok b{color:var(--green)}
+.fx-fb.bad{background:var(--red-soft)}.fx-fb.bad b{color:var(--red)}
+.fx-ans{display:flex;flex-direction:column;gap:8px}

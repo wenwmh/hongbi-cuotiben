@@ -73,9 +73,9 @@ function renderBook(){
           ${inGroup?"":`<span class="hint" style="margin-left:auto">${esc(fmtDate(m.created_at))} · ${esc(m.source||"")}${m.no?` · 第 ${esc(m.no)} 题`:""}</span>`}</div>
         ${!inGroup&&m.stem?stemHtml(m.group_no,m.stem):""}
         ${qWithFig(`<p class="q-text">${mt(m.question)}</p>`,fh,btn)}
-        <dl class="ans"><div><dt>当时的作答</dt><dd class="wavy">${mt(m.student_answer||"（空）")}</dd></div><div><dt>正确答案</dt><dd class="right">${mt(m.correct_answer)}</dd></div></dl>
-        ${m.explanation?`<details class="fold"><summary>解析</summary><div><p class="expl">${mt(m.explanation)}</p></div></details>`:""}
-        ${sims.length?`<details class="fold"><summary>类题 · ${sims.length} 道</summary><div><ol class="sims">${sims.map((s,i)=>`<li class="sim"><div class="sim-h">类题 ${i+1}</div>${qWithFig(`<p>${mt(s.question)}</p>`,figureSvg(s.figure))}<details><summary>看答案</summary><p><b>${mt(s.answer)}</b>${s.explanation?"\n"+mt(s.explanation):""}</p></details></li>`).join("")}</ol></div></details>`:""}
+        <dl class="ans"><div><dt>当时的作答</dt><dd class="wavy">${mt(m.student_answer||"（空）")}</dd></div>${hideAns()?`<div><dt>提示</dt><dd>${m.hint?mt(m.hint):`<span class="hint">答案已隐藏，去「订正」页看提示</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(m.correct_answer)}</dd></div>`}</dl>
+        ${m.explanation&&!hideAns()?`<details class="fold"><summary>解析</summary><div><p class="expl">${mt(m.explanation)}</p></div></details>`:""}
+        ${sims.length?`<details class="fold"><summary>类题 · ${sims.length} 道</summary><div><ol class="sims">${sims.map((s,i)=>`<li class="sim"><div class="sim-h">类题 ${i+1}</div>${qWithFig(`<p>${mt(s.question)}</p>`,figureSvg(s.figure))}${hideAns()?"":`<details><summary>看答案</summary><p><b>${mt(s.answer)}</b>${s.explanation?"\n"+mt(s.explanation):""}</p></details>`}</li>`).join("")}</ol></div></details>`:""}
         <div class="q-foot"><div class="tags">${(m.knowledge_points||[]).map(k=>`<span class="chip">${esc(k)}</span>`).join("")}</div>
           <div class="m-actions">
             ${m.image_id?`<button class="btn small" data-act="img">看原图</button>`:""}

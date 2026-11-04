@@ -563,6 +563,7 @@ route("PUT", "/api/prefs", async (req) => {
   for (const k of ["gradeProvider", "classProvider", "genProvider"]) if (k in b) p[k] = b[k] ? String(b[k]) : "";
   if ("effort" in b) { const n = Number(b.effort); p.effort = Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0; }
   if ("concurrency" in b) p.concurrency = Math.max(1, Math.min(8, Number(b.concurrency) || 3));
+  if ("hideAnswers" in b) p.hideAnswers = !!b.hideAnswers;
   save(); return { prefs: p };
 });
 
@@ -630,7 +631,7 @@ route("POST", "/api/ai/chat", async (req, res) => {
 });
 
 // 错题
-const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem"];
+const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint"];
 function cleanMistake(b) {
   const o = {};
   for (const k of MISTAKE_FIELDS) if (k in b) o[k] = b[k];

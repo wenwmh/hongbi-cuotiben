@@ -18,6 +18,7 @@
       <button class="tab" role="tab" id="tab-grade" data-view="grade" aria-selected="true">批改作业</button>
       <button class="tab" role="tab" id="tab-class" data-view="class" aria-selected="false">多人批改</button>
       <button class="tab" role="tab" id="tab-book" data-view="book" aria-selected="false">错题本 <span class="badge" id="bookBadge" hidden>0</span></button>
+      <button class="tab" role="tab" id="tab-fix" data-view="fix" aria-selected="false">订正</button>
       <button class="tab" role="tab" id="tab-settings" data-view="settings" aria-selected="false">设置</button>
     </nav>
     <div id="userBox"></div>
@@ -183,6 +184,11 @@
           <p class="hint">越多越快，但接口额度低时容易被限流。</p></div>
       </div>
       <div class="panel set-sec">
+        <h2>订正</h2>
+        <label class="chk"><input type="checkbox" id="prefHideAns"> 隐藏答案，只给提示</label>
+        <p class="hint">打开后，批改结果、错题本和订正页都不显示正确答案和解析，只显示提示；学生在「订正」页写下新答案，让 AI 判断对不对。导出打印不受影响。</p>
+      </div>
+      <div class="panel set-sec">
         <h2>账号</h2>
         <p style="margin:0">当前账号：<b id="meName"></b><span id="meAdmin" class="hint"></span></p>
         <form class="pw-form" id="pwForm">
@@ -198,6 +204,12 @@
         <div id="userTable"></div>
       </div>
     </div>
+  </section>
+
+  <!-- 订正：只给提示，不直接给答案 -->
+  <section id="view-fix" role="tabpanel" aria-labelledby="tab-fix" hidden>
+    <div class="book-head"><h1>订正</h1></div>
+    <div id="fixBody"></div>
   </section>
 
   <!-- 错题本 -->
@@ -320,6 +332,7 @@
 <script src="/js/grade.js"></script>
 <script src="/js/book.js"></script>
 <script src="/js/class.js"></script>
+<script src="/js/fix.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>
