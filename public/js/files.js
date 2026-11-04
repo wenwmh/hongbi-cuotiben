@@ -96,5 +96,11 @@ function thumbsHtml(files,attr){
 function renderThumbs(){
   const box=$("#thumbs");box.hidden=!state.files.length;
   box.innerHTML=thumbsHtml(state.files,"rm");
+  /* 两页以上才显示“合起来批改”。用户没动过时：2–4 页默认勾上（一道大题常跨两三页），页数更多默认分开批 */
+  const n=state.files.reduce((a,f)=>a+(f.kind==="text"?0:f.pages.length),0);
+  if(!n)state.mergeTouched=false;
+  $("#mergeRow").hidden=n<2;
+  if(!state.mergeTouched)$("#mergePages").checked=n>=2&&n<=4;
 }
+document.addEventListener("change",ev=>{if(ev.target.id==="mergePages")state.mergeTouched=true});
 function setStatus(t,err){const s=$("#gradeStatus");s.textContent=t||"";s.classList.toggle("err",!!err)}

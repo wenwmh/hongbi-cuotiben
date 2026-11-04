@@ -5,6 +5,7 @@ function gradePrompt(pageDims,text,opts){
   const lines=[];
   lines.push("你是一位经验丰富、认真细致的老师，正在批改学生的作业。");
   if(pageDims.length)lines.push(`附件是学生作业的 ${pageDims.length} 张图片，按顺序依次是：${pageDims.map(d=>`第 ${d.n} 张（宽 ${d.w} 像素、高 ${d.h} 像素）`).join("，")}。`);
+  if(opts.merge&&pageDims.length>1)lines.push("这几张图片是连在一起的同一份作业：一道大题可能跨了好几页，后面页上的小问会用到前面页的已知条件和图，请把几页连起来读题。跨页的大题照常按小问逐一给出，每一问的 page 填这一问所在的那一页。");
   if(text)lines.push("学生提交的文字内容如下：\n<<<\n"+text.slice(0,60000)+"\n>>>");
   lines.push("科目："+(opts.subject||"请自行判断")+"。年级："+(opts.grade||"未指定")+"。");
   if(opts.key)lines.push("老师提供的参考答案或批改要求（以此为准）：\n<<<\n"+opts.key.slice(0,20000)+"\n>>>");
@@ -38,13 +39,15 @@ async function runGrade(retry){
     text=[$("#pasteText").value.trim(),...state.files.filter(f=>f.kind==="text").map(f=>`【${f.name}】\n${f.text}`)].filter(Boolean).join("\n\n");
     if(state.files.some(f=>f.busy)){setStatus("文件还在处理中，请稍等。");return}
     if(!pages.length&&!text){setStatus("先上传作业，或粘贴题目文字。",true);return}
-    opts={subject:$("#subject").value,grade:$("#grade").value,key:$("#answerKey").value.trim()};
+    opts={subject:$("#subject").value,grade:$("#grade").value,key:$("#answerKey").value.trim(),merge:pages.length>1&&$("#mergePages").checked};
     pages.forEach((p,i)=>{p.n=i+1});
   }
   if(pages.length&&!provById(prov).vision){setStatus(`「${provById(prov).name}」不支持图片。请换一个识图模型，或改为粘贴文字题目。`,true);return}
 
-  // 每页一个任务，几页同时批；粘贴的文字跟第一页一起
-  const jobs=pages.length?pages.map((p,i)=>({pages:[p],text:i===0?text:"",preview:p.preview,label:`第 ${p.n} 页`,status:"queued",items:[],think:0}))
+  // 默认每页一个任务，几页同时批；勾了“合起来批改”就几页放进同一个任务（每个任务最多 8 页）。粘贴的文字跟第一个任务一起
+  const groups=[];
+  if(opts.merge)for(let i=0;i<pages.length;i+=8)groups.push(pages.slice(i,i+8));else pages.forEach(p=>groups.push([p]));
+  const jobs=groups.length?groups.map((g,i)=>({pages:g,text:i===0?text:"",preview:g[0].preview,label:g.length>1?`第 ${g[0].n}–${g[g.length-1].n} 页`:`第 ${g[0].n} 页`,status:"queued",items:[],think:0}))
     :[{pages:[],text,preview:null,label:"文字作业",status:"queued",items:[],think:0}];
   const conc=Math.max(1,Math.min(8,(me&&me.prefs&&me.prefs.concurrency)||3));
   const L={jobs,conc,t0:Date.now()};
@@ -69,7 +72,7 @@ async function runGrade(retry){
         if(!meta.title&&res.title)meta.title=String(res.title);
         if(res.summary&&!meta.summary)meta.summary=String(res.summary);
         j.items=(Array.isArray(res.questions)?res.questions:[]).filter(q=>q&&q.question);
-        j.items.forEach(q=>{if(j.pages.length===1)q.page=j.pages[0].n});
+        if(j.pages.length)j.items.forEach(q=>{if(j.pages.length===1||!j.pages.some(p=>p.n===Number(q.page)))q.page=j.pages[0].n});
       }
       j.status="done";
     }catch(e){

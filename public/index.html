@@ -40,6 +40,10 @@
           <input class="sr-only" type="file" id="fileInput" multiple accept="image/*,.heic,.heif,image/heic,image/heif,.pdf,application/pdf,.docx,.txt,.md,text/plain">
         </label>
         <div class="thumbs" id="thumbs" hidden></div>
+        <div class="merge-row" id="mergeRow" hidden>
+          <label class="chk"><input type="checkbox" id="mergePages"> 这几页连在一起，合起来批改</label>
+          <p class="hint">一道大题跨了好几页（后面的小问要用到前面的条件）时勾上，AI 会把几页一起看。各页是独立的题目时不勾，几页同时批更快。</p>
+        </div>
 
         <details class="more" id="pasteBox">
           <summary>粘贴文字题目和作答</summary>
