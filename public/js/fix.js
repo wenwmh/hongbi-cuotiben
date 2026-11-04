@@ -40,7 +40,7 @@ function fixPart(m,inGroup){
       ${hideAns()?"":`<button class="btn small" data-fx="ans">${f.showAns?"收起答案":"实在不会，看答案"}</button>`}
       <button class="btn small" data-fx="master">我会了，标为已掌握</button>
     </div>
-    ${f.fb?`<div class="fx-fb ${f.fb.ok?"ok":"bad"}"><b>${f.fb.ok?"对了！":"还不对"}</b>${mt(f.fb.text)}</div>`:""}
+    ${f.fb?`<div class="fx-fb ${f.fb.ok===null?"":f.fb.ok?"ok":"bad"}"><b>${f.fb.ok===null?"AI 的意见":f.fb.ok?"对了！":"还不对"}</b>${mt(f.fb.text)}</div>`:""}
     ${ans}
   </div>`;
 }
@@ -97,8 +97,14 @@ ${MATH_RULE}
 解析（只给你参考）：${m.explanation||""}
 学生当时的错误作答：${m.student_answer||"（空）"}
 ${images.length?`学生这次是把重新作答拍照上传的，附件是 ${images.length} 张照片（多半是手写）：先认真识别上面写的内容再判断；有看不清的地方，在 feedback 里请学生写清楚或重拍。\n`:""}学生这次的新答案：${attempt||"（见附件照片）"}`,{provider:prov,images:images.length?images:undefined});
-  if(!res||typeof res!=="object"||!("ok" in res))throw {message:"AI 的回复看不懂，请再试一次。"};
-  return {ok:res.ok===true||res.ok==="true",text:String(res.feedback||"").trim()};
+  if(!res||typeof res!=="object")throw {message:"AI 的回复看不懂，请再试一次。"};
+  /* 不同模型给的字段名不一样：ok / correct / is_correct / right …；都没有但有反馈时，照样显示反馈 */
+  const key=["ok","correct","is_correct","isCorrect","right","pass","passed","result"].find(k=>k in res);
+  const v=key?res[key]:null;
+  const ok=v===null?null:(v===true||/^(true|yes|对|正确|correct|right|pass)/i.test(String(v)));
+  const text=String(res.feedback??res.comment??res.message??res.reason??res.hint??"").trim();
+  if(ok===null&&!text)throw {code:"invalid_json",message:"AI 的回复看不懂，请再试一次。",detail:JSON.stringify(res).slice(0,600)};
+  return {ok,text};
 }
 
 document.addEventListener("change",ev=>{

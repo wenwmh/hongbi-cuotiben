@@ -630,6 +630,22 @@ route("POST", "/api/ai/chat", async (req, res) => {
   } catch (e) { bumpUsage(u, p.id, false); throw e; }
 });
 
+// 网页上出现过的报错存到 data/errors.log（超过 1 MB 换成 errors.log.1），排查时不用靠截图
+const ERRLOG = path.join(DATA, "errors.log");
+function logError(entry) {
+  try {
+    if (fs.existsSync(ERRLOG) && fs.statSync(ERRLOG).size > 1024 * 1024) fs.renameSync(ERRLOG, ERRLOG + ".1");
+    fs.appendFileSync(ERRLOG, JSON.stringify(Object.assign({ time: new Date().toLocaleString("zh-CN", { hour12: false }) }, entry)) + "\n");
+  } catch (e) {}
+}
+route("POST", "/api/log", async (req) => {
+  rateLimit("log:" + clientIp(req), 60, 600000);
+  const u = currentUser(req); const b = await readBody(req, 16 * 1024);
+  const s = (v, n) => String(v ?? "").slice(0, n);
+  logError({ user: u ? u.username : "", page: s(b.view, 20), kind: s(b.kind, 20), code: s(b.code, 40), message: s(b.message, 800), detail: s(b.detail, 1500), browser: s(req.headers["user-agent"], 160) });
+  return { ok: true };
+});
+
 // 错题
 const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint"];
 function cleanMistake(b) {
@@ -779,7 +795,7 @@ const server = http.createServer(async (req, res) => {
     return sendFile(res, file);
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;
-    if (status === 500) console.error(e);
+    if (status === 500) { console.error(e); logError({ page: "server", code: "500", message: String(e && e.stack || e).slice(0, 1500) }); }
     if (res.headersSent) return res.end();
     if (status === 499) { res.destroy(); return; }
     send(res, status, { error: e instanceof HttpError ? e.message : "服务器出错了" });

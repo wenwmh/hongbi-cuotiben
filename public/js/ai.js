@@ -146,14 +146,17 @@ function normBox(b,w,h){
   return [x0,y0,x1,y1].map(v=>Math.round(v*10000)/10000);
 }
 const BOX_RULES=`坐标规则：box 是这道题（题目和作答）在图片上的区域，error_box 是学生写错的那一处（错误的答案或出错的那一步），都写成 [左, 上, 右, 下] 的像素坐标，以这张图片的左上角为原点。答对的题 error_box 填 null；看不准位置时宁可框大一点，也不要漏框。纯文字题两个都填 null。`;
+/* AI 在 JSON 里写 LaTeX 时常只写一个反斜杠：\{ \% \, 这类会让 JSON 解析失败。解析不了时，把不合法的反斜杠补成两个再试 */
+const fixBadEscapes=s=>s.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])|\\/g,(m,ok)=>ok?m:"\\\\"); // 合法的转义原样保留（成对扫描），其余单个反斜杠补成两个
+function tryJson(s){try{return JSON.parse(s)}catch(e){}try{return JSON.parse(fixBadEscapes(s))}catch(e){}return undefined}
 function parseJsonLoose(text){
   const t=fixTexEscapes(String(text||"").trim());
-  try{return JSON.parse(t)}catch(e){}
+  let r=tryJson(t);if(r!==undefined)return r;
   const f=/```(?:json)?\s*([\s\S]*?)```/i.exec(t);
-  if(f){try{return JSON.parse(f[1])}catch(e){}}
+  if(f){r=tryJson(f[1]);if(r!==undefined)return r}
   const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf("}"),t.lastIndexOf("]"));
-  if(a>=0&&b>a){try{return JSON.parse(t.slice(a,b+1))}catch(e){}}
-  throw {code:"invalid_json",message:"AI 返回的结果格式不对，请重试。反复出现的话，换一个更强的模型，或在设置里调大“最大输出长度”。"};
+  if(a>=0&&b>a){r=tryJson(t.slice(a,b+1));if(r!==undefined)return r}
+  throw {code:"invalid_json",message:"AI 返回的结果格式不对，请重试。反复出现的话，换一个更强的模型，或在设置里调大“最大输出长度”。",detail:t.slice(0,600)};
 }
 async function aiJsonPlain(prompt,o){
   o=o||{};
@@ -237,6 +240,13 @@ function errText(e,kind){
   const what=kind==="gen"?"生成类题":kind==="key"?"生成标准答案":"批改";
   if(!e)return what+"中断了，请重试。";
   if(e.code==="cancelled"||(e.name==="AbortError"))return"已停止。";
-  if(e.message)return e.message;
-  return what+"中断了，请重试。";
+  const msg=e.message||what+"中断了，请重试。";
+  reportError(kind,msg,e);
+  return msg;
+}
+/* 出过的错顺手存到服务器的 data/errors.log；连不上服务器的错存不了，就不发了 */
+function reportError(kind,msg,e){
+  if(e&&e.code==="network")return;
+  try{fetch("/api/log",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({view:state.view,kind:kind||"",code:String(e&&(e.code||e.status)||""),message:msg,detail:e&&e.detail||(e&&e.stack)||""})}).catch(()=>{})}catch(_){}
 }
