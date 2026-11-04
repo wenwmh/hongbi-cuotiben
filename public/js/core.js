@@ -165,3 +165,20 @@ function mt(text,mode){
 }
 /* 纯文本场合（搜索、导出 Markdown）去掉 $ 符号 */
 const plainTex=t=>String(t??"").replace(/\$\$?([^$]+?)\$\$?/g,"$1");
+
+/* ---------------- 同一道大题的几个小问 ----------------
+   每个小问单独存一条错题（可以分别标“已掌握”、删除、出类题），但带着同一个 group_id 和大题共用的题干 stem。 */
+const fullQ=m=>(m.stem?m.stem+"\n":"")+(m.question||"");
+/* 把列表按大题归成一组一组：组的位置跟着它最先出现的那一条，组内按收进来的先后排（列表本身是新的在前） */
+function groupUnits(list){
+  const units=[],byG=new Map();
+  for(const m of list){
+    if(!m.group_id){units.push([m]);continue}
+    let u=byG.get(m.group_id);if(!u){u=[];byG.set(m.group_id,u);units.push(u)}
+    u.push(m);
+  }
+  units.forEach(u=>{if(u.length>1)u.sort((a,b)=>(a.created_at||0)-(b.created_at||0))});
+  return units;
+}
+/* 大题共用的题干，显示在这道大题各小问的上面 */
+const stemHtml=(no,stem)=>`<div class="q-stem"><span class="q-stem-no">${no&&!/^大题/.test(no)?`第 ${esc(no)} 题`:"大题"}</span><p class="q-text">${mt(stem)}</p></div>`;

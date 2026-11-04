@@ -9,7 +9,7 @@ function filtered(){
     if(f.subject&&m.subject!==f.subject)return false;
     if(f.kp&&!(m.knowledge_points||[]).includes(f.kp))return false;
     if(f.student&&m.student!==f.student)return false;
-    if(q&&!(m.question+" "+(m.knowledge_points||[]).join(" ")+" "+m.explanation+" "+(m.source||"")+" "+(m.student||"")).toLowerCase().includes(q))return false;
+    if(q&&!(fullQ(m)+" "+(m.knowledge_points||[]).join(" ")+" "+m.explanation+" "+(m.source||"")+" "+(m.student||"")).toLowerCase().includes(q))return false;
     return true;
   });
 }
@@ -56,18 +56,23 @@ function renderBook(){
     <button class="btn primary" id="openExport">导出错题本</button>
   </div>`;
 
-  const cards=list.map(m=>{
+  /* 一道题的主体。单独一张卡片时带上日期来源、共用题干和配图；作为大题里的一个小问时，这些放在大题的卡片头上 */
+  const figBlock=m=>{
+    const fh=figOf(m.image_id?Store.imageUrl(m.image_id):"",m.img_ar,m.figure_box,m.figure);
+    const busyF=state.figBusy&&state.figBusy.has(m.id);
+    const btn=!hasAI()?"":!fh?(isGeoText(fullQ(m))?`<button class="btn small" data-act="fig" ${busyF?"disabled":""}>${busyF?"正在画图…":"画图"}</button>`:"")
+      :`<button class="loc" data-act="fig" ${busyF?"disabled":""} style="align-self:flex-end">${busyF?"正在重画…":"图不对？重画"}</button>`;
+    return {fh,btn};
+  };
+  const partBody=(m,inGroup)=>{
     const v=vinfo(m.verdict);const sims=m.similar||[];const g=state.genBusy.has(m.id);
-    return `<article class="panel mcard${m.mastered?" done":""}" data-id="${m.id}">
-      <input type="checkbox" class="sel" aria-label="选择这道题" ${state.selected.has(m.id)?"checked":""} style="width:18px;height:18px;margin-top:3px;accent-color:var(--red)">
+    const {fh,btn}=inGroup?{fh:"",btn:""}:figBlock(m);
+    return `<input type="checkbox" class="sel" aria-label="选择这道题" ${state.selected.has(m.id)?"checked":""} style="width:18px;height:18px;margin-top:3px;accent-color:var(--red)">
       <div class="q-body">
-        <div class="q-meta">${m.student?`<span class="chip" style="color:var(--ink);font-weight:500">${esc(m.student)}</span>`:""}<span class="chip">${esc(m.subject)}</span><span class="chip ${v.cls}">${v.label}</span>${m.error_type?`<span class="chip">${esc(m.error_type)}</span>`:""}${m.mastered?`<span class="chip ok">已掌握</span>`:""}
-          <span class="hint" style="margin-left:auto">${esc(fmtDate(m.created_at))} · ${esc(m.source||"")}${m.no?` · 第 ${esc(m.no)} 题`:""}</span></div>
-        ${(()=>{const fh=figOf(m.image_id?Store.imageUrl(m.image_id):"",m.img_ar,m.figure_box,m.figure);
-          const busyF=state.figBusy&&state.figBusy.has(m.id);
-          const btn=!hasAI()?"":!fh?(isGeoText(m.question)?`<button class="btn small" data-act="fig" ${busyF?"disabled":""}>${busyF?"正在画图…":"画图"}</button>`:"")
-            :`<button class="loc" data-act="fig" ${busyF?"disabled":""} style="align-self:flex-end">${busyF?"正在重画…":"图不对？重画"}</button>`;
-          return qWithFig(`<p class="q-text">${mt(m.question)}</p>`,fh,btn)})()}
+        <div class="q-meta">${m.student?`<span class="chip" style="color:var(--ink);font-weight:500">${esc(m.student)}</span>`:""}${inGroup?`<span class="q-no">${esc(m.no||"")}</span>`:`<span class="chip">${esc(m.subject)}</span>`}<span class="chip ${v.cls}">${v.label}</span>${m.error_type?`<span class="chip">${esc(m.error_type)}</span>`:""}${m.mastered?`<span class="chip ok">已掌握</span>`:""}
+          ${inGroup?"":`<span class="hint" style="margin-left:auto">${esc(fmtDate(m.created_at))} · ${esc(m.source||"")}${m.no?` · 第 ${esc(m.no)} 题`:""}</span>`}</div>
+        ${!inGroup&&m.stem?stemHtml(m.group_no,m.stem):""}
+        ${qWithFig(`<p class="q-text">${mt(m.question)}</p>`,fh,btn)}
         <dl class="ans"><div><dt>当时的作答</dt><dd class="wavy">${mt(m.student_answer||"（空）")}</dd></div><div><dt>正确答案</dt><dd class="right">${mt(m.correct_answer)}</dd></div></dl>
         ${m.explanation?`<details class="fold"><summary>解析</summary><div><p class="expl">${mt(m.explanation)}</p></div></details>`:""}
         ${sims.length?`<details class="fold"><summary>类题 · ${sims.length} 道</summary><div><ol class="sims">${sims.map((s,i)=>`<li class="sim"><div class="sim-h">类题 ${i+1}</div>${qWithFig(`<p>${mt(s.question)}</p>`,figureSvg(s.figure))}<details><summary>看答案</summary><p><b>${mt(s.answer)}</b>${s.explanation?"\n"+mt(s.explanation):""}</p></details></li>`).join("")}</ol></div></details>`:""}
@@ -78,7 +83,21 @@ function renderBook(){
             <button class="btn small" data-act="master">${m.mastered?"取消掌握":"已掌握"}</button>
             <button class="btn small" data-act="del">删除</button>
           </div></div>
-      </div></article>`}).join("");
+      </div>`;
+  };
+  /* 同一道大题还剩两个以上小问时合成一张卡片：头上是共用题干和配图，下面一问一块；只剩一问时按普通卡片显示（带着题干） */
+  const cards=groupUnits(list).map(u=>{
+    const m=u[0];
+    if(u.length===1)return `<article class="panel mcard${m.mastered?" done":""}" data-id="${m.id}">${partBody(m,false)}</article>`;
+    const figOwner=u.find(x=>x.figure||x.figure_box)||m;const {fh,btn}=figBlock(figOwner);
+    return `<article class="panel mgroup">
+      <div class="g-head" data-id="${figOwner.id}">
+        <div class="q-meta"><span class="chip">${esc(m.subject)}</span><span class="chip">${u.length} 个小问</span><span class="hint" style="margin-left:auto">${esc(fmtDate(m.created_at))} · ${esc(m.source||"")}</span></div>
+        ${qWithFig(m.stem?stemHtml(m.group_no,m.stem):"",fh,btn)}
+      </div>
+      ${u.map(x=>`<div class="mcard mpart${x.mastered?" done":""}" data-id="${x.id}">${partBody(x,true)}</div>`).join("")}
+    </article>`;
+  }).join("");
 
   const focusId=document.activeElement&&document.activeElement.id;
   const caret=focusId==="fq"?$("#fq").selectionStart:null;
@@ -95,7 +114,7 @@ async function genSimilar(ids,k,signal,onStep){
     for(let i=0;i<items.length;i+=4){
       const ch=items.slice(i,i+4);
       onStep&&onStep(`正在生成类题 ${Math.min(i+ch.length,items.length)} / ${items.length}…`);
-      const data=ch.map(m=>({id:m.id,subject:m.subject,grade:m.grade||undefined,question:m.question,original_figure:m.figure||undefined,correct_answer:m.correct_answer,student_wrong_answer:m.student_answer,error_type:m.error_type,knowledge_points:m.knowledge_points,
+      const data=ch.map(m=>({id:m.id,subject:m.subject,grade:m.grade||undefined,question:fullQ(m),original_figure:m.figure||undefined,correct_answer:m.correct_answer,student_wrong_answer:m.student_answer,error_type:m.error_type,knowledge_points:m.knowledge_points,
         avoid:(m.similar||[]).map(s=>s.question).slice(-6)}));
       const prompt=`你是一位出题老师。下面是学生的错题（JSON 列表）。请为每道错题各出 ${k} 道“类题”：
 - 考查同样的知识点，针对学生同样的易错点（参考 error_type 和 student_wrong_answer），让学生能检验自己是否真的改正了；
@@ -157,12 +176,14 @@ function updateExportHint(){
 const dateTag=()=>{const d=new Date();return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`};
 
 function buildMarkdown(items,o){
+  items=groupUnits(items).flat();
   const L=[];const ansEnd=[];
   L.push(`# 错题本`,"",`导出日期：${new Date().toLocaleDateString("zh-CN")} · 共 ${items.length} 题`,"");
   items.forEach((m,i)=>{
     const n=i+1;
     L.push(`## ${n}. ${m.subject}${(m.knowledge_points||[]).length?" · "+m.knowledge_points.join("、"):""}`,"");
     if(m.source||m.student)L.push(`> ${m.student?"学生："+m.student+" · ":""}来源：${m.source||""}${m.no?` 第 ${m.no} 题`:""}${m.error_type?` · 错因：${m.error_type}`:""}`,"");
+    if(m.stem&&(!i||items[i-1].group_id!==m.group_id))L.push(`**${m.group_no&&!/^大题/.test(m.group_no)?"第 "+m.group_no+" 题":"大题"}（各小问共用）**`,"",m.stem,"");
     L.push(`**题目**`,"",m.question,"");
     if(o.orig)L.push(`**我的答案**：${m.student_answer||"（空）"}`,"");
     const ans=`**正确答案**：${m.correct_answer}${m.explanation?"\n\n**解析**："+m.explanation:""}`;
@@ -181,6 +202,7 @@ function buildMarkdown(items,o){
   return L.join("\n");
 }
 async function buildHtml(items,o){
+  items=groupUnits(items).flat();
   const imgs={};
   for(const m of items)if(m.image_id&&(o.img||m.figure_box)&&!(m.image_id in imgs))imgs[m.image_id]=await Store.getImage(m.image_id);
   const p=s=>`<p class="t">${mt(s,"mathml")}</p>`;const ansEnd=[];
@@ -191,13 +213,16 @@ async function buildHtml(items,o){
     const sims=o.sim&&(m.similar||[]).length?`<div class="sims"><div class="k">类题</div>${m.similar.map((s,j)=>`<div class="sim"><b>${n}.${j+1}</b>${qWithFig(p(s.question),figureSvg(s.figure))}<div class="blank"></div>${o.ans==="inline"?`<div class="sa">答案：${mt(s.answer,"mathml")}${s.explanation?"　"+mt(s.explanation,"mathml"):""}</div>`:""}</div>`).join("")}</div>`:"";
     return `<section class="item"><h2><span class="no">${n}</span>${esc(m.subject)}${(m.knowledge_points||[]).length?`<small>${esc(m.knowledge_points.join("、"))}</small>`:""}</h2>
       ${m.source||m.student?`<div class="src">${m.student?esc(m.student)+" · ":""}${esc(m.source||"")}${m.no?` · 第 ${esc(m.no)} 题`:""}${m.error_type?` · 错因：${esc(m.error_type)}`:""}</div>`:""}
-      ${qWithFig(p(m.question),figOf(imgs[m.image_id],m.img_ar,m.figure_box,m.figure))}${o.img&&imgs[m.image_id]?annoHtml(imgs[m.image_id],[{i:0,no:m.no||"",verdict:m.verdict||"wrong",box:m.box,error_box:m.error_box}],"作业原图").replace(/<button type="button" class="hl/g,'<span class="hl').replace(/<\/span><\/button>/g,"</span></span>"):""}
+      ${(()=>{const fig=figOf(imgs[m.image_id],m.img_ar,m.figure_box,m.figure);
+        if(!m.stem)return qWithFig(p(m.question),fig);
+        const first=!i||items[i-1].group_id!==m.group_id;
+        return (first?`<div class="stem"><span class="k">${m.group_no&&!/^大题/.test(m.group_no)?"第 "+esc(m.group_no)+" 题":"大题"}（各小问共用）</span>${qWithFig(p(m.stem),fig)}</div>`:"")+p(m.question)})()}${o.img&&imgs[m.image_id]?annoHtml(imgs[m.image_id],[{i:0,no:m.no||"",verdict:m.verdict||"wrong",box:m.box,error_box:m.error_box}],"作业原图").replace(/<button type="button" class="hl/g,'<span class="hl').replace(/<\/span><\/button>/g,"</span></span>"):""}
       ${o.orig?`<div class="mine"><span class="k">我的答案</span>${p(m.student_answer||"（空）")}</div>`:""}
       ${o.ans==="inline"?ans:""}${sims}</section>`}).join("");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>错题本 ${dateTag()}</title>
 <style>html{background:#fff}body{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;color:#1b2530;max-width:780px;margin:0 auto;padding:32px 20px;line-height:1.7;font-size:15px}
 h1{font-family:"Noto Serif SC",serif;font-size:28px;margin:0}.meta{color:#5a6775;margin:4px 0 24px;font-size:13px}
-.item{border-top:1.5px solid #1b2530;padding:14px 0 18px;break-inside:avoid-page}h2{font-family:"Noto Serif SC",serif;font-size:17px;margin:0 0 4px;display:flex;align-items:baseline;gap:10px}
+.stem{background:#f2f5f7;border-radius:8px;padding:8px 12px;margin:6px 0 10px}.item{border-top:1.5px solid #1b2530;padding:14px 0 18px;break-inside:avoid-page}h2{font-family:"Noto Serif SC",serif;font-size:17px;margin:0 0 4px;display:flex;align-items:baseline;gap:10px}
 h2 .no{color:#c42d24;font-size:22px}h2 small{font-family:"Noto Sans SC",sans-serif;font-weight:400;color:#5a6775;font-size:13px}
 .src{color:#5a6775;font-size:12.5px;margin-bottom:8px}.t{white-space:pre-wrap;margin:2px 0 8px}.k{display:block;font-size:12px;color:#5a6775;letter-spacing:.05em}
 .mine .t{text-decoration:underline wavy #c42d24;text-underline-offset:4px}.a{background:#f2f5f7;border-radius:6px;padding:8px 12px;margin:6px 0}

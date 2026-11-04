@@ -18,8 +18,9 @@ ${MATH_RULE}
 
 只输出一个 JSON 对象，不要其他文字，格式：
 {"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 2-3 句，指出主要问题和建议",
- "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误"}]}
+ "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","group":"","stem":""}]}
 page 填题目所在图片的编号（上面给出的编号；纯文字题填 0）。
+一道大题下面分了 (1)(2)、①② 这样的小问时：每个小问单独作为一题输出，no 写完整的小问编号（如“51(1)②”）；question 只写这一小问本身；group 填大题题号（如“51”，作业上没有题号就写“大题1”“大题2”区分）；stem 原样转写大题开头各小问共用的已知条件和说明（不含任何小问），同一道大题每个小问的 stem 都完全一样。小问里又给了新条件（如“（2）如图2，当D在BC延长线上…”）就写进这一小问的 question。独立的普通题目 group 和 stem 都填 ""。
 ${BOX_RULES}
 error_type 从以下选一个：概念不清、计算错误、审题错误、方法错误、书写规范、知识遗漏、未作答；答对的题填 ""。
 knowledge_points 写 1-3 个具体知识点。
@@ -94,7 +95,8 @@ async function runGrade(retry){
       figure_box:null,figure:null,
       student_answer:String(q.student_answer??""),correct_answer:String(q.correct_answer??""),
       verdict:VERDICT[q.verdict]?q.verdict:"wrong",explanation:String(q.explanation??""),
-      knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??"")}));
+      knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??""),
+      group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000)}));
     const failedJobs=jobs.filter(j=>j.status==="error");
     let result;
     if(merging){
@@ -136,7 +138,8 @@ async function runGrade(retry){
 }
 /* 批改完再给做错的几何题画图，不拖慢批改 */
 async function drawFiguresAfter(result,questions){
-  const todo=questions.filter(q=>q.verdict!=="correct"&&!q.figure&&isGeoText(q.question));
+  const sameGroup=(a,b)=>a.group&&a.group===b.group&&a.stem===b.stem;
+  const todo=questions.filter((q,i)=>q.verdict!=="correct"&&!q.figure&&isGeoText(fullQ(q))&&!questions.slice(0,i).some(o=>o.verdict!=="correct"&&sameGroup(o,q)));
   if(!todo.length)return;
   const prov=provFor("gen")||provFor("grade");if(!provById(prov))return;
   todo.forEach(q=>q._figPending=true);if(state.result===result)renderResults();
@@ -145,9 +148,9 @@ async function drawFiguresAfter(result,questions){
     while(i<todo.length){
       const q=todo[i++];
       try{
-        const res=await aiStream(`请按题干为下面这道题画一张配图。\n题目：${q.question}\n用 figure 描述图形；题目不需要图就把 figure 填 null。\n${FIG_SPEC}\n只输出 JSON：{"figure":{...}}`,{provider:prov});
+        const res=await aiStream(`请按题干为下面这道题画一张配图。\n题目：${fullQ(q)}\n用 figure 描述图形；题目不需要图就把 figure 填 null。\n${FIG_SPEC}\n只输出 JSON：{"figure":{...}}`,{provider:prov});
         const fg=cleanFigure(res&&res.figure);
-        if(fg){q.figure=fg;if(q._mid){try{await Store.update(q._mid,{figure:fg})}catch(e){}}}
+        if(fg)for(const o of questions.filter(o=>o===q||(o.verdict!=="correct"&&!o.figure&&sameGroup(o,q)))){o.figure=fg;if(o._mid){try{await Store.update(o._mid,{figure:fg})}catch(e){}}}
       }catch(e){}
       q._figPending=false;if(state.result===result&&!state.grading)renderResults();
     }
@@ -168,7 +171,8 @@ async function addToBook(q,result,silent){
   const m={id:newId("m"),subject:result.subject,grade:result.grade||"",source:result.title,no:q.no,
     question:q.question,student_answer:q.student_answer,correct_answer:q.correct_answer,explanation:q.explanation,
     verdict:q.verdict,knowledge_points:q.knowledge_points,error_type:q.error_type||(q.verdict==="blank"?"未作答":""),
-    image_id,box:image_id?q.box||null:null,error_box:image_id?q.error_box||null:null,img_ar:image_id&&pg?pg.ar||null:null,figure_box:image_id?q.figure_box||null:null,figure:q.figure||null,created_at:Date.now(),mastered:false,similar:[]};
+    image_id,box:image_id?q.box||null:null,error_box:image_id?q.error_box||null:null,img_ar:image_id&&pg?pg.ar||null:null,figure_box:image_id?q.figure_box||null:null,figure:q.figure||null,created_at:Date.now(),mastered:false,similar:[],
+    group_id:q.group?`g${result.created_at}-${q.group}`:"",group_no:q.group||"",stem:q.stem||""};
   try{await Store.add(m);q._mid=m.id;return true}
   catch(e){if(!silent)toast(e&&e.message?e.message:"没能保存这道错题，请重试");return false}
 }
@@ -329,7 +333,7 @@ async function drawFigureFor(m){
     if(url){blob=await (await fetch(url)).blob();d=await prepImage(blob)}
   }
   const prompt=`请按题干为下面这道题画一张配图${blob?"。附件是这道题所在的作业图片，上面如果有原图，可以参照它的形状和字母位置":""}。
-题目：${m.question}
+题目：${fullQ(m)}
 用 figure 描述图形；题目不需要图就把 figure 填 null。
 ${FIG_SPEC}
 只输出 JSON：{"figure":{...}}`;
@@ -339,6 +343,8 @@ ${FIG_SPEC}
   const fg=cleanFigure(res&&res.figure);if(fg)patch.figure=fg;
   if(!patch.figure)throw {message:"AI 认为这道题不需要配图，或没能画出来。可以再点一次重试。"};
   await Store.update(m.id,patch);
+  // 同一道大题的其他小问共用这张图
+  if(m.group_id)for(const o of Store.mistakes.filter(o=>o.group_id===m.group_id&&o.id!==m.id)){try{await Store.update(o.id,patch)}catch(e){}}
   return patch;
 }
 /* 错题卡片上的原图截取：只截出这道题所在的区域，并把出错的地方标红 */
@@ -373,9 +379,12 @@ function renderResults(){
       if(q._mid)act=`<span class="added">✓ 已收进错题本 <button class="linkbtn" data-unadd="${i}">移出</button></span>`;
       else act=`<button class="btn small" data-add="${i}">加入错题本</button>`;
     }
-    return `<li class="q ${v.cls}" id="q-${i}"><div class="mark" aria-hidden="true">${v.mark}</div><div class="q-body">
+    const prev=qs[i-1];
+    const stemLi=q.stem&&!(prev&&prev.group===q.group&&prev.stem===q.stem)?`<li class="q-stem-li">${stemHtml(q.group,q.stem)}</li>`:"";
+    return `${stemLi}<li class="q ${v.cls}" id="q-${i}"><div class="mark" aria-hidden="true">${v.mark}</div><div class="q-body">
       <div class="q-meta"><span class="q-no">第 ${esc(q.no)} 题</span><span class="chip ${v.cls}">${v.label}</span>${q.error_type?`<span class="chip">${esc(q.error_type)}</span>`:""}</div>
-      ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
+      ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);const figShown=q.stem&&qs.slice(0,i).some(o=>o.group===q.group&&o.stem===q.stem&&(o.figure||o.figure_box));
+        return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figShown?"":figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
       <dl class="ans"><div><dt>作答</dt><dd class="${q.verdict==="correct"?"":"wavy"}">${mt(q.student_answer||"（空）")}</dd></div>
       ${q.verdict!=="correct"?`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`:""}</dl>
       ${q.explanation&&q.verdict!=="correct"?`<p class="expl">${mt(q.explanation)}</p>`:""}

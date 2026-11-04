@@ -630,7 +630,7 @@ route("POST", "/api/ai/chat", async (req, res) => {
 });
 
 // 错题
-const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at"];
+const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem"];
 function cleanMistake(b) {
   const o = {};
   for (const k of MISTAKE_FIELDS) if (k in b) o[k] = b[k];
