@@ -31,6 +31,36 @@ hint 给做错（含部分正确、未作答）的题写一句启发提示：点
   return lines.join("\n\n");
 }
 
+/* 回复被截断时，接着批的要求 */
+const contPrompt=done=>`\n\n【接着批】这一页的结果太长，上一次输出到一半被截断了。已经完整批改的题：${done}。请接着把这一页剩下的题批完：从紧跟在这些题后面的那一题开始，按作业上的顺序往下，已经批过的题不要再输出。输出格式和上面完全一样（summary 可以留空）。如果这一页已经没有剩下的题，返回 {"questions":[]}。`;
+/* 批一页（同一份作业的其他页一起附上做参考，只批 focus 这一页）。回复被截断就接着批，最多续 3 次。班级作业的 AI 批改用它。
+   pages: [{blob,n}]；没有图片时 pages 为空，只批 text。返回 {questions, meta, partial} */
+async function gradeFocusPage({pages,focus,text,opts,prov,signal}){
+  for(const p of pages)if(!p.w){const d=await prepImage(p.blob);p.w=d.w;p.h=d.h}
+  const key=q=>String(q.no??"").trim()||String(q.question||"").slice(0,30);
+  const ask=async extra=>{
+    const prompt=gradePrompt(pages.map(p=>({n:p.n,w:p.w,h:p.h})),text,opts,pages.length>1?focus:0)+(extra||"");
+    try{return {res:await aiStream(prompt,{signal,provider:prov,images:pages.length?pages.map(p=>p.blob):undefined}),cut:false}}
+    catch(e){
+      const saved=e&&e.code==="invalid_json"&&e.raw?extractArrayObjects(e.raw,"questions").filter(q=>q&&q.question):[];
+      if(saved.length)return {res:{questions:saved},cut:true,err:e};
+      throw e;
+    }
+  };
+  let r=await ask("");
+  const meta={subject:r.res.subject||"",title:r.res.title||"",summary:r.res.summary||""};
+  let items=(Array.isArray(r.res.questions)?r.res.questions:[]).filter(q=>q&&q.question);
+  for(let round=1;r.cut&&round<=3;round++){
+    try{r=await ask(contPrompt(items.map(key).join("、")))}catch(e){if(e&&e.code==="cancelled")throw e;r={res:{questions:[]},cut:true,err:e};break}
+    const seen=new Set(items.map(key));
+    const more=(Array.isArray(r.res.questions)?r.res.questions:[]).filter(q=>q&&q.question&&!seen.has(key(q)));
+    items=items.concat(more);if(!more.length)break;
+  }
+  if(r.cut)reportError("grade",`班级作业第 ${focus||1} 页接着批后结果仍不完整，已保留 ${items.length} 题`,r.err);
+  if(focus)items.forEach(q=>{q.page=focus});
+  return {questions:items,meta,partial:r.cut};
+}
+
 async function runGrade(retry){
   if(state.grading)return;
   const prov=$("#gradeProv").value;if(!provById(prov)){setStatus("还没有可用的 AI 接口。请先到「设置」里添加一个。",true);return}
@@ -99,7 +129,7 @@ async function runGrade(retry){
         j.label=`${label}（接着批第 ${round} 次）`;paintLive(L);
         const done=j.items.map(qKey).join("、");
         try{
-          r=await askOnce(j,`\n\n【接着批】这一页的结果太长，上一次输出到一半被截断了。已经完整批改的题：${done}。请接着把这一页剩下的题批完：从紧跟在这些题后面的那一题开始，按作业上的顺序往下，已经批过的题不要再输出。输出格式和上面完全一样（summary 可以留空）。如果这一页已经没有剩下的题，返回 {"questions":[]}。`,j.items);
+          r=await askOnce(j,contPrompt(done),j.items);
         }catch(e){if(e&&e.code==="cancelled")throw e;r={res:{questions:[]},cut:true,err:e};break}
         const seen=new Set(j.items.map(qKey));
         const more=(Array.isArray(r.res.questions)?r.res.questions:[]).filter(q=>q&&q.question&&!seen.has(qKey(q)));

@@ -1,0 +1,28 @@
+/* 学生端：手机优先，按钮大、一屏一件事 */
+body.stu-app main{max-width:640px;margin:0 auto;padding:18px 14px 64px}
+.stu-app .top-in{justify-content:space-between}
+.stu-card{padding:18px 16px;display:flex;flex-direction:column;gap:12px}
+.stu-card h1{margin:0;font-size:22px}
+.stu-card h2{margin:0;font-size:17px}
+.stu-card p{margin:0}
+#stuAuthForm{max-width:420px;margin:24px auto}
+.seg{display:flex;gap:4px;background:var(--surface-2);border-radius:999px;padding:4px}
+.seg-b{flex:1;border:0;background:transparent;color:var(--muted);padding:9px 0;border-radius:999px;font:inherit;font-size:15px;cursor:pointer}
+.seg-b[aria-selected="true"]{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px var(--shadow,rgba(0,0,0,.15))}
+.btn.big{width:100%;justify-content:center;padding:13px 16px;font-size:16px}
+.stu-head{display:flex;flex-direction:column;gap:2px;margin:4px 2px 12px}
+.stu-head h1{margin:0;font-size:24px}
+.stu-list{display:flex;flex-direction:column;gap:10px}
+.stu-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;text-align:left;width:100%;padding:14px 16px;font:inherit;color:inherit;cursor:pointer;border:0}
+.stu-item-t{font-size:16px;font-weight:600;min-width:0;overflow-wrap:anywhere}
+.stu-item .hint{grid-column:1 / -1}
+.stu-back{margin:0 0 10px 2px;font-size:15px}
+.stu-thumbs{grid-template-columns:repeat(auto-fill,minmax(88px,1fr))}
+.stu-thumbs .thumb a{display:block;width:100%;height:100%}
+.stu-cam{cursor:pointer}
+.stu-cam:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.stu-res-head{display:flex;justify-content:space-between;align-items:center}
+.stu-score{font-size:15px;color:var(--muted)}.stu-score b{font-size:30px;color:var(--red);font-family:var(--f-display)}
+.stu-q{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.stu-q.ok{opacity:.85}
+.stu-app .q-stem{margin:4px 0 -2px}

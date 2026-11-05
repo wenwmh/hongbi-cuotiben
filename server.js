@@ -73,7 +73,7 @@ const newId = (p) => p + Date.now().toString(36) + crypto.randomBytes(4).toStrin
 
 /* ---------------- 数据存储（JSON 文件，原子写入） ---------------- */
 const DBFILE = path.join(DATA, "db.json");
-let db = { settings: { allowRegister: true }, users: [], sessions: {}, providers: [], mistakes: [], batches: [], images: {}, usage: {} };
+let db = { settings: { allowRegister: true }, users: [], sessions: {}, providers: [], mistakes: [], batches: [], images: {}, usage: {}, classes: [], assignments: [], submissions: [] };
 if (fs.existsSync(DBFILE)) {
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(DBFILE, "utf8"))); }
   catch (e) { console.error("数据文件损坏：" + DBFILE + "，请从 db.json.bak 恢复"); process.exit(1); }
@@ -157,7 +157,14 @@ function currentUser(req) {
 }
 function requireUser(req) { const u = currentUser(req); if (!u) throw new HttpError(401, "请先登录"); return u; }
 function requireAdmin(req) { const u = requireUser(req); if (!u.is_admin) throw new HttpError(403, "只有管理员可以操作"); return u; }
-function publicUser(u) { return { id: u.id, username: u.username, is_admin: !!u.is_admin, prefs: u.prefs || {} }; }
+function publicUser(u) {
+  const out = { id: u.id, username: u.username, is_admin: !!u.is_admin, role: u.role === "student" ? "student" : "teacher", prefs: u.prefs || {} };
+  if (u.role === "student") out.classes = (u.class_ids || []).map((id) => db.classes.find((c) => c.id === id)).filter(Boolean).map((c) => ({ id: c.id, name: c.name }));
+  return out;
+}
+/* 学生只能用学生端：AI 接口、设置这些老师的东西一律不让碰 */
+function requireTeacher(req) { const u = requireUser(req); if (u.role === "student") throw new HttpError(403, "学生账号不能使用这个功能"); return u; }
+function requireStudent(req) { const u = requireUser(req); if (u.role !== "student") throw new HttpError(403, "这是学生端，请用学生账号登录"); return u; }
 function startSession(req, res, user) {
   const token = crypto.randomBytes(32).toString("hex");
   db.sessions[sha(token)] = { user_id: user.id, expires: Date.now() + SESSION_DAYS * 86400000 };
@@ -521,14 +528,19 @@ route("GET", "/api/me", async (req) => {
 route("POST", "/api/register", async (req, res) => {
   rateLimit("reg:" + clientIp(req), 10, 3600000);
   const b = await readBody(req, MAX_JSON);
-  if (db.users.length && !db.settings.allowRegister) throw new HttpError(403, "管理员关闭了注册，请联系管理员开通账号");
+  // 带班级码注册的是学生，不受“关闭注册”限制（老师发了班级码就是允许加入）
+  const code = String(b.class_code || "").trim().toUpperCase();
+  const cls = code ? db.classes.find((c) => c.code === code) : null;
+  if (code && !cls) throw new HttpError(400, "班级码不对，请向老师核对");
+  if (!cls && db.users.length && !db.settings.allowRegister) throw new HttpError(403, "管理员关闭了注册，请联系管理员开通账号");
   const username = String(b.username || "").trim();
   const password = String(b.password || "");
   if (!/^[\p{L}\p{N}_.@-]{2,32}$/u.test(username)) throw new HttpError(400, "用户名 2–32 个字符，可用中文、字母、数字和 _ . @ -");
   if (password.length < 6) throw new HttpError(400, "密码至少 6 位");
   if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) throw new HttpError(409, "这个用户名已被注册");
   const { salt, hash } = hashPassword(password);
-  const user = { id: newId("u"), username, salt, pass_hash: hash, is_admin: !db.users.length, created_at: Date.now(), prefs: { concurrency: 3 } };
+  const user = cls ? { id: newId("u"), username, salt, pass_hash: hash, role: "student", class_ids: [cls.id], created_at: Date.now(), prefs: {} }
+    : { id: newId("u"), username, salt, pass_hash: hash, is_admin: !db.users.length, created_at: Date.now(), prefs: { concurrency: 3 } };
   db.users.push(user); save();
   const cookie = startSession(req, res, user);
   return [{ user: publicUser(user) }, { "Set-Cookie": cookie }];
@@ -569,36 +581,36 @@ route("PUT", "/api/prefs", async (req) => {
 
 // AI 接口管理
 route("GET", "/api/providers", async (req) => {
-  const u = requireUser(req);
+  const u = requireTeacher(req);
   return { providers: db.providers.filter((p) => providerVisibleTo(p, u)).map((p) => providerOut(p, u)) };
 });
 route("POST", "/api/providers", async (req) => {
-  const u = requireUser(req); const b = await readBody(req, MAX_JSON);
+  const u = requireTeacher(req); const b = await readBody(req, MAX_JSON);
   if (db.providers.filter((p) => p.owner_id === u.id).length >= 30) throw new HttpError(400, "最多添加 30 个接口");
   const p = Object.assign({ id: newId("p"), owner_id: u.id, created_at: Date.now() }, readProviderInput(b, u, null));
   db.providers.push(p); save();
   return { provider: providerOut(p, u) };
 });
 route("PUT", "/api/providers/:id", async (req, res, m) => {
-  const u = requireUser(req); const b = await readBody(req, MAX_JSON);
+  const u = requireTeacher(req); const b = await readBody(req, MAX_JSON);
   const p = db.providers.find((x) => x.id === m.id && x.owner_id === u.id); if (!p) throw new HttpError(404, "没有这个接口");
   Object.assign(p, readProviderInput(b, u, p)); save();
   return { provider: providerOut(p, u) };
 });
 route("DELETE", "/api/providers/:id", async (req, res, m) => {
-  const u = requireUser(req);
+  const u = requireTeacher(req);
   const i = db.providers.findIndex((x) => x.id === m.id && x.owner_id === u.id); if (i < 0) throw new HttpError(404, "没有这个接口");
   db.providers.splice(i, 1); save(); return { ok: true };
 });
 route("POST", "/api/providers/:id/test", async (req, res, m) => {
-  const u = requireUser(req);
+  const u = requireTeacher(req);
   const p = db.providers.find((x) => x.id === m.id && providerVisibleTo(x, u)); if (!p) throw new HttpError(404, "没有这个接口");
   const t0 = Date.now();
   const text = await callAI(p, "这是一次连接测试。请只回复：OK", [], null);
   return { ok: true, text: text.slice(0, 200), ms: Date.now() - t0 };
 });
 route("POST", "/api/ai/stream", async (req, res) => {
-  const u = requireUser(req); const b = await readBody(req, MAX_AI);
+  const u = requireTeacher(req); const b = await readBody(req, MAX_AI);
   const p = db.providers.find((x) => x.id === String(b.provider_id || "") && providerVisibleTo(x, u));
   if (!p) throw new HttpError(400, "请先在「设置」里添加并选择一个 AI 接口");
   const prompt = String(b.prompt || ""); if (!prompt) throw new HttpError(400, "内容为空");
@@ -613,7 +625,7 @@ route("POST", "/api/ai/stream", async (req, res) => {
   return null;
 });
 route("POST", "/api/ai/chat", async (req, res) => {
-  const u = requireUser(req); const b = await readBody(req, MAX_AI);
+  const u = requireTeacher(req); const b = await readBody(req, MAX_AI);
   const p = db.providers.find((x) => x.id === String(b.provider_id || "") && providerVisibleTo(x, u));
   if (!p) throw new HttpError(400, "请先在「设置」里添加并选择一个 AI 接口");
   const prompt = String(b.prompt || ""); if (!prompt) throw new HttpError(400, "内容为空");
@@ -700,7 +712,9 @@ route("POST", "/api/images", async (req) => {
 });
 route("GET", "/api/images/:id", async (req, res, m) => {
   const u = requireUser(req);
-  const im = db.images[m.id]; if (!im || im.user_id !== u.id) throw new HttpError(404, "没有这张图");
+  const im = db.images[m.id];
+  const ok = im && (im.user_id === u.id || (im.teacher_ids || []).includes(u.id) || (im.class_ids || []).some((c) => (u.class_ids || []).includes(c)));
+  if (!ok) throw new HttpError(404, "没有这张图");
   sendFile(res, path.join(DATA, "images", m.id + im.ext), "private, max-age=86400");
   return null;
 });
@@ -721,6 +735,133 @@ route("GET", "/api/batches/latest", async (req) => {
   const x = db.batches.filter((y) => y.user_id === u.id).sort((a, b) => b.created_at - a.created_at)[0];
   if (!x) return { batch: null };
   const { user_id, ...pub } = x; return { batch: pub };
+});
+
+/* ---------------- 班级作业：老师发布作业，学生在手机上拍照提交，老师用 AI 批改并总结 ---------------- */
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉了容易看错的 0 O 1 I L
+function newClassCode() {
+  for (;;) { let c = ""; for (let i = 0; i < 6; i++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]; if (!db.classes.some((x) => x.code === c)) return c; }
+}
+const str = (v, n) => String(v ?? "").trim().slice(0, n);
+function myClass(u, id) { const c = db.classes.find((x) => x.id === id && x.teacher_id === u.id); if (!c) throw new HttpError(404, "没有这个班级"); return c; }
+function myAssignment(u, id) { const a = db.assignments.find((x) => x.id === id && x.teacher_id === u.id); if (!a) throw new HttpError(404, "没有这份作业"); return a; }
+const studentsOf = (cls) => db.users.filter((x) => x.role === "student" && (x.class_ids || []).includes(cls.id));
+/* 只收自己上传的图片，并把查看权限给到对应的人 */
+function claimImages(u, ids, grant) {
+  const out = [];
+  for (const id of (Array.isArray(ids) ? ids : []).slice(0, 20)) {
+    const im = db.images[String(id)]; if (!im || im.user_id !== u.id) continue;
+    for (const [k, v] of Object.entries(grant)) { im[k] = im[k] || []; if (!im[k].includes(v)) im[k].push(v); }
+    out.push(String(id));
+  }
+  return out;
+}
+function assignmentOut(a) {
+  const subs = db.submissions.filter((x) => x.assignment_id === a.id);
+  const { teacher_id, ...pub } = a;
+  return Object.assign(pub, { submitted: subs.length, graded: subs.filter((x) => x.result).length });
+}
+
+// 老师：班级
+route("GET", "/api/classes", async (req) => {
+  const u = requireTeacher(req);
+  return { classes: db.classes.filter((c) => c.teacher_id === u.id).map((c) => ({ id: c.id, name: c.name, code: c.code, created_at: c.created_at, students: studentsOf(c).map((x) => ({ id: x.id, name: x.username, joined_at: x.created_at })) })) };
+});
+route("POST", "/api/classes", async (req) => {
+  const u = requireTeacher(req); const b = await readBody(req, MAX_JSON);
+  const name = str(b.name, 40); if (!name) throw new HttpError(400, "请填写班级名称");
+  if (db.classes.filter((c) => c.teacher_id === u.id).length >= 50) throw new HttpError(400, "最多 50 个班级");
+  const c = { id: newId("c"), teacher_id: u.id, name, code: newClassCode(), created_at: Date.now() };
+  db.classes.push(c); save(); return { class: { id: c.id, name: c.name, code: c.code, students: [] } };
+});
+route("POST", "/api/classes/:id/remove", async (req, res, m) => {
+  const u = requireTeacher(req); const c = myClass(u, m.id); const b = await readBody(req, MAX_JSON);
+  const st = studentsOf(c).find((x) => x.id === String(b.student_id || "")); if (!st) throw new HttpError(404, "班里没有这个学生");
+  st.class_ids = st.class_ids.filter((x) => x !== c.id); save(); return { ok: true };
+});
+
+// 老师：作业
+route("GET", "/api/assignments", async (req) => {
+  const u = requireTeacher(req);
+  return { assignments: db.assignments.filter((a) => a.teacher_id === u.id).sort((x, y) => y.created_at - x.created_at).map(assignmentOut) };
+});
+route("POST", "/api/assignments", async (req) => {
+  const u = requireTeacher(req); const b = await readBody(req, MAX_JSON);
+  const c = myClass(u, String(b.class_id || ""));
+  const title = str(b.title, 80); if (!title) throw new HttpError(400, "请填写作业标题");
+  const a = { id: newId("a"), class_id: c.id, teacher_id: u.id, title, desc: str(b.desc, 4000), key: str(b.key, 20000), subject: str(b.subject, 10), grade: str(b.grade, 10),
+    due_at: Number(b.due_at) || null, images: claimImages(u, b.images, { class_ids: c.id }), show_answers: !!b.show_answers, published: false, summary: null, created_at: Date.now() };
+  db.assignments.push(a); save(); return { assignment: assignmentOut(a) };
+});
+route("PATCH", "/api/assignments/:id", async (req, res, m) => {
+  const u = requireTeacher(req); const a = myAssignment(u, m.id); const b = await readBody(req, MAX_JSON);
+  for (const k of ["title", "desc", "key", "subject", "grade"]) if (k in b) a[k] = str(b[k], k === "key" ? 20000 : k === "desc" ? 4000 : 80);
+  if ("due_at" in b) a.due_at = Number(b.due_at) || null;
+  for (const k of ["show_answers", "published"]) if (k in b) a[k] = !!b[k];
+  if ("summary" in b) a.summary = b.summary && typeof b.summary === "object" ? JSON.parse(JSON.stringify(b.summary).slice(0, 60000)) : null;
+  save(); return { assignment: assignmentOut(a) };
+});
+route("DELETE", "/api/assignments/:id", async (req, res, m) => {
+  const u = requireTeacher(req); const a = myAssignment(u, m.id);
+  db.assignments = db.assignments.filter((x) => x !== a); db.submissions = db.submissions.filter((x) => x.assignment_id !== a.id);
+  save(); return { ok: true };
+});
+route("GET", "/api/assignments/:id/submissions", async (req, res, m) => {
+  const u = requireTeacher(req); const a = myAssignment(u, m.id);
+  const cls = db.classes.find((c) => c.id === a.class_id);
+  const subs = db.submissions.filter((x) => x.assignment_id === a.id);
+  // 班里每个学生一行，没交的也列出来
+  const rows = (cls ? studentsOf(cls) : []).map((st) => ({ student_id: st.id, name: st.username, submission: subs.find((x) => x.student_id === st.id) || null }));
+  for (const x of subs) if (!rows.some((r) => r.student_id === x.student_id)) { const st = db.users.find((y) => y.id === x.student_id); rows.push({ student_id: x.student_id, name: st ? st.username : "（已退出）", submission: x }); }
+  return { assignment: assignmentOut(a), rows };
+});
+route("PUT", "/api/submissions/:id/result", async (req, res, m) => {
+  const u = requireTeacher(req); const x = db.submissions.find((y) => y.id === m.id);
+  if (!x || !db.assignments.some((a) => a.id === x.assignment_id && a.teacher_id === u.id)) throw new HttpError(404, "没有这份提交");
+  const b = await readBody(req, MAX_JSON * 2);
+  if (b.result === null) { x.result = null; x.graded_at = null; }
+  else { if (!b.result || typeof b.result !== "object") throw new HttpError(400, "批改结果格式不对"); const j = JSON.stringify(b.result); if (j.length > 400000) throw new HttpError(413, "批改结果太长"); x.result = JSON.parse(j); x.graded_at = Date.now(); }
+  save(); return { ok: true };
+});
+
+// 学生
+/* 给学生看的批改结果：老师没发布就不给；老师没允许就去掉正确答案和解析，只留对错和提示 */
+function resultForStudent(a, x) {
+  if (!x || !x.result || !a.published) return null;
+  const r = x.result;
+  return { score: r.score || null, summary: r.summary || "", questions: (r.questions || []).map((q) => {
+    const o = { no: q.no, question: q.question, stem: q.stem || "", student_answer: q.student_answer, verdict: q.verdict, hint: q.hint || "", error_type: q.error_type || "" };
+    if (a.show_answers) { o.correct_answer = q.correct_answer; o.explanation = q.explanation; }
+    return o;
+  }) };
+}
+route("GET", "/api/student/assignments", async (req) => {
+  const u = requireStudent(req);
+  const list = db.assignments.filter((a) => (u.class_ids || []).includes(a.class_id)).sort((x, y) => y.created_at - x.created_at);
+  return { assignments: list.map((a) => {
+    const x = db.submissions.find((y) => y.assignment_id === a.id && y.student_id === u.id);
+    const cls = db.classes.find((c) => c.id === a.class_id);
+    return { id: a.id, class_name: cls ? cls.name : "", title: a.title, desc: a.desc, subject: a.subject, due_at: a.due_at, images: a.images, created_at: a.created_at,
+      submission: x ? { images: x.images, text: x.text, submitted_at: x.submitted_at, graded: !!x.result } : null, result: resultForStudent(a, x) };
+  }) };
+});
+route("POST", "/api/student/assignments/:id/submit", async (req, res, m) => {
+  const u = requireStudent(req); const b = await readBody(req, MAX_JSON);
+  const a = db.assignments.find((y) => y.id === m.id && (u.class_ids || []).includes(y.class_id)); if (!a) throw new HttpError(404, "没有这份作业");
+  let x = db.submissions.find((y) => y.assignment_id === a.id && y.student_id === u.id);
+  if (x && x.result) throw new HttpError(400, "老师已经批改了，不能再改");
+  const images = claimImages(u, b.images, { teacher_ids: a.teacher_id });
+  const text = str(b.text, 20000);
+  if (!images.length && !text) throw new HttpError(400, "请先拍照或写上答案");
+  if (!x) { x = { id: newId("s"), assignment_id: a.id, student_id: u.id }; db.submissions.push(x); }
+  Object.assign(x, { images, text, submitted_at: Date.now(), result: null });
+  save(); return { ok: true, submitted_at: x.submitted_at };
+});
+route("POST", "/api/student/join", async (req) => {
+  const u = requireStudent(req); const b = await readBody(req, MAX_JSON);
+  const c = db.classes.find((y) => y.code === String(b.code || "").trim().toUpperCase()); if (!c) throw new HttpError(400, "班级码不对，请向老师核对");
+  u.class_ids = u.class_ids || []; if (!u.class_ids.includes(c.id)) u.class_ids.push(c.id);
+  save(); return { user: publicUser(u) };
 });
 
 // 管理员
@@ -789,7 +930,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end(); }
     const vm = /^\/vendor\/(\w+)\/(.+)$/.exec(p);
     if (vm) return sendFile(res, await getVendor(vm[1], vm[2]), "public, max-age=31536000, immutable");
-    let file = path.join(PUB, p === "/" ? "index.html" : p);
+    let file = path.join(PUB, p === "/" ? "index.html" : p === "/student" || p === "/student/" ? "student.html" : p);
     if (!file.startsWith(PUB + path.sep) && file !== PUB) { res.writeHead(403); return res.end(); }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUB, "index.html");
     return sendFile(res, file);
