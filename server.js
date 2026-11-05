@@ -762,6 +762,14 @@ function assignmentOut(a) {
   return Object.assign(pub, { submitted: subs.length, graded: subs.filter((x) => x.result).length });
 }
 
+// 老师在本机（localhost）打开时，学生端链接要换成局域网地址，手机才打得开。198.18.x 是代理软件的虚拟网卡，排除掉
+route("GET", "/api/lan", async (req) => {
+  requireTeacher(req);
+  const addrs = [];
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === "IPv4" && !a.internal && !/^198\.1[89]\./.test(a.address)) addrs.push(a.address);
+  return { addrs, port: PORT };
+});
+
 // 老师：班级
 route("GET", "/api/classes", async (req) => {
   const u = requireTeacher(req);
@@ -797,6 +805,7 @@ route("PATCH", "/api/assignments/:id", async (req, res, m) => {
   const u = requireTeacher(req); const a = myAssignment(u, m.id); const b = await readBody(req, MAX_JSON);
   for (const k of ["title", "desc", "key", "subject", "grade"]) if (k in b) a[k] = str(b[k], k === "key" ? 20000 : k === "desc" ? 4000 : 80);
   if ("due_at" in b) a.due_at = Number(b.due_at) || null;
+  if (b.published && db.submissions.some((x) => x.assignment_id === a.id && x.result && (x.result.questions || []).some((q) => q.verdict === "review"))) throw new HttpError(400, "还有待核对的小问，请老师确认后再发布结果");
   for (const k of ["show_answers", "published"]) if (k in b) a[k] = !!b[k];
   if ("summary" in b) a.summary = b.summary && typeof b.summary === "object" ? JSON.parse(JSON.stringify(b.summary).slice(0, 60000)) : null;
   save(); return { assignment: assignmentOut(a) };
@@ -817,17 +826,19 @@ route("GET", "/api/assignments/:id/submissions", async (req, res, m) => {
 });
 route("PUT", "/api/submissions/:id/result", async (req, res, m) => {
   const u = requireTeacher(req); const x = db.submissions.find((y) => y.id === m.id);
-  if (!x || !db.assignments.some((a) => a.id === x.assignment_id && a.teacher_id === u.id)) throw new HttpError(404, "没有这份提交");
+  const a = x && db.assignments.find((a) => a.id === x.assignment_id && a.teacher_id === u.id);
+  if (!x || !a) throw new HttpError(404, "没有这份提交");
   const b = await readBody(req, MAX_JSON * 2);
   if (b.result === null) { x.result = null; x.graded_at = null; }
   else { if (!b.result || typeof b.result !== "object") throw new HttpError(400, "批改结果格式不对"); const j = JSON.stringify(b.result); if (j.length > 400000) throw new HttpError(413, "批改结果太长"); x.result = JSON.parse(j); x.graded_at = Date.now(); }
+  a.summary = null; a.published = false;
   save(); return { ok: true };
 });
 
 // 学生
 /* 给学生看的批改结果：老师没发布就不给；老师没允许就去掉正确答案和解析，只留对错和提示 */
 function resultForStudent(a, x) {
-  if (!x || !x.result || !a.published) return null;
+  if (!x || !x.result || !a.published || (x.result.questions || []).some((q) => q.verdict === "review")) return null;
   const r = x.result;
   return { score: r.score || null, summary: r.summary || "", questions: (r.questions || []).map((q) => {
     const o = { no: q.no, question: q.question, stem: q.stem || "", student_answer: q.student_answer, verdict: q.verdict, hint: q.hint || "", error_type: q.error_type || "" };

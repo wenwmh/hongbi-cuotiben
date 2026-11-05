@@ -451,3 +451,9 @@ tr.detail td:first-child{position:static}
 .hw-rate i{height:8px;border-radius:99px;background:linear-gradient(90deg,var(--green) calc(var(--r)*100%),var(--red-soft) 0)}
 .hw-rate b{text-align:right;font-weight:600}
 .linkbtn.danger{color:var(--red)}
+/* 批改待核对与老师修正 */
+.grading-review-note{color:#8b5e12;line-height:1.65;margin:10px 0}
+.grading-editor{display:grid;gap:10px;margin:14px 0;padding:14px 0;border-top:1px solid var(--line,#ddd)}
+.grading-editor .field{margin:0;display:grid;gap:5px}
+.grading-editor textarea{width:100%;min-height:64px;resize:vertical}
+.grading-editor button{justify-self:start}

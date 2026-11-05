@@ -1,7 +1,7 @@
 /* 学生端（手机上用）：用班级码加入班级，看老师布置的作业，拍照提交，老师发布后看批改结果 */
 "use strict";
 const stu={mode:"join",list:[],open:null,keep:{},pending:{},busy:false};
-const VLABEL={correct:"对",partial:"部分对",wrong:"错",blank:"没做"};
+const VLABEL={correct:"对",partial:"部分对",wrong:"错",blank:"没做",review:"待老师核对"};
 
 /* core.js 的 api() 在登录过期时会调这个 */
 function showAuth(msg){
@@ -94,7 +94,7 @@ function resultHtml(a){
 }
 
 /* 拍的照片先在手机上压一压再传，省流量也快 */
-async function pageToDataUrl(blob){const bmp=await decodeImage(blob);return drawScaled(bmp,2000).toDataURL("image/jpeg",.85)}
+async function pageToDataUrl(blob){const bmp=await decodeImage(blob);return drawScaled(bmp,2600).toDataURL("image/jpeg",.92)}
 async function addPhotos(list){
   const a=stu.list.find(x=>x.id===stu.open);if(!a)return;
   const pend=stu.pending[a.id];

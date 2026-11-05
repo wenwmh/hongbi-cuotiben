@@ -68,9 +68,9 @@ function liveHtml(L){
   const sec=Math.round((Date.now()-L.t0)/1000);
   const done=L.jobs.filter(j=>j.status==="done").length,failed=L.jobs.filter(j=>j.status==="error").length;
   const qn=L.jobs.reduce((a,j)=>a+j.items.length,0);
-  const bad=L.jobs.reduce((a,j)=>a+j.items.filter(q=>q.verdict&&q.verdict!=="correct").length,0);
+  const bad=L.jobs.reduce((a,j)=>a+j.items.filter(isGradedWrong).length,0);
   const pct=L.jobs.length?Math.round(L.jobs.reduce((a,j)=>a+(j.status==="done"||j.status==="error"?1:j.status==="writing"?0.5+Math.min(0.45,j.items.length*0.06):j.status==="thinking"||j.status==="sending"?0.15:0),0)/L.jobs.length*100):0;
-  const stTxt=j=>({queued:"排队中",sending:"正在上传图片…",thinking:j.think?`AI 正在看题、思考…（${j.think>999?(j.think/1000).toFixed(1)+"k":j.think} 字）`:"AI 正在看题…",writing:`正在写批改结果 · 已批 ${j.items.length} 题`,done:`完成 · ${j.items.length} 题，错 ${j.items.filter(q=>q.verdict!=="correct").length} 题`,error:"没批成："+(j.err||"")})[j.status]||"";
+  const stTxt=j=>({queued:"排队中",sending:"正在上传图片…",thinking:j.think?`AI 正在看题、思考…（${j.think>999?(j.think/1000).toFixed(1)+"k":j.think} 字）`:"AI 正在看题…",writing:`正在写批改结果 · 已批 ${j.items.length} 题`,done:`完成 · ${j.items.length} 题，错 ${j.items.filter(isGradedWrong).length} 题${j.items.some(needsGradingReview)?`，${j.items.filter(needsGradingReview).length} 待核对`:""}`,error:"没批成："+(j.err||"")})[j.status]||"";
   return `<div class="panel live">
     <div class="live-head"><div class="pen-anim" aria-hidden="true">红笔</div>
       <div style="min-width:0;flex:1"><h2>正在批改…</h2>
@@ -126,8 +126,8 @@ const dataUrlCache=new WeakMap();
 async function prepImage(blob){
   if(dataUrlCache.has(blob))return dataUrlCache.get(blob);
   let src;try{src=await decodeImage(blob)}catch(e){throw {code:"image",message:"有图片读不出来，请换成 JPG 或 PNG 再试。"}}
-  const c=drawScaled(src,1600);
-  const out={url:c.toDataURL("image/jpeg",.85),w:c.width,h:c.height};
+  const c=drawScaled(src,2600);
+  const out={url:c.toDataURL("image/jpeg",.92),w:c.width,h:c.height};
   dataUrlCache.set(blob,out);return out;
 }
 async function blobToDataUrl(blob){return (await prepImage(blob)).url}

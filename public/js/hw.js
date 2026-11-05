@@ -1,12 +1,12 @@
 /* 班级作业（老师端）：建班级拿班级码 → 布置作业 → 学生在手机上拍照提交 → AI 批改、总结 → 发布给学生 */
 "use strict";
 const hw={loaded:false,classes:[],assignments:[],cls:"",open:null,detail:null,form:null,formFiles:[],expanded:new Set(),grading:false,ctl:null,prog:"",summarizing:false};
-const VNAME={correct:"对",partial:"部分对",wrong:"错",blank:"未作答"};
+const VNAME={correct:"对",partial:"部分对",wrong:"错",blank:"未作答",review:"待核对"};
 
 async function hwLoad(){
   try{
-    const [c,a]=await Promise.all([api("GET","/api/classes"),api("GET","/api/assignments")]);
-    hw.classes=c.classes;hw.assignments=a.assignments;hw.loaded=true;
+    const [c,a,l]=await Promise.all([api("GET","/api/classes"),api("GET","/api/assignments"),api("GET","/api/lan").catch(()=>null)]);
+    hw.classes=c.classes;hw.assignments=a.assignments;hw.lan=l;hw.loaded=true;
     if(!hw.classes.some(x=>x.id===hw.cls))hw.cls=hw.classes[0]?hw.classes[0].id:"";
   }catch(e){toast(e.message)}
   renderHw();
@@ -16,7 +16,9 @@ async function hwOpen(id){
   try{hw.detail=await api("GET",`/api/assignments/${id}/submissions`)}catch(e){toast(e.message);hw.open=null}
   renderHw();
 }
-const studentLink=c=>`${location.origin}/student?code=${c.code}`;
+/* 老师在本机用 localhost 打开时，手机打不开 localhost，换成这台电脑的局域网地址 */
+const studentBase=()=>/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)&&hw.lan&&hw.lan.addrs.length?`http://${hw.lan.addrs[0]}:${location.port||hw.lan.port}`:location.origin;
+const studentLink=c=>`${studentBase()}/student?code=${c.code}`;
 const fmtTime=t=>{if(!t)return"";const d=new Date(t);return `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`};
 
 function renderHw(){
@@ -75,6 +77,7 @@ function hwDetailHtml(){
   const a=d.assignment;const rows=d.rows;
   const subs=rows.filter(r=>r.submission);const graded=subs.filter(r=>r.submission.result);const todo=subs.filter(r=>!r.submission.result);
   const busy=hw.grading||hw.summarizing;
+  const pending=graded.reduce((n,r)=>n+gradingStats(r.submission.result.questions||[]).pending,0);
   return `<button class="linkbtn" data-hw="back">‹ 返回作业列表</button>
   <section class="panel hw-detail">
     <div class="set-h"><h2>${esc(a.title)}</h2><span class="chip ${a.published?"ok":""}">${a.published?"结果已发布给学生":"结果未发布"}</span></div>
@@ -82,11 +85,12 @@ function hwDetailHtml(){
     ${a.desc?`<p class="q-text">${mt(a.desc)}</p>`:""}
     <div class="rep-actions hw-acts">
       ${hw.grading?`<button class="btn" data-hw="stop">停止批改</button>`:`<button class="btn red" data-hw="grade" ${todo.length&&hasAI()&&!busy?"":"disabled"}>AI 批改${todo.length?`（${todo.length} 份未批）`:""}</button>`}
-      <button class="btn" data-hw="summary" ${graded.length&&hasAI()&&!busy?"":"disabled"}>${hw.summarizing?"正在总结…":a.summary?"重新总结":"AI 总结全班"}</button>
-      <button class="btn ${a.published?"":"primary"}" data-hw="publish" ${graded.length&&!busy?"":"disabled"}>${a.published?"取消发布":"发布结果给学生"}</button>
+      <button class="btn" data-hw="summary" ${graded.length&&hasAI()&&!busy&&!pending?"":"disabled"}>${hw.summarizing?"正在总结…":a.summary?"重新总结":"AI 总结全班"}</button>
+      <button class="btn ${a.published?"":"primary"}" data-hw="publish" ${graded.length&&!busy&&(!pending||a.published)?"":"disabled"}>${a.published?"取消发布":"发布结果给学生"}</button>
       <label class="chk"><input type="checkbox" data-hw="showans" ${a.show_answers?"checked":""}> 学生能看答案和解析</label>
     </div>
     ${hw.prog?`<p class="status">${esc(hw.prog)}</p>`:""}
+    ${pending?`<p class="grading-review-note">还有 ${pending} 个小问待核对。展开学生提交，点「核对并修改」确认后，再总结和发布。</p>`:""}
     ${!hasAI()?`<p class="status err">还没有可用的 AI 接口，请先到「设置」里添加。</p>`:""}
   </section>
   ${a.summary?hwSummaryHtml(a.summary):""}
@@ -98,16 +102,20 @@ function hwDetailHtml(){
 }
 function hwRowHtml(a,r){
   const x=r.submission;const open=hw.expanded.has(r.student_id);
-  const st=!x?`<span class="chip bad">未交</span>`:x.result?`<span class="chip ok">${x.result.score?`${x.result.score.correct}/${x.result.score.total}`:"已批"}</span>`:`<span class="chip">已交 ${fmtTime(x.submitted_at)}</span>`;
+  const waiting=x&&x.result?gradingStats(x.result.questions||[]).pending:0;
+  const st=!x?`<span class="chip bad">未交</span>`:x.result?`<span class="chip ${waiting?"part":"ok"}">${waiting?"已判 ":""}${x.result.score?`${x.result.score.correct}/${x.result.score.total}`:"已批"}${waiting?` · ${waiting} 待核对`:""}</span>`:`<span class="chip">已交 ${fmtTime(x.submitted_at)}</span>`;
   const body=open&&x?`<div class="hw-sub">
       ${x.images.length?`<div class="thumbs">${x.images.map(id=>`<div class="thumb"><a href="${Store.imageUrl(id)}" target="_blank" rel="noopener"><img src="${Store.imageUrl(id)}" alt=""></a></div>`).join("")}</div>`:""}
       ${x.text?`<p class="q-text">${mt(x.text)}</p>`:""}
       ${x.result?`${x.result.partial?`<p class="status err">这份有页面结果太长被截断，最后几题可能没批到。</p>`:""}${x.result.summary?`<p>${mt(x.result.summary)}</p>`:""}
-        <ol class="qs hw-qs">${(x.result.questions||[]).map(q=>`<li class="q ${vinfo(q.verdict).cls}"><div class="mark" aria-hidden="true">${vinfo(q.verdict).mark}</div><div class="q-body">
+        <ol class="qs hw-qs">${(x.result.questions||[]).map((q,i)=>`<li class="q ${vinfo(q.verdict).cls}"><div class="mark" aria-hidden="true">${vinfo(q.verdict).mark}</div><div class="q-body">
           <div class="q-meta"><span class="q-no">第 ${esc(q.no)} 题</span><span class="chip ${vinfo(q.verdict).cls}">${VNAME[q.verdict]||q.verdict}</span>${q.error_type?`<span class="chip">${esc(q.error_type)}</span>`:""}</div>
           <p class="q-text">${mt(q.question)}</p>
-          <dl class="ans"><div><dt>作答</dt><dd>${mt(q.student_answer||"（空）")}</dd></div>${q.verdict!=="correct"?`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`:""}</dl>
-          ${q.verdict!=="correct"&&q.explanation?`<p class="expl">${mt(q.explanation)}</p>`:""}
+          ${needsGradingReview(q)?`<p class="grading-review-note">${esc(q.review_reason||"请对照学生原图核对。")} 核对完成后再发布。</p>`:""}
+          <dl class="ans"><div><dt>作答</dt><dd>${mt(q.student_answer||"（空）")}</dd></div>${isGradedWrong(q)?`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`:""}</dl>
+          ${isGradedWrong(q)&&q.explanation?`<p class="expl">${mt(q.explanation)}</p>`:""}
+          <button class="btn small" data-qedit="hw:${x.id}:${i}">${q._editing?"取消修改":"核对并修改"}</button>
+          ${q._editing?gradingEditorHtml(q,`hw:${x.id}:${i}`):""}
         </div></li>`).join("")}</ol>
         <button class="linkbtn" data-hwregrade="${x.id}">清除结果，重新批改这份</button>`:`<p class="hint">还没批改。</p>`}
     </div>`:"";
@@ -131,19 +139,21 @@ function hwSummaryHtml(s){
 async function hwGradeOne(a,x,prov,signal){
   const pages=[];
   for(const id of x.images){const b=await (await fetch(Store.imageUrl(id),{credentials:"same-origin"})).blob();pages.push({blob:b,n:pages.length+1})}
-  const opts={subject:a.subject,grade:a.grade,key:a.key,merge:pages.length>1};
+  const references=[];
+  for(const id of a.images||[]){const r=await fetch(Store.imageUrl(id),{credentials:"same-origin"});if(!r.ok)throw {code:"image",message:"老师布置的题目图片读取失败，请刷新后再批改。"};references.push({blob:await r.blob()})}
+  const opts={subject:a.subject,grade:a.grade,key:a.key,teacherText:a.desc||"",merge:pages.length>1};
   const out=[];let meta=null,partial=false;
-  const ctx=p=>{if(pages.length<=8)return pages;const s=Math.floor((p.n-1)/8)*8;return pages.slice(s,s+8)};
-  if(!pages.length){const r=await gradeFocusPage({pages:[],focus:0,text:x.text||"",opts,prov,signal});out.push(...r.questions);meta=r.meta;partial=r.partial}
+  const ctx=p=>gradingContext(pages,p.n);
+  if(!pages.length){const r=await gradeFocusPage({pages:[],focus:0,text:x.text||"",opts,prov,signal,references});out.push(...r.questions);meta=r.meta;partial=r.partial}
   for(const p of pages){
-    const r=await gradeFocusPage({pages:ctx(p),focus:p.n,text:p.n===1?x.text||"":"",opts,prov,signal});
+    const r=await gradeFocusPage({pages:ctx(p),focus:p.n,text:p.n===1?x.text||"":"",opts,prov,signal,references});
     out.push(...r.questions);meta=meta||r.meta;partial=partial||r.partial;
   }
-  const questions=out.map(q=>({no:String(q.no??"").trim()||"?",page:Number(q.page)||0,question:String(q.question),student_answer:String(q.student_answer??""),
-    verdict:VERDICT[q.verdict]?q.verdict:"wrong",correct_answer:String(q.correct_answer??""),explanation:String(q.explanation??""),hint:String(q.hint??""),
-    error_type:String(q.error_type??""),knowledge_points:strArr(q.knowledge_points),group:String(q.group??""),stem:String(q.stem??"")}));
-  const correct=questions.filter(q=>q.verdict==="correct").length;
-  return {questions,summary:(meta&&meta.summary)||"",score:{correct,total:questions.length},partial,graded_by:prov};
+  const reconciled=reconcileGrading(out.map(q=>({...q,no:String(q.no??"").trim()||"?",page:Number(q.page)||0,question:String(q.question),student_answer:String(q.student_answer??""),
+    verdict:VERDICT[q.verdict]?q.verdict:"review",correct_answer:String(q.correct_answer??""),explanation:String(q.explanation??""),hint:String(q.hint??""),
+    error_type:String(q.error_type??""),knowledge_points:strArr(q.knowledge_points),group:String(q.group??""),stem:String(q.stem??"")})),opts);
+  const questions=reconciled.questions,s=gradingStats(questions);
+  return {questions,summary:s.pending?`${s.pending} 个小问待老师核对。`:(meta&&meta.summary)||"",score:{correct:s.correct,total:s.graded,pending:s.pending,recognized:s.total},qualityNotes:reconciled.notes,partial,graded_by:prov};
 }
 async function hwGradeAll(){
   const d=hw.detail;if(!d||hw.grading)return;
@@ -169,7 +179,8 @@ async function hwSummarize(){
   const d=hw.detail;if(!d||hw.summarizing)return;
   const graded=d.rows.filter(r=>r.submission&&r.submission.result);
   const byNo=new Map();
-  for(const r of graded)for(const q of r.submission.result.questions){const s=byNo.get(q.no)||{no:q.no,n:0,right:0,errors:{}};s.n++;if(q.verdict==="correct")s.right++;else if(q.error_type)s.errors[q.error_type]=(s.errors[q.error_type]||0)+1;byNo.set(q.no,s)}
+  if(graded.some(r=>r.submission.result.questions.some(needsGradingReview))){toast("请先核对待确认的小问，再生成全班总结");return}
+  for(const r of graded)for(const q of r.submission.result.questions){const no=gradingNo(q.no);const s=byNo.get(no)||{no,n:0,right:0,errors:{}};s.n++;if(q.verdict==="correct")s.right++;else if(q.error_type)s.errors[q.error_type]=(s.errors[q.error_type]||0)+1;byNo.set(no,s)}
   const questions=[...byNo.values()].map(s=>Object.assign(s,{rate:s.n?s.right/s.n:0}));
   const scores=graded.map(r=>{const sc=r.submission.result.score||{};return sc.total?sc.correct/sc.total:0});
   const stats={graded:graded.length,avg:scores.length?scores.reduce((x,y)=>x+y,0)/scores.length:null,questions,missing:d.rows.filter(r=>!r.submission).map(r=>r.name)};
@@ -196,7 +207,7 @@ async function hwSubmitForm(){
   hw.formBusy=true;renderHw();
   try{
     const images=[];
-    for(const x of hw.formFiles)for(const p of x.pages){const bmp=await decodeImage(p.blob);images.push((await api("POST","/api/images",{data:drawScaled(bmp,2000).toDataURL("image/jpeg",.85)})).id)}
+    for(const x of hw.formFiles)for(const p of x.pages){const bmp=await decodeImage(p.blob);images.push((await api("POST","/api/images",{data:drawScaled(bmp,2600).toDataURL("image/jpeg",.92)})).id)}
     const due=hw.form.due?new Date(hw.form.due).getTime():null;
     await api("POST","/api/assignments",{class_id:hw.cls,title,desc:hw.form.desc||"",key:hw.form.key||"",subject:hw.form.subject||"",grade:hw.form.grade||"",due_at:due,images,show_answers:!!hw.form.show_answers});
     hw.form=null;hw.formFiles=[];toast("作业已发布，学生打开学生端就能看到");await hwLoad();

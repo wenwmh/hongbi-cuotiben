@@ -5,7 +5,7 @@ const $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const fmtDate=t=>{try{return new Date(t).toLocaleDateString("zh-CN",{month:"numeric",day:"numeric"})}catch(e){return""}};
-const VERDICT={correct:{mark:"✓",label:"正确",cls:"ok"},partial:{mark:"半",label:"部分正确",cls:"part"},wrong:{mark:"✗",label:"错误",cls:"bad"},blank:{mark:"✗",label:"未作答",cls:"bad"}};
+const VERDICT={correct:{mark:"✓",label:"正确",cls:"ok"},partial:{mark:"半",label:"部分正确",cls:"part"},wrong:{mark:"✗",label:"错误",cls:"bad"},blank:{mark:"✗",label:"未作答",cls:"bad"},review:{mark:"?",label:"待核对",cls:"part"}};
 const vinfo=v=>VERDICT[v]||VERDICT.wrong;
 const strArr=a=>Array.isArray(a)?a.map(x=>String(x||"").trim()).filter(Boolean).slice(0,6):(a?[String(a)]:[]);
 

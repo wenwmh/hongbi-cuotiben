@@ -1,30 +1,40 @@
 /* 批改作业：提示词、批改流程、几何配图、原图标注与截取 */
 "use strict";
 /* ---------------- grading ---------------- */
+const GRADING_READ_RULES=`【读题与核对规则】
+- 先分别读清印刷题干和学生手写作答，再独立解题，最后比较。绝不能用学生的计算步骤、你算出的答案去反推或改写印刷题目。
+- 逐项复看正负号、加减号、指数、分母、不等号、括号和图形字母；保留原题符号，不能把看起来更合理的式子当成原式。
+- 选择或填空题中的①②③④若是待判断的结论，不是多个作答小问，整道题输出一条；每一个结论都分别验证后再决定正确结论集合和选项，不能只验证某个选项就停下。
+- 几何题逐一检查题设、图形位置和每步推理，不能按示意图外观假定等长、垂直、平行；答案须满足全部已知条件。
+- 绘图题先读要求，再检查学生实际画的点和线：坐标轴、象限、格点位置、对称方向、指定直线都要逐一对上。即使你知道正确画法，也不能据此声称学生画对了。
+- 手写答案存在涂改时，只采用能清楚确认的最终作答；字母、数字或图线确实分辨不清时，verdict 填 review、review_needed 填 true，review_reason 说明具体疑点。没有把握的数学结论也填 review，不能强判对错。明确写错、画错的仍据实判错。
+- blank 只用于确认整个作答区域都没有作答；题目跨页、条件缺失、识别失败都不能记为未作答。`;
 function gradePrompt(pageDims,text,opts,focus){
   const lines=[];
   lines.push("你是一位经验丰富、认真细致的老师，正在批改学生的作业。");
-  if(pageDims.length)lines.push(`附件是学生作业的 ${pageDims.length} 张图片，按顺序依次是：${pageDims.map(d=>`第 ${d.n} 张（宽 ${d.w} 像素、高 ${d.h} 像素）`).join("，")}。`);
-  if(opts.merge&&pageDims.length>1)lines.push("这几张图片是连在一起的同一份作业：一道大题可能跨了好几页，后面页上的小问会用到前面页的已知条件和图，请把几页连起来读题。跨页的大题照常按小问逐一给出，每一问的 page 填这一问所在的那一页。");
-  if(focus&&pageDims.length>1)lines.push(`【这次只批改第 ${focus} 张图片上的题目和小问】其他图片同时在批改，附上它们只是为了让你看到完整的题干、已知条件和图；其他图片上的题和小问一律不要输出。如果第 ${focus} 张图片上只有题干、没有要作答的题，就返回 {"questions":[]}。`);
+  if(pageDims.length)lines.push(`附件图片按以下顺序发送：${pageDims.map(d=>`${d.reference?"教师题目参考图":"学生作答第"} ${d.n} 张（宽 ${d.w} 像素、高 ${d.h} 像素）`).join("，")}。教师题目参考图只用于补充题干和图，绝不作为学生作答批改。`);
+  if(opts.merge&&pageDims.length>1)lines.push("这些图片是同一份作业，先连起来读题。题干、选项、配图或作答跨页时，结合前后页完整判断；共用条件放在 stem。一道普通题或小问只输出一次，归属到最终作答区域所在页；前页只有题干、选项未完或作答在后页时，前页不输出它，更不能判未作答。");
+  if(focus&&pageDims.length>1)lines.push(`【这次只输出最终作答区域位于第 ${focus} 张图片的题和小问】其他图片用于补齐条件，不输出其他页的题。如果本页只有前半段题干、题目续到后页，就返回 {"questions":[]}。每条 page 必须填 ${focus}。`);
   if(text)lines.push("学生提交的文字内容如下：\n<<<\n"+text.slice(0,60000)+"\n>>>");
+  if(opts.teacherText)lines.push("老师布置的作业说明（用于补充题目）：\n<<<\n"+String(opts.teacherText).slice(0,6000)+"\n>>>");
   lines.push("科目："+(opts.subject||"请自行判断")+"。年级："+(opts.grade||"未指定")+"。");
   if(opts.key)lines.push("老师提供的参考答案或批改要求（以此为准）：\n<<<\n"+opts.key.slice(0,20000)+"\n>>>");
   lines.push(`任务：
 1. 逐题识别题目和学生的作答，照原样转写；看不清的地方写“[看不清]”。题号沿用作业上的题号。
-2. 自己独立把每道题做一遍，再判断学生的作答：correct=完全正确，partial=部分正确，wrong=错误，blank=未作答。不要因为学生写了答案就默认它对。
+2. 自己独立把每道题做一遍，再判断学生的作答：correct=完全正确，partial=部分正确，wrong=错误，blank=未作答，review=待老师核对。不要因为学生写了答案就默认它对。
 3. 做错（含部分正确、未作答）的题给出正确答案和简明解析：只写关键步骤，点明错在哪一步、为什么错，一般不超过 150 字。答对的题 correct_answer 只写最终答案，explanation 填 ""。整份结果要尽量精简，题目多时更要简短，免得输出太长被截断。
 4. 主观题（作文、简答）按要点判断，partial 时说明缺什么。
+${GRADING_READ_RULES}
 ${MATH_RULE}
 ${LEVEL_RULE(opts.grade)}
 
 只输出一个 JSON 对象，不要其他文字，格式：
 {"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 1-2 句，指出主要问题",
- "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","hint":"先检查 $(-3)^2$ 的符号","group":"","stem":""}]}
+ "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","hint":"先检查 $(-3)^2$ 的符号","group":"","stem":"","review_needed":false,"review_reason":""}]}
 page 填题目所在图片的编号（上面给出的编号；纯文字题填 0）。
-一道大题下面分了 (1)(2)、①② 这样的小问时：每个小问单独作为一题输出，no 写完整的小问编号（如“51(1)②”）；question 只写这一小问本身；group 填大题题号（如“51”，作业上没有题号就写“大题1”“大题2”区分）；stem 原样转写大题开头各小问共用的已知条件和说明（不含任何小问），同一道大题每个小问的 stem 都完全一样。小问里又给了新条件（如“（2）如图2，当D在BC延长线上…”）就写进这一小问的 question。独立的普通题目 group 和 stem 都填 ""。
+一道大题下面有 (1)(2) 或确实要求分别作答的①②小问时，每个小问单独输出，no 写完整编号（如“51(1)②”）。判断正确结论数量题里的①②不拆成小问。question 只写这一小问；group 填大题题号；stem 原样转写各小问共用的已知条件（不含小问），同一大题保持一致。小问另给的新条件写进 question。独立普通题的 group 和 stem 填 ""。
 ${BOX_RULES}
-error_type 从以下选一个：概念不清、计算错误、审题错误、方法错误、书写规范、知识遗漏、未作答；答对的题填 ""。
+error_type 从以下选一个：概念不清、计算错误、审题错误、方法错误、书写规范、知识遗漏、未作答；答对和待核对的题填 ""。待核对题 review_needed=true，review_reason 写明待核对的符号、作答或推理；未确认的正确答案不要编造，correct_answer、explanation、hint 可留空。
 knowledge_points 写 1-3 个具体知识点。
 hint 给做错（含部分正确、未作答）的题写一句启发提示：点出该回头检查哪一步、该用什么定理或思路，引导学生自己改对；绝不能写出答案、关键结果或完整步骤。答对的题 hint 填 ""。
 如果内容不是作业或认不出任何题目，返回 {"questions":[],"summary":"说明原因"}。`);
@@ -35,12 +45,15 @@ hint 给做错（含部分正确、未作答）的题写一句启发提示：点
 const contPrompt=done=>`\n\n【接着批】这一页的结果太长，上一次输出到一半被截断了。已经完整批改的题：${done}。请接着把这一页剩下的题批完：从紧跟在这些题后面的那一题开始，按作业上的顺序往下，已经批过的题不要再输出。输出格式和上面完全一样（summary 可以留空）。如果这一页已经没有剩下的题，返回 {"questions":[]}。`;
 /* 批一页（同一份作业的其他页一起附上做参考，只批 focus 这一页）。回复被截断就接着批，最多续 3 次。班级作业的 AI 批改用它。
    pages: [{blob,n}]；没有图片时 pages 为空，只批 text。返回 {questions, meta, partial} */
-async function gradeFocusPage({pages,focus,text,opts,prov,signal}){
-  for(const p of pages)if(!p.w){const d=await prepImage(p.blob);p.w=d.w;p.h=d.h}
-  const key=q=>String(q.no??"").trim()||String(q.question||"").slice(0,30);
+async function gradeFocusPage({pages,focus,text,opts,prov,signal,references=[]}){
+  const images=[...pages,...references];
+  if(images.length>20)throw {code:"images",message:"本次作答和教师题目参考图超过 20 张，请拆分作业后批改。"};
+  for(const p of images)if(!p.w){const d=await prepImage(p.blob);p.w=d.w;p.h=d.h}
+  const key=q=>gradingNo(q.no)||String(q.question||"").slice(0,30);
   const ask=async extra=>{
-    const prompt=gradePrompt(pages.map(p=>({n:p.n,w:p.w,h:p.h})),text,opts,pages.length>1?focus:0)+(extra||"");
-    try{return {res:await aiStream(prompt,{signal,provider:prov,images:pages.length?pages.map(p=>p.blob):undefined}),cut:false}}
+    const dims=[...pages.map(p=>({n:p.n,w:p.w,h:p.h})),...references.map((p,i)=>({n:i+1,w:p.w,h:p.h,reference:true}))];
+    const prompt=gradePrompt(dims,text,opts,images.length>1?focus:0)+(extra||"");
+    try{return {res:await aiStream(prompt,{signal,provider:prov,images:images.length?images.map(p=>p.blob):undefined}),cut:false}}
     catch(e){
       const saved=e&&e.code==="invalid_json"&&e.raw?extractArrayObjects(e.raw,"questions").filter(q=>q&&q.question):[];
       if(saved.length)return {res:{questions:saved},cut:true,err:e};
@@ -58,7 +71,7 @@ async function gradeFocusPage({pages,focus,text,opts,prov,signal}){
   }
   if(r.cut)reportError("grade",`班级作业第 ${focus||1} 页接着批后结果仍不完整，已保留 ${items.length} 题`,r.err);
   if(focus)items.forEach(q=>{q.page=focus});
-  return {questions:items,meta,partial:r.cut};
+  return {questions:items.map(normalizeGradingQuestion),meta,partial:r.cut};
 }
 
 async function runGrade(retry){
@@ -82,7 +95,7 @@ async function runGrade(retry){
   // 勾了“合起来批改”：仍然每页一个任务同时批，但每个任务都附上同一组（最多 8 页）的所有页，只批自己那一页上的小问，
   // 这样后面页的小问能看到前面页的题干，又不用一个任务从头做到尾
   if(opts.merge&&!ctx)ctx=pages;
-  const ctxOf=p=>{if(!opts.merge)return [p];const i=ctx.findIndex(x=>x.n===p.n);const s=Math.floor(Math.max(0,i)/8)*8;return ctx.slice(s,s+8)};
+  const ctxOf=p=>opts.merge?gradingContext(ctx,p.n):[p];
   const jobs=pages.length?pages.map((p,i)=>({pages:ctxOf(p),focus:p.n,text:i===0?text:"",preview:p.preview,label:`第 ${p.n} 页`,status:"queued",items:[],think:0}))
     :[{pages:[],text,preview:null,label:"文字作业",status:"queued",items:[],think:0}];
   const conc=Math.max(1,Math.min(8,(me&&me.prefs&&me.prefs.concurrency)||3));
@@ -116,7 +129,7 @@ async function runGrade(retry){
       throw e;
     }
   };
-  const qKey=q=>String(q.no??"").trim()||String(q.question||"").slice(0,30);
+  const qKey=q=>gradingNo(q.no)||String(q.question||"").slice(0,30);
   const runJob=async j=>{
     j.status="sending";paintLive(L);
     try{
@@ -153,23 +166,25 @@ async function runGrade(retry){
     clearInterval(liveTimer);
     const dimOf=n=>{const p=pages.find(x=>x.n===n);return p?[p.w,p.h]:[0,0]};
     const all=[];jobs.forEach(j=>j.items.forEach(q=>all.push(q)));
-    const questions=all.map(q=>({
+    const normalized=all.map(q=>normalizeGradingQuestion({
       no:String(q.no??"").trim()||"?",page:Number(q.page)||0,question:String(q.question),
       box:normBox(q.box,...dimOf(Number(q.page)||0)),error_box:VERDICT[q.verdict]&&q.verdict!=="correct"?normBox(q.error_box,...dimOf(Number(q.page)||0)):null,
       figure_box:null,figure:null,
       student_answer:String(q.student_answer??""),correct_answer:String(q.correct_answer??""),
-      verdict:VERDICT[q.verdict]?q.verdict:"wrong",explanation:String(q.explanation??""),
+      verdict:VERDICT[q.verdict]?q.verdict:"review",explanation:String(q.explanation??""),
       knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??""),
-      group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000),hint:String(q.hint??"").trim().slice(0,600)}));
+      group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000),hint:String(q.hint??"").trim().slice(0,600),
+      review_needed:q.review_needed,review_reason:String(q.review_reason??"").slice(0,800)}));
+    const reconciled=reconcileGrading([...(merging?state.result.questions:[]),...normalized],opts),questions=reconciled.questions;
     /* 几页同时批时，同一道大题的小问来自不同任务，AI 起的大题号可能不一样：按题干开头对齐成同一道大题 */
-    const stemKey=t=>String(t||"").replace(/[\s$\\{}，。、,.；;：:（）()]/g,"").slice(0,24);
+    const stemKey=t=>gradingText(t).slice(0,6000);
     const canon={};
-    [...(merging?state.result.questions:[]),...questions].forEach(q=>{const k=q.stem&&stemKey(q.stem);if(!k)return;const c=canon[k]||(canon[k]={group:q.group||"大题1",stem:q.stem});q.group=c.group;q.stem=c.stem});
+    questions.forEach(q=>{const k=q.stem&&stemKey(q.stem);if(!k)return;const c=canon[k]||(canon[k]={group:q.group||"大题1",stem:q.stem});q.group=c.group;q.stem=c.stem});
     const failedJobs=jobs.filter(j=>j.status==="error");
     let result;
     if(merging){
       result=state.result;
-      questions.forEach(q=>result.questions.push(q));
+      result.questions=questions;
       result.questions.sort((a,b)=>a.page-b.page);
       pages.forEach(p=>{if(!result.pages.some(x=>x.n===p.n))result.pages.push({n:p.n,preview:p.preview,ar:p.w&&p.h?Math.round(p.w/p.h*10000)/10000:null})});
       result.pages.sort((a,b)=>a.n-b.n);
@@ -182,22 +197,24 @@ async function runGrade(retry){
     result.failedText=failedJobs.map(j=>j.text).filter(Boolean).join("\n\n");
     result.failNote=failedJobs.length?failedJobs.map(j=>`${j.label}：${j.err}`).join("；"):"";
     // 评语：按错因汇总
-    const qs=result.questions,wrongAll=qs.filter(q=>q.verdict!=="correct");
+    result.qualityNotes=[...new Set([...(result.qualityNotes||[]),...reconciled.notes])];
+    const qs=result.questions,wrongAll=qs.filter(isGradedWrong),pending=qs.filter(needsGradingReview);
     const et={};wrongAll.forEach(q=>{if(q.error_type)et[q.error_type]=(et[q.error_type]||0)+1});
     const top=Object.entries(et).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,n])=>`${k} ${n} 题`).join("、");
-    result.summary=!qs.length?"":wrongAll.length?`共 ${countText(qs,qUnit)}，做错 ${countText(wrongAll,qUnit)}${top?`，主要是${top}`:""}。${meta.summary&&!merging?"\n"+meta.summary:""}`:`共 ${countText(qs,qUnit)}，全部正确。`;
+    result.summary=!qs.length?"":`共 ${countText(qs,qUnit)}，已确认做错 ${countText(wrongAll,qUnit)}${pending.length?`，${pending.length} 个小问待核对`:""}${top?`，主要是${top}`:""}。${meta.summary&&!merging&&!pending.length?"\n"+meta.summary:""}`;
     state.result=result;state.grading=false;
     if(!qs.length){renderResults();setStatus(result.failNote||meta.summary||"没有识别到题目，请换一张更清晰的照片。",true);return}
     let added=0;
     const addedQs=[];
-    for(const q of questions.filter(q=>q.verdict!=="correct")){if(await addToBook(q,result,true)){added++;addedQs.push(q)}}
+    for(const q of questions.filter(isGradedWrong)){if(await addToBook(q,result,true)){added++;addedQs.push(q)}}
     renderResults();
     const partialNote=jobs.filter(j=>j.partial).map(j=>j.label).join("、");
     setStatus([result.failNote?`有 ${failedJobs.length} 页没批成（${result.failNote}）。可以点结果上方的“重批失败的页”。`:"",
       partialNote?`${partialNote}的结果太长被截断了，已保留读出来的题，最后几题可能没有。题目多的话，可以在「设置」里给这个接口填大一点的“最大输出长度”（如 16000）。`:""].filter(Boolean).join(" "),!!(result.failNote||partialNote));
     const sec=Math.round((Date.now()-L.t0)/1000);
     if(added)toast(`批完了，用时 ${sec} 秒。已把 ${countText(addedQs,qUnit).replace(" 题"," 道错题")}收进错题本`,"去看看",()=>go("book"));
-    else if(!wrongAll.length)toast(`全对！用时 ${sec} 秒`);
+    else if(!wrongAll.length&&!pending.length)toast(`全对！用时 ${sec} 秒`);
+    else if(pending.length)toast(`批改完成，${pending.length} 个小问待核对，尚未收入错题本`);
     if(!merging){state.files=[];renderThumbs();$("#pasteText").value=""}
     drawFiguresAfter(result,questions);
   }catch(e){
@@ -211,7 +228,7 @@ async function runGrade(retry){
 /* 批改完再给做错的几何题画图，不拖慢批改 */
 async function drawFiguresAfter(result,questions){
   const sameGroup=(a,b)=>a.group&&a.group===b.group&&a.stem===b.stem;
-  const todo=questions.filter((q,i)=>q.verdict!=="correct"&&!q.figure&&isGeoText(fullQ(q))&&!questions.slice(0,i).some(o=>o.verdict!=="correct"&&sameGroup(o,q)));
+  const todo=questions.filter((q,i)=>isGradedWrong(q)&&!q.figure&&isGeoText(fullQ(q))&&!questions.slice(0,i).some(o=>isGradedWrong(o)&&sameGroup(o,q)));
   if(!todo.length)return;
   const prov=provFor("gen")||provFor("grade");if(!provById(prov))return;
   todo.forEach(q=>q._figPending=true);if(state.result===result)renderResults();
@@ -230,7 +247,7 @@ async function drawFiguresAfter(result,questions){
   await Promise.all([work(),work(),work()]);
 }
 async function addToBook(q,result,silent){
-  if(q._mid)return false;
+  if(q._mid||needsGradingReview(q))return false;
   let image_id=null;
   if(q.page>0){
     if(result.imageIds[q.page]===undefined){
@@ -278,8 +295,8 @@ function annoHtml(src,marks,alt){
     }
     const hb=m.error_box||m.box;if(!hb)continue;
     if(m.error_box&&m.box)parts.push(`<span class="qarea" style="left:${pct(m.box[0])};top:${pct(m.box[1])};width:${pct(m.box[2]-m.box[0])};height:${pct(m.box[3]-m.box[1])}"></span>`);
-    const cls=v==="partial"?"part":"";const low=hb[1]<0.05?" low":"";
-    const label=`第 ${m.no} 题 ${v==="partial"?"半对":v==="blank"?"未作答":"✗"}`;
+    const cls=v==="partial"||v==="review"?"part":"";const low=hb[1]<0.05?" low":"";
+    const label=`第 ${m.no} 题 ${v==="review"?"待核对":v==="partial"?"半对":v==="blank"?"未作答":"✗"}`;
     parts.push(`<button type="button" class="hl ${cls}${low}" data-mi="${m.i}" data-jump="${m.i}" aria-label="${esc(label)}，查看这道题" style="left:${pct(hb[0])};top:${pct(hb[1])};width:${pct(hb[2]-hb[0])};height:${pct(hb[3]-hb[1])}"><span class="tag">${esc(label)}</span></button>`);
   }
   return `<div class="anno"><img src="${src}" alt="${esc(alt||"作业原图")}">${parts.join("")}</div>`;
@@ -439,39 +456,89 @@ function renderResults(){
   const box=$("#results");
   const r=state.result||EXAMPLE;
   const qs=r.questions||[];
-  const ok=qs.filter(q=>q.verdict==="correct").length;
+  const stats=gradingStats(qs),ok=stats.correct;
   const head=`<div class="sheet-head"><div style="min-width:0">
-      <div class="eyebrow">${r.example?'<span class="ex">示例</span>':""}${esc(r.subject||"")} · 共 ${countText(qs,qUnit)} · 错 ${countText(qs.filter(q=>q.verdict!=="correct"),qUnit)}</div>
+      <div class="eyebrow">${r.example?'<span class="ex">示例</span>':""}${esc(r.subject||"")} · 共 ${countText(qs,qUnit)} · 错 ${countText(qs.filter(isGradedWrong),qUnit)}${stats.pending?` · ${stats.pending} 个小问待核对`:""}</div>
       <h2>${esc(r.title)}</h2>${r.summary?`<p class="summary">${mt(r.summary)}</p>`:""}</div>
-      ${qs.length?`<div class="stamp${r.example?"":" stamp-in"}" aria-label="得分 ${ok} / ${qs.length}"><span class="n">${ok}</span><span class="d">/${qs.length}</span></div>`:""}</div>`;
+      ${qs.length?`<div class="stamp${r.example?"":" stamp-in"}" aria-label="已判 ${stats.graded} 个小问中 ${ok} 个正确，另有 ${stats.pending} 个待核对"><span class="n">${ok}</span><span class="d">/${stats.graded}${stats.pending?" 已判":""}</span></div>`:""}</div>`;
   const items=qs.map((q,i)=>{
     const v=vinfo(q.verdict);
     let act="";
     if(!r.example){
       if(q._mid)act=`<span class="added">✓ 已收进错题本 <button class="linkbtn" data-unadd="${i}">移出</button></span>`;
-      else act=`<button class="btn small" data-add="${i}">加入错题本</button>`;
+      else if(!needsGradingReview(q))act=`<button class="btn small" data-add="${i}">加入错题本</button>`;
+      act+=`<button class="btn small" data-qedit="grade:${i}">${q._editing?"取消修改":"核对并修改"}</button>`;
     }
     const prev=qs[i-1];
     const stemLi=q.stem&&!(prev&&prev.group===q.group&&prev.stem===q.stem)?`<li class="q-stem-li">${stemHtml(q.group,q.stem)}</li>`:"";
     return `${stemLi}<li class="q ${v.cls}" id="q-${i}"><div class="mark" aria-hidden="true">${v.mark}</div><div class="q-body">
       <div class="q-meta"><span class="q-no">第 ${esc(q.no)} 题</span><span class="chip ${v.cls}">${v.label}</span>${q.error_type?`<span class="chip">${esc(q.error_type)}</span>`:""}</div>
+      ${needsGradingReview(q)?`<p class="grading-review-note">${esc(q.review_reason||"请对照原图核对后确认。")} 此题尚未计入已判题数，也未自动收入错题本。</p>`:""}
+      ${q.source_pages&&q.source_pages.length>1?`<p class="hint">合并来源：第 ${q.source_pages.map(Number).join("、")} 页</p>`:""}
       ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);const figShown=q.stem&&qs.slice(0,i).some(o=>o.group===q.group&&o.stem===q.stem&&(o.figure||o.figure_box));
         return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figShown?"":figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
       <dl class="ans"><div><dt>作答</dt><dd class="${q.verdict==="correct"?"":"wavy"}">${mt(q.student_answer||"（空）")}</dd></div>
-      ${q.verdict==="correct"?"":hideAns()?`<div><dt>提示</dt><dd>${q.hint?mt(q.hint):`<span class="hint">答案已隐藏</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`}</dl>
-      ${q.explanation&&q.verdict!=="correct"&&!hideAns()?`<p class="expl">${mt(q.explanation)}</p>`:""}
+      ${q.verdict==="correct"||needsGradingReview(q)?"":hideAns()?`<div><dt>提示</dt><dd>${q.hint?mt(q.hint):`<span class="hint">答案已隐藏</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`}</dl>
+      ${q.explanation&&isGradedWrong(q)&&!hideAns()?`<p class="expl">${mt(q.explanation)}</p>`:""}
+      ${q._editing?gradingEditorHtml(q,`grade:${i}`):""}
       <div class="q-foot"><div class="tags">${(q.knowledge_points||[]).map(k=>`<span class="chip">${esc(k)}</span>`).join("")}</div>
         <div class="m-actions" style="align-items:center">${q.page>0&&(q.box||q.error_box)&&(r.pages||[]).length?`<button class="loc" data-loc="${i}">在原图中查看</button>`:""}${act}</div></div>
     </div></li>`}).join("");
   const pagesHtml=(r.pages||[]).filter(p=>p.preview).map(p=>{
     const marks=qs.map((q,i)=>({i,no:q.no,verdict:q.verdict,box:q.box,error_box:q.error_box,page:q.page})).filter(m=>m.page===p.n);
-    const bad=marks.filter(m=>m.verdict!=="correct").length,good=marks.length-bad;
+    const bad=marks.filter(isGradedWrong).length,good=marks.filter(m=>m.verdict==="correct").length,waiting=marks.filter(needsGradingReview).length;
     return `<figure style="margin:0;display:flex;flex-direction:column;gap:6px" id="pg-${p.n}">${annoHtml(p.preview,marks,"第 "+p.n+" 页作业")}
-      <figcaption class="pg-cap">第 ${p.n} 页${marks.length?` · 对 ${good} 题，错 ${bad} 题`:""}</figcaption></figure>`;
+      <figcaption class="pg-cap">第 ${p.n} 页${marks.length?` · 对 ${good} 题，错 ${bad} 题${waiting?`，待核对 ${waiting} 题`:""}`:""}</figcaption></figure>`;
   }).join("");
   const noBoxes=pagesHtml&&!qs.some(q=>q.box||q.error_box);
   const pagesSec=pagesHtml?`<section class="pages-sec"><h3>批改后的原图<span class="hint">${noBoxes?"这个模型没有给出题目位置，只显示原图。换一个识图能力更强的模型可以标出错处。":"红框是错的地方，点一下可以跳到那道题。"}</span></h3>${pagesHtml}</section>`:"";
   const retryBar=!r.example&&r.failed&&r.failed.length?`<div class="notice" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px">有 ${r.failed.length} 页没批成。<button class="btn small" data-retry="1">重批失败的页</button></div>`:"";
-  box.innerHTML=`<article class="panel sheet">${head}${retryBar}${pagesSec}<ol class="qs">${items}</ol></article>`+
+  const quality=(r.qualityNotes||[]).length?`<div class="notice">${r.qualityNotes.map(esc).join("<br>")}</div>`:"";
+  box.innerHTML=`<article class="panel sheet">${head}${retryBar}${quality}${pagesSec}<ol class="qs">${items}</ol></article>`+
     (r.example?`<p class="hint" style="text-align:center">这是一份示例。上传你的作业后，这里会显示真实的批改结果，做错的题会自动收进错题本。</p>`:"");
 }
+
+/* 老师可以修正识别文字和判定；只有明确保存后的结论才用于统计与错题收录。 */
+function gradingEditorHtml(q,key){
+  const fields=[["stem","共用题干",q.stem],["question","题目",q.question],["student_answer","学生作答",q.student_answer],["correct_answer","正确答案",q.correct_answer],["explanation","解析",q.explanation],["hint","给学生的提示",q.hint]];
+  const evidence=q.review_candidates?`<details><summary>查看重拍页的不同识别结果</summary>${q.review_candidates.map(c=>`<p>第 ${Number(c.page)} 页：${esc(c.question)}<br>作答：${esc(c.student_answer)}<br>初判：${esc(vinfo(c.verdict).label)}；答案：${esc(c.correct_answer)}</p>`).join("")}</details>`:"";
+  return `<div class="grading-editor" data-grading-editor="${esc(key)}">${evidence}${fields.map(([name,label,value])=>`<label class="field"><span>${label}</span><textarea name="${name}" rows="2">${esc(value||"")}</textarea></label>`).join("")}
+    <label class="field"><span>核对结论</span><select name="verdict">${["review","correct","partial","wrong","blank"].map(v=>`<option value="${v}" ${v===q.verdict?"selected":""}>${vinfo(v).label}</option>`).join("")}</select></label>
+    <p class="hint">请对照原图确认。${key.startsWith("grade:")?"确认为错题后会收入错题本，改为正确会移出本次已收录的记录。":"确认后会更新这份作业统计；请重新生成全班总结。"}</p>
+    <button class="btn primary small" data-qsave="${esc(key)}">保存并采用</button></div>`;
+}
+function gradingEditTarget(key){
+  const parts=String(key).split(":");
+  if(parts[0]==="grade"){const result=state.result;return result&&{result,q:result.questions[Number(parts[1])],kind:"grade"}}
+  if(parts[0]==="hw"&&hw.detail){const row=hw.detail.rows.find(r=>r.submission&&r.submission.id===parts[1]);const result=row&&row.submission.result;return result&&{result,q:result.questions[Number(parts[2])],kind:"hw",submission:row.submission}}
+  return null;
+}
+document.addEventListener("click",async ev=>{
+  const edit=ev.target.closest("[data-qedit]"),save=ev.target.closest("[data-qsave]");if(!edit&&!save)return;
+  const target=gradingEditTarget((edit||save).dataset[edit?"qedit":"qsave"]);if(!target||!target.q)return;
+  const {q,result,kind}=target;
+  if(edit){q._editing=!q._editing;kind==="grade"?renderResults():renderHw();return}
+  const form=save.closest("[data-grading-editor]"),patch={};
+  for(const name of ["stem","question","student_answer","correct_answer","explanation","hint","verdict"])patch[name]=form.querySelector(`[name="${name}"]`).value.trim();
+  if(!patch.question){toast("请先填写核对后的题目");return}
+  if(isGradedWrong(patch)&&!patch.correct_answer){toast("请填写确认过的正确答案，或保持待核对");return}
+  patch.review_needed=patch.verdict==="review";patch.review_reason=patch.review_needed?(q.review_reason||"等待老师核对"):"";
+  if(patch.verdict==="correct"||patch.verdict==="review")patch.error_type="";
+  save.disabled=true;
+  try{
+    if(kind==="hw"){
+      const updated={...result,questions:result.questions.map(x=>x===q?{...x,...patch,_editing:false}:x)};
+      const s=gradingStats(updated.questions);updated.score={correct:s.correct,total:s.graded,pending:s.pending,recognized:s.total};
+      updated.summary=`共 ${s.total} 个小问，已判 ${s.graded} 个，正确 ${s.correct} 个，错误 ${s.wrong} 个${s.pending?`，待核对 ${s.pending} 个`:""}。`;
+      await api("PUT",`/api/submissions/${target.submission.id}/result`,{result:updated});
+      target.submission.result=updated;hw.detail.assignment.summary=null;hw.detail.assignment.published=false;renderHw();
+    }else{
+      if(q._mid){if(isGradedWrong(patch))await Store.update(q._mid,patch);else{await Store.remove(q._mid);delete q._mid}}
+      Object.assign(q,patch,{_editing:false,reviewed:true});
+      if(isGradedWrong(q)&&!q._mid)await addToBook(q,result,false);
+      const s=gradingStats(result.questions);result.summary=`共 ${s.total} 个小问，已判 ${s.graded} 个，正确 ${s.correct} 个，错误 ${s.wrong} 个${s.pending?`，待核对 ${s.pending} 个`:""}。`;
+      renderResults();
+    }
+    toast("已保存核对结果");
+  }catch(e){save.disabled=false;toast(errText(e,"grade"))}
+});
