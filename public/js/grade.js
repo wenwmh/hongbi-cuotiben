@@ -13,13 +13,13 @@ function gradePrompt(pageDims,text,opts,focus){
   lines.push(`任务：
 1. 逐题识别题目和学生的作答，照原样转写；看不清的地方写“[看不清]”。题号沿用作业上的题号。
 2. 自己独立把每道题做一遍，再判断学生的作答：correct=完全正确，partial=部分正确，wrong=错误，blank=未作答。不要因为学生写了答案就默认它对。
-3. 每道题给出正确答案和简明解析（关键步骤），错题要点明错在哪一步、为什么错。
+3. 做错（含部分正确、未作答）的题给出正确答案和简明解析：只写关键步骤，点明错在哪一步、为什么错，一般不超过 150 字。答对的题 correct_answer 只写最终答案，explanation 填 ""。整份结果要尽量精简，题目多时更要简短，免得输出太长被截断。
 4. 主观题（作文、简答）按要点判断，partial 时说明缺什么。
 ${MATH_RULE}
 ${LEVEL_RULE(opts.grade)}
 
 只输出一个 JSON 对象，不要其他文字，格式：
-{"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 2-3 句，指出主要问题和建议",
+{"subject":"数学","title":"一句话概括这份作业，如：七年级有理数混合运算练习","summary":"整体评语 1-2 句，指出主要问题",
  "questions":[{"no":"1","page":1,"box":[40,120,980,260],"error_box":[620,180,760,240],"question":"完整题目","student_answer":"学生的答案","verdict":"wrong","correct_answer":"正确答案","explanation":"解析与错因","knowledge_points":["有理数乘方"],"error_type":"计算错误","hint":"先检查 $(-3)^2$ 的符号","group":"","stem":""}]}
 page 填题目所在图片的编号（上面给出的编号；纯文字题填 0）。
 一道大题下面分了 (1)(2)、①② 这样的小问时：每个小问单独作为一题输出，no 写完整的小问编号（如“51(1)②”）；question 只写这一小问本身；group 填大题题号（如“51”，作业上没有题号就写“大题1”“大题2”区分）；stem 原样转写大题开头各小问共用的已知条件和说明（不含任何小问），同一道大题每个小问的 stem 都完全一样。小问里又给了新条件（如“（2）如图2，当D在BC延长线上…”）就写进这一小问的 question。独立的普通题目 group 和 stem 都填 ""。
@@ -61,25 +61,54 @@ async function runGrade(retry){
   $("#gradeBtn").disabled=true;$("#stopBtn").hidden=false;setStatus("");
   startLive(L);
   let meta={},idx=0;
+  const applyRes=(j,res)=>{
+    if(!res||typeof res!=="object")return;
+    if(!meta.subject&&res.subject)meta.subject=String(res.subject);
+    if(!meta.title&&res.title)meta.title=String(res.title);
+    if(res.summary&&!meta.summary)meta.summary=String(res.summary);
+    j.items=(Array.isArray(res.questions)?res.questions:[]).filter(q=>q&&q.question);
+    if(j.focus)j.items.forEach(q=>{q.page=j.focus});
+  };
+  /* 问一次 AI。回复被截断（最大输出长度到了）时不算失败：把已经完整写出来的题收下，标记 cut，交给下面接着批 */
+  const askOnce=async(j,extra,prev)=>{
+    const prompt=gradePrompt(j.pages.map(p=>({n:p.n,w:p.w,h:p.h})),j.text,opts,j.pages.length>1?j.focus:0)+(extra||"");
+    j.status="thinking";let last=0;
+    try{
+      const res=await aiStream(prompt,{signal,provider:prov,images:j.pages.length?j.pages.map(p=>p.blob):undefined,
+        onText:({text:t,think})=>{
+          j.think=think;
+          if(t){j.status="writing";const now=Date.now();if(now-last>250){last=now;j.items=prev.concat(extractArrayObjects(t,"questions"))}}
+        }});
+      return {res,cut:false};
+    }catch(e){
+      const saved=e&&e.code==="invalid_json"&&e.raw?extractArrayObjects(e.raw,"questions").filter(q=>q&&q.question):[];
+      if(saved.length)return {res:{questions:saved},cut:true,err:e};
+      throw e;
+    }
+  };
+  const qKey=q=>String(q.no??"").trim()||String(q.question||"").slice(0,30);
   const runJob=async j=>{
     j.status="sending";paintLive(L);
     try{
       for(const p of j.pages){const d=await prepImage(p.blob);p.w=d.w;p.h=d.h}
-      const prompt=gradePrompt(j.pages.map(p=>({n:p.n,w:p.w,h:p.h})),j.text,opts,j.pages.length>1?j.focus:0);
-      j.status="thinking";
-      let last=0;
-      const res=await aiStream(prompt,{signal,provider:prov,images:j.pages.length?j.pages.map(p=>p.blob):undefined,
-        onText:({text:t,think})=>{
-          j.think=think;
-          if(t){j.status="writing";const now=Date.now();if(now-last>250){last=now;j.items=extractArrayObjects(t,"questions")}}
-        }});
-      if(res&&typeof res==="object"){
-        if(!meta.subject&&res.subject)meta.subject=String(res.subject);
-        if(!meta.title&&res.title)meta.title=String(res.title);
-        if(res.summary&&!meta.summary)meta.summary=String(res.summary);
-        j.items=(Array.isArray(res.questions)?res.questions:[]).filter(q=>q&&q.question);
-        if(j.focus)j.items.forEach(q=>{q.page=j.focus});
+      let r=await askOnce(j,"",[]);
+      applyRes(j,r.res);
+      // 被截断了就另开一次接着批：告诉 AI 哪些题已经批完，从下一题接着写，最多再开 3 次
+      const label=j.label;
+      for(let round=1;r.cut&&round<=3;round++){
+        j.label=`${label}（接着批第 ${round} 次）`;paintLive(L);
+        const done=j.items.map(qKey).join("、");
+        try{
+          r=await askOnce(j,`\n\n【接着批】这一页的结果太长，上一次输出到一半被截断了。已经完整批改的题：${done}。请接着把这一页剩下的题批完：从紧跟在这些题后面的那一题开始，按作业上的顺序往下，已经批过的题不要再输出。输出格式和上面完全一样（summary 可以留空）。如果这一页已经没有剩下的题，返回 {"questions":[]}。`,j.items);
+        }catch(e){if(e&&e.code==="cancelled")throw e;r={res:{questions:[]},cut:true,err:e};break}
+        const seen=new Set(j.items.map(qKey));
+        const more=(Array.isArray(r.res.questions)?r.res.questions:[]).filter(q=>q&&q.question&&!seen.has(qKey(q)));
+        if(j.focus)more.forEach(q=>{q.page=j.focus});
+        j.items=j.items.concat(more);
+        if(!more.length)break;
       }
+      j.label=label;
+      if(r.cut){j.partial=true;reportError("grade",`${label} 接着批后结果仍不完整，已保留 ${j.items.length} 题`,r.err)}
       j.status="done";
     }catch(e){
       if(e&&e.code==="cancelled"){j.status="queued";throw e}
@@ -133,7 +162,9 @@ async function runGrade(retry){
     const addedQs=[];
     for(const q of questions.filter(q=>q.verdict!=="correct")){if(await addToBook(q,result,true)){added++;addedQs.push(q)}}
     renderResults();
-    setStatus(result.failNote?`有 ${failedJobs.length} 页没批成（${result.failNote}）。可以点结果上方的“重批失败的页”。`:"",!!result.failNote);
+    const partialNote=jobs.filter(j=>j.partial).map(j=>j.label).join("、");
+    setStatus([result.failNote?`有 ${failedJobs.length} 页没批成（${result.failNote}）。可以点结果上方的“重批失败的页”。`:"",
+      partialNote?`${partialNote}的结果太长被截断了，已保留读出来的题，最后几题可能没有。题目多的话，可以在「设置」里给这个接口填大一点的“最大输出长度”（如 16000）。`:""].filter(Boolean).join(" "),!!(result.failNote||partialNote));
     const sec=Math.round((Date.now()-L.t0)/1000);
     if(added)toast(`批完了，用时 ${sec} 秒。已把 ${countText(addedQs,qUnit).replace(" 题"," 道错题")}收进错题本`,"去看看",()=>go("book"));
     else if(!wrongAll.length)toast(`全对！用时 ${sec} 秒`);

@@ -81,7 +81,7 @@ const Store={
    旧数据里的 5^(2p)、x^2、a_1 这类写法也会转成上标、下标。 */
 const MATH_RULE=`数学式子写成 LaTeX 并放在 $ 符号之间，例如 $25^{p}=5^{2p}=9$、$\\frac{1}{2}(x^2+y^2)$、$\\sqrt{3}$、$\\angle ABC=90^\\circ$、$\\triangle ABC\\cong\\triangle DEF$；每一个式子都必须完整放在 $ 里，\\frac、\\cdot、\\sqrt 这类带反斜杠的写法绝不能出现在 $ 外面；度数写成 $60^\\circ$；中文和普通文字不要放进 $ 里。JSON 字符串里每个反斜杠都要写成两个，例如 "$\\\\frac{1}{2}$"。`;
 /* 解题只用学生这个年级学过的方法：初中题用余弦定理之类的高中知识，答案虽对，学生看不懂也没法照着订正 */
-const LEVEL_RULE=g=>`${g?`学生是${g}学生`:"先根据题目内容判断学生在哪个年级（如初二、高一）"}：正确答案、解析和提示只用这个年级已经学过的知识和方法，写成学生能看懂、能照着订正的样子；不要用超纲的定理和工具（例如初中题不要用余弦定理、正弦定理、建坐标系、向量、导数）。`;
+const LEVEL_RULE=g=>`${g?`学生是${g}学生`:"先根据题目内容判断学生在哪个年级（如初二、高一）"}：正确答案、解析和提示只用这个年级已经学过的知识和方法，写成学生能看懂、能照着订正的样子；不要用超纲的定理和工具（例如初中题不要用余弦定理、正弦定理、建坐标系、向量、导数）。几何题如果题干没有建立平面直角坐标系（没有给出坐标系，也没有给出点的坐标），正确答案、解析和提示一律不能自己建系、设坐标来求解，要用几何方法（全等、相似、勾股定理、三角形和四边形的性质、面积法等）；只有题干本身给了平面直角坐标系，才可以用坐标。`;
 const TEX_CMDS="frac|dfrac|tfrac|sqrt|times|cdot|cdots|ldots|div|pm|mp|leq|le|geq|ge|neq|ne|approx|equiv|cong|sim|angle|triangle|perp|parallel|pi|alpha|beta|gamma|theta|varphi|phi|omega|lambda|mu|sigma|Delta|circ|degree|left|right|text|mathrm|overline|overrightarrow|vec|because|therefore|infty|sum|log|ln|lg|sin|cos|tan|in|notin|cup|cap|subset|Rightarrow|rightarrow|Leftrightarrow|quad|qquad|prime|lt|gt|binom|odot|bot|square|boxed|underline|hat|bar|dot|ddot|exists|forall|emptyset|mathbb|operatorname|begin|end|cases|displaystyle|to|mid|vert|lvert|rvert|lbrace|rbrace|mathbf|iff|implies|neg|bigl|bigr|Big|big";
 const TEX_FIX=new RegExp("(?<!\\\\)\\\\(?=(?:"+TEX_CMDS+")(?![a-zA-Z]))","g");
 /* AI 常把 LaTeX 的反斜杠只写一个，JSON 会把 \f \t \b 当成转义字符吃掉；解析前补成两个 */

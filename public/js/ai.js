@@ -10,7 +10,7 @@ function extractArrayObjects(text,key){
     if(inStr){if(escp)escp=false;else if(c==="\\")escp=true;else if(c==='"')inStr=false;continue}
     if(c==='"'){inStr=true;continue}
     if(c==="{"){if(depth===0)start=k;depth++}
-    else if(c==="}"){depth--;if(depth===0&&start>=0){try{out.push(JSON.parse(fixTexEscapes(text.slice(start,k+1))))}catch(e){}start=-1}}
+    else if(c==="}"){depth--;if(depth===0&&start>=0){const o=tryJson(fixTexEscapes(text.slice(start,k+1)));if(o!==undefined)out.push(o);start=-1}}
     else if(c==="]"&&depth===0)break;
   }
   return out;
@@ -60,7 +60,7 @@ async function aiStream(prompt,o){
     throw {code:"network",message:"和服务器的连接断了，请重试。"};
   }
   if(err)throw {code:"ai",message:err};
-  return parseJsonLoose(text);
+  try{return parseJsonLoose(text)}catch(e){e.raw=text;throw e}
 }
 
 /* ---------------- 批改进度面板 ---------------- */
@@ -100,6 +100,8 @@ function paintLive(L,force){
   olds.forEach((li,i)=>{
     const n=news[i];
     if(li.className!==n.className)li.className=n.className;
+    const ot=li.querySelector(".lj-t").firstChild,nt=n.querySelector(".lj-t").firstChild; // 页名会变（接着批时加上“接着批第 N 次”）
+    if(ot&&nt&&ot.nodeType===3&&nt.nodeType===3&&ot.textContent!==nt.textContent)ot.textContent=nt.textContent;
     const os=li.querySelector(".lj-s"),ns=n.querySelector(".lj-s");if(os.textContent!==ns.textContent)os.textContent=ns.textContent;
     const oq=li.querySelector(".lj-qs"),nq=n.querySelector(".lj-qs");
     if(nq&&!oq){li.querySelector(".lj-t").after(nq)}
@@ -156,7 +158,7 @@ function parseJsonLoose(text){
   if(f){r=tryJson(f[1]);if(r!==undefined)return r}
   const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf("}"),t.lastIndexOf("]"));
   if(a>=0&&b>a){r=tryJson(t.slice(a,b+1));if(r!==undefined)return r}
-  throw {code:"invalid_json",message:"AI 返回的结果格式不对，请重试。反复出现的话，换一个更强的模型，或在设置里调大“最大输出长度”。",detail:t.slice(0,600)};
+  throw {code:"invalid_json",message:"AI 返回的结果格式不对，请重试。反复出现的话，换一个更强的模型，或在设置里调大“最大输出长度”。",detail:`共 ${t.length} 字。开头：${t.slice(0,300)}\n……\n结尾：${t.slice(-900)}`};
 }
 async function aiJsonPlain(prompt,o){
   o=o||{};
