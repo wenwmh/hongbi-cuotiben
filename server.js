@@ -234,6 +234,13 @@ function friendlyAiError(status, msg) {
 function aiErrorMessage(j) {
   return j && (j.error && (j.error.message || j.error.msg || (typeof j.error === "string" ? j.error : "")) || j.message || j.msg);
 }
+// 保留服务商的明确限流状态，供前端减少后续并发；不在这里重试。
+function upstreamError(status, j, fallback) {
+  const e = j && j.error;
+  const limited = status === 429 || [e && e.status, e && e.status_code, e && e.code].some(v => Number(v) === 429) ||
+    [e && e.type, e && e.code].some(v => ["rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(v));
+  return new HttpError(limited ? 429 : 502, friendlyAiError(limited ? 429 : status, aiErrorMessage(j) || fallback));
+}
 const stripThink = (t) => t.replace(/<think>[\s\S]*?<\/think>/gi, "");
 function responseText(p, j) {
   if (!j) return "";
@@ -284,7 +291,23 @@ function thinkParams(p) {
     default: return {};
   }
 }
-const isThinkParamError = (p, raw) => effortLevel(p) !== null && Object.keys(thinkParams(p)).length > 0 && /think|reason|effort|budget/i.test(raw);
+// DeepSeek 默认开启思考；拒绝关闭参数时应报错，不能删掉参数后悄悄恢复高思考。
+const isThinkParamError = (p, raw) => !(thinkKind(p) === "deepseek" && effortLevel(p) === 0) && effortLevel(p) !== null && Object.keys(thinkParams(p)).length > 0 && /think|reason|effort|budget/i.test(raw);
+// 每次请求独立覆盖，不更改账号保存的接口配置。
+function requestProvider(p, b) {
+  const out = Object.assign({}, p);
+  if (b.effort !== undefined) {
+    if (!Number.isInteger(b.effort) || b.effort < 0 || b.effort > 4) throw new HttpError(400, "思考强度须为 0 至 4 的整数");
+    out.effort = b.effort;
+  }
+  if (b.max_tokens !== undefined) {
+    if (!Number.isInteger(b.max_tokens) || b.max_tokens < 128 || b.max_tokens > 32768) throw new HttpError(400, "本次最大输出长度须为 128 至 32768 的整数");
+    out.max_tokens = b.max_tokens;
+  }
+  return out;
+}
+const outputLimited = (j) => !!(j && ((j.choices || []).some(c => c.finish_reason === "length") || j.stop_reason === "max_tokens"));
+const outputLimitError = "本次输出达到长度上限，结果可能不完整，请重试失败页或手动补题。";
 function buildAIRequest(p, prompt, images, stream) {
   const key = decrypt(p.api_key_enc);
   const url = endpointUrl(p);
@@ -305,7 +328,7 @@ function buildAIRequest(p, prompt, images, stream) {
   if (stream) body.stream = true;
   return { url, headers, body };
 }
-async function callAI(p, prompt, images, signal) {
+async function callAI(p, prompt, images, signal, onUsage) {
   const { url, headers, body } = buildAIRequest(p, prompt, images, false);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new Error("timeout")), AI_TIMEOUT);
@@ -325,18 +348,21 @@ async function callAI(p, prompt, images, signal) {
   if ((!r.ok || !j) && /^\s*</.test(raw)) throw htmlPageError(p, r.status);
   if (!r.ok) {
     if (r.status === 400 && isThinkParamError(p, raw)) {
-      return callAI(Object.assign({}, p, { effort: null }), prompt, images, signal);
+      return callAI(Object.assign({}, p, { effort: null }), prompt, images, signal, onUsage);
     }
-    throw new HttpError(502, friendlyAiError(r.status, aiErrorMessage(j) || raw.slice(0, 200)));
+    throw upstreamError(r.status, j, raw.slice(0, 200));
   }
   if (!j) throw new HttpError(502, "AI 接口返回的内容无法解析，请检查接口地址是否正确");
+  if (j.usage && onUsage) onUsage(j.usage);
+  if (outputLimited(j)) throw new HttpError(502, outputLimitError);
   const text = stripThink(responseText(p, j)).trim();
   if (!text) throw new HttpError(502, "AI 没有返回内容，请换个模型或减少内容后重试");
   return text;
 }
-/* 流式调用：边生成边把文字转发给网页（NDJSON：每行一个 {t:"text"|"think"|"done"|"error"}）
+/* 流式调用：边生成边把文字转发给网页（NDJSON：每行一个 {t:"text"|"think"|"usage"|"done"|"error"}）
    返回 true 表示正常生成完；false 表示中途出错（错误已经发给网页了） */
 async function streamAI(p, prompt, images, res, signal) {
+  if (signal && signal.aborted) throw new HttpError(499, "已取消");
   const { url, headers, body } = buildAIRequest(p, prompt, images, true);
   const ctl = new AbortController();
   let idle = setTimeout(() => ctl.abort(new Error("timeout")), AI_TIMEOUT);
@@ -361,11 +387,13 @@ async function streamAI(p, prompt, images, res, signal) {
       return streamAI(Object.assign({}, p, { effort: null }), prompt, images, res, signal);
     }
     if (/^\s*</.test(raw)) throw htmlPageError(p, r.status);
-    if (!r.ok) throw new HttpError(502, friendlyAiError(r.status, aiErrorMessage(j) || raw.slice(0, 200)));
+    if (!r.ok) throw upstreamError(r.status, j, raw.slice(0, 200));
     // 服务商不支持流式、直接返回了完整结果
     const text = stripThink(responseText(p, j));
     if (!text) throw new HttpError(502, "AI 接口返回的内容无法解析，请检查接口地址是否正确");
     res.writeHead(200, ndjson);
+    if (j.usage) res.write(JSON.stringify({ t: "usage", usage: j.usage }) + "\n");
+    if (outputLimited(j)) { res.end(JSON.stringify({ t: "error", message: outputLimitError }) + "\n"); return false; }
     res.write(JSON.stringify({ t: "text", d: text }) + "\n");
     res.end(JSON.stringify({ t: "done" }) + "\n");
     return true;
@@ -373,7 +401,7 @@ async function streamAI(p, prompt, images, res, signal) {
   res.writeHead(200, ndjson);
   const send = (o) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   const st = { thinkN: 0, lastThinkSent: 0 };
-  let buf = "", inThink = false, total = 0, carry = "";
+  let buf = "", inThink = false, total = 0, carry = "", limited = false;
   // 标签可能被拆在两段里（如 "<thi" + "nk>"），末尾像半个标签的部分先留着，等下一段再判断
   const partialTag = (s, tag) => { for (let n = Math.min(tag.length - 1, s.length); n > 0; n--) if (tag.startsWith(s.slice(-n))) return n; return 0; };
   const emitText = (t, final) => {
@@ -401,7 +429,11 @@ async function streamAI(p, prompt, images, res, signal) {
         if (!line.startsWith("data:")) continue;
         const data = line.slice(5).trim(); if (!data || data === "[DONE]") continue;
         let j; try { j = JSON.parse(data); } catch (e) { continue; }
-        if (j.error) throw new HttpError(502, friendlyAiError(Number(j.error.code) || 500, aiErrorMessage(j) || JSON.stringify(j.error)));
+        if (j.error) throw upstreamError(Number(j.error.code) || 500, j, JSON.stringify(j.error));
+        // 最后的用量块可能没有正文；必须先于 delta / choices 的检查转发。
+        const usage = j.usage || (j.message && j.message.usage);
+        if (usage) send({ t: "usage", usage });
+        limited = limited || outputLimited(j) || (j.delta && j.delta.stop_reason === "max_tokens");
         if (p.type === "anthropic") {
           if (j.type === "content_block_delta" && j.delta) {
             if (j.delta.type === "text_delta") emitText(j.delta.text || "");
@@ -418,13 +450,14 @@ async function streamAI(p, prompt, images, res, signal) {
       }
     }
     if (carry) emitText("", true);
+    if (limited) { send({ t: "error", message: outputLimitError }); return false; }
     if (!total) { send({ t: "error", message: "AI 没有返回内容，请换个模型或减少内容后重试" }); return false; }
     send({ t: "done" });
     return true;
   } catch (e) {
     if (ctl.signal.aborted && String(ctl.signal.reason && ctl.signal.reason.message) === "client") { res.destroy(); return false; }
     const msg = e instanceof HttpError ? e.message : (ctl.signal.aborted ? "AI 接口太久没有动静，已停止" : "AI 接口中途断开了，请重试");
-    send({ t: "error", message: msg });
+    send({ t: "error", message: msg, status: e instanceof HttpError ? e.status : 502 });
     return false;
   } finally {
     cleanup();
@@ -464,6 +497,7 @@ function bumpUsage(user, pid, ok) {
 /* ---------------- 前端依赖（首次使用时从镜像下载并缓存） ---------------- */
 const VENDOR_PKGS = {
   "pdfjs": { pkg: "pdfjs-dist", ver: "3.11.174", allow: /^(build\/pdf(\.worker)?\.min\.js|cmaps\/[\w.-]+|standard_fonts\/[\w.-]+)$/ },
+  "pdf-lib": { pkg: "pdf-lib", ver: "1.17.1", allow: /^dist\/pdf-lib\.min\.js$/ },
   "mammoth": { pkg: "mammoth", ver: "1.6.0", allow: /^mammoth\.browser\.min\.js$/ },
   "heic2any": { pkg: "heic2any", ver: "0.0.4", allow: /^dist\/heic2any\.min\.js$/ },
   "katex": { pkg: "katex", ver: "0.16.47", allow: /^dist\/(katex\.min\.(js|css)|fonts\/KaTeX_[\w-]+\.(woff2|woff|ttf))$/ },
@@ -521,6 +555,103 @@ const MAX_AI = 60 * 1024 * 1024;
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp("^" + pattern.replace(/:(\w+)/g, "(?<$1>[\\w-]+)") + "$"), fn });
 
+/* 多路批改共用一条结果流；提交任务立即返回，避免 HTTP/1.1 长连接占满浏览器。 */
+const aiChannels = new Map();
+function closeAIChannel(c) {
+  if (c.closed) return;
+  c.closed = true; aiChannels.delete(c.id); clearInterval(c.heartbeat);
+  c.controller.abort(); c.queue.length = 0; c.seen.clear();
+  if (c.res && !c.res.writableEnded) c.res.end();
+}
+function sendAIChannel(c, event) {
+  if (c.closed || !c.res || c.res.writableEnded) return;
+  if (c.res.destroyed || c.res.writableLength > MAX_AI) { closeAIChannel(c); return; }
+  c.res.write(JSON.stringify(event) + "\n");
+}
+function ownedAIChannel(req, id) {
+  const u = requireTeacher(req), c = aiChannels.get(id);
+  if (!c || c.closed || c.user.id !== u.id) throw new HttpError(404, "批改连接已关闭，请重新开始未完成题");
+  return c;
+}
+function pumpAIChannel(c) {
+  while (!c.closed && c.res && c.active < c.limit && c.queue.length) {
+    const index = c.queue.findIndex(job => job.state.active < job.state.limit);
+    if (index < 0) break;
+    const job = c.queue.splice(index, 1)[0]; c.active++; job.state.active++;
+    // 复用现有模型协议解析，用 job 标识分流；收到完整结束信号后才完成该题请求。
+    void (async () => {
+      let limited = false;
+      const output = {
+        writableEnded: false, writeHead() {},
+        write(chunk) {
+          for (const line of String(chunk).split("\n").filter(Boolean)) {
+            const event = JSON.parse(line);
+            if (event.t === "error" && Number(event.status) === 429 && !limited) {
+              limited = true; job.state.limit = Math.max(1, Math.floor(job.state.limit / 2));
+            }
+            sendAIChannel(c, { ...event, job: job.id });
+          }
+        },
+        end(chunk) { if (chunk) this.write(chunk); this.writableEnded = true; },
+        destroy() { this.writableEnded = true; }
+      };
+      try {
+        bumpUsage(c.user, job.provider.id, await streamAI(job.provider, job.prompt, job.images, output, c.controller.signal));
+      } catch (e) {
+        bumpUsage(c.user, job.provider.id, false);
+        output.write(JSON.stringify({ t: "error", status: e.status || 502, message: e instanceof HttpError ? e.message : "AI 接口中断，请手动重试未完成题" }));
+      } finally {
+        c.active--; job.state.active--; c.bytes -= job.bytes; c.lastUsed = Date.now();
+        sendAIChannel(c, { t: "job_end", job: job.id }); pumpAIChannel(c);
+      }
+    })();
+  }
+}
+setInterval(() => {
+  for (const c of aiChannels.values()) if (!c.active && Date.now() - c.lastUsed > 120000) closeAIChannel(c);
+}, 30000).unref();
+route("POST", "/api/ai/channel", async req => {
+  const u = requireTeacher(req), b = await readBody(req, MAX_JSON);
+  if (!Number.isInteger(b.limit) || b.limit < 1 || b.limit > 26) throw new HttpError(400, "同时批改组数须为1至26");
+  if ([...aiChannels.values()].filter(c => c.user.id === u.id).length >= 3) throw new HttpError(409, "已有多份试卷正在批改，请先停止其中一份");
+  const c = { id: newId("ac"), user: u, limit: b.limit, providers: new Map(), controller: new AbortController(), queue: [], seen: new Set(), active: 0, bytes: 0, lastUsed: Date.now(), closed: false, res: null, heartbeat: null };
+  aiChannels.set(c.id, c); return { id: c.id, provider_routing: true };
+});
+route("GET", "/api/ai/channel/:id/stream", async (req, res, m) => {
+  const c = ownedAIChannel(req, m.id);
+  if (c.res) throw new HttpError(409, "批改连接不能重复打开");
+  c.res = res; c.lastUsed = Date.now();
+  res.on("close", () => closeAIChannel(c));
+  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+  sendAIChannel(c, { t: "ready" });
+  c.heartbeat = setInterval(() => sendAIChannel(c, { t: "ping" }), 15000); c.heartbeat.unref();
+  return null;
+});
+route("POST", "/api/ai/channel/:id/jobs", async (req, res, m) => {
+  const c = ownedAIChannel(req, m.id), b = await readBody(req, MAX_AI);
+  if (c.closed || !c.res) throw new HttpError(409, "请先建立批改结果连接");
+  if (typeof b.id !== "string" || !/^[\w-]{1,80}$/.test(b.id)) throw new HttpError(400, "任务标识无效");
+  if (c.seen.has(b.id)) throw new HttpError(409, "任务已提交，不会重复调用模型");
+  if (c.queue.length >= 26 || c.seen.size >= 1024) throw new HttpError(409, "批改任务过多，请先完成当前任务");
+  const p = db.providers.find(x => x.id === String(b.provider_id || "") && providerVisibleTo(x, c.user));
+  if (!p) throw new HttpError(400, "请先在「设置」里添加并选择一个 AI 接口");
+  const prompt = String(b.prompt || "");
+  if (!prompt) throw new HttpError(400, "内容为空");
+  if (prompt.length > 300000) throw new HttpError(413, "内容太多，请分批");
+  const images = Array.isArray(b.images) ? b.images.slice(0, 20) : [];
+  if (images.some(x => typeof x !== "string")) throw new HttpError(400, "图片格式无效");
+  if (images.length && !p.vision) throw new HttpError(400, `「${p.name}」没有开启识图，请更换支持图片的模型`);
+  const provider = requestProvider(p, b), bytes = prompt.length + images.reduce((n, x) => n + x.length, 0);
+  if (c.bytes + bytes > MAX_AI * 4) throw new HttpError(413, "同时处理的图片过大，请降低同时批改组数");
+  if (!c.providers.has(p.id)) c.providers.set(p.id, { limit: c.limit, active: 0 });
+  c.seen.add(b.id); c.bytes += bytes; c.lastUsed = Date.now();
+  c.queue.push({ id: b.id, provider, prompt, images, bytes, state: c.providers.get(p.id) }); pumpAIChannel(c);
+  return { ok: true };
+});
+route("DELETE", "/api/ai/channel/:id", async (req, res, m) => {
+  closeAIChannel(ownedAIChannel(req, m.id)); return { ok: true };
+});
+
 route("GET", "/api/me", async (req) => {
   const u = currentUser(req);
   return { user: u ? publicUser(u) : null, allowRegister: !!db.settings.allowRegister || !db.users.length, firstUser: !db.users.length };
@@ -576,6 +707,7 @@ route("PUT", "/api/prefs", async (req) => {
   if ("effort" in b) { const n = Number(b.effort); p.effort = Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0; }
   if ("concurrency" in b) p.concurrency = Math.max(1, Math.min(8, Number(b.concurrency) || 3));
   if ("hideAnswers" in b) p.hideAnswers = !!b.hideAnswers;
+  if ("reviewHandwriting" in b) p.reviewHandwriting = !!b.reviewHandwriting;
   save(); return { prefs: p };
 });
 
@@ -619,7 +751,7 @@ route("POST", "/api/ai/stream", async (req, res) => {
   if (images.length && !p.vision) throw new HttpError(400, `「${p.name}」没有开启识图。请换一个支持图片的模型，或在设置里勾选“支持图片”`);
   const ctl = new AbortController();
   res.on("close", () => { if (!res.writableEnded) ctl.abort(); });
-  const pp = Number.isInteger(b.effort) ? Object.assign({}, p, { effort: b.effort }) : p;
+  const pp = requestProvider(p, b);
   try { bumpUsage(u, p.id, await streamAI(pp, prompt, images, res, ctl.signal)); }
   catch (e) { bumpUsage(u, p.id, false); throw e; }
   return null;
@@ -635,10 +767,12 @@ route("POST", "/api/ai/chat", async (req, res) => {
   const ctl = new AbortController();
   res.on("close", () => { if (!res.writableEnded) ctl.abort(); });
   const t0 = Date.now();
+  const pp = requestProvider(p, b);
+  let usage = null;
   try {
-    const text = await callAI(Number.isInteger(b.effort) ? Object.assign({}, p, { effort: b.effort }) : p, prompt, images, ctl.signal);
+    const text = await callAI(pp, prompt, images, ctl.signal, u => { usage = u; });
     bumpUsage(u, p.id, true);
-    return { text, ms: Date.now() - t0 };
+    return { text, ms: Date.now() - t0, usage };
   } catch (e) { bumpUsage(u, p.id, false); throw e; }
 });
 
@@ -659,10 +793,12 @@ route("POST", "/api/log", async (req) => {
 });
 
 // 错题
-const MISTAKE_FIELDS = ["subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint"];
+const MISTAKE_FIELDS = ["reading_review", "exam_id", "exam_question_id", "subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint"];
 function cleanMistake(b) {
   const o = {};
   for (const k of MISTAKE_FIELDS) if (k in b) o[k] = b[k];
+  for (const k of ["exam_id", "exam_question_id"]) if (k in o && (typeof o[k] !== "string" || o[k].length > 80)) throw new HttpError(400, "试卷题目标识无效");
+  if (!!o.exam_id !== !!o.exam_question_id) throw new HttpError(400, "试卷题目标识不完整");
   if (JSON.stringify(o).length > 200000) throw new HttpError(413, "这道题内容太长");
   return o;
 }
@@ -673,9 +809,22 @@ route("GET", "/api/mistakes", async (req) => {
 route("POST", "/api/mistakes", async (req) => {
   const u = requireUser(req); const b = await readBody(req, MAX_JSON * 5);
   const list = Array.isArray(b.items) ? b.items : [b];
-  if (db.mistakes.filter((m) => m.user_id === u.id).length + list.length > 20000) throw new HttpError(400, "错题本已满（2 万题），请先删掉一些");
-  const out = list.map((x) => {
-    const m = Object.assign(cleanMistake(x), { id: /^[\w-]{4,64}$/.test(String(x.id || "")) ? String(x.id) : newId("m"), user_id: u.id });
+  const cleanList = list.map(cleanMistake), seenExamKeys = new Set();
+  const additions = cleanList.filter(x => {
+    if (!x.exam_id) return true;
+    const key = JSON.stringify([x.exam_id, x.exam_question_id]);
+    if (seenExamKeys.has(key)) return false;
+    seenExamKeys.add(key);
+    return !db.mistakes.some(y => y.user_id === u.id && y.exam_id === x.exam_id && y.exam_question_id === x.exam_question_id);
+  }).length;
+  if (db.mistakes.filter((m) => m.user_id === u.id).length + additions > 20000) throw new HttpError(400, "错题本已满（2 万题），请先删掉一些");
+  const out = list.map((x, index) => {
+    const clean = cleanList[index];
+    if (clean.exam_id && clean.exam_question_id) {
+      const existing = db.mistakes.find(y => y.user_id === u.id && y.exam_id === clean.exam_id && y.exam_question_id === clean.exam_question_id);
+      if (existing) { const { user_id, ...pub } = existing; return pub; }
+    }
+    const m = Object.assign(clean, { id: /^[\w-]{4,64}$/.test(String(x.id || "")) ? String(x.id) : newId("m"), user_id: u.id });
     if (!m.created_at) m.created_at = Date.now();
     if (db.mistakes.some((y) => y.id === m.id)) m.id = newId("m");
     db.mistakes.push(m); const { user_id, ...pub } = m; return pub;

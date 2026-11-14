@@ -23,13 +23,18 @@ async function aiStream(prompt,o){
   if(!p)throw {code:"no_provider",message:"还没有可用的 AI 接口。请先到「设置」里添加一个。"};
   const imgs=o.images?[].concat(o.images):[];
   if(imgs.length&&!p.vision)throw {code:"no_vision",message:`「${p.name}」不支持图片。请换一个识图模型，或在设置里勾选“支持图片”。`};
-  const images=[];for(const b of imgs)images.push(await blobToDataUrl(b));
+  const images=[];for(const b of imgs)images.push(await blobToDataUrl(b,o.image));
   if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
   const full=prompt+"\n\n（重要：只输出 JSON 本身，不要任何解释，也不要用 Markdown 代码块包起来。）";
+  const payload={provider_id:p.id,prompt:full,images,effort:Number.isInteger(o.effort)?o.effort:effortLevel(),max_tokens:o.maxTokens};
+  if(o.transport){
+    const text=await o.transport.request(payload,o);
+    try{return parseJsonLoose(text)}catch(e){e.raw=text;throw e}
+  }
   let r;
   try{
     r=await fetch("/api/ai/stream",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({provider_id:p.id,prompt:full,images,effort:effortLevel()}),signal:o.signal});
+      body:JSON.stringify(payload),signal:o.signal});
   }catch(e){
     if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
     throw {code:"network",message:"连不上服务器，请检查网络。"};
@@ -52,15 +57,97 @@ async function aiStream(prompt,o){
         let m;try{m=JSON.parse(line)}catch(e){continue}
         if(m.t==="text"){text+=m.d;o.onText&&o.onText({text,think})}
         else if(m.t==="think"){think=m.n;o.onText&&o.onText({text,think})}
-        else if(m.t==="error")err=m.message;
+        else if(m.t==="usage"){o.onUsage&&o.onUsage(m.usage)}
+        else if(m.t==="error")err={code:"ai",message:m.message,status:m.status};
       }
     }
   }catch(e){
     if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
     throw {code:"network",message:"和服务器的连接断了，请重试。"};
   }
-  if(err)throw {code:"ai",message:err};
+  if(err)throw err;
   try{return parseJsonLoose(text)}catch(e){e.raw=text;throw e}
+}
+
+/* 高并发共用一个结果流，短 POST 仅提交任务；断线不重连、不自动重新付费。 */
+async function aiOpenChannel({limit,signal,multiProvider=false}){
+  const ctl=new AbortController(),pending=new Map();let id="",seq=0,closed=false,reader=null,closeError;
+  let readyResolve,readyReject;
+  const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject});ready.catch(()=>{});
+  const cancelled=()=>({code:"cancelled",message:"已停止。"});
+  const network=()=>({code:"network",message:"批改连接已断开，已完成的结果保留，请手动继续未完成题。"});
+  const close=(error=cancelled())=>{
+    if(closed)return;closed=true;closeError=error;ctl.abort();clearTimeout(startTimer);signal?.removeEventListener("abort",onAbort);
+    if(reader)reader.cancel().catch(()=>{});
+    readyReject(error);
+    for(const job of pending.values()){job.cleanup();job.reject(error)}pending.clear();
+    if(id)fetch("/api/ai/channel/"+id,{method:"DELETE",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:"{}",keepalive:true}).catch(()=>{});
+  };
+  const onAbort=()=>close(cancelled());
+  const startTimer=setTimeout(()=>close({code:"network",message:"建立批改连接超时，请检查本地服务后重试。"}),15000);
+  async function checked(url,options){
+    let r;
+    try{r=await fetch(url,{credentials:"same-origin",...options,signal:ctl.signal})}catch(e){throw closed?closeError:network()}
+    if(!r.ok){
+      let j;try{j=await r.json()}catch(e){}
+      if(r.status===401&&me){me=null;showAuth("登录已过期，请重新登录。")}
+      throw {code:"http",status:r.status,message:r.status===404?"高并发批改需要新版本地服务，请结束当前批改后重启服务并刷新页面。":j?.error||("服务器出错了（"+r.status+"）")};
+    }
+    return r;
+  }
+  const dispatch=m=>{
+    if(m.t==="ready"){readyResolve();return}
+    if(m.t==="ping")return;
+    if(!m.job){if(m.t==="error")close({code:"ai",message:m.message,status:m.status});return}
+    const job=pending.get(m.job);if(!job)return;
+    if(m.t==="text"){job.text+=m.d;job.options.onText?.({text:job.text,think:job.think})}
+    else if(m.t==="think"){job.think=m.n;job.options.onText?.({text:job.text,think:job.think})}
+    else if(m.t==="usage")job.options.onUsage?.(m.usage);
+    else if(m.t==="error")job.error={code:"ai",message:m.message,status:m.status};
+    else if(m.t==="job_end"){
+      pending.delete(m.job);job.cleanup();if(job.error)job.reject(job.error);else job.resolve(job.text);
+    }
+  };
+  signal?.addEventListener("abort",onAbort);
+  try{
+    if(signal?.aborted)throw cancelled();
+    const created=await checked("/api/ai/channel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({limit})});
+    const info=await created.json();id=info.id;if(typeof id!=="string"||!/^[\w-]+$/.test(id))throw network();
+    if(multiProvider&&info.provider_routing!==true)throw {code:"http",status:409,message:"多接口批改需要新版本地服务，请结束当前批改后重启服务并刷新页面。"};
+    if(closed)throw closeError;
+    const response=await checked("/api/ai/channel/"+id+"/stream",{});
+    reader=response.body.getReader();
+    void (async()=>{
+      const dec=new TextDecoder();let buf="";
+      try{
+        while(!closed){
+          const {done,value}=await reader.read();if(done)break;
+          buf+=dec.decode(value,{stream:true});let nl;
+          while((nl=buf.indexOf("\n"))>=0){
+            const line=buf.slice(0,nl).trim();buf=buf.slice(nl+1);if(line)dispatch(JSON.parse(line));
+          }
+        }
+        if(!closed)close(network());
+      }catch(e){if(!closed)close(network())}
+      finally{reader.releaseLock()}
+    })();
+    await ready;if(closed)throw closeError;clearTimeout(startTimer);
+    return {close,request(payload,options={}){
+      if(closed||options.signal?.aborted)return Promise.reject(closed?closeError:cancelled());
+      const jobId="j"+(++seq);
+      return new Promise((resolve,reject)=>{
+        const abort=()=>close(cancelled()),jobSignal=options.signal===signal?null:options.signal,cleanup=()=>jobSignal?.removeEventListener("abort",abort);
+        pending.set(jobId,{resolve,reject,cleanup,options,text:"",think:0,error:null});
+        jobSignal?.addEventListener("abort",abort);
+        void checked("/api/ai/channel/"+id+"/jobs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,id:jobId})}).then(async r=>{
+          let ack;try{ack=await r.json()}catch(e){throw network()}if(ack?.ok!==true)throw network();
+        }).catch(e=>{
+          if(e.code==="network"){close(e);return}
+          const job=pending.get(jobId);if(job){pending.delete(jobId);job.cleanup();job.reject(e)}
+        });
+      });
+    }};
+  }catch(e){close(e);throw e}
 }
 
 /* ---------------- 批改进度面板 ---------------- */
@@ -123,14 +210,23 @@ function startLive(L){
 /* ---------------- AI 调用 ---------------- */
 const dataUrlCache=new WeakMap();
 /* 送给 AI 的图片：统一缩放，并记下尺寸，用来换算 AI 给出的坐标 */
-async function prepImage(blob){
-  if(dataUrlCache.has(blob))return dataUrlCache.get(blob);
-  let src;try{src=await decodeImage(blob)}catch(e){throw {code:"image",message:"有图片读不出来，请换成 JPG 或 PNG 再试。"}}
-  const c=drawScaled(src,2600);
-  const out={url:c.toDataURL("image/jpeg",.92),w:c.width,h:c.height};
-  dataUrlCache.set(blob,out);return out;
+async function prepImage(blob,options={}){
+  options=options||{};
+  const maxDim=Number.isInteger(options.maxDim)&&options.maxDim>=800&&options.maxDim<=4000?options.maxDim:2600;
+  const quality=typeof options.quality==='number'&&options.quality>=.5&&options.quality<=1?options.quality:.92;
+  const key=maxDim+":"+quality;
+  let cache=dataUrlCache.get(blob);if(cache&&cache.has(key))return cache.get(key);
+  if(!cache){cache=new Map();dataUrlCache.set(blob,cache)}
+  // 缓存按用途尺寸隔离；只生成发送副本，不替换原卷 Blob。
+  const pending=(async()=>{
+    let src;try{src=await decodeImage(blob)}catch(e){throw {code:"image",message:"有图片读不出来，请换成 JPG 或 PNG 再试。"}}
+    try{const c=drawScaled(src,maxDim);return {url:c.toDataURL("image/jpeg",quality),w:c.width,h:c.height}}
+    finally{if(typeof src.close==='function')src.close()}
+  })();
+  cache.set(key,pending);
+  try{return await pending}catch(e){cache.delete(key);throw e}
 }
-async function blobToDataUrl(blob){return (await prepImage(blob)).url}
+async function blobToDataUrl(blob,options){return (await prepImage(blob,options)).url}
 /* 把 AI 给的框换算成 0–1 的比例；支持像素坐标、0–1000 归一化坐标和 0–1 比例 */
 function normBox(b,w,h){
   if(!Array.isArray(b)||b.length<4)return null;
@@ -166,13 +262,13 @@ async function aiJsonPlain(prompt,o){
   if(!p)throw {code:"no_provider",message:"还没有可用的 AI 接口。请先到「设置」里添加一个。"};
   const imgs=o.images?[].concat(o.images):[];
   if(imgs.length&&!p.vision)throw {code:"no_vision",message:`「${p.name}」不支持图片。请换一个识图模型，或在设置里勾选“支持图片”。`};
-  const images=[];for(const b of imgs)images.push(await blobToDataUrl(b));
+  const images=[];for(const b of imgs)images.push(await blobToDataUrl(b,o.image));
   if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
   const full=prompt+"\n\n（重要：只输出 JSON 本身，不要任何解释，也不要用 Markdown 代码块包起来。）";
   let r;
   try{
     r=await fetch("/api/ai/chat",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({provider_id:p.id,prompt:full,images,effort:effortLevel()}),signal:o.signal});
+      body:JSON.stringify({provider_id:p.id,prompt:full,images,effort:Number.isInteger(o.effort)?o.effort:effortLevel(),max_tokens:o.maxTokens}),signal:o.signal});
   }catch(e){
     if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
     throw {code:"network",message:"连不上服务器，请检查网络。"};
@@ -182,6 +278,7 @@ async function aiJsonPlain(prompt,o){
     if(r.status===401&&me){me=null;showAuth("登录已过期，请重新登录。")}
     throw {code:"http",status:r.status,message:(j&&j.error)||("服务器出错了（"+r.status+"）")};
   }
+  if(j&&j.usage&&o.onUsage)o.onUsage(j.usage);
   return parseJsonLoose(j&&j.text);
 }
 function hasAI(){return providers.length>0}

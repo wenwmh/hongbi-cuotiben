@@ -9,6 +9,7 @@ function render(){
   showTab();setTimeout(showTab,60);
   $("#view-grade").hidden=state.view!=="grade";$("#view-book").hidden=state.view!=="book";$("#view-class").hidden=state.view!=="class";
   $("#view-settings").hidden=state.view!=="settings";$("#view-fix").hidden=state.view!=="fix";$("#view-hw").hidden=state.view!=="hw";
+  $("#view-exam").hidden=state.view!=="exam";
   if(me)$("#userBox").innerHTML=`<button class="userbtn" data-goto="settings" title="账号与设置">${esc(me.username)}</button>`;
   if(!state.grading){const no=!hasAI();$("#gradeBtn").disabled=no;
     if(no)setStatus("还没有可用的 AI 接口。请先到「设置」里添加一个。",true);else if(/还没有可用的 AI 接口/.test($("#gradeStatus").textContent))setStatus("")}
@@ -18,11 +19,12 @@ function render(){
   if(state.view==="class")renderClass();
   if(state.view==="fix")renderFix();
   if(state.view==="hw"){if(!hw.loaded)hwLoad();else renderHw()}
+  if(state.view==="exam")renderExam();
 }
 
 /* ---------------- events ---------------- */
 $$(".tab").forEach(t=>t.addEventListener("click",()=>go(t.dataset.view)));
-window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(["grade","hw","book","class","fix","settings"].includes(h)){state.view=h;render()}});
+window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(["grade","exam","hw","book","class","fix","settings"].includes(h)){state.view=h;render()}});
 const fi=$("#fileInput");fi.addEventListener("change",()=>{addFiles(fi.files);fi.value=""});
 const drop=$("#drop");
 ["dragenter","dragover"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add("over")}));
@@ -180,6 +182,7 @@ async function savePref(patch){
 document.addEventListener("change",ev=>{
   const sel=ev.target.closest(".prov-select");
   if(sel){savePref({[sel.dataset.role+"Provider"]:sel.value});return}
+  if(ev.target.id==="prefReviewHandwriting")savePref({reviewHandwriting:ev.target.checked});
   if(ev.target.id==="prefConc")savePref({concurrency:Number(ev.target.value)});
   if(ev.target.id==="prefHideAns")savePref({hideAnswers:ev.target.checked}).then(renderResults); // 批改结果不随 render() 重画，这里单独刷新
   if(ev.target.id==="allowReg")api("PUT","/api/admin/settings",{allowRegister:ev.target.checked}).then(()=>toast(ev.target.checked?"已允许注册":"已关闭注册")).catch(e=>toast(e.message));
@@ -198,6 +201,7 @@ function renderSettings(){
   fillProvSelects();
   $("#prefConc").value=String((me.prefs&&me.prefs.concurrency)||3);
   $("#prefHideAns").checked=!!(me.prefs&&me.prefs.hideAnswers);
+  $("#prefReviewHandwriting").checked=!(me.prefs&&me.prefs.reviewHandwriting===false);
   $("#meName").textContent=me.username;$("#meAdmin").textContent=me.is_admin?"（管理员）":"";
   $("#adminSec").hidden=!me.is_admin;
 }
@@ -304,12 +308,13 @@ async function enterApp(u){
   me=u;
   document.body.classList.remove("guest");$("#authView").hidden=true;
   await loadProviders();
+  await examRestore(u.id);
   render();renderClass();
   if(state.view==="settings"&&me.is_admin)loadAdmin();
   Store.init().then(restoreBatch);
 }
 async function boot(){
-  {const h=location.hash.slice(1);if(["hw","book","class","fix","settings"].includes(h))state.view=h}
+  {const h=location.hash.slice(1);if(["exam","hw","book","class","fix","settings"].includes(h))state.view=h}
   let j;
   try{j=await api("GET","/api/me")}catch(e){authInfo={};showAuth(e.message);return}
   authInfo=j;

@@ -110,7 +110,7 @@ function hwRowHtml(a,r){
       ${x.result?`${x.result.partial?`<p class="status err">这份有页面结果太长被截断，最后几题可能没批到。</p>`:""}${x.result.summary?`<p>${mt(x.result.summary)}</p>`:""}
         <ol class="qs hw-qs">${(x.result.questions||[]).map((q,i)=>`<li class="q ${vinfo(q.verdict).cls}"><div class="mark" aria-hidden="true">${vinfo(q.verdict).mark}</div><div class="q-body">
           <div class="q-meta"><span class="q-no">第 ${esc(q.no)} 题</span><span class="chip ${vinfo(q.verdict).cls}">${VNAME[q.verdict]||q.verdict}</span>${q.error_type?`<span class="chip">${esc(q.error_type)}</span>`:""}</div>
-          <p class="q-text">${mt(q.question)}</p>
+          <p class="q-text">${mt(q.question)}</p>${graphChoiceHtml(q)}
           ${needsGradingReview(q)?`<p class="grading-review-note">${esc(q.review_reason||"请对照学生原图核对。")} 核对完成后再发布。</p>`:""}
           <dl class="ans"><div><dt>作答</dt><dd>${mt(q.student_answer||"（空）")}</dd></div>${isGradedWrong(q)?`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`:""}</dl>
           ${isGradedWrong(q)&&q.explanation?`<p class="expl">${mt(q.explanation)}</p>`:""}
@@ -151,7 +151,7 @@ async function hwGradeOne(a,x,prov,signal){
   }
   const reconciled=reconcileGrading(out.map(q=>({...q,no:String(q.no??"").trim()||"?",page:Number(q.page)||0,question:String(q.question),student_answer:String(q.student_answer??""),
     verdict:VERDICT[q.verdict]?q.verdict:"review",correct_answer:String(q.correct_answer??""),explanation:String(q.explanation??""),hint:String(q.hint??""),
-    error_type:String(q.error_type??""),knowledge_points:strArr(q.knowledge_points),group:String(q.group??""),stem:String(q.stem??"")})),opts);
+    graph_check:q.graph_check||null,reading_review:q.reading_review||null,error_type:String(q.error_type??""),knowledge_points:strArr(q.knowledge_points),group:String(q.group??""),stem:String(q.stem??"")})),opts);
   const questions=reconciled.questions,s=gradingStats(questions);
   return {questions,summary:s.pending?`${s.pending} 个小问待老师核对。`:(meta&&meta.summary)||"",score:{correct:s.correct,total:s.graded,pending:s.pending,recognized:s.total},qualityNotes:reconciled.notes,partial,graded_by:prov};
 }

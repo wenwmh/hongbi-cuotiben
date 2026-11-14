@@ -6,6 +6,7 @@ const GRADING_READ_RULES=`【读题与核对规则】
 - 逐项复看正负号、加减号、指数、分母、不等号、括号和图形字母；保留原题符号，不能把看起来更合理的式子当成原式。
 - 选择或填空题中的①②③④若是待判断的结论，不是多个作答小问，整道题输出一条；每一个结论都分别验证后再决定正确结论集合和选项，不能只验证某个选项就停下。
 - 几何题逐一检查题设、图形位置和每步推理，不能按示意图外观假定等长、垂直、平行；答案须满足全部已知条件。
+- 直线图象选择题必须分别读取 A、B、C、D 四幅图的上升/下降方向及与 y 轴的交点正负，保留字母与图形对应关系。先推导目标图形特征，再逐项比较，不能只推导出特征就凭印象填写字母。选项未齐、字母不清或比较不一致时填 review。
 - 绘图题先读要求，再检查学生实际画的点和线：坐标轴、象限、格点位置、对称方向、指定直线都要逐一对上。即使你知道正确画法，也不能据此声称学生画对了。
 - 手写答案存在涂改时，只采用能清楚确认的最终作答；字母、数字或图线确实分辨不清时，verdict 填 review、review_needed 填 true，review_reason 说明具体疑点。没有把握的数学结论也填 review，不能强判对错。明确写错、画错的仍据实判错。
 - blank 只用于确认整个作答区域都没有作答；题目跨页、条件缺失、识别失败都不能记为未作答。`;
@@ -34,6 +35,7 @@ ${LEVEL_RULE(opts.grade)}
 page 填题目所在图片的编号（上面给出的编号；纯文字题填 0）。
 一道大题下面有 (1)(2) 或确实要求分别作答的①②小问时，每个小问单独输出，no 写完整编号（如“51(1)②”）。判断正确结论数量题里的①②不拆成小问。question 只写这一小问；group 填大题题号；stem 原样转写各小问共用的已知条件（不含小问），同一大题保持一致。小问另给的新条件写进 question。独立普通题的 group 和 stem 填 ""。
 ${BOX_RULES}
+若本题是一次函数/直线的图象选择题，还必须输出 graph_check：{"type":"line","expected":{"slope":"positive|negative|zero|uncertain","y_intercept":"positive|negative|zero|uncertain"},"options":[{"label":"A","slope":"positive|negative|zero|uncertain","y_intercept":"positive|negative|zero|uncertain","page":1,"box":[左,上,右,下]}]}。options 必须逐一列出 A、B、C、D；box 包括选项字母和整幅小图，采用对应整页图片的 0-1000 归一化坐标（与上面题目 box 的像素坐标不同）。没有看到的选项不能编造。correct_answer 的字母必须与这些记录一致。非此类题 graph_check 留空。
 error_type 从以下选一个：概念不清、计算错误、审题错误、方法错误、书写规范、知识遗漏、未作答；答对和待核对的题填 ""。待核对题 review_needed=true，review_reason 写明待核对的符号、作答或推理；未确认的正确答案不要编造，correct_answer、explanation、hint 可留空。
 knowledge_points 写 1-3 个具体知识点。
 hint 给做错（含部分正确、未作答）的题写一句启发提示：点出该回头检查哪一步、该用什么定理或思路，引导学生自己改对；绝不能写出答案、关键结果或完整步骤。答对的题 hint 填 ""。
@@ -71,6 +73,7 @@ async function gradeFocusPage({pages,focus,text,opts,prov,signal,references=[]})
   }
   if(r.cut)reportError("grade",`班级作业第 ${focus||1} 页接着批后结果仍不完整，已保留 ${items.length} 题`,r.err);
   if(focus)items.forEach(q=>{q.page=focus});
+  if(typeof HandwritingReview!=="undefined")for(let i=0;i<items.length;i++)items[i]=await HandwritingReview.verify({q:items[i],pages,provider:prov,signal,opts,references});
   return {questions:items.map(normalizeGradingQuestion),meta,partial:r.cut};
 }
 
@@ -152,7 +155,11 @@ async function runGrade(retry){
       }
       j.label=label;
       if(r.cut){j.partial=true;reportError("grade",`${label} 接着批后结果仍不完整，已保留 ${j.items.length} 题`,r.err)}
-      j.status="done";
+      if(typeof HandwritingReview!=="undefined")for(let i=0;i<j.items.length;i++){
+        if(HandwritingReview.shouldReview(j.items[i])){j.label=`${label}（复核手写符号）`;paintLive(L)}
+        j.items[i]=await HandwritingReview.verify({q:j.items[i],pages:j.pages,provider:prov,signal,opts});
+      }
+      j.label=label;j.status="done";
     }catch(e){
       if(e&&e.code==="cancelled"){j.status="queued";throw e}
       j.status="error";j.err=errText(e,"grade");
@@ -174,7 +181,7 @@ async function runGrade(retry){
       verdict:VERDICT[q.verdict]?q.verdict:"review",explanation:String(q.explanation??""),
       knowledge_points:strArr(q.knowledge_points),error_type:String(q.error_type??""),
       group:String(q.group??"").trim().slice(0,40),stem:String(q.stem??"").trim().slice(0,6000),hint:String(q.hint??"").trim().slice(0,600),
-      review_needed:q.review_needed,review_reason:String(q.review_reason??"").slice(0,800)}));
+      graph_check:q.graph_check||null,reading_review:q.reading_review||null,answer_box:q.answer_box||null,review_needed:q.review_needed,review_reason:String(q.review_reason??"").slice(0,800)}));
     const reconciled=reconcileGrading([...(merging?state.result.questions:[]),...normalized],opts),questions=reconciled.questions;
     /* 几页同时批时，同一道大题的小问来自不同任务，AI 起的大题号可能不一样：按题干开头对齐成同一道大题 */
     const stemKey=t=>gradingText(t).slice(0,6000);
@@ -258,7 +265,7 @@ async function addToBook(q,result,silent){
   }
   const pg=result.pages.find(p=>p.n===q.page);
   const m={id:newId("m"),subject:result.subject,grade:result.grade||"",source:result.title,no:q.no,
-    question:q.question,student_answer:q.student_answer,correct_answer:q.correct_answer,explanation:q.explanation,
+    reading_review:q.reading_review||null,question:q.question,student_answer:q.student_answer,correct_answer:q.correct_answer,explanation:q.explanation,
     verdict:q.verdict,knowledge_points:q.knowledge_points,error_type:q.error_type||(q.verdict==="blank"?"未作答":""),
     image_id,box:image_id?q.box||null:null,error_box:image_id?q.error_box||null:null,img_ar:image_id&&pg?pg.ar||null:null,figure_box:image_id?q.figure_box||null:null,figure:q.figure||null,created_at:Date.now(),mastered:false,similar:[],
     group_id:q.group?`g${result.created_at}-${q.group}`:"",group_no:q.group||"",stem:q.stem||"",hint:q.hint||""};
@@ -474,6 +481,8 @@ function renderResults(){
     return `${stemLi}<li class="q ${v.cls}" id="q-${i}"><div class="mark" aria-hidden="true">${v.mark}</div><div class="q-body">
       <div class="q-meta"><span class="q-no">第 ${esc(q.no)} 题</span><span class="chip ${v.cls}">${v.label}</span>${q.error_type?`<span class="chip">${esc(q.error_type)}</span>`:""}</div>
       ${needsGradingReview(q)?`<p class="grading-review-note">${esc(q.review_reason||"请对照原图核对后确认。")} 此题尚未计入已判题数，也未自动收入错题本。</p>`:""}
+      ${graphChoiceHtml(q)}
+      ${q.reading_review?`<p class="hint">${q.reading_review.status==="corrected"?"已局部复读手写作答，并重新批改。":q.reading_review.status==="confirmed"?"手写符号已局部复读确认。":"手写复读尚有疑点，请核对原图。"}</p>`:""}
       ${q.source_pages&&q.source_pages.length>1?`<p class="hint">合并来源：第 ${q.source_pages.map(Number).join("、")} 页</p>`:""}
       ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);const figShown=q.stem&&qs.slice(0,i).some(o=>o.group===q.group&&o.stem===q.stem&&(o.figure||o.figure_box));
         return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figShown?"":figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
@@ -501,8 +510,9 @@ function renderResults(){
 /* 老师可以修正识别文字和判定；只有明确保存后的结论才用于统计与错题收录。 */
 function gradingEditorHtml(q,key){
   const fields=[["stem","共用题干",q.stem],["question","题目",q.question],["student_answer","学生作答",q.student_answer],["correct_answer","正确答案",q.correct_answer],["explanation","解析",q.explanation],["hint","给学生的提示",q.hint]];
+  const reading=q.reading_review?`<details><summary>查看手写复读记录</summary><p>首次识别：${esc(q.reading_review.first_answer)}<br>独立复读：${esc(q.reading_review.second_answer)}</p></details>`:"";
   const evidence=q.review_candidates?`<details><summary>查看重拍页的不同识别结果</summary>${q.review_candidates.map(c=>`<p>第 ${Number(c.page)} 页：${esc(c.question)}<br>作答：${esc(c.student_answer)}<br>初判：${esc(vinfo(c.verdict).label)}；答案：${esc(c.correct_answer)}</p>`).join("")}</details>`:"";
-  return `<div class="grading-editor" data-grading-editor="${esc(key)}">${evidence}${fields.map(([name,label,value])=>`<label class="field"><span>${label}</span><textarea name="${name}" rows="2">${esc(value||"")}</textarea></label>`).join("")}
+  return `<div class="grading-editor" data-grading-editor="${esc(key)}">${reading}${evidence}${fields.map(([name,label,value])=>`<label class="field"><span>${label}</span><textarea name="${name}" rows="2">${esc(value||"")}</textarea></label>`).join("")}
     <label class="field"><span>核对结论</span><select name="verdict">${["review","correct","partial","wrong","blank"].map(v=>`<option value="${v}" ${v===q.verdict?"selected":""}>${vinfo(v).label}</option>`).join("")}</select></label>
     <p class="hint">请对照原图确认。${key.startsWith("grade:")?"确认为错题后会收入错题本，改为正确会移出本次已收录的记录。":"确认后会更新这份作业统计；请重新生成全班总结。"}</p>
     <button class="btn primary small" data-qsave="${esc(key)}">保存并采用</button></div>`;
