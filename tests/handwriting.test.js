@@ -27,6 +27,15 @@ test('复读确认原识别时保留真实错题并修正作答位置',async()=>
  let calls=0;const r=await H.verify(options({ask:async()=>{calls++;return reading({student_answer:first})}}));
  assert.equal(calls,1);assert.equal(r.verdict,'wrong');assert.equal(r.reading_review.status,'confirmed');assert.deepEqual(r.error_box,[.29,.67,.6,.71]);
 });
+test('手动重新识别绕过旧复核与自动复核开关，相同作答也重新判定并替换旧报告',async()=>{
+ const q={...item(),verdict:'review',review_needed:true,reading_review:{status:'failed'},report:{old:true}},calls=[];
+ const r=await H.verify(options({q,force:true,opts:{reviewHandwriting:false},ask:async(prompt,opt)=>{
+  calls.push({prompt,opt});return calls.length===1?reading({student_answer:first}):{questions:[{no:q.no,student_answer:first,correct_answer:first,verdict:'correct',report:{fresh:true}}]};
+ }}));
+ assert.equal(calls.length,2);assert.ok(!calls[0].prompt.includes(first));assert.ok(!calls[0].prompt.includes(second));
+ assert.equal(calls[0].opt.effort,1);assert.equal(calls[1].opt.effort,3);assert.equal(r.verdict,'correct');assert.equal(r.review_needed,false);
+ assert.deepEqual(r.report,{fresh:true});assert.equal(q.verdict,'review');assert.equal(q.reading_review.status,'failed');
+});
 test('符号含糊、题号或位置未确认时待核对，不凭正确答案改字',async()=>{
  for(const raw of [reading({legibility:'uncertain',ambiguities:['+ 或 -']}),reading({ambiguities:['有涂改']}),reading({answer_box:null}),reading({no:'16(1)'})]){
   let calls=0;const r=await H.verify(options({ask:async()=>{calls++;return raw}}));assert.equal(r.verdict,'review');assert.equal(calls,1);assert.equal(r.error_box,null);

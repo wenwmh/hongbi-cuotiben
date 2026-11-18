@@ -45,24 +45,32 @@ function downloadFile(name,data){
 
 /* ---------------- 错题存储（服务器） ---------------- */
 const Store={
-  mistakes:[],loaded:false,error:null,
+  mistakes:[],collections:[],collectionsError:"",loaded:false,error:null,revision:0,
   async init(){
-    try{const j=await api("GET","/api/mistakes");this.mistakes=j.mistakes||[];this.error=null}
+    const owner=me?.id;
+    const [mistakes,collections]=await Promise.allSettled([api("GET","/api/mistakes"),api("GET","/api/book/collections")]);
+    if(me?.id!==owner)return;
+    if(collections.status==="fulfilled"){this.collections=collections.value.collections||[];this.collectionsError=""}else{this.collections=[];this.collectionsError="专题暂时未加载，请刷新重试。"}
+    try{if(mistakes.status==="rejected")throw mistakes.reason;const j=mistakes.value;this.mistakes=j.mistakes||[];this.error=null}
     catch(e){this.error=e.message}
-    this.loaded=true;render();
+    this.loaded=true;this.revision++;render();
   },
   async add(m){
     const j=await api("POST","/api/mistakes",m);const x=j.items[0];m.id=x.id;
-    this.mistakes.unshift(x);render();return x;
+    this.mistakes.unshift(x);this.revision++;render();return x;
   },
   async update(id,patch){
     await api("PATCH","/api/mistakes/"+encodeURIComponent(id),patch);
-    const m=this.mistakes.find(x=>x.id===id);if(m)Object.assign(m,patch);render();
+    const m=this.mistakes.find(x=>x.id===id);if(m)Object.assign(m,patch);this.revision++;render();
   },
   async remove(id){
     await api("DELETE","/api/mistakes/"+encodeURIComponent(id));
-    this.mistakes=this.mistakes.filter(x=>x.id!==id);render();
+    this.mistakes=this.mistakes.filter(x=>x.id!==id);this.revision++;render();
   },
+  async createCollection(name){const owner=me?.id,r=await api("POST","/api/book/collections",{name});if(me?.id!==owner)throw Error("账号已切换，请在当前账号重新操作");this.collections.push(r.collection);render();return r.collection},
+  async renameCollection(id,name){const owner=me?.id,r=await api("PATCH","/api/book/collections/"+encodeURIComponent(id),{name});if(me?.id!==owner)throw Error("账号已切换，请重新操作");const c=this.collections.find(c=>c.id===id);if(c)Object.assign(c,r.collection);render()},
+  async removeCollection(id){const owner=me?.id;await api("DELETE","/api/book/collections/"+encodeURIComponent(id));if(me?.id!==owner)throw Error("账号已切换，请重新操作");this.collections=this.collections.filter(c=>c.id!==id);for(const m of this.mistakes)if(m.book_collection_ids)m.book_collection_ids=m.book_collection_ids.filter(x=>x!==id);this.revision++;render()},
+  async organize(ids,patch){const owner=me?.id,r=await api("PATCH","/api/book/organize",{ids,...patch});if(me?.id!==owner)throw Error("账号已切换，请重新操作");const byId=new Map(this.mistakes.map(m=>[m.id,m]));for(const x of r.items){const m=byId.get(x.id);if(m)Object.assign(m,x)}this.revision++;render()},
   async saveImage(dataUrl){try{return (await api("POST","/api/images",{data:dataUrl})).id}catch(e){return null}},
   imageUrl(id){return "/api/images/"+encodeURIComponent(id)},
   async getImage(id){

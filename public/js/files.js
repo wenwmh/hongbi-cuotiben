@@ -1,14 +1,19 @@
 /* 上传文件：图片 / PDF / Word / HEIC 解析 */
 "use strict";
 /* ---------------- files ---------------- */
-function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement("script");s.src=src;s.onload=res;s.onerror=()=>rej(new Error("load "+src));document.head.appendChild(s)})}
+function loadScript(src){return new Promise((res,rej)=>{
+  const s=document.createElement("script"),label=src.includes('/pdfjs/')?'PDF 读取':src.includes('/mammoth/')?'Word 读取':src.includes('/heic2any/')?'HEIC 图片读取':src.includes('/pdf-lib/')?'PDF 导出':'文件处理';
+  const fail=timeout=>{clearTimeout(timer);s.onload=s.onerror=null;s.remove?.();rej(Object.assign(new Error(label+(timeout?'组件加载超时，请稍后重新选择文件或重试操作。':'组件未加载成功，请检查网络后重新选择文件或重试操作。')),{code:'component_load'}))};
+  const timer=setTimeout(()=>fail(true),30000);
+  s.src=src;s.onload=()=>{clearTimeout(timer);s.onload=s.onerror=null;res()};s.onerror=()=>fail(false);document.head.appendChild(s);
+})}
 let pdfReady=null,mammothReady=null;
 function ensurePdf(){if(!pdfReady)pdfReady=(async()=>{
   await loadScript("/vendor/pdfjs/build/pdf.min.js");
   window.pdfjsLib.GlobalWorkerOptions.workerSrc="/vendor/pdfjs/build/pdf.worker.min.js";
-})();return pdfReady}
+})().catch(e=>{pdfReady=null;throw e});return pdfReady}
 let heicReady=null;
-function ensureHeic(){if(!heicReady)heicReady=loadScript("/vendor/heic2any/dist/heic2any.min.js");return heicReady}
+function ensureHeic(){if(!heicReady)heicReady=loadScript("/vendor/heic2any/dist/heic2any.min.js").catch(e=>{heicReady=null;throw e});return heicReady}
 const isHeic=f=>/^image\/hei[cf]/i.test(f.type||"")||/\.(heic|heif)$/i.test(f.name||"");
 async function heicToJpeg(f){
   try{const bmp=await decodeImage(f);return await toBlob(drawScaled(bmp,2600),"image/jpeg",.9)}catch(e){}
@@ -18,7 +23,7 @@ async function heicToJpeg(f){
   if(!out)throw new Error("decode");
   return out;
 }
-function ensureMammoth(){if(!mammothReady)mammothReady=loadScript("/vendor/mammoth/mammoth.browser.min.js");return mammothReady}
+function ensureMammoth(){if(!mammothReady)mammothReady=loadScript("/vendor/mammoth/mammoth.browser.min.js").catch(e=>{mammothReady=null;throw e});return mammothReady}
 
 async function decodeImage(file){
   if(window.createImageBitmap){try{return await createImageBitmap(file,{imageOrientation:"from-image"})}catch(e){}}

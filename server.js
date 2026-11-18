@@ -73,7 +73,7 @@ const newId = (p) => p + Date.now().toString(36) + crypto.randomBytes(4).toStrin
 
 /* ---------------- 数据存储（JSON 文件，原子写入） ---------------- */
 const DBFILE = path.join(DATA, "db.json");
-let db = { settings: { allowRegister: true }, users: [], sessions: {}, providers: [], mistakes: [], batches: [], images: {}, usage: {}, classes: [], assignments: [], submissions: [] };
+let db = { settings: { allowRegister: true }, users: [], sessions: {}, providers: [], mistakes: [], batches: [], images: {}, usage: {}, classes: [], assignments: [], submissions: [], book_collections: [], exam_templates: [] };
 if (fs.existsSync(DBFILE)) {
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(DBFILE, "utf8"))); }
   catch (e) { console.error("数据文件损坏：" + DBFILE + "，请从 db.json.bak 恢复"); process.exit(1); }
@@ -251,7 +251,8 @@ function responseText(p, j) {
 function fetchFailure(ctl, e) {
   if (ctl.signal.aborted && String(ctl.signal.reason && ctl.signal.reason.message) === "timeout") return new HttpError(504, "AI 接口超时没有响应");
   if (ctl.signal.aborted) return new HttpError(499, "已取消");
-  const c = e && e.cause && (e.cause.code || e.cause.message);
+  const c = e && (e.cause && e.cause.code || e.code || e.cause && e.cause.message);
+  if (/^(?:ERR_HTTP2_|UND_ERR_(?:INFO|SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|CLOSED)$)/.test(c || "")) return new HttpError(502, "AI 接口连接中断（" + c + "），本次未完成；请稍后手动重试失败题。");
   return new HttpError(502, "连不上 AI 接口（" + (c || "网络错误") + "），请检查接口地址和网络");
 }
 const htmlPageError = (p, status) => new HttpError(502, `接口地址不对：「${p.base_url}」返回的是一个网页（状态 ${status}），不是 AI 接口。请填服务商文档里写的 API 地址，不要填控制台或官网的网址。`);
@@ -456,7 +457,7 @@ async function streamAI(p, prompt, images, res, signal) {
     return true;
   } catch (e) {
     if (ctl.signal.aborted && String(ctl.signal.reason && ctl.signal.reason.message) === "client") { res.destroy(); return false; }
-    const msg = e instanceof HttpError ? e.message : (ctl.signal.aborted ? "AI 接口太久没有动静，已停止" : "AI 接口中途断开了，请重试");
+    const msg = e instanceof HttpError ? e.message : (ctl.signal.aborted ? "AI 接口太久没有动静，已停止" : fetchFailure(ctl, e).message);
     send({ t: "error", message: msg, status: e instanceof HttpError ? e.status : 502 });
     return false;
   } finally {
@@ -540,7 +541,7 @@ async function getVendor(name, file) {
 }
 
 /* ---------------- 静态文件 ---------------- */
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream", ".ttf": "font/ttf", ".woff2": "font/woff2", ".woff": "font/woff" };
+const MIME = { ".pdf": "application/pdf", ".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".bcmap": "application/octet-stream", ".pfb": "application/octet-stream", ".ttf": "font/ttf", ".woff2": "font/woff2", ".woff": "font/woff" };
 function sendFile(res, file, cache) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404); return res.end("Not found"); }
@@ -793,23 +794,186 @@ route("POST", "/api/log", async (req) => {
 });
 
 // 错题
-const MISTAKE_FIELDS = ["reading_review", "exam_id", "exam_question_id", "subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint"];
+const BookLibrary = require(path.join(__dirname, "public/js/book-library.js"));
+const ExamTemplate = require(path.join(__dirname, "public/js/exam-template.js"));
+if (!Array.isArray(db.book_collections)) db.book_collections = [];
+const BookImages = require(path.join(__dirname, "public/js/book-images.js"));
+const NativeSearch = require(path.join(__dirname, "lib/local-search.js"));
+const localSearchPending = new Map();
+const MISTAKE_FIELDS = ["reading_review", "exam_id", "exam_question_id", "subject", "grade", "student", "student_ref", "batch_id", "source", "no", "question", "student_answer", "correct_answer", "explanation", "verdict", "knowledge_points", "error_type", "image_id", "box", "error_box", "img_ar", "figure_box", "figure", "mastered", "similar", "created_at", "group_id", "group_no", "stem", "hint", "image_search", "book_favorite", "book_collection_ids"];
 function cleanMistake(b) {
   const o = {};
   for (const k of MISTAKE_FIELDS) if (k in b) o[k] = b[k];
+  if ("image_search" in o) { try { o.image_search = BookImages.cleanIndex(o.image_search); } catch (e) { throw new HttpError(400, e.message); } }
+  if ("book_favorite" in o && typeof o.book_favorite !== "boolean") throw new HttpError(400, "收藏状态无效");
+  if ("book_collection_ids" in o) { try { o.book_collection_ids = BookLibrary.collectionIds(o.book_collection_ids); } catch(e) { throw new HttpError(400,e.message); } }
   for (const k of ["exam_id", "exam_question_id"]) if (k in o && (typeof o[k] !== "string" || o[k].length > 80)) throw new HttpError(400, "试卷题目标识无效");
   if (!!o.exam_id !== !!o.exam_question_id) throw new HttpError(400, "试卷题目标识不完整");
   if (JSON.stringify(o).length > 200000) throw new HttpError(413, "这道题内容太长");
   return o;
 }
+function checkBookCollections(m, u) {
+  if (m.book_collection_ids && m.book_collection_ids.some(id => !db.book_collections.some(c => c.id === id && c.user_id === u.id))) throw new HttpError(404, "专题不存在，请刷新后重试");
+}
+function ownBookCollection(id, u) {
+  const c = db.book_collections.find(c => c.id === id && c.user_id === u.id);
+  if (!c) throw new HttpError(404, "没有这个专题");
+  return c;
+}
+function bookCollectionName(value, u, except) {
+  let name; try { name = BookLibrary.collectionName(value); } catch(e) { throw new HttpError(400, e.message); }
+  if (db.book_collections.some(c => c.user_id === u.id && c.id !== except && c.name.toLowerCase() === name.toLowerCase())) throw new HttpError(409, "已有同名专题");
+  return name;
+}
+// 公共标准账号隔离；每次修改需匹配版本，学生卷保留自身快照。
+const templateOut = ({user_id,...t}) => t;
+function ownExamTemplate(id,u){
+  const t=db.exam_templates.find(t=>t.id===id&&t.user_id===u.id);
+  if(!t)throw new HttpError(404,"没有这份同卷标准");return t;
+}
+function cleanExamTemplate(b){try{return ExamTemplate.clean(b)}catch(e){throw new HttpError(400,e.message)}}
+route("GET", "/api/exam/templates", async req => {
+  const u=requireTeacher(req);
+  return {templates:db.exam_templates.filter(t=>t.user_id===u.id).map(({entries,instructions,...t})=>templateOut(t))};
+});
+route("GET", "/api/exam/templates/:id", async (req,res,params) => {
+  const u=requireTeacher(req);return {template:templateOut(ownExamTemplate(params.id,u))};
+});
+route("POST", "/api/exam/templates", async req => {
+  const u=requireTeacher(req),b=await readBody(req,MAX_JSON),content=cleanExamTemplate(b);
+  if(db.exam_templates.filter(t=>t.user_id===u.id).length>=100)throw new HttpError(400,"最多保存 100 份同卷标准");
+  const t={...content,id:newId("et"),user_id:u.id,version:1,created_at:Date.now(),updated_at:Date.now()};
+  db.exam_templates.push(t);save();return {template:templateOut(t)};
+});
+route("PATCH", "/api/exam/templates/:id", async (req,res,params) => {
+  const u=requireTeacher(req),b=await readBody(req,MAX_JSON),t=ownExamTemplate(params.id,u);
+  if(b.version!==t.version)throw new HttpError(409,"模板已在别处修改，请刷新、重新载入后核对");
+  const content=cleanExamTemplate(b);Object.assign(t,content,{version:t.version+1,updated_at:Date.now()});save();return {template:templateOut(t)};
+});
+route("DELETE", "/api/exam/templates/:id", async (req,res,params) => {
+  const u=requireTeacher(req),b=await readBody(req,MAX_JSON),t=ownExamTemplate(params.id,u);
+  if(b.version!==t.version)throw new HttpError(409,"模板已在别处修改，请重新载入后删除");
+  db.exam_templates=db.exam_templates.filter(x=>x!==t);save();return {ok:true};
+});
+// 班级原卷与逐题进度独立保存；不占用单卷草稿，也不替换旧多人历史。
+const ExamClassEngine=require(path.join(__dirname,'lib/exam-class.js'));
+const examClasses=ExamClassEngine.create({dir:path.join(DATA,'exam-batches'),
+  atomic(file,value){withRetry(()=>fs.writeFileSync(file+'.tmp',value,{mode:0o600}));withRetry(()=>fs.renameSync(file+'.tmp',file));},
+  checkProviders(owner,selected){
+    const u=db.users.find(u=>u.id===owner&&!u.disabled);if(!u)throw new HttpError(401,'请重新登录');
+    for(const s of selected){const p=db.providers.find(p=>p.id===s.id&&providerVisibleTo(p,u));if(!p||!p.vision)throw new HttpError(400,'请选择可用的识图接口');}
+  },
+  async ask(owner,prompt,opts){
+    const u=db.users.find(u=>u.id===owner&&!u.disabled),p=db.providers.find(p=>p.id===opts.provider&&u&&providerVisibleTo(p,u));
+    if(!p||!p.vision)throw new HttpError(403,'批改接口已不可用，请暂停并重新选择');
+    const pp=requestProvider(p,{effort:opts.effort,max_tokens:Math.min(32768,opts.maxTokens||8192,p.max_tokens||32768)});
+    let answer='',failure=null,ended=false;
+    const consume=chunk=>{for(const line of String(chunk||'').split('\n')){if(!line.trim())continue;const event=JSON.parse(line);if(event.t==='text')answer+=event.d||'';if(event.t==='usage')opts.onUsage?.(event.usage);if(event.t==='error')failure=new HttpError(event.status||502,event.message);}};
+    const sink={get writableEnded(){return ended;},writeHead(){},write:consume,end(chunk){consume(chunk);ended=true;},destroy(){ended=true;}};
+    try{const ok=await streamAI(pp,prompt,opts.images||[],sink,opts.signal);if(!ok||failure)throw failure||new HttpError(499,'批改已停止');const result=ExamClassEngine.parse(answer);bumpUsage(u,p.id,true);return result;}
+    catch(e){bumpUsage(u,p.id,false);throw e;}
+  },
+  syncBook(b,s,q){
+    const existing=db.mistakes.find(m=>m.user_id===b.owner&&m.exam_id===b.id+'-'+s.id&&m.exam_question_id===q.id);
+    if(!require(path.join(__dirname,'public/js/exam-core.js')).canCollect(q)){if(existing){db.mistakes=db.mistakes.filter(m=>m!==existing);if(existing.image_id&&!db.mistakes.some(m=>m.image_id===existing.image_id))removeImage(existing.image_id);flush();}return;}
+    if(!existing&&db.mistakes.filter(m=>m.user_id===b.owner).length>=20000)throw Error('错题本已满，请整理后点“同步错题”');
+    const r=q.result,region=q.regions[q.regions.length-1],page=s.pages.find(p=>p.n===region.page);
+    const imageId=existing?.image_id&&db.images[existing.image_id]?existing.image_id:newId('i');
+    if(!db.images[imageId]){fs.copyFileSync(path.join(DATA,'exam-batches',b.id,s.id,'page-'+page.n+'.jpg'),path.join(DATA,'images',imageId+'.jpg'));db.images[imageId]={user_id:b.owner,ext:'.jpg',created_at:Date.now()};}
+    const item={exam_id:b.id+'-'+s.id,exam_question_id:q.id,batch_id:b.id,student:s.name,student_ref:s.id,subject:b.subject,grade:b.grade,source:b.name,no:q.no,question:r.question||q.question,stem:r.stem||q.stem,group_no:q.group,group_id:b.id+'-'+s.id+'-'+q.group,student_answer:r.student_answer,correct_answer:r.correct_answer,explanation:r.explanation,verdict:r.verdict,reading_review:r.reading_review||null,knowledge_points:r.knowledge_points||[],error_type:r.error_type,image_id:imageId,box:region.box,error_box:null,img_ar:page.w/page.h};
+    if(existing)Object.assign(existing,item);else db.mistakes.push({...item,id:newId('m'),user_id:b.owner,created_at:Date.now(),mastered:false,similar:[]});flush();
+  }
+});
+async function classAction(req,fn){const u=requireTeacher(req);try{return await fn(u)}catch(e){if(e.status&&!(e instanceof HttpError))throw new HttpError(e.status,e.message);throw e;}}
+route('GET','/api/exam/batches',req=>classAction(req,u=>({batches:examClasses.list(u.id)})));
+route('POST','/api/exam/batches',req=>classAction(req,async u=>{const b=await readBody(req,MAX_JSON),standard=ownExamTemplate(String(b.template_id||''),u);if(b.template_version!==standard.version)throw new HttpError(409,'评分标准已修改，请刷新后重新核对');return {batch:examClasses.add(u.id,b,standard)};}));
+route('GET','/api/exam/batches/:id',(req,res,m)=>classAction(req,u=>({batch:examClasses.get(u.id,m.id)})));
+route('POST','/api/exam/batches/:id/students',(req,res,m)=>classAction(req,async u=>({batch:examClasses.addStudent(u.id,m.id,await readBody(req,MAX_JSON))})));
+route('PUT','/api/exam/batches/:id/students/:sid/files',(req,res,m)=>classAction(req,async u=>({batch:examClasses.upload(u.id,m.id,m.sid,await readBody(req,76*1024*1024))})));
+route('PATCH','/api/exam/batches/:id/students/:sid',(req,res,m)=>classAction(req,async u=>({batch:examClasses.updateStudent(u.id,m.id,m.sid,await readBody(req,MAX_JSON))})));
+route('PATCH','/api/exam/batches/:id/students/:sid/questions/:qid',(req,res,m)=>classAction(req,async u=>({batch:examClasses.review(u.id,m.id,m.sid,m.qid,await readBody(req,MAX_JSON))})));
+route('POST','/api/exam/batches/:id/start',(req,res,m)=>classAction(req,async u=>({batch:examClasses.start(u.id,m.id,await readBody(req,MAX_JSON))})));
+route('POST','/api/exam/batches/:id/pause',(req,res,m)=>classAction(req,u=>({batch:examClasses.pause(u.id,m.id)})));
+route('POST','/api/exam/batches/:id/sync',(req,res,m)=>classAction(req,u=>({batch:examClasses.sync(u.id,m.id)})));
+route('GET','/api/exam/batches/:id/students/:sid/assets/:asset',(req,res,m)=>classAction(req,u=>{const file=examClasses.asset(u.id,m.id,m.sid,m.asset==='original'?'original.pdf':m.asset+'.jpg');if(!fs.existsSync(file))throw new HttpError(404,'文件尚未上传');sendFile(res,file,'private, no-store');return null;}));
+route("GET", "/api/book/collections", async req => {
+  const u = requireUser(req);
+  return { collections: db.book_collections.filter(c => c.user_id === u.id).map(({user_id,...c}) => c) };
+});
+route("POST", "/api/book/collections", async req => {
+  const u = requireUser(req), b = await readBody(req, MAX_JSON);
+  if (db.book_collections.filter(c => c.user_id === u.id).length >= 100) throw new HttpError(400, "最多创建 100 个专题");
+  const c = {id:newId("bc"),user_id:u.id,name:bookCollectionName(b.name,u),created_at:Date.now()};
+  db.book_collections.push(c);save();const {user_id,...out}=c;return {collection:out};
+});
+route("PATCH", "/api/book/collections/:id", async (req,res,params) => {
+  const u=requireUser(req),c=ownBookCollection(params.id,u),b=await readBody(req,MAX_JSON);
+  c.name=bookCollectionName(b.name,u,c.id);save();const {user_id,...out}=c;return {collection:out};
+});
+route("DELETE", "/api/book/collections/:id", async (req,res,params) => {
+  const u=requireUser(req),c=ownBookCollection(params.id,u);
+  db.book_collections=db.book_collections.filter(x=>x!==c);
+  for(const m of db.mistakes)if(m.user_id===u.id&&Array.isArray(m.book_collection_ids))m.book_collection_ids=m.book_collection_ids.filter(id=>id!==c.id);
+  save();return {ok:true};
+});
+route("PATCH", "/api/book/organize", async req => {
+  const u=requireUser(req),b=await readBody(req,MAX_JSON*5);
+  if(!Array.isArray(b.ids)||!b.ids.length||b.ids.length>20000||b.ids.some(id=>typeof id!=="string"))throw new HttpError(400,"请选择要整理的题目");
+  const ids=new Set(b.ids),items=db.mistakes.filter(m=>m.user_id===u.id&&ids.has(m.id));
+  if(items.length!==ids.size)throw new HttpError(404,"部分题目不存在，请刷新后重试");
+  if("favorite" in b&&typeof b.favorite!=="boolean")throw new HttpError(400,"收藏状态无效");
+  if(b.add_collection)ownBookCollection(b.add_collection,u);
+  if(b.remove_collection)ownBookCollection(b.remove_collection,u);
+  if(!("favorite" in b)&&!b.add_collection&&!b.remove_collection)throw new HttpError(400,"请选择整理方式");
+  if(b.add_collection&&items.some(m=>!(m.book_collection_ids||[]).includes(b.add_collection)&&(m.book_collection_ids||[]).length>=100))throw new HttpError(400,"一道题最多加入 100 个专题");
+  for(const m of items){
+    if("favorite" in b)m.book_favorite=b.favorite;
+    if(b.add_collection)m.book_collection_ids=[...new Set([...(m.book_collection_ids||[]),b.add_collection])];
+    if(b.remove_collection)m.book_collection_ids=(m.book_collection_ids||[]).filter(id=>id!==b.remove_collection);
+  }
+  save();return {items:items.map(m=>({id:m.id,book_favorite:!!m.book_favorite,book_collection_ids:m.book_collection_ids||[]}))};
+});
 route("GET", "/api/mistakes", async (req) => {
   const u = requireUser(req);
   return { mistakes: db.mistakes.filter((m) => m.user_id === u.id).sort((a, b) => (b.created_at || 0) - (a.created_at || 0)).map(({ user_id, ...m }) => m) };
+});
+route("GET", "/api/search/local-status", async req => {
+  requireUser(req);
+  return { available: NativeSearch.available, engine: "macos-vision" };
+});
+route("POST", "/api/mistakes/:id/local-search", async (req, res, params) => {
+  const u = requireUser(req), x = db.mistakes.find(m => m.id === params.id && m.user_id === u.id);
+  if (!x) throw new HttpError(404, "没有这道题");
+  const existing = BookImages.current(x);
+  if (existing) return { image_search: existing };
+  if (!NativeSearch.available) throw new HttpError(503, "图片本机识别目前支持 Mac；普通文字搜索仍可使用。");
+  const imageId = String(x.image_id || ""), im = db.images[imageId];
+  const canRead = im && (im.user_id === u.id || (im.teacher_ids || []).includes(u.id) || (im.class_ids || []).some(c => (u.class_ids || []).includes(c)));
+  if (!canRead || !/^[\w-]{4,100}$/.test(imageId) || ![".jpg", ".png", ".webp", ".gif"].includes(im.ext)) throw new HttpError(404, "原图无法读取");
+  const sourceKey = BookImages.key(x), pendingKey = u.id + ":" + sourceKey;
+  if (!localSearchPending.has(pendingKey)) {
+    const controller = new AbortController();
+    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    const box = BookImages.box(x);
+    const pending = NativeSearch.recognize({file: path.join(DATA, "images", imageId + im.ext), box, cacheDir: path.join(DATA, "cache", "local-search"), signal: controller.signal}).then(raw => {
+      const index = BookImages.cleanIndex({...raw, version: 1, engine: "macos-vision", source_key: sourceKey, scope: box ? "question" : "page", updated_at: Date.now()});
+      // 相同原图及区域只识别一次；绝不向其他账号复制结果。
+      for (const m of db.mistakes) if (m.user_id === u.id && BookImages.key(m) === sourceKey) m.image_search = index;
+      save(); return index;
+    }).finally(() => localSearchPending.delete(pendingKey));
+    localSearchPending.set(pendingKey, pending);
+  }
+  try {
+    const index = await localSearchPending.get(pendingKey);
+    if (BookImages.key(x) !== sourceKey) throw new HttpError(409, "原图或定位已改变，请重新识别");
+    return { image_search: index };
+  } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(503, e.message || "本机图片识别暂未完成"); }
 });
 route("POST", "/api/mistakes", async (req) => {
   const u = requireUser(req); const b = await readBody(req, MAX_JSON * 5);
   const list = Array.isArray(b.items) ? b.items : [b];
   const cleanList = list.map(cleanMistake), seenExamKeys = new Set();
+  cleanList.forEach(m => checkBookCollections(m, u));
   const additions = cleanList.filter(x => {
     if (!x.exam_id) return true;
     const key = JSON.stringify([x.exam_id, x.exam_question_id]);
@@ -834,7 +998,10 @@ route("POST", "/api/mistakes", async (req) => {
 route("PATCH", "/api/mistakes/:id", async (req, res, m) => {
   const u = requireUser(req); const b = await readBody(req, MAX_JSON);
   const x = db.mistakes.find((y) => y.id === m.id && y.user_id === u.id); if (!x) throw new HttpError(404, "没有这道题");
-  Object.assign(x, cleanMistake(b)); save();
+  const patch = cleanMistake(b);
+  checkBookCollections(patch, u);
+  if (patch.image_search && patch.image_search.source_key !== BookImages.key({ ...x, ...patch })) throw new HttpError(409, "原图或题目定位已改变，请重新识别图片");
+  Object.assign(x, patch); save();
   const { user_id, ...pub } = x; return { item: pub };
 });
 route("DELETE", "/api/mistakes/:id", async (req, res, m) => {

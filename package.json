@@ -2,7 +2,7 @@
   "name": "hongbi-cuotiben",
   "version": "1.0.0",
   "private": true,
-  "description": "红笔错题本：AI 自动批改作业、错题本、多人批改",
+  "description": "红笔错题本：AI 自动批改作业、错题本、班级批改",
   "main": "server.js",
   "scripts": { "start": "node server.js", "test": "node --test tests/*.test.js" },
   "engines": { "node": ">=18" }

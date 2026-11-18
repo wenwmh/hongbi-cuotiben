@@ -1,70 +1,78 @@
-/* 订正：只给提示，不直接给答案。学生写下新答案，AI 判断对不对并继续给提示；改对了就标成已掌握 */
+/* 订正：只给提示，不直接给答案。学生写下新答案，AI 判断对不对并继续给提示；掌握后可手动标记 */
 "use strict";
-const fixState={}; // 错题 id → {attempt 正在写的新答案, files 拍照/上传的作答, busy, fb AI 的反馈, showAns, hintBusy}
+const fixState={}; // 当前账号各题的订正草稿，收起或切换题目不丢失
+let fixOwner=null;
+function fixReset(){for(const id of Object.keys(fixState))delete fixState[id];fixOwner=me?.id||null}
 const hideAns=()=>!!(me&&me.prefs&&me.prefs.hideAnswers);
-const fixOf=id=>fixState[id]||(fixState[id]={attempt:"",files:[],busy:false,fb:null,showAns:false,hintBusy:false});
+function fixOf(id){
+  if(fixOwner!==(me?.id||null))fixReset();
+  return fixState[id]||(fixState[id]={open:false,attempt:"",files:[],busy:false,fb:null,showAns:false,hintBusy:false});
+}
+function fixCurrent(id,f,owner){return (me?.id||null)===owner&&fixState[id]===f&&Store.mistakes.some(m=>m.id===id)}
+function toggleBookFix(id){
+  if(!Store.mistakes.some(m=>m.id===id))return;
+  const f=fixOf(id);f.open=!f.open;if(f.open)f.showAns=false;
+  bookDetailRender();
+  const input=document.getElementById('fx-'+id);
+  if(f.open&&input){input.focus();input.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
+  else document.querySelector(`[data-book-fix-toggle="${CSS.escape(id)}"]`)?.focus();
+}
 const FIX_MAX_PAGES=6;
 /* 重新作答可以直接拍照或传文件（图片、HEIC、PDF、Word、TXT），读法和批改页一样 */
 async function addFixFiles(id,list){
-  const f=fixOf(id);
+  const f=fixOf(id),owner=me?.id||null;if(f.busy)return;
+  const current=()=>fixCurrent(id,f,owner);
   for(const file of [...list]){
+    if(!current())break;
     if(f.files.reduce((a,x)=>a+x.pages.length,0)>=FIX_MAX_PAGES){toast(`最多传 ${FIX_MAX_PAGES} 张`);break}
     const entry={id:newId("f"),name:file.name||"粘贴的图片",kind:"",pages:[],text:"",busy:true};
-    f.files.push(entry);renderFix();
-    try{await readInto(file,entry,renderFix);entry.busy=false}
-    catch(e){f.files=f.files.filter(x=>x!==entry);toast(fileErr(e,file))}
-    renderFix();
+    f.files.push(entry);renderFix(id);
+    try{await readInto(file,entry,()=>{if(current())renderFix(id)});entry.busy=false}
+    catch(e){f.files=f.files.filter(x=>x!==entry);if(current())toast(fileErr(e,file))}
+    if(current())renderFix(id);
   }
 }
 
-function fixPart(m,inGroup){
-  const f=fixOf(m.id);const ai=hasAI();
+function fixPart(m){
+  const f=fixOf(m.id),ai=hasAI(),id=esc(m.id),disabled=f.busy?'disabled':'';
   const hint=m.hint?`<div class="fx-hint"><span class="k">提示</span>${mt(m.hint)}</div>`
-    :ai?`<div class="fx-hint"><button class="btn small" data-fx="hint" ${f.hintBusy?"disabled":""}>${f.hintBusy?"正在想提示…":"生成提示"}</button></div>`:"";
-  const ans=f.showAns&&!hideAns()?`<div class="fx-ans"><dl class="ans"><div><dt>正确答案</dt><dd class="right">${mt(m.correct_answer)}</dd></div></dl>${m.explanation?`<p class="expl">${mt(m.explanation)}</p>`:""}</div>`:"";
-  return `<div class="fx-part" data-id="${m.id}">
-    ${inGroup?`<div class="q-meta"><span class="q-no">${esc(m.no||"")}</span>${m.error_type?`<span class="chip">${esc(m.error_type)}</span>`:""}</div>`:""}
-    <p class="q-text">${mt(m.question)}</p>
-    <dl class="ans"><div><dt>当时的作答</dt><dd class="wavy">${mt(m.student_answer||"（空）")}</dd></div></dl>
+    :ai?`<div class="fx-hint"><button class="btn small" data-fx="hint" ${f.hintBusy||f.busy?"disabled":""}>${f.hintBusy?"正在想提示…":"生成提示"}</button></div>`:"";
+  return `<section class="fx-part" data-id="${id}" aria-label="本题订正">
+    <div class="fx-head"><h3>订正${m.no?' · 第 '+esc(m.no)+' 题':''}</h3><button type="button" class="btn small" data-fx="close">收起订正</button></div>
+    <p class="hint fx-intro">先看提示，再写下新答案或上传手写作答。${hideAns()?"答案已按设置隐藏。":"需要时可点击下方按钮查看答案。"}</p>
     ${hint}
-    <div class="field fx-input"><label for="fx-${m.id}">重新作答</label>
-      <textarea id="fx-${m.id}" data-fx-input rows="3" placeholder="写下新答案或关键步骤；也可以直接拍照、传图片">${esc(f.attempt)}</textarea>
+    <div class="field fx-input"><label for="fx-${id}">重新作答</label>
+      <textarea id="fx-${id}" data-fx-input rows="3" ${disabled} placeholder="写下新答案或关键步骤；也可以直接拍照、传图片">${esc(f.attempt)}</textarea>
       <div class="fx-files">
-        <label class="btn small fx-up"><input type="file" class="sr-only" data-fx-file multiple accept="${ACCEPT}">拍照 / 传图片或文件</label>
-        <span class="hint">手写的拍下来就行，也可以把截图直接粘贴到上面的框里</span>
+        <label class="btn small fx-up"><input type="file" class="sr-only" data-fx-file multiple ${disabled} accept="${ACCEPT}">拍照 / 传图片或文件</label>
+        <span class="hint">也可以把截图直接粘贴到作答框</span>
       </div>
       ${f.files.length?`<div class="thumbs">${thumbsHtml(f.files,"fxrm")}</div>`:""}
     </div>
     <div class="m-actions fx-actions">
-      <button class="btn primary small" data-fx="check" ${f.busy||!ai?"disabled":""}>${f.busy?"AI 正在看…":"让 AI 看看"}</button>
-      ${hideAns()?"":`<button class="btn small" data-fx="ans">${f.showAns?"收起答案":"实在不会，看答案"}</button>`}
-      <button class="btn small" data-fx="master">我会了，标为已掌握</button>
+      <button type="button" class="btn primary small" data-fx="check" ${f.busy||f.hintBusy||!ai?"disabled":""}>${f.busy?"AI 正在看…":"让 AI 看看"}</button>
+      ${hideAns()?"":`<button type="button" class="btn small" data-fx="ans">${f.showAns?"收起答案":"实在不会，看答案"}</button>`}
+      <button type="button" class="btn small" data-fx="master">我会了，标为已掌握</button>
     </div>
-    ${f.fb?`<div class="fx-fb ${f.fb.ok===null?"":f.fb.ok?"ok":"bad"}"><b>${f.fb.ok===null?"AI 的意见":f.fb.ok?"对了！":"还不对"}</b>${mt(f.fb.text)}</div>`:""}
-    ${ans}
-  </div>`;
+    <p class="hint fx-cost">生成提示、AI 判断会使用现有接口，按实际用量计费。</p>
+    ${f.fb?`<div class="fx-fb ${f.fb.ok===null?"":f.fb.ok?"ok":"bad"}" role="status"><b>${f.fb.ok===null?"AI 的意见":f.fb.ok?"对了！":"还不对"}</b>${mt(f.fb.text)}</div>`:""}
+  </section>`;
 }
 
-function renderFix(){
-  const box=$("#fixBody");if(!box)return;
-  if(!Store.loaded){box.innerHTML=`<div class="panel empty"><p>正在打开错题本…</p></div>`;return}
-  const list=Store.mistakes.filter(m=>!m.mastered);
-  if(!list.length){box.innerHTML=`<div class="panel empty"><div class="big" aria-hidden="true">好</div><h2>没有要订正的题</h2><p>批改作业后，做错的题会出现在这里。</p><button class="btn primary" data-goto="grade">去批改作业</button></div>`;return}
-  const focusId=document.activeElement&&document.activeElement.id;
-  const caret=focusId&&focusId.startsWith("fx-")?document.activeElement.selectionStart:null;
-  const cards=groupUnits(list).map(u=>{
-    const m=u[0];const figOwner=u.find(x=>x.figure||x.figure_box)||m;
-    const fig=figOf(figOwner.image_id?Store.imageUrl(figOwner.image_id):"",figOwner.img_ar,figOwner.figure_box,figOwner.figure);
-    const head=`<div class="q-meta"><span class="chip">${esc(m.subject)}</span>${u.length>1?`<span class="chip">${u.length} 个小问</span>`:(m.error_type?`<span class="chip">${esc(m.error_type)}</span>`:"")}<span class="hint" style="margin-left:auto">${esc(fmtDate(m.created_at))} · ${esc(m.source||"")}${u.length===1&&m.no?` · 第 ${esc(m.no)} 题`:""}</span></div>`;
-    const top=m.stem?qWithFig(stemHtml(m.group_no,m.stem),fig):(fig?qWithFig("",fig):"");
-    return `<article class="panel fx-card">${head}${top}${u.map(x=>fixPart(x,u.length>1)).join("")}</article>`;
-  }).join("");
-  box.innerHTML=`<p class="hint fx-intro">${countText(list,mUnit)}待订正。先看提示自己想，把新答案写下来让 AI 看看对不对；${hideAns()?"答案已隐藏（可在「设置」里打开）。":"实在不会再看答案。"}</p><div class="mlist">${cards}</div>`;
-  if(focusId&&$("#"+focusId)){const el=$("#"+focusId);el.focus();if(caret!=null)try{el.setSelectionRange(caret,caret)}catch(e){}}
+/* 仅更新展开的订正区域，保留草稿、焦点和光标，不切换页面。 */
+function renderFix(id){
+  const active=document.activeElement,focusId=active?.id,caret=active?.selectionStart,end=active?.selectionEnd;
+  for(const box of $$('[data-book-correction]')){
+    const key=box.dataset.bookCorrection;if(id&&key!==id)continue;
+    const m=Store.mistakes.find(m=>m.id===key),f=fixState[key];
+    box.innerHTML=m&&f?.open?fixPart(m):'';
+  }
+  if(focusId){const el=document.getElementById(focusId);if(el){el.focus();if(caret!=null)try{el.setSelectionRange(caret,end??caret)}catch(e){}}}
 }
 
 /* 给还没有提示的错题补一条提示 */
 async function genHint(m){
+  const owner=me?.id||null,f=fixOf(m.id);
   const res=await aiJson(`你是一位耐心的老师。下面是学生做错的一道题。请写一句启发性的提示，点出学生该回头检查哪一步、该用什么定理或思路，引导学生自己改对。
 绝不能写出答案、关键结果或完整步骤。${LEVEL_RULE(m.grade)}${MATH_RULE}
 只输出 JSON：{"hint":"提示"}
@@ -75,7 +83,7 @@ async function genHint(m){
 解析（只给你参考）：${m.explanation||""}`,{provider:provFor("gen")});
   const hint=String(res&&res.hint||"").trim().slice(0,600);
   if(!hint)throw {message:"AI 没有给出提示，请再试一次。"};
-  await Store.update(m.id,{hint});
+  if(fixCurrent(m.id,f,owner))await Store.update(m.id,{hint});
 }
 /* 学生的新答案：让 AI 判断，并且只给提示，不给答案 */
 async function checkAttempt(m,attempt,files){
@@ -127,27 +135,29 @@ document.addEventListener("input",ev=>{
 });
 document.addEventListener("click",async ev=>{
   const rm=ev.target.closest("[data-fxrm]");
-  if(rm){const id=rm.closest("[data-id]").dataset.id;const f=fixOf(id);f.files=f.files.filter(x=>x.id!==rm.dataset.fxrm);renderFix();return}
+  if(rm){const id=rm.closest("[data-id]").dataset.id,f=fixOf(id);if(!f.busy){f.files=f.files.filter(x=>x.id!==rm.dataset.fxrm);renderFix(id)}return}
   const b=ev.target.closest("[data-fx]");if(!b)return;
-  const id=b.closest("[data-id]").dataset.id;const m=Store.mistakes.find(x=>x.id===id);if(!m)return;
-  const f=fixOf(id);const act=b.dataset.fx;
-  if(act==="ans"){if(!hideAns())f.showAns=!f.showAns;renderFix();return}
+  const id=b.closest("[data-id]").dataset.id,m=Store.mistakes.find(x=>x.id===id);if(!m)return;
+  const f=fixOf(id),act=b.dataset.fx,owner=me?.id||null,current=()=>fixCurrent(id,f,owner);
+  if(act==="close"){toggleBookFix(id);return}
+  if(act==="ans"){if(!hideAns())f.showAns=!f.showAns;bookDetailRender();return}
   if(act==="master"){
-    try{await Store.update(id,{mastered:true});toast("太好了，这道题标成已掌握了")}catch(e){toast(errText(e,"gen"))}
+    try{await Store.update(id,{mastered:true});if(current())toast("太好了，这道题标成已掌握了")}catch(e){if(current())toast(errText(e,"gen"))}
     return;
   }
+  if(f.busy||f.hintBusy||!hasAI())return;
   if(act==="hint"){
-    f.hintBusy=true;renderFix();
-    try{await genHint(m)}catch(e){toast(errText(e,"gen"))}
-    finally{f.hintBusy=false;renderFix()}
+    f.hintBusy=true;renderFix(id);
+    try{await genHint(m)}catch(e){if(current())toast(errText(e,"gen"))}
+    finally{f.hintBusy=false;if(current())renderFix(id)}
     return;
   }
   if(act==="check"){
     const attempt=f.attempt.trim();
     if(f.files.some(x=>x.busy)){toast("照片还在处理，请稍等");return}
-    if(!attempt&&!f.files.length){toast("先写下新答案，或者拍照上传");$("#fx-"+id)&&$("#fx-"+id).focus();return}
-    f.busy=true;f.fb=null;renderFix();
-    try{f.fb=await checkAttempt(m,attempt,f.files)}catch(e){toast(errText(e,"gen"))}
-    finally{f.busy=false;renderFix()}
+    if(!attempt&&!f.files.length){toast("先写下新答案，或者拍照上传");document.getElementById("fx-"+id)?.focus();return}
+    f.busy=true;f.fb=null;renderFix(id);
+    try{const feedback=await checkAttempt(m,attempt,f.files);if(current())f.fb=feedback}catch(e){if(current())toast(errText(e,"gen"))}
+    finally{f.busy=false;if(current())renderFix(id)}
   }
 });

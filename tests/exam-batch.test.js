@@ -7,13 +7,41 @@ const answer=(q,extra={})=>({id:q.id,no:q.no,question:'题目',student_answer:'2
 const json=x=>JSON.parse(JSON.stringify(x));
 function browser(qs){
  const listeners={};
- const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>({addEventListener(n,f){listeners[n]=f}})},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReport:require('../public/js/exam-report.js'),ExamCore:E,ExamScan:S,ExamGrade:B,
+ // 本文件隔离测试批改调度；独立读卷的完整流程另见 exam-reading.test.js。
+ const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>({addEventListener(n,f){listeners[n]=f}})},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReading:{run:async(job,{grade})=>B.results(job,await grade(job))},ExamReport:require('../public/js/exam-report.js'),ExamCore:E,ExamScan:S,ExamGrade:B,
   graphOptionRegions:Q.graphOptionRegions,GRADING_READ_RULES:'读题规则',MATH_RULE:'数学规则',LEVEL_RULE:()=> '年级规则',provFor:()=> 'p',provById:()=>({id:'p',think_kind:'deepseek'}),testPages:pages,testQuestions:qs});
  for(const n of ['core','exam'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/js',n+'.js'),'utf8'),c);
  vm.runInContext('renderExam=()=>{};examPersistSoon=()=>{};examCrop=async(p)=>"crop"+p.n;examSyncBook=async(q)=>collected.push({id:q.id,verdict:q.result.verdict});Object.assign(exam,{owner:"teacher",pages:testPages,questions:testQuestions});',c);
  c.collected=[];c.listeners=listeners;c.channels=[];
  c.aiOpenChannel=async options=>{const channel={options,closed:false,close(){this.closed=true}};c.channels.push(channel);return channel};return c;
 }
+test('点击重新识别只处理本题，盲读后以原接口和本题强度重批，更新报告和错题同步',async()=>{
+ const original={verdict:'review',student_answer:'OLD_ANSWER',correct_answer:'OLD_STANDARD',review_needed:true,reading_review:{status:'failed'},provider_id:'b',report:{old:true}};
+ const q=question('16(2)',3,{group:'16',effort:3,status:'done',result:original}),other=question('16(1)',1,{group:'16',status:'done',result:{verdict:'correct'}}),unchanged=json(other),c=browser([other,q]),sent=[];
+ c.provById=id=>({id,vision:true,think_kind:'deepseek',name:id});c.graphChoiceHtml=()=>'';c.ExamReading=require('../public/js/exam-reading.js');c.HandwritingReview=H;
+ c.aiStream=async(prompt,o)=>{sent.push({prompt,o});o.onUsage({prompt_tokens:10,completion_tokens:20,total_tokens:30});return sent.length===1?{answers:[{id:q.id,no:q.no,student_answer:'NEW_ANSWER',legibility:'clear',source:'student_work',ambiguities:[],answer_page:3,answer_box:[100,500,900,700]}]}:{questions:[{no:q.no,student_answer:'NEW_ANSWER',correct_answer:'NEW_ANSWER',verdict:'correct',report:{correction:'新解析'}}]}};
+ const card={dataset:{eqid:q.id}},button={dataset:{examAct:'reread'},closest:()=>card};c.event={target:{closest:s=>s==='[data-exam-act]'?button:null}};
+ const html=vm.runInContext('examQuestionHtml(exam.questions[1],1,[])',c);assert.match(html,/data-exam-act="reread"[^>]*>重新识别/);
+ await vm.runInContext('examClick(event)',c);
+ assert.equal(sent.length,2);assert.ok(sent.every(x=>x.o.provider==='b'));assert.equal(sent[0].o.effort,0);assert.equal(sent[1].o.effort,3);
+ assert.ok(!sent[0].prompt.includes('OLD_ANSWER'));assert.ok(!sent[0].prompt.includes('OLD_STANDARD'));assert.deepEqual(json(sent[0].o.images),['page1','page2','page3','crop3']);assert.deepEqual(json(sent[1].o.images),['page1','page2','page3','crop3']);
+ assert.equal(q.result.verdict,'correct');assert.equal(q.result.student_answer,'NEW_ANSWER');assert.equal(q.result.reading_review.first_answer,'NEW_ANSWER');assert.equal(q.result.reading_review.status,'confirmed');assert.equal(q.result.report.correction,'新解析');assert.equal(q.result.provider_id,'b');assert.equal(q.effort,3);
+ assert.equal(q.regions[0].box[3],.7);assert.deepEqual(other,unchanged);assert.deepEqual(json(c.collected),[{id:q.id,verdict:'correct'}]);assert.equal(original.verdict,'review');
+ assert.deepEqual(json(vm.runInContext('exam.gradeRuns.map(r=>[r.kind,r.questions,r.usage.total])',c)),[['reading',[q.no],30],['single',[q.no],30]]);
+ assert.equal(vm.runInContext('exam.busy',c),false);assert.equal(vm.runInContext('exam.controller',c),null);
+});
+test('重新识别失败或停止保留原结果、区域及错题；含糊字迹不继续重批，缺图不发请求',async()=>{
+ for(const mode of ['network','regrade-network','cancel','uncertain','missing']){
+  const q=question('16(2)',1,{status:'done',result:{verdict:'wrong',student_answer:'x=2',correct_answer:'x=3'},bookId:'existing'}),old=q.result,regions=json(q.regions),c=browser([q]);let calls=0;
+  c.ExamReading=require('../public/js/exam-reading.js');c.HandwritingReview=H;
+  c.aiStream=async()=>{calls++;if(mode==='network'||mode==='regrade-network'&&calls===2)throw Error('network');if(mode==='cancel'){vm.runInContext('exam.controller.abort()',c);throw {code:'cancelled'}}return {answers:[{id:q.id,no:q.no,student_answer:'x=3',legibility:mode==='uncertain'?'uncertain':'clear',source:'student_work',ambiguities:mode==='uncertain'?['符号不清']:[],answer_page:1,answer_box:[100,200,900,700]}]}};
+  if(mode==='missing')vm.runInContext('exam.pages=[]',c);
+  await vm.runInContext('examReread(exam.questions[0])',c);
+  assert.equal(calls,mode==='missing'?0:mode==='regrade-network'?2:1);assert.equal(q.status,'done');assert.equal(vm.runInContext('exam.busy',c),false);assert.equal(vm.runInContext('exam.controller',c),null);
+  if(mode==='uncertain'){assert.equal(q.result.verdict,'review');assert.equal(c.collected.length,1)}
+  else{assert.equal(q.result,old);assert.deepEqual(q.regions,regions);assert.equal(c.collected.length,0);assert.equal(q.bookId,'existing')}
+ }
+});
 test('同页同强度合批，高与极高单独批，不更改题目强度和区域',()=>{
  const qs=[question('1'),question('2'),question('3',1,{effort:0}),question('4',1,{effort:2}),question('5',1,{effort:3}),question('6',1,{effort:3}),question('7',1,{effort:4}),question('8',2)];
  const before=json(qs),jobs=B.plan(qs,pages);
@@ -106,6 +134,27 @@ const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const targets=p=>JSON.parse(p.match(/目标清单[^：]*：([^\n]+)/)[1]);
 const reply=(p,qs)=>({questions:targets(p).map(t=>answer(qs.find(q=>q.id===t.id)))});
+test('断线归属兼容旧唯一题号，重复题号、身份变更、取消和过期错误不误避让；其他失败不走连接恢复',()=>{
+ const error='AI 接口连接中断（UND_ERR_INFO），本次未完成；请稍后手动重试失败题。',q=question('18',1,{error}),old={questions:['18'],provider:'p',success:false,error};
+ assert.equal(B.connectionRetry(q,[old],[q]).provider,'p');
+ const other=question('other',1,{no:'18',section:'另一题组'});
+ assert.equal(B.connectionRetry(q,[old],[q,other]).provider,'');
+ const current={...old,targets:[{id:q.id,no:q.no,section:q.section,group:q.group}]};
+ assert.equal(B.connectionRetry(q,JSON.parse(JSON.stringify([current])),[q,other]).provider,'p');
+ for(const changed of [{no:'19'},{section:'新题组'},{group:'new'},{id:'new'}])assert.equal(B.connectionRetry({...q,...changed},[current],[q,other]).provider,'');
+ for(const last of [{...old,success:true},{...old,cancelled:true},{...old,error:'连不上 AI 接口（ECONNRESET）'}])assert.equal(B.connectionRetry(q,[old,last],[q]).provider,'');
+ for(const error of ['达到输出上限','请求太频繁或额度不足','密钥无效','本题没有收到对应结果','已取消',''])assert.equal(B.connectionRetry({...q,error},[old],[q]),null);
+ assert.ok(B.connectionFailed({code:'network',message:'请求中断'}));assert.ok(B.connectionFailed('和服务器的连接断了，请重试。'));
+});
+test('断线重试等待已选兼容的其他接口，单接口可重试且不死锁，固定接口及能力限制继续生效',async()=>{
+ const pool=B.createPool({limit:2,providers:[{id:'p',limit:1},{id:'b',limit:1},{id:'simple',limit:1}]}),gate=deferred(),sent=[];
+ const busy=pool.request(id=>{sent.push(id);return gate.promise},{provider:'b'});await tick();
+ const retry=pool.request(id=>{sent.push(id);return id},{avoidProviders:['p'],accepts:id=>id!=='simple'});await tick();assert.deepEqual(sent,['b']);
+ gate.resolve();assert.equal(await retry,'b');await busy;
+ assert.equal(await pool.request(id=>id,{avoidProviders:['p'],accepts:id=>id==='p'}),'p');
+ assert.equal(await pool.request(id=>id,{provider:'p',avoidProviders:['p']}),'p');
+ await assert.rejects(pool.request(()=>assert.fail('不兼容不请求'),{accepts:()=>false}),e=>e.code==='no_provider');pool.close();
+});
 test('真实批改尊重账号并发设置，默认3组，保留每题强度和用量',async()=>{
  for(const [setting,expected] of [[1,1],[8,6],[undefined,3]]){
   const qs=Array.from({length:6},(_,i)=>question(String(i+1),i+1,{effort:i%5})),c=browser(qs),sent=[];let active=0,peak=0;

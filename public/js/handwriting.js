@@ -61,7 +61,8 @@ async function verify({q,pages,provider,signal,opts={},references=[],effort,forc
     reading=parseReading(raw,q.no);
     if(!reading.clear||!reading.student_answer.trim()||!reading.answer_box)return review(q,"手写答案的符号或作答位置尚未确认，请对照原图核对。",reading);
     const fixed={...q,box:mergeBox(box,reading.answer_box),answer_box:reading.answer_box};
-    if(key(reading.student_answer)===key(q.student_answer)){
+    // 手动重新识别时，即使读到相同作答也重批，解除旧的待核对状态。
+    if(!force&&key(reading.student_answer)===key(q.student_answer)){
       return {...fixed,error_box:reading.answer_box,reading_review:{status:"confirmed",first_answer:q.student_answer,second_answer:reading.student_answer,ambiguities:[]}};
     }
     const extras=closeup&&pages.length+references.length<20?[closeup]:[];

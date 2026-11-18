@@ -64,7 +64,7 @@ test('采用后合批计划使用建议档位，高档保持单题，原题区�
  const qs=[question('a'),question('b',{no:'19(3)'}),question('c',{no:'20',suggested_effort:3,effort_reason:'多条件综合证明'})],b=browser(qs),regions=json(qs.map(q=>q.regions));
  assert.equal(B.plan(qs,pages).length,1);await b.clickAction('suggest-effort');
  assert.deepEqual(B.plan(qs,pages).map(j=>[j.effort,j.questions.length]),[[2,2],[3,1]]);assert.deepEqual(json(qs.map(q=>q.regions)),regions);
- vm.runInContext('renderExam()',b.c);assert.match(b.root.innerHTML,/预计 2 组基础批改/);assert.match(b.root.innerHTML,/建议强度：<strong>高/);
+ vm.runInContext('renderExam()',b.c);assert.match(b.root.innerHTML,/预计 2 组/);assert.match(b.root.innerHTML,/建议强度：<strong>高/);
 });
 test('页面显示建议分布与不确定理由，并转义模型返回文本；接口不可调时禁止采用',async()=>{
  const qs=[question('a',{effort_reason:'<img src=x onerror=alert(1)>'}),question('b',{suggested_effort:null,effort_reason:'题干不全'})],b=browser(qs);

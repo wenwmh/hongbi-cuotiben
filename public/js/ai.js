@@ -246,7 +246,25 @@ function normBox(b,w,h){
 const BOX_RULES=`坐标规则：box 是这道题（题目和作答）在图片上的区域，error_box 是学生写错的那一处（错误的答案或出错的那一步），都写成 [左, 上, 右, 下] 的像素坐标，以这张图片的左上角为原点。答对的题 error_box 填 null；看不准位置时宁可框大一点，也不要漏框。纯文字题两个都填 null。`;
 /* AI 在 JSON 里写 LaTeX 时常只写一个反斜杠：\{ \% \, 这类会让 JSON 解析失败。解析不了时，把不合法的反斜杠补成两个再试 */
 const fixBadEscapes=s=>s.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])|\\/g,(m,ok)=>ok?m:"\\\\"); // 合法的转义原样保留（成对扫描），其余单个反斜杠补成两个
-function tryJson(s){try{return JSON.parse(s)}catch(e){}try{return JSON.parse(fixBadEscapes(s))}catch(e){}return undefined}
+// 仅修复不改变值的排版错误，不补引号、括号、答案或不完整对象。
+function fixJsonLayout(s){
+ let out='',quoted=false,escaped=false;
+ for(let i=0;i<s.length;i++){
+  const c=s[i];
+  if(quoted){
+   if(escaped){out+=c;escaped=false;continue}
+   if(c==='\\'){out+=c;escaped=true;continue}
+   if(c==='"')quoted=false;
+   out+=c.charCodeAt(0)<32?JSON.stringify(c).slice(1,-1):c;
+  }else{
+   if(c==='"')quoted=true;
+   if(c===','){let j=i+1;while(/\s/.test(s[j]||'')&&j<s.length)j++;if(s[j]==='}'||s[j]===']')continue}
+   out+=c;
+  }
+ }
+ return out;
+}
+function tryJson(s){try{return JSON.parse(s)}catch(e){}const escaped=fixBadEscapes(s);try{return JSON.parse(escaped)}catch(e){}try{return JSON.parse(fixJsonLayout(escaped))}catch(e){}return undefined}
 function parseJsonLoose(text){
   const t=fixTexEscapes(String(text||"").trim());
   let r=tryJson(t);if(r!==undefined)return r;
@@ -254,7 +272,7 @@ function parseJsonLoose(text){
   if(f){r=tryJson(f[1]);if(r!==undefined)return r}
   const a=t.search(/[\[{]/),b=Math.max(t.lastIndexOf("}"),t.lastIndexOf("]"));
   if(a>=0&&b>a){r=tryJson(t.slice(a,b+1));if(r!==undefined)return r}
-  throw {code:"invalid_json",message:"AI 返回的结果格式不对，请重试。反复出现的话，换一个更强的模型，或在设置里调大“最大输出长度”。",detail:`共 ${t.length} 字。开头：${t.slice(0,300)}\n……\n结尾：${t.slice(-900)}`};
+  throw {code:"invalid_json",message:"AI 已返回内容，但格式无法解析，本次未采用结果；请仅重试失败题。",detail:`共 ${t.length} 字。开头：${t.slice(0,300)}\n……\n结尾：${t.slice(-900)}`};
 }
 async function aiJsonPlain(prompt,o){
   o=o||{};

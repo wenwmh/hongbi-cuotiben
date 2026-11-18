@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="/vendor/katex/dist/katex.min.css">
 <link rel="stylesheet" href="/css/app.css">
 <link rel="stylesheet" href="/css/glass.css">
+<link rel="stylesheet" href="/css/exam-ui.css">
+<link rel="stylesheet" href="/css/class.css">
 </head>
 <body class="guest">
 
@@ -18,9 +20,8 @@
       <button class="tab" role="tab" id="tab-grade" data-view="grade" aria-selected="true">批改作业</button>
       <button class="tab" role="tab" id="tab-exam" data-view="exam" aria-selected="false">试卷批改</button>
       <button class="tab" role="tab" id="tab-hw" data-view="hw" aria-selected="false">班级作业</button>
-      <button class="tab" role="tab" id="tab-class" data-view="class" aria-selected="false">多人批改</button>
+      <button class="tab" role="tab" id="tab-class" data-view="class" aria-selected="false">班级批改</button>
       <button class="tab" role="tab" id="tab-book" data-view="book" aria-selected="false">错题本 <span class="badge" id="bookBadge" hidden>0</span></button>
-      <button class="tab" role="tab" id="tab-fix" data-view="fix" aria-selected="false">订正</button>
       <button class="tab" role="tab" id="tab-settings" data-view="settings" aria-selected="false">设置</button>
     </nav>
     <div id="userBox"></div>
@@ -28,6 +29,7 @@
 </header>
 
 <main>
+  <aside id="setupNotice" class="setup-notice panel" aria-live="polite" hidden></aside>
   <section id="view-exam" role="tabpanel" aria-labelledby="tab-exam" hidden>
     <div id="examApp"></div>
   </section>
@@ -117,57 +119,9 @@
     </div>
   </section>
 
-  <!-- 多人批改 -->
+  <!-- 班级试卷批改 -->
   <section id="view-class" role="tabpanel" aria-labelledby="tab-class" hidden>
-    <div class="cls-head">
-      <h1>多人批改</h1>
-      <p class="hint">同一份作业批全班：先定一次标准答案，之后每份作业直接对照答案判分，几份同时批改。</p>
-    </div>
-    <div class="cls-steps">
-      <div class="panel step">
-        <div class="step-h"><span class="step-n" aria-hidden="true">一</span><div><h2>标准答案</h2><p class="hint">上传空白试卷、答案页，或任意一份学生作业。全班只做一次。</p></div></div>
-        <div id="keyBody" class="step-body"></div>
-      </div>
-      <div class="panel step">
-        <div class="step-h"><span class="step-n" aria-hidden="true">二</span><div><h2>学生作业</h2><p class="hint">一次拖入全班的文件，每个文件算一位学生。同一人有多页时，命名为“张三_1.jpg、张三_2.jpg”会自动合在一起。作业上写了姓名的会自动识别。</p></div></div>
-        <label class="drop slim" id="stuDrop" for="stuInput">
-          <strong>选择或拖入全班作业</strong>
-          <span>图片、HEIF、PDF、Word、TXT 均可，可多选</span>
-          <input class="sr-only" type="file" id="stuInput" multiple accept="image/*,.heic,.heif,image/heic,image/heif,.pdf,application/pdf,.docx,.txt,.md,text/plain">
-        </label>
-        <div id="stuList"></div>
-        <div class="cls-opts">
-          <div class="field">
-            <span class="lbl">使用的 AI 和思考强度</span>
-            <div class="effort" data-effort>
-            <div class="ef-top">
-              <button type="button" class="ef-ic" data-ef="0" title="最快：关闭深度思考" aria-label="最快：关闭深度思考"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg></button>
-              <div class="ef-mid">
-                <div class="ef-level" aria-live="polite">关闭</div>
-                <label class="ef-model"><span class="ef-model-t">选择 AI</span><span class="ef-chev" aria-hidden="true">›</span>
-                  <select id="clsProv" class="prov-select" data-role="class" aria-label="使用的 AI"></select></label>
-              </div>
-              <button type="button" class="ef-ic" data-ef="reset" title="恢复推荐强度" aria-label="恢复推荐强度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/></svg></button>
-            </div>
-            <div class="ef-slider">
-              <div class="ef-fill"></div><div class="ef-dots"><i></i><i></i><i></i><i></i><i></i></div><div class="ef-knob"></div>
-              <input type="range" min="0" max="4" step="1" value="0" data-ef-range aria-label="思考强度">
-            </div>
-            <p class="ef-hint"></p>
-          </div>
-            <p class="hint">思考强度调低、选响应快的识图模型能明显提速。同时批改几份可以在「设置」里调。</p>
-          </div>
-          <label class="chk"><input type="checkbox" id="clsToBook" checked> 错题收进错题本，并标注学生姓名</label>
-          <label class="chk"><input type="checkbox" id="clsImg" checked> 错题附上作业原图，并标出错的地方</label>
-        </div>
-        <div class="go-row">
-          <button class="btn primary big" id="clsGo">批改全部</button>
-          <button class="btn big" id="clsStop" hidden style="flex:0 0 auto;width:auto">停止</button>
-        </div>
-        <p class="status" id="clsStatus" role="status"></p>
-      </div>
-    </div>
-    <div id="clsReport"></div>
+    <div id="classApp"></div>
   </section>
 
   <!-- 设置 -->
@@ -184,7 +138,7 @@
         <div class="field"><label for="prefGrade">批改作业</label><select id="prefGrade" class="prov-select" data-role="grade" data-auto="1"></select></div>
         <div class="field"><label for="prefClass">多人批改</label><select id="prefClass" class="prov-select" data-role="class" data-auto="1"></select></div>
         <div class="field"><label for="prefGen">生成类题</label><select id="prefGen" class="prov-select" data-role="gen" data-auto="1"></select></div>
-        <div class="field"><label for="prefConc">多人批改时同时批几份</label>
+        <div class="field"><label for="prefConc">班级批改默认同时请求数</label>
           <select id="prefConc"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></select>
           <p class="hint">越多越快，但接口额度低时容易被限流。</p></div>
       </div>
@@ -193,7 +147,7 @@
         <label class="chk"><input type="checkbox" id="prefReviewHandwriting" checked> 复核易混手写符号</label>
         <p class="hint">短答案仅差正负号、数字等时，放大复读并核对判定。可能增加 AI 调用和用时；有分歧先待核对。</p>
         <label class="chk"><input type="checkbox" id="prefHideAns"> 隐藏答案，只给提示</label>
-        <p class="hint">打开后，批改结果、错题本和订正页都不显示正确答案和解析，只显示提示；学生在「订正」页写下新答案，让 AI 判断对不对。导出打印不受影响。</p>
+        <p class="hint">打开后，批改结果和错题本不显示正确答案和解析，只显示提示；在错题详情点击“订正”，写下新答案或上传手写作答，让 AI 判断。导出打印不受影响。</p>
       </div>
       <div class="panel set-sec">
         <h2>账号</h2>
@@ -217,12 +171,6 @@
   <section id="view-hw" role="tabpanel" aria-labelledby="tab-hw" hidden>
     <div class="book-head"><h1>班级作业</h1></div>
     <div id="hwBody"></div>
-  </section>
-
-  <!-- 订正：只给提示，不直接给答案 -->
-  <section id="view-fix" role="tabpanel" aria-labelledby="tab-fix" hidden>
-    <div class="book-head"><h1>订正</h1></div>
-    <div id="fixBody"></div>
   </section>
 
   <!-- 错题本 -->
@@ -249,6 +197,20 @@
     <button class="btn primary big" id="authGo">登录</button>
     <p class="status err" id="authErr" role="alert"></p>
   </form>
+</div>
+
+<div class="overlay book-detail-overlay" id="bookDetailOverlay" hidden>
+  <section class="book-detail" role="dialog" aria-modal="true" aria-labelledby="bookDetailTitle">
+    <div class="book-detail-head"><div><p class="hint" id="bookDetailSource"></p><h2 id="bookDetailTitle">题目详情</h2></div><div class="m-actions"><button class="btn small" id="bookDetailPrev" data-book-step="-1" aria-label="上一题">←</button><button class="btn small" id="bookDetailNext" data-book-step="1" aria-label="下一题">→</button><button class="btn" id="bookDetailClose" data-book-detail-close>关闭</button></div></div>
+    <div id="bookDetailBody"></div>
+  </section>
+</div>
+<div class="overlay" id="bookCollectionOverlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="bookCollectionTitle">
+    <h2 id="bookCollectionTitle">专题</h2><div id="bookCollectionBody"></div>
+    <p class="hint" role="status" id="bookCollectionStatus"></p>
+    <div class="foot"><button class="btn" data-book-collection-close>关闭</button><button class="btn primary" id="bookCollectionSave">保存</button></div>
+  </div>
 </div>
 
 <div class="overlay" id="provOverlay" hidden>
@@ -344,14 +306,25 @@
 <script src="/js/ai.js"></script>
 <script src="/js/files.js"></script>
 <script src="/js/handwriting.js"></script>
+<script src="/js/math-figure.js"></script>
 <script src="/js/grade.js"></script>
 <script src="/js/exam-report.js"></script>
+<script src="/js/exam-template.js"></script>
 <script src="/js/exam-core.js"></script>
 <script src="/js/exam-scan.js"></script>
 <script src="/js/exam-grade.js"></script>
+<script src="/js/exam-reading.js"></script>
+<script src="/js/exam-objective.js"></script>
 <script src="/js/exam-pdf.js"></script>
 <script src="/js/exam.js"></script>
+<script src="/js/exam-template-ui.js"></script>
+<script src="/js/exam-reference.js"></script>
+<script src="/js/exam-reference-ui.js"></script>
+<script src="/js/book-images.js"></script>
+<script src="/js/book-search.js"></script>
+<script src="/js/book-library.js"></script>
 <script src="/js/book.js"></script>
+<script src="/js/exam-class-data.js"></script>
 <script src="/js/class.js"></script>
 <script src="/js/fix.js"></script>
 <script src="/js/hw.js"></script>

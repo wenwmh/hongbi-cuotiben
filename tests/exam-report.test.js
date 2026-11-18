@@ -53,6 +53,30 @@ test('数值异常、结论与得分冲突、步骤分冲突不作为有效成�
  assert.equal(R.score(scoring({earned:0}),result({verdict:'partial'})).valid,false);
  assert.equal(R.score(scoring({earned:0}),result({verdict:'blank'})).valid,true);
 });
+test('嵌套小问兼容一级数量与批改单元数量，跨页保留两种依据且校验不误改结论',()=>{
+ const T=require('../public/js/exam-template.js'),P=require('../public/js/exam-pdf.js');
+ for(const [nos,maxes,top] of [[['1)(i','1)(ii',2,3],[1.5,1.5,3,4],3],[[1,'2)(i','2)(ii'],[3,3,4],2]]){
+  const qs=nos.map((n,i)=>sub(n,{verdict:'blank',group_score:groupScore({max:10,parts:top}),score:{max:maxes[i],earned:0,source:'teacher',scope:'question',basis:'教师明确分值；自动分配（参考）',allocated:i<2,group:groupScore({max:10,parts:nos.length})}}));
+  const before=JSON.stringify(qs),s=R.summarize(qs),pdf=P.scoring(exam(qs));
+  assert.equal(s.complete,true);assert.equal(s.max,10);assert.deepEqual(s.rows.map(r=>r.report.score.earned),maxes.map(()=>0));
+  assert.deepEqual([...pdf.rows.values()].map(P.scoreLabel),s.rows.map(P.scoreLabel));assert.equal(JSON.stringify(qs),before);
+  for(const q of qs){const checked=T.validate(q,q.result,{questions:qs});assert.equal(checked.verdict,'blank');assert.deepEqual(checked.local_check.issues,[])}
+  const start=structuredClone(qs[0]);start.result=null;
+  const merged=E.mergeScans([start],[{...structuredClone(start),continuation:true,regions:[{page:2,box:[.1,.1,.9,.4]}],group_score:groupScore({max:10,parts:nos.length})}]);
+  assert.notEqual(merged[0].group_score_conflict,true);
+  assert.equal(R.summarize([{...merged[0],result:qs[0].result},...qs.slice(1)]).complete,true);
+  const bad=structuredClone(start);bad.group_score=groupScore({max:10,parts:5});bad.regions=[{page:3,box:[.1,.1,.9,.4]}];bad.continuation=true;
+  const invalid=E.mergeScans(merged,[bad]);assert.equal(R.summarize([{...invalid[0],result:qs[0].result},...qs.slice(1)]).scored,0);
+ }
+});
+test('旧数量冲突冻结仅在结构与分值全部通过后恢复确定得分，作答疑点与真实冲突保留',()=>{
+ const qs=['1)(i','1)(ii',2,3].map((n,i)=>sub(n,{verdict:'blank',group_score:groupScore({max:10,parts:3}),score:{max:[1.5,1.5,3,4][i],earned:null,source:'teacher',scope:'question',basis:'教师标准',valid:false,reason:'大题总分或小问数量不一致，请核对',group:groupScore({max:10,parts:4})}}));
+ qs[0].result.verdict='review';qs[0].result.review_reason='独立读卷与批改作答不一致，请核对';
+ const before=JSON.stringify(qs),s=R.summarize(qs);assert.equal(s.rows[0].verdict,'review');assert.equal(s.rows[0].report.score.earned,null);assert.deepEqual(s.rows.slice(1).map(r=>r.report.score.earned),[0,0,0]);assert.equal(JSON.stringify(qs),before);
+ for(const change of [copy=>{copy[3].result.report.score.group.max=12},copy=>{copy[2].result.report.score.group.parts=5},copy=>{copy.splice(1,1)},copy=>{copy.push({...copy[0],id:'dup'})},copy=>{copy.push(sub(1))}]){const copy=structuredClone(qs);change(copy);assert.equal(R.summarize(copy).scored,0)}
+ const other=structuredClone(qs);other[3].result.report.score.reason='步骤分与本题总分不一致，请核对';assert.equal(R.summarize(other).rows[3].report.score.valid,false);
+ const manual=structuredClone(qs);manual[3].result.manual_score=R.manualScore(manual[3],4);assert.equal(R.summarize(manual).rows[3].report.score.earned,0);
+});
 test('合法步骤分与小数汇总，不出现浮点尾数',()=>{
  const raw=scoring({max:.3,earned:.3,steps:[{label:'第一步',max:.1,earned:.1},{label:'第二步',max:.2,earned:.2}]}),a=question({result:result({report:{score:raw}})}),b=question({id:'q2',no:'2',result:result({report:{score:{...raw,target_no:'2'}}})});
  const s=R.summarize([a,b]);assert.equal(s.complete,true);assert.equal(s.earned,.6);assert.equal(s.max,.6);assert.equal(s.groups[0].earned,.6);
@@ -89,6 +113,8 @@ test('手写复读纠正时新报告替换旧报告；重批没返回报告也�
 function browser(qs){
  const listeners={},root={innerHTML:'',classList:{toggle(){}},addEventListener(n,f){listeners[n]=f},querySelectorAll(){return []}};
  const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>root},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReport:R,ExamCore:E,ExamGrade:B,ExamScan:S,graphChoiceHtml:()=>'',graphOptionRegions:require('../public/js/grading-quality.js').graphOptionRegions,provFor:()=> 'p',provById:()=>({name:'模拟',think_kind:'deepseek'}),hasAI:()=>true,GRADING_READ_RULES:'',MATH_RULE:'',LEVEL_RULE:()=>'',testQuestions:qs});
+ // 报告用例隔离读卷请求，独立读卷端到端由 exam-reading.test.js 验证。
+ c.ExamReading={run:async(job,{grade})=>B.results(job,await grade(job))};
  for(const name of ['core','exam'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/js',name+'.js'),'utf8'),c);
  vm.runInContext('examPersistSoon=()=>{};examSyncBook=async()=>{};examCrop=async()=>"mock";toast=()=>{};Object.assign(exam,{pages:[{n:1,url:"mock",blob:"mock",w:1000,h:1400}],questions:testQuestions,scanned:new Set([1])});',c);
  return {c,root,listeners,click:a=>listeners.click({target:{closest:s=>s==='[data-exam-action]'?{dataset:{examAction:a}}:null}})};
@@ -104,9 +130,10 @@ test('真实批改流程完成后自动显示报告，切回原卷、再看报�
 test('老师手动核对改变作答或结论后清除旧估分和专项分析，仅查看保存则保留',async()=>{
  for(const change of [false,true]){
   const q=question(),{listeners}=browser([q]),patch={question:'计算',stem:'',student_answer:change?'3':'2',correct_answer:'2',explanation:'',hint:'',verdict:change?'wrong':'correct'};
+  q.result.manual_score=R.manualScore(q,6);
   const card={dataset:{eqid:q.id},querySelectorAll:()=>Object.entries(patch).map(([k,value])=>({dataset:{edit:k},value}))};
   await listeners.click({target:{closest:s=>s==='[data-exam-act]'?{dataset:{examAct:'save'},closest:()=>card}:null}});
-  assert.equal(q.result.verdict,patch.verdict);assert.equal(!!q.result.report,!change);
+  assert.equal(q.result.verdict,patch.verdict);assert.equal(!!q.result.report,!change);assert.equal(!!q.result.manual_score,!change);
  }
 });
 
@@ -172,4 +199,55 @@ test('同帧批改结果合并刷新，直接刷新取消旧任务，后台仍�
  await vm.runInContext('examRun(exam.questions)',c);
  assert.equal(renders-before,2);assert.ok(qs.every(q=>q.status==='done'));assert.match(html,/逐题评分总览/);
  assert.equal(frames.size,0);assert.equal(timers.size,0);
+});
+
+function scoreForm(env,q,max='',earned=''){
+ const fields={max:{value:max,defaultValue:max},earned:{value:earned,defaultValue:earned}},error={textContent:''};
+ const editor={open:true,dataset:{scoreVerdict:q.result?.verdict},querySelector:s=>s==='[data-score-error]'?error:fields[s.includes('"max"')?'max':'earned'],querySelectorAll:()=>Object.values(fields)};
+ const click=a=>env.listeners.click({target:{closest:s=>s==='[data-exam-action]'?{dataset:{examAction:a,reportQid:q.id},closest:()=>editor}:null}});
+ return {fields,error,editor,click};
+}
+test('手动分值优先于自动分配，整卷分值冲突不覆盖教师输入；恢复后的报告与PDF使用同一分数',()=>{
+ const qs=[sub(1),sub(2),sub(3)],before=JSON.stringify(qs.map(q=>q.result.report));
+ qs[0].result.manual_score=R.manualScore(qs[0],2);
+ let s=R.summarize(qs);assert.deepEqual(s.rows.map(r=>r.report.score.max),[2,5,5]);assert.equal(s.complete,true);assert.equal(s.earned,12);
+ qs[1].result.report.score.group.max=15;
+ s=R.summarize(qs);assert.equal(s.scored,1);assert.equal(s.rows[0].report.score.earned,2);assert.equal(s.complete,false);
+ for(const q of qs)q.result.manual_score=R.manualScore(q,4);
+ const restored=JSON.parse(JSON.stringify(qs)),p=require('../public/js/exam-pdf.js'),pdf=p.scoring(exam(restored));
+ assert.equal(pdf.total,'全卷参考得分：12 / 12');assert.deepEqual([...pdf.rows.values()].map(p.scoreLabel),['4 / 4','4 / 4','4 / 4']);
+ assert.match(R.html(exam(restored)),/修改分值/);assert.match(R.html(exam(restored)),/教师手动填写/);
+ qs[1].result.report.score.group.max=12;assert.equal(JSON.stringify(qs.map(q=>q.result.report)),before);
+ const single=question();single.result.manual_score=R.manualScore(single,7);
+ assert.equal(R.summarize([single],{key:'第1题（本题10分）'}).earned,7);
+ // 教师输入也不能绕过重复题号或父子重叠的保护。
+ assert.equal(R.summarize([single,{...single,id:'dup'}]).scored,0);
+ assert.equal(R.summarize([single,question({id:'child',no:'1(1)'})]).scored,0);
+ single.no='2';assert.equal(R.summarize([single]).scored,0);
+});
+test('分值旁保存、联动得分、校验、取消及恢复自动值均不调用AI，也不更改批改结论',async()=>{
+ const q=question(),env=browser([q]),form=scoreForm(env,q,'8');env.c.aiStream=()=>assert.fail('手动分值不应调用AI');
+ vm.runInContext('exam.view="report";',env.c);
+ env.listeners.input({target:{dataset:{scoreField:'max'},value:'8',closest:()=>form.editor}});assert.equal(form.fields.earned.value,'8');
+ await form.click('score-save');assert.equal(q.result.manual_score.max,8);assert.equal(q.result.verdict,'correct');assert.equal(q.result.report.score.max,5);assert.match(env.root.innerHTML,/8 <small>\/ 8/);
+ form.fields.max.value='9';form.fields.earned.value='9';await form.click('score-cancel');assert.equal(form.editor.open,false);assert.equal(form.fields.max.value,'8');assert.equal(q.result.manual_score.max,8);
+ await form.click('score-reset');assert.equal(q.result.manual_score,undefined);assert.match(env.root.innerHTML,/5 <small>\/ 5/);
+ for(const value of ['', '-1','0','10001','bad']){form.fields.max.value=value;await form.click('score-save');assert.ok(form.error.textContent);assert.equal(q.result.manual_score,undefined)}
+ env.c.duplicate=question({id:'duplicate'});vm.runInContext('exam.questions.push(duplicate)',env.c);
+ form.fields.max.value='5';await form.click('score-save');assert.match(form.error.textContent,/题号重复/);assert.equal(q.result.manual_score,undefined);
+});
+test('部分正确、空白与待核对分别保存合法得分，进度持久化保留教师分值，重批清除旧分值',async()=>{
+ const q=question({result:result({verdict:'partial'})});
+ for(const values of [[5,6],[5,-1],[5,0],[5,5]])assert.throws(()=>R.manualScore(q,...values),/得分/);
+ q.result.manual_score=R.manualScore(q,5,2.5);assert.equal(R.summarize([q]).earned,2.5);
+ q.result.manual_score=R.manualScore(q,5);assert.equal(R.summarize([q]).scored,0);assert.equal(R.summarize([q]).rows[0].report.score.max,5);
+ const review=question({result:result({verdict:'review'})});review.result.manual_score=R.manualScore(review,6,4);assert.equal(R.summarize([review]).scored,0);assert.equal(review.result.manual_score.earned,null);
+ const blank=question({result:result({verdict:'blank',student_answer:''})});blank.result.manual_score=R.manualScore(blank,4);assert.equal(R.summarize([blank]).earned,0);
+ q.result.manual_score=R.manualScore(q,5,2.5);const {c}=browser([q]);let stored;
+ c.testDb={transaction:()=>{const tx={objectStore:()=>({put(data){stored=JSON.parse(JSON.stringify(data));setImmediate(()=>tx.oncomplete())}})};return tx}};
+ vm.runInContext('exam.owner="teacher";examDatabase=async()=>testDb;',c);await vm.runInContext('examPersist()',c);
+ assert.equal(R.summarize(stored.questions).earned,2.5);
+ // 重批替换结果时不会继承教师给上一份作答填写的分值。
+ const fresh=E.applyResult(q,result({verdict:'partial',report:{score:scoring({earned:1})}}));
+ assert.equal(fresh.manual_score,undefined);assert.equal(R.summarize([{...q,result:fresh}]).earned,1);
 });

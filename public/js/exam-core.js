@@ -62,7 +62,13 @@ function mergeScans(existing,incoming){
       old.scan_warning=[old.scan_warning,q.scan_warning].filter(Boolean).join(" ");
       mergeEffortSuggestion(old,q);
       if(!old.group_score)old.group_score=q.group_score;
-      else if(q.group_score){if(old.group_score.max!==q.group_score.max||(old.group_score.parts&&q.group_score.parts&&old.group_score.parts!==q.group_score.parts))old.group_score_conflict=true;else if(!old.group_score.parts)old.group_score.parts=q.group_score.parts}
+      else if(q.group_score){
+        if(old.group_score.max!==q.group_score.max)old.group_score_conflict=true;
+        // 数量可能分别指一级小问和末级单元；保留两份依据，待完整题组就绪后统一校验。
+        const counts=[...new Set([old.group_score.parts,q.group_score.parts,...(old.group_score.part_counts||[]),...(q.group_score.part_counts||[])].filter(n=>Number.isInteger(n)&&n>0&&n<=100))].sort((a,b)=>a-b);
+        if(!old.group_score.parts)old.group_score.parts=q.group_score.parts;
+        if(counts.length>1)old.group_score.part_counts=counts;
+      }
     }else out.push(q);
   }
   return out;
@@ -72,7 +78,7 @@ function duplicateNumbers(questions){
   for(const q of questions){const key=q.section+"/"+noKey(q.no);if(seen.has(key))duplicates.add(key);seen.add(key)}
   return questions.filter(q=>duplicates.has(q.section+"/"+noKey(q.no))).map(q=>q.id);
 }
-function applyResult(q,raw){
+function applyResult(q,raw,{teacherAnswer=false}={}){
   if(raw&&Array.isArray(raw.questions)){
     if(raw.questions.length!==1)throw Error("本次应只返回一个小问，请重新批改这道题。");
     raw=raw.questions[0];
@@ -93,7 +99,8 @@ function applyResult(q,raw){
   if(result.verdict==="review")result.review_reason=result.review_reason||"题目、作答或推理尚未确认，请对照原图核对。";
   else result.review_reason="";
   result.graph_check=raw.graph_check||null;
-  const checked=quality.normalizeGradingQuestion({...result,no:q.no});
+  // 教师答案已由调用方逐题核实；直接比对选项时无需重新推导图形答案。
+  const checked=teacherAnswer?{...result,no:q.no}:quality.normalizeGradingQuestion({...result,no:q.no});
   checked.report=report.normalize(raw.report,{...checked,group:q.group});return checked;
 }
 function stats(questions){

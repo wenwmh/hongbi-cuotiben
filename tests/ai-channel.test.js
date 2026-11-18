@@ -135,3 +135,25 @@ test('旧服务明确提示重启，普通流式调用仍独立可用',async()=>
  c.fetch=async(url,o)=>new Response('{"t":"text","d":"{\\"ok\\":true}"}\n');
  assert.equal((await vm.runInContext('aiStream("普通批改",{provider:"p"})',c)).ok,true);
 });
+test('HTTP2及UND_ERR_INFO建立连接或传输中断均提示手动恢复，不自动重发且不判为密钥或地址错误',async t=>{
+ for(const code of ['ERR_HTTP2_STREAM_ERROR','UND_ERR_INFO']){
+ for(const stage of ['connect','stream']){
+  const h=server(t);let calls=0;
+  const error=Object.assign(Error('synthetic transport failure'),{code});
+  h.c.fetch=async()=>{
+   calls++;
+   if(stage==='connect')throw Object.assign(Error('fetch failed'),{cause:error});
+   return new Response(new ReadableStream({pull(c){c.error(error)}}),{headers:{'content-type':'text/event-stream'}});
+  };
+  let message;
+  if(stage==='connect')await assert.rejects(call(h,'POST','/api/ai/stream',job('failed')),e=>{message=e.message;return e.status===502});
+  else{
+   const {out}=await call(h,'POST','/api/ai/stream',job('failed'));
+   const events=out.events();assert.ok(!events.some(e=>e.t==='done'));
+   message=events.find(e=>e.t==='error').message;
+  }
+  assert.ok(message.includes('连接中断（'+code+'）'));assert.match(message,/手动重试失败题/);
+  assert.doesNotMatch(message,/地址|密钥|Key|额度/);assert.equal(calls,1);assert.equal(h.c.usage.length,1);assert.equal(h.c.usage[0].ok,false);
+ }
+ }
+});

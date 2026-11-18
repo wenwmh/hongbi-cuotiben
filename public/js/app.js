@@ -1,30 +1,42 @@
 /* 视图切换、事件绑定、登录、AI 接口设置、账号、管理员、启动（最后加载） */
 "use strict";
 /* ---------------- view / render ---------------- */
-function go(v){state.view=v;try{if(location.hash!=="#"+v)history.replaceState(null,"","#"+v)}catch(e){}render();window.scrollTo(0,0);if(v==="settings"&&me&&me.is_admin)loadAdmin()}
+function go(v){v=v==="fix"?"book":v;state.view=v;try{if(location.hash!=="#"+v)history.replaceState(null,"","#"+v)}catch(e){}render();window.scrollTo(0,0);if(v==="settings"&&me&&me.is_admin)loadAdmin()}
 function render(){
   $$(".tab").forEach(t=>t.setAttribute("aria-selected",String(t.dataset.view===state.view)));
   // 手机上标签栏横向滚动时，让选中的标签露出来；刚启动时顶栏可能还没排好，过一会儿再对一次
   const showTab=()=>{const at=$(".tab[aria-selected='true']"),bar=$(".tabs");if(at&&bar&&bar.scrollWidth>bar.clientWidth)bar.scrollLeft=Math.max(0,at.offsetLeft-(bar.clientWidth-at.offsetWidth)/2)};
   showTab();setTimeout(showTab,60);
   $("#view-grade").hidden=state.view!=="grade";$("#view-book").hidden=state.view!=="book";$("#view-class").hidden=state.view!=="class";
-  $("#view-settings").hidden=state.view!=="settings";$("#view-fix").hidden=state.view!=="fix";$("#view-hw").hidden=state.view!=="hw";
+  $("#view-settings").hidden=state.view!=="settings";$("#view-hw").hidden=state.view!=="hw";
   $("#view-exam").hidden=state.view!=="exam";
   if(me)$("#userBox").innerHTML=`<button class="userbtn" data-goto="settings" title="账号与设置">${esc(me.username)}</button>`;
+  renderSetupNotice();
   if(!state.grading){const no=!hasAI();$("#gradeBtn").disabled=no;
     if(no)setStatus("还没有可用的 AI 接口。请先到「设置」里添加一个。",true);else if(/还没有可用的 AI 接口/.test($("#gradeStatus").textContent))setStatus("")}
   if(state.view==="settings")renderSettings();
   if(!state.grading&&!$("#results").children.length)renderResults();
   renderBook();
   if(state.view==="class")renderClass();
-  if(state.view==="fix")renderFix();
   if(state.view==="hw"){if(!hw.loaded)hwLoad();else renderHw()}
   if(state.view==="exam")renderExam();
 }
 
+function renderSetupNotice(){
+  const box=$('#setupNotice');if(!box)return;
+  const p=provById(provFor(state.view==='class'?'class':'grade'));let title='',message='',retry=false;
+  if(me&&['grade','exam','hw','class'].includes(state.view)){
+    if(providersLoadError){title='暂时没有读到接口配置';message='请确认启动窗口还开着，再点“重新检查”。已有配置不会被删除。';retry=true}
+    else if(!p){title='开始批改前，还需要完成一次配置';message='请由负责配置的人先添加批改接口。配好以后，老师直接上传作业或试卷即可。'}
+    else if(!p.vision){title='当前批改模型只能处理文字';message='批改照片和试卷需要支持图片的模型，请到设置中更换批改模型。'}
+  }
+  box.hidden=!title;
+  box.innerHTML=title?`<div><strong>${esc(title)}</strong><p>${esc(message)}</p></div><button class="btn small" ${retry?'data-retry-providers':'data-goto="settings"'}>${retry?'重新检查':'去设置'}</button>`:'';
+}
+
 /* ---------------- events ---------------- */
 $$(".tab").forEach(t=>t.addEventListener("click",()=>go(t.dataset.view)));
-window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(["grade","exam","hw","book","class","fix","settings"].includes(h)){state.view=h;render()}});
+window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(h==="fix"){go("book");return}if(["grade","exam","hw","book","class","fix","settings"].includes(h)){state.view=h;render()}});
 const fi=$("#fileInput");fi.addEventListener("change",()=>{addFiles(fi.files);fi.value=""});
 const drop=$("#drop");
 ["dragenter","dragover"].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add("over")}));
@@ -51,20 +63,68 @@ $("#results").addEventListener("click",async ev=>{
 });
 
 const body=$("#bookBody");
-let searchT;
+let searchT,searchComposing=false;
+function bookInputChanged(t,delay=true){
+  clearTimeout(searchT);bookSearchReset();bookLocal.limit=40;if(t.id==="faiq")bookSearch.query=t.value;else state.filters.q=t.value;
+  if(!searchComposing){if(delay)searchT=setTimeout(renderBook,60);else renderBook()}
+}
+body.addEventListener("compositionstart",ev=>{if(["fq","faiq"].includes(ev.target.id)){searchComposing=true;clearTimeout(searchT);bookSearchReset()}});
+body.addEventListener("compositionend",ev=>{if(["fq","faiq"].includes(ev.target.id)){searchComposing=false;bookInputChanged(ev.target)}});
 body.addEventListener("input",ev=>{
-  if(ev.target.id==="fq"){clearTimeout(searchT);const v=ev.target.value;searchT=setTimeout(()=>{state.filters.q=v;renderBook()},200)}
+  if(["fq","faiq"].includes(ev.target.id))bookInputChanged(ev.target);
 });
-body.addEventListener("change",ev=>{
+body.addEventListener("keydown",ev=>{
+  if(["fq","faiq"].includes(ev.target.id)&&ev.key==="Enter"&&!ev.isComposing&&!searchComposing){
+    ev.preventDefault();bookInputChanged(ev.target,false);if(ev.target.id==="faiq")bookSearchStart();
+  }
+});
+function bookChange(ev){
   const t=ev.target;
+  if(["fsub","fst","fstu"].includes(t.id))bookLocal.limit=40;
+  if(t.dataset?.bookSelectUnit){const u=groupUnits(filtered()).find(u=>u.some(m=>m.id===t.dataset.bookSelectUnit))||[];u.forEach(m=>t.checked?state.selected.add(m.id):state.selected.delete(m.id));renderBook();return}
   if(t.id==="fsub"){state.filters.subject=t.value;renderBook()}
   else if(t.id==="fst"){state.filters.status=t.value;renderBook()}
   else if(t.id==="fstu"){state.filters.student=t.value;renderBook()}
   else if(t.id==="selAll"){filtered().forEach(m=>t.checked?state.selected.add(m.id):state.selected.delete(m.id));renderBook()}
   else if(t.classList.contains("sel")){const id=t.closest("[data-id]").dataset.id;t.checked?state.selected.add(id):state.selected.delete(id);renderBook()}
-});
-body.addEventListener("click",async ev=>{
+ }
+body.addEventListener("change",bookChange);
+$("#bookDetailOverlay").addEventListener("change",bookChange);
+
+async function bookClick(ev){
   const t=ev.target;
+  const nav=t.closest('[data-book-nav]');if(nav){bookNavigate(nav.dataset.bookNav);return}
+  const source=t.closest('[data-book-source]');if(source){bookNavigate('source',source.dataset.bookSource);return}
+  const collection=t.closest('[data-book-collection]');if(collection){bookNavigate('collection',collection.dataset.bookCollection);return}
+  const open=t.closest('[data-book-open]');if(open){bookDetailOpen(open.dataset.bookOpen);return}
+  if(t.closest('[data-book-detail-close]')){bookDetailClose();return}
+  const step=t.closest('[data-book-step]');if(step){bookDetailStep(Number(step.dataset.bookStep));return}
+  if(t.closest('[data-book-collection-close]')){bookCollectionClose();return}
+  const manage=t.closest('[data-book-manage-collection]');if(manage){bookCollectionOpen('rename',[],manage.dataset.bookManageCollection);return}
+  if(t.closest('[data-book-new-collection]')){bookCollectionOpen('create',bookView.collectionMode==='pick'?bookView.collectionIds.slice():[]);return}
+  if(t.closest('#bookCollectionSave')){await bookCollectionSave();return}
+  const deletion=t.closest('[data-book-delete-collection]');if(deletion){
+    if(!deletion.dataset.armed){deletion.dataset.armed='1';deletion.textContent='确认删除专题（保留题目）';return}
+    if(bookView.collectionBusy)return;const owner=me?.id;bookView.collectionBusy=true;deletion.disabled=true;
+    try{await Store.removeCollection(bookView.collectionId);if(me?.id===owner){bookCollectionClose();toast('专题已删除，题目仍然保留')}}catch(e){if(me?.id===owner)$('#bookCollectionStatus').textContent=e.message}finally{if(me?.id===owner)bookView.collectionBusy=false}return;
+  }
+  const favorite=t.closest('[data-book-favorite]');if(favorite){
+    const m=Store.mistakes.find(m=>m.id===favorite.dataset.bookFavorite);if(!m)return;
+    const items=bookDetailUnit(m),on=!items.every(m=>m.book_favorite);favorite.disabled=true;
+    try{await Store.organize(items.map(m=>m.id),{favorite:on});toast(on?'已收藏':'已取消收藏')}catch(e){toast(e.message);favorite.disabled=false}return;
+  }
+  const add=t.closest('[data-book-add]');if(add){const m=Store.mistakes.find(m=>m.id===add.dataset.bookAdd);if(m)bookCollectionOpen('pick',bookDetailUnit(m).map(m=>m.id));return}
+  if(t.closest('[data-book-add-selected]')){bookCollectionOpen('pick',[...state.selected]);return}
+  if(t.closest('[data-book-favorite-selected]')){try{await Store.organize([...state.selected],{favorite:true});toast('所选题目已收藏')}catch(e){toast(e.message)}return}
+  if(t.closest('[data-book-clear-selected]')){state.selected.clear();renderBook();return}
+
+  if(t.closest("#bookModeLocal")||t.closest("#bookModeAI")){clearTimeout(searchT);bookSearchReset();bookLocal.limit=40;bookSearch.mode=t.closest("#bookModeAI")?"ai":"local";if(bookSearch.mode==="ai")bookLocalStop();renderBook();$(bookSearch.mode==="ai"?"#faiq":"#fq").focus();return}
+  if(t.closest("#bookSearchGo")){clearTimeout(searchT);bookSearch.query=$("#faiq").value;bookSearchStart();return}
+  if(t.closest("#bookSearchStop")){bookSearchReset();renderBook();toast("已停止查找；已发出的请求可能仍产生用量。");return}
+  if(t.closest("#bookSearchBack")){bookSearchReset();renderBook();return}
+  if(t.closest("#bookLocalStop")){bookLocal.paused=true;bookLocalStop();bookLocal.message="图片处理已暂停，已保存的内容仍可搜索。";renderBook();return}
+  if(t.closest("#bookLocalRetry")){bookLocalStart();return}
+  if(t.closest("#bookLocalMore")){bookLocal.limit+=40;renderBook();return}
   const goB=t.closest("[data-go]");if(goB){go(goB.dataset.go);return}
   const kp=t.closest("[data-kp]");if(kp){state.filters.kp=state.filters.kp===kp.dataset.kp?"":kp.dataset.kp;renderBook();return}
   if(t.closest("#openExport")){openExport();return}
@@ -92,16 +152,37 @@ body.addEventListener("click",async ev=>{
     catch(e){toast(errText(e,"gen"))}
     finally{state.figBusy.delete(id);renderBook()}
   }
+  else if(act==="fix"){toggleBookFix(id)}
   else if(act==="master"){try{await Store.update(id,{mastered:!m.mastered});toast(m.mastered?"已标记为待攻克":"已标记为掌握")}catch(e){toast("没能保存，请重试")}}
   else if(act==="del"){
     if(b.dataset.armed){
       try{await Store.remove(id);state.selected.delete(id);toast("已删除")}catch(e){toast("没能删除，请重试")}
     }else{b.dataset.armed="1";b.textContent="确认删除？";b.classList.add("red");setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent="删除";b.classList.remove("red")}},3500)}
   }
+ }
+body.addEventListener("click",bookClick);
+$("#bookDetailOverlay").addEventListener("click",bookClick);
+$("#bookCollectionOverlay").addEventListener("click",bookClick);
+$("#bookCollectionOverlay").addEventListener("keydown",ev=>{if(ev.key==="Enter"&&ev.target.id==="bookCollectionName"){ev.preventDefault();bookCollectionSave()}});
+$("#bookCollectionOverlay").addEventListener("change",async ev=>{
+ const input=ev.target;if(!input.matches('[data-book-collection-toggle]')||bookView.collectionBusy)return;
+ const owner=me?.id,ids=bookView.collectionIds.slice(),mode=bookView.collectionMode;bookView.collectionBusy=true;input.disabled=true;
+ try{await Store.organize(ids,{[input.checked?'add_collection':'remove_collection']:input.dataset.bookCollectionToggle});if(me?.id===owner&&bookView.collectionMode===mode){bookView.collectionBusy=false;bookCollectionRender();$('#bookCollectionStatus').textContent='已保存'}}
+ catch(e){if(me?.id===owner){input.checked=!input.checked;$('#bookCollectionStatus').textContent=e.message}}
+ finally{if(me?.id===owner){bookView.collectionBusy=false;input.disabled=false}}
 });
 
-$$(".overlay").forEach(o=>o.addEventListener("click",ev=>{if(ev.target===o||ev.target.closest("[data-close]"))o.hidden=true}));
-document.addEventListener("keydown",ev=>{if(ev.key==="Escape")$$(".overlay").forEach(o=>o.hidden=true)});
+
+$$(".overlay").forEach(o=>o.addEventListener("click",ev=>{if(ev.target===o||ev.target.closest("[data-close]")){if(o.id==='bookDetailOverlay')bookDetailClose();else if(o.id==='bookCollectionOverlay')bookCollectionClose();else o.hidden=true}}));
+document.addEventListener("keydown",ev=>{
+ const overlays=$$(".overlay").filter(o=>!o.hidden),other=overlays.filter(o=>!['bookDetailOverlay','bookCollectionOverlay'].includes(o.id));
+ const top=other.at(-1)||(!$('#bookCollectionOverlay').hidden?$('#bookCollectionOverlay'):!$('#bookDetailOverlay').hidden?$('#bookDetailOverlay'):null);
+ if(ev.key==='Escape'&&top){ev.preventDefault();if(top.id==='bookCollectionOverlay')bookCollectionClose();else if(top.id==='bookDetailOverlay')bookDetailClose();else top.hidden=true}
+ if(ev.key==='Tab'&&top){const controls=[...top.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex="0"]')].filter(el=>el.getClientRects().length);if(!controls.length)return;const first=controls[0],last=controls.at(-1);if(ev.shiftKey&&(document.activeElement===first||!top.contains(document.activeElement))){ev.preventDefault();last.focus()}else if(!ev.shiftKey&&(document.activeElement===last||!top.contains(document.activeElement))){ev.preventDefault();first.focus()}}
+});
+document.addEventListener("keydown",ev=>{
+  if((ev.metaKey||ev.ctrlKey)&&ev.key.toLowerCase()==="k"&&me){ev.preventDefault();bookSearchReset();bookSearch.mode="local";bookDetailClose(false);bookCollectionClose(false);bookView.scope={kind:"home",id:""};go("book");$("#fq").focus()}
+});
 $("#exportForm").addEventListener("change",ev=>{if(ev.target.name==="scope")updateExportHint()});
 $("#exportForm").addEventListener("submit",runExport);
 $("#copyBtn").addEventListener("click",()=>{
@@ -120,6 +201,7 @@ function syncAuthMode(){
   $("#authHint").textContent=authInfo.firstUser?"欢迎！先注册一个账号，第一个注册的账号会成为管理员。":(reg?"注册后，错题保存在服务器上，换电脑、换手机都能看到。":"登录后，错题保存在服务器上，换电脑、换手机都能看到。");
 }
 function showAuth(msg){
+  clearTimeout(searchT);searchComposing=false;bookSearchReset(true);bookLocalReset();bookViewReset();fixReset();
   document.body.classList.add("guest");
   $("#authView").hidden=false;
   $$(".overlay").forEach(o=>o.hidden=true);
@@ -160,9 +242,9 @@ const PRESETS={
   silicon:{name:"硅基流动",type:"openai",base:"https://api.siliconflow.cn/v1",model:"Qwen/Qwen2.5-VL-72B-Instruct",vision:true},
   openrouter:{name:"OpenRouter",type:"openai",base:"https://openrouter.ai/api/v1",model:"",vision:true},
 };
-let editingProv=null;
+let editingProv=null,providersLoadError='';
 async function loadProviders(){
-  try{providers=(await api("GET","/api/providers")).providers||[]}catch(e){providers=[]}
+  try{providers=(await api("GET","/api/providers")).providers||[];providersLoadError=''}catch(e){providers=[];providersLoadError=e.message||'暂时无法读取配置'}
   fillProvSelects();
 }
 function fillProvSelects(){
@@ -274,6 +356,10 @@ $("#pwForm").addEventListener("submit",async ev=>{
 });
 $("#logoutBtn").addEventListener("click",async()=>{try{await api("POST","/api/logout",{})}catch(e){}location.hash="";location.reload()});
 document.addEventListener("click",ev=>{const g=ev.target.closest("[data-goto]");if(g)go(g.dataset.goto)});
+document.addEventListener('click',async ev=>{
+  const b=ev.target.closest('[data-retry-providers]');if(!b||b.disabled)return;
+  b.disabled=true;b.textContent='正在检查…';await loadProviders();render();
+});
 
 /* ---------------- 管理员 ---------------- */
 async function loadAdmin(){
@@ -305,16 +391,19 @@ $("#userTable").addEventListener("click",async ev=>{
 /* ---------------- 启动 ---------------- */
 async function enterApp(u){
   if(u.role==="student"){location.href="/student";return} // 学生账号走学生端
+  clearTimeout(searchT);searchComposing=false;bookSearchReset(true);bookLocalReset();bookViewReset();fixReset();
+  Store.mistakes=[];Store.collections=[];Store.collectionsError="";Store.loaded=false;Store.error=null;state.selected.clear();
   me=u;
   document.body.classList.remove("guest");$("#authView").hidden=true;
   await loadProviders();
   await examRestore(u.id);
+  if(cls.owner!==u.id)classReset(u.id);
   render();renderClass();
   if(state.view==="settings"&&me.is_admin)loadAdmin();
   Store.init().then(restoreBatch);
 }
 async function boot(){
-  {const h=location.hash.slice(1);if(["exam","hw","book","class","fix","settings"].includes(h))state.view=h}
+  {const h=location.hash.slice(1);if(["exam","hw","book","class","fix","settings"].includes(h)){state.view=h==="fix"?"book":h;if(h==="fix")try{history.replaceState(null,"","#book")}catch(e){}}}
   let j;
   try{j=await api("GET","/api/me")}catch(e){authInfo={};showAuth(e.message);return}
   authInfo=j;

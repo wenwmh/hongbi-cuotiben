@@ -318,29 +318,36 @@ function flashMark(scope,i){
    两种来源：1) 从作业原图里截出题目自带的图（figure_box）；
             2) AI 用坐标描述图形（figure），这里画成 SVG。类题和没有原图的题用这种。 */
 const FIG_SPEC=`figure 用坐标描述图形，格式：
-{"points":{"A":[0,4],"B":[0,0],"C":[4,0]},"segments":[["A","B"],["B","C"],["A","C","dash"]],"polygons":[{"points":["A","B","C"],"shade":true}],"circles":[{"center":"O","r":2}],"right_angles":[["A","B","C"]],"arcs":[]}
-画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；点不要挤在一起：在满足题意的前提下，任意两个有名字的点之间的距离至少是整张图宽度的 1/8（例如圆画大一些、交点和垂足不要贴着端点或圆心）；“连接AG”这类辅助线要画出来；求阴影面积的题要把阴影部分用 polygons 标出来。
-规则：坐标系 y 轴向上；字母必须和题目里的一致，一个都不能少；虚线在线段末尾加 "dash"；阴影部分用 polygons 的 shade:true；直角标记 right_angles 写 [边上一点, 直角顶点, 另一边上一点]；不需要的字段可以省略。`;
-const isGeoText=t=>/如图|图中|△|∠|⊙|三角形|正方形|长方形|矩形|菱形|平行四边形|梯形|多边形|圆心|半径|直径|弦|切线|线段|射线|垂直|平行|中点|对称|全等|相似|阴影|坐标系|抛物线|函数图象|[A-Z]{2}[⊥∥=]/.test(String(t||""));
+{"points":{"A":[0,4],"B":[0,0],"C":[4,0]},"segments":[["A","B"],["B","C"],["A","C","dash"]],"polygons":[{"points":["A","B","C"],"shade":true}],"circles":[{"center":"O","r":2}],"right_angles":[["A","B","C"]]}
+画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；在题设允许自由选择时，取不太拥挤的图形；由条件确定的交点、垂足等即使很近也不能为排版挪动；“连接AG”这类辅助线要画出来；求阴影面积的题要把阴影部分用 polygons 标出来。
+规则：坐标系 y 轴向上；字母必须和题目里的一致，一个都不能少；虚线在线段末尾加 "dash"；阴影部分用 polygons 的 shade:true；直角标记 right_angles 写 [边上一点, 直角顶点, 另一边上一点]；不需要的字段可以省略。
+函数题可增加 axes 和 plots，例如：
+{"axes":{"x_min":-3,"x_max":5,"y_min":-6,"y_max":6},"plots":[{"type":"quadratic","a":1,"b":-2,"c":-3,"label":"y=x²−2x−3"},{"type":"linear","a":1,"b":-5.1,"label":"y=x−5.1"},{"type":"reciprocal","k":-4,"label":"y=−4/x"}],"points":{"A":[-1,0],"V":[1,-4]},"note":"示意图；取 t=−5.1"}
+plots 只支持 linear（y=ax+b）、quadratic（y=ax²+bx+c）、reciprocal（y=k/x），用数值系数，不要返回表达式、代码、SVG 或图片地址。axes 范围须包含关键点和交点，不必包含整条曲线；横纵坐标保持等比例。点的坐标必须与曲线及题设一致。函数图可以没有 points。
+只根据题干画图，不照搬学生答案；先求出题干能确定的系数，再检查交点、共线、等边等关系。示例的系数仅说明格式，严禁照抄到不同题目。如果必须选参数作图，只能选符合全部条件的值，并在 note 写明“示意图；取…”。无法确定或条件矛盾时返回 figure:null，不猜关键关系。`;
+const isGeoText=t=>/如图|图中|△|∠|⊙|三角形|正方形|长方形|矩形|菱形|平行四边形|梯形|多边形|圆心|半径|直径|弦|切线|线段|射线|垂直|平行|中点|对称|全等|相似|阴影|坐标系|抛物线|一次函数|二次函数|反比例函数|函数图[象像]|[A-Z]{2}[⊥∥=]/.test(String(t||""));
 function cleanFigure(f){
-  if(!f||typeof f!=="object"||!f.points||typeof f.points!=="object")return null;
+  if(!f||typeof f!=="object")return null;
+  const extra=typeof MathFigure!=="undefined"?MathFigure.fields(f):{};
+  if(Array.isArray(f.plots)&&f.plots.length&&(!extra.plots||f.plots.length!==extra.plots.length))return null;
   const okName=n=>/^[A-Za-z0-9_'′₀-₉]{1,4}$/.test(n);
   const points={};let n=0;
-  for(const [k,v] of Object.entries(f.points)){
+  for(const [k,v] of Object.entries(f.points&&typeof f.points==="object"?f.points:{})){
     if(n>=40||!okName(k)||!Array.isArray(v))continue;
     const x=Number(v[0]),y=Number(v[1]);if(!Number.isFinite(x)||!Number.isFinite(y)||Math.abs(x)>1e4||Math.abs(y)>1e4)continue;
     points[k]=[x,y];n++;
   }
-  if(n<2)return null;
+  if(n<2&&!(extra.plots&&extra.plots.length))return null;
   const has=k=>Object.prototype.hasOwnProperty.call(points,k);
   const segs=(Array.isArray(f.segments)?f.segments:[]).filter(s=>Array.isArray(s)&&has(s[0])&&has(s[1])).slice(0,80).map(s=>[s[0],s[1],s[2]==="dash"?"dash":""]);
   const polys=(Array.isArray(f.polygons)?f.polygons:[]).filter(p=>p&&Array.isArray(p.points)&&p.points.length>=3&&p.points.every(has)).slice(0,10).map(p=>({points:p.points.slice(0,20),shade:!!p.shade}));
   const circles=(Array.isArray(f.circles)?f.circles:[]).filter(c=>c&&has(c.center)&&Number(c.r)>0&&Number(c.r)<1e4).slice(0,6).map(c=>({center:c.center,r:Number(c.r)}));
   const rights=(Array.isArray(f.right_angles)?f.right_angles:[]).filter(r=>Array.isArray(r)&&r.length===3&&r.every(has)).slice(0,10);
-  return {points,segments:segs,polygons:polys,circles,right_angles:rights};
+  return {points,segments:segs,polygons:polys,circles,right_angles:rights,...extra};
 }
 function figureSvg(f,cap){
   f=cleanFigure(f);if(!f)return "";
+  if(f.axes&&typeof MathFigure!=="undefined")return MathFigure.svg(f,cap);
   const P=f.points;const names=Object.keys(P);
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
   const grow=(x,y)=>{x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y)};
@@ -401,7 +408,9 @@ function figureSvg(f,cap){
     placed.push([best[0],best[1],hw]);
     out.push(`<text x="${best[0].toFixed(1)}" y="${(best[1]+5).toFixed(1)}" class="lb">${esc(k)}</text>`);
   });
-  return `<svg class="figsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cap||"题目配图")}">${out.join("")}</svg>`;
+  const note=String(f.note||"").slice(0,44);
+  for(let i=0;i<note.length;i+=22)out.push(`<text x="${W/2}" y="${H+14+i/22*14}" style="font:11px sans-serif;text-anchor:middle;fill:currentColor">${esc(note.slice(i,i+22))}</text>`);
+  return `<svg class="figsvg" viewBox="0 0 ${W} ${H+(note?38:0)}" role="img" aria-label="${esc(cap||"题目配图")}">${out.join("")}</svg>`;
 }
 /* 从原图里截出题目自带的图 */
 function figCropHtml(src,ar,b){
@@ -414,19 +423,19 @@ function figCropHtml(src,ar,b){
 }
 /* 题干 + 配图 */
 function figOf(src,ar,figure_box,figure){
-  return figureSvg(figure);
+  return figureSvg(figure)||figCropHtml(src,ar,figure_box);
 }
 function qWithFig(textHtml,figHtml,extra){
   if(!figHtml&&!extra)return textHtml;
   return `<div class="qfig-wrap">${textHtml}<div class="qfig">${figHtml||""}${extra||""}</div></div>`;
 }
-/* 给已有错题补画图：有原图就让 AI 找出原图里的图，没有就按题意画 */
+/* 给当前小问补画图；已有原图仅作参考，不将学生作答当作题设。 */
 async function drawFigureFor(m){
   const gp=provFor("grade"),p=provById(gp);
-  let blob=null,d=null;
+  let blob=null;
   if(m.image_id&&p&&p.vision){
     const url=await Store.getImage(m.image_id);
-    if(url){blob=await (await fetch(url)).blob();d=await prepImage(blob)}
+    if(url)blob=await (await fetch(url)).blob();
   }
   const prompt=`请按题干为下面这道题画一张配图${blob?"。附件是这道题所在的作业图片，上面如果有原图，可以参照它的形状和字母位置":""}。
 题目：${fullQ(m)}
@@ -439,8 +448,6 @@ ${FIG_SPEC}
   const fg=cleanFigure(res&&res.figure);if(fg)patch.figure=fg;
   if(!patch.figure)throw {message:"AI 认为这道题不需要配图，或没能画出来。可以再点一次重试。"};
   await Store.update(m.id,patch);
-  // 同一道大题的其他小问共用这张图
-  if(m.group_id)for(const o of Store.mistakes.filter(o=>o.group_id===m.group_id&&o.id!==m.id)){try{await Store.update(o.id,patch)}catch(e){}}
   return patch;
 }
 /* 错题卡片上的原图截取：只截出这道题所在的区域，并把出错的地方标红 */
