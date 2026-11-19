@@ -1,4 +1,4 @@
-/* 函数配图：仅接受已知函数的系数，不执行模型返回的表达式。 */
+/* 配图：校验常见几何条件，并按数值系数绘制函数。 */
 (function(root,factory){
   const api=factory();
   if(typeof module==='object'&&module.exports)module.exports=api;
@@ -25,6 +25,106 @@
         :{x_min:-5,x_max:5,y_min:-5,y_max:5};
     }
     return {axes,plots,note:text(f.note)};
+  }
+  function givenText(statement){
+    return String(statement||'').normalize('NFKC')
+      .replace(/\\(left|right|mathrm|text|operatorname)\b/g,'')
+      .replace(/\\(?:perp|bot)\b/g,'⊥').replace(/\\parallel\b/g,'∥')
+      .replace(/\\angle\b/g,'∠').replace(/\\alpha\b/g,'α').replace(/\\circ\b/g,'°')
+      .replace(/[{}$\s\\]/g,'').replace(/\^(?=°)/g,'')
+      .split(/求证|试证|证明|判断|辨析/)[0];
+  }
+  const vector=(a,b)=>[b[0]-a[0],b[1]-a[1]];
+  const length=v=>Math.hypot(...v);
+  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1];
+  const cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
+  const tolerance=0.015;
+  function along(a,b,measure){
+    const scale=length(a)*length(b);
+    return scale>0&&Math.abs(measure(a,b))<=tolerance*scale;
+  }
+  function geometryIssue(figure,statement){
+    const points=figure.points;
+    const has=(...names)=>names.every(n=>Object.hasOwn(points,n));
+    const edge=s=>vector(points[s[0]],points[s[1]]);
+    const on=(p,s,min,max)=>{
+      if(!has(p,...s))return false;
+      const v=edge(s),w=vector(points[s[0]],points[p]),l2=dot(v,v);
+      if(!l2||Math.abs(cross(v,w))>tolerance*l2)return false;
+      const t=dot(v,w)/l2;
+      return t>=min&&t<=max;
+    };
+    for(const [a,o,b] of figure.right_angles){
+      if(!along(edge([o,a]),edge([o,b]),dot))return `∠${a}${o}${b} 不是直角`;
+    }
+    // 函数图的交点也可能来自曲线，不能套用平面几何的线段判断。
+    if(figure.plots?.length)return '';
+    const given=givenText(statement);
+    const end=1+tolerance;
+    const strokes=[...figure.segments,...figure.polygons.flatMap(({points:p})=>p.map((a,i)=>[a,p[(i+1)%p.length]]))];
+    const drawn=(s)=>{
+      const v=edge(s),l2=dot(v,v);
+      if(!l2)return false;
+      const t=p=>dot(v,vector(points[s[0]],points[p]))/l2;
+      const intervals=strokes.filter(([a,b])=>on(a,s,-Infinity,Infinity)&&on(b,s,-Infinity,Infinity))
+        .map(([a,b])=>[t(a),t(b)].sort((x,y)=>x-y)).sort((a,b)=>a[0]-b[0]);
+      let covered=0;
+      for(const [a,b] of intervals){
+        if(a>covered+tolerance)break;
+        covered=Math.max(b,covered);
+        if(covered>=1-tolerance)return true;
+      }
+      return false;
+    };
+    const drawnThrough=(s,p)=>drawn(s)&&(on(p,s,-tolerance,end)||drawn(s[0]+p));
+    for(const [_,extend,kind,ab,other,cd,p] of given.matchAll(/(延长)?(线段|直线)?([A-Z]{2})(?:,|、|和|与|及)(线段|直线)?([A-Z]{2})(?:相?交于|的交点(?:是|为))(?:点)?([A-Z])(?![A-Za-z])/g)){
+      const firstMin=extend?1+tolerance:kind==='直线'?-Infinity:-tolerance;
+      const firstMax=extend||kind==='直线'?Infinity:end;
+      if(!on(p,ab,firstMin,firstMax)||!on(p,cd,other==='直线'?-Infinity:-tolerance,other==='直线'?Infinity:end)
+        ||along(edge(ab),edge(cd),cross))return `${p} 应是 ${ab} ${extend?'延长后':''}与 ${cd} 的交点`;
+      if(!drawnThrough(ab,p)||!drawnThrough(cd,p))return `请画出交于 ${p} 的 ${ab} 和 ${cd}`;
+    }
+    for(const [_,ab,op,cd,p] of given.matchAll(/([A-Z]{2})(⊥|垂直于|∥|平行于)([A-Z]{2})(?:(?:于点?|,?垂足(?:为|是)?点?)([A-Z])(?![A-Za-z]))?/g)){
+      const parallel=op==='∥'||op==='平行于';
+      if(!has(...ab,...cd)||!along(edge(ab),edge(cd),parallel?cross:dot))return `${ab} 与 ${cd} 应${parallel?'平行':'垂直'}`;
+      if(p&&(!on(p,ab,-Infinity,Infinity)||!on(p,cd,-Infinity,Infinity)))return `${p} 应是 ${ab} 与 ${cd} 的垂足`;
+      if(p&&(!drawnThrough(ab,p)||!drawnThrough(cd,p)))return `请画出垂直于 ${cd} 的 ${ab}`;
+    }
+    for(const [_,p,s] of given.matchAll(/点([A-Z])(?:在|位于)(?:线段|边)?([A-Z]{2})(?:上|之间)/g)){
+      if(!on(p,s,-tolerance,end))return `${p} 应在 ${s} 上`;
+    }
+    for(const [_,p,s] of given.matchAll(/(?:点)?([A-Z])(?:是|为)(?:线段|边)?([A-Z]{2})的中点/g)){
+      if(!on(p,s,0.5-tolerance,0.5+tolerance))return `${p} 应是 ${s} 的中点`;
+    }
+    for(const [_,a,o,b,degrees] of given.matchAll(/∠([A-Z])([A-Z])([A-Z])=(\d+(?:\.\d+)?)°/g)){
+      if(!has(a,o,b))return `缺少 ∠${a}${o}${b} 所需的点`;
+      const u=edge([o,a]),v=edge([o,b]),scale=length(u)*length(v);
+      if(!scale||Math.abs(Math.atan2(Math.abs(cross(u,v)),dot(u,v))*180/Math.PI-Number(degrees))>1)
+        return `∠${a}${o}${b} 应为 ${degrees}°`;
+    }
+    for(const [value] of given.matchAll(/(?<![A-Za-z∠])([A-Z]{2}(?:=[A-Z]{2})+)(?![A-Za-z])/g)){
+      const sides=value.split('=');
+      if(sides.some(s=>!has(...s)))return `缺少 ${value} 所需的点`;
+      const lengths=sides.map(s=>length(edge(s)));
+      if(Math.min(...lengths)<=0||Math.max(...lengths)*(1-tolerance)>Math.min(...lengths))return `应满足 ${value}`;
+    }
+    return '';
+  }
+  function rightAngleRotationFigure(statement){
+    // 两组半径绕 O 同向旋转 90°。选取 AD 水平，按垂足与交点构造 E、F、M。
+    const given=givenText(statement);
+    if(!/^已知OA=OB[,、]OC=OD[,、]∠AOB=∠COD=α[,、](?:连接)?AC[,、与和]BD交于点?M[。.;,](?:\(3\))?(?:如图\(?3\)?[,、])?若α=90°[,、]作OE⊥AD于点?E[,、]延长EO与BC交于点?F[。.;,]?$/.test(given))return null;
+    const O=[0,0],A=[-7,-2],C=[2,3];
+    const clockwise=([x,y])=>[y,-x];
+    const B=clockwise(A),D=clockwise(C),E=[0,A[1]];
+    const F=[0,(B[1]+C[1])/2]; // B、C 的横坐标互为相反数，BC 在 F 处穿过 y 轴。
+    const ac=vector(A,C),bd=vector(B,D),t=cross(vector(A,B),bd)/cross(ac,bd);
+    const M=A.map((v,i)=>v+t*ac[i]);
+    return {
+      points:{A,B,C,D,O,E,F,M},
+      segments:[['A','B'],['B','C'],['C','D'],['D','A'],['O','A'],['O','B'],['O','C'],['O','D'],['E','F'],['A','C','dash'],['B','D','dash']],
+      right_angles:[['A','E','O']],
+    };
   }
   const value=(p,x)=>p.type==='quadratic'?p.a*x*x+p.b*x+p.c:p.type==='linear'?p.a*x+p.b:p.k/x;
   // 将采样折线裁到坐标窗口，避免渐近线附近产生巨大的 SVG 坐标。
@@ -109,5 +209,5 @@
     if(f.note){const note=f.note.slice(0,44);for(let i=0;i<note.length;i+=22)out.push(label(W/2,legendTop+f.plots.length*17+12+i/22*14,note.slice(i,i+22),11))}
     return `<svg xmlns="http://www.w3.org/2000/svg" class="figsvg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(caption||'函数与几何配图')}" style="background:#fff"><title>${esc(caption||'AI 题目配图，请核对题设')}</title>${out.join('')}</svg>`;
   }
-  return {fields,paths,value,svg};
+  return {fields,geometryIssue,rightAngleRotationFigure,paths,value,svg};
 });

@@ -5,13 +5,14 @@ const pages=Array.from({length:20},(_,i)=>({n:i+1,blob:'page'+(i+1),w:1200,h:160
 const question=(id,page=1,extra={})=>({id,no:id,section:'解答题',group:'',question:'题目',stem:'',regions:[{page,box:[.1,.2,.9,.6]}],effort:1,status:'queued',result:null,...extra});
 const answer=(q,extra={})=>({id:q.id,no:q.no,question:'题目',student_answer:'2',correct_answer:'2',verdict:'correct',...extra});
 const json=x=>JSON.parse(JSON.stringify(x));
-function browser(qs){
+function browser(qs,{fast=false}={}){
  const listeners={};
  // 本文件隔离测试批改调度；独立读卷的完整流程另见 exam-reading.test.js。
- const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>({addEventListener(n,f){listeners[n]=f}})},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReading:{run:async(job,{grade})=>B.results(job,await grade(job))},ExamReport:require('../public/js/exam-report.js'),ExamCore:E,ExamScan:S,ExamGrade:B,
+ const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>({addEventListener(n,f){listeners[n]=f}})},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReading:{requiresDrawing:require('../public/js/exam-reading.js').requiresDrawing,run:async(job,{grade})=>B.results(job,await grade(job))},ExamReport:require('../public/js/exam-report.js'),ExamCore:E,ExamScan:S,ExamGrade:B,
   graphOptionRegions:Q.graphOptionRegions,GRADING_READ_RULES:'读题规则',MATH_RULE:'数学规则',LEVEL_RULE:()=> '年级规则',provFor:()=> 'p',provById:()=>({id:'p',think_kind:'deepseek'}),testPages:pages,testQuestions:qs});
  for(const n of ['core','exam'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/js',n+'.js'),'utf8'),c);
  vm.runInContext('renderExam=()=>{};examPersistSoon=()=>{};examCrop=async(p)=>"crop"+p.n;examSyncBook=async(q)=>collected.push({id:q.id,verdict:q.result.verdict});Object.assign(exam,{owner:"teacher",pages:testPages,questions:testQuestions});',c);
+ if(!fast)vm.runInContext('const planWithoutReading=examGradePlan;examGradePlan=(qs,errors)=>planWithoutReading(qs,errors)',c);
  c.collected=[];c.listeners=listeners;c.channels=[];
  c.aiOpenChannel=async options=>{const channel={options,closed:false,close(){this.closed=true}};c.channels.push(channel);return channel};return c;
 }
@@ -34,10 +35,10 @@ test('重新识别失败或停止保留原结果、区域及错题；含糊字�
  for(const mode of ['network','regrade-network','cancel','uncertain','missing']){
   const q=question('16(2)',1,{status:'done',result:{verdict:'wrong',student_answer:'x=2',correct_answer:'x=3'},bookId:'existing'}),old=q.result,regions=json(q.regions),c=browser([q]);let calls=0;
   c.ExamReading=require('../public/js/exam-reading.js');c.HandwritingReview=H;
-  c.aiStream=async()=>{calls++;if(mode==='network'||mode==='regrade-network'&&calls===2)throw Error('network');if(mode==='cancel'){vm.runInContext('exam.controller.abort()',c);throw {code:'cancelled'}}return {answers:[{id:q.id,no:q.no,student_answer:'x=3',legibility:mode==='uncertain'?'uncertain':'clear',source:'student_work',ambiguities:mode==='uncertain'?['符号不清']:[],answer_page:1,answer_box:[100,200,900,700]}]}};
+  c.aiStream=async()=>{calls++;if(mode==='network'||mode==='regrade-network'&&calls===2)throw Error('network');if(mode==='cancel'){vm.runInContext('exam.controller.abort()',c);throw {code:'cancelled'}}if(mode==='uncertain'&&calls===2)return {answers:[{id:q.id,no:q.no,student_answer:'',legibility:'blank',source:'blank',ambiguities:[],answer_page:1,answer_box:null,whole_area_checked:true,checked_pages:[1]}]};return {answers:[{id:q.id,no:q.no,student_answer:'x=3',legibility:mode==='uncertain'?'uncertain':'clear',source:'student_work',ambiguities:mode==='uncertain'?['符号不清']:[],answer_page:1,answer_box:[100,200,900,700]}]}};
   if(mode==='missing')vm.runInContext('exam.pages=[]',c);
   await vm.runInContext('examReread(exam.questions[0])',c);
-  assert.equal(calls,mode==='missing'?0:mode==='regrade-network'?2:1);assert.equal(q.status,'done');assert.equal(vm.runInContext('exam.busy',c),false);assert.equal(vm.runInContext('exam.controller',c),null);
+  assert.equal(calls,mode==='missing'?0:['uncertain','regrade-network'].includes(mode)?2:1);assert.equal(q.status,'done');assert.equal(vm.runInContext('exam.busy',c),false);assert.equal(vm.runInContext('exam.controller',c),null);
   if(mode==='uncertain'){assert.equal(q.result.verdict,'review');assert.equal(c.collected.length,1)}
   else{assert.equal(q.result,old);assert.deepEqual(q.regions,regions);assert.equal(c.collected.length,0);assert.equal(q.bookId,'existing')}
  }
@@ -47,15 +48,28 @@ test('同页同强度合批，高与极高单独批，不更改题目强度和�
  const before=json(qs),jobs=B.plan(qs,pages);
  assert.deepEqual(jobs.map(j=>j.questions.map(q=>q.id)),[['1','2'],['3'],['4'],['5'],['6'],['7'],['8']]);assert.deepEqual(qs,before);
  for(const job of jobs)assert.ok(job.questions.every(q=>q.effort===job.effort));
- const many=Array.from({length:26},(_,i)=>question(String(i+1)));assert.equal(B.plan(many,pages).length,4);
+ const many=Array.from({length:26},(_,i)=>question(String(i+1)));assert.equal(B.plan(many,pages).length,9);
 });
 test('跨页同组同强度一起处理，保留最早共用条件页与每个关联页',()=>{
  const a=question('19(1)',1,{group:'19'}),b=question('19(2)',4,{group:'19'}),c=question('19(3)',4,{group:'19',effort:2});
  const jobs=B.plan([a,b,c],pages,[a,b,c]);assert.equal(jobs.length,2);assert.deepEqual(jobs[0].questions,[a,b]);assert.deepEqual(jobs[0].pages.map(p=>p.n),[1,3,4]);assert.deepEqual(jobs[1].pages.map(p=>p.n),[1,3,4]);
 });
-test('每组最多8题、10原页，长卷不会静默截页；无效区域先阻止请求',()=>{
+test('整卷计划按大题、题型和强度分组，跨页引用共用题干，补试只列失败小问',()=>{
+ const a=question('19(1)',1,{group:'19',effort:0}),b=question('19(2)',3,{effort:0});
+ const hard=question('19(3)',3,{group:'19',effort:3}),other=question('20(1)',3,{effort:0});
+ const sameNo=question('other',3,{no:'19(1)',section:'附加题',group:'19',effort:0});
+ const qs=[a,b,hard,other,sameNo],fast={objectiveFor:()=>null};
+ const jobs=B.plan(qs,pages,qs,fast);
+ assert.deepEqual(jobs.map(j=>j.questions.map(q=>q.id)),[['19(3)'],['19(1)','19(2)'],['20(1)'],['other']]);
+ assert.deepEqual(jobs[1].pages.map(p=>p.n),[1,3]);
+ const [retry]=B.plan([b],pages,qs,{...fast,retryErrors:new Map([[b,{code:'invalid_json'}]])});
+ assert.deepEqual(retry.questions,[b]);assert.equal(retry.automaticRetry,true);assert.deepEqual(retry.pages.map(p=>p.n),[1,3]);
+ const long=Array.from({length:8},(_,i)=>question('21('+(i+1)+')',1+Math.floor(i/6)));
+ assert.deepEqual(B.plan(long,pages,long,fast).map(j=>j.questions.length),[5,3]);
+});
+test('每组最多3题、10原页，长卷不会静默截页；无效区域先阻止请求',()=>{
  const qs=Array.from({length:20},(_,i)=>question('19('+i+')',i+1,{group:'19'})),jobs=B.plan(qs,pages);
- assert.equal(jobs.flatMap(j=>j.questions).length,20);for(const j of jobs){assert.ok(j.questions.length<=8);assert.ok(j.pages.length<=10);assert.equal(new Set(j.pages.map(p=>p.n)).size,j.pages.length)}
+ assert.equal(jobs.flatMap(j=>j.questions).length,20);for(const j of jobs){assert.ok(j.questions.length<=3);assert.ok(j.pages.length<=10);assert.equal(new Set(j.pages.map(p=>p.n)).size,j.pages.length)}
  assert.throws(()=>B.plan([question('1',99)],pages),/区域或页面/);
  assert.throws(()=>B.plan([question('1',1,{regions:[]})],pages),/区域或页面/);
  assert.throws(()=>B.plan([question('1'),question('1')],pages),/标识重复/);
@@ -91,12 +105,6 @@ test('漏题只失败该题，无自动付费重试；手动单题重试附局�
  c.aiStream=async(prompt,o)=>{sent.push(o);return {questions:[answer(qs[1])]}};
  await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);
  assert.equal(sent.length,2);assert.deepEqual(json(sent[1].images),['page1','crop1']);assert.ok(qs.every(q=>q.status==='done'));assert.equal(vm.runInContext('exam.gradeRuns.length',c),2);
-});
-test('网络或输出上限失败不自动重试，已批结果不丢失、未知用量不当0',async()=>{
- const q=question('1',1,{status:'done',result:{verdict:'correct',correct_answer:'2'}}),old=q.result,c=browser([q]);let n=0;
- c.aiStream=async()=>{n++;throw {message:'达到输出上限'}};
- await vm.runInContext('examRun(exam.questions)',c);assert.equal(n,1);assert.equal(q.result,old);assert.equal(q.status,'done');assert.match(q.error,/输出上限/);assert.equal(c.collected.length,0);
- assert.equal(vm.runInContext('exam.gradeRuns[0].usage',c),null);assert.match(vm.runInContext('examGradeUsageHtml()',c),/服务商未返回用量/);
 });
 test('合批结果仍执行图形选项保护，不把推导与字母矛盾的题收入错题本',async()=>{
  const q=question('9'),c=browser([q]);
@@ -134,6 +142,65 @@ const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const targets=p=>JSON.parse(p.match(/目标清单[^：]*：([^\n]+)/)[1]);
 const reply=(p,qs)=>({questions:targets(p).map(t=>answer(qs.find(q=>q.id===t.id)))});
+test('合批断线后单题补一次，复用原接口池并遵守并发设置，避开断线接口并保留成功题',async()=>{
+ for(const setting of [26,2,1]){
+ const old={verdict:'correct',manual_score:{max:3,earned:3}},qs=[...Array.from({length:5},(_,i)=>question(String(i+1))),...Array.from({length:6},(_,i)=>question(String(i+6),i+2)),question('12',8,{status:'done',result:old})],c=browser(qs),sent=[];let active=0,peakRetry=0;
+ c.ExamReading=require('../public/js/exam-reading.js');c.testProviders=[{id:'p',vision:true,think_kind:'deepseek'},{id:'b',vision:true,think_kind:'deepseek'},{id:'unselected',vision:true,think_kind:'deepseek'}];c.provById=id=>c.testProviders.find(p=>p.id===id);
+ c.setting=setting;vm.runInContext('providers=testProviders;exam.gradeProviderIds=["p","b"];exam.gradeConcurrency=setting',c);
+ c.aiStream=async(p,o)=>{
+  const ts=o.purpose==='answer-reading'?JSON.parse(p.match(/目标：([^\n]+)/)[1]):targets(p),ids=ts.map(t=>t.id),retry=!!o.automaticRetry;sent.push({ids,provider:o.provider,retry,reading:o.purpose==='answer-reading',transport:!!o.transport});active++;if(retry)peakRetry=Math.max(peakRetry,active);await tick();active--;
+  if(ids.length>1)throw Error('AI 接口连接中断（ERR_HTTP2_STREAM_ERROR），请手动重试失败题。');
+  if(o.purpose==='answer-reading')return {answers:ts.map(t=>({id:t.id,no:t.no,student_answer:'2',legibility:'clear',source:'student_work',ambiguities:[],answer_page:qs.find(q=>q.id===t.id).regions[0].page,answer_box:[100,200,900,600]}))};
+  return {questions:ts.map(t=>answer(qs.find(q=>q.id===t.id),{uses_verified_answer:true}))};
+ };
+ await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);
+ assert.deepEqual(sent.filter(s=>s.retry&&s.reading).flatMap(s=>s.ids).sort(),['1','2','3','4','5']);
+ assert.ok(peakRetry>=1&&peakRetry<=setting);
+ for(const s of sent.filter(s=>s.retry)){
+  const failed=sent.find(first=>!first.retry&&first.ids.includes(s.ids[0]));
+  assert.notEqual(s.provider,failed.provider);assert.notEqual(s.provider,'unselected');assert.equal(s.transport,setting>6);
+ }
+ assert.equal(sent.filter(s=>s.ids.includes('6')).length,2);assert.ok(!sent.some(s=>s.ids.includes('12')));assert.equal(qs.at(-1).result,old);assert.equal(c.channels.length,setting>6?1:0);assert.ok(c.channels.every(ch=>ch.closed));assert.ok(qs.every(q=>q.status==='done'&&!q.error));assert.equal(vm.runInContext('exam.gradeConcurrency',c),setting);
+ const runs=json(vm.runInContext('exam.gradeRuns',c));assert.equal(runs.filter(r=>r.automaticRetry).length,10);assert.ok(runs.filter(r=>r.automaticRetry).every(r=>r.concurrency<=setting));assert.match(vm.runInContext('examGradeUsageHtml()',c),/自动重试 1\/1/);
+ }
+});
+test('持续断线只自动补一次；补试中停止不发后续题，旧成绩保留；账号及额度错误不自动补试',async()=>{
+ for(const mode of ['persistent','stop','auth','quota']){
+  const old={verdict:'correct'},qs=[question('1',1,{status:'done',result:old}),...Array.from({length:5},(_,i)=>question(String(i+2)))],c=browser(qs),sent=[],gate=deferred();
+  c.aiStream=async(p,o)=>{
+   const ids=targets(p).map(t=>t.id),retry=!!o.automaticRetry;sent.push({ids,retry});
+   if(retry&&mode==='stop'){await gate.promise;throw {code:'cancelled'}}
+   if(mode==='auth')throw {status:401,message:'API Key 无效或没有权限'};
+   if(mode==='quota')throw {status:429,message:'请求太频繁或额度不足'};
+   throw Error('AI 接口连接中断（ERR_HTTP2_STREAM_ERROR）');
+  };
+  const run=vm.runInContext('examRun(exam.questions)',c);
+  let beforeStop;
+  if(mode==='stop'){await tick();beforeStop=sent.length;vm.runInContext('exam.controller.abort()',c);gate.resolve()}
+  await run;
+  assert.equal(sent.length,mode==='persistent'?8:mode==='stop'?beforeStop:2);assert.equal(qs[0].result,old);assert.equal(vm.runInContext('exam.busy',c),false);assert.equal(vm.runInContext('examGradePool',c),null);
+  if(mode==='stop'){assert.match(vm.runInContext('exam.message',c),/已停止/);assert.ok(sent.some(s=>s.retry))}
+  else assert.match(vm.runInContext('exam.message',c),/未批成/);
+ }
+});
+test('超时的小问使用释放的并发槽补试，不等待仍在运行的题目',async()=>{
+ const qs=[question('1'),question('2')],c=browser(qs,{fast:true}),gate=deferred(),sent=[];
+ c.ExamReading=require('../public/js/exam-reading.js');
+ vm.runInContext('exam.gradeConcurrency=2',c);
+ c.aiStream=async(p,o)=>{
+  const [target]=targets(p),q=qs.find(q=>q.id===target.id);
+  sent.push([q.id,!!o.automaticRetry,o.deadlineMs]);
+  if(q===qs[1])await gate.promise;
+  if(q===qs[0]&&!o.automaticRetry)throw {status:504,message:'AI 本次批改超过等待时限'};
+  return {questions:[answer(q,{legibility:'clear',source:'student_work',ambiguities:[],answer_page:1,answer_box:[100,200,900,600]})]};
+ };
+ const run=vm.runInContext('examRun(exam.questions)',c);
+ try{
+  await tick();
+  assert.ok(sent.some(([id,retry,deadline])=>id==='1'&&retry&&deadline===B.deadline(1,true)));
+  assert.equal(qs[0].status,'done');assert.equal(qs[1].status,'running');
+ }finally{gate.resolve();await run}
+});
 test('断线归属兼容旧唯一题号，重复题号、身份变更、取消和过期错误不误避让；其他失败不走连接恢复',()=>{
  const error='AI 接口连接中断（UND_ERR_INFO），本次未完成；请稍后手动重试失败题。',q=question('18',1,{error}),old={questions:['18'],provider:'p',success:false,error};
  assert.equal(B.connectionRetry(q,[old],[q]).provider,'p');
@@ -172,14 +239,14 @@ test('组间乱序返回即时保存到对应题，其他组继续运行且最�
  c.aiStream=async(p,o)=>{const no=targets(p)[0].id;sent.push(no);if(no==='1')await gate.promise;return {questions:[answer(qs.find(q=>q.id===no),{student_answer:'作答'+no})]}};
  const run=vm.runInContext('examRun(exam.questions)',c);await tick();
  assert.deepEqual(sent,['1','2','3']);assert.equal(qs[0].status,'running');assert.equal(qs[1].status,'done');assert.equal(qs[2].status,'done');assert.ok(saved.some(ids=>ids.includes('2')&&!ids.includes('1')));assert.equal(vm.runInContext('exam.busy',c),true);
- gate.resolve();await run;assert.deepEqual(qs.map(q=>q.result.student_answer),['作答1','作答2','作答3']);assert.deepEqual(qs.map(q=>q.id),['1','2','3']);assert.equal(vm.runInContext('exam.view',c),'report');assert.ok(messages.some(m=>/正在第 1、2 组/.test(m)));
+ gate.resolve();await run;assert.deepEqual(qs.map(q=>q.result.student_answer),['作答1','作答2','作答3']);assert.deepEqual(qs.map(q=>q.id),['1','2','3']);assert.equal(vm.runInContext('exam.view',c),'report');assert.ok(messages.some(m=>/正在处理 2 组/.test(m)));
 });
-test('并行中单组失败不影响其他组，不自动重发，手动重试保留已有结果',async()=>{
+test('并行中单组格式错误只自动补一次，手动重试仍保留其他已完成结果',async()=>{
  const qs=Array.from({length:5},(_,i)=>question(String(i+1),i+1)),c=browser(qs),sent=[];
  c.aiStream=async(p,o)=>{const no=targets(p)[0].id;sent.push(no);await tick();if(no==='2')throw {code:'invalid_json',message:'返回不完整'};return reply(p,qs)};
- await vm.runInContext('examRun(exam.questions)',c);assert.equal(sent.length,5);assert.equal(qs[1].status,'error');assert.match(vm.runInContext('exam.message',c),/未批成/);assert.ok(qs.filter(q=>q.id!=='2').every(q=>q.status==='done'));
+ await vm.runInContext('examRun(exam.questions)',c);assert.equal(sent.length,6);assert.equal(sent.filter(id=>id==='2').length,2);assert.equal(qs[1].status,'error');assert.match(vm.runInContext('exam.message',c),/未批成/);assert.ok(qs.filter(q=>q.id!=='2').every(q=>q.status==='done'));
  const originals=qs.map(q=>q.result);c.aiStream=async(p,o)=>{sent.push(targets(p)[0].id);return reply(p,qs)};
- await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);assert.equal(sent.length,6);assert.ok(qs.every(q=>q.status==='done'));for(const i of [0,2,3,4])assert.equal(qs[i].result,originals[i]);
+ await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);assert.equal(sent.length,7);assert.ok(qs.every(q=>q.status==='done'));for(const i of [0,2,3,4])assert.equal(qs[i].result,originals[i]);
 });
 test('并行停止会取消在途请求，不派发后续组，保留已完成结果并可继续',async()=>{
  const qs=Array.from({length:6},(_,i)=>question(String(i+1),i+1)),c=browser(qs),sent=[];vm.runInContext('me={prefs:{concurrency:2}}',c);
@@ -232,19 +299,19 @@ test('实际限流降低后续并发，停止时排队组不计作请求，下�
  vm.runInContext('me={prefs:{concurrency:3}}',c);const status=c.examStatus;c.examStatus=(m,bad)=>{messages.push(m);status(m,bad)};
  c.aiStream=async(p,o)=>{const no=targets(p)[0].id;sent.push(no);const gate=deferred();gates.set(no,gate);await gate.promise;return reply(p,qs)};
  const run=vm.runInContext('examRun(exam.questions)',c);await tick();assert.deepEqual(sent,['1','2','3']);gates.get('1').reject({status:429,message:'请求太频繁或额度不足'});await tick();
- assert.deepEqual(sent,['1','2','3']);assert.equal(vm.runInContext('examGradePool.limit',c),1);assert.equal(vm.runInContext('exam.gradeRuns[0].rateLimited',c),true);assert.ok(messages.some(m=>m.includes('遇限流已降低')));
+ assert.deepEqual(sent,['1','2','3']);assert.equal(vm.runInContext('examGradePool.limit',c),1);assert.equal(vm.runInContext('exam.gradeRuns[0].rateLimited',c),true);assert.ok(messages.some(m=>m.includes('接口已降速')));
  gates.get('2').resolve();await tick();assert.equal(qs[1].status,'done');assert.equal(sent.length,3);
  vm.runInContext('exam.controller.abort()',c);gates.get('3').resolve();await run;
  assert.equal(sent.length,3);assert.equal(vm.runInContext('exam.gradeRuns.length',c),3);assert.equal(qs[0].status,'error');assert.ok(qs.slice(2).every(q=>q.status==='queued'));assert.equal(vm.runInContext('me.prefs.concurrency',c),3);
  const first=qs[1].result;let active=0,peak=0;c.aiStream=async(p,o)=>{active++;peak=Math.max(peak,active);await tick();active--;return reply(p,qs)};
  await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);assert.equal(peak,3);assert.equal(qs[1].result,first);assert.ok(qs.every(q=>q.status==='done'));
 });
-test('26组上限仍约束更高配置，停止后不发第27组且保留未完成题',async()=>{
- const qs=Array.from({length:30},(_,i)=>question(String(i+1),1,{effort:3})),c=browser(qs),gate=deferred();let sent=0;
- vm.runInContext('me={prefs:{concurrency:100}}',c);assert.equal(B.concurrency(100),26);
+test('40组上限仍约束更高配置，停止后不发第41组且保留未完成题',async()=>{
+ const qs=Array.from({length:44},(_,i)=>question(String(i+1),1)),c=browser(qs,{fast:true}),gate=deferred();let sent=0;
+ vm.runInContext('me={prefs:{concurrency:100}}',c);assert.equal(B.concurrency(100),40);
  c.aiStream=async(p)=>{sent++;await gate.promise;return reply(p,qs)};
- const run=vm.runInContext('examRun(exam.questions)',c);await tick();assert.equal(sent,26);vm.runInContext('exam.controller.abort()',c);gate.resolve();await run;
- assert.equal(sent,26);assert.ok(qs.every(q=>q.status==='queued'&&!q.result));assert.equal(vm.runInContext('exam.gradeRuns.length',c),26);
+ const run=vm.runInContext('examRun(exam.questions)',c);await tick();assert.equal(sent,40);vm.runInContext('exam.controller.abort()',c);gate.resolve();await run;
+ assert.equal(sent,40);assert.ok(qs.every(q=>q.status==='queued'&&!q.result));assert.equal(vm.runInContext('exam.gradeRuns.length',c),40);
 });
 test('点击批改立即反馈；连接或请求池启动失败可恢复，连接期间停止不调用模型',async()=>{
  for(const kind of ['channel','pool','stop']){
@@ -268,12 +335,12 @@ test('点击批改立即反馈；连接或请求池启动失败可恢复，连�
   assert.equal(renders.at(-1).busy,false);
  }
 });
-test('并发选择可直接选26，优先于账号设置，无效值回退且忙时不能更改',async()=>{
+test('并发选择可直接选40，优先于账号设置，无效值回退且忙时不能更改',async()=>{
  const c=browser([question('1')]);vm.runInContext('me={prefs:{concurrency:2}}',c);
- assert.equal(vm.runInContext('examGradeConcurrency()',c),2);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/跟随账号（2 组）/);
- await c.listeners.change({target:{id:'examGradeConcurrency',value:'26'}});assert.equal(vm.runInContext('examGradeConcurrency()',c),26);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/value="26" selected/);
- vm.runInContext('exam.busy=true',c);await c.listeners.change({target:{id:'examGradeConcurrency',value:'1'}});assert.equal(vm.runInContext('examGradeConcurrency()',c),26);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/disabled/);
- vm.runInContext('exam.busy=false',c);for(const value of ['','27','-1','2.5','no']){await c.listeners.change({target:{id:'examGradeConcurrency',value}});assert.equal(vm.runInContext('examGradeConcurrency()',c),2)}
+ assert.equal(vm.runInContext('examGradeConcurrency()',c),2);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/自动（2 组）/);
+ await c.listeners.change({target:{id:'examGradeConcurrency',value:'40'}});assert.equal(vm.runInContext('examGradeConcurrency()',c),40);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/value="40" selected/);
+ vm.runInContext('exam.busy=true',c);await c.listeners.change({target:{id:'examGradeConcurrency',value:'1'}});assert.equal(vm.runInContext('examGradeConcurrency()',c),40);assert.match(vm.runInContext('examGradeConcurrencyHtml()',c),/disabled/);
+ vm.runInContext('exam.busy=false',c);for(const value of ['','41','-1','2.5','no']){await c.listeners.change({target:{id:'examGradeConcurrency',value}});assert.equal(vm.runInContext('examGradeConcurrency()',c),2)}
  assert.equal(vm.runInContext('me.prefs.concurrency',c),2);
  vm.runInContext('exam.gradeRuns=[{kind:"single",questions:["1"],providerName:"甲接口",effort:3,seconds:2,success:false,rateLimited:true,usage:null}]',c);
  const usage=vm.runInContext('examGradeUsageHtml()',c);assert.match(usage,/甲接口/);assert.match(usage,/接口限流/);assert.match(usage,/服务商未返回用量/);
@@ -300,18 +367,44 @@ test('混用不同能力的接口时保留思考强度，空选择阻止请求�
  assert.equal(vm.runInContext('exam.gradeProviderIds',c),null);assert.equal(vm.runInContext('examGradeProviders()[0].id',c),'p');
 });
 
-test('输出触顶不自动重试；手动续批拆单题并逐次提高额度，保留强度和已完成题',async()=>{
- const qs=[question('1'),question('2'),question('3',2)],c=browser(qs),sent=[];
- c.aiStream=async(p,o)=>{const ids=targets(p).map(t=>t.id);sent.push({ids,limit:o.maxTokens,effort:o.effort});if(ids.includes('1'))throw Error('本次输出达到长度上限，结果可能不完整');return reply(p,qs)};
+test('触顶后静默单题补试，优先用输出空间较大的兼容接口；仍失败可续批',async()=>{
+ const old={verdict:'correct',correct_answer:'2'};
+ const qs=[question('1',1,{status:'done',result:old}),question('2'),question('3'),question('4',2)];
+ const c=browser(qs),sent=[];
+ c.ExamReading=require('../public/js/exam-reading.js');
+ c.graphChoiceHtml=()=>'';
+ c.testProviders=[{id:'p',vision:true,think_kind:'deepseek',max_tokens:5000},{id:'b',vision:true,think_kind:'deepseek',max_tokens:32768}];
+ c.provById=id=>c.testProviders.find(p=>p.id===id);
+ vm.runInContext('providers=testProviders;exam.gradeProviderIds=["p","b"]',c);
+ const read=p=>JSON.parse(p.match(/目标：([^\n]+)/)[1]).map(t=>({
+  id:t.id,no:t.no,student_answer:'2',legibility:'clear',source:'student_work',ambiguities:[],
+  answer_page:qs.find(q=>q.id===t.id).regions[0].page,answer_box:[100,200,900,600]
+ }));
+ const error='本次输出达到长度上限，结果可能不完整';
+ let manual=false;
+ c.aiStream=async(p,o)=>{
+  const reading=o.purpose==='answer-reading',rows=reading?read(p):targets(p),ids=rows.map(t=>t.id);
+  const retry=!!o.automaticRetry;
+  sent.push({ids,reading,retry,provider:o.provider,limit:o.maxTokens,effort:o.effort});
+  if(retry)assert.ok(ids.every(id=>!qs.find(q=>q.id===id).error));
+  if(reading)return {answers:rows};
+  if(!manual&&ids.includes('1'))throw Error(error);
+  return {questions:rows.map(t=>answer(qs.find(q=>q.id===t.id),{uses_verified_answer:true}))};
+ };
  await vm.runInContext('examRun(exam.questions)',c);
- assert.equal(sent.length,2);assert.equal(qs[2].status,'done');const done=qs[2].result,initial=sent.find(s=>s.ids.includes('1')).limit;
- assert.equal(qs[0].output_retry_limit,initial*2);assert.equal(qs[1].output_retry_limit,initial*2);
- const jobs=B.plan(qs.slice(0,2),pages,qs);assert.deepEqual(jobs.map(j=>j.questions.map(q=>q.id)),[['1'],['2']]);assert.ok(jobs.every(j=>j.outputLimit===initial*2));
- await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);
- assert.equal(sent.length,4);assert.ok(sent.slice(2).every(s=>s.ids.length===1&&s.limit===initial*2&&s.effort===1));assert.equal(qs[0].output_retry_limit,32768);assert.equal(qs[1].output_retry_limit,undefined);assert.equal(qs[2].result,done);
- c.aiStream=async(p,o)=>{sent.push({ids:targets(p).map(t=>t.id),limit:o.maxTokens});return reply(p,qs)};
- await vm.runInContext('examRun(exam.questions.filter(q=>q.status!=="done"))',c);assert.equal(sent.length,5);assert.equal(sent[4].limit,32768);assert.ok(qs.every(q=>q.status==='done'&&!q.output_retry_limit));assert.equal(qs[2].result,done);
- const legacy=[question('a',1,{status:'error',error:'本次输出达到长度上限，结果可能不完整'}),question('b')];
- assert.equal(B.plan(legacy,pages).length,2);assert.ok(B.plan(legacy,pages)[0].outputLimit>B.outputLimit(1));
- assert.equal(B.retryLimit(question('network',1,{error:'网络断开'})),0);
+ const first=sent.filter(s=>!s.retry&&!s.reading).find(s=>s.ids.includes('1'));
+ assert.deepEqual(first.ids,['1','2','3']);assert.equal(first.provider,'p');assert.equal(first.limit,5000);
+ const retries=sent.filter(s=>s.retry&&!s.reading);
+ assert.deepEqual(retries.map(s=>s.ids),[['1'],['2'],['3']]);
+ assert.ok(retries.every(s=>s.provider==='b'&&s.limit>first.limit&&s.effort===1));
+ assert.equal(sent.filter(s=>s.retry&&s.reading).length,0);
+ assert.equal(qs[0].result,old);assert.equal(qs[0].output_retry_limit,32768);assert.equal(qs[0].error,error);
+ assert.ok(qs.slice(1).every(q=>q.status==='done'&&!q.error));
+ const done=qs[3].result;assert.equal(sent.filter(s=>s.ids.includes('4')).length,2);
+ assert.match(vm.runInContext('examGradeUsageHtml()',c),/服务商未返回用量/);
+ assert.match(vm.runInContext('examQuestionHtml(exam.questions[0],0,[])',c),/<summary>本次未完成，显示上次结果<\/summary><p>本次输出达到长度上限/);
+ manual=true;
+ await vm.runInContext('examRun([exam.questions[0]])',c);
+ assert.equal(sent.at(-1).limit,32768);assert.equal(qs[3].result,done);
+ assert.ok(qs.every(q=>q.status==='done'&&!q.output_retry_limit&&!q.error));
 });

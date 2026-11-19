@@ -50,7 +50,8 @@ function scores(raw,questions=raw.entries,context={}, {resolve=false,fillMissing
   pending.push(...entries.filter(scorePending).map(e=>({no:e.no,message:'第 '+e.no+' 题分值待核对，答案解析可使用，暂不计分。'})));
   if(entries.every(scorePending))continue;
   const scopes=[...families.values()].filter(es=>report.questionPath(es[0].no)[0]===rootNo),sameSection=scopes.filter(es=>norm(es[0].section)===norm(first.section));
-  const evidence=[...meta,...rules.filter(r=>r.target_no===rootNo&&(r.section?norm(r.section)===norm(first.section)&&sameSection.length===1:scopes.length===1)),...qs.map(q=>report.groupScore(q.group_score,q)).filter(Boolean)];
+  const scoped=rules.filter(r=>path(r.target_no)[0]===rootNo&&(r.section?norm(r.section)===norm(first.section)&&sameSection.length===1:scopes.length===1));
+  const evidence=[...meta,...scoped.filter(r=>path(r.target_no).length===1),...qs.map(q=>report.groupScore(q.group_score,q)).filter(Boolean)];
   if(!evidence.length)continue;
   const total=evidence[0].max,top=new Map();
   for(const e of entries){const n=report.questionPath(e.no)[1];if(!top.has(n))top.set(n,[]);top.get(n).push(e)}
@@ -58,11 +59,12 @@ function scores(raw,questions=raw.entries,context={}, {resolve=false,fillMissing
   const g=meta[0];
   if(g&&(entries.some(e=>g.parts.filter(p=>contains(p.no,e.no)).length!==1)||g.parts.some(p=>!entries.some(e=>contains(p.no,e.no))))){fail('累计分或小问评分节点不完整，不能自动分配。');continue}
   const nodes=g?g.parts.map((p,i)=>({no:p.no,max:g.mode==='cumulative'?round(p.max-(i?g.parts[i-1].max:0)):p.max})):[];
+  const printedNodes=scoped.filter(r=>path(r.target_no).length>1&&entries.some(e=>contains(r.target_no,e.no))).map(r=>({no:r.target_no,max:r.max}));
   const rows=entries.map(e=>({q:e,report:{score:{max:e.max??null}}}));
   // 新导入时兼容模型仍把累计节点复制到叶子的返回；保存后的标准严格校验。
   if(resolve&&g?.mode==='cumulative')for(const row of rows){const p=g.parts.find(p=>contains(p.no,row.q.no));if(row.report.score.max!==null&&close(row.report.score.max,p.max)){row.report.score.max=null;row.q.steps=[];delete row.q.stepsText}}
   try{
-   const assigned=report.distributeScores(rows,total,nodes);
+   const assigned=report.distributeScores(rows,total,[...nodes,...printedNodes]);
    if(resolve&&g)for(const [row,max] of assigned){const e=row.q;e.max=max;const p=nodes.find(p=>contains(p.no,e.no));e.score_note=(g.mode==='cumulative'?'累计分换算':'教师小问分值')+'：'+g.parts.map(p=>p.max).join('、')+' 分；第 '+p.no+' 题合计 '+p.max+' 分。'+(path(e.no).length>path(p.no).length&&row.report.score.max===null?'本小问 '+max+' 分为按层级自动分配（参考），原解析未单列此分值。':'本小问 '+max+' 分'+(path(e.no).length>path(p.no).length?'（保留明确分值）':'')+'。');}
   }catch(error){
    fail(error.message+'，请核对各小问分值。');

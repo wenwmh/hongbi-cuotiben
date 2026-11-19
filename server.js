@@ -249,6 +249,7 @@ function responseText(p, j) {
   return Array.isArray(c) ? c.map((x) => (typeof x === "string" ? x : x.text || "")).join("") : String(c || "");
 }
 function fetchFailure(ctl, e) {
+  if (ctl.signal.aborted && ctl.signal.reason?.message === "deadline") return new HttpError(504, "AI 本次批改超过等待时限");
   if (ctl.signal.aborted && String(ctl.signal.reason && ctl.signal.reason.message) === "timeout") return new HttpError(504, "AI 接口超时没有响应");
   if (ctl.signal.aborted) return new HttpError(499, "已取消");
   const c = e && (e.cause && e.cause.code || e.code || e.cause && e.cause.message);
@@ -304,6 +305,10 @@ function requestProvider(p, b) {
   if (b.max_tokens !== undefined) {
     if (!Number.isInteger(b.max_tokens) || b.max_tokens < 128 || b.max_tokens > 32768) throw new HttpError(400, "本次最大输出长度须为 128 至 32768 的整数");
     out.max_tokens = b.max_tokens;
+  }
+  if (b.deadline_ms !== undefined) {
+    if (!Number.isInteger(b.deadline_ms) || b.deadline_ms < 1000 || b.deadline_ms > 300000) throw new HttpError(400, "本次请求时限须为 1000 至 300000 毫秒");
+    out.deadline_ms = b.deadline_ms;
   }
   return out;
 }
@@ -362,15 +367,17 @@ async function callAI(p, prompt, images, signal, onUsage) {
 }
 /* 流式调用：边生成边把文字转发给网页（NDJSON：每行一个 {t:"text"|"think"|"usage"|"done"|"error"}）
    返回 true 表示正常生成完；false 表示中途出错（错误已经发给网页了） */
-async function streamAI(p, prompt, images, res, signal) {
+async function streamAI(p, prompt, images, res, signal, deadlineAt = p.deadline_ms ? Date.now() + p.deadline_ms : null) {
   if (signal && signal.aborted) throw new HttpError(499, "已取消");
   const { url, headers, body } = buildAIRequest(p, prompt, images, true);
   const ctl = new AbortController();
   let idle = setTimeout(() => ctl.abort(new Error("timeout")), AI_TIMEOUT);
+  // The whole request has an independent deadline, including responses that keep sending reasoning.
+  const deadline = deadlineAt === null ? null : setTimeout(() => ctl.abort(new Error("deadline")), Math.max(0, deadlineAt - Date.now()));
   const bump = () => { clearTimeout(idle); idle = setTimeout(() => ctl.abort(new Error("timeout")), 120000); };
   const onAbort = () => ctl.abort(new Error("client"));
   if (signal) signal.addEventListener("abort", onAbort);
-  const cleanup = () => { clearTimeout(idle); if (signal) signal.removeEventListener("abort", onAbort); };
+  const cleanup = () => { clearTimeout(idle); clearTimeout(deadline); if (signal) signal.removeEventListener("abort", onAbort); };
   let r;
   try {
     r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: ctl.signal, redirect: "error" });
@@ -381,11 +388,13 @@ async function streamAI(p, prompt, images, res, signal) {
   const ndjson = { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" };
   const ctype = String(r.headers.get("content-type") || "");
   if (!r.ok || (!ctype.includes("event-stream") && !ctype.includes("ndjson") && !ctype.includes("text/plain"))) {
-    cleanup();
-    const raw = await r.text().catch(() => "");
+    let raw;
+    try { raw = await r.text(); }
+    catch (e) { throw fetchFailure(ctl, e); }
+    finally { cleanup(); }
     let j = null; try { j = JSON.parse(raw); } catch (e) {}
     if (r.status === 400 && isThinkParamError(p, raw)) {
-      return streamAI(Object.assign({}, p, { effort: null }), prompt, images, res, signal);
+      return streamAI(Object.assign({}, p, { effort: null }), prompt, images, res, signal, deadlineAt);
     }
     if (/^\s*</.test(raw)) throw htmlPageError(p, r.status);
     if (!r.ok) throw upstreamError(r.status, j, raw.slice(0, 200));
@@ -457,8 +466,8 @@ async function streamAI(p, prompt, images, res, signal) {
     return true;
   } catch (e) {
     if (ctl.signal.aborted && String(ctl.signal.reason && ctl.signal.reason.message) === "client") { res.destroy(); return false; }
-    const msg = e instanceof HttpError ? e.message : (ctl.signal.aborted ? "AI 接口太久没有动静，已停止" : fetchFailure(ctl, e).message);
-    send({ t: "error", message: msg, status: e instanceof HttpError ? e.status : 502 });
+    const failure = e instanceof HttpError ? e : fetchFailure(ctl, e);
+    send({ t: "error", message: failure.message, status: failure.status });
     return false;
   } finally {
     cleanup();
@@ -558,6 +567,7 @@ const route = (method, pattern, fn) => routes.push({ method, re: new RegExp("^" 
 
 /* 多路批改共用一条结果流；提交任务立即返回，避免 HTTP/1.1 长连接占满浏览器。 */
 const aiChannels = new Map();
+const maxExamRequests = 40;
 function closeAIChannel(c) {
   if (c.closed) return;
   c.closed = true; aiChannels.delete(c.id); clearInterval(c.heartbeat);
@@ -613,7 +623,7 @@ setInterval(() => {
 }, 30000).unref();
 route("POST", "/api/ai/channel", async req => {
   const u = requireTeacher(req), b = await readBody(req, MAX_JSON);
-  if (!Number.isInteger(b.limit) || b.limit < 1 || b.limit > 26) throw new HttpError(400, "同时批改组数须为1至26");
+  if (!Number.isInteger(b.limit) || b.limit < 1 || b.limit > maxExamRequests) throw new HttpError(400, "同时批改组数须为1至" + maxExamRequests);
   if ([...aiChannels.values()].filter(c => c.user.id === u.id).length >= 3) throw new HttpError(409, "已有多份试卷正在批改，请先停止其中一份");
   const c = { id: newId("ac"), user: u, limit: b.limit, providers: new Map(), controller: new AbortController(), queue: [], seen: new Set(), active: 0, bytes: 0, lastUsed: Date.now(), closed: false, res: null, heartbeat: null };
   aiChannels.set(c.id, c); return { id: c.id, provider_routing: true };
@@ -633,7 +643,7 @@ route("POST", "/api/ai/channel/:id/jobs", async (req, res, m) => {
   if (c.closed || !c.res) throw new HttpError(409, "请先建立批改结果连接");
   if (typeof b.id !== "string" || !/^[\w-]{1,80}$/.test(b.id)) throw new HttpError(400, "任务标识无效");
   if (c.seen.has(b.id)) throw new HttpError(409, "任务已提交，不会重复调用模型");
-  if (c.queue.length >= 26 || c.seen.size >= 1024) throw new HttpError(409, "批改任务过多，请先完成当前任务");
+  if (c.queue.length >= maxExamRequests || c.seen.size >= 1024) throw new HttpError(409, "批改任务过多，请先完成当前任务");
   const p = db.providers.find(x => x.id === String(b.provider_id || "") && providerVisibleTo(x, c.user));
   if (!p) throw new HttpError(400, "请先在「设置」里添加并选择一个 AI 接口");
   const prompt = String(b.prompt || "");

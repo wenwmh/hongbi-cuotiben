@@ -58,7 +58,7 @@ async function listen(t,h){
 
 test('账号隔离、学生权限、未连结果流和非法配置在调用模型前阻止',async t=>{
  const h=server(t);let n=0;h.c.fetch=async()=>{n++;throw Error('不应调用')};
- for(const limit of [0,27,2.5,'26',null])await assert.rejects(call(h,'POST','/api/ai/channel',{limit}),e=>e.status===400);
+ for(const limit of [0,41,2.5,'40',null])await assert.rejects(call(h,'POST','/api/ai/channel',{limit}),e=>e.status===400);
  await assert.rejects(call(h,'POST','/api/ai/channel',{limit:26},undefined,{id:'student',role:'student'}),e=>e.status===403);
  const id=(await call(h,'POST','/api/ai/channel',{limit:26})).result.id,path=`/api/ai/channel/${id}`;
  await assert.rejects(call(h,'POST',path+'/jobs',job('a')),e=>e.status===409);
@@ -67,7 +67,7 @@ test('账号隔离、学生权限、未连结果流和非法配置在调用模�
   await assert.rejects(call(h,method,url,job('a'),undefined,{id:'other'}),e=>e.status===404);
  }
  await call(h,'GET',path+'/stream');
- for(const extra of [{id:'bad id'},{provider_id:'absent'},{effort:5},{max_tokens:32769},{images:[{}]}])await assert.rejects(call(h,'POST',path+'/jobs',{...job('a'),...extra}),e=>e.status===400);
+ for(const extra of [{id:'bad id'},{provider_id:'absent'},{effort:5},{max_tokens:32769},{deadline_ms:999},{deadline_ms:300001},{images:[{}]}])await assert.rejects(call(h,'POST',path+'/jobs',{...job('a'),...extra}),e=>e.status===400);
  assert.equal(n,0);
 });
 test('同一任务只调用一次；断开结果流会停止在途任务并丢弃排队任务',async t=>{
@@ -76,6 +76,28 @@ test('同一任务只调用一次；断开结果流会停止在途任务并丢�
  await assert.rejects(call(h,'POST',ch.path,job('a')),e=>e.status===409);assert.equal(calls.length,1);assert.equal(ch.c.queue.length,1);
  ch.out.emit('close');await tick();assert.ok(calls[0].signal.aborted);assert.equal(ch.c.queue.length,0);assert.equal(h.aiChannels.size,0);
  await assert.rejects(call(h,'POST',ch.path,job('c')),e=>e.status===404);assert.equal(calls.length,1);
+});
+test('持续输出思考的慢任务也受时限约束，释放同一连接里的并发槽',async t=>{
+ const h=server(t),ch=await channel(h,1),requests=[];
+ h.c.setTimeout=(callback,ms)=>setTimeout(callback,ms<=1000?10:ms);
+ h.c.fetch=async(url,o)=>{
+  const body=JSON.parse(o.body);
+  requests.push(body);
+  if(body.messages[0].content==='next')return sse({ok:true});
+  const stream=new ReadableStream({start(controller){
+   const chunk=Buffer.from('data: '+JSON.stringify({choices:[{delta:{reasoning_content:'思'.repeat(300)}}]})+'\n\n');
+   controller.enqueue(chunk);
+   o.signal.addEventListener('abort',()=>controller.error(o.signal.reason),{once:true});
+  }});
+  return new Response(stream,{headers:{'content-type':'text/event-stream'}});
+ };
+ await call(h,'POST',ch.path,{...job('slow'),deadline_ms:1000});
+ await call(h,'POST',ch.path,job('next'));
+ await until(()=>ch.out.events().some(e=>e.job==='next'&&e.t==='done'));
+ assert.ok(ch.out.events().some(e=>e.job==='slow'&&e.t==='think'));
+ assert.equal(ch.out.events().find(e=>e.job==='slow'&&e.t==='error')?.status,504);
+ assert.equal(requests.length,2);
+ assert.ok(requests.every(body=>body.deadline_ms===undefined));
 });
 test('服务端仅降低被限流接口，跳过受阻任务继续另一接口，排队不重试',async t=>{
  const h=server(t),calls=model(h),ch=await channel(h);h.db.providers.push({...h.db.providers[0],id:'b',model:'fake-model-b'});
@@ -90,30 +112,30 @@ test('服务端仅降低被限流接口，跳过受阻任务继续另一接口�
  const error=ch.out.events().find(x=>x.job==='j0'&&x.t==='error');assert.equal(error.status,429);
  ch.out.emit('close');await tick();assert.equal(calls.length,28);
 });
-test('两接口通过同一HTTP结果流并行26组，乱序、用量和单题429均不串题',async t=>{
+test('两接口通过同一HTTP结果流并行40组，乱序、用量和单题429均不串题',async t=>{
  const h=server(t),calls=model(h),base=await listen(t,h),urls=[],c=browser((url,o)=>{urls.push({url,method:o.method||'GET'});return fetch(base+url,o)});
  h.db.providers.push({...h.db.providers[0],id:'b',model:'fake-model-b'});vm.runInContext('providers.push({id:"b",vision:true})',c);
- const transport=await vm.runInContext('aiOpenChannel({limit:26,multiProvider:true})',c);c.transport=transport;
+ const transport=await vm.runInContext('aiOpenChannel({limit:40,multiProvider:true})',c);c.transport=transport;
  t.after(()=>transport.close());
- const usage=Array.from({length:26},()=>[]);c.track=(i,u)=>usage[i].push(u);
- const answers=Array.from({length:26},(_,i)=>vm.runInContext(`aiStream("题${i}",{provider:"${i%2?'b':'p'}",images:["data:image/jpeg;base64,FAKE"],effort:${i%5},maxTokens:4096,transport,onUsage:u=>track(${i},u)})`,c));
+ const usage=Array.from({length:40},()=>[]);c.track=(i,u)=>usage[i].push(u);
+ const answers=Array.from({length:40},(_,i)=>vm.runInContext(`aiStream("题${i}",{provider:"${i%2?'b':'p'}",images:["data:image/jpeg;base64,FAKE"],effort:${i%5},maxTokens:4096,transport,onUsage:u=>track(${i},u)})`,c));
  const all=Promise.all(answers);all.catch(()=>{});
- await until(()=>calls.length===26);
- assert.equal(urls.filter(x=>x.method==='GET').length,1);assert.equal(urls.filter(x=>x.url.endsWith('/jobs')).length,26);
- for(let i=25;i>=0;i--){
+ await until(()=>calls.length===40);
+ assert.equal(urls.filter(x=>x.method==='GET').length,1);assert.equal(urls.filter(x=>x.url.endsWith('/jobs')).length,40);
+ for(let i=39;i>=0;i--){
   const entry=calls.find(x=>x.body.messages.at(-1).content.some(y=>y.type==='text'&&y.text.startsWith('题'+i+'\n')));
   assert.ok(entry);assert.equal(entry.body.model,i%2?'fake-model-b':'fake-model');assert.equal(entry.body.max_tokens,4096);entry.gate.resolve(sse({answer:i},{total_tokens:i+1}));
  }
- const result=await all;assert.deepEqual(result.map(x=>x.answer),Array.from({length:26},(_,i)=>i));
- assert.deepEqual(usage.map(x=>x[0].total_tokens),Array.from({length:26},(_,i)=>i+1));
- assert.equal(h.c.usage.length,26);assert.ok(h.c.usage.every(x=>x.ok));assert.equal(h.db.providers[0].max_tokens,8192);assert.equal(h.c.usage.filter(x=>x.provider==='b').length,13);
+ const result=await all;assert.deepEqual(result.map(x=>x.answer),Array.from({length:40},(_,i)=>i));
+ assert.deepEqual(usage.map(x=>x[0].total_tokens),Array.from({length:40},(_,i)=>i+1));
+ assert.equal(h.c.usage.length,40);assert.ok(h.c.usage.every(x=>x.ok));assert.equal(h.db.providers[0].max_tokens,8192);assert.equal(h.c.usage.filter(x=>x.provider==='b').length,20);
  c.used=[];
  const a=vm.runInContext('aiStream("a",{provider:"p",transport,onUsage:u=>used.push(u)})',c),b=vm.runInContext('aiStream("b",{provider:"b",transport})',c),settled=Promise.allSettled([a,b]);
- await until(()=>calls.length===28);
- calls[26].gate.resolve(new Response('data: {"usage":{"total_tokens":7}}\n\ndata: {"error":{"code":429,"message":"rate limit"}}\n\n',{headers:{'content-type':'text/event-stream'}}));
- calls[27].gate.resolve(sse({ok:true}));
+ await until(()=>calls.length===42);
+ calls[40].gate.resolve(new Response('data: {"usage":{"total_tokens":7}}\n\ndata: {"error":{"code":429,"message":"rate limit"}}\n\n',{headers:{'content-type':'text/event-stream'}}));
+ calls[41].gate.resolve(sse({ok:true}));
  const extra=await settled;assert.equal(extra[0].reason.status,429);assert.equal(c.used[0].total_tokens,7);assert.equal(extra[1].value.ok,true);
- transport.close();await until(()=>h.aiChannels.size===0);assert.equal(calls.length,28);
+ transport.close();await until(()=>h.aiChannels.size===0);assert.equal(calls.length,42);
 });
 test('浏览器停止会关闭整卷连接，断线不自动重连或重复提交',async t=>{
  for(const stopped of [true,false]){

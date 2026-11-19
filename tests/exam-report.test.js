@@ -114,18 +114,24 @@ function browser(qs){
  const listeners={},root={innerHTML:'',classList:{toggle(){}},addEventListener(n,f){listeners[n]=f},querySelectorAll(){return []}};
  const c=vm.createContext({window:{addEventListener(){}},document:{querySelector:()=>root},URL,console,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamReport:R,ExamCore:E,ExamGrade:B,ExamScan:S,graphChoiceHtml:()=>'',graphOptionRegions:require('../public/js/grading-quality.js').graphOptionRegions,provFor:()=> 'p',provById:()=>({name:'模拟',think_kind:'deepseek'}),hasAI:()=>true,GRADING_READ_RULES:'',MATH_RULE:'',LEVEL_RULE:()=>'',testQuestions:qs});
  // 报告用例隔离读卷请求，独立读卷端到端由 exam-reading.test.js 验证。
- c.ExamReading={run:async(job,{grade})=>B.results(job,await grade(job))};
+ c.ExamReading={requiresDrawing:require('../public/js/exam-reading.js').requiresDrawing,run:async(job,{grade,initial})=>initial??B.results(job,await grade(job))};
  for(const name of ['core','exam'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/js',name+'.js'),'utf8'),c);
  vm.runInContext('examPersistSoon=()=>{};examSyncBook=async()=>{};examCrop=async()=>"mock";toast=()=>{};Object.assign(exam,{pages:[{n:1,url:"mock",blob:"mock",w:1000,h:1400}],questions:testQuestions,scanned:new Set([1])});',c);
  return {c,root,listeners,click:a=>listeners.click({target:{closest:s=>s==='[data-exam-action]'?{dataset:{examAction:a}}:null}})};
 }
 test('真实批改流程完成后自动显示报告，切回原卷、再看报告不额外调用AI',async()=>{
  const qs=[sub(1),sub(2,{verdict:'partial',score:{earned_ratio:.25}}),sub(3,{verdict:'blank'})],answers=qs.map(q=>({id:q.id,...q.result}));qs.forEach(q=>{q.status='queued';q.result=null});
- const {c,root,click}=browser(qs);let calls=0;
- c.aiStream=async()=>{calls++;return {questions:answers}};
- await vm.runInContext('examRun(exam.questions)',c);assert.equal(calls,1);assert.equal(vm.runInContext('exam.view',c),'report');assert.match(root.innerHTML,/逐题评分总览/);assert.doesNotMatch(root.innerHTML,/class="exam-layout"/);
+ const {c,root,click}=browser(qs),calls=[];
+ c.ExamReading=require('../public/js/exam-reading.js');
+ c.aiStream=async p=>{
+  const read=p.startsWith('你只负责读取'),targets=JSON.parse(p.match(read?/目标：([^\n]+)/:/目标清单[^：]*：([^\n]+)/)[1]);
+  calls.push({read,ids:targets.map(t=>t.id)});
+  const rows=targets.map(t=>answers.find(a=>a.id===t.id)).map(a=>({...a,legibility:a.verdict==='blank'?'blank':'clear',source:a.verdict==='blank'?'blank':'student_work',ambiguities:[],answer_page:1,answer_box:a.verdict==='blank'?null:[100,100,900,400],whole_area_checked:true,checked_pages:[1]}));
+  return read?{answers:rows}:{questions:rows};
+ };
+ await vm.runInContext('examRun(exam.questions)',c);assert.deepEqual(calls,[{read:false,ids:qs.map(q=>q.id)},{read:true,ids:[qs[2].id]}]);assert.equal(vm.runInContext('exam.view',c),'report');assert.match(root.innerHTML,/逐题评分总览/);assert.doesNotMatch(root.innerHTML,/class="exam-layout"/);
  assert.match(root.innerHTML,/自动分配/);assert.doesNotMatch(root.innerHTML,/未提供/);assert.equal(R.summarize(qs).max,12);assert.equal(R.summarize(qs).earned,5);
- await click('view-editor');assert.match(root.innerHTML,/class="exam-layout"/);await click('view-report');assert.match(root.innerHTML,/逐题批改与修正/);assert.equal(calls,1);
+ await click('view-editor');assert.match(root.innerHTML,/class="exam-layout"/);await click('view-report');assert.match(root.innerHTML,/逐题批改与修正/);assert.equal(calls.length,2);
 });
 test('老师手动核对改变作答或结论后清除旧估分和专项分析，仅查看保存则保留',async()=>{
  for(const change of [false,true]){
@@ -184,6 +190,19 @@ test('批改只附目标题组分值，保留冲突依据，修改教师要求�
  vm.runInContext('exam.key="第19题（本题15分）";',c);assert.deepEqual(rules().map(r=>r.max),[8,15]);
 });
 
+test('明确嵌套小问分值优先于分配，报告与原卷 PDF 使用相同分数',()=>{
+ const qs=['1)(i','1)(ii',2].map(n=>sub(n));
+ const ctx={...exam(qs),pages:[{n:1,scoreText:'24(1)（5分）\n24(2)（7分）'}],key:'第24(1)(i)题满分2分'};
+ const P=require('../public/js/exam-pdf.js'),summary=R.summarize(qs,ctx);
+ assert.equal(summary.complete,true);
+ assert.equal(summary.max,12);
+ assert.deepEqual(summary.rows.map(r=>r.report.score.max),[2,3,7]);
+ assert.deepEqual([...P.scoring(ctx).rows.values()].map(P.scoreLabel),['2 / 2','3 / 3*','7 / 7']);
+ const conflict=R.summarize(qs,{...ctx,key:'第24(1)题满分6分'});
+ assert.equal(conflict.complete,false);
+ assert.equal(conflict.scored,0);
+});
+
 test('同帧批改结果合并刷新，直接刷新取消旧任务，后台仍刷新且完成立即显示报告',async()=>{
  const qs=[sub(1),sub(2),sub(3)],{c,root}=browser(qs),frames=new Map(),timers=new Map();let next=0,renders=0,html='';
  Object.defineProperty(root,'innerHTML',{get:()=>html,set:v=>{html=v;renders++}});
@@ -195,7 +214,7 @@ test('同帧批改结果合并刷新，直接刷新取消旧任务，后台仍�
  vm.runInContext('examRenderSoon();renderExam();',c);stale();assert.equal(renders,2);assert.equal(frames.size,0);
  vm.runInContext('examRenderSoon();',c);[...timers.values()][0]();assert.equal(renders,3);assert.equal(frames.size,0);
  const answers=qs.map(q=>({id:q.id,...q.result}));qs.forEach(q=>{q.status='queued';q.result=null});
- c.aiStream=async()=>({questions:answers});const before=renders;
+ c.aiStream=async p=>({questions:answers.filter(a=>p.includes(JSON.stringify(a.id)))});const before=renders;
  await vm.runInContext('examRun(exam.questions)',c);
  assert.equal(renders-before,2);assert.ok(qs.every(q=>q.status==='done'));assert.match(html,/逐题评分总览/);
  assert.equal(frames.size,0);assert.equal(timers.size,0);

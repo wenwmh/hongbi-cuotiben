@@ -235,7 +235,7 @@ async function runGrade(retry){
 /* 批改完再给做错的几何题画图，不拖慢批改 */
 async function drawFiguresAfter(result,questions){
   const sameGroup=(a,b)=>a.group&&a.group===b.group&&a.stem===b.stem;
-  const todo=questions.filter((q,i)=>isGradedWrong(q)&&!q.figure&&isGeoText(fullQ(q))&&!questions.slice(0,i).some(o=>isGradedWrong(o)&&sameGroup(o,q)));
+  const todo=questions.filter((q,i)=>isGradedWrong(q)&&!q.figure&&!localFigure(fullQ(q))&&isGeoText(fullQ(q))&&!questions.slice(0,i).some(o=>isGradedWrong(o)&&sameGroup(o,q)));
   if(!todo.length)return;
   const prov=provFor("gen")||provFor("grade");if(!provById(prov))return;
   todo.forEach(q=>q._figPending=true);if(state.result===result)renderResults();
@@ -245,8 +245,11 @@ async function drawFiguresAfter(result,questions){
       const q=todo[i++];
       try{
         const res=await aiStream(`请按题干为下面这道题画一张配图。\n题目：${fullQ(q)}\n用 figure 描述图形；题目不需要图就把 figure 填 null。\n${FIG_SPEC}\n只输出 JSON：{"figure":{...}}`,{provider:prov});
-        const fg=cleanFigure(res&&res.figure);
-        if(fg)for(const o of questions.filter(o=>o===q||(o.verdict!=="correct"&&!o.figure&&sameGroup(o,q)))){o.figure=fg;if(o._mid){try{await Store.update(o._mid,{figure:fg})}catch(e){}}}
+        const {figure}=checkedFigure(res&&res.figure,fullQ(q));
+        if(figure){
+          if(q._mid)await Store.update(q._mid,{figure});
+          q.figure=figure;
+        }
       }catch(e){}
       q._figPending=false;if(state.result===result&&!state.grading)renderResults();
     }
@@ -319,8 +322,8 @@ function flashMark(scope,i){
             2) AI 用坐标描述图形（figure），这里画成 SVG。类题和没有原图的题用这种。 */
 const FIG_SPEC=`figure 用坐标描述图形，格式：
 {"points":{"A":[0,4],"B":[0,0],"C":[4,0]},"segments":[["A","B"],["B","C"],["A","C","dash"]],"polygons":[{"points":["A","B","C"],"shade":true}],"circles":[{"center":"O","r":2}],"right_angles":[["A","B","C"]]}
-画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；在题设允许自由选择时，取不太拥挤的图形；由条件确定的交点、垂足等即使很近也不能为排版挪动；“连接AG”这类辅助线要画出来；求阴影面积的题要把阴影部分用 polygons 标出来。
-规则：坐标系 y 轴向上；字母必须和题目里的一致，一个都不能少；虚线在线段末尾加 "dash"；阴影部分用 polygons 的 shade:true；直角标记 right_angles 写 [边上一点, 直角顶点, 另一边上一点]；不需要的字段可以省略。
+画图步骤：先读懂题意，确定每个点的坐标，保证题目给出的所有关系都成立（正方形四边相等且互相垂直、点在某条边上、中点、平行、垂直、对称等）；题目没给具体数值时，自己取一组让图形清楚、不重叠的数值；在题设允许自由选择时，取不太拥挤的图形；由条件确定的交点、垂足等即使很近也不能为排版挪动；“连接AG”这类辅助线要画出来，交点处两条线都要可见，垂足和延长线必须落在正确位置；求阴影面积的题要把阴影部分用 polygons 标出来。
+规则：坐标系 y 轴向上；字母必须和题目里的一致，一个都不能少；虚线在线段末尾加 "dash"；阴影部分用 polygons 的 shade:true；直角标记 right_angles 写 [边上一点, 直角顶点, 另一边上一点]；只给题设要求或已知成立的直角加标记，待证明的关系不提前画符号。不需要的字段可以省略。
 函数题可增加 axes 和 plots，例如：
 {"axes":{"x_min":-3,"x_max":5,"y_min":-6,"y_max":6},"plots":[{"type":"quadratic","a":1,"b":-2,"c":-3,"label":"y=x²−2x−3"},{"type":"linear","a":1,"b":-5.1,"label":"y=x−5.1"},{"type":"reciprocal","k":-4,"label":"y=−4/x"}],"points":{"A":[-1,0],"V":[1,-4]},"note":"示意图；取 t=−5.1"}
 plots 只支持 linear（y=ax+b）、quadratic（y=ax²+bx+c）、reciprocal（y=k/x），用数值系数，不要返回表达式、代码、SVG 或图片地址。axes 范围须包含关键点和交点，不必包含整条曲线；横纵坐标保持等比例。点的坐标必须与曲线及题设一致。函数图可以没有 points。
@@ -345,8 +348,16 @@ function cleanFigure(f){
   const rights=(Array.isArray(f.right_angles)?f.right_angles:[]).filter(r=>Array.isArray(r)&&r.length===3&&r.every(has)).slice(0,10);
   return {points,segments:segs,polygons:polys,circles,right_angles:rights,...extra};
 }
-function figureSvg(f,cap){
-  f=cleanFigure(f);if(!f)return "";
+function checkedFigure(raw,statement){
+  const figure=cleanFigure(raw);
+  const issue=figure&&typeof MathFigure!=="undefined"?MathFigure.geometryIssue(figure,statement):"";
+  return {figure:issue?null:figure,issue};
+}
+function localFigure(statement){
+  return typeof MathFigure!=="undefined"?MathFigure.rightAngleRotationFigure(statement):null;
+}
+function figureSvg(f,cap,statement){
+  f=checkedFigure(f,statement).figure;if(!f)return "";
   if(f.axes&&typeof MathFigure!=="undefined")return MathFigure.svg(f,cap);
   const P=f.points;const names=Object.keys(P);
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
@@ -401,7 +412,7 @@ function figureSvg(f,cap){
         if(Math.abs(ox)<hw+3&&Math.abs(oy)<hh+3)sc-=3;
         else if(Math.hypot(ox,oy)<r+6)sc-=1.5}); // 字母离别的点比离自己的点还近，会看错是哪个点
       placed.forEach(([qx,qy,qw])=>{if(Math.abs(qx-lx)<qw+hw+1&&Math.abs(qy-ly)<2*hh)sc-=3});
-      segScr.forEach(sg=>{if(segDist(lx,ly,sg)<hh)sc-=1});
+      segScr.forEach(sg=>{if(segDist(lx,ly,sg)<Math.hypot(hw,hh))sc-=2.5});
       if(lx-hw<1||lx+hw>W-1||ly-hh<1||ly+hh>H-1)sc-=2;
       if(sc>score){score=sc;best=[lx,ly]}
     }
@@ -422,8 +433,8 @@ function figCropHtml(src,ar,b){
   return `<span class="figcrop" style="aspect-ratio:${((bw*ar)/bh).toFixed(4)}"><img src="${src}" alt="题目配图（原图截取）" loading="lazy" style="width:${pct(1/bw)};height:${pct(1/bh)};left:${pct(-x0/bw)};top:${pct(-y0/bh)}"></span>`;
 }
 /* 题干 + 配图 */
-function figOf(src,ar,figure_box,figure){
-  return figureSvg(figure)||figCropHtml(src,ar,figure_box);
+function figOf(src,ar,figure_box,figure,statement){
+  return figureSvg(localFigure(statement)||figure,undefined,statement)||figCropHtml(src,ar,figure_box);
 }
 function qWithFig(textHtml,figHtml,extra){
   if(!figHtml&&!extra)return textHtml;
@@ -431,6 +442,12 @@ function qWithFig(textHtml,figHtml,extra){
 }
 /* 给当前小问补画图；已有原图仅作参考，不将学生作答当作题设。 */
 async function drawFigureFor(m){
+  const statement=fullQ(m),local=localFigure(statement);
+  if(local){
+    const patch={figure:local};
+    await Store.update(m.id,patch);
+    return patch;
+  }
   const gp=provFor("grade"),p=provById(gp);
   let blob=null;
   if(m.image_id&&p&&p.vision){
@@ -438,15 +455,15 @@ async function drawFigureFor(m){
     if(url)blob=await (await fetch(url)).blob();
   }
   const prompt=`请按题干为下面这道题画一张配图${blob?"。附件是这道题所在的作业图片，上面如果有原图，可以参照它的形状和字母位置":""}。
-题目：${fullQ(m)}
+题目：${statement}
 用 figure 描述图形；题目不需要图就把 figure 填 null。
 ${FIG_SPEC}
 只输出 JSON：{"figure":{...}}`;
   const o={provider:blob?gp:(provFor("gen")||gp)};if(blob)o.images=[blob];
   const res=await aiJson(prompt,o);
-  const patch={};
-  const fg=cleanFigure(res&&res.figure);if(fg)patch.figure=fg;
-  if(!patch.figure)throw {message:"AI 认为这道题不需要配图，或没能画出来。可以再点一次重试。"};
+  const {figure,issue}=checkedFigure(res&&res.figure,statement);
+  if(!figure)throw {message:issue?`配图未通过几何校验：${issue}。请重新配图。`:"这次没有生成可用的配图，可以重新配图。"};
+  const patch={figure};
   await Store.update(m.id,patch);
   return patch;
 }
@@ -475,6 +492,7 @@ function renderResults(){
       <div class="eyebrow">${r.example?'<span class="ex">示例</span>':""}${esc(r.subject||"")} · 共 ${countText(qs,qUnit)} · 错 ${countText(qs.filter(isGradedWrong),qUnit)}${stats.pending?` · ${stats.pending} 个小问待核对`:""}</div>
       <h2>${esc(r.title)}</h2>${r.summary?`<p class="summary">${mt(r.summary)}</p>`:""}</div>
       ${qs.length?`<div class="stamp${r.example?"":" stamp-in"}" aria-label="已判 ${stats.graded} 个小问中 ${ok} 个正确，另有 ${stats.pending} 个待核对"><span class="n">${ok}</span><span class="d">/${stats.graded}${stats.pending?" 已判":""}</span></div>`:""}</div>`;
+  const shownFigures=new Map();
   const items=qs.map((q,i)=>{
     const v=vinfo(q.verdict);
     let act="";
@@ -491,8 +509,13 @@ function renderResults(){
       ${graphChoiceHtml(q)}
       ${q.reading_review?`<p class="hint">${q.reading_review.status==="corrected"?"已局部复读手写作答，并重新批改。":q.reading_review.status==="confirmed"?"手写符号已局部复读确认。":"手写复读尚有疑点，请核对原图。"}</p>`:""}
       ${q.source_pages&&q.source_pages.length>1?`<p class="hint">合并来源：第 ${q.source_pages.map(Number).join("、")} 页</p>`:""}
-      ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);const figShown=q.stem&&qs.slice(0,i).some(o=>o.group===q.group&&o.stem===q.stem&&(o.figure||o.figure_box));
-        return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,figShown?"":figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure),q._figPending&&!q.figure?`<span class="fig-wait">正在画图…</span>`:"")})()}
+      ${(()=>{const pg=(r.pages||[]).find(p=>p.n===q.page);
+        let fig=figOf(pg&&pg.preview,pg&&pg.ar,q.figure_box,q.figure,fullQ(q));
+        if(fig&&q.group&&q.stem){
+          const key=JSON.stringify([q.group,q.stem]),seen=shownFigures.get(key)||new Set();
+          if(seen.has(fig))fig="";else{seen.add(fig);shownFigures.set(key,seen)}
+        }
+        return qWithFig(`<p class="q-text">${mt(q.question)}</p>`,fig,q._figPending?`<span class="fig-wait">正在画图…</span>`:"")})()}
       <dl class="ans"><div><dt>作答</dt><dd class="${q.verdict==="correct"?"":"wavy"}">${mt(q.student_answer||"（空）")}</dd></div>
       ${q.verdict==="correct"||needsGradingReview(q)?"":hideAns()?`<div><dt>提示</dt><dd>${q.hint?mt(q.hint):`<span class="hint">答案已隐藏</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(q.correct_answer)}</dd></div>`}</dl>
       ${q.explanation&&isGradedWrong(q)&&!hideAns()?`<p class="expl">${mt(q.explanation)}</p>`:""}

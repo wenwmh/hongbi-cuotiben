@@ -3,14 +3,15 @@
 "use strict";
 const node=typeof module!=="undefined"&&module.exports;
 const template=node?require('./exam-template.js'):root.ExamTemplate;
+const reading=node?require('./exam-reading.js'):root.ExamReading;
 const noKey=s=>String(s??'').normalize('NFKC').replace(/[第题\s]/g,'');
 function standard(t,q){
  if(!/选择|单选|多选|填空/.test(q.section||''))return null;
- const e=template.entry(t,q);return typeof e?.answer==='string'&&e.answer.trim()?e:null;
+ const e=template.entry(t,q);return typeof e?.answer==='string'&&e.answer.trim()&&!reading.requiresDrawing(q,e)?e:null;
 }
 function blankStandard(t,q,r){
  if(!r||r.issue||r.legibility!=='blank'||r.source!=='blank'||r.whole_area_checked!==true||String(r.student_answer??'').trim()||!q.regions.length||!q.regions.every(x=>r.checked_pages?.includes(x.page)))return null;
- const e=template.entry(t,q);return typeof e?.answer==='string'&&e.answer.trim()?e:null;
+ const e=template.entry(t,q);return typeof e?.answer==='string'&&e.answer.trim()&&!r.drawing_required&&!['drawing','mixed'].includes(r.answer_kind)&&!reading.requiresDrawing(q,e)?e:null;
 }
 function answerKey(s){
  return String(s??'').normalize('NFKC').replace(/[−–—]/g,'-').replace(/\\(?:left|right|displaystyle)\b/g,'').replace(/\\(?:dfrac|tfrac)\b/g,'\\frac').replace(/\\[()[\]]/g,'').replace(/\$/g,'').replace(/\s+/g,' ').trim();
@@ -67,7 +68,7 @@ async function resolve(job,readings,{template:t,compare,signal}={}){
  if(pending.length){
   let raw;
   try{raw=await compare(prompt(pending),pending.map(x=>x.q));cancelled()}
-  catch(e){cancelled();for(const {q} of pending)entries.push({q,error:e.message||'答案比对未完成，请仅重试此题。',status:e.status});return entries}
+  catch(e){cancelled();for(const {q} of pending)entries.push({q,error:e.message||'答案比对未完成，请仅重试此题。',status:e.status,code:e.code});return entries}
   const rows=Array.isArray(raw?.judgements)?raw.judgements:[];
   for(const {q,e,r} of pending){
    const found=rows.filter(x=>x&&x.id===q.id);

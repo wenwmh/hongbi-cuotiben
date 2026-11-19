@@ -51,3 +51,53 @@ test('各小问都有配图按钮，网页与导出保留不同图，旧共享�
   html=await b.run('buildHtml(items,{ans:"end",img:false,orig:false,sim:false})');assert.equal((html.match(/<svg /g)||[]).length,2);assert.equal((html.match(/共用题干抛物线/g)||[]).length,1);assert.match(html,/first-curve/);assert.match(html,/second-curve/);
   b.run('items[1].figure=items[0].figure');html=await b.run('buildHtml(items,{ans:"none",img:false,orig:false,sim:false})');assert.equal((html.match(/<svg /g)||[]).length,1);
 });
+
+const rotationStem=String.raw`已知 $OA=OB$，$OC=OD$，$\angle AOB=\angle COD=\alpha$，连接 $AC$，$BD$ 交于点 $M$。`;
+const rotationPart=String.raw`如图③，若 $\alpha=90^\circ$，作 $OE\perp AD$ 于点 $E$，延长 $EO$ 与 $BC$ 交于点 $F$。求证：点 $F$ 是 $BC$ 的中点。`;
+const squareFromScreenshot={
+  points:{A:[0,0],B:[4,0],C:[4,4],D:[0,4],E:[0,2],F:[4,2],O:[2,2],M:[2,0]},
+  segments:[['A','B'],['B','C'],['C','D'],['D','A'],['A','C'],['B','D'],['E','F']],
+  right_angles:[['D','E','O'],['E','F','C']]
+};
+test('第 23(3) 题替换旧方框，按原题构造交点和垂足，网页和导出无需 AI',async()=>{
+  const b=browser();
+  b.c.item={id:'rotation',no:'23(3)',stem:rotationStem,question:rotationPart,figure:squareFromScreenshot};
+  b.run('Store.mistakes=[item];hasAI=()=>false;aiJson=()=>{throw Error("本机作图不能调用AI")};Store.update=async(id,patch)=>Object.assign(item,patch)');
+  assert.match(b.run('checkedFigure(item.figure,fullQ(item)).issue'),/M 应是 AC 与 BD 的交点/);
+  const html=b.run('bookFigureBlock(item)');
+  assert.match(html.btn,/根据题设在本机作图/);
+  assert.equal((html.fh.match(/class="ln dash"/g)||[]).length,2);
+  assert.equal((html.fh.match(/class="ra"/g)||[]).length,1);
+  for(const point of ['A','B','C','D','E','F','O','M'])assert.ok(html.fh.includes(`>${point}</text>`));
+  assert.ok((await b.run('buildHtml([item],{ans:"none",img:false})')).includes(html.fh));
+  await b.run('drawFigureFor(item)');
+  const f=plain(b.run('cleanFigure(item.figure)'));
+  assert.equal(M.geometryIssue(f,rotationStem+'\n'+rotationPart),'');
+  const {A,B,C,D,E,F,M:intersection,O}=f.points;
+  const between=(p,a,c)=>{const cross=(p[0]-a[0])*(c[1]-a[1])-(p[1]-a[1])*(c[0]-a[0]);assert.ok(Math.abs(cross)<1e-8);assert.ok(p.every((v,i)=>v>=Math.min(a[i],c[i])&&v<=Math.max(a[i],c[i])))};
+  between(intersection,A,C);between(intersection,B,D);between(E,A,D);between(O,E,F);
+  assert.deepEqual(F,B.map((v,i)=>(v+C[i])/2));
+  assert.deepEqual(B,[A[1],-A[0]]);assert.deepEqual(D,[C[1],-C[0]]);
+  assert.equal(M.rightAngleRotationFigure(rotationStem+'\n'+rotationPart.replace('90','60')),null);
+  assert.equal(M.rightAngleRotationFigure(rotationStem+'\n'+rotationPart.replace('。求证','，且 AD=3。求证')),null);
+});
+
+test('关系校验拒绝缺线和错误坐标，读旧记录时回退原图，失败重画保留已保存图',async()=>{
+  const b=browser();
+  const statement='连接 AC、BD 交于点 M，作 OE⊥AD 于点 E，延长 EO 与 BC 交于点 F。';
+  const good=M.rightAngleRotationFigure(rotationStem+'\n'+rotationPart);
+  b.c.item={id:'old',question:statement,figure:good};
+  b.c.bad=squareFromScreenshot;
+  b.c.missing={...good,segments:good.segments.filter(([a,c])=>a!=='A'||c!=='C')};
+  b.c.split={...b.c.missing,segments:[...b.c.missing.segments,['A','M','dash'],['M','C','dash']]};
+  assert.match(b.run('checkedFigure(missing,item.question).issue'),/请画出交于 M/);
+  assert.ok(b.run('checkedFigure(split,item.question).figure'));
+  assert.match(b.run('figOf("/api/images/sample",1,[.1,.1,.6,.6],bad,item.question)'),/figcrop/);
+  assert.equal(b.run('figOf("",null,null,bad,item.question)'),'');
+  assert.match(b.run('checkedFigure({...item.figure,right_angles:[["E","F","C"]]},item.question).issue'),/不是直角/);
+  assert.match(b.run('checkedFigure(item.figure,"点 M 是 AC 的中点").issue'),/应是 AC 的中点/);
+  assert.ok(b.run('checkedFigure(item.figure,"求证：点 M 是 AC 的中点").figure'));
+  b.run('Store.update=()=>{throw Error("错误配图不能保存")};aiJson=async()=>({figure:bad})');
+  await assert.rejects(b.run('drawFigureFor(item)'),e=>/M 应是 AC 与 BD 的交点/.test(e.message));
+  assert.deepEqual(plain(b.run('item.figure')),good);
+});

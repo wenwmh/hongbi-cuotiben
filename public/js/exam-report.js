@@ -19,7 +19,7 @@ function scoreRules(raw,{source='paper',page=null}={}){
   if(!x||typeof x!=='object')continue;
   const target_no=noKey(x.target_no??x.n),max=points(x.max??x.m),basis=text(x.basis??x.b),section=text(x.section??x.s);
   const origin=['paper','teacher'].includes(x.source)?x.source:source;
-  if(!/^\d+$/.test(target_no)||max===null||max<=0||!basis||!['paper','teacher'].includes(origin))continue;
+  if(!questionPath(target_no).length||max===null||max<=0||!basis||!['paper','teacher'].includes(origin))continue;
   const p=x.page??page,rule={target_no,max,basis,section,source:origin,page:Number.isInteger(p)&&p>0?p:null};
   const key=JSON.stringify(rule);if(!seen.has(key)){seen.add(key);out.push(rule)}
  }
@@ -36,6 +36,14 @@ function textScoreRules(value,source='teacher',page=null,questions=[]){
   for(const n of new Set(numbers))if(n>0&&n<=1000)add(n,m[2],m[0].replace(/^[，,。;；(]/,''));
  }
  for(const m of input.matchAll(/第(\d+)题[,，:：]?\(?(?:本题)?(?:满分|总分|共)?(?:为|[:：])?(\d+(?:\.\d+)?)分\)?/g))add(m[1],m[2],m[0]);
+ // 小问必须有完整题号，且分值紧跟题号。避免把过程中的数字或累计分当满分。
+ const sub=String.raw`\d+(?:\((?:\d+|[ivx]+)\)|\.\d+)+`;
+ const explicit=new RegExp(String.raw`第(${sub})题[,:]?\(?(?:本题)?(?:满分|总分|共)?(?:为|:)?(\d+(?:\.\d+)?)分`,'gi');
+ const printed=new RegExp(String.raw`(?:^|[;。,:])(?:第)?(${sub})题?\((?:本题)?(?:满分|共)?(?:为|:)?(\d+(?:\.\d+)?)分\)`,'gi');
+ const lines=text(value).normalize('NFKC').replace(/\r?\n/g,';').replace(/\s+/g,'');
+ for(const m of input.matchAll(explicit))add(m[1],m[2],m[0]);
+ for(const m of lines.matchAll(printed))add(m[1],m[2],m[0].replace(/^[;。,:]/,''));
+
  // 题型标题只有题数与单题分：必须匹配完整题型清单，不能把“共30分”当单题分。
  const sectionName=s=>text(s).normalize('NFKC').replace(/\s+/g,'').replace(/^[一二三四五六七八九十\d]+[、.．]/,'');
  const headings=/[一二三四五六七八九十\d]+[、.．]((?:单项|多项|不定项)?选择题|填空题|判断题)\((?:本大题)?(?:共)?(\d+)(?:个)?小?题[,，、;；]每小?题(\d+(?:\.\d+)?)分(?:[,，、;；](?:共|满分)(\d+(?:\.\d+)?)分)?/g;
@@ -127,15 +135,20 @@ function estimatedScore(row,max,group,basis,allocated=true){
  const ratio=v==='correct'?1:v==='blank'?0:validRatio?old.earned_ratio:v==='partial'?.5:0;
  const pending=v==='review'||v==='unfinished',earned=pending?null:round(max*ratio);
  const estimate=pending?'待完成或核对后估分':v==='correct'?'正确按满分':v==='blank'?'空白按零分':validRatio?'按批改有效步骤估得 '+round(ratio*100)+'%':v==='partial'?'未记录得分比例，暂按50%粗估':'未记录有效步骤得分比例，暂按0分粗估';
- return {...score({max,earned,source:group.source,scope:'question',target_no:row.q.no,basis:basis+'；'+estimate+'，非官方评分。',group:allocated?group:null,earned_ratio:old.earned_ratio},{...row.result,no:row.q.no,verdict:v}),...(allocated?{allocated:true}:{})};
+ return {...score({max,earned,source:group.source,scope:'question',target_no:row.q.no,basis:basis+'；'+estimate+'，非官方评分。',group:allocated?group:old.group,earned_ratio:old.earned_ratio},{...row.result,no:row.q.no,verdict:v}),...(allocated?{allocated:true}:{})};
 }
 function applySharedScores(rows,rules){
  const sections=new Map();
  for(const row of rows){const n=questionPath(row.q.no)[0];if(!n)continue;const seen=sections.get(n)||new Set();seen.add(row.q.section||'');sections.set(n,seen)}
  for(const row of rows){
   const path=questionPath(row.q.no);if(!path.length||row.blocked)continue;
-  const matches=rules.filter(r=>r.target_no===path[0]&&(r.section?r.section===(row.q.section||''):sections.get(path[0]).size===1));
-  if(path.length>1){row.sharedScores=matches.map(r=>({...r,parts:null}));continue}
+  const relevant=rules.filter(r=>{
+   const target=questionPath(r.target_no);
+   return target.every((part,i)=>part===path[i])&&(r.section?r.section===(row.q.section||''):sections.get(path[0]).size===1);
+  });
+  const matches=relevant.filter(r=>questionPath(r.target_no).length===path.length);
+  if(path.length>1)row.sharedScores=relevant.filter(r=>questionPath(r.target_no).length===1).map(r=>({...r,parts:null}));
+  if(path.length>2)row.scoreConstraints=relevant.filter(r=>{const depth=questionPath(r.target_no).length;return depth>1&&depth<path.length});
   if(row.manual)continue;
   if(!matches.length)continue;
   const max=matches[0].max,old=row.report.score;
@@ -184,7 +197,8 @@ function allocateGroups(rows){
   // 同一完整题组可同时记录一级小问数和末级批改单元数，逐条核对而非要求两者相等。
   if(members.length<2||[...sizes].some(n=>![members.length,topParts].includes(n))){stop('请先补全并核对本大题全部小问，再自动分配');continue}
   try{
-   const assigned=distributeScores(members,group.max);
+   const constraints=[...new Map(members.flatMap(row=>row.scoreConstraints||[]).map(x=>[JSON.stringify([questionPath(x.target_no),x.max]),{no:x.target_no,max:x.max}])).values()];
+   const assigned=distributeScores(members,group.max,constraints);
    for(const [row,max] of assigned){
     const old=row.report.score;
     if(old.max===null)row.report.score=estimatedScore(row,max,group,group.basis+'；自动分配（参考）：大题满分 '+group.max+' 分，保留明确小问分值，其余按小问层级均分，余数补到后面的小问。本小问 '+max+' 分');
@@ -258,7 +272,7 @@ function html(exam,{math=esc}={}){
    ${certain?field(v==='correct'?'验证与说明':'如何修正 / 正确解法',p.correction||r.explanation):''}
    ${certain?steps+field('分值依据',sc.basis,'er-score-basis')+(!sc.valid?`<p class="hint">${esc(sc.reason)}</p>`:'')+field('本题建议',p.advice||r.hint):''}
    ${typeof examTrialResultHtml==='function'?examTrialResultHtml(q):''}
-   ${q.error?`<p class="grading-review-note">最近一次批改未成功：${esc(q.error)}${q.result?'；当前展示保留的上次结果。':''}</p>`:''}
+   ${q.error?`<details class="grading-review-note"><summary>${q.result?'本次未完成，显示上次结果':'本题暂未完成，可核对或再次批改'}</summary><p>${esc(q.error)}</p></details>`:''}
    ${q.bookError?`<p class="grading-review-note">错题本同步失败：${esc(q.bookError)}，请在核对题目中重试收录。</p>`:''}
    <button class="linkbtn" data-exam-action="report-edit" data-report-qid="${esc(q.id)}">核对本题与原卷</button></article>`;
  };

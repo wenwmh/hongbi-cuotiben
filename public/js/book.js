@@ -154,11 +154,14 @@ function filtered(search=true){
   return bookLocalFilter(list,f.q);
 }
 function bookFigureBlock(m){
-    const fh=figOf(m.image_id?Store.imageUrl(m.image_id):"",m.img_ar,m.figure_box,m.figure);
+    const statement=fullQ(m);
+    const fh=figOf(m.image_id?Store.imageUrl(m.image_id):"",m.img_ar,m.figure_box,m.figure,statement);
+    const local=typeof MathFigure!=="undefined"&&MathFigure.rightAngleRotationFigure(statement);
+    if(!local&&(!hasAI()||!fh&&!isGeoText(statement)))return {fh,btn:""};
     const busyF=state.figBusy&&state.figBusy.has(m.id);
-    const btn=!hasAI()?"":!fh?(isGeoText(fullQ(m))?`<button class="btn small" data-act="fig" title="使用现有 AI 接口，按实际用量计费；保存后导出直接复用。配图请核对题设。" ${busyF?"disabled":""}>${busyF?"正在配图…":"AI 配图"}</button>`:"")
-      :`<button class="loc" data-act="fig" title="使用现有 AI 接口，按实际用量计费；保存后导出直接复用。配图请核对题设。" ${busyF?"disabled":""} style="align-self:flex-end">${busyF?"正在配图…":"重新配图"}</button>`;
-    return {fh,btn:btn+(!fh&&btn?`<small class="hint" style="display:block;margin-top:5px">按实际用量计费，生成后保存复用</small>`:"")};
+    const title=local?"根据题设在本机作图":"使用现有 AI 接口，按实际用量计费。请核对题设。";
+    const btn=`<button class="${fh?"loc":"btn small"}" data-act="fig" title="${title}" ${busyF?"disabled":""} style="align-self:flex-end">${busyF?"正在配图…":fh?"重新配图":"AI 配图"}</button>`;
+    return {fh,btn:!local&&!fh?btn+'<small class="hint" style="display:block;margin-top:5px">按实际用量计费，生成后保存复用</small>':btn};
   };
 function bookPartHtml(m,inGroup){
     const busy=state.genBusy.size>0;
@@ -177,7 +180,7 @@ function bookPartHtml(m,inGroup){
         ${BookImages.current(m)&&!hideSolution?`<details class="fold book-image-text" data-book-fold="${esc(m.id)}-image"><summary>图片文字与图形 · 本机识别</summary><div><p class="hint">${BookImages.current(m).scope==="page"?"本记录覆盖整页原图，可能包含相邻题。":"仅依据题目区域识别，可能有错漏。"}</p><p>${esc(BookImages.current(m).tags.join("、"))}</p><p>${esc(BookImages.current(m).text)}</p></div></details>`:""}
         <dl class="ans"><div><dt>当时的作答</dt><dd class="wavy">${mt(m.student_answer||"（空）")}</dd></div>${correcting&&hideSolution?"":hideSolution?`<div><dt>提示</dt><dd>${m.hint?mt(m.hint):`<span class="hint">答案已隐藏，点击下方“订正”查看提示或重新作答</span>`}</dd></div>`:`<div><dt>正确答案</dt><dd class="right">${mt(m.correct_answer)}</dd></div>`}</dl>
         ${m.explanation&&!hideSolution?`<details class="fold" data-book-fold="${esc(m.id)}-explanation"><summary>解析</summary><div><p class="expl">${mt(m.explanation)}</p></div></details>`:""}
-        ${sims.length?`<details class="fold" data-book-fold="${esc(m.id)}-similar"><summary>类题 · ${sims.length} 道</summary><div><ol class="sims">${sims.map((s,i)=>`<li class="sim"><div class="sim-h">类题 ${i+1}</div>${qWithFig(`<p>${mt(s.question)}</p>`,figureSvg(s.figure))}${hideSolution?"":`<details><summary>看答案</summary><p><b>${mt(s.answer)}</b>${s.explanation?"\n"+mt(s.explanation):""}</p></details>`}</li>`).join("")}</ol></div></details>`:""}
+        ${sims.length?`<details class="fold" data-book-fold="${esc(m.id)}-similar"><summary>类题 · ${sims.length} 道</summary><div><ol class="sims">${sims.map((s,i)=>`<li class="sim"><div class="sim-h">类题 ${i+1}</div>${qWithFig(`<p>${mt(s.question)}</p>`,figureSvg(s.figure,undefined,s.question))}${hideSolution?"":`<details><summary>看答案</summary><p><b>${mt(s.answer)}</b>${s.explanation?"\n"+mt(s.explanation):""}</p></details>`}</li>`).join("")}</ol></div></details>`:""}
         <div class="q-foot"><div class="tags">${(m.knowledge_points||[]).map(k=>`<span class="chip">${esc(k)}</span>`).join("")}</div>
           <div class="m-actions">
             <button class="btn small" data-book-favorite="${esc(m.id)}">${m.book_favorite?"★ 已收藏":"☆ 收藏"}</button><button class="btn small" data-book-add="${esc(m.id)}">加入专题</button>
@@ -222,8 +225,7 @@ function bookHomeHtml(items){
 }
 function bookPreviewHtml(u){
  const m=u[0],owner=u.find(x=>x.figure||x.figure_box||x.image_id)||m;
- let thumbnail='';
- if(owner.figure){thumbnail=figureSvg(owner.figure)||''}
+ let thumbnail=figOf('',null,null,owner.figure,fullQ(owner));
  if(!thumbnail&&owner.image_id){const b=BookImages.box({box:owner.figure_box})||BookImages.box(owner);const style=b?`width:${100/(b[2]-b[0])}%;height:${100/(b[3]-b[1])}%;left:${-100*b[0]/(b[2]-b[0])}%;top:${-100*b[1]/(b[3]-b[1])}%;`:'';thumbnail=`<img src="${Store.imageUrl(owner.image_id)}" loading="lazy" alt="题目原图缩略图" ${style?`style="${style}"`:''}>`}
  const no=u.length>1?(m.group_no||m.no):m.no;
  const selected=u.every(x=>state.selected.has(x.id)),favorite=u.every(x=>x.book_favorite);
@@ -358,7 +360,7 @@ ${JSON.stringify(data)}`;
       const arr=res&&Array.isArray(res.items)?res.items:[];
       for(const it of arr){
         const m=Store.mistakes.find(x=>x.id===String(it&&it.id));if(!m)continue;
-        const add=(Array.isArray(it.similar)?it.similar:[]).filter(s=>s&&s.question).slice(0,k).map(s=>({question:String(s.question),answer:String(s.answer??""),explanation:String(s.explanation??""),figure:cleanFigure(s.figure),created_at:Date.now()}));
+        const add=(Array.isArray(it.similar)?it.similar:[]).filter(s=>s&&s.question).slice(0,k).map(s=>({question:String(s.question),answer:String(s.answer??""),explanation:String(s.explanation??""),figure:checkedFigure(s.figure,s.question).figure,created_at:Date.now()}));
         if(!add.length)continue;
         const merged=[...(m.similar||[]),...add].slice(-9);
         try{await Store.update(m.id,{similar:merged});m.similar=merged;done++}catch(e){}
@@ -437,10 +439,10 @@ async function buildHtml(items,o){
     const n=i+1;
     const ans=`<div class="a"><span class="k">正确答案</span>${p(m.correct_answer)}${m.explanation?`<span class="k">解析</span>${p(m.explanation)}`:""}</div>`;
     if(o.ans==="end")ansEnd.push(`<div class="ae"><h3>${n}.</h3>${ans}${o.sim?(m.similar||[]).map((s,j)=>`<div class="a"><span class="k">类题 ${n}.${j+1}</span>${p(s.answer+(s.explanation?"　"+s.explanation:""))}</div>`).join(""):""}</div>`);
-    const sims=o.sim&&(m.similar||[]).length?`<div class="sims"><div class="k">类题</div>${m.similar.map((s,j)=>`<div class="sim"><b>${n}.${j+1}</b>${qWithFig(p(s.question),figureSvg(s.figure))}<div class="blank"></div>${o.ans==="inline"?`<div class="sa">答案：${mt(s.answer,"mathml")}${s.explanation?"　"+mt(s.explanation,"mathml"):""}</div>`:""}</div>`).join("")}</div>`:"";
+    const sims=o.sim&&(m.similar||[]).length?`<div class="sims"><div class="k">类题</div>${m.similar.map((s,j)=>`<div class="sim"><b>${n}.${j+1}</b>${qWithFig(p(s.question),figureSvg(s.figure,undefined,s.question))}<div class="blank"></div>${o.ans==="inline"?`<div class="sa">答案：${mt(s.answer,"mathml")}${s.explanation?"　"+mt(s.explanation,"mathml"):""}</div>`:""}</div>`).join("")}</div>`:"";
     return `<section class="item"><h2><span class="no">${n}</span>${esc(m.subject)}${(m.knowledge_points||[]).length?`<small>${esc(m.knowledge_points.join("、"))}</small>`:""}</h2>
       ${m.source||m.student?`<div class="src">${m.student?esc(m.student)+" · ":""}${esc(m.source||"")}${m.no?` · 第 ${esc(m.no)} 题`:""}${m.error_type?` · 错因：${esc(m.error_type)}`:""}</div>`:""}
-      ${(()=>{let fig=figOf(imgs[m.image_id],m.img_ar,m.figure_box,m.figure);
+      ${(()=>{let fig=figOf(imgs[m.image_id],m.img_ar,m.figure_box,m.figure,fullQ(m));
         // 兼容旧版整组共享图：相同图只导出一次；不同小问的新图分别保留。
         if(fig&&m.group_id){const seen=shownFigures.get(m.group_id)||new Set();if(seen.has(fig))fig="";else{seen.add(fig);shownFigures.set(m.group_id,seen)}}
         if(!m.stem)return qWithFig(p(m.question),fig);

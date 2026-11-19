@@ -49,7 +49,7 @@ function browser(){
  const nodes=new Map(),listeners={},node=s=>{if(!nodes.has(s))nodes.set(s,{innerHTML:'',textContent:'',checked:true,addEventListener(n,f){(listeners[n]||=[]).push(f)},querySelector:()=>null,querySelectorAll:()=>[],scrollIntoView(){}});return nodes.get(s)};
  const c=vm.createContext({console,window:{addEventListener(){}},document:{querySelector:node},URL,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,ExamTemplate:T,ExamCore:E,ExamReport:R,ExamScan:require('../public/js/exam-scan.js'),ExamGrade:require('../public/js/exam-grade.js'),graphOptionRegions:()=>[],GRADING_READ_RULES:'',MATH_RULE:'',LEVEL_RULE:()=>'',provFor:()=> 'p',provById:()=>({id:'p',vision:true,think_kind:'deepseek'}),testTemplate:template(),testQuestion:question()});
  // 本文件只验证公共模板隔离；作答读取的完整流程由专门用例验证。
- c.ExamReading={run:async(job,{grade})=>c.ExamGrade.results(job,await grade(job))};
+ c.ExamReading={requiresDrawing:require('../public/js/exam-reading.js').requiresDrawing,run:async(job,{grade,initial})=>initial??c.ExamGrade.results(job,await grade(job))};
  for(const file of ['core','exam','exam-template-ui'])vm.runInContext(fs.readFileSync(path.join(root,'public/js',file+'.js'),'utf8'),c);
  vm.runInContext(`me={id:'teacher',prefs:{}};renderExam=()=>{};examPersistSoon=()=>{};examCrop=async()=> 'crop';examSyncBook=async()=>{};Object.assign(exam,{owner:'teacher',subject:'数学',grade:'高三',pages:[{n:1,blob:'synthetic'}],questions:[testQuestion]});examTemplateResetUi();`,c);
  return {c,node,listeners,run:s=>vm.runInContext(s,c)};
@@ -74,15 +74,15 @@ test('缺解析题不参与读取、批改或重读；仅跳过不算零分，�
  b.c.aiStream=async prompt=>{
   const read=prompt.startsWith('你只负责读取'),label=read?'目标：':'目标清单（坐标为相应整页左上起0至1000，仅供定位，须回看原图核实）：',start=prompt.indexOf(label)+label.length;
   const qs=JSON.parse(prompt.slice(start).split('\n')[0]);targets.push({read,nos:qs.map(q=>q.no)});
-  return read?{answers:qs.map(q=>({id:q.id,no:q.no,student_answer:'2=x',legibility:'clear',source:'student_work',ambiguities:[],answer_page:1,answer_box:[200,200,400,300],checked_pages:[1]}))}:{questions:qs.map(q=>answer({id:q.id,no:q.no,report:{score:score({target_no:q.no})}}))};
+  return read?{answers:qs.map(q=>({id:q.id,no:q.no,student_answer:'2=x',legibility:'clear',source:'student_work',ambiguities:[],answer_page:1,answer_box:[200,200,400,300],checked_pages:[1]}))}:{questions:qs.map(q=>answer({id:q.id,no:q.no,student_answer:'2=x',legibility:'clear',source:'student_work',ambiguities:[],answer_page:1,answer_box:[200,200,400,300],report:{score:score({target_no:q.no})}}))};
  };
  assert.match(b.run('examGradePlanHtml()'),/待批 1 个小问/);assert.match(b.run('examQuestionHtml(exam.questions[1],1,[])'),/已跳过·解析待补充/);
- const untouched=json(b.run('exam.questions[1]'));await b.run('examRun(exam.questions)');assert.deepEqual(targets,[{read:true,nos:['19(1)']},{read:false,nos:['19(1)']}]);assert.deepEqual(json(b.run('exam.questions[1]')),untouched);assert.match(b.run('exam.message'),/已跳过 1 题/);
+ const untouched=json(b.run('exam.questions[1]'));await b.run('examRun(exam.questions)');assert.deepEqual(targets,[{read:false,nos:['19(1)']}]);assert.deepEqual(json(b.run('exam.questions[1]')),untouched);assert.match(b.run('exam.message'),/已跳过 1 题/);
  const summary=R.summarize(json(b.run('exam.questions')),{subject:'数学',grade:'高三'});assert.equal(summary.complete,false);assert.equal(summary.stats.unfinished,1);assert.equal(summary.rows[1].report.score.earned,null);assert.equal(summary.stats.wrong,0);
- await b.run('examRun([exam.questions[1]])');await b.run('examReread(exam.questions[1])');assert.equal(targets.length,2);assert.match(b.run('exam.message'),/不会发起 AI 请求/);
- const old=json(b.run('exam.questions[0].result'));b.run(`exam.trial.confirmed.entries.push({...testTemplate.entries[0],no:'19(2)'});exam.trial.skipped=[]`);await b.run('examRun(exam.questions.filter(q=>q.status!=="done"))');assert.deepEqual(targets.slice(2),[{read:true,nos:['19(2)']},{read:false,nos:['19(2)']}]);assert.deepEqual(json(b.run('exam.questions[0].result')),old);
+ await b.run('examRun([exam.questions[1]])');await b.run('examReread(exam.questions[1])');assert.equal(targets.length,1);assert.match(b.run('exam.message'),/不会发起 AI 请求/);
+ const old=json(b.run('exam.questions[0].result'));b.run(`exam.trial.confirmed.entries.push({...testTemplate.entries[0],no:'19(2)'});exam.trial.skipped=[]`);await b.run('examRun(exam.questions.filter(q=>q.status!=="done"))');assert.deepEqual(targets.slice(1),[{read:false,nos:['19(2)']}]);assert.deepEqual(json(b.run('exam.questions[0].result')),old);
  // 全部跳过时连计划和接口校验都不执行，历史成绩保持原样。
- b.run('exam.trial.skipped_source={...exam.trial.confirmed};delete exam.trial.skipped_source.entries;exam.trial.skipped=exam.trial.confirmed.entries.map(e=>({...e,answer:"",criteria:""}));exam.trial.confirmed=null');const completed=json(b.run('exam.questions'));b.c.api=()=>assert.fail('全部跳过不写模板');await b.run('examRun(exam.questions)');await b.run('examReread(exam.questions[0])');assert.equal(targets.length,4);assert.deepEqual(json(b.run('exam.questions')),completed);
+ b.run('exam.trial.skipped_source={...exam.trial.confirmed};delete exam.trial.skipped_source.entries;exam.trial.skipped=exam.trial.confirmed.entries.map(e=>({...e,answer:"",criteria:""}));exam.trial.confirmed=null');const completed=json(b.run('exam.questions'));b.c.api=()=>assert.fail('全部跳过不写模板');await b.run('examRun(exam.questions)');await b.run('examReread(exam.questions[0])');assert.equal(targets.length,2);assert.deepEqual(json(b.run('exam.questions')),completed);
 });
 
 test('公共标准输入即时保留；保存才更新模板，沿用原版本不重复生成版本',async()=>{

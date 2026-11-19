@@ -48,10 +48,16 @@ function examGradeProviders(){
 function examProviderCanAdjust(p){return !!(p&&p.think_kind&&p.think_kind!=="none")}
 function examCanAdjust(){return examGradeProviders().some(examProviderCanAdjust)}
 function examObjectiveStandard(q){return typeof ExamObjective!=="undefined"&&typeof examTrialTemplate==="function"?ExamObjective.standard(examTrialTemplate(),q):null}
-function examGradePlan(questions){return ExamGrade.plan(questions,exam.pages,exam.questions,{effortFor:q=>examObjectiveStandard(q)?0:q.effort,runs:exam.gradeRuns})}
+function examUsesAutoEffort(q){return q.effort_manual===false&&q.effort===1}
+function examGradePlan(questions,retryErrors,{fast=false}={}){
+  const effortFor=q=>examObjectiveStandard(q)||fast&&examUsesAutoEffort(q)?0:q.effort;
+  const quickFor=q=>effortFor(q)===0&&/选择|单选|多选|填空/.test(q.section||"")&&!ExamReading.requiresDrawing(q);
+  return ExamGrade.plan(questions,exam.pages,exam.questions,{effortFor,runs:exam.gradeRuns,retryErrors,
+    objectiveFor:fast?examObjectiveStandard:null,quickFor});
+}
 function examGradeProvidersHtml(){
   const selected=examGradeProviders(),ids=new Set(selected.map(p=>p.id)),available=providers.filter(p=>p.vision);
-  return `<details class="exam-grade-providers" ${examProviderPickerOpen?"open":""}><summary>批改接口：${selected.length?esc(selected.map(p=>p.name||p.model||p.id).join("、")):"请至少选择一个识图接口"}</summary><div class="exam-toolbar">${available.length?available.map(p=>`<label class="chk"><input type="checkbox" data-exam-provider="${esc(p.id)}" ${ids.has(p.id)?"checked":""} ${exam.busy?"disabled":""}> ${esc(p.name)} · ${esc(p.model)}${examProviderCanAdjust(p)?"":"（不支持调强度）"}</label>`).join(""):'<p class="hint">请先在设置中添加支持图片的接口。</p>'}<button class="btn small" data-exam-action="providers-default" ${exam.busy?"disabled":""}>跟随当前模型</button></div><p class="hint">勾选多个接口后自动分担，总并发由“同时批改”控制。某个接口限流只降低该接口的并发。可调与不可调接口混用时，不可调接口只接关闭思考的题；同一题的手写复核继续用原接口。</p></details>`;
+  return `<details class="exam-grade-providers" ${examProviderPickerOpen?"open":""}><summary>批改接口：${selected.length>3?`已选 ${selected.length} 个接口`:selected.length?esc(selected.map(p=>p.name||p.model||p.id).join("、")):"请至少选择一个识图接口"}</summary><div class="exam-toolbar">${available.length?available.map(p=>`<label class="chk"><input type="checkbox" data-exam-provider="${esc(p.id)}" ${ids.has(p.id)?"checked":""} ${exam.busy?"disabled":""}> ${esc(p.name)} · ${esc(p.model)}${examProviderCanAdjust(p)?"":"（不支持调强度）"}</label>`).join(""):'<p class="hint">请先在设置中添加支持图片的接口。</p>'}${available.length>1?`<button class="btn small" data-exam-action="providers-all" ${exam.busy?"disabled":""}>全选识图接口</button>`:""}<button class="btn small" data-exam-action="providers-default" ${exam.busy?"disabled":""}>跟随当前模型</button></div><p class="hint">勾选多个接口后自动分担，总并发由“同时批改”控制。某个接口限流只降低该接口的并发。可调与不可调接口混用时，不可调接口只接关闭思考的题；同一题的手写复核继续用原接口。</p></details>`;
 }
 function examCanAdopt(q,protectManual=true){const s=ExamCore.effortSuggestion(q);return s.level!==null&&q.effort!==s.level&&!q.result&&q.status!=="done"&&q.status!=="running"&&(!protectManual||q.effort_manual===false)}
 function examEffortSuggestionHtml(q){
@@ -70,18 +76,33 @@ function examPreview(p){
   const boxes=exam.boxMode?exam.questions.filter(q=>q.id===exam.boxMode).flatMap(q=>q.regions.filter(r=>r.page===p.n)).map(r=>`<rect x="${r.box[0]*p.w}" y="${r.box[1]*p.h}" width="${(r.box[2]-r.box[0])*p.w}" height="${(r.box[3]-r.box[1])*p.h}" fill="none" stroke="#2887d9" stroke-width="${Math.max(2,p.w*.003)}"/>`).join(""):"";
   return `<figure class="exam-page"><div class="exam-paper" data-exam-page="${p.n}"><img src="${esc(p.url)}" alt="第 ${p.n} 页试卷"><svg viewBox="0 0 ${p.w} ${p.h}" aria-hidden="true">${marks}${boxes}</svg></div><figcaption>第 ${p.n} 页${exam.scanErrors[p.n]?` · <span class="err">识别失败</span>`:""}${!exam.scanned.has(p.n)?` <button class="linkbtn" data-exam-action="confirm-page" data-exam-page-confirm="${p.n}">已手动核对本页题目</button>`:""}</figcaption></figure>`;
 }
+function examSymbolReviewHtml(q){
+  const r=q.result,s=r?.reading_review?.symbol;if(!s)return "";
+  const subject=s.kind==="choice"?"选项字母":s.kind==="range"?"不等号":"手写符号";
+  if(r.verdict!=="review")return `<p class="hint">${subject}已局部复读确认。</p>`;
+  const p=exam.pages.find(p=>p.n===s.page),region=ExamCore.region(s,exam.pages);
+  let crop="";
+  if(p?.url&&region){
+    const [x0,y0,x1,y1]=region.box,x=x0*p.w,y=y0*p.h,w=(x1-x0)*p.w,h=(y1-y0)*p.h;
+    const scale=Math.min(400/w,220/h);
+    crop=`<svg width="${Math.round(w*scale)}" height="${Math.round(h*scale)}" style="display:block;max-width:100%;height:auto;margin:.5rem 0" viewBox="${x} ${y} ${w} ${h}" role="img" aria-label="第 ${esc(q.no)} 题手写符号局部"><image href="${esc(p.url)}" width="${p.w}" height="${p.h}"/></svg>`;
+  }
+  return `<div class="grading-review-note"><strong>请核对${subject}</strong>${crop}<div class="m-actions">${[['first',s.first],['second',s.second]].filter(([,text])=>text).map(([key,text])=>`<button type="button" class="btn small" data-exam-act="symbol-choice" data-symbol-choice="${key}" ${exam.busy?'disabled':''}>读作：${mt(text)}</button>`).join('')}</div><p class="hint">点击与原卷一致的读法，再确认本题结论并保存。都不对可直接手动输入。</p></div>`;
+}
 function examQuestionHtml(q,i,duplicates){
   const r=q.result,v=r?vinfo(r.verdict):null,skipped=typeof examTemplateSkipped==='function'&&examTemplateSkipped(q);
   const regionText=q.regions.length?[...new Set(q.regions.map(x=>`第 ${x.page} 页`))].join("、"):"尚未框选区域";
   const objective=examObjectiveStandard(q);
-  const options=examLevels.map((n,k)=>`<option value="${k}" ${q.effort===k?"selected":""}>${n}</option>`).join("");
+  const auto=examUsesAutoEffort(q);
+  const options=`<option value="auto" ${auto?"selected":""}>自动（关闭思考）</option>`+examLevels.map((n,k)=>`<option value="${k}" ${!auto&&q.effort===k?"selected":""}>${n}</option>`).join("");
   const others=exam.questions.filter(x=>x.id!==q.id).map(x=>`<option value="${esc(x.id)}">${esc(x.section?x.section+" · ":"")}第 ${esc(x.no)} 题</option>`).join("");
-  return `<article class="exam-question" data-eqid="${esc(q.id)}"><div class="exam-qhead"><label class="chk"><input type="checkbox" data-exam-select ${q.selected?"checked":""} aria-label="选择第 ${esc(q.no)} 题"> <strong>第 ${esc(q.no)} 题</strong></label><span class="chip ${v?v.cls:""}">${v?esc(v.label):skipped?"已跳过·解析待补充":q.status==="error"?"批改失败":q.status==="running"?"正在批改":"未批改"}</span></div><p class="exam-qmeta hint">${esc([q.section,regionText].filter(Boolean).join(' · '))}</p>
+  return `<article class="exam-question" data-eqid="${esc(q.id)}"><div class="exam-qhead"><label class="chk"><input type="checkbox" data-exam-select ${q.selected?"checked":""} aria-label="选择第 ${esc(q.no)} 题"> <strong>第 ${esc(q.no)} 题</strong></label><span class="chip ${v?v.cls:""}">${v?esc(v.label):skipped?"已跳过·解析待补充":q.status==="error"?"待处理":q.status==="running"?"正在批改":"未批改"}</span></div><p class="exam-qmeta hint">${esc([q.section,regionText].filter(Boolean).join(' · '))}</p>
     ${skipped?`<p class="hint">本题解析待补充，已跳过读取和批改${r?'；原有成绩保留':''}。<button class="linkbtn" data-template-action="question" data-template-qid="${esc(q.id)}">补充本题解析</button></p>`:''}
-    ${q.scan_warning?`<p class="grading-review-note">${esc(q.scan_warning)}</p>`:""}${duplicates.includes(q.id)?'<p class="grading-review-note">题号重复，请核对跨页续题；可在“题号与更多操作”中合并。</p>':""}${q.error?`<p class="status err">${esc(q.error)}</p>${ExamGrade.retryLimit(q)?`<p class="hint">下次手动重试将单独批改本题，申请最多 ${ExamGrade.retryLimit(q).toLocaleString()} tokens；仍受所用接口上限约束，不自动重试。</p>`:""}`:""}${q.bookError?`<p class="status err">错题本同步失败：${esc(q.bookError)} <button class="linkbtn" data-exam-act="sync">重试收录</button></p>`:""}
+    ${q.scan_warning?`<p class="grading-review-note">${esc(q.scan_warning)}</p>`:""}${duplicates.includes(q.id)?'<p class="grading-review-note">题号重复，请核对跨页续题；可在“题号与更多操作”中合并。</p>':""}${q.error?`<details class="grading-review-note"><summary>${r?"本次未完成，显示上次结果":"本题暂未完成，可单独批改或手动核对"}</summary><p>${esc(q.error)}</p></details>`:""}${q.bookError?`<p class="status err">错题本同步失败：${esc(q.bookError)} <button class="linkbtn" data-exam-act="sync">重试收录</button></p>`:""}
     ${q.stem?`<p class="hint">共用条件：${mt(q.stem)}</p>`:""}<div class="exam-qcontent"><p>${mt((r&&r.question)||q.question||"请核对原图或填写题目")}</p>
     ${r?graphChoiceHtml(r):""}
-    ${r&&r.reading_review?`<p class="hint">${r.reading_review.source==="independent"?(r.reading_review.status==="confirmed_blank"?"已独立核对作答区域为空。":r.reading_review.status==="confirmed"?"学生作答已独立读取并与批改记录核对。":"学生作答尚未确认，请核对原卷。"):(r.reading_review.status==="corrected"?"手写作答已局部复读并重新批改。":r.reading_review.status==="confirmed"?"手写符号已局部复读确认。":"手写复读尚有疑点，请核对。")}</p>${r.reading_review.source==="independent"&&["conflict","uncertain"].includes(r.reading_review.status)?`<details><summary>查看作答读取记录</summary><p>独立读取：${mt(r.reading_review.second_answer||"（未确认有作答）")}<br>批改记录：${mt(r.reading_review.first_answer||"（空）")}</p></details>`:""}`:""}
+    ${examSymbolReviewHtml(q)}
+    ${r&&r.reading_review&&!r.reading_review.symbol?`<p class="hint">${r.reading_review.source==="independent"?(r.reading_review.status==="confirmed_blank"?"已独立核对作答区域为空。":r.reading_review.status==="confirmed"?"学生作答已独立读取并与批改记录核对。":"学生作答尚未确认，请核对原卷。"):(r.reading_review.status==="corrected"?"手写作答已局部复读并重新批改。":r.reading_review.status==="confirmed"?"手写符号已局部复读确认。":"手写复读尚有疑点，请核对。")}</p>${r.reading_review.source==="independent"&&["conflict","uncertain"].includes(r.reading_review.status)?`<details><summary>查看作答读取记录</summary><p>独立读取：${mt(r.reading_review.second_answer||"（未确认有作答）")}<br>批改记录：${mt(r.reading_review.first_answer||"（空）")}</p></details>`:""}`:""}
     ${r?`<p>作答：${mt(r.student_answer||(r.verdict==="review"?"（待核对）":"（空）"))}</p>${r.verdict==="review"?`<p class="grading-review-note">${esc(r.review_reason)}</p>`:r.verdict!=="correct"?`<p>参考答案：${mt(r.correct_answer||"（未填写）")}</p>${r.explanation?`<p>${mt(r.explanation)}</p>`:""}`:""}`:""}</div>
     ${typeof examTrialResultHtml==="function"?examTrialResultHtml(q):""}
     ${exam.edit===q.id?`<div class="grading-editor"><p class="hint">修改仅用于当前学生，不会写入公共模板。修改后将清除原估分和专项分析；重新批改可生成新报告。</p>${[["stem","共用条件"],["question","题目"],["student_answer","学生作答"],["correct_answer","正确答案"],["explanation","解析"],["hint","提示"]].map(([k,l])=>`<label class="field"><span>${l}</span><textarea data-edit="${k}" rows="2">${esc((r&&r[k])||q[k]||"")}</textarea></label>`).join("")}<label class="field"><span>结论</span><select data-edit="verdict">${["review","correct","partial","wrong","blank"].map(x=>`<option value="${x}" ${(!r&&x==="review")||(r&&r.verdict===x)?"selected":""}>${vinfo(x).label}</option>`).join("")}</select></label><div class="m-actions"><button type="button" class="btn primary small" data-exam-act="save">保存核对结果</button><button type="button" class="btn small" data-exam-act="cancel-edit">取消</button></div></div>`:""}
@@ -108,8 +129,8 @@ function renderExam(){
     ${examStandardsHtml()}
     ${exam.message?examStatusHtml(exam.questions.length?'examGradeStatus':'examStatus'):'<p id="examStatus" data-exam-status class="status" role="status"></p>'}
     ${reportView?`${ExamReport.html(exam,{math:mt})}`:exam.pages.length?`<section class="panel exam-workbench"><div class="exam-section-head"><div><h2>核对题目，开始批改</h2><p class="hint">${exam.questions.length} 题 · 已批 ${s.graded} · 待核对 ${s.pending} · 未完成 ${s.unfinished}</p></div><div class="m-actions"><button class="btn primary" data-exam-action="grade" ${exam.busy||!exam.questions.length||!ready?'disabled':''}>${examGradeRunProviders?'正在批改…':'批改未完成题'}</button><button class="btn" data-exam-action="stop" ${examGradeRunProviders?'':'hidden'}>停止批改</button></div></div>
-      ${!ready?'<p class="grading-review-note">请先完成各页的题号识别，再开始整卷批改。</p>':''}<p class="hint">批改前先独立读取卷面作答。有标准答案的选择、填空关闭思考并直接复用解析；疑似漏读或空白时，只补读相关小问。仍无法确认的交给老师核对，补读费用计入用量。</p>
-      <details class="exam-grading-options" ${examDisclosure('grading')}><summary>批改设置<span class="hint">强度、速度与接口</span></summary><div class="exam-toolbar"><select id="examBatchEffort" aria-label="批量思考强度" ${examCanAdjust()?'':'disabled'}>${examLevels.map((n,i)=>`<option value="${i}">${n}</option>`).join('')}</select><button class="btn small" data-exam-action="batch-effort" ${exam.busy||!examCanAdjust()?'disabled':''}>应用到选中题</button>${examGradeConcurrencyHtml()}</div>${examEffortSuggestionsHtml()}${examGradeProvidersHtml()}<p class="hint">${examCanAdjust()?'同页、同强度的小问会合批，高与极高强度独立批改。多接口自动分担，遇限流自动降速；失败后可手动重试。':'当前接口使用默认思考设置。'}</p>${examGradePlanHtml()}</details></section>
+      ${!ready?'<p class="grading-review-note">请先完成各页的题号识别，再开始整卷批改。</p>':''}<p class="hint">解答题按大题并行，连读共用题干和图，再给各小问判分。上传参考答案后，选填题直接对照答案，复用解析。</p>
+      <details class="exam-grading-options" ${examDisclosure('grading')}><summary>批改设置<span class="hint">强度、速度与接口</span></summary><div class="exam-toolbar"><select id="examBatchEffort" aria-label="批量思考强度" ${examCanAdjust()?'':'disabled'}>${examLevels.map((n,i)=>`<option value="${i}">${n}</option>`).join('')}</select><button class="btn small" data-exam-action="batch-effort" ${exam.busy||!examCanAdjust()?'disabled':''}>应用到选中题</button>${examGradeConcurrencyHtml()}</div>${examEffortSuggestionsHtml()}${examGradeProvidersHtml()}<p class="hint">选填按页合批。解答题按大题和思考强度分组，高强度小问单独批改。</p>${examGradePlanHtml()}</details></section>
       <div class="exam-layout"><section class="panel exam-sheet"><div class="exam-section-head"><div><h2>原卷预览</h2><p class="hint">${exam.boxMode?'在原卷上拖出题目及作答区域，可跨页框选。':exam.markMode?'点击原卷，放置本题的批改记号。':'对照右侧题目核对；框选和标记调整在“更多操作”中。'}</p></div></div><div class="exam-pages">${exam.pages.map(examPreview).join('')}</div></section>
       <section class="panel exam-list"><div class="exam-section-head"><div><h2>题目清单 <span class="exam-count">${exam.questions.length}</span></h2></div><div class="m-actions"><label class="chk"><input type="checkbox" data-exam-all ${exam.questions.length&&exam.questions.every(q=>q.selected)?'checked':''}> 全选</label><button class="btn small" data-exam-action="add" ${exam.busy?'disabled':''}>补题</button></div></div>${exam.questions.length?exam.questions.map((q,i)=>examQuestionHtml(q,i,duplicates)).join(''):'<div class="empty"><p>识别完成后，题目会显示在这里。</p><p class="hint">有漏题时可以手动补题。</p></div>'}</section></div>
       ${hasReport?`<footer class="panel exam-export"><div><h2>批改后，核对并导出</h2><p class="hint">已判错题自动收入错题本，待核对题请先确认。</p></div><div class="m-actions"><button class="btn" data-exam-action="view-report">查看批改报告</button><button class="btn primary" data-exam-action="export" ${exam.busy?'disabled':''}>导出批改 PDF</button></div><details ${examDisclosure('export-help')}><summary>PDF 标记说明</summary><p class="hint">✓ 正确，× 错误或未作答，△ 部分正确，? 待核对。题旁显示“得分 / 满分”，* 表示满分自动分配；首页显示参考总分或已确认小计。未完成题不会画标记。</p></details></footer>`:''}`:''}
@@ -166,7 +187,7 @@ async function examScan(retryOnly){
   try{
     await ExamScan.run({pages:exam.pages,targets:pending,provider:provFor("grade"),signal:controller.signal,ask:aiStream,id:()=>newId("eq"),opts:{subject:exam.subject,grade:exam.grade},concurrency:examScanConcurrency(),retry:!!retryOnly,
       onProgress:p=>{progress=p;paint()},onRecord:saveRecord,onRequest:r=>{exam.scanRuns.push({...r});examPersistSoon()}});
-    exam.message=controller.signal.aborted?"已停止，已识别的题目保留，可继续剩余页。":Object.keys(exam.scanErrors).length?"部分页面未识别完整，请仅重试失败页或手动补题。":"定位完成。请检查题号、区域和跨页关联；新题默认低强度，可查看理由后采用强度建议。";
+    exam.message=controller.signal.aborted?"已停止，已识别的题目保留，可继续剩余页。":Object.keys(exam.scanErrors).length?"部分页面未识别完整，请仅重试失败页或手动补题。":"定位完成。请检查题号、区域和跨页关联；新题默认使用自动强度，可查看建议并为难题调高。";
   }catch(e){exam.message=e.message||"题号识别中断，请重试未完成页。"}
   finally{clearInterval(timer);exam.controller=null;exam.busy=false;renderExam()}
 }
@@ -219,40 +240,66 @@ async function examCrop(p,box){
 }
 function examGradeConcurrency(){
   const n=exam.gradeConcurrency;
-  return ExamGrade.concurrency(Number.isInteger(n)&&n>=1&&n<=26?n:me?.prefs?.concurrency);
+  const providers=examGradeProviders().length;
+  return ExamGrade.concurrency(Number.isInteger(n)&&n>=1&&n<=ExamGrade.maxConcurrency?n:Math.max(providers,Number(me?.prefs?.concurrency)||3));
 }
 function examGradeConcurrencyHtml(){
-  const selected=Number.isInteger(exam.gradeConcurrency)&&exam.gradeConcurrency>=1&&exam.gradeConcurrency<=26?exam.gradeConcurrency:null;
-  return `<label>同时批改 <select id="examGradeConcurrency" aria-label="同时批改组数" ${exam.busy?"disabled":""}><option value="" ${selected===null?"selected":""}>跟随账号（${ExamGrade.concurrency(me?.prefs?.concurrency)} 组）</option>${Array.from({length:26},(_,i)=>i+1).map(n=>`<option value="${n}" ${selected===n?"selected":""}>${n} 组</option>`).join("")}</select></label>`;
+  const selected=Number.isInteger(exam.gradeConcurrency)&&exam.gradeConcurrency>=1&&exam.gradeConcurrency<=ExamGrade.maxConcurrency?exam.gradeConcurrency:null;
+  return `<label>同时批改 <select id="examGradeConcurrency" aria-label="同时批改组数" ${exam.busy?"disabled":""}><option value="" ${selected===null?"selected":""}>自动（${ExamGrade.concurrency(Math.max(examGradeProviders().length,Number(me?.prefs?.concurrency)||3))} 组）</option>${Array.from({length:ExamGrade.maxConcurrency},(_,i)=>i+1).map(n=>`<option value="${n}" ${selected===n?"selected":""}>${n} 组</option>`).join("")}</select></label>`;
 }
 function examGradePlanHtml(){
   if(exam.busy)return "";
   const todo=exam.questions.filter(q=>q.status!=="done"&&!(typeof examTemplateSkipped==='function'&&examTemplateSkipped(q)));if(!todo.length)return "";
-  try{const jobs=examGradePlan(todo),retry=jobs.some(j=>j.connectionRetry),objective=todo.filter(q=>examObjectiveStandard(q)).length;return `<p class="hint">待批 ${todo.length} 个小问，预计 ${jobs.length} 组；${objective?`其中 ${objective} 题对照教师答案，关闭思考，解析直接复用；能本地比对的不再请求批改，其他写法只做轻量等价比对。`:""}先读作答；局部复核也确认完整作答区域空白且有教师答案时，直接记未作答并复用解析，其余题按所选强度批改。最多同时 ${retry?1:Math.min(jobs.length,examGradeConcurrency())} 组；${retry?"连接失败题单独重试，优先避开上次断线接口（限已勾选且兼容的接口）；本次逐组执行。":""}重新识别另计，失败题手动重试。</p>`}catch(e){return `<p class="hint">核对题号与区域后显示合批计划。</p>`}
+  try{
+    const jobs=examGradePlan(todo,undefined,{fast:true}),objective=jobs.filter(j=>j.mode==="objective").reduce((n,j)=>n+j.questions.length,0);
+    const written=jobs.filter(j=>j.mode==="direct"&&j.questions.length>1).length;
+    const rerouted=jobs.filter(j=>j.avoidProviders?.length).length;
+    return `<p class="hint">待批 ${todo.length} 个小问 · 首轮 ${jobs.length} 组 · 最多同时 ${Math.min(jobs.length,examGradeConcurrency())} 组${written?` · ${written} 道大题合批`:""}${objective?` · ${objective} 题对照参考答案`:""}${rerouted?` · ${rerouted} 题优先避开上次断线接口`:""}</p>`;
+  }catch(e){return `<p class="hint">核对题号与区域后显示批改计划。</p>`}
 }
 function examGradeUsageHtml(){
   const runs=exam.gradeRuns||[];if(!runs.length)return "";
   const known=runs.filter(r=>r.usage&&r.usage.total!==null),total=known.reduce((n,r)=>n+r.usage.total,0);
-  const labels={batch:"合批",single:"单题批改",reading:"独立读作答","reading-supplement":"局部作答复核",comparison:"答案等价比对",handwriting:"手写复读",regrade:"复读后重批"};
-  return `<details class="exam-grade-usage"><summary>本卷批改用量 · ${runs.length} 次请求${known.length?` · 已返回 ${total.toLocaleString()} tokens`:" · 暂无用量数据"}</summary><p class="hint">包含独立读作答、局部作答复核、基础批改、手写复读及重批，不含题号定位。多接口按设置共同分担，遇限流仅降低相应接口并发，失败不自动换接口重发。合批用量按整组记录，不平均冒充每题的实际费用；未返回用量不按零计算。</p><ul>${runs.map(r=>`<li>${esc(labels[r.kind]||"批改")} · ${esc(r.providerName||(provById(r.provider)||{}).name||"接口未记录")} · 第 ${esc(r.questions.join("、"))} 题 · ${esc(examLevels[r.effort]||"")}${r.rateLimited?" · 接口限流":""} · ${r.seconds} 秒 · ${r.cancelled?"已停止":r.success?"已返回":"未完成"} · ${r.usage?`输入 ${r.usage.input??"未返回"}，输出 ${r.usage.output??"未返回"}${r.usage.reasoning===null?"":"，其中思考 "+r.usage.reasoning}`:"服务商未返回用量"}</li>`).join("")}</ul></details>`;
+  const labels={batch:"合批","written-group":"整道大题批改",single:"单题批改","quick-objective":"选填批改",reading:"独立读作答","reading-supplement":"局部作答复核","symbol-review":"扣分符号复读","coordinate-review":"局部坐标复读",comparison:"答案等价比对",handwriting:"手写复读",regrade:"复读后重批"};
+  return `<details class="exam-grade-usage"><summary>本卷批改用量 · ${runs.length} 次请求${known.length?` · 已返回 ${total.toLocaleString()} tokens`:" · 暂无用量数据"}</summary><p class="hint">记录大题批改、选填读卷、局部复核和重批请求。多接口按设置共同分担，遇限流或断线降低相应接口并发；断线、超时、输出触顶或格式不可读的小问拆成单题，加入同一个并发队列补试一次。输出触顶时提高申请额度，仍受所用接口的上限约束。合批用量按整组记录，不平均冒充每题的实际费用；未返回用量不按零计算。</p><ul>${runs.map(r=>`<li>${esc(labels[r.kind]||"批改")} · ${esc(r.providerName||(provById(r.provider)||{}).name||"接口未记录")} · 第 ${esc(r.questions.join("、"))} 题 · ${esc(examLevels[r.effort]||"")}${r.automaticRetry?" · 自动重试 1/1":""}${r.rateLimited?" · 接口限流":""} · ${r.seconds} 秒 · ${r.cancelled?"已停止":r.success?"已返回":"未完成"} · ${r.usage?`输入 ${r.usage.input??"未返回"}，输出 ${r.usage.output??"未返回"}${r.usage.reasoning===null?"":"，其中思考 "+r.usage.reasoning}`:"服务商未返回用量"}</li>`).join("")}</ul></details>`;
 }
 let examGradePool=null,examGradeTransport=null,examGradeRunProviders=null;
 async function examAsk(prompt,options,questions,kind){
-  const pool=examGradePool;
-  if(examGradeTransport)options={...options,transport:examGradeTransport};
+  const pool=examGradePool,owner=exam.owner,examId=exam.id;
+  if(examGradeTransport&&!examGradeTransport.closed)options={...options,transport:examGradeTransport};
   const selected=examGradeRunProviders||examGradeProviders(),adjustable=selected.some(examProviderCanAdjust);
+  const compatible=selected.filter(p=>options.fixedProvider||!adjustable||(options.routingEffort??options.effort)===0||examProviderCanAdjust(p));
+  const budget=p=>Number.isInteger(p.max_tokens)&&p.max_tokens>=128?Math.min(options.maxTokens,p.max_tokens):options.maxTokens;
+  const bestBudget=options.preferOutputCapacity?Math.max(...compatible.map(budget)):0;
   const execute=provider=>{
     const actual=provider||options.provider,p=provById(actual)||{};
-    let requestOptions={...options,provider:actual};delete requestOptions.routingEffort;delete requestOptions.avoidProviders;
-    if(Number.isInteger(p.max_tokens)&&p.max_tokens>=128)requestOptions.maxTokens=Math.min(options.maxTokens,p.max_tokens);
+    const parts=kind==="written-group"?questions.length:1;
+    const requestOptions={...options,provider:actual,maxTokens:budget(p),deadlineMs:ExamGrade.deadline(options.effort,options.automaticRetry,parts)};
     options.onProvider?.(actual);
     const concurrency=pool?.limit||1;
-    return ExamGrade.request({prompt,options:requestOptions,questions,kind,ask:aiStream,onRecord:r=>{if(!r.success&&ExamGrade.outputLimited(r.error))for(const q of questions)q.output_retry_limit=Math.min(32768,Math.max(16384,(r.outputLimit||ExamGrade.outputLimit(q.effort))*2));exam.gradeRuns.push({...r,providerName:p.name||p.model||actual,concurrency});examPersistSoon()}});
+    return ExamGrade.request({prompt,options:requestOptions,questions,kind,ask:aiStream,onRecord:r=>{
+      if(exam.owner!==owner||exam.id!==examId)return;
+      if(!r.success&&!r.cancelled&&ExamGrade.outputLimited(r.error)){
+        for(const q of questions){
+          const increased=Math.max(16384,(r.outputLimit||ExamGrade.outputLimit(q.effort))*2);
+          q.output_retry_limit=Math.min(32768,Math.max(ExamGrade.retryLimit(q),increased));
+        }
+      }
+      exam.gradeRuns.push({...r,providerName:p.name||p.model||actual,concurrency,automaticRetry:options.automaticRetry===true});
+      examPersistSoon();
+    }});
   };
-  return pool?pool.request(execute,{provider:options.fixedProvider?options.provider:null,avoidProviders:options.avoidProviders,accepts:id=>options.fixedProvider||!adjustable||(options.routingEffort??options.effort)===0||examProviderCanAdjust(selected.find(p=>p.id===id))}):execute();
+  return pool?pool.request(execute,{
+    provider:options.fixedProvider?options.provider:null,
+    avoidProviders:options.avoidProviders,
+    accepts:id=>options.fixedProvider||compatible.some(p=>p.id===id&&(!options.preferOutputCapacity||budget(p)===bestBudget))
+  }):execute();
 }
 function examGradePrompt(job,cropPages=[],readings){
-  return ExamGrade.prompt(job,{subject:exam.subject,grade:exam.grade,key:typeof examTrialKey==="function"?examTrialKey(job.questions):exam.key,scoreRules:examScoresFor(job.questions),readRules:GRADING_READ_RULES,levelRules:LEVEL_RULE(exam.grade),mathRules:MATH_RULE,cropPages,readings});
+  const drawingRules=job.drawingIds?.length?'\n作图小问 id：'+JSON.stringify(job.drawingIds)+'。须回看原页中学生实际画出的图形，逐项核对顶点位置、标签、线段及题目要求。图形描述不等于完整坐标；不能将参考答案中的坐标当成学生已经画对，也不能因红勾判正确。关键位置或图形归属看不清则返回 review，不猜测。':'';
+  const coordinateIds=job.questions.filter(q=>job.coordinateStandards?.has(q.id)).map(q=>q.id);
+  const coordinateRules=coordinateIds.length?'\n坐标作图小问 id：'+JSON.stringify(coordinateIds)+'。用 plotted_points=[{"label":"学生所画顶点名","x":数字,"y":数字}] 逐一记录原图所画点位。以坐标轴、原点和刻度数格；不能用标准答案、平移量或对称关系推算学生图。看不清的点省略。grid_box 用原页 0 至 1000 的坐标框住完整网格、轴和刻度；不能确认可留空。':'';
+  return ExamGrade.prompt(job,{subject:exam.subject,grade:exam.grade,key:typeof examTrialKey==="function"?examTrialKey(job.questions):exam.key,scoreRules:examScoresFor(job.questions),readRules:GRADING_READ_RULES+drawingRules+coordinateRules,levelRules:LEVEL_RULE(exam.grade),mathRules:MATH_RULE,cropPages,readings});
 }
 function examScoresFor(questions){
   const parent=q=>(String(q.no).normalize('NFKC').replace(/[第题\s]/g,'').match(/^\d+/)||[])[0];
@@ -262,15 +309,17 @@ function examScoresFor(questions){
   for(const q of questions)add(targets,q);
   // 每次从当前要求与批改结果重建，避免更改分值或题组后复用过期记录。
   return ExamReport.sharedScoreRules(exam.questions,exam).filter(r=>{
-    const target=targets.get(r.target_no);return target&&(r.section?target.has(r.section):sections.get(r.target_no)?.size===1);
+    const path=ExamReport.questionPath(r.target_no),n=path[0],target=targets.get(n);
+    return target&&(r.section?target.has(r.section):sections.get(n)?.size===1)&&
+      questions.some(q=>(!r.section||q.section===r.section)&&ExamReport.questionPath(q.no).slice(0,path.length).join()===path.join());
   });
 }
-async function examFinishGrade(q,raw,signal,provider=provFor("grade"),forceReading=false,objective=false){
+async function examFinishGrade(q,raw,signal,provider=provFor("grade"),forceReading=false,objective=false,automaticRetry=false){
   const teacherAnswer=objective&&typeof ExamObjective!=="undefined"&&typeof examTrialTemplate==="function"&&ExamObjective.isResult(examTrialTemplate(),q,raw);
   const initial=ExamCore.applyResult(q,typeof examTrialPrepare==="function"?examTrialPrepare(raw):raw,{teacherAnswer});
   const merge=(a,b)=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[2],b[2]),Math.max(a[3],b[3])];
   const reading=raw.reading_review;
-  const answerRegion=reading?.source==="independent"&&reading.status==="confirmed"&&ExamCore.region({page:reading.answer_page,box:reading.answer_box},exam.pages);
+  const answerRegion=["independent","single-pass"].includes(reading?.source)&&reading.status==="confirmed"&&ExamCore.region({page:reading.answer_page,box:reading.answer_box},exam.pages);
   for(const r of [...graphOptionRegions(initial),...(answerRegion?[answerRegion]:[])]){
     if(!exam.pages.some(p=>p.n===r.page))continue;
     const old=q.regions.find(x=>x.page===r.page);
@@ -283,7 +332,7 @@ async function examFinishGrade(q,raw,signal,provider=provFor("grade"),forceReadi
   if(typeof HandwritingReview==="undefined")return typeof examTrialResult==="function"?examTrialResult(q,initial):initial;
   const ctx=ExamCore.contextPages(q,exam.pages,exam.questions),last=q.regions[q.regions.length-1];
   const checked=await HandwritingReview.verify({q:{...initial,no:q.no,page:last.page,box:last.box},pages:ctx,provider,signal,force:forceReading,opts:{subject:exam.subject,grade:exam.grade,key:[typeof examTrialKey==="function"?examTrialKey([q]):exam.key,'整卷分值记录（仅分值依据）：'+JSON.stringify(examScoresFor([q]))].filter(Boolean).join('\n'),reportRules:ExamReport.instructions()},effort:q.effort,
-    ask:(prompt,o)=>examAsk(prompt,{...o,fixedProvider:true,maxTokens:o.purpose==="handwriting"?2048:Math.max(ExamGrade.outputLimit(q.effort),ExamGrade.retryLimit(q))},[q],o.purpose)});
+    ask:(prompt,o)=>examAsk(prompt,{...o,fixedProvider:true,automaticRetry,maxTokens:o.purpose==="handwriting"?2048:Math.max(ExamGrade.outputLimit(q.effort),ExamGrade.retryLimit(q))},[q],o.purpose)});
   if(checked.answer_box)last.box=merge(last.box,checked.answer_box);
   const result=ExamCore.applyResult(q,checked);result.reading_review=checked.reading_review||null;result.provider_id=provider;return typeof examTrialResult==="function"?examTrialResult(q,result):result;
 }
@@ -322,28 +371,71 @@ async function examReread(q){
     else{q.error="重新识别未完成，原结果已保留。"+(e.message||"请重试。");examStatus(q.error,true)}
   }finally{exam.busy=false;exam.controller=null;renderExam();examPersistSoon()}
 }
-async function examGradeBatch(job,signal,preferredProvider=""){
+async function examGradeBatch(job,signal,preferredProvider="",{cachedReading,rememberReading,automaticRetry=false}={}){
   if(typeof ExamReading==="undefined")throw Error("作答读取组件未加载，请刷新页面后重试。");
+  const standard=typeof examTrialTemplate==="function"?examTrialTemplate():null;
+  const drawingIds=[],coordinateStandards=new Map();
+  for(const q of job.questions){
+    const entry=typeof ExamTemplate!=="undefined"?ExamTemplate.entry(standard,q):null;
+    if(!ExamReading.requiresDrawing(q,entry))continue;
+    drawingIds.push(q.id);
+    const points=ExamReading.coordinateStandard(q,entry);
+    if(points)coordinateStandards.set(q.id,points);
+  }
+  // 盲读的提示词只包含题号和需读取的标签，教师标准留在本地比对。
+  job={...job,drawingIds,coordinateStandards};
   const images=job.pages.map(p=>p.blob),closeups=[];
   // 多题共享整页；单题仍附局部放大图，便于独立重试与难题辨认。
-  if(job.questions.length===1)for(const r of job.questions[0].regions){images.push(await examCrop(job.pages.find(p=>p.n===r.page),r.box));closeups.push(r)}
+  if(job.questions.length===1&&(!job.mode||job.outputLimit||automaticRetry))for(const r of job.questions[0].regions){images.push(await examCrop(job.pages.find(p=>p.n===r.page),r.box));closeups.push(r)}
   let provider=preferredProvider;
-  const results=await ExamReading.run(job,{signal,gradeVerifiedAnswers:true,
+  const ask=(prompt,o,qs,kind)=>examAsk(prompt,{...o,automaticRetry},qs,kind);
+  const route={avoidProviders:job.avoidProviders,preferOutputCapacity:!!job.outputLimit,routingEffort:job.effort};
+  const options={signal,gradeVerifiedAnswers:true,cachedReading,rememberReading,
     resolve:typeof ExamObjective!=="undefined"&&typeof examTrialTemplate==="function"?(target,readings)=>ExamObjective.resolve(target,readings,{template:examTrialTemplate(),signal,
-      compare:(prompt,questions)=>examAsk(prompt,{provider:provider||provFor("grade"),fixedProvider:!!provider,images:[],effort:0,maxTokens:512+256*questions.length,signal,purpose:"answer-comparison",onProvider:id=>{provider=id}},questions,"comparison")}):null,
-    read:()=>examAsk(ExamReading.prompt(job,{closeups}),{provider:provider||provFor("grade"),fixedProvider:!!preferredProvider,avoidProviders:job.avoidProviders,images,effort:0,routingEffort:job.effort,maxTokens:Math.max(job.outputLimit||0,Math.min(16384,2048+1024*job.questions.length)),signal,purpose:"answer-reading",onProvider:id=>{provider=id}},job.questions,"reading"),
+    compare:(prompt,questions)=>ask(prompt,{provider:provider||provFor("grade"),fixedProvider:!!provider,images:[],effort:0,maxTokens:512+256*questions.length,signal,purpose:"answer-comparison",onProvider:id=>{provider=id}},questions,"comparison")}):null,
+    read:()=>ask(ExamReading.prompt(job,{closeups}),{...route,provider:provider||provFor("grade"),fixedProvider:!!preferredProvider,images,effort:0,maxTokens:Math.max(job.outputLimit||0,Math.min(16384,2048+1024*job.questions.length)),signal,purpose:"answer-reading",onProvider:id=>{provider=id}},job.questions,"reading"),
     readAgain:async target=>{
       const regions=target.questions.flatMap(q=>q.regions),supplementImages=target.pages.map(p=>p.blob),supplementCrops=[];
       // 保留完整页供核对页边和空白；同一页只附一张包含目标和周边的放大图。
       for(const page of target.pages){
         const boxes=regions.filter(r=>r.page===page.n).map(r=>r.box);
+        if(!boxes.length)continue;
         const box=[0,Math.max(0,Math.min(...boxes.map(b=>b[1]))-.10),1,Math.min(1,Math.max(...boxes.map(b=>b[3]))+.18)];
+        const sharedContext=target.questions.filter(q=>
+          target.drawingIds.includes(q.id)||(!q.question?.trim()&&/^\d+\(/.test(q.no.normalize("NFKC"))));
+        for(const q of sharedContext){
+          // 共用统计图可能在小问上方，几何图也可能在最后一问下方。
+          const family=x=>x.section===q.section&&(x.group||'')===(q.group||'')&&String(x.no).normalize('NFKC').match(/\d+/)?.[0]===String(q.no).normalize('NFKC').match(/\d+/)?.[0];
+          const siblings=exam.questions.filter(family).flatMap(x=>x.regions.filter(r=>r.page===page.n).map(r=>r.box));
+          if(!siblings.length)continue;
+          const start=Math.min(...siblings.map(b=>b[1])),end=Math.max(...siblings.map(b=>b[3]));
+          const other=exam.questions.filter(x=>!family(x)).flatMap(x=>x.regions.filter(r=>r.page===page.n).map(r=>r.box));
+          const previous=other.filter(b=>b[3]<=start).map(b=>b[3]);
+          const next=other.filter(b=>b[1]>=end).map(b=>b[1]);
+          box[1]=Math.min(box[1],Math.max(0,...previous));
+          box[3]=Math.max(box[3],next.length?Math.min(...next):1);
+        }
         if(box[1]===0&&box[3]===1)continue;
         supplementImages.push(await examCrop(page,box));supplementCrops.push({page:page.n,box});
       }
-      return examAsk(ExamReading.prompt(target,{closeups:supplementCrops,supplement:true}),{provider:provider||provFor("grade"),fixedProvider:!!provider,images:supplementImages,effort:0,maxTokens:2048+1024*target.questions.length,signal,purpose:"answer-reading",onProvider:id=>{provider=id}},target.questions,"reading-supplement");
+      return ask(ExamReading.prompt(target,{closeups:supplementCrops,supplement:true}),{provider:provider||provFor("grade"),fixedProvider:!!provider,images:supplementImages,effort:0,maxTokens:Math.max(job.outputLimit||0,2048+1024*target.questions.length),signal,purpose:"answer-reading",onProvider:id=>{provider=id}},target.questions,"reading-supplement");
     },
-    grade:(target,readings)=>examAsk(examGradePrompt(target,closeups.map(r=>r.page),readings),{provider:provider||provFor("grade"),fixedProvider:!!provider,images,effort:job.effort,maxTokens:job.outputLimit||ExamGrade.outputLimit(job.effort,target.questions.length),signal,onProvider:id=>{provider=id}},target.questions,target.questions.length>1?"batch":"single")});
+    readSymbols:async targets=>{
+      const crops=await Promise.all(targets.map(t=>examCrop(job.pages.find(p=>p.n===t.page),ExamReading.symbolCrop(t.box))));
+      const kind=targets.some(t=>t.kind==="coordinates")?"coordinate-review":"symbol-review";
+      return ask(ExamReading.symbolPrompt(targets),{provider:provider||provFor("grade"),fixedProvider:!!provider,images:crops,effort:0,maxTokens:512+256*targets.length,signal,purpose:"answer-reading",onProvider:id=>{provider=id}},targets.map(t=>t.q),kind);
+    },
+    grade:(target,readings)=>{
+      const grouped=target.questions.length>1;
+      const kind=job.mode==="quick-objective"?"quick-objective":grouped?job.mode==="direct"?"written-group":"batch":"single";
+      return ask(examGradePrompt(target,closeups.map(r=>r.page),readings),{...route,provider:provider||provFor("grade"),fixedProvider:!!provider,images,effort:job.effort,maxTokens:job.outputLimit||ExamGrade.outputLimit(job.effort,target.questions.length),signal,onProvider:id=>{provider=id}},target.questions,kind);
+    }};
+  if(job.mode==="direct"&&!cachedReading){
+    // 合批只接收能按 id 与题号匹配的小问。作答有疑点时仅复读相应小问。
+    options.initial=ExamGrade.results(job,await options.grade(job));
+    for(const {q,raw} of options.initial)if(raw&&ExamReading.requiresDrawing(raw)&&!job.drawingIds.includes(q.id))job.drawingIds.push(q.id);
+  }
+  const results=await ExamReading.run(job,options);
   return results.map(entry=>({...entry,provider}));
 }
 async function examSyncBook(q){
@@ -372,62 +464,110 @@ async function examRun(questions){
   const skipped=questions.filter(q=>typeof examTemplateSkipped==='function'&&examTemplateSkipped(q));
   questions=questions.filter(q=>!skipped.includes(q));
   if(!questions.length){examStatus("所选题目均因解析待补充而跳过，不会发起 AI 请求。");return}
-  let jobs;try{jobs=examGradePlan(questions)}catch(e){examStatus(e.message||"请先核对题目区域。",true);return}
+  let jobs;try{jobs=examGradePlan(questions,undefined,{fast:true})}catch(e){examStatus(e.message||"请先核对题目区域。",true);return}
   const selected=examGradeProviders();if(!selected.length){examStatus("请在“批改接口”中至少勾选一个可用的识图接口。",true);return}
-  const connectionRetry=jobs.some(j=>j.connectionRetry);
-  const controller=new AbortController(),started=Date.now(),concurrency=connectionRetry?1:examGradeConcurrency();
+  const fast=jobs.some(j=>j.mode);
+  const controller=new AbortController(),started=Date.now();
+  let concurrency=examGradeConcurrency();
   exam.busy=true;exam.controller=controller;exam.view="editor";
-  let done=0,finished=0,index=0,pool,transport,timer;const active=new Map();
-  const paint=()=>examStatus(`批改 ${done}/${questions.length} 个小问 · 已完成 ${finished}/${jobs.length} 组${active.size?`，正在第 ${[...active.values()].join("、")} 组`:""} · 并发上限 ${pool?.limit||concurrency}${connectionRetry?"（连接失败后逐组重试）":""}${pool&&pool.providers.some(p=>p.limit<concurrency)?"（遇限流已降低相应接口并发）":""}${selected.length>1?` · ${pool?pool.providers.map(p=>`${selected.find(s=>s.id===p.id)?.name||p.id} ${p.active}/${p.limit}`).join(" · "):""}`:""} · 已用 ${Math.round((Date.now()-started)/1000)} 秒`);
-  const fail=(q,message)=>{q.status=q.result?"done":"error";q.error=message};
+  let done=0,index=0,pool,transport,timer,preferRetry=true;
+  const active=new Set(),retries=[],verifiedReadings=new Map();
+  const current=()=>exam.controller===controller;
+  const paint=()=>{
+    if(!current())return;
+    const states=pool?.providers||[],limited=states.filter(p=>p.limit<Math.min(concurrency,ExamGrade.concurrency(selected.find(x=>x.id===p.id)?.limit||concurrency))).length,working=states.filter(p=>p.active).length;
+    examStatus(`已返回 ${done}/${questions.length} 个小问 · 正在处理 ${active.size} 组 · ${working}/${selected.length} 个接口在用${limited?` · ${limited} 个接口已降速`:""}${[...active].some(job=>job.automaticRetry)?" · 正在自动补试":""} · 已用 ${Math.round((Date.now()-started)/1000)} 秒`);
+  };
+  const fail=(q,error,job,fallback)=>{
+    const message=error?.message||error?.error||(typeof error==="string"?error:fallback);
+    if(!job.automaticRetry&&ExamGrade.retryable(error)){
+      const [retry]=examGradePlan([q],new Map([[q,error]]),{fast:true});
+      retries.push({...retry,automaticRetry:true});
+      return;
+    }
+    q.status=q.result?"done":"error";
+    q.error=message;
+    done++;
+  };
   // AI 并行，错题入库依次提交，避免并发初始化覆盖刚保存的本地列表。
   let bookQueue=Promise.resolve();
-  const syncBook=q=>{const task=bookQueue.then(()=>examSyncBook(q));bookQueue=task.catch(()=>{});return task};
-  const worker=async()=>{
-    while(index<jobs.length&&!controller.signal.aborted){
-      const n=index++,job=jobs[n];active.set(job,n+1);
-      job.questions.forEach(q=>{if(job.outputLimit)q.output_retry_limit=job.outputLimit;q.status="running";q.error=""});examRenderSoon();paint();
-      try{
-        const results=await examGradeBatch(job,controller.signal);
-        for(const entry of results){
+  const syncBook=q=>{
+    bookQueue=bookQueue.then(async()=>{
+      if(!current())return;
+      try{await examSyncBook(q);q.bookError=""}catch(e){q.bookError=e.message||"错题未能保存"}
+    });
+  };
+  const runJob=async job=>{
+    job.questions.forEach(q=>{if(job.outputLimit)q.output_retry_limit=job.outputLimit;q.status="running";q.error=""});
+    examRenderSoon();paint();
+    try{
+      const results=await examGradeBatch(job,controller.signal,"",{
+        automaticRetry:job.automaticRetry,
+        cachedReading:job.automaticRetry?verifiedReadings.get(job.questions[0]):undefined,
+        rememberReading:(q,reading)=>verifiedReadings.set(q,reading)
+      });
+      for(const entry of results){
+        if(controller.signal.aborted)break;
+        const q=entry.q;
+        if(entry.error){fail(q,entry,job,"批改未完成。");continue}
+        try{
+          const candidate={...q,regions:q.regions.map(r=>({...r,box:r.box.slice()}))};
+          const result=await examFinishGrade(candidate,entry.raw,controller.signal,entry.provider,false,entry.objective,job.automaticRetry);
           if(controller.signal.aborted)break;
-          const q=entry.q;
-          if(entry.error){fail(q,entry.error);done++;examPersistSoon();examRenderSoon();paint();continue}
-          try{
-            const result=await examFinishGrade(q,entry.raw,controller.signal,entry.provider,false,entry.objective);
-            if(controller.signal.aborted)break;
-            q.result=result;q.status="done";delete q.output_retry_limit;examPersistSoon();examRenderSoon();paint();
-            try{await syncBook(q);q.bookError=""}catch(e){q.bookError=e.message||"错题未能保存"}
-          }catch(e){if(controller.signal.aborted)break;fail(q,e.message||"批改失败，请仅重试此题。")}
-          done++;examPersistSoon();examRenderSoon();paint();
-        }
-      }catch(e){if(!controller.signal.aborted)for(const q of job.questions){fail(q,e.message||"本组批改失败，请手动重试未完成题。");done++}}
-      finally{
-        for(const q of job.questions)if(q.status==="running")q.status=q.result?"done":"queued";
-        active.delete(job);finished++;examPersistSoon();examRenderSoon();paint();
+          q.result=result;q.regions=candidate.regions;q.status="done";delete q.output_retry_limit;
+          done++;syncBook(q);
+        }catch(e){if(controller.signal.aborted)break;fail(q,e,job,"批改未完成。")}
+        examPersistSoon();examRenderSoon();paint();
       }
+    }catch(e){if(!controller.signal.aborted)for(const q of job.questions)fail(q,e,job,"本组批改未完成。")}
+    finally{
+      for(const q of job.questions)if(q.status==="running")q.status=q.result?"done":"queued";
+      examPersistSoon();examRenderSoon();
     }
   };
+  const runQueue=()=>new Promise((resolve,reject)=>{
+    let fatal;
+    const pump=()=>{
+      while(!fatal&&!controller.signal.aborted&&active.size<concurrency&&(index<jobs.length||retries.length)){
+        // 首轮和补试轮流取任务，共用同一接口池及已经降速的接口状态。
+        const retry=retries.length>0&&(preferRetry||index===jobs.length);
+        const job=retry?retries.shift():jobs[index++];
+        preferRetry=!retry;
+        active.add(job);
+        void runJob(job).catch(e=>{fatal=e}).finally(()=>{active.delete(job);paint();pump()});
+      }
+      if(!active.size){if(fatal)reject(fatal);else resolve()}
+    };
+    pump();
+  });
   try{
     examGradeRunProviders=selected;examStatus("正在启动批改…");renderExam();
     pool=ExamGrade.createPool({limit:concurrency,providers:selected,signal:controller.signal,onChange:paint});examGradePool=pool;
     if(Math.min(concurrency,jobs.length)>6){
       examStatus("正在建立并行批改连接…");
-      transport=await aiOpenChannel({limit:concurrency,signal:controller.signal,multiProvider:selected.length>1});examGradeTransport=transport;
+      try{
+        transport=await aiOpenChannel({limit:concurrency,signal:controller.signal,multiProvider:selected.length>1});examGradeTransport=transport;
+      }catch(e){
+        if(!fast||controller.signal.aborted||e.status===401||e.status===403||e.status===409&&!ExamGrade.connectionFailed(e))throw e;
+        pool.close();concurrency=Math.min(3,concurrency);
+        pool=ExamGrade.createPool({limit:concurrency,providers:selected,signal:controller.signal,onChange:paint});examGradePool=pool;
+        examStatus("并行连接未建立，已切换到直接批改。");
+      }
     }
     timer=setInterval(paint,1000);
-    // 每个工作线程依次处理一组，基础批改和手写复核共享同一请求池。
-    const settled=await Promise.allSettled(Array.from({length:Math.min(concurrency,jobs.length)},worker));
-    const fatal=settled.find(r=>r.status==='rejected');if(fatal)throw fatal.reason;
+    await runQueue();
     const failed=questions.filter(q=>q.error).length;
-    const message=controller.signal.aborted?"已停止，已完成的结果保留，可继续未完成题。":failed?`${failed} 个小问未批成，其他结果已保留；请仅重试失败题。`:"批改完成，请对照原卷核对结果和标记位置。";
-    examStatus(message+(skipped.length?` 已跳过 ${skipped.length} 题（解析待补充），未新增请求。`:''),!!failed&&!controller.signal.aborted);
-  }catch(e){examStatus(controller.signal.aborted?"已停止，已完成的结果保留，可继续未完成题。":e.message||"批改中断，已完成的结果保留。",!controller.signal.aborted)}
+    const message=controller.signal.aborted?"已停止，已完成的结果保留，可继续未完成题。":failed?`${failed} 个小问未批成，可逐题核对或再次批改。`:"批改完成，请对照原卷核对结果和标记位置。";
+    if(current())examStatus(message+(skipped.length?` 已跳过 ${skipped.length} 题（解析待补充），未新增请求。`:''));
+  }catch(e){if(current())examStatus(controller.signal.aborted?"已停止，已完成的结果保留，可继续未完成题。":e.message||"批改中断，已完成的结果保留。",!controller.signal.aborted)}
   finally{
     clearInterval(timer);pool?.close();if(examGradePool===pool)examGradePool=null;
     transport?.close();if(examGradeTransport===transport)examGradeTransport=null;
-    examGradeRunProviders=null;
-    exam.busy=false;exam.controller=null;if(exam.questions.some(q=>q.status==="done"&&q.result))exam.view="report";renderExam();examPersistSoon();
+    await bookQueue;
+    if(current()){
+      examGradeRunProviders=null;
+      exam.busy=false;exam.controller=null;if(exam.questions.some(q=>q.status==="done"&&q.result))exam.view="report";renderExam();examPersistSoon();
+    }
   }
 }
 async function examExport(){
@@ -449,7 +589,7 @@ $("#examApp").addEventListener("change",async ev=>{
   const t=ev.target;if(exam.busy)return;if(t.id==="examFiles"){await examLoadFiles([...t.files]);return}
   if(t.id==="examSubject"){exam.subject=t.value.trim();examPersistSoon();return}if(t.id==="examGrade"){exam.grade=t.value;examPersistSoon();return}if(t.id==="examKey"){exam.key=t.value;examPersistSoon();renderExam();return}
   if(t.id==="examGradeConcurrency"){
-    const n=Number(t.value);exam.gradeConcurrency=t.value!==""&&Number.isInteger(n)&&n>=1&&n<=26?n:null;renderExam();return;
+    const n=Number(t.value);exam.gradeConcurrency=t.value!==""&&Number.isInteger(n)&&n>=1&&n<=ExamGrade.maxConcurrency?n:null;renderExam();return;
   }
   if(t.dataset?.examProvider){
     const ids=new Set(examGradeProviders().map(p=>p.id));if(t.checked)ids.add(t.dataset.examProvider);else ids.delete(t.dataset.examProvider);exam.gradeProviderIds=[...ids];renderExam();return;
@@ -457,13 +597,14 @@ $("#examApp").addEventListener("change",async ev=>{
   if(t.hasAttribute("data-exam-all")){exam.questions.forEach(q=>q.selected=t.checked);renderExam();return}
   const card=t.closest("[data-eqid]"),q=card&&examFind(card.dataset.eqid);if(!q)return;
   if(t.hasAttribute("data-exam-select")){q.selected=t.checked;return}
-  const field=t.dataset.examField;if(field){if(field==="effort"){q.effort=ExamCore.effort(Number(t.value));q.effort_manual=true}else{q[field]=t.value.trim();ExamCore.clearEffortSuggestion(q)}if((field==="no"||(typeof examTrial==="function"&&examTrial().enabled&&["section","group"].includes(field)))&&q.result){await examInvalidate(q,"题号或题组已修改，请重新批改或核对并保存。")}renderExam()}
+  const field=t.dataset.examField;if(field){if(field==="effort"){q.effort=t.value==="auto"?1:ExamCore.effort(Number(t.value));q.effort_manual=t.value!=="auto"}else{q[field]=t.value.trim();ExamCore.clearEffortSuggestion(q)}if((field==="no"||(typeof examTrial==="function"&&examTrial().enabled&&["section","group"].includes(field)))&&q.result){await examInvalidate(q,"题号或题组已修改，请重新批改或核对并保存。")}renderExam()}
 });
 $("#examApp").addEventListener("click",ev=>examClick(ev).catch(e=>{examStatus(e.message||"操作失败，请重试。",true);toast(exam.message)}));
 async function examClick(ev){
   const top=ev.target.closest("[data-exam-action]");
   if(top){
     const a=top.dataset.examAction;if(exam.busy&&a!=="stop")return;
+    if(a==="providers-all"){exam.gradeProviderIds=providers.filter(p=>p.vision).map(p=>p.id);renderExam();return}
     if(a==="providers-default"){exam.gradeProviderIds=null;renderExam();return}
     if(a==="view-report"||a==="view-editor"){exam.view=a==="view-report"?"report":"editor";renderExam();return}
     if(a==="score-cancel"){
@@ -507,6 +648,15 @@ async function examClick(ev){
   if(act==="suggest-effort"){if(examCanAdjust()){ExamCore.applyEffortSuggestions([q],{protectManual:false});renderExam()}return}
   if(act==="sync"){examBusy(true);try{await examSyncBook(q);q.bookError=""}catch(e){q.bookError=e.message||"保存失败"}finally{examBusy(false)}return;}
   if(act==="edit"){exam.edit=exam.edit===q.id?null:q.id;renderExam();return}
+  if(act==="symbol-choice"){
+    const s=q.result?.reading_review?.symbol;
+    if(!s||q.result.verdict!=="review")return;
+    const chosen=ExamReading.symbolChoice(s,b.dataset.symbolChoice);if(!chosen)return;
+    exam.edit=q.id;renderExam();
+    const updated=[...$("#examApp").querySelectorAll("[data-eqid]")].find(el=>el.dataset.eqid===q.id);
+    const input=updated?.querySelector('[data-edit="student_answer"]');if(input){input.value=chosen;input.focus()}
+    return;
+  }
   if(act==="cancel-edit"){exam.edit=null;renderExam();return}
   if(act==="region"){exam.boxMode=exam.boxMode===q.id?null:q.id;exam.markMode=null;renderExam();return}
   if(act==="marker"){exam.markMode=exam.markMode===q.id?null:q.id;exam.boxMode=null;renderExam();return}
@@ -583,6 +733,7 @@ async function examPersist(){
   await new Promise((resolve,reject)=>{const tx=db.transaction("drafts","readwrite");tx.objectStore("drafts").put(data,exam.owner);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error("保存中断"))});
 }
 async function examRestore(owner){
+  exam.controller?.abort();examGradeRunProviders=null;examGradePool=null;examGradeTransport=null;
   clearTimeout(examSaveTimer);
   for(const p of exam.pages)URL.revokeObjectURL(p.url);
   Object.assign(exam,{trial:{enabled:true,confirmed:null},id:newId("ex"),view:"editor",owner,title:"",sources:[],pages:[],questions:[],scoreRules:[],scoreErrors:{},scanned:new Set(),scanErrors:{},scanRuns:[],gradeRuns:[],gradeConcurrency:null,gradeProviderIds:null,busy:false,controller:null,edit:null,boxMode:null,markMode:null,message:"",imageIds:{},created_at:Date.now()});
@@ -591,7 +742,7 @@ async function examRestore(owner){
   try{
     const db=await examDatabase(),saved=await new Promise((resolve,reject)=>{const r=db.transaction("drafts").objectStore("drafts").get(owner);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
     if(exam.owner!==owner||!saved||!Array.isArray(saved.pages))return;
-    Object.assign(exam,saved,{trial:{enabled:true,confirmed:saved.trial?.confirmed||null,skipped:Array.isArray(saved.trial?.skipped)?saved.trial.skipped:[],skipped_source:saved.trial?.skipped_source||null},scoreRules:ExamReport.scoreRules(saved.scoreRules),scoreErrors:saved.scoreErrors||{},view:saved.view==="report"?"report":"editor",gradeProviderIds:examProviderIds(saved.gradeProviderIds),gradeConcurrency:Number.isInteger(saved.gradeConcurrency)&&saved.gradeConcurrency>=1&&saved.gradeConcurrency<=26?saved.gradeConcurrency:null,owner,scanned:new Set(saved.scanned||[]),busy:false,controller:null,edit:null,markMode:null,boxMode:null});
+    Object.assign(exam,saved,{trial:{enabled:true,confirmed:saved.trial?.confirmed||null,skipped:Array.isArray(saved.trial?.skipped)?saved.trial.skipped:[],skipped_source:saved.trial?.skipped_source||null},scoreRules:ExamReport.scoreRules(saved.scoreRules),scoreErrors:saved.scoreErrors||{},view:saved.view==="report"?"report":"editor",gradeProviderIds:examProviderIds(saved.gradeProviderIds),gradeConcurrency:Number.isInteger(saved.gradeConcurrency)&&saved.gradeConcurrency>=1&&saved.gradeConcurrency<=ExamGrade.maxConcurrency?saved.gradeConcurrency:null,owner,scanned:new Set(saved.scanned||[]),busy:false,controller:null,edit:null,markMode:null,boxMode:null});
     exam.pages=exam.pages.map(p=>({...p,url:URL.createObjectURL(p.blob)}));exam.questions.forEach(q=>{if(q.status==="running")q.status=q.result?"done":"queued"});exam.message="已恢复当前浏览器中上次的试卷进度。";
     if(typeof examReferenceRestore==='function')await examReferenceRestore(saved.referenceImport);
   }catch(e){exam.message="当前浏览器无法保存试卷进度，关闭页面前请导出结果。"}

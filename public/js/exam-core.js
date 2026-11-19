@@ -126,10 +126,10 @@ function markFor(q,p){
   const a=anchor(q);if(!a||a.page!==p.n||q.status!=="done"||!q.result)return null;
   return strokes(q.result.verdict,a.x,a.y,p.w,p.h);
 }
-function contextPages(q,pages,questions=[]){
+function contextPages(q,pages,questions=[],{includePrevious=true}={}){
   const own=[...new Set(q.regions.map(r=>r.page))].sort((a,b)=>a-b);
   if(own.length>8||q.regions.length>8)throw Error("这道题超过 8 个区域，请拆成小问后批改。");
-  const wanted=new Set(own);if(own.length)wanted.add(own[0]-1);
+  const wanted=new Set(own);if(own.length&&includePrevious)wanted.add(own[0]-1);
   // 定位阶段不再重复转写全文；跨页大题仍附同组最早一页，解题时核实共用条件。
   if(q.group){const siblings=questions.filter(x=>x.group===q.group&&x.section===q.section).flatMap(x=>x.regions.map(r=>r.page));if(siblings.length)wanted.add(Math.min(...siblings));}
   return pages.filter(p=>wanted.has(p.n));

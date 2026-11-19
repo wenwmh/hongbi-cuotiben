@@ -26,7 +26,7 @@ async function aiStream(prompt,o){
   const images=[];for(const b of imgs)images.push(await blobToDataUrl(b,o.image));
   if(o.signal&&o.signal.aborted)throw {code:"cancelled"};
   const full=prompt+"\n\n（重要：只输出 JSON 本身，不要任何解释，也不要用 Markdown 代码块包起来。）";
-  const payload={provider_id:p.id,prompt:full,images,effort:Number.isInteger(o.effort)?o.effort:effortLevel(),max_tokens:o.maxTokens};
+  const payload={provider_id:p.id,prompt:full,images,effort:Number.isInteger(o.effort)?o.effort:effortLevel(),max_tokens:o.maxTokens,deadline_ms:o.deadlineMs};
   if(o.transport){
     const text=await o.transport.request(payload,o);
     try{return parseJsonLoose(text)}catch(e){e.raw=text;throw e}
@@ -132,7 +132,7 @@ async function aiOpenChannel({limit,signal,multiProvider=false}){
       finally{reader.releaseLock()}
     })();
     await ready;if(closed)throw closeError;clearTimeout(startTimer);
-    return {close,request(payload,options={}){
+    return {close,get closed(){return closed},request(payload,options={}){
       if(closed||options.signal?.aborted)return Promise.reject(closed?closeError:cancelled());
       const jobId="j"+(++seq);
       return new Promise((resolve,reject)=>{
