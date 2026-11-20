@@ -86,7 +86,7 @@ async function gradeWindow(
         : `只重批第 ${only} 题，提交该题的批改结果。`
       : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
-    '遇到模糊小字可按需调用 crop_and_zoom；复杂公式或计算可调用 verify_math / run_python_math 核验。',
+    '遇到模糊小字可按需调用 crop_and_zoom（如需放大多个区域，请尽量在同一轮并行发起多次调用）；复杂公式或计算可调用 verify_math / run_python_math 核验。',
     '错题、空白、部分分或存疑题请尽量在 wrong_excerpt_latex 摘录原题题干 LaTeX。page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标。',
     JSON.stringify({ standards, instructions: input.instructions, referenceText: input.referenceText }),
   ].join('\n');
@@ -104,7 +104,8 @@ async function gradeWindow(
       }
     : undefined;
 
-  await input.progress?.(`正在批改第 ${pages[0].page}–${pages.at(-1)!.page} 页`);
+  const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
+  await input.progress?.(`正在批改${rangeLabel}`);
   let meta: QuestionResult['aiMeta'] = null;
   const allowEmpty = scanning || Boolean(standards?.length && !only);
   const schema = gradesSchema(allowEmpty ? 0 : 1);
@@ -117,6 +118,7 @@ async function gradeWindow(
     onMeta: (m) => {
       meta = m;
     },
+    onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
     shape: z.toJSONSchema(schema, { io: 'input' }),
     validate: (payload) => schema.parse(payload),
   });

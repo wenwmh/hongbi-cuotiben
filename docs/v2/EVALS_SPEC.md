@@ -1,7 +1,6 @@
-# 红笔错题本 v2 评测基线规范（Evals Spec）
+# 红笔错题本 v2 评测基线规范（历史归档 / 参考）
 
-> **文档状态**：权威评测规范（Source of Truth）  
-> **配套文档**：[ARCHITECTURE.md](./ARCHITECTURE.md)、[PI_AGENT_AND_MCP_SPEC.md](./PI_AGENT_AND_MCP_SPEC.md)  
+> **文档状态**：历史归档（Superseded by v3；离线评测与隐私原则仍沿用，当前系统架构请以 [**`docs/v3/DESIGN_AND_SPEC.md`**](../v3/DESIGN_AND_SPEC.md) 为准）
 > **隐私红线**：遵守项目根 `AGENTS.md`，真实学生试卷、标注数据集（`eval-data/`）及评测输出（`eval-runs/`）**严禁提交到 Git 仓库或上传 GitHub**。
 
 ---

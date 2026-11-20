@@ -1,8 +1,7 @@
-# 红笔错题本 v2 重构权威架构文档（Route A）
+# 红笔错题本 v2 重构架构文档（历史归档）
 
-> **文档状态**：权威设计基线（Source of Truth）  
-> **适用分支**：`refactor/v2-pi-workflow`  
-> **核心路线**：Route A —— TypeScript 全栈 + 确定性 Workflow 骨架 + `@earendil-works/pi-coding-agent`（Pi SDK）受控智能节点 + Grading MCP 工具箱 + 轻量 Python 数学/PDF 沙箱
+> **文档状态**：历史归档（Superseded by v3）。本文记录了 v2 阶段设计，现已被 [**`docs/v3/DESIGN_AND_SPEC.md`**](../v3/DESIGN_AND_SPEC.md) 与 [**`docs/v3/RUNBOOK.md`**](../v3/RUNBOOK.md) 取代，请勿再以本文作为当前实现依据。
+> **历史路线**：Route A —— TypeScript 全栈 + 确定性 Workflow 骨架 + `@earendil-works/pi-coding-agent`（Pi SDK）受控智能节点 + Grading MCP 工具箱 + 轻量 Python 数学/PDF 沙箱
 
 ---
 

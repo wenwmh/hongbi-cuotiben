@@ -132,6 +132,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
             api,
             baseUrl: 'https://example.test/v1',
             model: 'm',
+            thinking: 'high',
             embeddingModel: null,
             encryptedKey: 'enc',
             shared: false,
@@ -140,6 +141,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
             createdAt: at,
           });
           expect(saved.api).toBe(api);
+          expect(saved.thinking).toBe('high');
         }
       } finally {
         await db.remove('users', uid);

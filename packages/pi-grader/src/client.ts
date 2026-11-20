@@ -36,6 +36,11 @@ export type ModelApi =
   | 'anthropic-messages'
   | 'google-generative-ai';
 
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+const DEFAULT_MAX_TOKENS = 32768;
+const DEFAULT_CONTEXT_WINDOW = 256000;
+
 export interface ModelConfig {
   provider: string;
   model: string;
@@ -46,7 +51,7 @@ export interface ModelConfig {
   inputCost: number;
   outputCost: number;
   embeddingModel?: string | null;
-  thinking?: 'off' | 'low' | 'medium' | 'high';
+  thinking?: ThinkingLevel;
 }
 
 export interface PageImage {
@@ -64,6 +69,8 @@ export interface ModelRequest {
   /** 可选结构校验函数：若 submit_result 校验不通过，会把错误文本回传给 Pi 让模型当场自纠 */
   validate?: (raw: unknown) => unknown;
   onMeta?: (meta: z.output<typeof aiMeta>) => void;
+  /** 可选实时进度回调（如工具裁切/验算/提交阶段提示），透传给 SSE */
+  onProgress?: (text: string) => void | Promise<void>;
 }
 
 export type AskModel = (request: ModelRequest) => Promise<unknown>;
@@ -112,9 +119,16 @@ function buildGoogleThinkingConfig(modelId: string, level: string | undefined) {
     id === 'gemini-flash-latest' ||
     id === 'gemini-flash-lite-latest';
   if (usesDiscrete) {
-    return { includeThoughts: true, thinkingLevel: level.toUpperCase() };
+    const mapped = level === 'xhigh' ? 'HIGH' : level.toUpperCase();
+    return { includeThoughts: true, thinkingLevel: mapped };
   }
-  const budgets: Record<string, number> = { minimal: 1024, low: 2048, medium: 8192, high: 16384 };
+  const budgets: Record<string, number> = {
+    minimal: 1024,
+    low: 2048,
+    medium: 8192,
+    high: 16384,
+    xhigh: 24576,
+  };
   return { includeThoughts: true, thinkingBudget: budgets[level] ?? 8192 };
 }
 
@@ -219,7 +233,7 @@ function streamSafeGoogle(safeFetch: typeof fetch): PiStreamFn {
 
         const thinkingConfig = buildGoogleThinkingConfig(model.id, options?.reasoning);
         const generationConfig: Record<string, unknown> = {
-          maxOutputTokens: options?.maxTokens ?? 8192,
+          maxOutputTokens: options?.maxTokens ?? DEFAULT_MAX_TOKENS,
           ...(thinkingConfig ? { thinkingConfig } : {}),
         };
         const payload: Record<string, unknown> = { contents, generationConfig };
@@ -475,12 +489,12 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
       return nativeStream(model, context, {
         ...options,
         signal: mergedSignal,
-        maxTokens: options?.maxTokens ?? 8192,
+        maxTokens: options?.maxTokens ?? DEFAULT_MAX_TOKENS,
         ...(safeTransport && c.api !== 'google-generative-ai' ? { fetch: safeTransport.fetch } : {}),
       });
     };
 
-    const thinking = c.thinking ?? 'off';
+    const thinking: ThinkingLevel = c.thinking ?? 'off';
     modelRuntime.registerProvider('tiji', {
       baseUrl: c.baseUrl,
       api: c.api,
@@ -491,8 +505,9 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
           name: c.model,
           input: ['text', 'image'],
           reasoning: thinking !== 'off',
-          contextWindow: 128000,
-          maxTokens: 8192,
+          ...(thinking !== 'off' ? { thinkingLevelMap: { xhigh: 'xhigh' } } : {}),
+          contextWindow: DEFAULT_CONTEXT_WINDOW,
+          maxTokens: DEFAULT_MAX_TOKENS,
           cost: { input: c.inputCost, output: c.outputCost, cacheRead: c.inputCost, cacheWrite: c.inputCost },
         },
       ],
@@ -505,6 +520,9 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
     let submitted: { ok: true; data: unknown } | null = null;
     const callsMeta: NonNullable<z.output<typeof aiMeta>['toolCalls']> = [];
     const customTools: ToolDefinition[] = [];
+    let turns = 0;
+    const maxTurns = req.tools ? Math.min(36, Math.max(18, req.pages.length * 4 + 10)) : 5;
+    const softToolCutoff = req.tools ? maxTurns - 2 : maxTurns;
 
     // 1. 注册结构化提交工具：校验失败时把原因返还给模型自纠，不再一碰就炸整卷
     customTools.push({
@@ -513,6 +531,7 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
       description: '完成分析或批改后调用此工具提交最终结构化结果。',
       parameters: Unsafe(req.shape as Record<string, unknown>),
       execute: async (_id, params) => {
+        await req.onProgress?.('正在校验并提交结构化结果…');
         try {
           const data = req.validate ? req.validate(params) : params;
           submitted = { ok: true, data };
@@ -541,7 +560,29 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
           description: descriptions[name],
           parameters: Unsafe(jsonSchema),
           execute: async (_id, params, toolSignal) => {
+            // 软上限收口：给模型留出最后 2 轮专门调用 submit_result，彻底避免硬斩首导致空失败
+            if (turns >= softToolCutoff) {
+              await req.onProgress?.('接近工具轮次上限，引导模型汇总提交结果…');
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: '已达到本段批改的工具调用轮次上限。请停止继续放大或验算，立即根据已有信息调用 submit_result 提交所有题目的最终结果（如有字迹模糊或来不及复验的题，请将 needs_review 设为 true）。',
+                  },
+                ],
+                details: { tool: name, budgetReached: true },
+              };
+            }
             const t0 = Date.now();
+            const callNo = callsMeta.length + 1;
+            const pObj = params && typeof params === 'object' ? (params as Record<string, unknown>) : {};
+            const progressLabel =
+              name === 'crop_and_zoom'
+                ? `正在放大查看第 ${typeof pObj.page === 'number' ? pObj.page : '?'} 页细节（第 ${callNo} 次工具调用）`
+                : name === 'verify_math'
+                  ? `正在用 SymPy 核验数学等价性（第 ${callNo} 次工具调用）`
+                  : `正在运行 SymPy 数值验算（第 ${callNo} 次工具调用）`;
+            await req.onProgress?.(progressLabel);
             try {
               const sig = toolSignal ? AbortSignal.any([req.signal, toolSignal]) : req.signal;
               const res = await executeTool(toolCtx, name, params, sig);
@@ -603,11 +644,13 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
     let outputTokens = 0;
     let totalCost = 0;
     let sawUsage = false;
-    let turns = 0;
-    const maxTurns = req.tools ? 8 : 3;
+    let lastStopReason: AssistantMessage['stopReason'] | undefined;
+    let lastErrorMessage: string | undefined;
 
     const unsubscribe = session.subscribe((event) => {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
+        lastStopReason = event.message.stopReason;
+        lastErrorMessage = event.message.errorMessage;
         const u = event.message.usage;
         if (u && (u.input > 0 || u.output > 0 || u.totalTokens > 0)) {
           sawUsage = true;
@@ -667,9 +710,21 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
 
       if (submitted) return (submitted as { ok: true; data: unknown }).data;
 
+      if (lastStopReason === 'error') {
+        throw new Error(`模型接口返回错误：${lastErrorMessage?.trim() || '上游请求失败'}`);
+      }
+      if (lastStopReason === 'length') {
+        throw new Error(`模型单轮输出达到 ${DEFAULT_MAX_TOKENS} Token 上限被截断，未能完成结果提交`);
+      }
+
       // 兜底：若模型未调 submit_result 而直接吐了 JSON 文本，尝试宽容解析
       const fallbackText = session.getLastAssistantText() ?? '';
-      if (!fallbackText.trim()) throw new Error('模型未提交结果且未返回文本');
+      if (!fallbackText.trim()) {
+        if (turns >= maxTurns) {
+          throw new Error(`模型在 ${turns} 轮工具调用后仍未调用 submit_result 提交结果，请重试`);
+        }
+        throw new Error('模型未提交结果且未返回文本');
+      }
       const parsed = extractJsonFallback(fallbackText);
       return req.validate ? req.validate(parsed) : parsed;
     } finally {
@@ -682,7 +737,7 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
 }
 
 export function deadline(signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(180000);
+  const timeout = AbortSignal.timeout(600000);
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 

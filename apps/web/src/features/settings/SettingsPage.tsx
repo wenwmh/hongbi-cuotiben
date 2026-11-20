@@ -34,6 +34,7 @@ interface ProviderFormState {
   api: Provider['api'];
   baseUrl: string;
   model: string;
+  thinking: Provider['thinking'];
   embeddingModel: string;
   apiKey: string;
   shared: boolean;
@@ -41,11 +42,21 @@ interface ProviderFormState {
   outputCost: string;
 }
 
+const THINKING_LABELS: Record<Provider['thinking'], string> = {
+  off: '关闭（最快）',
+  minimal: '极低（minimal）',
+  low: '低（low）',
+  medium: '中（medium · 推荐）',
+  high: '高（high · 复杂推导）',
+  xhigh: '极高（xhigh · 深度推理）',
+};
+
 const EMPTY_PROVIDER: ProviderFormState = {
   name: '',
   api: 'openai-completions',
   baseUrl: 'https://api.openai.com/v1',
   model: '',
+  thinking: 'off',
   embeddingModel: '',
   apiKey: '',
   shared: false,
@@ -101,6 +112,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       api: p.api,
       baseUrl: p.baseUrl,
       model: p.model,
+      thinking: p.thinking ?? 'off',
       embeddingModel: p.embeddingModel ?? '',
       apiKey: '',
       shared: p.shared,
@@ -120,6 +132,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
         if (form.api !== editingProvider.api) patch.api = form.api;
         if (form.baseUrl.trim() !== editingProvider.baseUrl) patch.baseUrl = form.baseUrl.trim();
         if (form.model.trim() !== editingProvider.model) patch.model = form.model.trim();
+        if (form.thinking !== (editingProvider.thinking ?? 'off')) patch.thinking = form.thinking;
         const nextEmbed = form.embeddingModel.trim();
         const prevEmbed = editingProvider.embeddingModel ?? '';
         if (nextEmbed !== prevEmbed) patch.embeddingModel = nextEmbed ? nextEmbed : null;
@@ -134,6 +147,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
         api: form.api,
         baseUrl: form.baseUrl.trim(),
         model: form.model.trim(),
+        thinking: form.thinking,
         embeddingModel: form.embeddingModel.trim() || null,
         apiKey: form.apiKey.trim(),
         shared: form.shared,
@@ -486,6 +500,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {isDefault && <Badge tone="correct">默认</Badge>}
+                        {p.thinking && p.thinking !== 'off' && (
+                          <Badge tone="review">推理: {p.thinking}</Badge>
+                        )}
                         {p.shared && <Badge tone="info">全员共享</Badge>}
                         {!isMine && !p.shared && <Badge tone="neutral">他人私有（仅管理）</Badge>}
                         {p.hasApiKey && (
@@ -601,21 +618,35 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <Input
                 value={form.model}
                 onChange={(e) => setForm({ ...form, model: e.target.value })}
-                placeholder="gpt-5 / claude-sonnet-4-6"
+                placeholder="gpt-5 / claude-sonnet-4-6 / gemini-2.5-pro"
                 className="font-mono-data"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
-                Embedding 模型（可选，留空可清除）
-              </label>
-              <Input
-                value={form.embeddingModel}
-                onChange={(e) => setForm({ ...form, embeddingModel: e.target.value })}
-                placeholder="text-embedding-3-small"
-                className="font-mono-data"
-              />
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">推理强度（Thinking / Effort）</label>
+              <Select
+                value={form.thinking}
+                onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
+              >
+                {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {THINKING_LABELS[lvl]}
+                  </option>
+                ))}
+              </Select>
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
+              Embedding 模型（可选，留空可清除；用于题库与错题向量检索）
+            </label>
+            <Input
+              value={form.embeddingModel}
+              onChange={(e) => setForm({ ...form, embeddingModel: e.target.value })}
+              placeholder="text-embedding-3-small"
+              className="font-mono-data"
+            />
           </div>
 
           <div>

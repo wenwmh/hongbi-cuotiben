@@ -1,7 +1,6 @@
-# Pi SDK 批改节点与 Grading MCP 工具规范
+# Pi SDK 批改节点与 Grading MCP 工具规范（历史归档）
 
-> **文档状态**：权威技术规范（Source of Truth）  
-> **配套文档**：[ARCHITECTURE.md](./ARCHITECTURE.md)、[EVALS_SPEC.md](./EVALS_SPEC.md)  
+> **文档状态**：历史归档（Superseded by v3）。当前 v3 已改为整卷直批 + 3 个无状态工具 + `submit_result` 宽容自纠（无 BlindReadLock / WireAudit），请以 [**`docs/v3/DESIGN_AND_SPEC.md`**](../v3/DESIGN_AND_SPEC.md) 第 4 节为准。
 > **依赖核心**：`@earendil-works/pi-coding-agent`（Pi SDK）、`@earendil-works/pi-ai`、`@modelcontextprotocol/sdk`
 
 ---

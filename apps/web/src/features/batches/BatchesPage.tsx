@@ -13,11 +13,13 @@ import {
   AlertCircle,
   FileCode2,
   Paperclip,
+  Upload,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import { prepareUploadPayloads } from '@/lib/files';
+import { prepareUploadPayloads, validateUploadFile } from '@/lib/files';
+import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Badge,
   Button,
@@ -39,11 +41,20 @@ export function BatchesPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const refFileInputRef = useRef<HTMLInputElement>(null);
+  const quickInputRef = useRef<HTMLInputElement>(null);
 
   const [search, setSearch] = useState('');
   const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
+
+  // 1 步快速整卷直批状态
+  const [quickDragOver, setQuickDragOver] = useState(false);
+  const [quickFiles, setQuickFiles] = useState<File[]>([]);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickProviderId, setQuickProviderId] = useState('');
+  const [quickInstructions, setQuickInstructions] = useState('');
 
   // 新建任务表单
   const [title, setTitle] = useState('');
@@ -96,6 +107,54 @@ export function BatchesPage() {
     for (const p of papersQuery.data ?? []) map.set(p.id, p.title);
     return map;
   }, [papersQuery.data]);
+
+  const openQuickFiles = (raw: FileList | File[]) => {
+    const valid: File[] = [];
+    const bad: string[] = [];
+    for (const f of Array.from(raw)) {
+      const check = validateUploadFile(f);
+      if (check.ok) valid.push(f);
+      else bad.push(check.error);
+    }
+    if (bad.length) push(`已忽略 ${bad.length} 个不支持的文件：${bad[0]}`, 'error');
+    if (!valid.length) return;
+    const now = new Date();
+    const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setQuickFiles(valid);
+    setQuickTitle(`整卷批改 · ${stamp}`);
+    setQuickOpen(true);
+  };
+
+  const quickGradeMutation = useMutation({
+    mutationFn: async () => {
+      const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}页）`;
+      const createdBatch = await api.createBatch({
+        title: batchTitle,
+        classId: null,
+        paperId: null,
+        providerId: quickProviderId || null,
+        referenceText: '',
+        instructions: quickInstructions.trim(),
+        referenceFiles: [],
+      });
+      const payloads = await prepareUploadPayloads(quickFiles);
+      const sub = await api.createSubmission(createdBatch.id, {
+        label: batchTitle,
+        studentId: null,
+        files: payloads,
+      });
+      return { batchId: createdBatch.id, submissionId: sub.id };
+    },
+    onSuccess: ({ batchId, submissionId }) => {
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      setQuickOpen(false);
+      setQuickFiles([]);
+      setQuickInstructions('');
+      push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
+      navigate(`/batches/${batchId}/submissions/${submissionId}`);
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -229,7 +288,55 @@ export function BatchesPage() {
       </div>
 
       {/* 任务卡片网格 */}
-      <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
+        {/* 1 步快速整卷批改直达条 */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setQuickDragOver(true);
+          }}
+          onDragLeave={() => setQuickDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setQuickDragOver(false);
+            openQuickFiles(e.dataTransfer.files);
+          }}
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-dashed px-5 py-4 transition-colors ${
+            quickDragOver
+              ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)]">
+              <Upload className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                无需先建空批次——多张照片自动合并为 1 份多页整卷（支持预览调页序），上传后直达批改台
+              </p>
+            </div>
+          </div>
+          <Button variant="brand" size="sm" onClick={() => quickInputRef.current?.click()}>
+            <Upload className="h-3.5 w-3.5" />
+            选择整套试卷文件
+          </Button>
+          <input
+            ref={quickInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) openQuickFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </div>
+
         {batchesQuery.isLoading ? (
           <div className="flex items-center justify-center py-20 text-sm text-[var(--ink-muted)]">
             <Spinner className="mr-2" />
@@ -485,6 +592,94 @@ export function BatchesPage() {
             </Button>
             <Button type="submit" variant="primary" loading={createMutation.isPending}>
               创建并进入阅卷
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* 1 步快速整卷直批确认弹窗 */}
+      <ModalDialog
+        open={quickOpen}
+        onOpenChange={(open) => {
+          if (!open && !quickGradeMutation.isPending) setQuickFiles([]);
+          setQuickOpen(open);
+        }}
+        title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
+        description="全部页面将作为一个整体一次性送入 Pi Agent（≤8 页单窗直接读完）；可先预览并调整页序。"
+        widthClass="max-w-3xl"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!quickFiles.length) return;
+            quickGradeMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          {quickFiles.length > 0 && (
+            <FileThumbStrip
+              files={quickFiles}
+              onMove={(idx, delta) => {
+                const target = idx + delta;
+                if (target < 0 || target >= quickFiles.length) return;
+                setQuickFiles((prev) => {
+                  const next = [...prev];
+                  [next[idx], next[target]] = [next[target], next[idx]];
+                  return next;
+                });
+              }}
+              onRemove={(idx) =>
+                setQuickFiles((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))
+              }
+            />
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">整卷名称</label>
+              <Input
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                placeholder="例如：八年级数学期中卷"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">使用模型接口</label>
+              <Select value={quickProviderId} onChange={(e) => setQuickProviderId(e.target.value)}>
+                <option value="">跟随个人默认模型</option>
+                {usableProviders.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}（{p.model}
+                    {p.thinking && p.thinking !== 'off' ? ` · 推理:${p.thinking}` : ''}）
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
+            <Input
+              value={quickInstructions}
+              onChange={(e) => setQuickInstructions(e.target.value)}
+              placeholder="例如：请重点检查几何证明过程，步骤完整才给满分"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={quickGradeMutation.isPending}
+              onClick={() => {
+                setQuickOpen(false);
+                setQuickFiles([]);
+              }}
+            >
+              取消
+            </Button>
+            <Button type="submit" variant="brand" loading={quickGradeMutation.isPending}>
+              立即整卷批改（{quickFiles.length} 页）
             </Button>
           </div>
         </form>

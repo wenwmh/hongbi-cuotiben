@@ -86,32 +86,32 @@ export function LoginPage() {
               </div>
               <div>
                 <h1 className="font-display text-xl font-bold tracking-tight text-[var(--ink-primary)]">
-                  题迹 <span className="font-sans text-xs font-normal text-[var(--ink-muted)]">Tiji v2</span>
+                  题迹 <span className="font-sans text-xs font-normal text-[var(--ink-muted)]">Tiji</span>
                 </h1>
                 <p className="text-xs text-[var(--ink-secondary)]">可核验 AI 阅卷与错题管理工作台</p>
               </div>
             </div>
 
             <p className="mt-8 font-display text-[22px] leading-snug text-[var(--ink-primary)]">
-              把每一分判据，都钉在原卷笔迹上。
+              整卷直批、一键改判，把错题沉淀为可检索题库。
             </p>
             <p className="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
-              专为桌面端高密度阅卷设计。支持原卷题号对齐、盲读锁定、符号算术自动验算与人工毫秒级核对。
+              专为桌面端高效阅卷设计。上传整套答卷即刻由 AI Agent 按需放大看图与 SymPy 验算，独立支持 LaTeX 试卷提取与矢量重绘。
             </p>
           </div>
 
           <ul className="mt-8 space-y-2.5 text-xs text-[var(--ink-secondary)]">
             <li className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
-              每份 AI 裁决均可下钻原卷切片与工具轨迹（Trace）
+              多页整卷一次性交给 Agent，按需局部放大与符号验算
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
-              自动沉淀高频错题、班级共性与不泄题启发提示
+              双栏秒改台 1 键改分、单题独立重批不锁整卷
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
-              全链路乐观锁与严格同源鉴权，保障成绩数据准确
+              独立高保真试卷 LaTeX / 矢量配图提取与混合检索错题本
             </li>
           </ul>
         </div>

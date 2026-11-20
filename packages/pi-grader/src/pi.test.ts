@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from 'node:http';
+import { createAssistantMessageEventStream, type ToolCall } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
 import {
   gradeSubmission,
@@ -13,7 +14,7 @@ import {
   windows,
   extractJsonFallback,
 } from './index.js';
-import type { AskModel, ModelConfig } from './index.js';
+import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
 const pages = (n: number) => Array.from({ length: n }, (_, i) => ({ page: i + 1, data: 'aW1n' }));
 const row = (p: number) => ({
@@ -422,10 +423,14 @@ it('runs Google Generative AI via production modelClient with safeFetch, systemI
 
   try {
     const verify = vi.fn(async () => ({ equivalent: true, simplified_student: 'x', simplified_reference: 'x' }));
+    const progressEvents: string[] = [];
     const grades = await gradeSubmission({
       pages: pages(1),
       referenceText: '标准参考内容XYZ',
       instructions: '教师特殊要求ABC',
+      progress: async (t) => {
+        progressEvents.push(t);
+      },
       ask: modelClient({
         baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
         provider: 'google',
@@ -446,8 +451,10 @@ it('runs Google Generative AI via production modelClient with safeFetch, systemI
     expect(seenPath).toContain('/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse');
     expect(verify).toHaveBeenCalledOnce();
     expect(payloads).toHaveLength(2);
+    expect(progressEvents.some((e) => e.includes('SymPy'))).toBe(true);
+    expect(progressEvents.some((e) => e.includes('提交结构化结果'))).toBe(true);
 
-    // 验证第一轮发出了完整的 systemInstruction、parametersJsonSchema（不含 $schema）与 thinkingConfig
+    // 验证第一轮发出了 32K maxOutputTokens、systemInstruction、parametersJsonSchema 与 thinkingConfig
     const p1 = payloads[0];
     const sysText = JSON.stringify(p1.systemInstruction);
     expect(sysText).toContain('标准参考内容XYZ');
@@ -455,6 +462,7 @@ it('runs Google Generative AI via production modelClient with safeFetch, systemI
     expect(JSON.stringify(p1.tools)).toContain('parametersJsonSchema');
     expect(JSON.stringify(p1.tools)).not.toContain('"$schema"');
     expect(p1.generationConfig).toMatchObject({
+      maxOutputTokens: 32768,
       thinkingConfig: { includeThoughts: true, thinkingBudget: 16384 },
     });
 
@@ -472,4 +480,124 @@ it('runs Google Generative AI via production modelClient with safeFetch, systemI
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+it('surfaces upstream provider errors and gracefully wraps up via soft tool cutoff with 32K maxTokens', async () => {
+  // 1. 上游报错必须透传真实 errorMessage，不能黑盒报「模型未提交结果且未返回文本」
+  const errStream: PiStreamFn = (model) => {
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      const msg = {
+        role: 'assistant' as const,
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'error' as const,
+        errorMessage: 'upstream_rate_limited_429',
+        timestamp: Date.now(),
+      };
+      stream.push({ type: 'error', reason: 'error', error: msg });
+    });
+    return stream;
+  };
+  await expect(
+    gradeSubmission({
+      pages: pages(1),
+      ask: modelClient(
+        {
+          baseUrl: 'https://example.test/v1',
+          provider: 'p',
+          model: 'deepseek-flash',
+          key: 'k',
+          admin: true,
+          api: 'openai-responses',
+          thinking: 'xhigh',
+          inputCost: 0,
+          outputCost: 0,
+        },
+        errStream,
+      ),
+    }),
+  ).rejects.toThrow('upstream_rate_limited_429');
+
+  // 2. 连续多轮调用工具超过 8 轮也不会被硬斩首，且到达软上限会收到收口指示并顺利 submit_result
+  let callTurn = 0;
+  let seenMaxTokens = 0;
+  let seenReasoning: string | undefined;
+  let sawWrapUpHint = false;
+  const wrapStream: PiStreamFn = (model, context, options) => {
+    callTurn += 1;
+    seenMaxTokens = options?.maxTokens ?? 0;
+    seenReasoning = options?.reasoning;
+    const ctxText = JSON.stringify(context.messages);
+    if (ctxText.includes('工具调用轮次上限')) sawWrapUpHint = true;
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      const tc: ToolCall = sawWrapUpHint
+        ? { type: 'toolCall', id: `c_${callTurn}`, name: 'submit_result', arguments: { results: [row(1)] } }
+        : {
+            type: 'toolCall',
+            id: `c_${callTurn}`,
+            name: 'verify_math',
+            arguments: { student_latex: 'x', reference_latex: 'x' },
+          };
+      const msg = {
+        role: 'assistant' as const,
+        content: [tc],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 10,
+          output: 5,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 15,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse' as const,
+        timestamp: Date.now(),
+      };
+      stream.push({ type: 'done', reason: 'toolUse', message: msg });
+    });
+    return stream;
+  };
+  const res = await gradeSubmission({
+    pages: pages(1),
+    ask: modelClient(
+      {
+        baseUrl: 'https://example.test/v1',
+        provider: 'p',
+        model: 'deepseek-flash',
+        key: 'k',
+        admin: true,
+        api: 'openai-responses',
+        thinking: 'xhigh',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      wrapStream,
+    ),
+    tools: {
+      readPage: async () => Buffer.alloc(0),
+      py: {
+        equivalence: async () => ({ equivalent: true, simplified_student: 'x', simplified_reference: 'x' }),
+        sympy: async () => ({ stdout: '', values: {} }),
+      },
+    },
+  });
+  expect(seenMaxTokens).toBe(32768);
+  expect(seenReasoning).toBe('xhigh');
+  expect(callTurn).toBeGreaterThan(8);
+  expect(sawWrapUpHint).toBe(true);
+  expect(res).toHaveLength(1);
 });

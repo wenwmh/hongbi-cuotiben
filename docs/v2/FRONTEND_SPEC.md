@@ -1,9 +1,7 @@
-# 题迹（Tiji）v2 前端产品与工程权威规范（FRONTEND_SPEC.md）
+# 题迹（Tiji）v2 前端产品与工程规范（历史归档）
 
-> **文档状态**：权威产品与前端工程规范（Source of Truth）  
-> **适用分支**：`refactor/v2-pi-workflow`  
-> **前端包路径**：`apps/web`  
-> **配套文档**：[../../DESIGN.md](../../DESIGN.md)、[ARCHITECTURE.md](./ARCHITECTURE.md)、[BACKEND_RUNBOOK.md](./BACKEND_RUNBOOK.md)
+> **文档状态**：历史归档（Superseded by v3）。当前 v3 前端已移除 Konva 对齐台与盲读锁，最新产品与交互规范请见 [**`DESIGN.md`**](../../DESIGN.md) 与 [**`docs/v3/DESIGN_AND_SPEC.md`**](../v3/DESIGN_AND_SPEC.md)。
+> **前端包路径**：`apps/web`
 
 ---
 

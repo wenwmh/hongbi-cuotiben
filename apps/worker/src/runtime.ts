@@ -25,5 +25,6 @@ export async function modelFor(
     inputCost: p.inputCost,
     outputCost: p.outputCost,
     embeddingModel: p.embeddingModel,
+    thinking: p.thinking,
   };
 }

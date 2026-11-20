@@ -8,7 +8,7 @@ CREATE TABLE sessions (
   id text PRIMARY KEY, user_id text NOT NULL REFERENCES users ON DELETE CASCADE, auth_version integer NOT NULL, expires_at timestamptz NOT NULL
 );
 CREATE TABLE providers (
-  id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users ON DELETE CASCADE, name text NOT NULL, api text NOT NULL CHECK(api IN ('openai-completions','openai-responses','anthropic-messages','google-generative-ai')), base_url text NOT NULL, model text NOT NULL, embedding_model text,
+  id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users ON DELETE CASCADE, name text NOT NULL, api text NOT NULL CHECK(api IN ('openai-completions','openai-responses','anthropic-messages','google-generative-ai')), base_url text NOT NULL, model text NOT NULL, thinking text NOT NULL DEFAULT 'off' CHECK(thinking IN ('off','minimal','low','medium','high','xhigh')), embedding_model text,
   encrypted_key text NOT NULL, shared boolean NOT NULL DEFAULT false, input_cost double precision NOT NULL DEFAULT 0, output_cost double precision NOT NULL DEFAULT 0, created_at timestamptz NOT NULL
 );
 CREATE TABLE classes (

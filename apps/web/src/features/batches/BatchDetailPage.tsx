@@ -24,10 +24,12 @@ import { api } from '@/lib/api';
 import {
   matchStudentFromFilename,
   prepareUploadPayloads,
+  resolveAllowedMime,
   stripExtension,
   validateUploadFile,
 } from '@/lib/files';
 import { formatPercent, formatScore, SUBMISSION_STATUS_META } from '@/lib/format';
+import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Badge,
   Button,
@@ -62,12 +64,25 @@ interface UploadReportItem {
 
 let draftSeq = 1;
 
+/** 识别类似微信/相册导出的纯随机哈希文件名（如 6BCC3B8D...），合并为整卷时改用更易读的默认名称 */
+function looksLikeHashName(stem: string): boolean {
+  return /^[0-9a-f]{16,}$/i.test(stem.replace(/[-_]/g, '')) || /^img[_-]?\d{6,}$/i.test(stem);
+}
+
+function defaultMergedLabel(files: File[]): string {
+  const firstStem = stripExtension(files[0].name);
+  if (files.length === 1) return firstStem;
+  if (looksLikeHashName(firstStem)) return `整卷答卷（${files.length}页）`;
+  return `${firstStem}（共${files.length}页）`;
+}
+
 export function BatchDetailPage() {
   const { batchId } = useParams<{ batchId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const singleFileInputRef = useRef<HTMLInputElement>(null);
+  const multiFileInputRef = useRef<HTMLInputElement>(null);
 
   const { connection } = useBatchStream();
   const [activeTab, setActiveTab] = useState<'submissions' | 'stats'>('submissions');
@@ -131,8 +146,136 @@ export function BatchDetailPage() {
     [submissions],
   );
 
+  // 构建草稿列表：支持自动智能分组、强制合并为 1 份整卷、强制按文件拆分
+  const buildDraftsFromFiles = (
+    validFiles: File[],
+    mode: 'auto' | 'single' | 'per_file',
+    inheritedSourceIds?: string[],
+  ): PendingSubmissionDraft[] => {
+    const students = rosterQuery.data ?? [];
+    const rosterReady = !batch?.classId || (rosterQuery.isSuccess && !rosterQuery.isFetching);
+    const pdfCount = validFiles.filter((f) => resolveAllowedMime(f) === 'application/pdf').length;
+    const allImages = pdfCount === 0;
+
+    let groups: Array<{ files: File[]; matchedStudentId?: string }> = [];
+
+    if (mode === 'single') {
+      groups = [{ files: validFiles }];
+    } else if (mode === 'per_file') {
+      groups = validFiles.map((f) => ({ files: [f] }));
+    } else if (!batch?.classId) {
+      // 自由批改：一次上传多张纯图片（或单文件）默认合并为 1 份多页整卷，直接全部交给同一个 Agent；
+      // 只有一次选择多份 PDF 时才默认拆为多份独立答卷
+      groups = allImages || validFiles.length === 1 ? [{ files: validFiles }] : validFiles.map((f) => ({ files: [f] }));
+    } else if (rosterReady) {
+      // 班级模式：同名学生多张照片自动合并为同一份多页答卷；若全为图片且无任何匹配，也默认合并为 1 份整卷减少重复选择
+      const byStudent = new Map<string, File[]>();
+      const unmatched: File[] = [];
+      for (const f of validFiles) {
+        const m = matchStudentFromFilename(f.name, students);
+        if (m.kind === 'unique') {
+          const list = byStudent.get(m.student.id) ?? [];
+          list.push(f);
+          byStudent.set(m.student.id, list);
+        } else {
+          unmatched.push(f);
+        }
+      }
+      if (byStudent.size === 0 && allImages && unmatched.length > 1) {
+        groups = [{ files: unmatched }];
+      } else {
+        for (const [sid, list] of byStudent) groups.push({ files: list, matchedStudentId: sid });
+        for (const f of unmatched) groups.push({ files: [f] });
+      }
+    } else {
+      groups = allImages && validFiles.length > 1 ? [{ files: validFiles }] : validFiles.map((f) => ({ files: [f] }));
+    }
+
+    return groups.map(({ files: group, matchedStudentId }, idx) => {
+      const primary = group[0];
+      const stem = stripExtension(primary.name);
+      const id = `d_${draftSeq++}`;
+      const sourceIds =
+        inheritedSourceIds && groups.length === 1
+          ? inheritedSourceIds
+          : inheritedSourceIds && inheritedSourceIds[idx]
+            ? [inheritedSourceIds[idx]]
+            : [id];
+
+      if (!batch?.classId) {
+        return {
+          localId: id,
+          sourceIds,
+          files: group,
+          label: defaultMergedLabel(group),
+          studentId: '',
+          confirmedUnbound: true,
+          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 页一次交由 Agent）` : '整卷直批（上传即开始）',
+          needsDecision: false,
+        };
+      }
+      if (!rosterReady) {
+        return {
+          localId: id,
+          sourceIds,
+          files: group,
+          label: defaultMergedLabel(group),
+          studentId: '',
+          confirmedUnbound: false,
+          matchNote: '班级名册尚未加载完成，请手动指定学生或勾选不绑定',
+          needsDecision: true,
+        };
+      }
+      const match = matchedStudentId
+        ? (() => {
+            const hit = students.find((s) => s.id === matchedStudentId);
+            return hit ? ({ kind: 'unique', student: hit } as const) : matchStudentFromFilename(primary.name, students);
+          })()
+        : matchStudentFromFilename(primary.name, students);
+      if (match.kind === 'unique') {
+        const alreadyExists = existingStudentIds.has(match.student.id);
+        return {
+          localId: id,
+          sourceIds,
+          files: group,
+          label: match.student.username,
+          studentId: alreadyExists ? '' : match.student.id,
+          confirmedUnbound: false,
+          matchNote: alreadyExists
+            ? `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
+            : group.length > 1
+              ? `已自动归并同一学生的 ${group.length} 页：${match.student.username}`
+              : `已精确匹配：${match.student.username}`,
+          needsDecision: alreadyExists,
+        };
+      }
+      if (match.kind === 'ambiguous') {
+        return {
+          localId: id,
+          sourceIds,
+          files: group,
+          label: defaultMergedLabel(group),
+          studentId: '',
+          confirmedUnbound: false,
+          matchNote: `匹配到多名候选学生（${match.candidates.map((c) => c.username).join('、')}），请手动确认`,
+          needsDecision: true,
+        };
+      }
+      return {
+        localId: id,
+        sourceIds,
+        files: group,
+        label: defaultMergedLabel(group),
+        studentId: '',
+        confirmedUnbound: false,
+        matchNote: '未匹配到班级学生，请手动选择或勾选不绑定',
+        needsDecision: true,
+      };
+    });
+  };
+
   // 准备批量上传清单（保留严格边界匹配 + 未决行必须确认）
-  const prepareFiles = (rawFiles: FileList | File[], mergeAsSingle = false) => {
+  const prepareFiles = (rawFiles: FileList | File[], mode: 'auto' | 'single' | 'per_file' = 'auto') => {
     if (uploading) {
       push('正在上传上一批文件，请稍候', 'info');
       return;
@@ -152,80 +295,47 @@ export function BatchDetailPage() {
     }
     if (!validFiles.length) return;
 
-    const students = rosterQuery.data ?? [];
-    const rosterReady = !batch?.classId || (rosterQuery.isSuccess && !rosterQuery.isFetching);
-
-    const groups: File[][] = mergeAsSingle ? [validFiles] : validFiles.map((f) => [f]);
-    const drafts: PendingSubmissionDraft[] = groups.map((group) => {
-      const primary = group[0];
-      const stem = stripExtension(primary.name);
-      const id = `d_${draftSeq++}`;
-      if (!batch?.classId) {
-        return {
-          localId: id,
-          sourceIds: [id],
-          files: group,
-          label: group.length > 1 ? `${stem}（共${group.length}页）` : stem,
-          studentId: '',
-          confirmedUnbound: true,
-          matchNote: '自由批改（上传即开始）',
-          needsDecision: false,
-        };
-      }
-      if (!rosterReady) {
-        return {
-          localId: id,
-          sourceIds: [id],
-          files: group,
-          label: stem,
-          studentId: '',
-          confirmedUnbound: false,
-          matchNote: '班级名册尚未加载完成，请手动指定学生或勾选不绑定',
-          needsDecision: true,
-        };
-      }
-      const match = matchStudentFromFilename(primary.name, students);
-      if (match.kind === 'unique') {
-        const alreadyExists = existingStudentIds.has(match.student.id);
-        return {
-          localId: id,
-          sourceIds: [id],
-          files: group,
-          label: match.student.username,
-          studentId: alreadyExists ? '' : match.student.id,
-          confirmedUnbound: false,
-          matchNote: alreadyExists
-            ? `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
-            : `已精确匹配：${match.student.username}`,
-          needsDecision: alreadyExists,
-        };
-      }
-      if (match.kind === 'ambiguous') {
-        return {
-          localId: id,
-          sourceIds: [id],
-          files: group,
-          label: stem,
-          studentId: '',
-          confirmedUnbound: false,
-          matchNote: `匹配到多名候选学生（${match.candidates.map((c) => c.username).join('、')}），请手动确认`,
-          needsDecision: true,
-        };
-      }
-      return {
-        localId: id,
-        sourceIds: [id],
-        files: group,
-        label: stem,
-        studentId: '',
-        confirmedUnbound: false,
-        matchNote: '未匹配到班级学生，请手动选择或勾选不绑定',
-        needsDecision: true,
-      };
-    });
-
-    setPendingDrafts(drafts);
+    setPendingDrafts(buildDraftsFromFiles(validFiles, mode));
     setConfirmOpen(true);
+  };
+
+  // 在合并后的整卷草稿内调整页序或剔除错选页
+  const moveDraftFile = (localId: string, index: number, delta: -1 | 1) => {
+    setPendingDrafts((prev) =>
+      prev.map((d) => {
+        if (d.localId !== localId) return d;
+        const target = index + delta;
+        if (target < 0 || target >= d.files.length) return d;
+        const nextFiles = [...d.files];
+        [nextFiles[index], nextFiles[target]] = [nextFiles[target], nextFiles[index]];
+        return { ...d, files: nextFiles };
+      }),
+    );
+  };
+
+  const removeDraftFile = (localId: string, index: number) => {
+    setPendingDrafts((prev) =>
+      prev.map((d) => {
+        if (d.localId !== localId || d.files.length <= 1) return d;
+        const nextFiles = d.files.filter((_, i) => i !== index);
+        return {
+          ...d,
+          files: nextFiles,
+          matchNote:
+            !batch?.classId && nextFiles.length > 1
+              ? `整卷合并（共 ${nextFiles.length} 页一次交由 Agent）`
+              : d.matchNote,
+        };
+      }),
+    );
+  };
+
+  // 将当前单份多页整卷一键拆为每文件 1 份独立答卷
+  const splitAllPendingPerFile = () => {
+    const allFiles = pendingDrafts.flatMap((d) => d.files);
+    if (allFiles.length <= 1) return;
+    const inheritedSourceIds = [...new Set(pendingDrafts.flatMap((d) => d.sourceIds))];
+    setPendingDrafts(buildDraftsFromFiles(allFiles, 'per_file', inheritedSourceIds));
   };
 
   // 将当前清单中所有行合并为同一份多页答卷：仅当所有行都明确指向同一学生才保留绑定
@@ -246,10 +356,10 @@ export function BatchDetailPage() {
           localId: first.localId,
           sourceIds: mergedSourceIds,
           files: allFiles,
-          label: `${stripExtension(allFiles[0].name)}（共${allFiles.length}文件）`,
+          label: defaultMergedLabel(allFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: '自由批改（多页合并为同一份答卷）',
+          matchNote: `整卷合并（共 ${allFiles.length} 页一次交由 Agent）`,
           needsDecision: false,
         },
       ]);
@@ -278,7 +388,7 @@ export function BatchDetailPage() {
         localId: first.localId,
         sourceIds: mergedSourceIds,
         files: allFiles,
-        label: `${stripExtension(allFiles[0].name)}（共${allFiles.length}文件）`,
+        label: defaultMergedLabel(allFiles),
         studentId: '',
         confirmedUnbound: false,
         matchNote: '合并前包含不同或未决学生，请重新指定归属学生或勾选不绑定',
@@ -560,8 +670,8 @@ export function BatchDetailPage() {
 
       {/* 主体 */}
       <div className="flex-1 overflow-y-auto px-7 py-5 space-y-5">
-        {/* 概览指标 + 发布控制 */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {/* 概览指标（班级模式显示发布控制，自由模式保持清爽 4 列） */}
+        <div className={`grid grid-cols-2 gap-3 ${batch.classId ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
           <Card className="p-3.5">
             <p className="text-xs text-[var(--ink-muted)]">答卷总数</p>
             <p className="mt-1 font-mono-data text-2xl font-semibold">{summary.total}</p>
@@ -584,29 +694,31 @@ export function BatchDetailPage() {
               {summary.needsReview} <span className="text-xs font-normal">题</span>
             </p>
           </Card>
-          <Card className="p-3.5 flex flex-col justify-between gap-2">
-            <p className="text-xs text-[var(--ink-muted)]">成绩发布状态</p>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                variant={batch.published ? 'primary' : 'secondary'}
-                loading={publishMutation.isPending}
-                onClick={() => publishMutation.mutate({ published: !batch.published })}
-              >
-                {batch.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                {batch.published ? '已发布' : '未发布'}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={publishMutation.isPending}
-                onClick={() => publishMutation.mutate({ showAnswers: !batch.showAnswers })}
-                title="是否向学生公开参考解析"
-              >
-                {batch.showAnswers ? '含答案' : '隐答案'}
-              </Button>
-            </div>
-          </Card>
+          {batch.classId && (
+            <Card className="p-3.5 flex flex-col justify-between gap-2">
+              <p className="text-xs text-[var(--ink-muted)]">成绩发布状态</p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant={batch.published ? 'primary' : 'secondary'}
+                  loading={publishMutation.isPending}
+                  onClick={() => publishMutation.mutate({ published: !batch.published })}
+                >
+                  {batch.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  {batch.published ? '已发布' : '未发布'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={publishMutation.isPending}
+                  onClick={() => publishMutation.mutate({ showAnswers: !batch.showAnswers })}
+                  title="是否向学生公开参考解析"
+                >
+                  {batch.showAnswers ? '含答案' : '隐答案'}
+                </Button>
+              </div>
+            </Card>
+          )}
         </div>
 
         {/* 拖放上传即刻批改区 */}
@@ -619,7 +731,7 @@ export function BatchDetailPage() {
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            prepareFiles(e.dataTransfer.files);
+            prepareFiles(e.dataTransfer.files, 'auto');
           }}
           className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-5 text-center transition-colors ${
             dragOver
@@ -629,29 +741,49 @@ export function BatchDetailPage() {
         >
           <Upload className="h-5 w-5 text-[var(--ink-muted)]" />
           <p className="mt-1.5 text-sm font-medium text-[var(--ink-primary)]">
-            {uploadStatusText ?? '拖拽学生整套答卷 PDF / 图片到此处 — 上传即自动开始整卷批改'}
+            {uploadStatusText ?? '拖拽整套试卷照片或 PDF 到此处 — 自动合并为整卷一次性交给 Agent 批改'}
           </p>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            支持 PDF、JPG、PNG、WebP、HEIC（单文件 ≤ 20 MB，单卷 ≤ 40 文件 / 32 MB）；无需前置画题框
+            多张试卷照片默认合为 1 份多页整卷（≤8 页单窗一次读完，可预览调整页序）；多份 PDF 自动拆为独立答卷
           </p>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              size="sm"
+              variant="brand"
+              disabled={uploading}
+              onClick={() => singleFileInputRef.current?.click()}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              上传 1 份多页整卷
+            </Button>
             <Button
               size="sm"
               variant="secondary"
               disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => multiFileInputRef.current?.click()}
             >
-              选择学生答卷文件
+              批量上传多份独立答卷
             </Button>
           </div>
           <input
-            ref={fileInputRef}
+            ref={singleFileInputRef}
             type="file"
             multiple
             accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
             className="hidden"
             onChange={(e) => {
-              if (e.target.files?.length) prepareFiles(e.target.files);
+              if (e.target.files?.length) prepareFiles(e.target.files, 'single');
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={multiFileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) prepareFiles(e.target.files, 'per_file');
               e.target.value = '';
             }}
           />
@@ -938,21 +1070,59 @@ export function BatchDetailPage() {
         widthClass="max-w-3xl"
       >
         <div className="space-y-3">
-          {pendingDrafts.length > 1 && (
-            <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
+          {pendingDrafts.reduce((sum, d) => sum + d.files.length, 0) > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
               <span className="text-[var(--ink-secondary)]">
-                这些文件若是同一名学生拍的多张照片，可合并为 1 份多页答卷：
+                {pendingDrafts.length === 1
+                  ? `已合并为 1 份多页整卷（共 ${pendingDrafts[0].files.length} 个文件），将一次性交给同一个 Agent 批改：`
+                  : `当前拆分为 ${pendingDrafts.length} 份独立答卷（共 ${pendingDrafts.reduce((s, d) => s + d.files.length, 0)} 个文件）：`}
               </span>
-              <Button size="sm" variant="secondary" onClick={mergeAllPendingIntoOne}>
-                <Layers className="h-3.5 w-3.5" />
-                合并为 1 份答卷
-              </Button>
+              <div className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+                <button
+                  type="button"
+                  onClick={mergeAllPendingIntoOne}
+                  className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                    pendingDrafts.length === 1
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  合并为 1 份整卷
+                </button>
+                <button
+                  type="button"
+                  onClick={splitAllPendingPerFile}
+                  className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                    pendingDrafts.length > 1
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  逐文件拆分
+                </button>
+              </div>
             </div>
           )}
 
           {duplicatePendingStudentIds.size > 0 && (
             <div className="rounded-lg border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs text-[var(--verdict-wrong)]">
               存在多个行绑定了同一位学生，请改选或将其合并为同一份多页答卷。
+            </div>
+          )}
+
+          {pendingDrafts.length === 1 && pendingDrafts[0].files.length > 1 && (
+            <div className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3">
+              <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+                <span>页面预览与顺序（可点击左右箭头调整页序，确保从第 1 页到末页连续）</span>
+                <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                  共 {pendingDrafts[0].files.length} 页
+                </span>
+              </div>
+              <FileThumbStrip
+                files={pendingDrafts[0].files}
+                onMove={(idx, delta) => moveDraftFile(pendingDrafts[0].localId, idx, delta)}
+                onRemove={(idx) => removeDraftFile(pendingDrafts[0].localId, idx)}
+              />
             </div>
           )}
 

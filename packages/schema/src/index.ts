@@ -41,11 +41,13 @@ export const account = user.extend({
   authVersion: z.number().int().positive().default(1),
 });
 export const session = z.object({ id, userId: id, authVersion: account.shape.authVersion, expiresAt: date });
+export const thinkingLevel = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const providerFields = z.object({
   name: title,
   api: z.enum(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']),
   baseUrl: z.url(),
   model: title,
+  thinking: thinkingLevel,
   embeddingModel: title.nullable(),
   shared: z.boolean(),
   inputCost: score,
@@ -57,6 +59,7 @@ export const providerPatch = providerFields
   .strict();
 export const providerInput = providerPatch.required().extend({
   api: providerFields.shape.api.default('openai-completions'),
+  thinking: thinkingLevel.default('off'),
   embeddingModel: title.nullable().default(null),
   shared: z.boolean().default(false),
   inputCost: score.default(0),
@@ -65,6 +68,7 @@ export const providerInput = providerPatch.required().extend({
 export const storedProvider = providerFields.extend({
   id,
   ownerId: id,
+  thinking: thinkingLevel.default('off'),
   encryptedKey: z.string(),
   createdAt: date,
 });
