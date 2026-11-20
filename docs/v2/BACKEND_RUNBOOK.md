@@ -21,12 +21,12 @@
 
 ## 合成回归验收
 
-- `pnpm typecheck`、`pnpm build`、`pnpm test`（v2 后再跑 v1）、`cd services/py-tools && uv run pytest`。只跑 v2 用 `pnpm test:v2`；只用 Node 诊断 v1 用 `npm run test:v1`。
+- `pnpm typecheck`、`pnpm build`、`pnpm test`、`cd services/py-tools && uv run pytest`。
 - 用一次性 PostgreSQL **pgvector/pgvector:pg16**、Redis 7、真实 py-tools 提供 `TEST_DATABASE_URL`、`TEST_REDIS_URL`、`TEST_PY_URL`，并用相同 `DATABASE_URL` 连跑两次 `pnpm db:migrate`。无测试服务时对应集成覆盖会跳过或用替身。Pi 测试走实际 SDK、MCP 和合成 HTTP 模型端点，不依赖真实模型密钥。用完删除测试容器和进程。
 
 ## Eval-First 与真实样本验收
 
-- 数据目录默认 `eval-data`；清单用 `dataset_kind: "real"` 明确标识真实脱敏数据。其余合成 smoke 用 `"synthetic"`。输出默认 `eval-runs`；`--output` 必须在仓库外或 Git 忽略且无跟踪内容的目录，不得提交任何图片/报告/密钥。
-- `pnpm eval --suite dev --data /private/golden --config /private/v0.json --output /private/reports`：`v0.json` 设置 `mode: "v1-baseline-v0"`、`pyUrl`、`baseUrl`（OpenAI 兼容 v1 路径）、`model`、`apiKeyEnv`、`inputCost`、`outputCost`。Runner 复用 v1 定位、独立盲读、客观题比对及判分 Prompt/输出守卫；它是可重跑的适配器，不是完整 v1 班级服务。仅合成数据允许 `synthetic: true` 访问本地 mock 端点，或用 `fixture` 指定 JSON 回放：`{submission_id: {"scan:1": {data,usage}, "read:题号":{data,usage}, "grade:题号":{data,usage}}}`（需要比对时加 `compare:题号`）。
+- 数据目录默认 `eval-data`；清单用 `dataset_kind: "real"` 明确标识真实脱敏数据。其余合成 smoke 用 `"synthetic"`。输出默认 `eval-runs`；`--output` 必须在仓库外或仓库根私有 `eval-runs/` 下，不得提交任何图片/报告/密钥。
+- `pnpm eval --suite dev --data /private/golden --config /private/v0.json --output /private/reports`：`v0.json` 设置 `mode: "v1-baseline-v0"`、`pyUrl`、`baseUrl`（OpenAI 兼容 v1 路径）、`model`、`apiKeyEnv`、`inputCost`、`outputCost`。Runner 复用冻结在 `evals/v1-baseline/` 的 v1 定位、独立盲读、客观题比对及判分 Prompt/输出守卫；它是可重跑的对照适配器。仅合成数据允许 `synthetic: true` 访问本地 mock 端点，或用 `fixture` 指定 JSON 回放：`{submission_id: {"scan:1": {data,usage}, "read:题号":{data,usage}, "grade:题号":{data,usage}}}`（需要比对时加 `compare:题号`）。
 - 以 `mode: "live"` 跑 v2；传 `--baseline /private/reports/<v0-run>/scorecard.json --strict-gate`。发布门槛按 [EVALS_SPEC.md](./EVALS_SPEC.md)，未测到分母不会当作通过。严格模式不通过时仍写报告并以 2 退出。只有真实 holdout（显式 `--suite holdout --allow-holdout`）可用于真实质量验收；合成样本只证实工具链工作。
 - `mode: "predictions"` 可导入 `predictions.json`（非严格模式可导入旧裸预测数组，但其来源标记为未验证）。选配 `assetRoot` 将原图和裁切以安全相对 JPEG 路径回填报告。基线必须同 `dataset_fingerprint`、`split`、`metrics_version` 和题键集合；指纹覆盖选中 split 的真值、输入及教师标准/参考资产。含私密图片的输出不得分享至公共站点。

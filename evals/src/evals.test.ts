@@ -65,7 +65,7 @@ it('runs the built CLI with isolated dev data, baseline, and private static arti
     await save('profile.json',{mode:'predictions',path:join(root,'predictions.json'),pyUrl:process.env.TEST_PY_URL});
     await expect(execFile(process.execPath,[cli,'--suite','holdout','--data',root,'--config','profile.json'],{cwd:root})).rejects.toThrow('Holdout requires --allow-holdout');
     const args=[cli,'--suite','dev','--data',root,'--config','profile.json'];
-    await expect(execFile(process.execPath,[...args,'--output',fileURLToPath(new URL('../../public/eval-runs',import.meta.url))],{cwd:root})).rejects.toThrow('--output must be outside');
+    await expect(execFile(process.execPath,[...args,'--output',fileURLToPath(new URL('../../apps/eval-runs',import.meta.url))],{cwd:root})).rejects.toThrow('--output must be outside');
     const r=await execFile(process.execPath,args,{cwd:root});expect(r.stdout).toContain('Report:');
     const [run]=await readdir(join(root,'eval-runs'));const out=join(root,'eval-runs',run);
     const card=JSON.parse(await readFile(join(out,'scorecard.json'),'utf8'));expect(card).toMatchObject({split:'dev',dataset:'synthetic-v0',metrics:{L4:{coverage:.5}},gate:{passed:false}});

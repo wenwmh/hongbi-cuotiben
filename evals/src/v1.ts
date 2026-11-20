@@ -10,8 +10,8 @@ import {measuredUsage} from './index.js';
 import type {Prediction} from './index.js';
 
 const require=createRequire(import.meta.url);
-// Reuse the checked-in v1 prompts, identity validation and independent-read guard.
-const Scan=require('../../public/js/exam-scan.js'),Reading=require('../../public/js/exam-reading.js'),Grade=require('../../public/js/exam-grade.js'),Objective=require('../../public/js/exam-objective.js');
+// Reuse the frozen v1 baseline prompts, identity validation and independent-read guard.
+const Scan=require('../v1-baseline/exam-scan.js'),Reading=require('../v1-baseline/exam-reading.js'),Grade=require('../v1-baseline/exam-grade.js'),Objective=require('../v1-baseline/exam-objective.js');
 export type V1Ask=(name:string,prompt:string,images:Image[])=>Promise<{data:unknown;usage:ExecutionTrace['token_usage']|null}>;
 export function v1Endpoint(c:ModelConfig):V1Ask {return async(_name,prompt,images)=>{
   if(c.api!=='openai-completions')throw new Error('Baseline v0 endpoint uses OpenAI-compatible chat/completions');
