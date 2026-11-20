@@ -2,8 +2,27 @@
   "name": "hongbi-cuotiben",
   "version": "1.0.0",
   "private": true,
-  "description": "红笔错题本：AI 自动批改作业、错题本、班级批改",
   "main": "server.js",
-  "scripts": { "start": "node server.js", "test": "node --test tests/*.test.js" },
-  "engines": { "node": ">=18" }
+  "scripts": {
+    "start": "node server.js",
+    "start:v1": "node server.js",
+    "test:v1": "node --test tests/*.test.js",
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
+    "test:v2": "pnpm build && vitest run",
+    "test": "pnpm test:v2 && npm run test:v1",
+    "eval": "pnpm build && node evals/dist/cli.js",
+    "dev:api": "pnpm build && node --env-file-if-exists=.env apps/api/dist/main.js",
+    "dev:worker": "pnpm build && node --env-file-if-exists=.env apps/worker/dist/main.js",
+    "db:migrate": "pnpm build && node --env-file-if-exists=.env packages/db/dist/migrate.js"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "packageManager": "pnpm@12.17.0",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.0"
+  }
 }

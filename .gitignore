@@ -5,4 +5,12 @@ backup/
 .DS_Store
 eval-data/
 eval-runs/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
 

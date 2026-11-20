@@ -1,0 +1,23 @@
+{
+  "name": "@hongbi/api",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@hongbi/schema": "workspace:*",
+    "@hongbi/db": "workspace:*",
+    "@hongbi/grading-core": "workspace:*",
+    "@hongbi/worker": "workspace:*",
+    "@hongbi/pi-grader": "workspace:*",
+    "fastify": "^5.0.0",
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/swagger": "^9.0.0",
+    "fastify-type-provider-zod": "^6.0.0"
+  }
+}

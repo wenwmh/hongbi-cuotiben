@@ -1,0 +1,99 @@
+name: hongbi-v2
+x-node: &node
+  build: { context: ., dockerfile: Dockerfile.v2 }
+  image: hongbi-v2:local
+  restart: unless-stopped
+  environment: &app-env
+    PGHOST: postgres
+    PGPORT: '5432'
+    PGUSER: hongbi
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    PGDATABASE: hongbi
+    REDIS_URL: redis://redis:6379
+    PY_TOOLS_URL: http://py-tools:8010
+    STORAGE_ROOT: /app/data
+    STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+    STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+    STORAGE_S3_PREFIX: ${STORAGE_S3_PREFIX:-}
+    STORAGE_S3_PATH_STYLE: ${STORAGE_S3_PATH_STYLE:-false}
+    AWS_REGION: ${AWS_REGION:-us-east-1}
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY in .env}
+  volumes: [assets:/app/data]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    py-tools: { condition: service_healthy }
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: hongbi
+      POSTGRES_USER: hongbi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U hongbi -d hongbi']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes']
+    volumes: [redis:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  py-tools:
+    build: { context: ./services/py-tools }
+    networks: [tools]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: [/tmp]
+    mem_limit: 1g
+    pids_limit: 64
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8010/health", timeout=2)']
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *node
+    restart: 'no'
+    command: [node, packages/db/dist/migrate.js]
+  api:
+    <<: *node
+    networks: [default, tools]
+    ports: ['127.0.0.1:${PORT:-8082}:8082']
+    environment:
+      <<: *app-env
+      HOST: 0.0.0.0
+      PORT: 8082
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8082}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      py-tools: { condition: service_healthy }
+  worker:
+    <<: *node
+    networks: [default, tools]
+    command: [node, apps/worker/dist/main.js]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      py-tools: { condition: service_healthy }
+volumes:
+  postgres:
+  redis:
+  assets:
+networks:
+  tools:
+    internal: true

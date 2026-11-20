@@ -1,0 +1,352 @@
+import asyncio
+import base64
+from io import BytesIO
+import json
+import logging
+from pathlib import Path
+import subprocess
+import sys
+from threading import Lock
+from tempfile import TemporaryFile
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from starlette.responses import JSONResponse, StreamingResponse
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+from pydantic import BaseModel, Field
+import pymupdf as pdf
+
+app = FastAPI(title='Hongbi lightweight tools')
+Image.MAX_IMAGE_PIXELS = 30_000_000
+register_heif_opener()
+log = logging.getLogger(__name__)
+# PyMuPDF does not support concurrent use from multiple threads in one process.
+pdf_lock = Lock()
+
+
+class MathInput(BaseModel):
+    student_latex: str = Field(min_length=1, max_length=1200)
+    reference_latex: str = Field(min_length=1, max_length=1200)
+    domain: Literal['real', 'complex'] = 'real'
+    variables: list[str] = Field(default_factory=list, max_length=8)
+
+
+class ScriptInput(BaseModel):
+    script: str = Field(min_length=1, max_length=8000)
+
+
+def math_child(payload, fallback):
+    try:
+        process = subprocess.run([sys.executable, '-I', str(Path(__file__).with_name('math_worker.py'))],
+                                 input=json.dumps(payload), text=True, capture_output=True, timeout=3,
+                                 env={'PATH': '/usr/bin:/bin'}, check=True)
+        result = json.loads(process.stdout)
+        if result.get('error'):
+            log.info("Mathematical input rejected (input omitted)")
+        return {**fallback, **result}
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, ValueError):
+        return {**fallback, 'error': 'mathematical computation exceeded limits or failed'}
+
+
+@app.post('/math/equivalence')
+def equivalent(body: MathInput):
+    return math_child(body.model_dump(), {'equivalent': None, 'simplified_student': '', 'simplified_reference': ''})
+
+
+@app.post('/math/sympy-check')
+def sympy_check(body: ScriptInput):
+    return math_child(body.model_dump(), {'stdout': '', 'values': {}})
+
+
+DOCUMENT_BYTES = 21_000_000
+PDF_BYTES = 32_000_000
+RENDER_BYTES = 86_000_000
+
+
+def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False):
+    from starlette.background import BackgroundTask
+    length = output.tell()
+    output.seek(0)
+    def chunks():
+        try:
+            if prefix: yield prefix
+            while data := output.read(3 * 32768):
+                yield base64.b64encode(data) if encode_chunks else data
+            if suffix: yield suffix
+        finally:
+            output.close()
+    size = (4*((length+2)//3) if encode_chunks else length) + len(prefix) + len(suffix)
+    return StreamingResponse(chunks(), media_type='application/json', headers={'Content-Length': str(size)}, background=BackgroundTask(output.close))
+
+
+class PdfBodyBudget:
+    def __init__(self, app):
+        self.app = app
+        self.slots = asyncio.Semaphore(1)
+        self.admitted = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or not scope['path'].startswith('/pdf/'):
+            return await self.app(scope, receive, send)
+        length = dict(scope['headers']).get(b'content-length', b'0')
+        budget = PDF_BYTES if scope['path'] == '/pdf/merge' else DOCUMENT_BYTES
+        limit = ((budget + 2)//3)*4 + 1_000_000
+        async def reject(code, message):
+            await JSONResponse({'detail': message}, code)(scope, receive, send)
+        if not length.isdigit() or int(length) > limit:
+            return await reject(413, 'PDF request exceeds byte budget')
+        if self.admitted >= 5:
+            return await reject(503, 'PDF tools queue full; retry later')
+        self.admitted += 1
+        acquired = False
+        try:
+            try:
+                await asyncio.wait_for(self.slots.acquire(), timeout=15)
+                acquired = True
+            except TimeoutError:
+                return await reject(503, 'PDF tools queue timed out; retry later')
+            return await self.read_body(scope, receive, send, reject, limit)
+        finally:
+            if acquired: self.slots.release()
+            self.admitted -= 1
+
+    async def read_body(self, scope, receive, send, reject, limit):
+        data = bytearray()
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    event = await receive()
+                    if event['type'] == 'http.disconnect': return
+                    body = event.get('body', b'')
+                    if len(data)+len(body) > limit: return await reject(413, 'PDF request exceeds byte budget')
+                    data.extend(body)
+                    if not event.get('more_body'): break
+        except TimeoutError:
+            return await reject(408, 'PDF request body timed out')
+        async def replay():
+            nonlocal data
+            if data is None: return await receive()
+            payload, data = bytes(data), None
+            return {'type':'http.request', 'body':payload}
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(PdfBodyBudget)
+
+
+class Document(BaseModel):
+    data: str = Field(max_length=((DOCUMENT_BYTES+2)//3)*4)
+    mime: Literal['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic']
+
+
+def decode(data):
+    return base64.b64decode(data, validate=True)
+
+
+def encode(data):
+    return base64.b64encode(data).decode('ascii')
+
+
+def open_document(body, limit=DOCUMENT_BYTES):
+    raw = decode(body.data)
+    if len(raw)>limit: raise ValueError('Source exceeds byte budget')
+    if body.mime == 'application/pdf':
+        if not raw.startswith(b'%PDF-'):
+            raise ValueError('not PDF')
+        doc = pdf.open(stream=raw, filetype='pdf')
+        if doc.needs_pass or not 1 <= len(doc) <= 200:
+            doc.close()
+            raise ValueError('encrypted PDF or invalid page count')
+        return doc
+    with Image.open(BytesIO(raw)) as src:
+        formats = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP', 'image/heic': 'HEIF'}
+        if src.format != formats[body.mime] or src.width * src.height > Image.MAX_IMAGE_PIXELS:
+            raise ValueError('image too large')
+        img = ImageOps.exif_transpose(src).convert('RGB')
+        rgb = BytesIO()
+        img.save(rgb, 'PNG')
+    with pdf.open(stream=rgb.getvalue(), filetype='png') as src:
+        return pdf.open(stream=src.convert_to_pdf(), filetype='pdf')
+
+
+@app.get('/health')
+def health():
+    return {'ok': True}
+
+
+@app.post('/pdf/render')
+def render(body: Document):
+    output = TemporaryFile()
+    try:
+        with pdf_lock, open_document(body) as doc:
+            output.write(f'{{"page_count":{len(doc)},"pages":['.encode())
+            for i, p in enumerate(doc, 1):
+                longest = max(p.rect.width, p.rect.height)
+                if longest <= 0:
+                    raise ValueError('invalid rectangle')
+                factor = 2400 / longest
+                full = p.get_pixmap(matrix=pdf.Matrix(factor, factor), colorspace=pdf.csRGB, alpha=False)
+                prev = p.get_pixmap(matrix=pdf.Matrix(1600 / longest, 1600 / longest), colorspace=pdf.csRGB, alpha=False)
+                f, v = full.tobytes('jpeg', jpg_quality=87), prev.tobytes('jpeg', jpg_quality=78)
+                if output.tell()+4*((len(f)+2)//3+(len(v)+2)//3)+1024 > RENDER_BYTES:
+                    raise ValueError('render output exceeds limit')
+                if i != 1: output.write(b',')
+                output.write(json.dumps(dict(page=i, width=full.width, height=full.height, rotation=p.rotation,
+                                  matrix=list(p.rotation_matrix * pdf.Matrix(factor, factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
+            output.write(b']}')
+        return stream_file(output)
+    except Exception as e:
+        output.close()
+        raise HTTPException(422, 'cannot render source') from e
+
+
+class Mark(BaseModel):
+    page: int = Field(ge=1, le=200)
+    bbox: tuple[float, float, float, float] | None = None
+    text: str = Field(min_length=1, max_length=150)
+
+
+class Annotated(Document):
+    annotations: list[Mark] = Field(max_length=1000)
+
+
+def clean_pages(src, out):
+    # Keep approved visible appearances, not annotation dictionaries or actions.
+    if len(out)+len(src)>200: raise ValueError('too many merged pages')
+    for p in src:
+        for annot in list(p.annots() or []):
+            if annot.type[1] not in ('Ink', 'FreeText') or annot.flags & (1 | 2 | 32):
+                p.delete_annot(annot)
+                continue
+            for key in set(src.xref_get_keys(annot.xref)).intersection(
+                    ('A', 'AA', 'Dest', 'URI', 'JS', 'FS', 'RichMedia', 'Next', 'PA', 'Popup')):
+                src.xref_set_key(annot.xref, key, 'null')
+    src.bake(annots=True, widgets=False)
+    for p in src:
+        rotation = p.rotation
+        visible = p.rect
+        # show_pdf_page uses the source transformation matrix for the CropBox;
+        # read it unrotated, then explicitly rotate the clipped form into display space.
+        p.set_rotation(0)
+        dest = out.new_page(width=visible.width, height=visible.height)
+        if p.get_contents(): dest.show_pdf_page(dest.rect, src, p.number, rotate=-rotation)
+
+
+def encode_pdf(doc):
+    # Defense in depth for unusual references within imported resource dictionaries.
+    # A broken/unsupported destination fails closed instead of returning the source.
+    denied = ('OpenAction', 'A', 'AA', 'Dest', 'PA', 'JS', 'JavaScript', 'EmbeddedFiles', 'AF', 'EF', 'AcroForm', 'RichMedia', 'XFA', 'URI', 'Annots')
+    for xref in range(1,doc.xref_length()):
+        keys = doc.xref_get_keys(xref)
+        kind = doc.xref_get_key(xref,'Type')[1] if 'Type' in keys else None
+        action = doc.xref_get_key(xref,'S')[1] if 'S' in keys else None
+        if kind in ('/Annot','/Action','/Filespec','/EmbeddedFile') or action in ('/JavaScript','/URI','/Launch','/GoTo','/GoToR','/GoToE','/SubmitForm','/ImportData','/Rendition'):
+            doc.update_object(xref,'<< >>')
+        else:
+            for key in denied:
+                if key in keys: doc.xref_set_key(xref,key,'null')
+    output = TemporaryFile()
+    try:
+        class BoundedWriter:
+            seek = output.seek
+            tell = output.tell
+
+            def write(self, data):
+                if output.tell()+len(data)>PDF_BYTES:
+                    raise ValueError('PDF output exceeds byte budget')
+                return output.write(data)
+
+        doc.save(BoundedWriter(), garbage=4, deflate=True)
+        return stream_file(output, b'{"pdf":"', b'"}', encode_chunks=True)
+    except BaseException:
+        output.close()
+        raise
+
+
+@app.post('/pdf/annotate')
+def annotate(body: Annotated):
+    try:
+        with pdf_lock, open_document(body) as src, pdf.open() as doc:
+            clean_pages(src, doc)
+            font = pdf.Font('cjk')
+            red = (0.85, 0.04, 0.10)
+            glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
+            for mark in body.annotations:
+                p = doc[mark.page-1]
+                lines = glyphs.get(mark.text[0], [])
+                text = mark.text[1:] if lines else mark.text
+                x, y = 12, 24
+                if mark.bbox is not None:
+                    x1, y1, x2, y2 = mark.bbox
+                    if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
+                        raise ValueError('invalid bbox')
+                    x, y = x2*p.rect.width/1000, y1*p.rect.height/1000
+                margin = min(8, p.rect.width/12, p.rect.height/12)
+                symbol_space = 13 if lines else 0
+                unit_width = font.text_length(text, fontsize=1) + symbol_space/12
+                font_height = font.ascender - font.descender
+                size = min(12, (p.rect.width-2*margin)/max(1,unit_width), (p.rect.height-2*margin)/font_height)
+                x = max(margin, min(x, p.rect.width-margin-unit_width*size))
+                y = max(margin+font.ascender*size, min(y, p.rect.height-margin+font.descender*size))
+                for a,b,c,d in lines:
+                    p.draw_line((x+a*size/12,y+b*size/12),(x+c*size/12,y+d*size/12),color=red,width=size/9,overlay=True)
+                if text:
+                    writer = pdf.TextWriter(p.rect)
+                    writer.append((x+symbol_space*size/12,y), text, font=font, fontsize=size)
+                    writer.write_text(p, color=red, overlay=True)
+            doc.subset_fonts()
+            return encode_pdf(doc)
+    except Exception as e:
+        raise HTTPException(422, 'cannot annotate source') from e
+
+
+class Merge(BaseModel):
+    documents: list[str] = Field(min_length=1, max_length=200)
+
+
+class MergeDocument(BaseModel):
+    data: str = Field(max_length=((PDF_BYTES+2)//3)*4)
+    mime: Literal['application/pdf'] = 'application/pdf'
+
+
+@app.post('/pdf/merge')
+def merge(body: Merge):
+    total = sum(len(raw)//4*3 - (2 if raw.endswith('==') else 1 if raw.endswith('=') else 0) for raw in body.documents)
+    if total>PDF_BYTES: raise HTTPException(413, 'PDF merge exceeds byte budget')
+    try:
+        with pdf_lock, pdf.open() as out:
+            for raw in body.documents:
+                with open_document(MergeDocument(data=raw), PDF_BYTES) as src:
+                    clean_pages(src, out)
+            return encode_pdf(out)
+    except Exception as e:
+        raise HTTPException(422, 'cannot merge sources') from e
+
+class Enhancement(BaseModel):
+    data: str = Field(max_length=20_000_000)
+    mode: Literal['remove_red', 'high_contrast', 'grayscale']
+
+
+@app.post('/image/enhance')
+def enhance(body: Enhancement):
+    try:
+        with Image.open(BytesIO(decode(body.data))) as src:
+            if src.width * src.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError('image too large')
+            img = src.convert('RGB')
+            if body.mode == 'remove_red':
+                # Preserve dark handwriting; neutralize only strongly red pixels.
+                r, g, b = img.split()
+                from PIL import ImageChops
+                high = ImageChops.subtract(r, ImageChops.lighter(g,b)).point(lambda x: 255 if x >= 50 else 0)
+                img.paste('white', mask=high)
+            elif body.mode == 'high_contrast':
+                img = ImageOps.autocontrast(ImageOps.grayscale(img), cutoff=1)
+            else:
+                img = ImageOps.grayscale(img)
+            out = BytesIO()
+            img.save(out, format='JPEG', quality=94)
+            return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
+    except Exception as e:
+        raise HTTPException(422, 'cannot enhance image') from e
