@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { prepareUploadPayloads, validateUploadFile } from '@/lib/files';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
@@ -55,6 +55,8 @@ export function BatchesPage() {
   const [quickTitle, setQuickTitle] = useState('');
   const [quickProviderId, setQuickProviderId] = useState('');
   const [quickInstructions, setQuickInstructions] = useState('');
+  /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
+  const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
 
   // 新建任务表单
   const [title, setTitle] = useState('');
@@ -122,34 +124,64 @@ export function BatchesPage() {
     const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setQuickFiles(valid);
     setQuickTitle(`整卷批改 · ${stamp}`);
+    setQuickCreatedBatchId(null);
     setQuickOpen(true);
   };
 
   const quickGradeMutation = useMutation({
     mutationFn: async () => {
       const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}页）`;
-      const createdBatch = await api.createBatch({
-        title: batchTitle,
-        classId: null,
-        paperId: null,
-        providerId: quickProviderId || null,
-        referenceText: '',
-        instructions: quickInstructions.trim(),
-        referenceFiles: [],
-      });
+      // 先完成整组文件预算与 base64 校验，未通过绝不创建空批次
       const payloads = await prepareUploadPayloads(quickFiles);
-      const sub = await api.createSubmission(createdBatch.id, {
+
+      let batchId = quickCreatedBatchId;
+      if (batchId) {
+        // 仅 getBatch 本身确认 404 时才重建批次；其余错误及后续 runSubmission 错误均保留旧 batchId
+        let existing: Awaited<ReturnType<typeof api.getBatch>> | null = null;
+        try {
+          existing = await api.getBatch(batchId);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            batchId = null;
+            setQuickCreatedBatchId(null);
+          } else {
+            throw err;
+          }
+        }
+        if (existing && existing.submissions.length > 0) {
+          const sub = existing.submissions[0];
+          if (sub.status === 'failed') await api.runSubmission(sub.id);
+          return { batchId: existing.id, submissionId: sub.id };
+        }
+      }
+
+      if (!batchId) {
+        const createdBatch = await api.createBatch({
+          title: batchTitle,
+          classId: null,
+          paperId: null,
+          providerId: quickProviderId || null,
+          referenceText: '',
+          instructions: quickInstructions.trim(),
+          referenceFiles: [],
+        });
+        batchId = createdBatch.id;
+        setQuickCreatedBatchId(batchId);
+      }
+
+      const sub = await api.createSubmission(batchId, {
         label: batchTitle,
         studentId: null,
         files: payloads,
       });
-      return { batchId: createdBatch.id, submissionId: sub.id };
+      return { batchId, submissionId: sub.id };
     },
     onSuccess: ({ batchId, submissionId }) => {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       setQuickOpen(false);
       setQuickFiles([]);
       setQuickInstructions('');
+      setQuickCreatedBatchId(null);
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
@@ -601,7 +633,10 @@ export function BatchesPage() {
       <ModalDialog
         open={quickOpen}
         onOpenChange={(open) => {
-          if (!open && !quickGradeMutation.isPending) setQuickFiles([]);
+          if (!open && !quickGradeMutation.isPending) {
+            setQuickFiles([]);
+            setQuickCreatedBatchId(null);
+          }
           setQuickOpen(open);
         }}
         title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
@@ -674,6 +709,7 @@ export function BatchesPage() {
               onClick={() => {
                 setQuickOpen(false);
                 setQuickFiles([]);
+                setQuickCreatedBatchId(null);
               }}
             >
               取消

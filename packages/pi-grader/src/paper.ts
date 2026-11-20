@@ -21,10 +21,10 @@ export function prepareQuestion(q: ExtractedQuestion) {
 
 export async function extractPaper(input: EngineInput) {
   const rows = new Map<string, ReturnType<typeof prepareQuestion>>();
-  const signal = deadline(input.signal);
   const shape = z.toJSONSchema(extractedSchema, { io: 'input' });
 
   for (const pages of windows(input.pages)) {
+    const signal = deadline(input.signal);
     signal.throwIfAborted();
     const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
     await input.progress?.(`正在提取${rangeLabel}`);

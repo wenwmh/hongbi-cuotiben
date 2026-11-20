@@ -19,11 +19,11 @@ export async function indexVector<K extends SearchTable>(
     return tx.put(k, { ...live, embedding: v, updatedAt: now() } as EntityInput<K>);
   });
 }
-export async function indexEmbeddings(db: Repositories, vectorize: Vectorizer) {
+export async function indexEmbeddings(db: Repositories, vectorize: Vectorizer, all = false) {
   const counts = { paperQuestions: 0, mistakes: 0 };
   for (const table of ['paperQuestions', 'mistakes'] as const) {
-    for (const row of await db.list(table, { embedding: null }))
-      if (await indexVector(db, table, row.id, vectorize)) counts[table]++;
+    const rows = all ? await db.list(table) : await db.list(table, { embedding: null });
+    for (const row of rows) if (await indexVector(db, table, row.id, vectorize, all)) counts[table]++;
   }
   return counts;
 }

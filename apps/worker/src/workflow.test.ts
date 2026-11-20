@@ -8,6 +8,7 @@ import {
   RedisEvents,
   LocalEvents,
   Workflow,
+  indexEmbeddings,
   now,
   recoverQueuedJobs,
 } from './index.js';
@@ -254,6 +255,24 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
   await wf.run({ type: 'index_vectors', id: 'p' });
   expect(embed).toHaveBeenCalledOnce();
   expect((await db.get('paperQuestions', q.id))?.embedding).toHaveLength(1536);
+
+  // 直接测试 CLI 调用的 indexEmbeddings：默认跳过已有向量，all=true 时全量重建 paperQuestions 与 mistakes 两表
+  await db.put('mistakes', {
+    id: 'm-vec',
+    ownerId: 'owner',
+    title: 'M',
+    stemLatex: '$y$',
+    normalizedText: 'y',
+    embedding: Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)),
+    createdAt: at,
+    updatedAt: at,
+  });
+  const vecFn = vi.fn(async () => Array.from({ length: 1536 }, (_, i) => (i === 1 ? 1 : 0)));
+  expect(await indexEmbeddings(db, vecFn, false)).toEqual({ paperQuestions: 0, mistakes: 0 });
+  expect(vecFn).not.toHaveBeenCalled();
+  expect(await indexEmbeddings(db, vecFn, true)).toEqual({ paperQuestions: 1, mistakes: 1 });
+  expect(vecFn).toHaveBeenCalledTimes(2);
+  expect((await db.get('mistakes', 'm-vec'))?.embedding?.[1]).toBe(1);
 });
 it('cleans up written page images when a later source file fails to render', async () => {
   const { db, wf, data, at } = await fixture(async () => ({}));

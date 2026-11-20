@@ -132,7 +132,7 @@
 - `GET /health`
 - `POST /auth/login` / `POST /auth/logout` / `GET /me` / `PATCH /me/prefs`（支持 `{ locale?, providerId?: string | null }`）
 - `GET /admin/users` / `POST /admin/users` / `PATCH /admin/users/:id`
-- `GET /providers` / `POST /providers` / `PATCH /providers/:id`（支持 `api` 四协议、`thinking` 6 档推理强度、`embeddingModel?: string | null`）/ `DELETE /providers/:id` / `POST /providers/:id/test`
+- `GET /providers` / `GET /providers/:id` / `POST /providers` / `PATCH /providers/:id`（支持 `api` 四协议、`thinking` 6 档推理强度、`embeddingModel?: string | null`）/ `DELETE /providers/:id` / `POST /providers/:id/test`
 
 ### 5.2 班级管理
 - `GET /classes` / `POST /classes` / `GET /classes/:id/students` / `POST /classes/:id/students`（教师/管理员批量或单个添加花名册学生）

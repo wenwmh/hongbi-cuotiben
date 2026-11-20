@@ -1,18 +1,27 @@
+import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { RouterProvider } from 'react-router-dom';
+import { RouterProvider, MemoryRouter } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
 import { ApiError } from '@/lib/api';
+import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { BatchesPage } from '@/features/batches/BatchesPage';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   listBatches: vi.fn(),
+  createBatch: vi.fn(),
   getBatch: vi.fn(),
   getBatchStats: vi.fn(),
+  listClasses: vi.fn(),
+  listProviders: vi.fn(),
+  listClassStudents: vi.fn(),
+  createSubmission: vi.fn(),
+  runSubmission: vi.fn(),
   getSubmission: vi.fn(),
   patchResult: vi.fn(),
   regradeResult: vi.fn(),
@@ -286,5 +295,169 @@ describe('v3 极简工作台端到端交互测试', () => {
     // 建立向量索引并展示 Top-3 相似题库原题（直接消费 PaperQuestion[] 真实契约）
     fireEvent.click(screen.getByRole('button', { name: /建立向量索引/ }));
     expect(await screen.findByText(/最相似 #1/)).toBeInTheDocument();
+  });
+
+  it('FileThumbStrip 在 StrictMode 下成对创建与撤销 ObjectURL 且渲染有效图片地址', () => {
+    const created: string[] = [];
+    const revoked: string[] = [];
+    let seq = 1;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => {
+      const u = `blob:test-${seq++}`;
+      created.push(u);
+      return u;
+    });
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revoked.push(u);
+    });
+    try {
+      const f1 = new File([new Uint8Array([137, 80, 78, 71])], 'p1.png', { type: 'image/png' });
+      const { unmount } = render(
+        <StrictMode>
+          <FileThumbStrip files={[f1]} onMove={() => {}} />
+        </StrictMode>,
+      );
+      const img = screen.getByAltText('第 1 页') as HTMLImageElement;
+      expect(img.src).toMatch(/^blob:test-/);
+      // 当前显示中的 URL 绝不能在已撤销列表中
+      expect(revoked).not.toContain(img.src);
+      unmount();
+      // 卸载后所有创建的 URL 100% 配对释放
+      expect(revoked).toEqual(created);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('班级模式强制合卷发现不同学生文件名时必须冲突阻断，不自动绑定到首文件学生', async () => {
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatchDetail,
+      classId: 'cls1',
+      submissions: [],
+    });
+    mockApi.listClassStudents.mockResolvedValue([
+      { id: 'stu_a', username: 'alice', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+      { id: 'stu_b', username: 'bob', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+
+    const { container } = renderAt('/batches/b1');
+    expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.listClassStudents).toHaveBeenCalledWith('cls1'));
+
+    const inputs = container.querySelectorAll('input[type="file"]');
+    const singleInput = inputs[0] as HTMLInputElement;
+    const fAlice = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'alice.jpg', { type: 'image/jpeg' });
+    const fBob = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'bob.jpg', { type: 'image/jpeg' });
+    fireEvent.change(singleInput, { target: { files: [fAlice, fBob] } });
+
+    expect(await screen.findByText(/包含不同学生的文件（alice、bob）/)).toBeInTheDocument();
+    const confirmBtn = screen.getByRole('button', { name: /确认上传并自动批改/ }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+  });
+
+  it('多轮上传失败后经合并-调序-拆分-剔除 A-仅重传 B 成功，失败池精确保留 A 且不残留 B', async () => {
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatchDetail,
+      classId: null,
+      submissions: [],
+    });
+    // 第一轮 A、B 均失败；第二轮仅上传 B 成功
+    mockApi.createSubmission
+      .mockRejectedValueOnce(new Error('429 限流 A'))
+      .mockRejectedValueOnce(new Error('429 限流 B'))
+      .mockResolvedValueOnce(sampleBatchDetail.submissions[0]);
+
+    const { container } = renderAt('/batches/b1');
+    expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+
+    const inputs = container.querySelectorAll('input[type="file"]');
+    const multiInput = inputs[1] as HTMLInputElement;
+    const fA = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'paperA.jpg', { type: 'image/jpeg' });
+    const fB = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'paperB.jpg', { type: 'image/jpeg' });
+    fireEvent.change(multiInput, { target: { files: [fA, fB] } });
+
+    // 第一轮提交 A 和 B，双双失败
+    fireEvent.click(await screen.findByRole('button', { name: /确认上传并自动批改（2 份）/ }));
+    expect(await screen.findByRole('button', { name: /重试失败项（2）/ })).toBeInTheDocument();
+
+    // 重试 -> 合并 -> 调序 (B 在前, A 在后) -> 拆分 -> 移除 A -> 仅提交 B 成功
+    fireEvent.click(screen.getByRole('button', { name: /重试失败项（2）/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '合并为 1 份整卷' }));
+    const moveRightBtns = await screen.findAllByTitle('往后移一页');
+    fireEvent.click(moveRightBtns[0]); // 把第 1 页 A 移到后面 -> [B, A]
+    fireEvent.click(screen.getByRole('button', { name: '逐文件拆分' }));
+    const removeBtns = screen.getAllByRole('button', { name: '移除' });
+    fireEvent.click(removeBtns[1]); // 移除第 2 行（paperA.jpg）
+    fireEvent.click(screen.getByRole('button', { name: /确认上传并自动批改（1 份）/ }));
+
+    await waitFor(() => {
+      expect(mockApi.createSubmission).toHaveBeenCalledTimes(3);
+      expect(mockApi.createSubmission.mock.calls[2][1].label).toBe('paperB');
+    });
+    // 剩余失败池必须只剩 1 份且是 paperA
+    const retryRemainingBtn = await screen.findByRole('button', { name: /重试失败项（1）/ });
+    fireEvent.click(retryRemainingBtn);
+    expect(await screen.findByText('paperA.jpg')).toBeInTheDocument();
+    expect(screen.queryByText('paperB.jpg')).not.toBeInTheDocument();
+  });
+
+  it('快速整卷直批第二步失败后重试若 getBatch 遇临时 500 异常，保留旧 batchId 且绝不新建空批次', async () => {
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    mockApi.listPapers.mockResolvedValue([]);
+    mockApi.listProviders.mockResolvedValue([]);
+    mockApi.createBatch.mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-quick-1', classId: null });
+    mockApi.createSubmission
+      .mockRejectedValueOnce(new ApiError(503, '队列暂不可用'))
+      .mockResolvedValueOnce({ ...sampleBatchDetail.submissions[0], id: 's-quick-1', batchId: 'b-quick-1' });
+    // 第一次重试 getBatch 临时 500；第二次重试查到 failed 答卷但 runSubmission 报 404（绝不能误清空 batchId 重建空批！）；第三次恢复返回空列表提交成功
+    mockApi.getBatch
+      .mockRejectedValueOnce(new ApiError(500, '网络瞬断'))
+      .mockResolvedValueOnce({
+        ...sampleBatchDetail,
+        id: 'b-quick-1',
+        classId: null,
+        submissions: [{ ...sampleBatchDetail.submissions[0], id: 's-gone', status: 'failed' }],
+      })
+      .mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-quick-1', classId: null, submissions: [] });
+    mockApi.runSubmission.mockRejectedValueOnce(new ApiError(404, '答卷已被删除'));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={client}>
+          <BatchesPage />
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'exam.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [f1] } });
+
+    const submitBtn = await screen.findByRole('button', { name: /立即整卷批改/ });
+    // 第 1 次点击：createBatch 成功，createSubmission 503 失败
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+
+    // 第 2 次点击（重试）：getBatch 500 临时错误 -> 绝不能调用 createBatch 新建空批次
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.getBatch).toHaveBeenCalledWith('b-quick-1'));
+    expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
+
+    // 第 3 次点击（重试）：getBatch 命中失败答卷但 runSubmission 报 404 -> 仍保留 b-quick-1，绝不重建批次
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.runSubmission).toHaveBeenCalledWith('s-gone'));
+    expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
+
+    // 第 4 次点击（恢复重试）：复用 b-quick-1 提交成功，全程 createBatch 仍只调了 1 次
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(2));
+    expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.createSubmission.mock.calls[1][0]).toBe('b-quick-1');
   });
 });

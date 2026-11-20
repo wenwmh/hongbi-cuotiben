@@ -11,7 +11,7 @@ import {
   sessionId,
   verifyPassword,
 } from '@hongbi/grading-core';
-import { EmbeddingConfigurationError, connectionTest } from '@hongbi/pi-grader';
+import { EmbeddingConfigurationError, ProviderRequestError, connectionTest } from '@hongbi/pi-grader';
 import {
   id,
   login,
@@ -52,6 +52,8 @@ export async function buildApi(opts: ApiOptions) {
     if (e instanceof HttpError) return reply.code(e.statusCode).send({ error: e.message });
     if (e instanceof EmbeddingConfigurationError || e instanceof ModelConfigurationError)
       return reply.code(409).send({ error: e.message });
+    if (e instanceof ProviderRequestError)
+      return reply.code(e.status === 429 ? 429 : 502).send({ error: e.message });
     if (e instanceof Conflict) return reply.code(409).send({ error: e.message });
     if (e instanceof z.ZodError || err.validation) return reply.code(400).send({ error: '数据校验失败' });
     if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: '请求无效' });

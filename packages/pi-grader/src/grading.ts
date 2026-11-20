@@ -170,8 +170,8 @@ export type GradedQuestion = Awaited<ReturnType<typeof gradeWindow>>[number];
 
 export async function gradeWindows(input: GradingInput) {
   const unique = new Map<string, GradedQuestion>();
-  const signal = deadline(input.signal);
   for (const pages of windows(input.pages)) {
+    const signal = deadline(input.signal);
     signal.throwIfAborted();
     for (const r of await gradeWindow(input, pages, signal)) {
       const key = normalizeQuestionNo(r.questionNo);
@@ -252,7 +252,6 @@ export async function regradeSingleQuestion(
   input: GradingInput,
   target: { questionNo: string; page: number; pageKnown?: boolean },
 ) {
-  const signal = deadline(input.signal);
   const targetKey = normalizeQuestionNo(target.questionNo);
   const targetBare = stripQuestionDecor(target.questionNo);
   const standard = matchStandard(target.questionNo, input.questions);
@@ -271,6 +270,7 @@ export async function regradeSingleQuestion(
 
   if (target.pageKnown === false) {
     for (const chunk of windows(input.pages)) {
+      const signal = deadline(input.signal);
       signal.throwIfAborted();
       const rows = await gradeWindow(input, chunk, signal, target.questionNo, true);
       const hit = pickTarget(rows);
@@ -281,6 +281,7 @@ export async function regradeSingleQuestion(
 
   const pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
   if (!pages.length) throw new Error('原卷页不存在');
+  const signal = deadline(input.signal);
   const rows = await gradeWindow(input, pages, signal, target.questionNo, false);
   const hit = pickTarget(rows);
   if (!hit) throw new Error('模型重批未返回目标题号');

@@ -10,6 +10,8 @@ import {
   paperTex,
   paperMarkdown,
   modelClient,
+  connectionTest,
+  ProviderRequestError,
   embedText,
   windows,
   extractJsonFallback,
@@ -483,7 +485,8 @@ it('runs Google Generative AI via production modelClient with safeFetch, systemI
 });
 
 it('surfaces upstream provider errors and gracefully wraps up via soft tool cutoff with 32K maxTokens', async () => {
-  // 1. 上游报错必须透传真实 errorMessage，不能黑盒报「模型未提交结果且未返回文本」
+  // 1. 上游报错必须透传脱敏后的原因并彻底抹除 API Key，绝不泄露共享 provider 凭据
+  const secretKey = 'sk-super-secret-shared-key-998877';
   const errStream: PiStreamFn = (model) => {
     const stream = createAssistantMessageEventStream();
     queueMicrotask(() => {
@@ -502,22 +505,23 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
         stopReason: 'error' as const,
-        errorMessage: 'upstream_rate_limited_429',
+        errorMessage: `HTTP 401 Invalid key Bearer ${secretKey} rejected`,
         timestamp: Date.now(),
       };
       stream.push({ type: 'error', reason: 'error', error: msg });
     });
     return stream;
   };
-  await expect(
-    gradeSubmission({
+  let caughtErr: (Error & { status?: number }) | undefined;
+  try {
+    await gradeSubmission({
       pages: pages(1),
       ask: modelClient(
         {
           baseUrl: 'https://example.test/v1',
           provider: 'p',
           model: 'deepseek-flash',
-          key: 'k',
+          key: secretKey,
           admin: true,
           api: 'openai-responses',
           thinking: 'xhigh',
@@ -526,10 +530,160 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
         },
         errStream,
       ),
-    }),
-  ).rejects.toThrow('upstream_rate_limited_429');
+    });
+  } catch (e) {
+    caughtErr = e as Error & { status?: number };
+  }
+  expect(caughtErr).toBeInstanceOf(Error);
+  expect(caughtErr!.message).not.toContain(secretKey);
+  expect(caughtErr!.message).not.toContain(secretKey.slice(0, 8));
+  expect(caughtErr!.message).toContain('401');
+  expect(caughtErr!.status).toBe(401);
 
-  // 2. 连续多轮调用工具超过 8 轮也不会被硬斩首，且到达软上限会收到收口指示并顺利 submit_result
+  // 2. 尊重内置目录模型能力：gpt-4o 上限 16384，gpt-5 的 xhigh 安全映射为 high
+  let gpt4oMax = 0;
+  await gradeSubmission({
+    pages: pages(1),
+    ask: modelClient(
+      {
+        baseUrl: 'https://example.test/v1',
+        provider: 'p',
+        model: 'gpt-4o',
+        key: 'k',
+        admin: true,
+        api: 'openai-completions',
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      (model, _ctx, options) => {
+        gpt4oMax = options?.maxTokens ?? 0;
+        const s = createAssistantMessageEventStream();
+        queueMicrotask(() =>
+          s.push({
+            type: 'done',
+            reason: 'toolUse',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { results: [row(1)] } }],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'toolUse',
+              timestamp: Date.now(),
+            },
+          }),
+        );
+        return s;
+      },
+    ),
+  });
+  expect(gpt4oMax).toBe(16384);
+
+  let gpt5Reasoning: string | undefined;
+  await gradeSubmission({
+    pages: pages(1),
+    ask: modelClient(
+      {
+        baseUrl: 'https://example.test/v1',
+        provider: 'p',
+        model: 'gpt-5',
+        key: 'k',
+        admin: true,
+        api: 'openai-responses',
+        thinking: 'xhigh',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      (model, _ctx, options) => {
+        gpt5Reasoning = options?.reasoning;
+        const s = createAssistantMessageEventStream();
+        queueMicrotask(() =>
+          s.push({
+            type: 'done',
+            reason: 'toolUse',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { results: [row(1)] } }],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'toolUse',
+              timestamp: Date.now(),
+            },
+          }),
+        );
+        return s;
+      },
+    ),
+  });
+  expect(gpt5Reasoning).toBe('high');
+
+  // 2.5. 官方 DeepSeek 的 deepseek-v4-pro 必须命中 deepseek 官方目录（而非 azure），不支持 low 时自动映射到 high
+  let deepseekProReasoning: string | undefined;
+  await gradeSubmission({
+    pages: pages(1),
+    ask: modelClient(
+      {
+        baseUrl: 'https://api.deepseek.com/v1',
+        provider: 'p',
+        model: 'deepseek-v4-pro',
+        key: 'k',
+        admin: true,
+        api: 'openai-completions',
+        thinking: 'low',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      (model, _ctx, options) => {
+        deepseekProReasoning = options?.reasoning;
+        const s = createAssistantMessageEventStream();
+        queueMicrotask(() =>
+          s.push({
+            type: 'done',
+            reason: 'toolUse',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { results: [row(1)] } }],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'toolUse',
+              timestamp: Date.now(),
+            },
+          }),
+        );
+        return s;
+      },
+    ),
+  });
+  expect(deepseekProReasoning).toBe('high');
+
+  // 3. 连续多轮调用工具超过 8 轮也不会被硬斩首，且到达软上限会收到收口指示并顺利 submit_result
   let callTurn = 0;
   let seenMaxTokens = 0;
   let seenReasoning: string | undefined;
@@ -577,7 +731,7 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
       {
         baseUrl: 'https://example.test/v1',
         provider: 'p',
-        model: 'deepseek-flash',
+        model: 'custom-reasoning-model',
         key: 'k',
         admin: true,
         api: 'openai-responses',
@@ -600,4 +754,229 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
   expect(callTurn).toBeGreaterThan(8);
   expect(sawWrapUpHint).toBe(true);
   expect(res).toHaveLength(1);
+});
+
+it('handles Google MAX_TOKENS truncation, thinkingBudget=0 when off, and merges parallel tool responses into one user turn', async () => {
+  const payloads: Array<Record<string, unknown>> = [];
+  let mode: 'parallel' | 'truncate' = 'parallel';
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    payloads.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    if (mode === 'truncate') {
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: '{"results":[' }] }, finishReason: 'MAX_TOKENS' }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 32768, totalTokenCount: 32778 },
+        })}\n\n`,
+      );
+      res.end();
+      return;
+    }
+    if (payloads.length === 1) {
+      // 同轮并行 2 次工具调用
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { name: 'verify_math', args: { student_latex: 'x', reference_latex: 'x' } } },
+                  { functionCall: { name: 'verify_math', args: { student_latex: '2', reference_latex: '2' } } },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        })}\n\n`,
+      );
+    } else {
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ functionCall: { name: 'submit_result', args: { results: [row(1)] } } }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        })}\n\n`,
+      );
+    }
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('missing port');
+
+  try {
+    const baseCfg: ModelConfig = {
+      baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+      key: 'goog-secret',
+      admin: true,
+      api: 'google-generative-ai',
+      thinking: 'off',
+      inputCost: 0,
+      outputCost: 0,
+    };
+
+    // 1. thinking: 'off' 显式发送 thinkingBudget: 0；并行 2 个 toolResult 合并在单个 user turn 里
+    const out = await gradeSubmission({
+      pages: pages(1),
+      ask: modelClient(baseCfg),
+      tools: {
+        readPage: async () => Buffer.alloc(0),
+        py: {
+          equivalence: async () => ({ equivalent: true, simplified_student: 'x', simplified_reference: 'x' }),
+          sympy: async () => ({ stdout: '', values: {} }),
+        },
+      },
+    });
+    expect(out).toHaveLength(1);
+    expect(payloads).toHaveLength(2);
+    expect(payloads[0].generationConfig).toMatchObject({
+      thinkingConfig: { thinkingBudget: 0 },
+    });
+    const turn2Contents = payloads[1].contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+    const fnRespTurns = turn2Contents.filter((c) => c.role === 'user' && c.parts.some((p) => 'functionResponse' in p));
+    expect(fnRespTurns).toHaveLength(1);
+    expect(fnRespTurns[0].parts.filter((p) => 'functionResponse' in p)).toHaveLength(2);
+
+    // 2. finishReason: "MAX_TOKENS" 即使同包带 submit_result 也必须先按截断报错，绝不当成成功
+    mode = 'truncate';
+    await expect(gradeSubmission({ pages: pages(1), ask: modelClient(baseCfg) })).rejects.toThrow('截断');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+it('sanitizes real OpenAI Responses 401/429 errors without leaking body/key and rejects Google MAX_TOKENS/missing-finishReason toolCall', async () => {
+  let statusToReturn = 401;
+  let googleFinishReason: string | undefined = 'MAX_TOKENS';
+  const shortKey = 'k99';
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+      // drain
+    }
+    if (req.url?.includes('streamGenerateContent')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ functionCall: { name: 'submit_result', args: { ok: true } } }],
+              },
+              ...(googleFinishReason ? { finishReason: googleFinishReason } : {}),
+            },
+          ],
+        })}\n\n`,
+      );
+      res.end();
+      return;
+    }
+    res.writeHead(statusToReturn, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        error: {
+          message: `raw-upstream-secret-body key=${shortKey} leaked`,
+          type: 'auth_error',
+        },
+      }),
+    );
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('missing port');
+
+  try {
+    // 1. 真实 openai-responses 遇到 HTTP 401：status=401，固定安全摘要不含原文也不含短密钥
+    statusToReturn = 401;
+    let err401: unknown;
+    try {
+      await connectionTest({
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        provider: 'p',
+        model: 'custom-model',
+        key: shortKey,
+        admin: true,
+        api: 'openai-responses',
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      });
+    } catch (e) {
+      err401 = e;
+    }
+    expect(err401).toBeInstanceOf(ProviderRequestError);
+    expect((err401 as ProviderRequestError).status).toBe(401);
+    expect((err401 as ProviderRequestError).message).not.toContain('raw-upstream-secret-body');
+    expect((err401 as ProviderRequestError).message).not.toContain(shortKey);
+
+    // 2. 真实 openai-responses 遇到 HTTP 429：status=429（API 路由可正确返回 429 而非 502）
+    statusToReturn = 429;
+    let err429: unknown;
+    try {
+      await connectionTest({
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        provider: 'p',
+        model: 'custom-model',
+        key: shortKey,
+        admin: true,
+        api: 'openai-responses',
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      });
+    } catch (e) {
+      err429 = e;
+    }
+    expect(err429).toBeInstanceOf(ProviderRequestError);
+    expect((err429 as ProviderRequestError).status).toBe(429);
+    expect((err429 as ProviderRequestError).message).not.toContain('raw-upstream-secret-body');
+    expect((err429 as ProviderRequestError).message).not.toContain(shortKey);
+
+    // 3. Google 同时返回 submit_result 与 MAX_TOKENS：绝不能返回成功，必须按截断报错
+    googleFinishReason = 'MAX_TOKENS';
+    await expect(
+      connectionTest({
+        baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+        provider: 'google',
+        model: 'gemini-2.5-flash',
+        key: 'goog-secret',
+        admin: true,
+        api: 'google-generative-ai',
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      }),
+    ).rejects.toThrow('截断');
+
+    // 4. Google 流提前断开（缺少 finishReason）即使带 submit_result 也绝不执行工具
+    googleFinishReason = undefined;
+    await expect(
+      connectionTest({
+        baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+        provider: 'google',
+        model: 'gemini-2.5-flash',
+        key: 'goog-secret',
+        admin: true,
+        api: 'google-generative-ai',
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      }),
+    ).rejects.toThrow('缺少 finishReason');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
 });

@@ -24,7 +24,7 @@ const app = await buildApi({
   dispatcher,
   box,
   secureCookie: process.env.COOKIE_SECURE !== 'false',
-  origin: process.env.PUBLIC_ORIGIN,
+  origin: process.env.PUBLIC_ORIGIN?.trim() || undefined,
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   logger: true,
 });
