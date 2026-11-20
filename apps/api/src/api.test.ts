@@ -1,199 +1,396 @@
-import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
-import { MemoryRepositories, PgRepositories } from '@hongbi/db';
-import { hashPassword, LocalFsStorageAdapter, PyToolsClient, SecretBox, reviewGrade, verifyPassword } from '@hongbi/grading-core';
-import { blindReadLock, gradeResult, question } from '@hongbi/schema';
-import { BullDispatcher, bullWorker, InProcessWorkflowRunner, LocalEvents, modelFor, now, RedisEvents, RedisLimits, Workflow } from '@hongbi/worker';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { MemoryRepositories } from '@hongbi/db';
+import { hashPassword, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
+import { LocalEvents, Workflow, now } from '@hongbi/worker';
+import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
-
-const jpg=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9WQAAAAASUVORK5CYII=','base64');
-const pw='synthetic-password', secret='synthetic-provider-key', standard=question.parse({id:'q1',no:'1',kind:'choice',stem:'Synthetic question',referenceAnswer:'A',maxScore:2,rubric:[{id:'r',description:'Observed answer',max:2}]});
-const lock=blindReadLock.parse({answer_kind:'text',transcript:'B',legibility:'clear',answer_page:1,answer_bbox:[0,0,100,100],checked_pages:[1],uncertainties:[]});
-const grade=gradeResult.parse({verdict:'wrong',earned_score:0,max_score:2,rubric_breakdown:[{item_id:'r',earned:0,max:2,evidence:'Observed B'}],explanation:'Expected A',hint:'',knowledge_points:[],review_needed:false,confidence:1});
-
-it('runs authenticated teacher/student grading, review and exports with real HTTP SSE',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'hongbi-api-test-')),storage=new LocalFsStorageAdapter(root);
-  const pg=process.env.TEST_DATABASE_URL?new PgRepositories(process.env.TEST_DATABASE_URL):undefined;
-  const redisUrl=process.env.TEST_REDIS_URL,queue='hongbi-api-test-'+randomUUID();
-  const redisEvents=redisUrl?new RedisEvents(redisUrl):undefined,limiter=redisUrl?new RedisLimits(redisUrl):undefined;
-  const db=pg??new MemoryRepositories(),box=new SecretBox('a3'.repeat(32)),events=redisEvents??new LocalEvents(),providerCalls:{url:string;json:string;authorization?:string}[]=[];
-  const providerHttp=createServer(async(req,res)=>{
-    const chunks:Buffer[]=[];for await(const x of req)chunks.push(x);
-    const json=Buffer.concat(chunks).toString(),body=JSON.parse(json);providerCalls.push({url:req.url!,json,authorization:req.headers.authorization});
-    const name=body.tools?.[0]?.function?.name;
-    const result=name==='submit_test'?{ok:true}:name==='submit_similar'?{question:'Another synthetic question'}:name==='select_hint'?{strategy:'sign'}:name==='submit_template'?{title:'Synthetic',questions:[standard]}:{ok:true};
-    res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify(req.url?.endsWith('/embeddings')?{data:[{embedding:[1,...Array(1535).fill(0)]}]}:{choices:[{message:{tool_calls:[{function:{name,arguments:JSON.stringify(result)}}]}}],usage:{prompt_tokens:12,completion_tokens:6}}));
+import { parseTrustProxy } from './context.js';
+async function fixture() {
+  const db = new MemoryRepositories(),
+    at = now(),
+    storage = new Map<string, Buffer>(),
+    jobs: Job[] = [],
+    events = new LocalEvents(),
+    py = new PyToolsClient('http://unused');
+  const wf = new Workflow({
+    db,
+    py,
+    events,
+    storage: {
+      get: async (key) => storage.get(key)!,
+      put: async (k, v) => {
+        storage.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        storage.delete(k);
+      },
+    },
+    resolveModel: async () => ({
+      provider: 'stub',
+      model: 'stub',
+      key: 'unused',
+      baseUrl: 'https://test.invalid',
+      api: 'openai-completions',
+      admin: false,
+      inputCost: 0,
+      outputCost: 0,
+      embeddingModel: 'stub',
+    }),
+    embed: async () => [1, ...Array(1535).fill(0)],
   });
-  await new Promise<void>(r=>providerHttp.listen(0,'127.0.0.1',r));const providerAddress=providerHttp.address();if(!providerAddress||typeof providerAddress==='string')throw new Error('No provider port');
-  const py=new PyToolsClient(process.env.TEST_PY_URL??'http://127.0.0.1:1');
-  if(!process.env.TEST_PY_URL){
-    vi.spyOn(py,'render').mockResolvedValue({page_count:1,pages:[{page:1,width:1,height:1,rotation:0,matrix:[1,0,0,1,0,0],full:jpg.toString('base64'),preview:jpg.toString('base64')}]});
-    vi.spyOn(py,'annotate').mockResolvedValue(Buffer.from('%PDF-synthetic'));
+  const app = await buildApi({
+    workflow: wf,
+    dispatcher: {
+      enqueue: async (j) => {
+        jobs.push(j);
+      },
+    },
+    box: new SecretBox('aa'.repeat(32)),
+    origin: 'https://tiji.test',
+  });
+  const pass = randomUUID();
+  await db.put('users', {
+    id: 'owner',
+    username: 'owner',
+    role: 'admin',
+    passwordHash: await hashPassword(pass),
+    prefs: {},
+    createdAt: at,
+  });
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/v2/auth/login',
+    headers: { origin: 'https://tiji.test' },
+    payload: { username: 'owner', password: pass },
+  });
+  expect(login.statusCode).toBe(200);
+  expect(login.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
+  const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://tiji.test' };
+  const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
+    app.inject({ method, url: '/api/v2' + path, headers, payload });
+  return { db, app, request, headers, jobs, wf, events, at, storage, py };
+}
+let f: Awaited<ReturnType<typeof fixture>>;
+beforeEach(async () => {
+  f = await fixture();
+});
+afterEach(async () => {
+  await f.app.close();
+});
+const file = {
+  name: 'fixture.pdf',
+  mime: 'application/pdf',
+  data: Buffer.from('%PDF-synthetic').toString('base64'),
+};
+it('uploads once; handles late paper binding, human overrides, independent regrade and hybrid matching', async () => {
+  const { db, request, at, jobs } = f;
+  const bid = (await request('POST', '/batches', { title: '示例' })).json().id;
+  expect(
+    (
+      await request('POST', `/batches/${bid}/submissions`, {
+        label: 'wrong mime',
+        files: [{ ...file, mime: 'image/png' }],
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(jobs).toHaveLength(0);
+  const uploaded = await request('POST', `/batches/${bid}/submissions`, { label: '答卷 A', files: [file] });
+  expect(uploaded.statusCode).toBe(201);
+  const sid = uploaded.json().id;
+  expect(uploaded.json().status).toBe('queued');
+  expect(jobs[0]).toEqual({ type: 'grade_submission', id: sid });
+  expect((await request('GET', '/batches')).json()[0].counts).toEqual({
+    total: 1,
+    running: 1,
+    done: 0,
+    failed: 0,
+    needsReview: 0,
+  });
+  const s = (await db.get('submissions', sid))!;
+  await db.put('submissions', { ...s, status: 'done', pageCount: 1, exportKey: 'prior.pdf' });
+  await db.put('questionResults', {
+    id: 'r',
+    submissionId: sid,
+    questionNo: '１９ （１）',
+    orderIndex: 0,
+    status: 'needs_review',
+    verdict: 'partial',
+    score: 1,
+    maxScore: 4,
+    wrongExcerptLatex: '摘录',
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    id: 'r2',
+    submissionId: sid,
+    questionNo: '2',
+    orderIndex: 1,
+    status: 'ok',
+    verdict: 'correct',
+    score: 4,
+    maxScore: 4,
+    updatedAt: at,
+  });
+  await request('PATCH', '/results/r', { score: 1.5 });
+  expect(await db.get('submissions', sid)).toMatchObject({
+    totalScore: 5.5,
+    exportKey: null,
+    needsReviewCount: 0,
+  });
+  expect((await db.list('mistakes'))[0].stemLatex).toBe('摘录');
+  const p = (await request('POST', '/papers', { title: '原卷', sourceFiles: [file] })).json();
+  expect(jobs[1].type).toBe('extract_paper');
+  await db.put('papers', { ...p, status: 'done' });
+  const created = await request('POST', `/papers/${p.id}/questions`, {
+    no: '19(1)',
+    stemLatex: '高保真题干',
+    maxScore: 4,
+    figureSvg: '<svg><path onclick="bad"/><script>bad</script></svg>',
+  });
+  expect(created.statusCode).toBe(201);
+  const q = created.json();
+  expect(q.figureSvg).not.toContain('bad');
+  await db.put('paperQuestions', { ...q, embedding: [1, ...Array(1535).fill(0)] });
+  expect((await request('POST', `/batches/${bid}/link-paper`, { paperId: p.id })).json().matched).toBe(1);
+  const [m] = await db.list('mistakes');
+  expect(m).toMatchObject({ stemLatex: q.stemLatex, figureSvg: q.figureSvg, paperQuestionId: q.id });
+  expect((await db.get('questionResults', 'r'))?.paperQuestionId).toBe(q.id);
+  const candidates = (await request('POST', `/mistakes/${m.id}/index`)).json().candidates;
+  expect(candidates.map((c: { id: string }) => c.id)).toEqual([q.id]);
+  expect((await request('POST', '/questions/search', { q: '高保真', mode: 'hybrid' })).json()[0].id).toBe(
+    q.id,
+  );
+  expect((await request('POST', '/results/r/regrade')).statusCode).toBe(202);
+  expect((await db.get('submissions', sid))?.status).toBe('done');
+  expect((await db.get('questionResults', 'r'))?.status).toBe('regrading');
+  expect((await request('PATCH', '/results/r2', { score: 2 })).statusCode).toBe(200);
+  expect((await request('PATCH', '/results/r', { score: 3 })).statusCode).toBe(409);
+  await f.wf.failRegrade('r');
+  await request('POST', '/mistakes', { title: '手动', stemLatex: '高保真题干' });
+  await request('PATCH', '/results/r', { verdict: 'correct' });
+  expect(await db.get('mistakes', m.id)).toBeUndefined();
+  expect((await db.list('mistakes')).some((m) => m.title === '手动')).toBe(true);
+  expect((await request('GET', `/submissions/${sid}`)).json().results[0].paperQuestion.id).toBe(q.id);
+  expect((await request('GET', `/batches/${bid}/stats`)).json()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ questionNo: '１９ （１）', averageScore: 4, errorRate: 0 }),
+    ]),
+  );
+});
+it('cannot confirm a review result without a score and a definite verdict', async () => {
+  const { request, db, at } = f;
+  const b = (await request('POST', '/batches', { title: 'B' })).json();
+  const s = (
+    await request('POST', '/batches/' + b.id + '/submissions', { label: 'S', files: [file] })
+  ).json();
+  await db.put('submissions', { ...s, status: 'done' });
+  const r = await db.put('questionResults', {
+    id: 'r',
+    submissionId: s.id,
+    questionNo: '1',
+    orderIndex: 0,
+    score: null,
+    maxScore: 5,
+    verdict: 'review',
+    status: 'needs_review',
+    updatedAt: at,
+  });
+  for (const patch of [
+    { status: 'ok' },
+    { verdict: 'partial' },
+    { score: 3, verdict: 'review', status: 'ok' },
+  ]) {
+    const response = await request('PATCH', '/results/r', patch);
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain('请先给出有效得分与明确判定后再确认');
+    expect(await db.get('questionResults', 'r')).toEqual(r);
   }
-  const workflow=new Workflow({db,storage,events,py,limiter,resolveModel:b=>modelFor(db,box,b.ownerId,b.providerId),layout:async()=>({items:[{questionId:'q1',no:'1',regions:[{page:1,bbox:[0,0,1000,1000]}]}]}),executor:{grade:async i=>({grade:reviewGrade('Synthetic uncertainty',2),lock,trace:{id:randomUUID(),attempt_id:i.attemptId,tier:'tier3_pi_agent',model:i.config.model,provider:i.config.provider,thinking_level:'off',duration_ms:25,token_usage:{input:3,output:2,reasoning:0,cost_usd:0},tool_calls:[],final_status:'review',final_verdict:'review'}})}});
-  const runner=new InProcessWorkflowRunner(workflow), dispatcher=redisUrl?new BullDispatcher(redisUrl,queue):undefined;
-  const worker=redisUrl&&limiter?bullWorker(redisUrl,workflow,limiter,2,queue):undefined;
-  let blockHash='',entered!:()=>void,release!:()=>void;
-  const started=new Promise<void>(r=>{entered=r;}),unblock=new Promise<void>(r=>{release=r;});
-  const app=await buildApi({workflow,dispatcher:dispatcher??runner,box,passwordVerifier:async(pass,hash)=>{if(hash===blockHash){entered();await unblock;}return verifyPassword(pass,hash);}});
-  async function waitForSubmission(id:string,status:string){
-    await runner.drain();
-    await vi.waitFor(async()=>expect((await db.get('submissions',id))?.status).toBe(status),{timeout:6000});
+  expect((await request('PATCH', '/results/r', { score: 3, status: 'ok' })).json()).toMatchObject({
+    score: 3,
+    verdict: 'partial',
+    status: 'ok',
+  });
+});
+it('deletes every rendered page after a missing model fails grading or extraction', async () => {
+  const { request, py, wf, db, storage } = f;
+  vi.spyOn(py, 'render').mockResolvedValue({
+    page_count: 2,
+    pages: [1, 2].map((page) => ({
+      page,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      matrix: [1, 0, 0, 1, 0, 0],
+      preview: 'aW1n',
+      full: 'aW1n',
+    })),
+  });
+  vi.spyOn(wf.deps, 'resolveModel').mockResolvedValue(undefined);
+  const b = (await request('POST', '/batches', { title: 'B' })).json();
+  const s = (
+    await request('POST', '/batches/' + b.id + '/submissions', { label: 'S', files: [file] })
+  ).json();
+  const p = (await request('POST', '/papers', { title: 'P', sourceFiles: [file] })).json();
+  for (const [id, type, entity, job] of [
+    [s.id, 'submission', 'submissions', 'grade_submission'],
+    [p.id, 'paper', 'papers', 'extract_paper'],
+  ] as const) {
+    await expect(wf.run({ type: job, id })).rejects.toThrow('模型接口');
+    expect(await db.get(entity, id)).toMatchObject({ status: 'failed', pageCount: 2 });
+    for (const n of [1, 2])
+      for (const r of ['preview', 'full'] as const) expect(storage.has(pageKey(type, id, n, r))).toBe(true);
+    expect((await request('DELETE', '/' + entity + '/' + id)).statusCode).toBe(204);
   }
-  const base='/api/v2',tag=randomUUID().slice(0,8),adminName='admin-'+tag,teacherName='teacher-'+tag,studentName='student-'+tag,outsiderName='outside-'+tag;
-  const call=async(method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,status:number,auth?:string,payload?:object)=>{
-    const res=await app.inject({method,url:base+path,headers:auth?{cookie:auth}:undefined,payload});
-    expect(res.statusCode,`${method} ${path}: ${res.headers['content-type']?.includes('json')?res.body:''}`).toBe(status);return res;
-  };
-  async function login(username:string){const r=await call('POST','/auth/login',200,undefined,{username,password:pw});const cookie=String(r.headers['set-cookie']);expect(cookie).toMatch(/HttpOnly/i);expect(cookie).toMatch(/Secure/i);expect(cookie).toMatch(/SameSite=Strict/i);expect(r.json()).not.toHaveProperty('passwordHash');return cookie.split(';')[0];}
-  const streams=new AbortController();
-  try{
-    await db.put('users',{id:randomUUID(),username:adminName,role:'admin',createdAt:now(),passwordHash:await hashPassword(pw),prefs:{locale:'zh-CN'},disabled:false});
-    await call('GET','/me',401);await call('POST','/auth/login',401,undefined,{username:adminName,password:'invalid'});
-    expect((await app.inject({method:'POST',url:base+'/auth/login',headers:{origin:'https://other.example'},payload:{username:adminName,password:pw}})).statusCode).toBe(403);
-    await worker?.waitUntilReady();
-    const admin=await login(adminName);
-    await call('POST','/admin/users',201,admin,{username:teacherName,password:pw,role:'teacher'});
-    await call('POST','/admin/users',201,admin,{username:outsiderName,password:pw,role:'student'});
-    const teacher=await login(teacherName),outsider=await login(outsiderName);
-    await call('GET','/admin/users',403,teacher);
-    const stale=(await call('POST','/admin/users',201,admin,{username:'stale-'+tag,password:pw,role:'student'})).json();
-    const cookie=await login('stale-'+tag);
-    await call('PATCH','/admin/users/'+stale.id,200,admin,{role:'teacher'});await call('GET','/me',401,cookie);
-    blockHash=(await db.get('users',stale.id))!.passwordHash;
-    const inFlight=app.inject({method:'POST',url:base+'/auth/login',payload:{username:'stale-'+tag,password:pw}});
-    await started;
-    try{await call('PATCH','/admin/users/'+stale.id,200,admin,{password:'new-synthetic-password'});}finally{release();}
-    expect((await inFlight).statusCode).toBe(401);expect(await db.list('sessions',{userId:stale.id})).toEqual([]);
-    const cfg={name:'Synthetic',apiKey:secret,baseUrl:`http://127.0.0.1:${providerAddress.port}/v1`,model:'synthetic',embeddingModel:'synthetic-embedding',shared:true};
-    for(const baseUrl of [cfg.baseUrl,'https://127.0.0.1','https://[::1]','https://user@8.8.8.8'])await call('POST','/providers',400,teacher,{...cfg,baseUrl});
-    await call('POST','/providers',400,admin,{...cfg,baseUrl:'http://169.254.169.254'});
-    const p=(await call('POST','/providers',201,admin,cfg)).json();expect(p).not.toHaveProperty('apiKey');expect(p).not.toHaveProperty('encryptedKey');
-    const stored=(await db.get('providers',p.id))!;expect(stored.encryptedKey).not.toContain(secret);expect(box.open(stored.encryptedKey,p.id)).toBe(secret);
-    expect((await call('GET','/providers',200,teacher)).json()).toContainEqual(p);
-    await call('PATCH',`/providers/${p.id}`,403,teacher,{name:'not owner'});
-    const patchCfg=(await call('POST','/providers',201,admin,{...cfg,name:'Patch fixture',api:'anthropic-messages',inputCost:7,outputCost:11})).json();
-    expect((await call('PATCH',`/providers/${patchCfg.id}`,200,admin,{name:'Renamed'})).json()).toMatchObject({api:'anthropic-messages',shared:true,inputCost:7,outputCost:11});
-    await call('POST',`/providers/${p.id}/test`,200,teacher);expect(providerCalls.at(-1)).toMatchObject({url:'/v1/chat/completions',authorization:'Bearer '+secret});
-    await call('PATCH','/me/prefs',200,teacher,{providerId:p.id});
-    expect((await call('PATCH','/me/prefs',200,teacher,{locale:'en-US'})).json().prefs).toMatchObject({locale:'en-US',providerId:p.id});
-    expect((await call('POST','/templates/parse',200,teacher,{text:'Synthetic standard'})).json().questions).toHaveLength(1);
-    const cls=(await call('POST','/classes',201,teacher,{name:'Synthetic 8A'})).json();
-    const learner=(await call('POST','/auth/student-register',201,undefined,{code:cls.code,username:studentName,password:pw})).json();
-    const student=await login(studentName);await call('GET','/providers',403,student);await call('POST','/classes',403,student,{name:'Forbidden'});
-    const draft={title:'Synthetic',questions:[standard],scaledTotal:100};
-    const t=(await call('POST','/templates',201,teacher,draft)).json();
-    const put=()=>app.inject({method:'PUT',url:base+'/templates/'+t.id,headers:{cookie:teacher},payload:{...draft,version:1}});
-    const versions=await Promise.all([put(),put()]);expect(versions.map(r=>r.statusCode).sort()).toEqual([200,409]);
-    await call('POST','/batches',409,teacher,{title:'Stale',classId:cls.id,templateId:t.id,templateVersion:1});
-    const b=(await call('POST','/batches',201,teacher,{title:'Synthetic assignment',classId:cls.id,templateId:t.id,templateVersion:2,providerId:p.id})).json();
-    await call('PUT','/templates/'+t.id,200,teacher,{...draft,questions:[{...standard,referenceAnswer:'C'}],version:2});
-    expect((await call('GET',`/batches/${b.id}`,200,teacher)).json().template).toMatchObject({version:2,questions:[{referenceAnswer:'A'}]});
-    expect((await call('GET',`/classes/${cls.id}/students`,200,teacher)).json()).toMatchObject([{id:learner.id}]);
-    const assignments=(await call('GET',`/classes/${cls.id}/assignments`,200,student)).json();expect(assignments[0].batch).not.toHaveProperty('template');
-    await call('GET',`/batches/${b.id}`,403,outsider);
-    const sub=(await call('POST',`/batches/${b.id}/submissions`,201,student,{label:'=synthetic'})).json(), path='/submissions/'+sub.id;
-    await call('GET',path,403,outsider);await call('POST',path+'/start',403,student);
-    await call('POST',path+'/files',400,student,{mime:'application/pdf',data:jpg.toString('base64')});
-    const uploaded=(await call('POST',path+'/files',201,student,{mime:'image/png',data:jpg.toString('base64')})).json();expect(uploaded.sources).toEqual([{mime:'image/png'}]);
-    const url=await app.listen({port:0,host:'127.0.0.1'});
-    const sse=await fetch(url+base+`/batches/${b.id}/progress`,{headers:{Cookie:teacher},signal:AbortSignal.any([streams.signal,AbortSignal.timeout(12000)])});
-    expect(sse.headers.get('content-type')).toContain('text/event-stream');const reader=sse.body!.getReader(),decoder=new TextDecoder();let received='';
-    try{
-      received+=decoder.decode((await reader.read()).value);expect(received).toContain('event: snapshot');
-      await call('POST',path+'/hand-in',200,student);await waitForSubmission(sub.id,'alignment');
-      const a=(await call('GET',path+'/alignment',200,teacher)).json();expect(a.issues).toEqual([]);
-      await call('POST',path+'/start',409,teacher);await call('PUT',path+'/alignment',409,teacher,{items:a.items,templateVersion:1});
-      await call('PUT',path+'/alignment',422,teacher,{items:[{...a.items[0],regions:[{page:2,bbox:[0,0,100,100]}]}],templateVersion:2});
-      await call('PUT',path+'/alignment',200,teacher,{items:a.items,templateVersion:2});
-      expect((await call('GET',path+'/pages/1',200,student)).headers['content-type']).toBe('image/jpeg');
-      await call('POST',path+'/start',200,teacher);await waitForSubmission(sub.id,'review');
-      while(!received.includes('"stage":4')){const next=await reader.read();if(next.done)break;received+=decoder.decode(next.value);}
-      expect(received).toContain('event: progress');expect(received).toContain('"stage":4,"status":"review","completed":1,"total":1');
-    }finally{await reader.cancel();}
-    const [attempt]=(await call('GET',`/batches/${b.id}/reviews`,200,teacher)).json();expect(attempt.grade.verdict).toBe('review');
-    await call('GET',`/attempts/${attempt.id}/trace`,403,student);expect((await call('GET',`/attempts/${attempt.id}/trace`,200,teacher)).json()[0].final_status).toBe('review');
-    const review=()=>app.inject({method:'POST',url:base+path+'/questions/q1/review',headers:{cookie:teacher},payload:{grade,lock,expectedVersion:attempt.reviewVersion,note:'Teacher verified'}});
-    expect((await Promise.all([review(),review()])).map(v=>v.statusCode).sort()).toEqual([200,409]);
-    expect(await db.list('feedback',{attemptId:attempt.id})).toMatchObject([{previous:{verdict:'review'},next:{verdict:'wrong'},note:'Teacher verified'}]);
-    const pdf=await call('GET',path+'/export.pdf',200,teacher);expect(pdf.rawPayload.subarray(0,5).toString()).toBe('%PDF-');
-    expect((await call('GET',`/batches/${b.id}/export/csv`,200,teacher)).body).toContain("'=synthetic");
-    expect((await call('GET',`/batches/${b.id}/export/zip`,200,teacher)).rawPayload.subarray(0,2).toString()).toBe('PK');
-    await call('GET',path+'/results',403,student);await call('GET',path+'/export.pdf',403,student);expect((await call('GET','/mistakes',200,student)).json()).toEqual([]);
-    await call('PATCH',`/batches/${b.id}/publish`,200,teacher,{published:true,showAnswers:false});
-    const restricted=(await call('GET',path+'/results',200,student)).json();expect(restricted.questions[0]).not.toHaveProperty('referenceAnswer');expect(restricted.attempts[0].grade).not.toHaveProperty('explanation');
-    const [mistake]=(await call('GET','/mistakes?q=synthetic',200,student)).json();
-    const topic=(await call('POST','/topics',201,student,{title:'Exercises'})).json();
-    await call('PATCH','/mistakes/'+mistake.id,200,student,{topicIds:[topic.id],favorite:true});
-    expect((await call('GET',`/mistakes?topicId=${topic.id}&favorite=true`,200,student)).json()).toHaveLength(1);
-    expect((await call('PATCH','/mistakes/'+mistake.id,200,student,{title:'Updated title'})).json()).toMatchObject({topicIds:[topic.id],favorite:true});
-    expect((await call('GET','/mistakes/'+mistake.id+'/hint',200,student)).json().source).toBe('fallback');
-    await call('GET','/mistakes/'+mistake.id,403,outsider);
-    expect((await call('POST',`/mistakes/${mistake.id}/corrections`,200,student,{answer:'A'})).json()).toMatchObject({correct:null});
-    await call('PATCH','/me/prefs',200,student,{providerId:p.id});
-    expect((await call('GET','/mistakes/'+mistake.id+'/hint',200,student)).json()).toMatchObject({source:'generated',hint:expect.stringContaining('符号')});
-    expect(providerCalls.at(-1)?.json).not.toContain('Expected A');
-    await call('POST',`/mistakes/${mistake.id}/embed`,200,student);
-    expect((await call('GET','/mistakes?semantic=true&q=synthetic',200,student)).json()[0].id).toBe(mistake.id);
-    expect((await call('POST',`/mistakes/${mistake.id}/similar`,200,student)).json()).toEqual({question:'Another synthetic question'});
-    await call('PATCH',`/batches/${b.id}/publish`,200,teacher,{published:true,showAnswers:true});
-    expect((await call('PATCH',`/batches/${b.id}/publish`,200,teacher,{published:false})).json()).toMatchObject({published:false,showAnswers:true});
-    await call('PATCH',`/batches/${b.id}/publish`,200,teacher,{published:true});
-    expect((await call('POST',`/mistakes/${mistake.id}/corrections`,200,student,{answer:'A'})).json()).toMatchObject({correct:true});
-    await call('POST',path+'/questions/q1/regrade',200,teacher);await waitForSubmission(sub.id,'review');
-    expect(await db.list('attempts',{submissionId:sub.id})).toHaveLength(2);
-    await call('GET','/mistakes/'+mistake.id,403,student);
-    await call('POST',path+'/questions/q1/review',200,teacher,{grade,lock,expectedVersion:3});
-    expect((await call('GET','/mistakes/'+mistake.id,200,student)).json()).toMatchObject({favorite:true,topicIds:[topic.id],corrections:[{correct:null},{correct:true}]});
-    // Hold a concurrent favorite/correction write while the real DELETE route
-    // discovers the topic relation from the previously committed snapshot.
-    if(pg){
-      let unlock!:()=>void,locked!:()=>void,scanned!:()=>void;
-      const released=new Promise<void>(r=>{unlock=r;}),held=new Promise<void>(r=>{locked=r;}),discovered=new Promise<void>(r=>{scanned=r;});
-      const extra={answer:'concurrent',hint:'',correct:null,createdAt:now()};
-      const edit=pg.transaction(async r=>{const row=(await r.lock('mistakes',mistake.id))!;locked();await released;await r.put('mistakes',{...row,favorite:false,corrections:[...row.corrections,extra]});});
-      await held;
-      const list=PgRepositories.prototype.list;
-      const spy=vi.spyOn(PgRepositories.prototype,'list').mockImplementation(async function(this:PgRepositories,...args:Parameters<PgRepositories['list']>){const rows=await Reflect.apply(list,this,args);if(args[0]==='mistakes')scanned();return rows;});
-      const deletion=call('DELETE','/topics/'+topic.id,204,student);
-      try{await Promise.race([discovered,deletion]);}finally{unlock();spy.mockRestore();}
-      await Promise.all([edit,deletion]);
-      expect(await pg.get('mistakes',mistake.id)).toMatchObject({favorite:false,topicIds:[],corrections:[{correct:null},{correct:true},extra]});
+  expect(storage.size).toBe(0);
+});
+it('validates batch ownership, roster binding, PDF cache invalidation, and batch export', async () => {
+  const { request, db, py, at } = f;
+  const cls = (await request('POST', '/classes', { name: '示例班' })).json();
+  const roster = await request('POST', '/classes/' + cls.id + '/students', {
+    students: [{ username: 'learner1' }, { username: 'learner2' }],
+  });
+  expect(roster.json()).toHaveLength(2);
+  const b = (await request('POST', '/batches', { title: 'B', classId: cls.id })).json();
+  expect(
+    (
+      await request('POST', '/batches/' + b.id + '/submissions', {
+        label: 'x',
+        files: [file],
+        studentId: 'owner',
+      })
+    ).statusCode,
+  ).toBe(403);
+  const added = (
+    await request('POST', '/batches/' + b.id + '/submissions', {
+      label: '=HYPERLINK',
+      studentId: roster.json()[0].id,
+      files: [file],
+    })
+  ).json();
+  await db.put('submissions', { ...added, status: 'done', pageCount: 1, totalScore: 3, maxScore: 5 });
+  await db.put('questionResults', {
+    id: 'r',
+    submissionId: added.id,
+    questionNo: '1',
+    page: 1,
+    orderIndex: 0,
+    anchorY: 450,
+    verdict: 'partial',
+    score: 3,
+    maxScore: 5,
+    status: 'ok',
+    updatedAt: at,
+  });
+  const annotate = vi.spyOn(py, 'annotate').mockResolvedValue(Buffer.from('%PDF-fixture'));
+  const exportPath = '/submissions/' + added.id + '/export.pdf';
+  expect((await request('GET', exportPath)).body).toBe('%PDF-fixture');
+  await request('GET', exportPath);
+  expect(annotate).toHaveBeenCalledOnce();
+  expect(annotate.mock.calls[0][2][0].anchorY).toBe(450);
+  expect(annotate.mock.calls[0][3]).toContain('3/5');
+  const oldKey = (await db.get('submissions', added.id))!.exportKey!;
+  expect(f.storage.has(oldKey)).toBe(true);
+  await request('PATCH', '/results/r', { score: 5 });
+  expect((await db.get('submissions', added.id))?.exportKey).toBeNull();
+  expect(f.storage.has(oldKey)).toBe(false);
+  await request('GET', exportPath);
+  expect(annotate).toHaveBeenCalledTimes(2);
+  expect((await request('GET', '/batches/' + b.id + '/export/csv')).body).toContain("'=HYPERLINK");
+  expect(
+    (await request('GET', '/batches/' + b.id + '/export/zip')).rawPayload.subarray(0, 2).toString(),
+  ).toBe('PK');
+  const nextKey = (await db.get('submissions', added.id))!.exportKey!;
+  expect(f.storage.has(nextKey)).toBe(true);
+  expect((await request('POST', '/submissions/' + added.id + '/run')).json().status).toBe('queued');
+  expect(f.storage.has(nextKey)).toBe(false);
+  const user = (await db.get('users', 'owner'))!;
+  await db.put('users', { ...user, role: 'teacher' });
+  await db.put('users', { ...user, id: 'other', username: 'other' });
+  const foreign = await db.put('batches', { id: 'foreign', ownerId: 'other', title: 'B', createdAt: at });
+  expect((await request('GET', '/batches/' + foreign.id)).statusCode).toBe(403);
+});
+it('rejects unsafe origins and proxy shorthand and immediately revokes stale sessions', async () => {
+  const { headers, app, db } = f;
+  for (const cross of [
+    { origin: 'https://wrong.test' },
+    { 'sec-fetch-site': 'same-site' },
+    { 'sec-fetch-site': 'cross-site' },
+  ])
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v2/topics',
+          payload: { title: 'x' },
+          headers: { ...headers, ...cross },
+        })
+      ).statusCode,
+    ).toBe(403);
+  for (const raw of ['1', 'true', 'loopback', '0.0.0.0/0']) expect(() => parseTrustProxy(raw)).toThrow();
+  expect(parseTrustProxy('127.0.0.1,10.0.0.0/24')).toHaveLength(2);
+  const a = (await db.get('users', 'owner'))!;
+  await db.put('users', { ...a, authVersion: a.authVersion + 1 });
+  expect((await f.request('GET', '/me')).statusCode).toBe(401);
+});
+it('streams paper and batch snapshots and progress over HTTP, and closes after revocation', async () => {
+  const { app, request, headers, wf, db } = f;
+  const b = (await request('POST', '/batches', { title: '示例' })).json(),
+    p = (await request('POST', '/papers', { title: 'P', sourceFiles: [file] })).json();
+  const url = await app.listen({ port: 0, host: '127.0.0.1' });
+  for (const [path, emit] of [
+    [`/papers/${p.id}`, () => wf.paperEvent({ ...p, status: 'extracting' })],
+    [
+      `/batches/${b.id}`,
+      () =>
+        wf.report({
+          type: 'submission',
+          submissionId: 's',
+          batchId: b.id,
+          status: 'grading',
+          progressText: 'reading',
+        }),
+    ],
+  ] as const) {
+    const controller = new AbortController();
+    try {
+      const response = await fetch(url + '/api/v2' + path + '/events', {
+        headers,
+        signal: controller.signal,
+      });
+      expect(response.headers.get('content-type')).toBe('text/event-stream');
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: snapshot');
+      await emit();
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: progress');
+      if (path.startsWith('/batches')) {
+        const a = (await db.get('users', 'owner'))!;
+        await db.put('users', { ...a, authVersion: a.authVersion + 1 });
+        await emit();
+        expect((await reader.read()).done).toBe(true);
+      }
+    } finally {
+      controller.abort();
     }
-    const ad=(await call('POST','/batches',201,teacher,{title:'Ad hoc'})).json();
-    const adSub=(await call('POST','/batches/'+ad.id+'/submissions',201,teacher,{label:'Synthetic'})).json();
-    const adPath='/submissions/'+adSub.id,draftAd=(await db.get('submissions',adSub.id))!;
-    await db.put('submissions',{...draftAd,sources:[{key:'synthetic/source',mime:'application/pdf',bytes:32_000_000}]});
-    await call('POST',adPath+'/files',413,teacher,{mime:'image/png',data:jpg.toString('base64')});
-    expect((await db.get('submissions',adSub.id))?.sources).toHaveLength(1);
-    await db.put('submissions',{...draftAd,stage:1,status:'alignment'});
-    await db.put('pages',{...(await db.list('pages',{submissionId:sub.id}))[0],id:randomUUID(),submissionId:adSub.id});
-    const adHoc=[standard,{...standard,id:'q3',no:'3'}],items=adHoc.map((q,i)=>({questionId:q.id,no:q.no,regions:[{page:1,bbox:[i*500,0,i*500+300,300]}]}));
-    await call('PUT',adPath+'/alignment',422,teacher,{adHoc,items});
-    const waiver={issue:'题号不连续',reason:'题号 2 为不计分示例'};
-    const aligned=(await call('PUT',adPath+'/alignment',200,teacher,{adHoc,items,waivedIssues:[waiver]})).json();expect(aligned).toMatchObject({confirmed:true,issues:['题号不连续'],waivedIssues:[{...waiver,teacherId:expect.any(String)}]});
-    const nested=adHoc.map((q,i)=>({...q,no:i?'1(3)':'1(1)'})).concat({...standard,id:'extra',no:'附加题'});
-    const boxes=nested.map((q,i)=>({questionId:q.id,no:q.no,regions:[{page:1,bbox:[i*300,0,i*300+200,300]}]}));
-    const renumber={code:'discontinuous_numbering',group:'1',reason:'第 (2) 问为示范'};
-    const extra={code:'non_numeric_label',questionId:'extra',reason:'确认附加题标题'};
-    const pending=(await call('PUT',adPath+'/alignment',200,teacher,{adHoc:nested,items:boxes,confirmed:false})).json();
-    expect(pending.waivableIssues).toEqual(expect.arrayContaining([{code:'discontinuous_numbering',group:'1',message:'题号不连续（1）：1, 3'},{code:'non_numeric_label',questionId:'extra',message:'题号需确认：附加题'}]));
-    await call('PUT',adPath+'/alignment',422,teacher,{adHoc:nested,items:boxes,waivedIssues:[renumber]});
-    await call('PUT',adPath+'/alignment',400,teacher,{adHoc:nested,items:boxes,waivedIssues:[renumber,{issue:'题号不连续（1）：1, 3',reason:'Duplicate selector'},extra]});
-    await call('PUT',adPath+'/alignment',422,teacher,{adHoc:nested.slice(0,2),items:boxes,waivedIssues:[renumber,extra]});
-    await call('PUT',adPath+'/alignment',422,teacher,{adHoc:nested,items:[{...boxes[0],regions:[...boxes[0].regions,...boxes[0].regions]},...boxes.slice(1)],waivedIssues:[renumber,extra]});
-    await call('PUT',adPath+'/alignment',422,teacher,{adHoc:nested,items:[{...boxes[0],regions:[{...boxes[0].regions[0],page:2}]},...boxes.slice(1)],waivedIssues:[renumber,extra]});
-    const confirmed=(await call('PUT',adPath+'/alignment',200,teacher,{adHoc:nested,items:boxes,waivedIssues:[renumber,{issue:'题号需确认：附加题',reason:extra.reason}]})).json();
-    expect(confirmed).toMatchObject({confirmed:true,waivedIssues:[{identifier:{code:renumber.code,group:'1'}},{identifier:{code:extra.code,questionId:'extra'}}]});
-    const doc=(await call('GET','/openapi.json',200)).json();expect(doc.openapi).toBe('3.1.0');expect(doc.components.securitySchemes.cookieAuth.name).toBe('hongbi_session');
-    expect(doc.paths['/api/v2/batches/{id}/progress']).toHaveProperty('get');expect(doc.paths['/api/v2/templates/{id}']).toHaveProperty('put');expect(doc.paths['/api/v2/submissions/{id}/results'].get.responses['200']).toHaveProperty('content');
-    await call('POST','/auth/logout',204,teacher);await call('GET','/me',401,teacher);
-  }finally{
-    streams.abort();await runner.drain();await app.close();await worker?.close();await dispatcher?.close();redisEvents?.close();limiter?.close();await pg?.close();providerHttp.closeAllConnections();await new Promise<void>(r=>providerHttp.close(()=>r()));await rm(root,{recursive:true,force:true});
   }
-},25000);
+});
+it('keeps provider credentials encrypted and redacted, and supports clearing preferences', async () => {
+  const { request, db } = f;
+  const res = await request('POST', '/providers', {
+    name: '模型',
+    baseUrl: 'http://127.0.0.1',
+    model: 'fixture',
+    apiKey: 'test-only',
+    embeddingModel: 'embed',
+  });
+  expect(res.statusCode).toBe(201);
+  const p = res.json();
+  expect(p.encryptedKey).toBeUndefined();
+  expect(p.apiKey).toBeUndefined();
+  expect((await db.get('providers', p.id))?.encryptedKey).not.toBe('test-only');
+  expect(
+    (await request('PATCH', '/providers/' + p.id, { embeddingModel: null })).json().embeddingModel,
+  ).toBeNull();
+  await request('PATCH', '/me/prefs', { providerId: p.id });
+  expect((await request('PATCH', '/me/prefs', { providerId: null })).json().prefs.providerId).toBeUndefined();
+});

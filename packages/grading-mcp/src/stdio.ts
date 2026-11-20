@@ -1,10 +1,16 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { id, pageAsset, z } from '@hongbi/schema';
-import { LocalFsStorageAdapter, PyToolsClient } from '@hongbi/grading-core';
+import { id, page, z } from '@hongbi/schema';
+import { LocalFsStorageAdapter, PyToolsClient, pageKey } from '@hongbi/grading-core';
 import { createGradingMcp } from './index.js';
-const config=z.object({submissionId:id,questionId:id,pages:z.array(pageAsset).min(1).max(200),expiresAt:z.number().int(),storageRoot:z.string().min(1),pyUrl:z.url(),phase:z.enum(['BLIND_READ','VERIFY_AND_GRADE']).default('BLIND_READ'),references:z.record(id,z.string()).default({})}).parse(JSON.parse(process.env.HONGBI_TASK_SCOPE??'null'));
-// The trusted launcher may start a fresh Phase B process only after committing the lock.
-// No client tool can switch phases or provide file paths; Pi uses a live in-process callback.
-if(config.expiresAt<=Date.now()||config.expiresAt>Date.now()+300000) throw new Error('Invalid task scope expiration');
-const server=createGradingMcp({...config,phase:()=>config.phase},{storage:new LocalFsStorageAdapter(config.storageRoot),py:new PyToolsClient(config.pyUrl)});
+const scope = z
+  .object({ submissionId: id, pageCount: page, storageRoot: z.string().min(1), pyUrl: z.url() })
+  .parse(JSON.parse(process.env.HONGBI_TASK_SCOPE ?? 'null'));
+const storage = new LocalFsStorageAdapter(scope.storageRoot);
+const server = createGradingMcp({
+  py: new PyToolsClient(scope.pyUrl),
+  readPage: async (n, signal) => {
+    if (n > scope.pageCount) throw new Error('Unknown page');
+    return storage.get(pageKey('submission', scope.submissionId, n, 'full'), 12_000_000, signal);
+  },
+});
 await server.connect(new StdioServerTransport());

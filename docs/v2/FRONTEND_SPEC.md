@@ -39,7 +39,7 @@
 
 | 维度 | 选型 | 说明 |
 |---|---|---|
-| **框架与构建** | `Vite 6` + `React 19` + `TypeScript 5.9` | 纳入现有 `pnpm-workspace.yaml` 与根 `tsconfig` 体系 |
+| **框架与构建** | `Vite 7` + `React 19` + `TypeScript 5.9` | 纳入现有 `pnpm-workspace.yaml` 与根 `tsconfig` 体系 |
 | **样式与组件** | `Tailwind CSS v4` + `Radix UI` 原语（shadcn 风格封装）+ `lucide-react` | 严格落地 [DESIGN.md](../../DESIGN.md) 的纸墨编辑室 Token |
 | **路由** | `React Router v7`（BrowserRouter） | 清晰 REST 风格 URL，支持刷新/直达/浏览器前后退 |
 | **服务端状态** | `@tanstack/react-query` v5 | 统一缓存、失效刷新、乐观锁提示与 SSE 增量同步 |
@@ -56,7 +56,7 @@ apps/web/
 ├── index.html
 ├── package.json
 ├── tsconfig.json
-├── vite.config.ts                     # 开发代理 /api/v2 -> http://127.0.0.1:3000
+├── vite.config.ts                     # 开发代理 /api/v2 -> http://127.0.0.1:8082
 └── src/
     ├── main.tsx
     ├── app/
@@ -113,7 +113,7 @@ apps/web/
 ## 4. 关键工作流与 `/api/v2` 精确契约映射
 
 ### 4.1 认证、Cookie 与安全边界
-- 前端所有请求发往同源 `/api/v2/*`（`credentials: 'include'`），开发态由 Vite Proxy 转发至 `API_ORIGIN`（默认 `http://127.0.0.1:3000`），生产态由 Nginx/Caddy 或静态网关同源托管，天然满足后端 `SameSite=Strict` 与 `Origin` 校验。
+- 前端所有请求发往同源 `/api/v2/*`（`credentials: 'include'`），开发态由 Vite Proxy 转发至 `API_ORIGIN`（默认 `http://127.0.0.1:8082`），生产态由 Nginx/Caddy 或静态网关同源托管，天然满足后端 `SameSite=Strict` 与 `Origin` 校验。
 - 启动时调用 `GET /api/v2/me`：
   - `401` → 跳转 `/login?next=<currentPath>`；
   - `user.role === 'student'` → 展示「请使用学生端（即将上线）」提示页与退出按钮，不渲染教师后台。
@@ -190,8 +190,8 @@ apps/web/
    - `pnpm-workspace.yaml` 已包含 `apps/*`，新增 `apps/web` 自动纳入工作区；
    - 根 `package.json` 新增：`dev:web`、`build:web`、`test:web`，并确保 `pnpm typecheck`、`pnpm build`、`pnpm test` 覆盖 `apps/web`。
 2. **静态托管与开发联调**：
-   - 开发模式：`pnpm dev:web` 启动 Vite（默认 `http://127.0.0.1:5173`），通过 `server.proxy['/api/v2']` 代理到 `http://127.0.0.1:3000`（支持 SSE 无缓冲透传）；
-   - 生产容器化：新增或扩展 `docker-compose.v2.yml` 中的 `web` 服务（或通过 Nginx/Caddy 反向代理 `/api/v2` 到 `api:3000` 并提供 SPA `try_files $uri /index.html`），确保 `PUBLIC_ORIGIN` 与同源 Cookie 正确工作。
+   - 开发模式：`pnpm dev:web` 启动 Vite（默认 `http://127.0.0.1:5173`），通过 `server.proxy['/api/v2']` 代理到 `http://127.0.0.1:8082`（支持 SSE 无缓冲透传）；
+   - 生产容器化：通过 `docker-compose.v2.yml` 中的 `web` 服务（Nginx 反向代理 `/api/v2` 到 `api:8082` 并提供 SPA `try_files $uri /index.html`），确保 `PUBLIC_ORIGIN` 与同源 Cookie 正确工作。
 
 ---
 

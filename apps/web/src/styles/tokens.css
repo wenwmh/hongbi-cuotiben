@@ -1,0 +1,48 @@
+:root {
+  /* 纸墨编辑室（Editorial Grading Desk） */
+  --bg-canvas: #F6F5F1;
+  --bg-sidebar: #EFECE6;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F9F8F5;
+  --bg-stage: #23252A;
+
+  --border-default: #E4E1D9;
+  --border-strong: #CFCBC0;
+
+  --ink-primary: #18181B;
+  --ink-secondary: #52525B;
+  --ink-muted: #71717A;
+
+  --brand: #C83E2B;
+  --brand-accent: #C83E2B;
+  --brand-tint: #FDF2F0;
+  --brand-border: #F3C4BC;
+
+  --action-primary: #18181B;
+  --action-primary-hover: #27272A;
+
+  --verdict-correct: #1D7A4D;
+  --verdict-correct-tint: #ECF7F1;
+  --verdict-correct-bg: #ECF7F1;
+  --verdict-correct-border: #B8E0CB;
+
+  --verdict-wrong: #C83E2B;
+  --verdict-wrong-tint: #FDF2F0;
+  --verdict-wrong-bg: #FDF2F0;
+  --verdict-wrong-border: #F3C4BC;
+
+  --verdict-review: #B4690E;
+  --verdict-review-tint: #FEF7E8;
+  --verdict-review-bg: #FEF7E8;
+  --verdict-review-border: #F2D49B;
+
+  --verdict-info: #2459A8;
+  --verdict-info-tint: #EFF5FD;
+  --verdict-info-bg: #EFF5FD;
+  --verdict-info-border: #C3D7F5;
+
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --shadow-popover: 0 8px 24px -6px rgba(24, 24, 27, 0.12), 0 2px 6px -2px rgba(24, 24, 27, 0.06);
+}

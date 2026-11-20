@@ -8,5 +8,8 @@
     "packages/**/*.test.ts",
     "apps/**/*.test.ts",
     "evals/**/*.test.ts"
+  ],
+  "exclude": [
+    "apps/web/**"
   ]
 }

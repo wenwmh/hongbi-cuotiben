@@ -1,0 +1,195 @@
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ClipboardCheck,
+  FileCode2,
+  BookmarkCheck,
+  Users,
+  SlidersHorizontal,
+  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  LogOut,
+} from 'lucide-react';
+import { api, ApiError } from '@/lib/api';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { cn, Badge } from '@/components/ui/primitives';
+import { useToast } from './providers';
+
+const NAV_ITEMS = [
+  { to: '/batches', label: '阅卷台', icon: ClipboardCheck },
+  { to: '/papers', label: '试卷与题库', icon: FileCode2 },
+  { to: '/mistakes', label: '错题本', icon: BookmarkCheck },
+  { to: '/classes', label: '班级管理', icon: Users },
+  { to: '/settings', label: '模型与设置', icon: SlidersHorizontal },
+];
+
+const NARROW_DESKTOP_BP = 1280;
+
+export function AppShell() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { push } = useToast();
+  const { sidebarCollapsed, setSidebarCollapsed } = useWorkbenchStore();
+
+  const [isNarrowViewport, setIsNarrowViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth <= NARROW_DESKTOP_BP,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsNarrowViewport(window.innerWidth <= NARROW_DESKTOP_BP);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: api.me,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // 双栏阅卷核对页或三栏试卷 LaTeX 校对页自动折叠导航栏
+  const isFullscreenWorkbench =
+    /^\/batches\/[^/]+\/submissions\/[^/]+$/.test(location.pathname) ||
+    /^\/papers\/[^/]+$/.test(location.pathname);
+  const effectiveCollapsed = isFullscreenWorkbench || isNarrowViewport || sidebarCollapsed;
+
+  const logoutMutation = useMutation({
+    mutationFn: api.logout,
+    onSuccess: () => {
+      queryClient.setQueryData(['me'], null);
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      push('已退出登录', 'info');
+      navigate('/login', { replace: true });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 401) {
+        queryClient.setQueryData(['me'], null);
+        queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+        navigate('/login', { replace: true });
+        return;
+      }
+      push(`退出失败：${(err as Error).message}，请重试`, 'error');
+    },
+  });
+
+  const user = meQuery.data;
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <aside
+        className={cn(
+          'flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-150',
+          effectiveCollapsed ? 'w-14' : 'w-[220px]',
+        )}
+      >
+        <div className="flex h-14 items-center justify-between border-b border-[var(--border-default)] px-3">
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs">
+              题
+            </div>
+            {!effectiveCollapsed && (
+              <div className="min-w-0">
+                <p className="font-display text-[15px] font-semibold leading-tight tracking-tight text-[var(--ink-primary)]">
+                  题迹 <span className="font-sans text-[11px] font-normal text-[var(--ink-muted)]">Tiji</span>
+                </p>
+                <p className="truncate text-[11px] text-[var(--ink-muted)]">整卷直批 · 试卷 LaTeX 题库</p>
+              </div>
+            )}
+          </div>
+          {!isFullscreenWorkbench && !isNarrowViewport && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+              aria-label={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
+              className="rounded p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </button>
+          )}
+        </div>
+
+        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3" aria-label="主导航">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                title={effectiveCollapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors',
+                    isActive
+                      ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs ring-1 ring-[var(--border-default)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
+                    effectiveCollapsed && 'justify-center px-0',
+                  )
+                }
+              >
+                <Icon className="h-[18px] w-[18px] shrink-0" />
+                {!effectiveCollapsed && <span className="truncate">{item.label}</span>}
+              </NavLink>
+            );
+          })}
+
+          {user?.role === 'admin' && (
+            <NavLink
+              to="/admin/users"
+              title={effectiveCollapsed ? '用户管理' : undefined}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors',
+                  isActive
+                    ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs ring-1 ring-[var(--border-default)]'
+                    : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
+                  effectiveCollapsed && 'justify-center px-0',
+                )
+              }
+            >
+              <ShieldCheck className="h-[18px] w-[18px] shrink-0" />
+              {!effectiveCollapsed && <span className="truncate">用户管理</span>}
+            </NavLink>
+          )}
+        </nav>
+
+        <div className="border-t border-[var(--border-default)] p-2.5">
+          {!effectiveCollapsed && user && (
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-[var(--ink-primary)]">{user.username}</p>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  {user.role === 'admin' ? '系统管理员' : '教师端'}
+                </p>
+              </div>
+              <Badge tone={user.role === 'admin' ? 'info' : 'neutral'}>
+                {user.role === 'admin' ? 'Admin' : '教师'}
+              </Badge>
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={logoutMutation.isPending}
+            onClick={() => logoutMutation.mutate()}
+            title="退出登录"
+            className={cn(
+              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
+              effectiveCollapsed && 'justify-center px-0',
+            )}
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            {!effectiveCollapsed && <span>{logoutMutation.isPending ? '退出中…' : '退出登录'}</span>}
+          </button>
+        </div>
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <Outlet />
+      </main>
+    </div>
+  );
+}

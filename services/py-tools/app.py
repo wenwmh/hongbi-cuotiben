@@ -49,11 +49,13 @@ def math_child(payload, fallback):
         return {**fallback, 'error': 'mathematical computation exceeded limits or failed'}
 
 
+@app.post('/math/verify')
 @app.post('/math/equivalence')
 def equivalent(body: MathInput):
     return math_child(body.model_dump(), {'equivalent': None, 'simplified_student': '', 'simplified_reference': ''})
 
 
+@app.post('/math/script')
 @app.post('/math/sympy-check')
 def sympy_check(body: ScriptInput):
     return math_child(body.model_dump(), {'stdout': '', 'values': {}})
@@ -87,7 +89,7 @@ class PdfBodyBudget:
         self.admitted = 0
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or not scope['path'].startswith('/pdf/'):
+        if scope['type'] != 'http' or not (scope['path'].startswith('/pdf/') or scope['path'] == '/annotate'):
             return await self.app(scope, receive, send)
         length = dict(scope['headers']).get(b'content-length', b'0')
         budget = PDF_BYTES if scope['path'] == '/pdf/merge' else DOCUMENT_BYTES
@@ -175,6 +177,15 @@ def health():
     return {'ok': True}
 
 
+@app.post('/pdf/info')
+def document_info(body: Document):
+    try:
+        with pdf_lock, open_document(body) as doc:
+            return {'page_count': len(doc)}
+    except Exception as e:
+        raise HTTPException(422, 'cannot open source') from e
+
+
 @app.post('/pdf/render')
 def render(body: Document):
     output = TemporaryFile()
@@ -203,12 +214,14 @@ def render(body: Document):
 
 class Mark(BaseModel):
     page: int = Field(ge=1, le=200)
+    anchorY: float | None = Field(default=None, ge=0, le=1000)
     bbox: tuple[float, float, float, float] | None = None
     text: str = Field(min_length=1, max_length=150)
 
 
 class Annotated(Document):
-    annotations: list[Mark] = Field(max_length=1000)
+    header: str | None = Field(default=None, max_length=150)
+    annotations: list[Mark] = Field(default_factory=list, max_length=1000)
 
 
 def clean_pages(src, out):
@@ -264,6 +277,7 @@ def encode_pdf(doc):
         raise
 
 
+@app.post('/annotate')
 @app.post('/pdf/annotate')
 def annotate(body: Annotated):
     try:
@@ -272,11 +286,19 @@ def annotate(body: Annotated):
             font = pdf.Font('cjk')
             red = (0.85, 0.04, 0.10)
             glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
-            for mark in body.annotations:
+            marks = ([Mark(page=1, text=body.header)] if body.header else []) + body.annotations
+            margin_rows = {}
+            for i, mark in enumerate(marks):
                 p = doc[mark.page-1]
                 lines = glyphs.get(mark.text[0], [])
                 text = mark.text[1:] if lines else mark.text
                 x, y = 12, 24
+                if mark.anchorY is not None:
+                    x, y = p.rect.width - 8, mark.anchorY * p.rect.height / 1000
+                elif not (body.header and i == 0):
+                    row = margin_rows.get(mark.page, 0)
+                    x, y = p.rect.width - 8, 42 + row * 18
+                    margin_rows[mark.page] = row + 1
                 if mark.bbox is not None:
                     x1, y1, x2, y2 = mark.bbox
                     if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):

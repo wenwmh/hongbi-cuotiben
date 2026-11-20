@@ -56,6 +56,23 @@ def test_pdf_render_and_vector_annotation():
         assert len(doc) == 2
 
 
+def test_header_and_margin_marks_without_boxes():
+    with pdf.open() as doc:
+        doc.new_page(width=300, height=400)
+        body = {'mime': 'application/pdf', 'data': base64.b64encode(doc.tobytes()).decode()}
+    assert post('/pdf/info', body)['page_count'] == 1
+    body.update(header='总分 7/10', annotations=[
+        {'page': 1, 'text': '✓ A'}, {'page': 1, 'text': '△ B'},
+        {'page': 1, 'text': '× C', 'anchorY': 750},
+    ])
+    with pdf.open(stream=base64.b64decode(post('/annotate', body)['pdf']), filetype='pdf') as result:
+        page = result[0]
+        assert '总分' in page.get_text()
+        assert page.search_for('A')[0].y0 < page.search_for('B')[0].y0 < page.search_for('C')[0].y0
+        assert page.search_for('C')[0].y0 > 250
+        assert len(page.get_drawings()) >= 7
+
+
 def test_image_enhancements_and_image_export():
     img = Image.new('RGB', (100, 60), 'red')
     buf = BytesIO(); img.save(buf, 'PNG')

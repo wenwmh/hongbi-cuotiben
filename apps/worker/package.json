@@ -14,10 +14,7 @@
     "@hongbi/db": "workspace:*",
     "@hongbi/grading-core": "workspace:*",
     "@hongbi/pi-grader": "workspace:*",
-    "@hongbi/grading-mcp": "workspace:*",
     "bullmq": "^5.0.0",
-    "ioredis": "^5.0.0",
-    "fflate": "^0.8.0",
-    "sharp": "^0.34.0"
+    "ioredis": "^5.0.0"
   }
 }

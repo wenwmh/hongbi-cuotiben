@@ -21,9 +21,6 @@
       "path": "../../packages/grading-core"
     },
     {
-      "path": "../../packages/grading-mcp"
-    },
-    {
       "path": "../../packages/pi-grader"
     }
   ]

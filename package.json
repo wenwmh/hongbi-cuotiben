@@ -4,14 +4,19 @@
   "private": true,
   "description": "题迹（Tiji）：AI 可核验阅卷与错题管理工作台",
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
-    "test:v2": "pnpm build && vitest run",
+    "build": "tsc -b && pnpm build:web",
+    "build:backend": "tsc -b",
+    "build:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web build",
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json && pnpm --filter @hongbi/web typecheck",
+    "test:v2": "tsc -b && vitest run && pnpm test:web",
+    "test:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web test",
     "test": "pnpm test:v2",
-    "eval": "pnpm build && node evals/dist/cli.js",
-    "dev:api": "pnpm build && node --env-file-if-exists=.env apps/api/dist/main.js",
-    "dev:worker": "pnpm build && node --env-file-if-exists=.env apps/worker/dist/main.js",
-    "db:migrate": "pnpm build && node --env-file-if-exists=.env packages/db/dist/migrate.js"
+    "eval": "tsc -b && node evals/dist/cli.js",
+    "dev:api": "tsc -b && node --env-file-if-exists=.env apps/api/dist/main.js",
+    "dev:worker": "tsc -b && node --env-file-if-exists=.env apps/worker/dist/main.js",
+    "dev:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web dev",
+    "db:migrate": "tsc -b && node --env-file-if-exists=.env packages/db/dist/migrate.js",
+    "index:vectors": "tsc -b && node --env-file-if-exists=.env apps/worker/dist/index-vectors.js"
   },
   "engines": {
     "node": ">=22.19.0"

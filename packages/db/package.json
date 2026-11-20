@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@hongbi/schema": "workspace:*",
-    "drizzle-orm": "^0.45.0",
     "pg": "^8.0.0",
     "@types/pg": "^8.0.0"
   }

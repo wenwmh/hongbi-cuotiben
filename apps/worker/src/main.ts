@@ -1,14 +1,32 @@
 import { pgFromEnv } from '@hongbi/db';
 import { PyToolsClient, storageFromEnv, SecretBox } from '@hongbi/grading-core';
-import { BullDispatcher, bullWorker, modelFor, RedisEvents, RedisLimits, Workflow } from './index.js';
-const {REDIS_URL,KEY_ENCRYPTION_KEY}=process.env;
-if(!REDIS_URL||!KEY_ENCRYPTION_KEY)throw new Error('REDIS_URL and KEY_ENCRYPTION_KEY are required');
-const db=pgFromEnv(),storage=storageFromEnv(),py=new PyToolsClient(process.env.PY_TOOLS_URL??'http://127.0.0.1:8010'),events=new RedisEvents(REDIS_URL),limiter=new RedisLimits(REDIS_URL),box=new SecretBox(KEY_ENCRYPTION_KEY);
-const workflow=new Workflow({db,storage,py,events,limiter,resolveModel:batch=>modelFor(db,box,batch.ownerId,batch.providerId)});
-const dispatcher=new BullDispatcher(REDIS_URL),worker=bullWorker(REDIS_URL,workflow,limiter);
-worker.on('error',()=>console.error('Hongbi worker: queue connection or processing error'));
-worker.on('failed',job=>console.error('Hongbi worker: failed job',job?.id));
-await dispatcher.recover(db);
-let recovery:Promise<void>|undefined;
-const timer=setInterval(()=>{if(!recovery)recovery=dispatcher.recover(db).catch(()=>{console.error('Hongbi worker: queue reconciliation failed');}).finally(()=>{recovery=undefined;});},30000);timer.unref();
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>{void (async()=>{clearInterval(timer);await recovery;await worker.close();await dispatcher.close();events.close();limiter.close();if('close' in storage)storage.close();await db.close();})().catch(()=>{process.exitCode=1;});});
+import { BullDispatcher, bullWorker, modelFor, recoverQueuedJobs, RedisEvents, Workflow } from './index.js';
+const { REDIS_URL, KEY_ENCRYPTION_KEY } = process.env;
+if (!REDIS_URL || !KEY_ENCRYPTION_KEY) throw new Error('REDIS_URL and KEY_ENCRYPTION_KEY are required');
+const db = pgFromEnv(),
+  storage = storageFromEnv(),
+  box = new SecretBox(KEY_ENCRYPTION_KEY),
+  events = new RedisEvents(REDIS_URL);
+const workflow = new Workflow({
+  db,
+  storage,
+  events,
+  py: new PyToolsClient(process.env.PY_TOOLS_URL ?? 'http://127.0.0.1:8010'),
+  resolveModel: (owner, pid) => modelFor(db, box, owner, pid),
+});
+// Replay the existing deduplication keys without requesting a rerun of an already active job.
+const recovery = new BullDispatcher(REDIS_URL, { keepLastIfActive: false });
+try {
+  await recoverQueuedJobs(db, recovery);
+} finally {
+  await recovery.close();
+}
+const worker = bullWorker(REDIS_URL, workflow);
+worker.on('error', () => console.error('Worker connection or processing error'));
+for (const signal of ['SIGINT', 'SIGTERM'])
+  process.once(signal, async () => {
+    await worker.close();
+    events.close();
+    if ('close' in storage) storage.close();
+    await db.close();
+  });
