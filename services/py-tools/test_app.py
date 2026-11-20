@@ -1,0 +1,223 @@
+import base64
+from io import BytesIO
+import pymupdf as pdf
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from app import app
+from pillow_heif import from_pillow
+
+client = TestClient(app)
+
+def post(path, body):
+    r = client.post(path, json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_equivalence_latex_and_symbols():
+    route = '/math/equivalence'
+    assert post(route, dict(student_latex=r'\frac{\sqrt{2}}{2}', reference_latex='1/sqrt(2)'))['equivalent'] is True
+    assert post(route, dict(student_latex='(x+1)^2', reference_latex='x^2+2*x+1', variables=['x']))['equivalent'] is True
+    assert post(route, dict(student_latex='-x', reference_latex='x'))['equivalent'] is False
+    assert post(route, dict(student_latex='x/', reference_latex='x'))['equivalent'] is None
+    assert post(route, dict(student_latex='1/x', reference_latex='1/y'))['equivalent'] is False
+    assert post(route, dict(student_latex='x/x', reference_latex='1'))['equivalent'] is False
+    assert post(route, dict(student_latex='1/1000000000000', reference_latex='1/999999999999'))['equivalent'] is False
+
+
+def test_sandbox_accepts_math_and_rejects_non_math():
+    route = '/math/sympy-check'
+    assert post(route, {'script': 'x = Symbol("x")\ny = expand((x+1)**2)\nprint(y)'})['stdout'] == 'x**2 + 2*x + 1'
+    for code in ('import os', 'open("file")', 'print.__class__', 'print([x for x in (1,)])', 'while True: pass', '2**10000'):
+        assert post(route, {'script': code})['error']
+
+
+def test_pdf_render_and_vector_annotation():
+    with pdf.open() as doc:
+        p = doc.new_page(width=300, height=400)
+        p.insert_text((50, 80), 'Synthetic paper')
+        p.set_rotation(90)
+        body = {'data': base64.b64encode(doc.tobytes()).decode(), 'mime': 'application/pdf'}
+    result = post('/pdf/render', body)
+    assert result['page_count'] == 1
+    p = result['pages'][0]
+    assert p['rotation'] == 90 and p['width'] == 2400 and len(p['matrix']) == 6
+    with Image.open(BytesIO(base64.b64decode(p['preview']))) as preview:
+        assert max(preview.size) == 1600
+    body['annotations'] = [{'page': 1, 'text': '参考总分 1/2'}, {'page': 1, 'bbox': [100, 100, 500, 500], 'text': '✓ 1/2'}]
+    annotated = post('/pdf/annotate', body)
+    with pdf.open(stream=base64.b64decode(annotated['pdf']), filetype='pdf') as doc:
+        assert 'Synthetic paper' in doc[0].get_text()
+        assert '参考总分' in doc[0].get_text()
+        assert len(doc[0].get_drawings()) >= 2
+    merged = post('/pdf/merge', {'documents': [annotated['pdf'], annotated['pdf']]})
+    with pdf.open(stream=base64.b64decode(merged['pdf']), filetype='pdf') as doc:
+        assert len(doc) == 2
+
+
+def test_header_and_margin_marks_without_boxes():
+    with pdf.open() as doc:
+        doc.new_page(width=300, height=400)
+        body = {'mime': 'application/pdf', 'data': base64.b64encode(doc.tobytes()).decode()}
+    assert post('/pdf/info', body)['page_count'] == 1
+    body.update(header='总分 7/10', annotations=[
+        {'page': 1, 'text': '✓ A'}, {'page': 1, 'text': '△ B'},
+        {'page': 1, 'text': '× C', 'anchorY': 750},
+    ])
+    with pdf.open(stream=base64.b64decode(post('/annotate', body)['pdf']), filetype='pdf') as result:
+        page = result[0]
+        assert '总分' in page.get_text()
+        assert page.search_for('A')[0].y0 < page.search_for('B')[0].y0 < page.search_for('C')[0].y0
+        assert page.search_for('C')[0].y0 > 250
+        assert len(page.get_drawings()) >= 7
+
+
+def test_image_enhancements_and_image_export():
+    img = Image.new('RGB', (100, 60), 'red')
+    buf = BytesIO(); img.save(buf, 'PNG')
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    for mode in ('remove_red', 'grayscale', 'high_contrast'):
+        res = post('/image/enhance', {'data': b64, 'mode': mode})
+        with Image.open(BytesIO(base64.b64decode(res['data']))) as out:
+            assert out.size == img.size
+            if mode == 'remove_red': assert all(x > 240 for x in out.getpixel((30, 30)))
+            else: assert out.mode == 'L'
+    assert post('/pdf/annotate', {'data': b64, 'mime': 'image/png', 'annotations': [{'page': 1, 'text': '? 0/1'}]})['pdf']
+
+
+def test_heic_and_mime_validation():
+    buf = BytesIO()
+    from_pillow(Image.new('RGB', (64, 48), 'white')).save(buf)
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    assert post('/pdf/render', {'data': b64, 'mime': 'image/heic'})['page_count'] == 1
+    assert client.post('/pdf/render', json={'data': b64, 'mime': 'image/png'}).status_code == 422
+
+@pytest.mark.parametrize('a,b,domain,expected', [
+    (r'2x\sqrt{9}', '6*x', 'real', True),
+    (r'2x\sqrt{9}', '6', 'real', False),
+    (r"x'\sqrt{4}", '2*x', 'real', None),
+    (r'x^{\prime}\sqrt{4}', '2*x', 'real', None),
+    (r'\overline{x}\sqrt{4}', '2*x', 'real', None),
+    (r'3x\sqrt{4}', '6x', 'real', True),
+    (r'x+2x\sqrt{9}', '7*x', 'real', True),
+    (r'2\cdot x\sqrt{9}', '6*x', 'real', True),
+    ('2×3·4', '24', 'real', True),
+    (r'2\times\sqrt{9}', '6', 'real', True),
+    (r'2x\left(y\right)', '2*y', 'real', None),
+    (r'x-x+\sqrt{4}', '2', 'real', True),
+    (r'\log(x^2)', '2*log(x)', 'real', False),
+    ('0^0', '1', 'real', None),
+    (r'{0}^{0}', '1', 'real', None),
+    ('(x-x)^0', '1', 'real', None),
+    (r'\sqrt[3]{-8}', '-2', 'real', True),
+    ('x^(-1)*x', '1', 'real', False),
+    ('x/x', '1', 'real', False),
+    (r'\frac{x^2-1}{x-1}', 'x+1', 'real', False),
+    (r'\sqrt{-1}', 'I', 'real', False),
+    (r'\sqrt{-1}', 'I', 'complex', True),
+    (r'\frac{\sqrt{2}}{2}', r'\frac{1}{\sqrt{2}}', 'real', True),
+    ('(x+1)^2', 'x^2+2*x+1', 'real', True),
+    ('log(x)-log(x)', '0', 'real', False),
+    ('sqrt(x)^2','x','real',False),
+    ('1/x','x/x^2','real',True),
+])
+def test_domain_and_real_codomain_before_simplifying(a,b,domain,expected):
+    out = post('/math/equivalence', dict(student_latex=a, reference_latex=b, domain=domain))
+    assert out['equivalent'] is expected, out
+
+
+@pytest.mark.parametrize('rotation',[0,90,180,270])
+@pytest.mark.parametrize('offset',[False,True])
+def test_chinese_visible_annotation_uses_display_coordinates(rotation, offset):
+    text = '待核对，暂计总分和长中文批注 1/2' * 3
+    with pdf.open() as src:
+        p = src.new_page(width=230,height=300)
+        p.insert_text((55,90),'Original')
+        p.insert_text((5,25),'Outside crop')
+        if offset: p.set_cropbox(pdf.Rect(35,50,165,240))
+        p.set_rotation(rotation)
+        dimensions = p.rect.br;data = base64.b64encode(src.tobytes()).decode()
+    out = post('/pdf/annotate',dict(data=data,mime='application/pdf',annotations=[dict(page=1,text=text,bbox=[950,950,990,990])]))
+    with pdf.open(stream=base64.b64decode(out['pdf']),filetype='pdf') as doc:
+        p = doc[0];assert p.rect.br == dimensions
+        assert 'Original' in p.get_text()
+        if offset: assert 'Outside crop' not in p.get_text()
+        hits=[line for block in p.get_text('dict')['blocks'] for line in block.get('lines',[]) if '待核对' in ''.join(x['text'] for x in line['spans'])]
+        assert len(hits)==1 and hits[0]['dir']==(1.0,0.0)
+        assert ''.join(s['text'] for s in hits[0]['spans']) == text
+        assert p.rect.contains(pdf.Rect(hits[0]['bbox']))
+
+
+def test_annotations_rebuild_without_active_objects():
+    with pdf.open() as src:
+        p = src.new_page(width=240,height=320); p.insert_text((30,40),'Synthetic original')
+        ink=p.add_ink_annot([[(45,60),(70,110),(105,90)]])
+        ink.set_colors(stroke=(0,0,1)); ink.set_border(width=3); ink.update()
+        free=p.add_freetext_annot(pdf.Rect(40,130,130,155), 'Static FreeText')
+        before=p.get_pixmap().samples
+        p.insert_link(dict(kind=pdf.LINK_URI, **{'from':pdf.Rect(10,10,20,20)},uri='https://example.invalid/'))
+        src.embfile_add('synthetic.txt',b'harmless')
+        action=src.get_new_xref();src.update_object(action,'<< /S /JavaScript /JS (1+1) >>')
+        src.xref_set_key(ink.xref,'A','<< /S /GoTo /D [0 /Fit] >>')
+        src.xref_set_key(free.xref,'AA','<< /E << /S /URI /URI (https://example.invalid/) >> >>')
+        src.xref_set_key(src.pdf_catalog(),'OpenAction',f'{action} 0 R');src.xref_set_key(p.xref,'AA',f'<< /O {action} 0 R >>')
+        data=base64.b64encode(src.tobytes()).decode()
+    res=post('/pdf/annotate',dict(data=data,mime='application/pdf',annotations=[]))
+    with pdf.open(stream=base64.b64decode(res['pdf']),filetype='pdf') as doc:
+        assert doc.embfile_count()==0 and not doc[0].get_links()
+        assert not list(doc[0].annots() or []) and not list(doc[0].widgets() or [])
+        after=doc[0].get_pixmap().samples
+        blue=lambda rgb: sum(b>180 and r<80 and g<80 for r,g,b in zip(rgb[::3],rgb[1::3],rgb[2::3]))
+        assert blue(before)>100 and blue(after)==pytest.approx(blue(before), rel=.02)
+        assert 'Static FreeText' in doc[0].get_text()
+        assert 'Synthetic original' in doc[0].get_text()
+        objects=' '.join(doc.xref_object(x) for x in range(1,doc.xref_length()))
+        assert not any(x in objects for x in ('/JavaScript','/OpenAction','/AA','/EmbeddedFiles','/URI','/AcroForm','/GoTo','/Action','/Dest','/Annots'))
+
+
+def test_pdf_budget_rejects_cumulative_bytes_before_parsing(monkeypatch):
+    import app as module
+    monkeypatch.setattr(module,'PDF_BYTES',30)
+    docs=[base64.b64encode(bytes(16)).decode()]*2
+    assert client.post('/pdf/merge',json={'documents':docs}).status_code==413
+    def chunks():
+        for _ in range(3): yield b'x'*400_000
+    assert client.post('/pdf/merge',content=chunks()).status_code==413
+
+
+def test_pdf_render_queues_concurrent_requests_and_rejects_over_budget(monkeypatch):
+    import asyncio
+    from threading import Event
+    import httpx
+    import app as module
+
+    with pdf.open() as doc:
+        doc.new_page(width=80,height=100).insert_text((10,30),'Synthetic')
+        body = dict(data=base64.b64encode(doc.tobytes()).decode(), mime='application/pdf')
+    entered, release = Event(), Event()
+    original = module.open_document
+    def blocked(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module,'open_document',blocked)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test') as c:
+            first = asyncio.create_task(c.post('/pdf/render',json=body))
+            assert await asyncio.to_thread(entered.wait, 2)
+            second = asyncio.create_task(c.post('/pdf/render',json=body))
+            try:
+                await asyncio.sleep(.03)
+                assert not second.done()
+            finally:
+                release.set()
+            for result in await asyncio.gather(first,second):
+                assert result.status_code==200 and result.json()['page_count']==1
+                assert int(result.headers['content-length'])==len(result.content)
+            monkeypatch.setattr(module,'RENDER_BYTES',1024)
+            over=await c.post('/pdf/render',json=body)
+            assert over.status_code==422 and 'pages' not in over.json()
+    asyncio.run(exercise())

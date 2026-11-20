@@ -1,0 +1,19 @@
+[project]
+name = "hongbi-py-tools"
+version = "2.0.0"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.32,<1",
+    "sympy>=1.13,<2",
+    "antlr4-python3-runtime==4.11.1",
+    "pymupdf>=1.25,<2",
+    "pillow>=11,<13",
+    "pillow-heif>=1.1,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

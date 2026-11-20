@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/schema"
+    },
+    {
+      "path": "packages/db"
+    },
+    {
+      "path": "packages/grading-core"
+    },
+    {
+      "path": "packages/grading-mcp"
+    },
+    {
+      "path": "packages/pi-grader"
+    },
+    {
+      "path": "apps/worker"
+    },
+    {
+      "path": "apps/api"
+    },
+    {
+      "path": "evals"
+    }
+  ]
+}

@@ -1,0 +1,186 @@
+import { createElement } from 'react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, act } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  matchStudentFromFilename,
+  validateUploadFile,
+  validateFileGroup,
+  resolveAllowedMime,
+  MAX_SINGLE_FILE_BYTES,
+  MAX_SUBMISSION_BYTES,
+} from './files';
+import { safeRedirectTarget } from './api';
+import { useBatchEvents } from './sse';
+import { sanitizeSvgClient } from '@/components/SvgFigure';
+
+describe('files 上传校验与完整边界学生匹配', () => {
+  it('拒绝显式不支持 MIME，即使后缀为 .jpg；仅空 MIME 或 octet-stream 按后缀回退', () => {
+    expect(resolveAllowedMime({ name: 'evil.jpg', type: 'text/html' })).toBeNull();
+    expect(resolveAllowedMime({ name: 'photo.jpg', type: '' })).toBe('image/jpeg');
+    expect(resolveAllowedMime({ name: 'scan.pdf', type: 'application/octet-stream' })).toBe('application/pdf');
+    expect(validateUploadFile(new File(['<html></html>'], 'a.png', { type: 'text/html' })).ok).toBe(false);
+    expect(
+      validateUploadFile(new File([new Uint8Array(MAX_SINGLE_FILE_BYTES + 1)], 'big.pdf', { type: 'application/pdf' }))
+        .ok,
+    ).toBe(false);
+  });
+
+  it('预检单卷最多 40 文件与 32 MiB 累计字节', () => {
+    const fortyOne = Array.from({ length: 41 }, (_, i) => new File(['a'], `${i}.jpg`, { type: 'image/jpeg' }));
+    expect(validateFileGroup(fortyOne).ok).toBe(false);
+
+    const halfPlus = new File([new Uint8Array(Math.floor(MAX_SUBMISSION_BYTES / 2) + 100)], 'p1.jpg', {
+      type: 'image/jpeg',
+    });
+    expect(validateFileGroup([halfPlus, halfPlus]).ok).toBe(false);
+  });
+
+  it('保留 _/./- 字符边界匹配：期中_zhang_san.pdf 命中 zhang_san 而非短账号 zhang；多候选返回 ambiguous', () => {
+    const roster = [
+      { id: '1', username: 'zhang' },
+      { id: '2', username: 'zhang_san' },
+      { id: '3', username: 'li.ming' },
+      { id: '4', username: 'wang' },
+    ];
+
+    expect(matchStudentFromFilename('zhang_san.pdf', roster)).toEqual({ kind: 'unique', student: roster[1] });
+    expect(matchStudentFromFilename('期中_zhang_san.pdf', roster)).toEqual({ kind: 'unique', student: roster[1] });
+    expect(matchStudentFromFilename('01-li.ming-数学.jpg', roster)).toEqual({ kind: 'unique', student: roster[2] });
+
+    const amb = matchStudentFromFilename('zhang_and_wang.pdf', roster);
+    expect(amb.kind).toBe('ambiguous');
+    if (amb.kind === 'ambiguous') {
+      expect(amb.candidates.map((c) => c.id)).toEqual(['1', '4']);
+    }
+  });
+});
+
+describe('safeRedirectTarget 与 SVG 前端二次安全清洗', () => {
+  it('拦截跨源、反斜杠、控制字符、点段归一化双斜杠与大小写 /login', () => {
+    expect(safeRedirectTarget('/batches/b1?tab=stats')).toBe('/batches/b1?tab=stats');
+    expect(safeRedirectTarget('//evil.com')).toBe('/batches');
+    expect(safeRedirectTarget('/\\evil.com')).toBe('/batches');
+    expect(safeRedirectTarget('/../..//evil.com')).toBe('/batches');
+    expect(safeRedirectTarget('/LOGIN/')).toBe('/batches');
+    expect(safeRedirectTarget('/login?next=/papers')).toBe('/batches');
+  });
+
+  it('使用 XML DOMParser 白名单重建 SVG，拒绝非 SVG 根节点、script、foreignObject、on* 事件与外链', () => {
+    const dirty =
+      '<svg viewBox="0 0 100 100" onload="alert(1)"><script>alert(2)</script><foreignObject><div>xss</div></foreignObject><image href="https://evil.test/x.png"/><line x1="0" y1="0" x2="100" y2="100" stroke="#000"/></svg>';
+    const clean = sanitizeSvgClient(dirty);
+    expect(clean).not.toContain('<script');
+    expect(clean).not.toContain('foreignObject');
+    expect(clean).not.toContain('onload');
+    expect(clean).not.toContain('https://evil.test');
+    expect(clean).toContain('<line');
+
+    // 拒绝非单一 <svg> 根节点注入
+    expect(sanitizeSvgClient('<img src=x onerror=alert(1)><svg></svg>')).toBe('');
+    expect(sanitizeSvgClient('<div><svg></svg></div>')).toBe('');
+  });
+});
+
+describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
+  const originalES = globalThis.EventSource;
+  let instances: MockEventSource[] = [];
+
+  class MockEventSource {
+    url: string;
+    closed = false;
+    listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.url = url;
+      instances.push(this);
+    }
+    addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(cb);
+      this.listeners.set(type, list);
+    }
+    emit(type: string, data: unknown) {
+      for (const cb of this.listeners.get(type) ?? []) {
+        cb({ data: JSON.stringify(data) } as MessageEvent);
+      }
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  beforeEach(() => {
+    instances = [];
+    vi.useFakeTimers();
+    (globalThis as unknown as { EventSource: unknown }).EventSource = MockEventSource;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    (globalThis as unknown as { EventSource: unknown }).EventSource = originalES;
+  });
+
+  it('首次快照在批次摘要为 done 但详情仍为 grading 时失效对应答卷详情；断线超过 10s 才提示 reconnecting', () => {
+    const qc = new QueryClient();
+    const subDone = {
+      id: 's1',
+      batchId: 'b1',
+      status: 'done',
+      updatedAt: '2026-04-01T00:01:00Z',
+    };
+    qc.setQueryData(['batch', 'b1'], { id: 'b1', submissions: [subDone] });
+    qc.setQueryData(['submission', 's1'], { ...subDone, status: 'grading', results: [] });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+    let state = 'idle';
+
+    function Harness() {
+      state = useBatchEvents('b1').connection;
+      return null;
+    }
+
+    const { unmount } = render(createElement(QueryClientProvider, { client: qc }, createElement(Harness)));
+    expect(instances).toHaveLength(1);
+    expect(instances[0].url).toBe('/api/v2/batches/b1/events');
+
+    act(() => {
+      instances[0].emit('snapshot', [subDone]);
+    });
+    expect(state).toBe('connected');
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's1'] });
+
+    // 非终态 progress 到达时，若对应详情有在途请求，必须先 cancelQueries 再刷新
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries').mockResolvedValue();
+    const fetchingSpy = vi.spyOn(qc, 'isFetching').mockReturnValue(1);
+    act(() => {
+      instances[0].emit('progress', {
+        type: 'submission',
+        batchId: 'b1',
+        submissionId: 's2',
+        status: 'grading',
+        progressText: '正在批改',
+      });
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's2'] });
+    fetchingSpy.mockRestore();
+    cancelSpy.mockRestore();
+
+    act(() => {
+      instances[0].onerror?.();
+      vi.advanceTimersByTime(3000);
+    });
+    expect(state).toBe('connected');
+
+    act(() => {
+      vi.advanceTimersByTime(8000);
+    });
+    expect(state).toBe('reconnecting');
+
+    const countBeforeUnmount = instances.length;
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(30000);
+    });
+    expect(instances).toHaveLength(countBeforeUnmount);
+  });
+});

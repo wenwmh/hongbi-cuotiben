@@ -1,0 +1,159 @@
+import { embedding, entities } from '@hongbi/schema';
+import type { Entities, EntityInput } from '@hongbi/schema';
+import { Conflict } from './repositories.js';
+import type { Entity, Filter, Repositories, SearchFilter, SearchTable } from './repositories.js';
+type Row = Entities[Entity];
+const field = (v: Row, k: string) => (v as Record<string, unknown>)[k];
+const references: Record<string, Entity> = {
+  ownerId: 'users',
+  userId: 'users',
+  studentId: 'users',
+  paperId: 'papers',
+  paperQuestionId: 'paperQuestions',
+  questionResultId: 'questionResults',
+  submissionId: 'submissions',
+  batchId: 'batches',
+  classId: 'classes',
+  providerId: 'providers',
+};
+const unique: Partial<Record<Entity, string[][]>> = {
+  users: [['username']],
+  classes: [['code']],
+  memberships: [['classId', 'studentId']],
+  paperQuestions: [['paperId', 'no']],
+  questionResults: [['submissionId', 'questionNo']],
+  mistakes: [['questionResultId']],
+};
+export class MemoryRepositories implements Repositories {
+  private data = new Map<Entity, Map<string, Row>>();
+  private pending: Promise<unknown> = Promise.resolve();
+  private inTransaction = false;
+  async transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T> {
+    if (this.inTransaction) return fn(this);
+    const operation = this.pending.then(async () => {
+      const tx = new MemoryRepositories();
+      tx.data = structuredClone(this.data);
+      tx.inTransaction = true;
+      const result = await fn(tx);
+      this.data = tx.data;
+      return result;
+    });
+    this.pending = operation.catch(() => {});
+    return operation;
+  }
+  async get<K extends Entity>(k: K, id: string) {
+    return structuredClone(this.data.get(k)?.get(id)) as Entities[K] | undefined;
+  }
+  lock<K extends Entity>(k: K, id: string) {
+    return this.get(k, id);
+  }
+  async list<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const rows = [...(this.data.get(k)?.values() ?? [])].filter((v) =>
+      Object.entries(filter).every(([key, x]) => x === undefined || field(v, key) === x),
+    );
+    return structuredClone(rows) as Entities[K][];
+  }
+  async put<K extends Entity>(k: K, input: EntityInput<K>): Promise<Entities[K]> {
+    if (!this.inTransaction) return this.transaction((tx) => tx.put(k, input));
+    const v = entities[k].parse(input) as Entities[K];
+    for (const [key, target] of Object.entries(references)) {
+      const foreign = field(v, key);
+      if (typeof foreign === 'string' && !this.data.get(target)?.has(foreign))
+        throw new Conflict('关联记录不存在');
+    }
+    const rows = this.data.get(k) ?? new Map<string, Row>();
+    for (const keys of unique[k] ?? [])
+      if (
+        [...rows.values()].some(
+          (r) =>
+            r.id !== v.id && keys.every((key) => field(v, key) != null && field(v, key) === field(r, key)),
+        )
+      )
+        throw new Conflict('记录重复');
+    rows.set(v.id, v);
+    this.data.set(k, rows);
+    return structuredClone(v);
+  }
+  async insertUserIfAbsent(v: EntityInput<'users'>) {
+    return this.transaction(async (tx) => {
+      if ((await tx.get('users', v.id)) || (await tx.list('users', { username: v.username })).length)
+        return false;
+      await tx.put('users', v);
+      return true;
+    });
+  }
+  async remove(k: Entity, id: string): Promise<void> {
+    if (!this.inTransaction) return this.transaction((tx) => tx.remove(k, id));
+    if (!this.data.get(k)?.delete(id)) return;
+    for (const [table, rows] of this.data)
+      for (const row of rows.values())
+        for (const [key, target] of Object.entries(references)) {
+          if (k !== target || field(row, key) !== id) continue;
+          const nullable =
+            ['questionResultId', 'paperQuestionId', 'providerId'].includes(key) ||
+            (table === 'batches' && ['classId', 'paperId'].includes(key)) ||
+            (table === 'submissions' && key === 'studentId');
+          if (nullable) rows.set(row.id, { ...row, [key]: null });
+          else await this.remove(table, row.id);
+        }
+  }
+  async batchSummaries(ownerId?: string) {
+    const subs = await this.list('submissions');
+    const counts = new Map<
+      string,
+      { total: number; done: number; failed: number; running: number; needsReview: number }
+    >();
+    const zero = () => ({ total: 0, done: 0, failed: 0, running: 0, needsReview: 0 });
+    for (const s of subs) {
+      const c = counts.get(s.batchId) ?? zero();
+      c.total++;
+      c[s.status === 'grading' || s.status === 'queued' ? 'running' : s.status]++;
+      c.needsReview += Number(s.needsReviewCount > 0);
+      counts.set(s.batchId, c);
+    }
+    return (await this.list('batches', { ownerId }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((b) => ({ ...b, counts: counts.get(b.id) ?? zero() }));
+  }
+  private async candidates<K extends SearchTable>(k: K, f: SearchFilter) {
+    return (await this.list(k)).filter(
+      (r) =>
+        r.ownerId === f.ownerId &&
+        (!f.paperId || ('paperId' in r && r.paperId === f.paperId)) &&
+        (!f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId))) &&
+        (f.favorite === undefined || ('favorite' in r && r.favorite === f.favorite)),
+    );
+  }
+  async nearest<K extends SearchTable>(k: K, f: SearchFilter, v: number[], limit: number) {
+    embedding.parse(v);
+    const norm = Math.hypot(...v);
+    return (await this.candidates(k, f))
+      .flatMap((row) =>
+        row.embedding
+          ? [
+              {
+                row,
+                rank:
+                  row.embedding.reduce((sum, x, i) => sum + x * v[i], 0) /
+                  (norm * Math.hypot(...row.embedding)),
+              },
+            ]
+          : [],
+      )
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, limit)
+      .map((x) => x.row);
+  }
+  async keyword<K extends SearchTable>(k: K, f: SearchFilter, q: string, limit: number) {
+    const tokens = [...new Set(q.toLowerCase().trim().split(/\s+/))].slice(0, 24);
+    return (await this.candidates(k, f))
+      .map((row) => {
+        const text = (row.normalizedText + ('title' in row ? ' ' + row.title : '')).toLowerCase();
+        return { row, rank: tokens.filter((t) => text.includes(t)).length };
+      })
+      .filter((x) => x.rank)
+      .sort((a, b) => b.rank - a.rank || a.row.id.localeCompare(b.row.id))
+      .slice(0, limit)
+      .map((x) => x.row);
+  }
+}

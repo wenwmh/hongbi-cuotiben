@@ -1,0 +1,34 @@
+import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
+export type Entity = keyof Entities;
+export type Filter<K extends Entity> = Partial<Entities[K]>;
+export type SearchTable = 'paperQuestions' | 'mistakes';
+export interface SearchFilter {
+  ownerId: string;
+  paperId?: string;
+  topicId?: string;
+  favorite?: boolean;
+}
+export type Summary = z.infer<typeof batchSummary>;
+export interface Repositories {
+  get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
+  lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
+  list<K extends Entity>(table: K, filter?: Filter<K>): Promise<Entities[K][]>;
+  put<K extends Entity>(table: K, value: EntityInput<K>): Promise<Entities[K]>;
+  remove(table: Entity, id: string): Promise<void>;
+  transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T>;
+  batchSummaries(ownerId?: string): Promise<Summary[]>;
+  keyword<K extends SearchTable>(
+    table: K,
+    filter: SearchFilter,
+    text: string,
+    limit: number,
+  ): Promise<Entities[K][]>;
+  nearest<K extends SearchTable>(
+    table: K,
+    filter: SearchFilter,
+    vector: number[],
+    limit: number,
+  ): Promise<Entities[K][]>;
+  insertUserIfAbsent(value: EntityInput<'users'>): Promise<boolean>;
+}
+export class Conflict extends Error {}

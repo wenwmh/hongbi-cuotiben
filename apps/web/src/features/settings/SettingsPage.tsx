@@ -1,0 +1,731 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Provider, User } from '@hongbi/schema';
+import { newUser } from '@hongbi/schema';
+import {
+  Plus,
+  PlugZap,
+  Trash2,
+  Edit3,
+  ShieldCheck,
+  KeyRound,
+  Cpu,
+  CheckCircle2,
+  UserPlus,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { formatDateTime } from '@/lib/format';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Input,
+  ModalDialog,
+  Select,
+  Spinner,
+} from '@/components/ui/primitives';
+import { useToast } from '@/app/providers';
+
+type Role = User['role'];
+
+interface ProviderFormState {
+  name: string;
+  api: Provider['api'];
+  baseUrl: string;
+  model: string;
+  thinking: Provider['thinking'];
+  embeddingModel: string;
+  apiKey: string;
+  shared: boolean;
+  inputCost: string;
+  outputCost: string;
+}
+
+const THINKING_LABELS: Record<Provider['thinking'], string> = {
+  off: '关闭（最快）',
+  minimal: '极低（minimal）',
+  low: '低（low）',
+  medium: '中（medium · 推荐）',
+  high: '高（high · 复杂推导）',
+  xhigh: '极高（xhigh · 深度推理）',
+};
+
+const EMPTY_PROVIDER: ProviderFormState = {
+  name: '',
+  api: 'openai-completions',
+  baseUrl: 'https://api.openai.com/v1',
+  model: '',
+  thinking: 'off',
+  embeddingModel: '',
+  apiKey: '',
+  shared: false,
+  inputCost: '0',
+  outputCost: '0',
+};
+
+export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
+  const queryClient = useQueryClient();
+  const { push } = useToast();
+
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const providersQuery = useQuery({
+    queryKey: ['providers'],
+    queryFn: api.listProviders,
+    enabled: mode === 'settings',
+  });
+  const usersQuery = useQuery({
+    queryKey: ['admin', 'users'],
+    queryFn: api.listUsers,
+    enabled: mode === 'admin',
+  });
+
+  const [providerModalOpen, setProviderModalOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
+  const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
+
+  const [newUserOpen, setNewUserOpen] = useState(false);
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newRole, setNewRole] = useState<Role>('teacher');
+  const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
+  const [resetPasswordText, setResetPasswordText] = useState('');
+
+  const me = meQuery.data;
+  const usableProviders = useMemo(
+    () => (providersQuery.data ?? []).filter((p) => !me || p.ownerId === me.id || p.shared),
+    [providersQuery.data, me],
+  );
+
+  const openCreateProvider = () => {
+    setEditingProvider(null);
+    setForm(EMPTY_PROVIDER);
+    setProviderModalOpen(true);
+  };
+
+  const openEditProvider = (p: Provider) => {
+    setEditingProvider(p);
+    setForm({
+      name: p.name,
+      api: p.api,
+      baseUrl: p.baseUrl,
+      model: p.model,
+      thinking: p.thinking ?? 'off',
+      embeddingModel: p.embeddingModel ?? '',
+      apiKey: '',
+      shared: p.shared,
+      inputCost: String(p.inputCost),
+      outputCost: String(p.outputCost),
+    });
+    setProviderModalOpen(true);
+  };
+
+  const saveProviderMutation = useMutation({
+    mutationFn: async () => {
+      const inputCost = Number(form.inputCost || 0);
+      const outputCost = Number(form.outputCost || 0);
+      if (editingProvider) {
+        const patch: Record<string, unknown> = {};
+        if (form.name.trim() !== editingProvider.name) patch.name = form.name.trim();
+        if (form.api !== editingProvider.api) patch.api = form.api;
+        if (form.baseUrl.trim() !== editingProvider.baseUrl) patch.baseUrl = form.baseUrl.trim();
+        if (form.model.trim() !== editingProvider.model) patch.model = form.model.trim();
+        if (form.thinking !== (editingProvider.thinking ?? 'off')) patch.thinking = form.thinking;
+        const nextEmbed = form.embeddingModel.trim();
+        const prevEmbed = editingProvider.embeddingModel ?? '';
+        if (nextEmbed !== prevEmbed) patch.embeddingModel = nextEmbed ? nextEmbed : null;
+        if (form.apiKey.trim()) patch.apiKey = form.apiKey.trim();
+        if (form.shared !== editingProvider.shared) patch.shared = form.shared;
+        if (inputCost !== editingProvider.inputCost) patch.inputCost = inputCost;
+        if (outputCost !== editingProvider.outputCost) patch.outputCost = outputCost;
+        return api.updateProvider(editingProvider.id, patch);
+      }
+      return api.createProvider({
+        name: form.name.trim(),
+        api: form.api,
+        baseUrl: form.baseUrl.trim(),
+        model: form.model.trim(),
+        thinking: form.thinking,
+        embeddingModel: form.embeddingModel.trim() || null,
+        apiKey: form.apiKey.trim(),
+        shared: form.shared,
+        inputCost,
+        outputCost,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
+      setProviderModalOpen(false);
+      push(editingProvider ? 'AI 接口配置已更新' : '已新增 AI 接口', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const deleteProviderMutation = useMutation({
+    mutationFn: (id: string) => api.deleteProvider(id),
+    onSuccess: () => {
+      setDeletingProvider(null);
+      void queryClient.invalidateQueries({ queryKey: ['providers'] });
+      push('AI 接口已删除', 'info');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const testProviderMutation = useMutation({
+    mutationFn: async (id: string) => {
+      setTestingId(id);
+      return api.testProvider(id);
+    },
+    onSuccess: () => push('连通性测试通过，模型可正常响应', 'success'),
+    onError: (err) => push(`连通测试失败：${(err as Error).message}`, 'error'),
+    onSettled: () => setTestingId(null),
+  });
+
+  const updatePrefsMutation = useMutation({
+    mutationFn: (providerId: string | null) => api.updatePrefs({ providerId }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['me'], updated);
+      push(updated.prefs.providerId ? '默认模型接口已保存' : '已清除默认模型接口', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const createUserMutation = useMutation({
+    mutationFn: () =>
+      api.createUser({
+        username: newUsername.trim().toLowerCase(),
+        password: newPassword,
+        role: newRole,
+      }),
+    onSuccess: (u) => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      setNewUserOpen(false);
+      setNewUsername('');
+      setNewPassword('');
+      push(`已创建账号「${u.username}」`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const patchUserMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: { role?: Role; disabled?: boolean; password?: string } }) =>
+      api.updateUser(id, body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      setResetPasswordUserId(null);
+      setResetPasswordText('');
+      push('账号变更已生效（关联会话已自动吊销）', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  if (mode === 'admin') {
+    const users = usersQuery.data ?? [];
+    return (
+      <div className="flex h-full flex-col overflow-hidden">
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+          <div>
+            <h1 className="flex items-center gap-2 font-display text-xl font-semibold">
+              <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
+              用户与权限管理
+            </h1>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+              创建教师/学生/管理员账号；修改角色、停用或重置密码时会立即吊销目标账号的在线会话
+            </p>
+          </div>
+          <Button variant="primary" onClick={() => setNewUserOpen(true)}>
+            <UserPlus className="h-4 w-4" />
+            新建账号
+          </Button>
+        </header>
+
+        <div className="flex-1 overflow-y-auto px-7 py-6">
+          <Card className="overflow-hidden">
+            {usersQuery.isLoading ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
+                <Spinner className="mr-2" />
+                正在加载用户列表…
+              </div>
+            ) : usersQuery.isError ? (
+              <div className="p-8 text-center text-xs text-[var(--verdict-wrong)] space-y-2">
+                <p>加载用户列表失败：{(usersQuery.error as Error).message}</p>
+                <Button size="sm" variant="secondary" onClick={() => void usersQuery.refetch()}>
+                  重试
+                </Button>
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                  <tr>
+                    <th className="px-5 py-3">用户名</th>
+                    <th className="px-5 py-3">角色</th>
+                    <th className="px-5 py-3">状态</th>
+                    <th className="px-5 py-3">创建时间</th>
+                    <th className="px-5 py-3 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-default)]">
+                  {users.map((u) => {
+                    const isSelf = u.id === me?.id;
+                    return (
+                      <tr key={u.id}>
+                        <td className="px-5 py-3 font-medium text-[var(--ink-primary)]">
+                          {u.username} {isSelf && <Badge tone="info">当前账号</Badge>}
+                        </td>
+                        <td className="px-5 py-3">
+                          <Select
+                            disabled={isSelf || patchUserMutation.isPending}
+                            value={u.role}
+                            onChange={(e) =>
+                              patchUserMutation.mutate({ id: u.id, body: { role: e.target.value as Role } })
+                            }
+                            className="h-7 w-28 text-xs"
+                          >
+                            <option value="teacher">教师</option>
+                            <option value="student">学生</option>
+                            <option value="admin">管理员</option>
+                          </Select>
+                        </td>
+                        <td className="px-5 py-3">
+                          <Badge tone={u.disabled ? 'wrong' : 'correct'}>
+                            {u.disabled ? '已停用' : '正常'}
+                          </Badge>
+                        </td>
+                        <td className="px-5 py-3 font-mono-data text-[var(--ink-muted)]">
+                          {formatDateTime(u.createdAt)}
+                        </td>
+                        <td className="px-5 py-3">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setResetPasswordUserId(u.id);
+                                setResetPasswordText('');
+                              }}
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              重置密码
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={u.disabled ? 'secondary' : 'ghost'}
+                              disabled={isSelf || patchUserMutation.isPending}
+                              onClick={() =>
+                                patchUserMutation.mutate({ id: u.id, body: { disabled: !u.disabled } })
+                              }
+                            >
+                              {u.disabled ? '启用' : '停用'}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </div>
+
+        <ModalDialog open={newUserOpen} onOpenChange={setNewUserOpen} title="新建系统账号">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const check = newUser.safeParse({ username: newUsername.trim().toLowerCase(), password: newPassword });
+              if (!check.success) {
+                push('用户名需 3–64 位小写字母/数字/._-，密码需 12–256 位', 'error');
+                return;
+              }
+              createUserMutation.mutate();
+            }}
+            className="space-y-3"
+          >
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
+                用户名（3–64 位小写字母/数字/._-）*
+              </label>
+              <Input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} autoFocus />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（12–256 位）*</label>
+              <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">账号角色</label>
+              <Select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
+                <option value="teacher">教师</option>
+                <option value="student">学生</option>
+                <option value="admin">管理员</option>
+              </Select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" loading={createUserMutation.isPending}>
+                创建账号
+              </Button>
+            </div>
+          </form>
+        </ModalDialog>
+
+        <ModalDialog
+          open={Boolean(resetPasswordUserId)}
+          onOpenChange={(v) => !v && setResetPasswordUserId(null)}
+          title="重置账号密码"
+          description="重置后该用户所有现有登录会话将立即失效。"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newUser.shape.password.safeParse(resetPasswordText).success) {
+                push('新密码长度必须为 12–256 位', 'error');
+                return;
+              }
+              if (resetPasswordUserId) {
+                patchUserMutation.mutate({ id: resetPasswordUserId, body: { password: resetPasswordText } });
+              }
+            }}
+            className="space-y-3"
+          >
+            <Input
+              type="password"
+              value={resetPasswordText}
+              onChange={(e) => setResetPasswordText(e.target.value)}
+              placeholder="请输入新密码（12–256 位）"
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setResetPasswordUserId(null)}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" loading={patchUserMutation.isPending}>
+                确认重置
+              </Button>
+            </div>
+          </form>
+        </ModalDialog>
+      </div>
+    );
+  }
+
+  const providers = providersQuery.data ?? [];
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+        <div>
+          <h1 className="font-display text-xl font-semibold">模型与设置</h1>
+          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+            配置 OpenAI / Anthropic 协议接口与 Embedding 向量模型（API 密钥 AES-256-GCM 加密存储，永不回传明文）
+          </p>
+        </div>
+        <Button variant="primary" onClick={openCreateProvider}>
+          <Plus className="h-4 w-4" />
+          新增 AI 接口
+        </Button>
+      </header>
+
+      <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
+        <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">我的默认 AI 模型接口</h2>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+              整卷批改、试卷 LaTeX 提取与 pgvector 向量化索引默认调用此接口；若设为「未指定」，需在各任务中显式指定
+            </p>
+          </div>
+          <Select
+            value={me?.prefs.providerId ?? ''}
+            onChange={(e) => updatePrefsMutation.mutate(e.target.value || null)}
+            disabled={updatePrefsMutation.isPending}
+            className="w-72"
+          >
+            <option value="">未指定默认接口</option>
+            {usableProviders.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}（{p.model}）
+              </option>
+            ))}
+          </Select>
+        </Card>
+
+        {providersQuery.isLoading ? (
+          <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
+            <Spinner className="mr-2" />
+            正在加载接口配置…
+          </div>
+        ) : providersQuery.isError ? (
+          <EmptyState
+            icon={<Cpu className="h-6 w-6 text-[var(--verdict-wrong)]" />}
+            title="加载 AI 接口失败"
+            description={(providersQuery.error as Error).message}
+            action={
+              <Button variant="secondary" onClick={() => void providersQuery.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        ) : providers.length === 0 ? (
+          <EmptyState
+            icon={<Cpu className="h-6 w-6" />}
+            title="尚未配置 AI 模型接口"
+            description="点击右上角「新增 AI 接口」填写模型服务地址、密钥与可选 Embedding 模型。"
+            action={
+              <Button variant="primary" onClick={openCreateProvider}>
+                <Plus className="h-4 w-4" />
+                新增首个 AI 接口
+              </Button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {providers.map((p) => {
+              const isDefault = me?.prefs.providerId === p.id;
+              const isMine = !me || p.ownerId === me.id;
+              const canManage = isMine || me?.role === 'admin';
+              return (
+                <Card key={p.id} className="flex flex-col justify-between gap-4 p-5">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                          {p.name}
+                        </h3>
+                        <p className="mt-0.5 font-mono-data text-xs text-[var(--ink-secondary)]">
+                          {p.model} · {p.api}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isDefault && <Badge tone="correct">默认</Badge>}
+                        {p.thinking && p.thinking !== 'off' && (
+                          <Badge tone="review">推理: {p.thinking}</Badge>
+                        )}
+                        {p.shared && <Badge tone="info">全员共享</Badge>}
+                        {!isMine && !p.shared && <Badge tone="neutral">他人私有（仅管理）</Badge>}
+                        {p.hasApiKey && (
+                          <Badge tone="neutral">
+                            <CheckCircle2 className="h-3 w-3 text-[var(--verdict-correct)]" />
+                            密钥已加密
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]" title={p.baseUrl}>
+                      端点：{p.baseUrl}
+                    </p>
+                    <p className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                      单价（$/1M Token）：输入 ${p.inputCost} / 输出 ${p.outputCost}
+                      {p.embeddingModel ? ` · Embedding: ${p.embeddingModel}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-default)] pt-3">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={testingId === p.id}
+                      onClick={() => testProviderMutation.mutate(p.id)}
+                    >
+                      <PlugZap className="h-3.5 w-3.5" />
+                      连通测试
+                    </Button>
+                    {canManage && (
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => openEditProvider(p)}>
+                          <Edit3 className="h-3.5 w-3.5" />
+                          编辑
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-[var(--verdict-wrong)]"
+                          onClick={() => setDeletingProvider(p)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ModalDialog
+        open={providerModalOpen}
+        onOpenChange={setProviderModalOpen}
+        title={editingProvider ? `编辑接口 · ${editingProvider.name}` : '新增 AI 模型接口'}
+        description="支持 OpenAI 兼容或 Anthropic 协议；配置 OpenAI 兼容的 Embedding 模型即可开启题库与错题向量混合检索。"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!form.name.trim() || !form.baseUrl.trim() || !form.model.trim()) {
+              push('请填写接口名称、Base URL 与主模型 ID', 'error');
+              return;
+            }
+            if (!editingProvider && !form.apiKey.trim()) {
+              push('新建接口时 API Key 为必填项', 'error');
+              return;
+            }
+            saveProviderMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">显示名称 *</label>
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="如：主阅卷模型"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">协议类型</label>
+              <Select
+                value={form.api}
+                onChange={(e) => setForm({ ...form, api: e.target.value as Provider['api'] })}
+              >
+                <option value="openai-completions">OpenAI Chat Completions</option>
+                <option value="openai-responses">OpenAI Responses</option>
+                <option value="anthropic-messages">Anthropic Messages</option>
+                <option value="google-generative-ai">Google Generative AI</option>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">Base URL *</label>
+            <Input
+              value={form.baseUrl}
+              onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+              placeholder="https://api.openai.com/v1"
+              className="font-mono-data"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">主模型 ID *</label>
+              <Input
+                value={form.model}
+                onChange={(e) => setForm({ ...form, model: e.target.value })}
+                placeholder="gpt-5 / claude-sonnet-4-6 / gemini-2.5-pro"
+                className="font-mono-data"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">推理强度（Thinking / Effort）</label>
+              <Select
+                value={form.thinking}
+                onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
+              >
+                {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {THINKING_LABELS[lvl]}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
+              Embedding 模型（可选，留空可清除；用于题库与错题向量检索）
+            </label>
+            <Input
+              value={form.embeddingModel}
+              onChange={(e) => setForm({ ...form, embeddingModel: e.target.value })}
+              placeholder="text-embedding-3-small"
+              className="font-mono-data"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
+              API Key {editingProvider ? '（留空保留原密钥）' : '*'}
+            </label>
+            <Input
+              type="password"
+              value={form.apiKey}
+              onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+              placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
+              className="font-mono-data"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">输入单价（$/1M Token）</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                value={form.inputCost}
+                onChange={(e) => setForm({ ...form, inputCost: e.target.value })}
+                className="font-mono-data"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">输出单价（$/1M Token）</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                value={form.outputCost}
+                onChange={(e) => setForm({ ...form, outputCost: e.target.value })}
+                className="font-mono-data"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.shared}
+              onChange={(e) => setForm({ ...form, shared: e.target.checked })}
+            />
+            允许同校其他教师共享此接口
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setProviderModalOpen(false)}>
+              取消
+            </Button>
+            <Button type="submit" variant="primary" loading={saveProviderMutation.isPending}>
+              {editingProvider ? '保存修改' : '新增接口'}
+            </Button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(deletingProvider)}
+        onOpenChange={(v) => !v && setDeletingProvider(null)}
+        title={`确认删除接口「${deletingProvider?.name ?? ''}」？`}
+        description="删除后无法恢复；引用此接口的任务需切换其他接口。"
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setDeletingProvider(null)}>
+            取消
+          </Button>
+          <Button
+            variant="danger"
+            loading={deleteProviderMutation.isPending}
+            onClick={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
+          >
+            确认删除
+          </Button>
+        </div>
+      </ModalDialog>
+    </div>
+  );
+}
