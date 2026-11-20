@@ -106,6 +106,44 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
           )
         ).rowCount,
       ).toBe(2);
+      // 验证 PostgreSQL CHECK 约束接受全部 4 种协议
+      const uid = randomUUID(),
+        at = new Date().toISOString();
+      await db.put('users', {
+        id: uid,
+        username: 'pg_proto_user',
+        role: 'teacher',
+        passwordHash: 'h',
+        prefs: {},
+        createdAt: at,
+      });
+      try {
+        for (const api of [
+          'openai-completions',
+          'openai-responses',
+          'anthropic-messages',
+          'google-generative-ai',
+        ] as const) {
+          const pid = randomUUID();
+          const saved = await db.put('providers', {
+            id: pid,
+            ownerId: uid,
+            name: api,
+            api,
+            baseUrl: 'https://example.test/v1',
+            model: 'm',
+            embeddingModel: null,
+            encryptedKey: 'enc',
+            shared: false,
+            inputCost: 0,
+            outputCost: 0,
+            createdAt: at,
+          });
+          expect(saved.api).toBe(api);
+        }
+      } finally {
+        await db.remove('users', uid);
+      }
       await contract(db);
     } finally {
       await db.close();

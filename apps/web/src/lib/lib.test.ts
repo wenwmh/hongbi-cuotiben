@@ -149,6 +149,22 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
     expect(state).toBe('connected');
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's1'] });
 
+    // 非终态 progress 到达时，若对应详情有在途请求，必须先 cancelQueries 再刷新
+    const cancelSpy = vi.spyOn(qc, 'cancelQueries').mockResolvedValue();
+    const fetchingSpy = vi.spyOn(qc, 'isFetching').mockReturnValue(1);
+    act(() => {
+      instances[0].emit('progress', {
+        type: 'submission',
+        batchId: 'b1',
+        submissionId: 's2',
+        status: 'grading',
+        progressText: '正在批改',
+      });
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's2'] });
+    fetchingSpy.mockRestore();
+    cancelSpy.mockRestore();
+
     act(() => {
       instances[0].onerror?.();
       vi.advanceTimersByTime(3000);

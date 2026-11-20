@@ -7,11 +7,18 @@ import {
   type ResourceLoader,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore, InMemoryModelsStore, type ImageContent } from '@earendil-works/pi-ai';
+import {
+  createAssistantMessageEventStream,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+  type AssistantMessage,
+  type ImageContent,
+  type JsonObject,
+  type Tool,
+} from '@earendil-works/pi-ai';
 import {
   registerBuiltInApiProviders,
   streamSimpleAnthropic,
-  streamSimpleGoogle,
   streamSimpleOpenAICompletions,
   streamSimpleOpenAIResponses,
 } from '@earendil-works/pi-ai/compat';
@@ -81,14 +88,330 @@ export async function embedText(c: ModelConfig, text: string, signal?: AbortSign
 type ProviderConfig = Parameters<ModelRuntime['registerProvider']>[1];
 export type PiStreamFn = NonNullable<ProviderConfig['streamSimple']>;
 
-function pickNativeStream(api: ModelApi): PiStreamFn {
+function stripJsonSchemaMeta(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(stripJsonSchemaMeta);
+  if (typeof schema !== 'object' || schema === null) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+    if (k === '$schema') continue;
+    out[k] = stripJsonSchemaMeta(v);
+  }
+  if ('const' in out && out.enum === undefined && (typeof out.const === 'string' || typeof out.const === 'number')) {
+    out.enum = [out.const];
+    delete out.const;
+  }
+  return out;
+}
+
+function buildGoogleThinkingConfig(modelId: string, level: string | undefined) {
+  if (!level || level === 'off') return undefined;
+  const id = modelId.toLowerCase();
+  const usesDiscrete =
+    /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
+    /gemini-(?:[4-9]|[1-9]\d)/.test(id) ||
+    id === 'gemini-flash-latest' ||
+    id === 'gemini-flash-lite-latest';
+  if (usesDiscrete) {
+    return { includeThoughts: true, thinkingLevel: level.toUpperCase() };
+  }
+  const budgets: Record<string, number> = { minimal: 1024, low: 2048, medium: 8192, high: 16384 };
+  return { includeThoughts: true, thinkingBudget: budgets[level] ?? 8192 };
+}
+
+/**
+ * 支持请求级 SSRF safeFetch 的 Google Generative AI Pi 流适配器：
+ * 保留同源校验、IP 固定与禁止重定向；完整转发 Pi SystemMessage sections、parametersJsonSchema、
+ * thinkingConfig 与多轮 thoughtSignature。
+ */
+function streamSafeGoogle(safeFetch: typeof fetch): PiStreamFn {
+  return (model, context, options) => {
+    const outStream = createAssistantMessageEventStream();
+    const output: AssistantMessage = {
+      role: 'assistant',
+      content: [],
+      api: 'google-generative-ai',
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: 'stop',
+      timestamp: Date.now(),
+    };
+
+    void (async () => {
+      try {
+        const apiKey = options?.apiKey;
+        if (!apiKey) throw new Error('Missing Google API key');
+        const base = (model.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+        const url = `${base}/models/${encodeURIComponent(model.id)}:streamGenerateContent?alt=sse`;
+
+        const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
+        const systemTexts: string[] = [];
+        const activeTools = new Map<string, Tool>();
+
+        for (const msg of context.messages) {
+          if (msg.role === 'system') {
+            const pieces: string[] = [];
+            const baseText =
+              typeof msg.content === 'string'
+                ? msg.content
+                : msg.content.map((c) => c.text).join('\n');
+            if (baseText.trim()) pieces.push(baseText);
+            for (const sec of Object.values(msg.sections ?? {})) {
+              if (sec !== null && sec.trim()) pieces.push(sec);
+            }
+            if (pieces.length) systemTexts.push(pieces.join('\n\n'));
+            for (const t of msg.toolsAdded ?? []) activeTools.set(t.name, t);
+            for (const r of msg.toolsRemoved ?? []) activeTools.delete(r.name);
+          } else if (msg.role === 'user') {
+            const parts: unknown[] =
+              typeof msg.content === 'string'
+                ? [{ text: msg.content }]
+                : msg.content.map((c) =>
+                    c.type === 'text'
+                      ? { text: c.text }
+                      : { inlineData: { mimeType: c.mimeType, data: c.data } },
+                  );
+            contents.push({ role: 'user', parts });
+          } else if (msg.role === 'assistant') {
+            const parts: unknown[] = [];
+            for (const c of msg.content) {
+              if (c.type === 'thinking' && (c.thinking || c.thinkingSignature)) {
+                parts.push({
+                  thought: true,
+                  text: c.thinking,
+                  ...(c.thinkingSignature ? { thoughtSignature: c.thinkingSignature } : {}),
+                });
+              } else if (c.type === 'text' && (c.text || c.textSignature)) {
+                parts.push({
+                  text: c.text,
+                  ...(c.textSignature ? { thoughtSignature: c.textSignature } : {}),
+                });
+              } else if (c.type === 'toolCall') {
+                parts.push({
+                  functionCall: { name: c.name, args: c.arguments ?? {} },
+                  ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}),
+                });
+              }
+            }
+            if (parts.length) contents.push({ role: 'model', parts });
+          } else if (msg.role === 'toolResult') {
+            const textParts = msg.content
+              .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+              .map((c) => c.text)
+              .join('\n');
+            const imgParts = msg.content
+              .filter((c): c is ImageContent => c.type === 'image')
+              .map((c) => ({ inlineData: { mimeType: c.mimeType, data: c.data } }));
+            const parts: unknown[] = [
+              { functionResponse: { name: msg.toolName, response: { output: textParts || 'ok' } } },
+              ...imgParts,
+            ];
+            contents.push({ role: 'user', parts });
+          }
+        }
+
+        const thinkingConfig = buildGoogleThinkingConfig(model.id, options?.reasoning);
+        const generationConfig: Record<string, unknown> = {
+          maxOutputTokens: options?.maxTokens ?? 8192,
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        };
+        const payload: Record<string, unknown> = { contents, generationConfig };
+        if (systemTexts.length) {
+          payload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+        }
+        if (activeTools.size > 0) {
+          payload.tools = [
+            {
+              functionDeclarations: [...activeTools.values()].map((t) => ({
+                name: t.name,
+                description: t.description,
+                parametersJsonSchema: stripJsonSchemaMeta(t.parameters),
+              })),
+            },
+          ];
+        }
+
+        const res = await safeFetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify(payload),
+          signal: options?.signal,
+        });
+        if (!res.ok || !res.body) {
+          const errText = await res.text().catch(() => '');
+          throw new Error(`Google API HTTP ${res.status}${errText ? ': ' + errText.slice(0, 200) : ''}`);
+        }
+
+        outStream.push({ type: 'start', partial: output });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let callSeq = 1;
+        let hasToolCalls = false;
+
+        const processDataLine = (rawJson: string) => {
+          const trimmed = rawJson.trim();
+          if (!trimmed || trimmed === '[DONE]') return;
+          const chunk = JSON.parse(trimmed) as {
+            candidates?: Array<{
+              content?: {
+                parts?: Array<{
+                  thought?: boolean;
+                  text?: string;
+                  thoughtSignature?: string;
+                  functionCall?: { name: string; args?: JsonObject };
+                }>;
+              };
+              finishReason?: string;
+            }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+              thoughtsTokenCount?: number;
+              totalTokenCount?: number;
+            };
+          };
+          if (chunk.usageMetadata) {
+            output.usage.input = chunk.usageMetadata.promptTokenCount ?? output.usage.input;
+            output.usage.output =
+              (chunk.usageMetadata.candidatesTokenCount ?? 0) + (chunk.usageMetadata.thoughtsTokenCount ?? 0);
+            output.usage.totalTokens =
+              chunk.usageMetadata.totalTokenCount ?? output.usage.input + output.usage.output;
+          }
+          const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+          for (const part of parts) {
+            if (part.thought === true && part.text !== undefined) {
+              const last = output.content.at(-1);
+              const splitForSig =
+                last?.type === 'thinking' &&
+                Boolean(last.thinkingSignature) &&
+                Boolean(part.thoughtSignature) &&
+                last.thinkingSignature !== part.thoughtSignature;
+              if (!last || last.type !== 'thinking' || splitForSig) {
+                if (splitForSig && last?.type === 'thinking') {
+                  outStream.push({
+                    type: 'thinking_end',
+                    contentIndex: output.content.length - 1,
+                    content: last.thinking,
+                    partial: output,
+                  });
+                }
+                output.content.push({
+                  type: 'thinking',
+                  thinking: part.text,
+                  ...(part.thoughtSignature ? { thinkingSignature: part.thoughtSignature } : {}),
+                });
+                const idx = output.content.length - 1;
+                outStream.push({ type: 'thinking_start', contentIndex: idx, partial: output });
+                outStream.push({ type: 'thinking_delta', contentIndex: idx, delta: part.text, partial: output });
+              } else {
+                last.thinking += part.text;
+                if (part.thoughtSignature) last.thinkingSignature = part.thoughtSignature;
+                outStream.push({
+                  type: 'thinking_delta',
+                  contentIndex: output.content.length - 1,
+                  delta: part.text,
+                  partial: output,
+                });
+              }
+            } else if (part.text !== undefined) {
+              const last = output.content.at(-1);
+              const splitForSig =
+                last?.type === 'text' &&
+                Boolean(last.textSignature) &&
+                Boolean(part.thoughtSignature) &&
+                last.textSignature !== part.thoughtSignature;
+              if (!last || last.type !== 'text' || splitForSig) {
+                if (splitForSig && last?.type === 'text') {
+                  outStream.push({
+                    type: 'text_end',
+                    contentIndex: output.content.length - 1,
+                    content: last.text,
+                    partial: output,
+                  });
+                }
+                output.content.push({
+                  type: 'text',
+                  text: part.text,
+                  ...(part.thoughtSignature ? { textSignature: part.thoughtSignature } : {}),
+                });
+                const idx = output.content.length - 1;
+                outStream.push({ type: 'text_start', contentIndex: idx, partial: output });
+                outStream.push({ type: 'text_delta', contentIndex: idx, delta: part.text, partial: output });
+              } else {
+                last.text += part.text;
+                if (part.thoughtSignature) last.textSignature = part.thoughtSignature;
+                outStream.push({
+                  type: 'text_delta',
+                  contentIndex: output.content.length - 1,
+                  delta: part.text,
+                  partial: output,
+                });
+              }
+            }
+            if (part.functionCall) {
+              hasToolCalls = true;
+              const tc = {
+                type: 'toolCall' as const,
+                id: `gcall_${callSeq++}`,
+                name: part.functionCall.name,
+                arguments: part.functionCall.args ?? {},
+                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+              };
+              output.content.push(tc);
+              const idx = output.content.length - 1;
+              outStream.push({ type: 'toolcall_start', contentIndex: idx, partial: output });
+              outStream.push({ type: 'toolcall_end', contentIndex: idx, toolCall: tc, partial: output });
+            }
+          }
+        };
+
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line.startsWith('data:')) processDataLine(line.slice(5));
+          }
+        }
+        if (buffer.trim().startsWith('data:')) processDataLine(buffer.trim().slice(5));
+
+        output.content.forEach((b, idx) => {
+          if (b.type === 'text')
+            outStream.push({ type: 'text_end', contentIndex: idx, content: b.text, partial: output });
+          else if (b.type === 'thinking')
+            outStream.push({ type: 'thinking_end', contentIndex: idx, content: b.thinking, partial: output });
+        });
+        output.stopReason = hasToolCalls ? 'toolUse' : 'stop';
+        outStream.push({ type: 'done', reason: output.stopReason, message: output });
+      } catch (err) {
+        output.stopReason = options?.signal?.aborted ? 'aborted' : 'error';
+        output.errorMessage = err instanceof Error ? err.message : String(err);
+        outStream.push({ type: 'error', reason: output.stopReason, error: output });
+      }
+    })();
+
+    return outStream;
+  };
+}
+
+function pickNativeStream(api: ModelApi, safeFetch?: typeof fetch): PiStreamFn {
   switch (api) {
     case 'anthropic-messages':
       return streamSimpleAnthropic as unknown as PiStreamFn;
     case 'openai-responses':
       return streamSimpleOpenAIResponses as unknown as PiStreamFn;
     case 'google-generative-ai':
-      return streamSimpleGoogle as unknown as PiStreamFn;
+      return streamSafeGoogle(safeFetch ?? globalThis.fetch);
     case 'openai-completions':
     default:
       return streamSimpleOpenAICompletions as unknown as PiStreamFn;
@@ -146,14 +469,14 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
       allowModelNetwork: false,
     });
 
-    const nativeStream = streamOverride ?? pickNativeStream(c.api);
+    const nativeStream = streamOverride ?? pickNativeStream(c.api, safeTransport?.fetch);
     const wrappedStream: PiStreamFn = (model, context, options) => {
       const mergedSignal = options?.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal;
       return nativeStream(model, context, {
         ...options,
         signal: mergedSignal,
         maxTokens: options?.maxTokens ?? 8192,
-        ...(safeTransport ? { fetch: safeTransport.fetch } : {}),
+        ...(safeTransport && c.api !== 'google-generative-ai' ? { fetch: safeTransport.fetch } : {}),
       });
     };
 

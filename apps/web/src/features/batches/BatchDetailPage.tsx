@@ -43,6 +43,8 @@ import { useBatchStream } from './BatchLayout';
 
 interface PendingSubmissionDraft {
   localId: string;
+  /** 合并多个失败行时保留所有源 ID，确保合并后重试成功时一次性清理全部已覆盖的失败项 */
+  sourceIds: string[];
   files: File[];
   label: string;
   studentId: string;
@@ -77,6 +79,7 @@ export function BatchDetailPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
   const [lastReport, setLastReport] = useState<UploadReportItem[] | null>(null);
+  const [failedDrafts, setFailedDrafts] = useState<PendingSubmissionDraft[]>([]);
 
   // 事后回绑结构化试卷弹窗
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
@@ -156,9 +159,11 @@ export function BatchDetailPage() {
     const drafts: PendingSubmissionDraft[] = groups.map((group) => {
       const primary = group[0];
       const stem = stripExtension(primary.name);
+      const id = `d_${draftSeq++}`;
       if (!batch?.classId) {
         return {
-          localId: `d_${draftSeq++}`,
+          localId: id,
+          sourceIds: [id],
           files: group,
           label: group.length > 1 ? `${stem}（共${group.length}页）` : stem,
           studentId: '',
@@ -169,7 +174,8 @@ export function BatchDetailPage() {
       }
       if (!rosterReady) {
         return {
-          localId: `d_${draftSeq++}`,
+          localId: id,
+          sourceIds: [id],
           files: group,
           label: stem,
           studentId: '',
@@ -182,7 +188,8 @@ export function BatchDetailPage() {
       if (match.kind === 'unique') {
         const alreadyExists = existingStudentIds.has(match.student.id);
         return {
-          localId: `d_${draftSeq++}`,
+          localId: id,
+          sourceIds: [id],
           files: group,
           label: match.student.username,
           studentId: alreadyExists ? '' : match.student.id,
@@ -195,7 +202,8 @@ export function BatchDetailPage() {
       }
       if (match.kind === 'ambiguous') {
         return {
-          localId: `d_${draftSeq++}`,
+          localId: id,
+          sourceIds: [id],
           files: group,
           label: stem,
           studentId: '',
@@ -205,7 +213,8 @@ export function BatchDetailPage() {
         };
       }
       return {
-        localId: `d_${draftSeq++}`,
+        localId: id,
+        sourceIds: [id],
         files: group,
         label: stem,
         studentId: '',
@@ -223,6 +232,7 @@ export function BatchDetailPage() {
   const mergeAllPendingIntoOne = () => {
     if (pendingDrafts.length <= 1) return;
     const allFiles = pendingDrafts.flatMap((d) => d.files);
+    const mergedSourceIds = [...new Set(pendingDrafts.flatMap((d) => d.sourceIds))];
     const first = pendingDrafts[0];
     const distinctIds = new Set(pendingDrafts.map((d) => d.studentId).filter(Boolean));
     const allMatchedSameStudent =
@@ -234,6 +244,7 @@ export function BatchDetailPage() {
       setPendingDrafts([
         {
           localId: first.localId,
+          sourceIds: mergedSourceIds,
           files: allFiles,
           label: `${stripExtension(allFiles[0].name)}（共${allFiles.length}文件）`,
           studentId: '',
@@ -250,6 +261,7 @@ export function BatchDetailPage() {
       setPendingDrafts([
         {
           localId: first.localId,
+          sourceIds: mergedSourceIds,
           files: allFiles,
           label: first.label,
           studentId: sid,
@@ -264,6 +276,7 @@ export function BatchDetailPage() {
     setPendingDrafts([
       {
         localId: first.localId,
+        sourceIds: mergedSourceIds,
         files: allFiles,
         label: `${stripExtension(allFiles[0].name)}（共${allFiles.length}文件）`,
         studentId: '',
@@ -294,18 +307,21 @@ export function BatchDetailPage() {
     [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingStudentIds],
   );
 
-  // 一步创建答卷并自动入队开始批改
+  // 一步创建答卷并自动入队开始批改；失败行（如遇 429 限流）保留原文件与学生绑定，且新一轮上传不清空未重试的旧失败项
   const executeUploads = async () => {
     if (!batchId || uploading || !pendingDrafts.length || hasUnresolvedRow) return;
+    const queue = [...pendingDrafts];
+    const submittedIds = new Set(queue.flatMap((d) => d.sourceIds));
     setConfirmOpen(false);
     setUploading(true);
     setLastReport(null);
     const report: UploadReportItem[] = [];
+    const failedThisRun: PendingSubmissionDraft[] = [];
 
     try {
-      for (let i = 0; i < pendingDrafts.length; i++) {
-        const row = pendingDrafts[i];
-        setUploadStatusText(`正在上传并自动启动批改（${i + 1}/${pendingDrafts.length}）：${row.label}`);
+      for (let i = 0; i < queue.length; i++) {
+        const row = queue[i];
+        setUploadStatusText(`正在上传并自动启动批改（${i + 1}/${queue.length}）：${row.label}`);
         try {
           const payloads = await prepareUploadPayloads(row.files);
           await api.createSubmission(batchId, {
@@ -315,6 +331,7 @@ export function BatchDetailPage() {
           });
           report.push({ label: row.label, ok: true, message: '已入队自动批改' });
         } catch (err) {
+          failedThisRun.push(row);
           report.push({ label: row.label, ok: false, message: (err as Error).message });
         }
       }
@@ -322,13 +339,18 @@ export function BatchDetailPage() {
       setUploading(false);
       setUploadStatusText(null);
       setPendingDrafts([]);
+      // 保留之前未被本轮重试的旧失败项（含合并覆盖的所有 sourceIds）+ 本轮新失败项
+      setFailedDrafts((prev) => [
+        ...prev.filter((d) => !d.sourceIds.some((id) => submittedIds.has(id))),
+        ...failedThisRun,
+      ]);
       setLastReport(report);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       const okCount = report.filter((r) => r.ok).length;
       const failCount = report.length - okCount;
       if (failCount === 0) push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
-      else push(`上传完成：成功 ${okCount} 份，失败 ${failCount} 份`, 'error');
+      else push(`上传完成：成功 ${okCount} 份，失败 ${failCount} 份（已保留失败清单供重试）`, 'error');
     }
   };
 
@@ -635,28 +657,51 @@ export function BatchDetailPage() {
           />
         </div>
 
-        {lastReport && lastReport.some((r) => !r.ok) && (
+        {((lastReport && lastReport.some((r) => !r.ok)) || failedDrafts.length > 0) && (
           <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/50 p-3.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[var(--verdict-wrong)]">部分答卷上传失败</span>
-              <button
-                type="button"
-                onClick={() => setLastReport(null)}
-                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--verdict-wrong)]">
+                有 {failedDrafts.length} 份答卷尚未上传成功（已保留原文件与学生绑定）
+              </span>
+              <div className="flex items-center gap-2">
+                {failedDrafts.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={uploading}
+                    onClick={() => {
+                      setPendingDrafts(failedDrafts);
+                      setConfirmOpen(true);
+                    }}
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    重试失败项（{failedDrafts.length}）
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastReport(null);
+                    setFailedDrafts([]);
+                  }}
+                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-            <ul className="mt-1.5 space-y-1">
-              {lastReport.map((r, i) => (
-                <li key={i} className="flex justify-between gap-3">
-                  <span>{r.label}</span>
-                  <span className={r.ok ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]'}>
-                    {r.message}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {lastReport && lastReport.some((r) => !r.ok) && (
+              <ul className="mt-1.5 space-y-1">
+                {lastReport.map((r, i) => (
+                  <li key={i} className="flex justify-between gap-3">
+                    <span>{r.label}</span>
+                    <span className={r.ok ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]'}>
+                      {r.message}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </Card>
         )}
 

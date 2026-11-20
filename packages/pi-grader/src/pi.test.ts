@@ -2,6 +2,8 @@ import { createServer, type ServerResponse } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import {
   gradeSubmission,
+  gradeWindows,
+  reconcileGrades,
   regradeSingleQuestion,
   extractPaper,
   paperTex,
@@ -116,7 +118,7 @@ it('checks standard scores after merging windows, handles negative scores, and s
   const input = { pages: pages(9), questions, ask };
   const review = { score: null, verdict: 'review', status: 'needs_review', maxScore: 5 };
   expect(await gradeSubmission(input)).toMatchObject([
-    { ...review, questionNo: '１' },
+    { ...review, questionNo: '1' },
     { ...review, questionNo: '2' },
   ]);
 
@@ -128,36 +130,112 @@ it('checks standard scores after merging windows, handles negative scores, and s
   });
   expect(neg).toMatchObject([{ questionNo: '1', ...review }]);
 
-  // 漏题未定位重批（pageKnown: false）扫描全卷页图并命中第 4 页
-  const seenPages: number[][] = [];
-  const regraded = await regradeSingleQuestion(
+  // 漏题未定位重批（pageKnown: false）扫描 9 页长卷两窗：
+  // 首窗返回空数组或误返别题（第2题）均不会报错或把别题冒充第9题，第二窗准确命中第9题
+  const scannedWindows: number[][] = [];
+  const regraded9 = await regradeSingleQuestion(
     {
-      pages: pages(4),
-      questions: [questions[0]],
+      pages: pages(9),
+      questions: [{ no: '9', maxScore: 5, stemLatex: '题9', answerLatex: 'A', analysisLatex: '' }],
       ask: async ({ pages: chunk }) => {
-        seenPages.push(chunk.map((p) => p.page));
-        return { results: [{ ...row(4), question_no: '第1题', score: 5, max_score: 5 }] };
+        scannedWindows.push(chunk.map((p) => p.page));
+        if (chunk[0].page === 1) {
+          return { results: [{ ...row(2), question_no: '2', score: 0, verdict: 'wrong' }] };
+        }
+        return { results: [{ ...row(9), question_no: '第9题', score: 5, max_score: 5 }] };
+      },
+    },
+    { questionNo: '9', page: 1, pageKnown: false },
+  );
+  expect(scannedWindows).toEqual([
+    [1, 2, 3, 4, 5, 6],
+    [6, 7, 8, 9],
+  ]);
+  expect(regraded9).toMatchObject({ questionNo: '9', page: 9, score: 5, status: 'ok' });
+
+  // 扫描首窗返回空数组也可继续扫第二窗
+  const regradedEmptyFirst = await regradeSingleQuestion(
+    {
+      pages: pages(9),
+      questions: [{ no: '9', maxScore: 5, stemLatex: '题9', answerLatex: 'A', analysisLatex: '' }],
+      ask: async ({ pages: chunk }) => ({
+        results: chunk[0].page === 1 ? [] : [{ ...row(9), question_no: '9', score: 5, max_score: 5 }],
+      }),
+    },
+    { questionNo: '9', page: 1, pageKnown: false },
+  );
+  expect(regradedEmptyFirst).toMatchObject({ questionNo: '9', page: 9, score: 5, status: 'ok' });
+
+  // 标准卷同时包含 "1" 和 "第1题" 时：扫描查找 "1" 不得误匹配首窗的 "第1题"，必须继续扫第二窗
+  const dualStd = [
+    { no: '1', maxScore: 5, stemLatex: '题1', answerLatex: 'A', analysisLatex: '' },
+    { no: '第1题', maxScore: 5, stemLatex: '另题1', answerLatex: 'B', analysisLatex: '' },
+  ];
+  const dualWindows: number[][] = [];
+  const dualHit = await regradeSingleQuestion(
+    {
+      pages: pages(9),
+      questions: dualStd,
+      ask: async ({ pages: chunk }) => {
+        dualWindows.push(chunk.map((p) => p.page));
+        return chunk[0].page === 1
+          ? { results: [{ ...row(2), question_no: '第1题', score: 0, verdict: 'wrong' }] }
+          : { results: [{ ...row(9), question_no: '1', score: 5, max_score: 5 }] };
       },
     },
     { questionNo: '1', page: 1, pageKnown: false },
   );
-  expect(seenPages[0]).toEqual([1, 2, 3, 4]);
-  expect(regraded).toMatchObject({ questionNo: '1', page: 4, score: 5, status: 'ok' });
+  expect(dualWindows).toEqual([
+    [1, 2, 3, 4, 5, 6],
+    [6, 7, 8, 9],
+  ]);
+  expect(dualHit).toMatchObject({ questionNo: '1', page: 9, score: 5, status: 'ok' });
+
+  // gradeWindows 保留模型原始题号，reconcileGrades 按写入时最新标准卷归并（写入前新增 "第1题" 不会错绑到 "1"）
+  const merged = await gradeWindows({
+    pages: pages(2),
+    questions: [questions[0]],
+    ask: async () => ({ results: [{ ...row(1), question_no: '第1题', score: 5, max_score: 5 }] }),
+  });
+  expect(merged.get('第1题')?.questionNo).toBe('第1题');
+  const reconciledDual = reconcileGrades(merged, dualStd);
+  expect(reconciledDual).toMatchObject([
+    { questionNo: '第1题', score: 5, maxScore: 5, status: 'ok' },
+    { questionNo: '1', score: null, maxScore: 5, status: 'needs_review' },
+  ]);
+
+  // 标准卷只有“1”(5分)，模型返回“第1题”(5/5)：归并为唯一标准题，绝不重复算满分
+  const dedupStd = await gradeSubmission({
+    pages: pages(2),
+    questions: [questions[0]],
+    ask: async () => ({ results: [{ ...row(1), question_no: '第1题', score: 5, max_score: 5 }] }),
+  });
+  expect(dedupStd).toHaveLength(1);
+  expect(dedupStd[0]).toMatchObject({ questionNo: '1', score: 5, maxScore: 5, status: 'ok' });
 });
 
-it('gracefully handles missing wrong_excerpt and out-of-window page numbers without failing the whole paper', async () => {
+it('gracefully handles missing wrong_excerpt and out-of-window page numbers (including 0 and 201) without failing the whole paper', async () => {
   const grades = await gradeSubmission({
     pages: pages(2),
     ask: async () => ({
       results: [
         {
           question_no: '3',
-          page: 9,
+          page: 0,
           score: 0,
           max_score: 5,
           verdict: 'wrong',
           student_answer_latex: 'x=1',
           comment: '移项变号错误',
+        },
+        {
+          question_no: '4',
+          page: 201,
+          score: 5,
+          max_score: 5,
+          verdict: 'correct',
+          student_answer_latex: '2',
+          comment: '',
         },
       ],
     }),
@@ -167,6 +245,11 @@ it('gracefully handles missing wrong_excerpt and out-of-window page numbers with
     page: 1,
     status: 'needs_review',
     wrongExcerptLatex: '移项变号错误',
+  });
+  expect(grades[1]).toMatchObject({
+    questionNo: '4',
+    page: 1,
+    status: 'needs_review',
   });
 });
 
@@ -274,6 +357,117 @@ it('runs real @earendil-works/pi-coding-agent session over HTTP SSE with tool ca
     expect(
       await embedText({ ...c, api: 'anthropic-messages', embeddingModel: 'fixture-emb' }, 'text'),
     ).toHaveLength(1536);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+it('runs Google Generative AI via production modelClient with safeFetch, systemInstruction, parametersJsonSchema, thinkingConfig and thoughtSignature replay', async () => {
+  let seenHeader = '';
+  let seenPath = '';
+  const payloads: Array<Record<string, unknown>> = [];
+  const server = createServer(async (req, res) => {
+    seenHeader = String(req.headers['x-goog-api-key'] ?? '');
+    seenPath = req.url ?? '';
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    payloads.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+    const round = payloads.length;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    if (round === 1) {
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  { thought: true, text: '先审题', thoughtSignature: 'SIGTHINK1==' },
+                  { thought: true, text: '再校验公式等价性', thoughtSignature: 'SIGTHINK2==' },
+                  { text: '', thoughtSignature: 'SIGTEXTEMPTY==' },
+                  {
+                    functionCall: { name: 'verify_math', args: { student_latex: 'x', reference_latex: 'x' } },
+                    thoughtSignature: 'SIGCALL1==',
+                  },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 5, thoughtsTokenCount: 3, totalTokenCount: 28 },
+        })}\n\n`,
+      );
+    } else {
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ functionCall: { name: 'submit_result', args: { results: [row(1)] } } }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 33, candidatesTokenCount: 12, totalTokenCount: 45 },
+        })}\n\n`,
+      );
+    }
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('missing port');
+
+  try {
+    const verify = vi.fn(async () => ({ equivalent: true, simplified_student: 'x', simplified_reference: 'x' }));
+    const grades = await gradeSubmission({
+      pages: pages(1),
+      referenceText: '标准参考内容XYZ',
+      instructions: '教师特殊要求ABC',
+      ask: modelClient({
+        baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+        provider: 'google',
+        model: 'gemini-2.5-flash',
+        key: 'goog-secret',
+        admin: true,
+        api: 'google-generative-ai',
+        thinking: 'high',
+        inputCost: 0,
+        outputCost: 0,
+      }),
+      tools: {
+        readPage: async () => Buffer.alloc(0),
+        py: { equivalence: verify, sympy: async () => ({ stdout: '', values: {} }) },
+      },
+    });
+    expect(seenHeader).toBe('goog-secret');
+    expect(seenPath).toContain('/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse');
+    expect(verify).toHaveBeenCalledOnce();
+    expect(payloads).toHaveLength(2);
+
+    // 验证第一轮发出了完整的 systemInstruction、parametersJsonSchema（不含 $schema）与 thinkingConfig
+    const p1 = payloads[0];
+    const sysText = JSON.stringify(p1.systemInstruction);
+    expect(sysText).toContain('标准参考内容XYZ');
+    expect(sysText).toContain('教师特殊要求ABC');
+    expect(JSON.stringify(p1.tools)).toContain('parametersJsonSchema');
+    expect(JSON.stringify(p1.tools)).not.toContain('"$schema"');
+    expect(p1.generationConfig).toMatchObject({
+      thinkingConfig: { includeThoughts: true, thinkingBudget: 16384 },
+    });
+
+    // 验证第二轮多轮回放中完整原样保留两个 thought 签名、空 text 签名与 toolCall 签名（未合并覆盖）
+    const p2Json = JSON.stringify(payloads[1].contents);
+    expect(p2Json).toContain('SIGTHINK1==');
+    expect(p2Json).toContain('SIGTHINK2==');
+    expect(p2Json).toContain('SIGTEXTEMPTY==');
+    expect(p2Json).toContain('SIGCALL1==');
+
+    expect(grades).toHaveLength(1);
+    expect(grades[0]).toMatchObject({ questionNo: '1', score: 1, status: 'ok' });
+    expect(grades[0].aiMeta).toMatchObject({ model: 'gemini-2.5-flash', inputTokens: 53, outputTokens: 20 });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));

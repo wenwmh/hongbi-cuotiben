@@ -30,10 +30,10 @@ export function windows<T>(pages: readonly T[]): T[][] {
   return result;
 }
 
-// 宽容 Schema：自动剥离模型顺手输出的多余字段（如 confidence/reasoning），不因额外字段炸毁整卷
+// 宽容 Schema：自动剥离模型顺手输出的多余字段；page 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
-  page: z.number().int().min(1).max(200).optional().default(1),
+  page: z.number().int().optional().default(1),
   anchor_y: z.number().min(0).max(1000).nullish(),
   verdict,
   score: z.number().finite().nullable(),
@@ -50,7 +50,28 @@ const gradesSchema = (minResults: number) =>
 const stripQuestionDecor = (no: string) =>
   normalizeQuestionNo(no).replace(/^第|题$/g, '');
 
-async function gradeWindow(input: GradingInput, pages: PageImage[], signal: AbortSignal, only?: string) {
+/** 先按标准题号精确匹配，再对全局唯一命中应用去“第/题”规范化匹配 */
+function matchStandard<T extends Pick<PaperQuestion, 'no'>>(
+  questionNoRaw: string,
+  standards: readonly T[] | undefined,
+): T | undefined {
+  if (!standards?.length) return undefined;
+  const exactKey = normalizeQuestionNo(questionNoRaw);
+  const exact = standards.find((q) => normalizeQuestionNo(q.no) === exactKey);
+  if (exact) return exact;
+  const bare = stripQuestionDecor(questionNoRaw);
+  if (!bare) return undefined;
+  const hits = standards.filter((q) => stripQuestionDecor(q.no) === bare);
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+async function gradeWindow(
+  input: GradingInput,
+  pages: PageImage[],
+  signal: AbortSignal,
+  only?: string,
+  scanning = false,
+) {
   const standards = input.questions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex }) => ({
     no,
     maxScore,
@@ -59,7 +80,11 @@ async function gradeWindow(input: GradingInput, pages: PageImage[], signal: Abor
     analysisLatex,
   }));
   const prompt = [
-    only ? `只重批第 ${only} 题，提交该题的批改结果。` : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
+    only
+      ? scanning
+        ? `只查找并重批第 ${only} 题；如果当前页段中未出现该题，请返回空数组 {"results":[]}，切勿批改其他题。`
+        : `只重批第 ${only} 题，提交该题的批改结果。`
+      : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
     '遇到模糊小字可按需调用 crop_and_zoom；复杂公式或计算可调用 verify_math / run_python_math 核验。',
     '错题、空白、部分分或存疑题请尽量在 wrong_excerpt_latex 摘录原题题干 LaTeX。page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标。',
@@ -81,7 +106,8 @@ async function gradeWindow(input: GradingInput, pages: PageImage[], signal: Abor
 
   await input.progress?.(`正在批改第 ${pages[0].page}–${pages.at(-1)!.page} 页`);
   let meta: QuestionResult['aiMeta'] = null;
-  const schema = gradesSchema(standards?.length && !only ? 0 : 1);
+  const allowEmpty = scanning || Boolean(standards?.length && !only);
+  const schema = gradesSchema(allowEmpty ? 0 : 1);
   const raw = await input.ask({
     system: prompt,
     pages,
@@ -98,12 +124,9 @@ async function gradeWindow(input: GradingInput, pages: PageImage[], signal: Abor
 
   const { results } = schema.parse(raw);
   return results.map((r) => {
-    // 若模型填的页码略偏出窗口范围，温和夹紧到有效页并标记待核，不炸整卷
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
-    const standard = standards?.find(
-      (q) => normalizeQuestionNo(q.no) === normalizeQuestionNo(r.question_no),
-    );
+    const standard = matchStandard(r.question_no, standards);
     const badFreeScore =
       !standard && (r.max_score < 0 || (r.score !== null && (r.score < 0 || r.score > r.max_score)));
 
@@ -112,13 +135,13 @@ async function gradeWindow(input: GradingInput, pages: PageImage[], signal: Abor
     const finalScore = badFreeScore ? null : r.score;
     const finalMaxScore = badFreeScore ? Math.max(0, r.max_score) : r.max_score;
 
-    // 自由批改错题漏填摘录时优雅兜底，绝不作废整卷
     const rawExcerpt = r.wrong_excerpt_latex?.trim() || null;
     const excerpt =
       finalVerdict !== 'correct' || needsReview
         ? rawExcerpt || (!standard ? r.comment.trim() || r.student_answer_latex.trim() || `第 ${r.question_no} 题` : null)
         : null;
 
+    // 保留模型原始题号，交由 reconcileGrades 按写入时最新标准卷统一归并
     return {
       aiMeta: meta as QuestionResult['aiMeta'],
       questionNo: r.question_no,
@@ -187,10 +210,21 @@ export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion
 }
 
 export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: readonly Standard[] = []) {
+  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配，杜绝同一题出现两条记录重算满分
+  const normalizedMerged = new Map<string, GradedQuestion>();
+  for (const [, row] of merged) {
+    const std = matchStandard(row.questionNo, standards);
+    const canonicalNo = std ? std.no : row.questionNo;
+    const key = normalizeQuestionNo(canonicalNo);
+    if (!normalizedMerged.has(key)) {
+      normalizedMerged.set(key, std ? { ...row, questionNo: std.no } : row);
+    }
+  }
+
   const byNo = new Map(standards.map((q) => [normalizeQuestionNo(q.no), q]));
-  const rows = [...merged].map(([no, row]) => checkStandard(row, byNo.get(no)));
+  const rows = [...normalizedMerged].map(([no, row]) => checkStandard(row, byNo.get(no)));
   for (const [no, q] of byNo) {
-    if (merged.has(no)) continue;
+    if (normalizedMerged.has(no)) continue;
     rows.push({
       questionNo: q.no,
       maxScore: q.maxScore,
@@ -219,17 +253,24 @@ export async function regradeSingleQuestion(
   const signal = deadline(input.signal);
   const targetKey = normalizeQuestionNo(target.questionNo);
   const targetBare = stripQuestionDecor(target.questionNo);
-  const standard = input.questions?.find((q) => normalizeQuestionNo(q.no) === targetKey);
+  const standard = matchStandard(target.questionNo, input.questions);
 
+  // 仅接受题号精确匹配，或在不与标准卷任何其他题冲突的前提下接受去“第/题”规范化匹配
+  const allowBareMatch =
+    targetBare.length > 0 &&
+    !(input.questions ?? []).some(
+      (q) => normalizeQuestionNo(q.no) !== targetKey && stripQuestionDecor(q.no) === targetBare,
+    );
   const pickTarget = (rows: GradedQuestion[]) =>
     rows.find((r) => normalizeQuestionNo(r.questionNo) === targetKey) ??
-    rows.find((r) => stripQuestionDecor(r.questionNo) === targetBare) ??
-    (rows.length === 1 ? rows[0] : undefined);
+    (allowBareMatch
+      ? rows.find((r) => stripQuestionDecor(r.questionNo) === targetBare)
+      : undefined);
 
   if (target.pageKnown === false) {
     for (const chunk of windows(input.pages)) {
       signal.throwIfAborted();
-      const rows = await gradeWindow(input, chunk, signal, target.questionNo);
+      const rows = await gradeWindow(input, chunk, signal, target.questionNo, true);
       const hit = pickTarget(rows);
       if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, standard);
     }
@@ -238,7 +279,7 @@ export async function regradeSingleQuestion(
 
   const pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
   if (!pages.length) throw new Error('原卷页不存在');
-  const rows = await gradeWindow(input, pages, signal, target.questionNo);
+  const rows = await gradeWindow(input, pages, signal, target.questionNo, false);
   const hit = pickTarget(rows);
   if (!hit) throw new Error('模型重批未返回目标题号');
   return checkStandard({ ...hit, questionNo: target.questionNo }, standard);

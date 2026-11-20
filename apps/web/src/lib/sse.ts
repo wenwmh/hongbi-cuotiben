@@ -113,6 +113,17 @@ function useSseChannel(
   return { connection };
 }
 
+/** 若目标查询已有在途请求（如首屏 GET 尚未返回），先取消旧请求再触发新拉取，彻底消除旧响应覆盖新状态的竞态 */
+function refreshQuery(queryClient: ReturnType<typeof useQueryClient>, queryKey: readonly unknown[]) {
+  if (queryClient.isFetching({ queryKey }) > 0) {
+    void queryClient
+      .cancelQueries({ queryKey })
+      .then(() => queryClient.invalidateQueries({ queryKey }));
+  } else {
+    void queryClient.invalidateQueries({ queryKey });
+  }
+}
+
 /** 订阅批次实时事件（/api/v2/batches/:id/events） */
 export function useBatchEvents(batchId: string | undefined) {
   const queryClient = useQueryClient();
@@ -120,18 +131,23 @@ export function useBatchEvents(batchId: string | undefined) {
     onSnapshot: (raw, wasReconnect) => {
       if (!batchId || !Array.isArray(raw)) return;
       const subs = raw as Submission[];
-      const prevBatch = queryClient.getQueryData<BatchDetail>(['batch', batchId]);
+      const batchKey = ['batch', batchId];
+      const prevBatch = queryClient.getQueryData<BatchDetail>(batchKey);
       const prevMap = new Map((prevBatch?.submissions ?? []).map((s) => [s.id, s]));
 
-      queryClient.setQueryData<BatchDetail>(['batch', batchId], (prev) =>
+      queryClient.setQueryData<BatchDetail>(batchKey, (prev) =>
         prev ? { ...prev, submissions: subs } : prev,
       );
 
-      // 首次快照与详情缓存不一致或已到终态时，刷新受影响的答卷详情（避免批次已 done 但详情仍停在 grading）
+      if (wasReconnect || (!prevBatch && queryClient.isFetching({ queryKey: batchKey }) > 0)) {
+        refreshQuery(queryClient, batchKey);
+      }
+
       let anyChangedOrTerminal = wasReconnect;
       for (const s of subs) {
         const oldSummary = prevMap.get(s.id);
-        const cachedDetail = queryClient.getQueryData<SubmissionDetail>(['submission', s.id]);
+        const detailKey = ['submission', s.id];
+        const cachedDetail = queryClient.getQueryData<SubmissionDetail>(detailKey);
         const terminal = s.status === 'done' || s.status === 'failed';
         const summaryChanged =
           !oldSummary || oldSummary.status !== s.status || oldSummary.updatedAt !== s.updatedAt;
@@ -140,25 +156,24 @@ export function useBatchEvents(batchId: string | undefined) {
           (cachedDetail!.status !== s.status || cachedDetail!.updatedAt !== s.updatedAt);
         if (wasReconnect || terminal || summaryChanged || detailChanged) {
           anyChangedOrTerminal = true;
-          void queryClient.invalidateQueries({ queryKey: ['submission', s.id] });
+          refreshQuery(queryClient, detailKey);
         }
       }
       if (anyChangedOrTerminal) {
-        void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
-        void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      }
-      if (wasReconnect) {
-        void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+        refreshQuery(queryClient, ['batch', batchId, 'stats']);
+        refreshQuery(queryClient, ['batches']);
       }
     },
     onProgress: (ev) => {
       if (!batchId) return;
+      const batchKey = ['batch', batchId];
       if (ev.type === 'submission') {
-        queryClient.setQueryData<BatchDetail>(['batch', batchId], (prev) => {
+        const subKey = ['submission', ev.submissionId];
+        queryClient.setQueryData<BatchDetail>(batchKey, (prev) => {
           if (!prev) return prev;
           const exists = prev.submissions.some((s) => s.id === ev.submissionId);
           if (!exists) {
-            void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+            refreshQuery(queryClient, batchKey);
             return prev;
           }
           return {
@@ -168,17 +183,23 @@ export function useBatchEvents(batchId: string | undefined) {
             ),
           };
         });
+        queryClient.setQueryData<SubmissionDetail>(subKey, (prev) =>
+          prev ? { ...prev, status: ev.status, progressText: ev.progressText } : prev,
+        );
         if (ev.status === 'done' || ev.status === 'failed') {
-          void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
-          void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
-          void queryClient.invalidateQueries({ queryKey: ['batches'] });
-          void queryClient.invalidateQueries({ queryKey: ['submission', ev.submissionId] });
+          refreshQuery(queryClient, batchKey);
+          refreshQuery(queryClient, ['batch', batchId, 'stats']);
+          refreshQuery(queryClient, ['batches']);
+          refreshQuery(queryClient, subKey);
+        } else {
+          if (queryClient.isFetching({ queryKey: batchKey }) > 0) refreshQuery(queryClient, batchKey);
+          if (queryClient.isFetching({ queryKey: subKey }) > 0) refreshQuery(queryClient, subKey);
         }
       } else if (ev.type === 'result') {
-        void queryClient.invalidateQueries({ queryKey: ['submission', ev.submissionId] });
-        void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
-        void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
-        void queryClient.invalidateQueries({ queryKey: ['batches'] });
+        refreshQuery(queryClient, ['submission', ev.submissionId]);
+        refreshQuery(queryClient, batchKey);
+        refreshQuery(queryClient, ['batch', batchId, 'stats']);
+        refreshQuery(queryClient, ['batches']);
       }
     },
   });
@@ -191,7 +212,8 @@ export function usePaperEvents(paperId: string | undefined) {
     onSnapshot: (raw, wasReconnect) => {
       if (!paperId || !raw || typeof raw !== 'object') return;
       const snap = raw as Paper;
-      const prev = queryClient.getQueryData<PaperDetail>(['paper', paperId]);
+      const paperKey = ['paper', paperId];
+      const prev = queryClient.getQueryData<PaperDetail>(paperKey);
       const terminal = snap.status === 'done' || snap.status === 'failed';
       const needsRefresh =
         wasReconnect ||
@@ -200,22 +222,23 @@ export function usePaperEvents(paperId: string | undefined) {
         prev.status !== snap.status ||
         prev.updatedAt !== snap.updatedAt;
 
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (cur) =>
-        cur ? { ...cur, ...snap } : cur,
-      );
+      queryClient.setQueryData<PaperDetail>(paperKey, (cur) => (cur ? { ...cur, ...snap } : cur));
       if (needsRefresh) {
-        void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-        void queryClient.invalidateQueries({ queryKey: ['papers'] });
+        refreshQuery(queryClient, paperKey);
+        refreshQuery(queryClient, ['papers']);
       }
     },
     onProgress: (ev) => {
       if (!paperId || ev.type !== 'paper') return;
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+      const paperKey = ['paper', paperId];
+      queryClient.setQueryData<PaperDetail>(paperKey, (prev) =>
         prev ? { ...prev, status: ev.status, progressText: ev.progressText } : prev,
       );
       if (ev.status === 'done' || ev.status === 'failed') {
-        void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-        void queryClient.invalidateQueries({ queryKey: ['papers'] });
+        refreshQuery(queryClient, paperKey);
+        refreshQuery(queryClient, ['papers']);
+      } else if (queryClient.isFetching({ queryKey: paperKey }) > 0) {
+        refreshQuery(queryClient, paperKey);
       }
     },
   });
