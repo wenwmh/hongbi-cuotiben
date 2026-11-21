@@ -16,11 +16,13 @@ import {
   id,
   login,
   newUser,
+  passwordPatch,
   prefsPatch,
   provider,
   providerInput,
   providerPatch,
   role,
+  sortPagesInput,
   user,
   z,
 } from '@hongbi/schema';
@@ -154,24 +156,148 @@ export async function buildApi(opts: ApiOptions) {
   );
   app.patch(prefix + '/me/prefs', { schema: { body: prefsPatch } }, async (req) => {
     const a = await auth(req);
-    if (req.body.providerId) await model(a, req.body.providerId);
+    for (const pid of [
+      req.body.providerId,
+      req.body.paperProviderId,
+      req.body.helperProviderId,
+      req.body.embeddingProviderId,
+    ]) {
+      if (pid) await model(a, pid);
+    }
     return user.parse(
       await db.transaction(async (r) => {
         const live = exists(await r.lock('users', a.id));
-        const nextPrefs = {
+        const nextPrefs: Record<string, unknown> = {
           ...live.prefs,
           ...(req.body.locale !== undefined ? { locale: req.body.locale } : {}),
+          ...(req.body.embeddingMode !== undefined ? { embeddingMode: req.body.embeddingMode } : {}),
         };
-        if (req.body.providerId === null) delete nextPrefs.providerId;
-        else if (req.body.providerId !== undefined) nextPrefs.providerId = req.body.providerId;
-        return r.put('users', { ...live, prefs: nextPrefs });
+        for (const key of ['providerId', 'paperProviderId', 'helperProviderId', 'embeddingProviderId'] as const) {
+          const val = req.body[key];
+          if (val === null) delete nextPrefs[key];
+          else if (val !== undefined) nextPrefs[key] = val;
+        }
+        return r.put('users', { ...live, prefs: nextPrefs as Entities['users']['prefs'] });
       }),
     );
   });
+  app.patch(prefix + '/me/password', { schema: { body: passwordPatch } }, async (req, reply) => {
+    const a = await auth(req);
+    const ok = await passwordVerifier(req.body.oldPassword, a.passwordHash);
+    if (!ok) throw new HttpError(401, '原密码不正确');
+    const nextHash = await hashPassword(req.body.newPassword);
+    const token = newSessionToken();
+    await db.transaction(async (r) => {
+      const live = exists(await r.lock('users', a.id));
+      // 取得行锁后复核账号仍有效且未被并发管理员重置或他处改密
+      if (live.disabled || live.authVersion !== a.authVersion || live.passwordHash !== a.passwordHash) {
+        throw new HttpError(409, '账号安全状态已变更，请重新登录后再修改密码');
+      }
+      const nextVersion = live.authVersion + 1;
+      await r.put('users', { ...live, passwordHash: nextHash, authVersion: nextVersion });
+      for (const s of await r.list('sessions', { userId: live.id })) await r.remove('sessions', s.id);
+      await r.put('sessions', {
+        id: sessionId(token),
+        userId: live.id,
+        authVersion: nextVersion,
+        expiresAt: new Date(Date.now() + sessionSeconds * 1000).toISOString(),
+      });
+    });
+    return reply
+      .setCookie(sessionCookie, token, {
+        path: prefix,
+        httpOnly: true,
+        secure: secureCookie,
+        sameSite: 'strict',
+        maxAge: sessionSeconds,
+      })
+      .send({ ok: true });
+  });
   app.get(prefix + '/admin/users', async (req) => {
     await admin(req);
-    return (await db.list('users')).map((a) => user.parse(a));
+    const [users, batches, submissions, results, mistakes] = await Promise.all([
+      db.list('users'),
+      db.list('batches'),
+      db.list('submissions'),
+      db.list('questionResults'),
+      db.list('mistakes'),
+    ]);
+    const ownerByBatch = new Map(batches.map((b) => [b.id, b.ownerId]));
+    const ownerBySub = new Map(submissions.map((s) => [s.id, ownerByBatch.get(s.batchId) ?? '']));
+    const stats = new Map<
+      string,
+      { batches: number; submissions: number; mistakes: number; totalTokens: number; estimatedCostUsd: number }
+    >();
+    const getStat = (uid: string) => {
+      let s = stats.get(uid);
+      if (!s) {
+        s = { batches: 0, submissions: 0, mistakes: 0, totalTokens: 0, estimatedCostUsd: 0 };
+        stats.set(uid, s);
+      }
+      return s;
+    };
+    for (const b of batches) getStat(b.ownerId).batches++;
+    for (const s of submissions) {
+      const uid = ownerByBatch.get(s.batchId);
+      if (uid) getStat(uid).submissions++;
+    }
+    for (const m of mistakes) getStat(m.ownerId).mistakes++;
+    // 同一次窗口调用的 aiMeta 会挂在多道题上，按 callId（或旧数据复合键）严格去重，并计入重叠窗口保留在 extraCalls 的用量
+    const seenCalls = new Set<string>();
+    for (const r of results) {
+      const uid = ownerBySub.get(r.submissionId);
+      if (!uid || !r.aiMeta) continue;
+      const st = getStat(uid);
+      const entries = [
+        {
+          key: r.aiMeta.callId
+            ? `id:${r.aiMeta.callId}`
+            : `legacy:${r.submissionId}:${r.aiMeta.model}:${r.aiMeta.durationMs}:${r.aiMeta.inputTokens}:${r.aiMeta.outputTokens}`,
+          inputTokens: r.aiMeta.inputTokens,
+          outputTokens: r.aiMeta.outputTokens,
+          costUsd: r.aiMeta.costUsd ?? 0,
+        },
+        ...(r.aiMeta.extraCalls ?? []).map((ex) => ({
+          key: `id:${ex.callId}`,
+          inputTokens: ex.inputTokens,
+          outputTokens: ex.outputTokens,
+          costUsd: ex.costUsd ?? 0,
+        })),
+      ];
+      for (const entry of entries) {
+        if (seenCalls.has(entry.key)) continue;
+        seenCalls.add(entry.key);
+        st.totalTokens += entry.inputTokens + entry.outputTokens;
+        st.estimatedCostUsd += entry.costUsd;
+      }
+    }
+    return users.map((a) => ({
+      ...user.parse(a),
+      stats: getStat(a.id),
+    }));
   });
+  app.post(prefix + '/tools/sort-pages', { schema: { body: sortPagesInput } }, async (req) => {
+    const a = await teacher(req);
+    limitAi(a.id);
+    return workflow.sortPages(
+      a.id,
+      req.body.pages.map((p) => ({ index: p.index, name: p.name, data: p.data })),
+    );
+  });
+  app.post(
+    prefix + '/tools/parse-docx',
+    { schema: { body: z.strictObject({ data: z.base64().min(4).max(20_000_000) }) } },
+    async (req) => {
+      await teacher(req);
+      const buf = Buffer.from(req.body.data, 'base64');
+      if (buf.length > 15_000_000) bad('Word 文件不能超过 15 MB');
+      try {
+        return await workflow.deps.py.extractDocx(buf);
+      } catch {
+        bad('无法解析该 Word (.docx) 文件，请确认文件完整未加密');
+      }
+    },
+  );
   app.post(prefix + '/admin/users', { schema: { body: newUser.extend({ role }) } }, async (req, reply) => {
     await admin(req);
     const { username, password, role } = req.body;

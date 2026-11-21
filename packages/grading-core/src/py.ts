@@ -1,4 +1,4 @@
-import { mathInput, mathOutput, page, scriptOutput, toolInputs, z } from '@hongbi/schema';
+import { embedding, mathInput, mathOutput, page, scriptOutput, toolInputs, z } from '@hongbi/schema';
 import type { Box } from '@hongbi/schema';
 export const PDF_BYTES = 32_000_000;
 export const DOCUMENT_BYTES = 21_000_000;
@@ -99,6 +99,23 @@ export class PyToolsClient {
         )
       ).pdf,
       'base64',
+    );
+  }
+  async localEmbed(text: string, signal?: AbortSignal) {
+    return this.call(
+      '/embed/local',
+      { text: text.slice(0, 40_000) },
+      z.object({ embedding, engine: z.string() }),
+      signal,
+    );
+  }
+  async extractDocx(input: Buffer, signal?: AbortSignal) {
+    if (input.length > 15_000_000) throw new Error('Word 文件超过 15 MB 限制');
+    return this.call(
+      '/docx/extract',
+      { data: input.toString('base64') },
+      z.object({ text: z.string(), paragraphs: z.number().int().nonnegative() }),
+      signal,
     );
   }
 }

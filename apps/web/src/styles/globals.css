@@ -2,6 +2,10 @@
 @import "katex/dist/katex.min.css";
 @import "./tokens.css";
 
+@theme {
+  --font-display: var(--font-display);
+}
+
 @layer base {
   html,
   body,
@@ -48,6 +52,180 @@
   padding: 0.25rem 0;
 }
 
+/* 精致克制的 Radix 弹层进场与退场动画（统一 editorial easing，无弹跳、退场更干脆） */
+@keyframes tiji-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tiji-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes tiji-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes tiji-dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -49%) scale(0.985);
+  }
+}
+
+@keyframes tiji-command-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes tiji-command-out {
+  from {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px) scale(0.985);
+  }
+}
+
+@keyframes tiji-sheet-right-in {
+  from {
+    opacity: 0.65;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tiji-sheet-right-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@keyframes tiji-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tiji-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.985);
+  }
+}
+
+.tiji-overlay-in[data-state='open'] {
+  animation: tiji-fade-in 160ms var(--ease-editorial);
+}
+
+.tiji-overlay-in[data-state='closed'] {
+  animation: tiji-fade-out 120ms var(--ease-editorial);
+}
+
+.tiji-dialog-in[data-state='open'] {
+  animation: tiji-dialog-in 200ms var(--ease-editorial);
+}
+
+.tiji-dialog-in[data-state='closed'] {
+  animation: tiji-dialog-out 150ms var(--ease-editorial);
+}
+
+.tiji-command-in[data-state='open'] {
+  animation: tiji-command-in 180ms var(--ease-editorial);
+}
+
+.tiji-command-in[data-state='closed'] {
+  animation: tiji-command-out 130ms var(--ease-editorial);
+}
+
+.tiji-sheet-right[data-state='open'] {
+  animation: tiji-sheet-right-in 220ms var(--ease-editorial);
+}
+
+.tiji-sheet-right[data-state='closed'] {
+  animation: tiji-sheet-right-out 170ms var(--ease-editorial);
+}
+
+.tiji-pop-in[data-state='open'] {
+  animation: tiji-pop-in 160ms var(--ease-editorial);
+}
+
+.tiji-pop-in[data-state='closed'] {
+  animation: tiji-pop-out 120ms var(--ease-editorial);
+}
+
+/* 可拖拽分隔条手感与高亮 */
+.tiji-resize-handle {
+  position: relative;
+  width: 6px;
+  flex-shrink: 0;
+  background: transparent;
+  transition: background-color 150ms var(--ease-editorial);
+  cursor: col-resize;
+}
+
+.tiji-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 1px;
+  height: 100%;
+  background-color: var(--border-default);
+  transition: width 150ms var(--ease-editorial), background-color 150ms var(--ease-editorial);
+}
+
+.tiji-resize-handle:hover::after,
+.tiji-resize-handle[data-resize-handle-active]::after {
+  width: 3px;
+  background-color: var(--brand);
+}
+
 /* 细雅桌面滚动条 */
 ::-webkit-scrollbar {
   width: 7px;
@@ -65,4 +243,74 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(82, 82, 91, 0.38);
+}
+
+/* 印刷级错题练习卷打印样式（A4 高清晰 KaTeX + SVG，脱离固定定位/滚动容器自然跨页） */
+.print-only-worksheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm 14mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body.tiji-printing-worksheet > #root,
+  body:has(> .print-only-worksheet) > #root {
+    display: none !important;
+  }
+
+  /* 普通页面直接浏览器打印时，解除外框与滚动容器的限高与裁剪，避免长列表或长错题详情尾部缺页 */
+  body:not(.tiji-printing-worksheet) > #root,
+  body:not(.tiji-printing-worksheet) .print-flow {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    width: auto !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  body > .print-only-worksheet {
+    display: block !important;
+    position: static !important;
+    overflow: visible !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .print-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

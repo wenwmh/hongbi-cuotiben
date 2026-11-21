@@ -15,6 +15,9 @@ import {
   embedText,
   windows,
   extractJsonFallback,
+  sortExamPages,
+  rerankCandidates,
+  summarizeBatch,
 } from './index.js';
 import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
@@ -979,4 +982,181 @@ it('sanitizes real OpenAI Responses 401/429 errors without leaking body/key and 
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+it('falls back when external embedding endpoint rejects dimensions param, and supports AI page sorting / rerank / summary', async () => {
+  let sawWithDim = false;
+  let sawWithoutDim = false;
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { dimensions?: number };
+    if (body.dimensions !== undefined) {
+      sawWithDim = true;
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'dimensions parameter not supported' }));
+      return;
+    }
+    sawWithoutDim = true;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ embedding: Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0.01)) }] }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('no port');
+  try {
+    const vec = await embedText(
+      {
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        provider: 'ollama',
+        model: 'qwen',
+        key: 'local',
+        admin: true,
+        api: 'openai-completions',
+        thinking: 'off',
+        embeddingModel: 'bge-m3',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      '二次函数最值',
+    );
+    expect(sawWithDim).toBe(true);
+    expect(sawWithoutDim).toBe(true);
+    expect(vec).toHaveLength(1536);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+
+  const sorted = await sortExamPages(
+    async () => ({
+      pages: [
+        { index: 1, suggestedOrder: 1, pageLabel: '首页', questionRange: '1-8题', rotationDeg: 0, confidence: 0.95, reason: '有卷头' },
+        { index: 0, suggestedOrder: 2, pageLabel: '第2页', questionRange: '9-15题', rotationDeg: 90, confidence: 0.9, reason: '题号衔接' },
+      ],
+      note: '已按卷头与题号重排',
+    }),
+    [
+      { index: 0, name: 'b.jpg', data: 'AA==' },
+      { index: 1, name: 'a.jpg', data: 'AA==' },
+      { index: 2, name: 'c.jpg', data: 'AA==' },
+    ],
+  );
+  expect(sorted.order).toEqual([1, 0, 2]);
+  expect(sorted.pages[1].rotationDeg).toBe(90);
+
+  const ranked = await rerankCandidates(
+    async () => ({ rankedIds: ['id-2', 'hallucinated', 'id-1'] }),
+    '二次函数',
+    [
+      { id: 'id-1', text: '一次方程' },
+      { id: 'id-2', text: '二次函数求最值' },
+    ],
+    2,
+  );
+  expect(ranked).toEqual(['id-2', 'id-1']);
+
+  const summary = await summarizeBatch(
+    async () => ({
+      overview: '全班均分 82 分，几何证明题失分较多。',
+      weakQuestions: [{ questionNo: '19', errorRate: 0.65, issue: '辅助线漏写依据', advice: '强调定理前提' }],
+      attentionStudents: [{ label: '张三', reason: '大题普遍空白' }],
+      teachingAdvice: ['针对第 19 题做一题多解讲评'],
+    }),
+    {
+      batchTitle: '期中测试',
+      doneCount: 10,
+      averageScore: 82,
+      maxScore: 100,
+      questionStats: [],
+      studentScores: [],
+    },
+  );
+  expect(summary.weakQuestions[0].questionNo).toBe('19');
+
+  // P1 #10: 9 页合成答卷、两个串行窗口各耗时 2000ms、均只返回第 6 页重叠题 -> 第二窗用量保留在 extraCalls，总耗时 4000ms 零丢失
+  let winIdx = 0;
+  const overlapMerged = await gradeWindows({
+    pages: pages(9),
+    ask: async (req) => {
+      winIdx++;
+      req.onMeta?.({
+        callId: `win-${winIdx}`,
+        model: 'gpt-5',
+        durationMs: 2000,
+        inputTokens: 1000,
+        outputTokens: 300,
+        costUsd: 0.05,
+      });
+      return {
+        results: [
+          {
+            question_no: '6',
+            page: 6,
+            verdict: 'correct',
+            score: 5,
+            max_score: 5,
+            needs_review: false,
+            student_answer_latex: '42',
+            comment: 'ok',
+          },
+        ],
+      };
+    },
+  });
+  expect(overlapMerged.size).toBe(1);
+  const onlyRow = [...overlapMerged.values()][0];
+  expect(onlyRow.aiMeta?.callId).toBe('win-1');
+  expect(onlyRow.aiMeta?.durationMs).toBe(2000);
+  expect(onlyRow.aiMeta?.extraCalls).toHaveLength(1);
+  expect(onlyRow.aiMeta?.extraCalls?.[0]).toMatchObject({
+    callId: 'win-2',
+    durationMs: 2000,
+    inputTokens: 1000,
+    outputTokens: 300,
+    costUsd: 0.05,
+  });
+
+  // 异名同题（窗口 1 返回 "6"，窗口 2 返回 "第6题"）经 reconcileGrades 按标准卷归并后同样零丢失两窗用量（4000ms）
+  let winAliasIdx = 0;
+  const aliasMerged = await gradeWindows({
+    pages: pages(9),
+    questions: [{ no: '6', maxScore: 5, stemLatex: '求值', answerLatex: '42', analysisLatex: '' }],
+    ask: async (req) => {
+      winAliasIdx++;
+      req.onMeta?.({
+        callId: `alias-win-${winAliasIdx}`,
+        model: 'gpt-5',
+        durationMs: 2000,
+        inputTokens: 1000,
+        outputTokens: 300,
+        costUsd: 0.05,
+      });
+      return {
+        results: [
+          {
+            question_no: winAliasIdx === 1 ? '6' : '第6题',
+            page: 6,
+            verdict: 'correct',
+            score: 5,
+            max_score: 5,
+            needs_review: false,
+            student_answer_latex: '42',
+            comment: 'ok',
+          },
+        ],
+      };
+    },
+  });
+  const reconciledAlias = reconcileGrades(aliasMerged, [{ no: '6', maxScore: 5 }]);
+  expect(reconciledAlias).toHaveLength(1);
+  expect(reconciledAlias[0].aiMeta?.callId).toBe('alias-win-1');
+  expect(reconciledAlias[0].aiMeta?.extraCalls).toHaveLength(1);
+  expect(reconciledAlias[0].aiMeta?.extraCalls?.[0]).toMatchObject({
+    callId: 'alias-win-2',
+    durationMs: 2000,
+    inputTokens: 1000,
+    outputTokens: 300,
+    costUsd: 0.05,
+  });
 });

@@ -7,8 +7,11 @@ import {
   Contrast,
   AlertTriangle,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { cn, Button } from './ui/primitives';
+import { IconButton } from './ui/icon-button';
 
 export interface PageViewerProps {
   /** 实体标识（submissionId 或 paperId），切换时自动重置平移、缩放与旋转 */
@@ -17,7 +20,7 @@ export interface PageViewerProps {
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
-  /** 可选粗略纵坐标定位提示（0–1000），在原卷左侧显示温和朱红题号指针 */
+  /** 可选粗略纵坐标定位提示（0–1000），在原卷右缘显示温和朱红题号指针 */
   anchor?: { y: number; label: string } | null;
   className?: string;
 }
@@ -37,13 +40,15 @@ export function PageViewer({
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [highContrast, setHighContrast] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [smoothTransform, setSmoothTransform] = useState(false);
   const dragOriginRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [retrySeq, setRetrySeq] = useState(0);
 
-  // 切卷或切页时重置视图与重试状态，杜绝残留旧卷图
+  // 切卷或切页时重置视图与重试状态
   useEffect(() => {
+    setSmoothTransform(false);
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
@@ -52,24 +57,44 @@ export function PageViewer({
   }, [documentKey, imageUrl, page]);
 
   const resetView = useCallback(() => {
+    setSmoothTransform(true);
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
   }, []);
 
-  const zoomBy = (factor: number) => {
+  const zoomBy = (factor: number, smooth = true) => {
+    setSmoothTransform(smooth);
     setScale((s) => Math.max(0.4, Math.min(4, Number((s * factor).toFixed(2)))));
   };
 
+  // 真正的指针中心缩放：滚轮缩放即时响应无延迟，光标所指笔迹保持不动
   const handleWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 4) return;
     e.preventDefault();
-    zoomBy(e.deltaY > 0 ? 1 / 1.12 : 1.12);
+    const stage = stageRef.current;
+    const factor = e.deltaY > 0 ? 1 / 1.12 : 1.12;
+    setSmoothTransform(false);
+    setScale((prevScale) => {
+      const nextScale = Math.max(0.4, Math.min(4, Number((prevScale * factor).toFixed(3))));
+      if (stage && nextScale !== prevScale) {
+        const rect = stage.getBoundingClientRect();
+        const px = e.clientX - (rect.left + rect.width / 2);
+        const py = e.clientY - (rect.top + rect.height / 2);
+        const ratio = nextScale / prevScale;
+        setOffset((prev) => ({
+          x: px - (px - prev.x) * ratio,
+          y: py - (py - prev.y) * ratio,
+        }));
+      }
+      return nextScale;
+    });
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || imgStatus !== 'loaded') return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    setSmoothTransform(false);
     setDragging(true);
     dragOriginRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
   };
@@ -87,6 +112,14 @@ export function PageViewer({
     dragOriginRef.current = null;
   };
 
+  const handleDoubleClick = () => {
+    if (Math.abs(scale - 1) > 0.05 || offset.x !== 0 || offset.y !== 0) {
+      resetView();
+    } else {
+      zoomBy(1.75, true);
+    }
+  };
+
   const effectiveSrc =
     imageUrl && retrySeq > 0
       ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}r=${retrySeq}`
@@ -94,109 +127,101 @@ export function PageViewer({
 
   return (
     <div className={cn('flex h-full flex-col bg-[var(--bg-stage)] text-white select-none', className)}>
-      {/* 顶部工具栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1B1D21] px-3 py-2 text-xs">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
+      {/* 顶部工具栏：按 翻页 | 缩放 | 适配与旋转 | 高对比 清晰分组 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1B1D21] px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-1">
+          <IconButton
+            aria-label="上一页"
+            tooltip="上一页"
+            tone="dark"
             disabled={page <= 1}
             onClick={() => onPageChange(Math.max(1, page - 1))}
-            className="rounded px-2 py-1 text-white/80 hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
-            上一页
-          </button>
+            <ChevronLeft className="h-4 w-4" />
+          </IconButton>
           <span className="font-mono-data px-1.5 text-white/90">
-            第 {page} / {Math.max(1, totalPages)} 页
+            {page} / {Math.max(1, totalPages)}
           </span>
-          <button
-            type="button"
+          <IconButton
+            aria-label="下一页"
+            tooltip="下一页"
+            tone="dark"
             disabled={page >= totalPages}
             onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-            className="rounded px-2 py-1 text-white/80 hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
-            下一页
-          </button>
+            <ChevronRight className="h-4 w-4" />
+          </IconButton>
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => zoomBy(1 / 1.18)}
-            aria-label="缩小"
-            className="rounded p-1.5 text-white/80 hover:bg-white/10 cursor-pointer"
-          >
+          <IconButton aria-label="缩小" tooltip="缩小视图" tone="dark" onClick={() => zoomBy(1 / 1.18, true)}>
             <ZoomOut className="h-3.5 w-3.5" />
-          </button>
+          </IconButton>
           <span className="w-11 text-center font-mono-data text-[11px] text-white/80">
             {Math.round(scale * 100)}%
           </span>
-          <button
-            type="button"
-            onClick={() => zoomBy(1.18)}
-            aria-label="放大"
-            className="rounded p-1.5 text-white/80 hover:bg-white/10 cursor-pointer"
-          >
+          <IconButton aria-label="放大" tooltip="放大视图（滚轮可按指针居中缩放）" tone="dark" onClick={() => zoomBy(1.18, true)}>
             <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={resetView}
-            title="复位适配"
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-white/80 hover:bg-white/10 cursor-pointer"
-          >
+          </IconButton>
+
+          <span className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
+
+          <IconButton aria-label="复位适配" tooltip="适配窗口（双击画布切换）" tone="dark" onClick={resetView}>
             <Maximize2 className="h-3.5 w-3.5" />
-            适配
-          </button>
-          <button
-            type="button"
-            onClick={() => setRotation((r) => (r + 90) % 360)}
-            title="顺时针旋转 90°"
-            className="rounded p-1.5 text-white/80 hover:bg-white/10 cursor-pointer"
+          </IconButton>
+          <IconButton
+            aria-label="顺时针旋转 90°"
+            tooltip="顺时针旋转 90°"
+            tone="dark"
+            onClick={() => {
+              setSmoothTransform(true);
+              setRotation((r) => (r + 90) % 360);
+            }}
           >
             <RotateCw className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
+          </IconButton>
+
+          <span className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
+
+          <IconButton
+            aria-label="铅笔浅色字迹高对比增强"
+            tooltip="高对比增强（清晰查看浅色铅笔字迹）"
+            tone="dark"
+            pressed={highContrast}
             onClick={() => setHighContrast((v) => !v)}
-            title="铅笔/浅色字迹高对比度增强"
-            className={cn(
-              'inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer',
-              highContrast ? 'bg-white/20 text-white' : 'text-white/75 hover:bg-white/10',
-            )}
           >
             <Contrast className="h-3.5 w-3.5" />
-            增强
-          </button>
+          </IconButton>
         </div>
       </div>
 
-      {/* 原卷视口 */}
+      {/* 顶部细加载进度条：切页时不清空画面，保持平滑反馈 */}
+      <div className="relative h-0.5 w-full bg-transparent">
+        {imgStatus === 'loading' && (
+          <div className="h-full w-1/3 animate-pulse bg-[var(--brand)]" />
+        )}
+      </div>
+
+      {/* 主画布舞台 */}
       <div
         ref={stageRef}
         onWheel={handleWheel}
+        onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         className={cn(
-          'relative flex flex-1 items-center justify-center overflow-hidden p-5',
+          'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4',
           dragging ? 'cursor-grabbing' : imgStatus === 'loaded' ? 'cursor-grab' : 'cursor-default',
         )}
       >
-        {!imageUrl && (
-          <p className="text-xs text-white/55">暂无可预览页面（请等待后台完成原卷渲染）</p>
-        )}
-
-        {imageUrl && imgStatus === 'loading' && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#23252A]/80 text-xs text-white/85">
-            正在加载第 {page} 页高清原卷…
-          </div>
-        )}
-
-        {imageUrl && imgStatus === 'error' && (
-          <div className="z-10 flex flex-col items-center gap-3 text-center text-xs text-white/85">
-            <AlertTriangle className="h-5 w-5 text-amber-400" />
-            <p>第 {page} 页图像加载失败</p>
+        {!effectiveSrc ? (
+          <p className="text-xs text-white/60">暂无可展示的原卷页面（等待后台渲染完成）</p>
+        ) : imgStatus === 'error' ? (
+          <div className="flex flex-col items-center gap-3 text-center text-xs text-white/75">
+            <AlertTriangle className="h-6 w-6 text-amber-400" />
+            <p>第 {page} 页原图加载失败</p>
             <Button
               size="sm"
               variant="secondary"
@@ -206,45 +231,44 @@ export function PageViewer({
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              重试加载
+              重新加载
             </Button>
           </div>
-        )}
-
-        {effectiveSrc && (
+        ) : (
           <div
             style={{
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
-              transformOrigin: 'center center',
+              transition:
+                smoothTransform && !dragging
+                  ? 'transform 160ms var(--ease-editorial)'
+                  : 'none',
             }}
-            className={cn(
-              'relative inline-block transition-opacity duration-150',
-              imgStatus === 'loaded' ? 'opacity-100' : 'opacity-0 pointer-events-none',
-            )}
+            className="relative flex max-h-full max-w-full items-center justify-center origin-center will-change-transform"
           >
             <img
-              key={`${documentKey ?? ''}:${effectiveSrc}`}
               src={effectiveSrc}
-              alt={`第 ${page} 页原卷`}
+              alt={`原卷第 ${page} 页`}
               draggable={false}
               onLoad={() => setImgStatus('loaded')}
               onError={() => setImgStatus('error')}
               className={cn(
-                'max-h-[calc(100vh-140px)] max-w-full rounded shadow-2xl object-contain bg-white',
-                highContrast && 'contrast-135 brightness-105',
+                'max-h-full max-w-full rounded bg-white object-contain shadow-2xl transition-opacity duration-150',
+                highContrast && 'contrast-125 brightness-105',
+                imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
               )}
             />
-
-            {/* 轻量题号纵坐标锚点提示（非强制框） */}
             {anchor && imgStatus === 'loaded' && (
               <div
-                style={{ top: `${Math.max(2, Math.min(96, anchor.y / 10))}%` }}
-                className="pointer-events-none absolute left-0 right-0 flex items-center"
+                style={{
+                  top: `${Math.max(0, Math.min(100, anchor.y / 10))}%`,
+                  transition: 'top 180ms var(--ease-editorial), opacity 150ms ease',
+                }}
+                className="pointer-events-none absolute -right-2 flex -translate-y-1/2 items-center gap-1"
               >
-                <span className="rounded-r bg-[var(--brand)] px-2 py-0.5 font-mono-data text-[11px] font-semibold text-white shadow">
+                <span className="h-2.5 w-2.5 rounded-full bg-[var(--brand)] ring-2 ring-white shadow" />
+                <span className="rounded bg-[var(--brand)] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-white shadow">
                   {anchor.label}
                 </span>
-                <span className="h-[1.5px] flex-1 border-t border-dashed border-[var(--brand)]/75" />
               </div>
             )}
           </div>

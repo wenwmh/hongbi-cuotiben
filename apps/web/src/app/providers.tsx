@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
+import { MotionConfig } from 'framer-motion';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
 import { ApiError, setUnauthorizedHandler } from '@/lib/api';
 import { ToastProvider, useToast } from '@/components/ui/primitives';
+import { TooltipProvider } from '@/components/ui/controls';
 
 export { useToast };
 
@@ -70,10 +72,14 @@ export function AppProviders({
   const [queryClient] = useState(() => client ?? createAppQueryClient());
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <AuthBridge queryClient={queryClient}>{children}</AuthBridge>
-      </ToastProvider>
-    </QueryClientProvider>
+    <MotionConfig reducedMotion="user">
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={260}>
+          <ToastProvider>
+            <AuthBridge queryClient={queryClient}>{children}</AuthBridge>
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MotionConfig>
   );
 }

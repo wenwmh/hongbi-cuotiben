@@ -153,7 +153,7 @@ export function SvgFigure({
           type="button"
           onClick={() => setExpanded(true)}
           aria-label="放大矢量配图"
-          className="absolute right-2 top-2 rounded bg-black/60 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer"
+          className="absolute right-2 top-2 rounded bg-black/60 p-1.5 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>

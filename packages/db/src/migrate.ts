@@ -2,7 +2,12 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 
-const V3_MIGRATIONS = ['0000_v3', '0001_v3_provider_apis', '0002_v3_provider_thinking'] as const;
+const V3_MIGRATIONS = [
+  '0000_v3',
+  '0001_v3_provider_apis',
+  '0002_v3_provider_thinking',
+  '0003_v3_pr2_ux_and_search',
+] as const;
 const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
 
 export function databaseConfig(env = process.env): pg.ClientConfig {

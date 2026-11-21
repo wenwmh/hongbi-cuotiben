@@ -7,6 +7,18 @@ interface WorkbenchState {
   setSidebarCollapsed: (v: boolean) => void;
   toggleSidebar: () => void;
 
+  autoAdvanceOnReview: boolean;
+  setAutoAdvanceOnReview: (v: boolean) => void;
+
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (v: boolean) => void;
+
+  shortcutsHelpOpen: boolean;
+  setShortcutsHelpOpen: (v: boolean) => void;
+
+  setupBannerDismissed: boolean;
+  dismissSetupBanner: () => void;
+
   canvasTool: CanvasTool;
   setCanvasTool: (t: CanvasTool) => void;
   showBoxes: boolean;
@@ -21,6 +33,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
   sidebarCollapsed: false,
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+
+  autoAdvanceOnReview: true,
+  setAutoAdvanceOnReview: (autoAdvanceOnReview) => set({ autoAdvanceOnReview }),
+
+  commandPaletteOpen: false,
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+
+  shortcutsHelpOpen: false,
+  setShortcutsHelpOpen: (shortcutsHelpOpen) => set({ shortcutsHelpOpen }),
+
+  setupBannerDismissed: false,
+  dismissSetupBanner: () => set({ setupBannerDismissed: true }),
 
   canvasTool: 'select',
   setCanvasTool: (canvasTool) => set({ canvasTool }),

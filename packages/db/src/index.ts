@@ -126,16 +126,31 @@ export class PgRepositories implements Repositories {
     if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
     if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
     if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
+    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
     let rank = 'id';
     if (vec) {
       conditions.push('embedding IS NOT NULL');
+      if (f.embeddingSpace) conditions.push('embedding_space=' + param(f.embeddingSpace));
       rank = 'embedding <=> ' + param(JSON.stringify(embedding.parse(vec))) + '::vector';
     } else if (text?.trim()) {
-      const tokens = [...new Set(text.trim().split(/\s+/))].slice(0, 24);
+      const cleaned = text.trim().slice(0, 400);
+      const tokens = [...new Set(cleaned.split(/\s+/))].slice(0, 24);
+      const cjkBigrams = [
+        ...new Set(
+          (cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((seg) => {
+            const out: string[] = [];
+            for (let i = 0; i < seg.length - 1 && out.length < 16; i++) out.push(seg.slice(i, i + 2));
+            return out;
+          }),
+        ),
+      ].slice(0, 16);
       const hay = k === 'mistakes' ? "(title || ' ' || normalized_text)" : 'normalized_text';
-      const hits = tokens.map((t) => `${hay} ILIKE ${param('%' + t.replace(/[\\%_]/g, '\\$&') + '%')}`);
-      conditions.push('(' + hits.join(' OR ') + ')');
-      rank = hits.map((h) => `(${h})::int`).join('+') + ' DESC,id';
+      const terms = [...new Set([...tokens, ...cjkBigrams])].slice(0, 28);
+      const hits = terms.map((t) => `${hay} ILIKE ${param('%' + t.replace(/[\\%_]/g, '\\$&') + '%')}`);
+      const qParam = param(cleaned);
+      // 仅使用 gin_trgm_ops 原生可索引操作符（ILIKE 与 %），再用 similarity 参与排序
+      conditions.push(`(${hits.join(' OR ')} OR ${hay} % ${qParam})`);
+      rank = `(${hits.map((h) => `(${h})::int`).join('+')} * 0.25 + similarity(${hay}, ${qParam})) DESC, id`;
     }
     const { rows } = await this.query(
       `SELECT * FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY ${rank} LIMIT ${param(limit)}`,

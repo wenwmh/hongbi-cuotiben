@@ -1,14 +1,21 @@
 import asyncio
 import base64
+import hashlib
 from io import BytesIO
 import json
 import logging
+import math
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from threading import Lock
 from tempfile import TemporaryFile
 from typing import Literal
+import unicodedata
+import xml.parsers.expat as expat
+import zipfile
 
 from fastapi import FastAPI, HTTPException
 from starlette.responses import JSONResponse, StreamingResponse
@@ -89,10 +96,20 @@ class PdfBodyBudget:
         self.admitted = 0
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or not (scope['path'].startswith('/pdf/') or scope['path'] == '/annotate'):
+        if scope['type'] != 'http' or not (
+            scope['path'].startswith('/pdf/')
+            or scope['path'] == '/annotate'
+            or scope['path'] == '/docx/extract'
+        ):
             return await self.app(scope, receive, send)
         length = dict(scope['headers']).get(b'content-length', b'0')
-        budget = PDF_BYTES if scope['path'] == '/pdf/merge' else DOCUMENT_BYTES
+        budget = (
+            PDF_BYTES
+            if scope['path'] == '/pdf/merge'
+            else DOCX_MAX_BYTES
+            if scope['path'] == '/docx/extract'
+            else DOCUMENT_BYTES
+        )
         limit = ((budget + 2)//3)*4 + 1_000_000
         async def reject(code, message):
             await JSONResponse({'detail': message}, code)(scope, receive, send)
@@ -372,3 +389,196 @@ def enhance(body: Enhancement):
             return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
     except Exception as e:
         raise HTTPException(422, 'cannot enhance image') from e
+
+
+EMBED_DIM = 1536
+_fastembed_model = None
+_fastembed_checked = False
+_fastembed_lock = Lock()
+
+
+def _try_fastembed(text: str) -> tuple[list[float], str] | None:
+    global _fastembed_model, _fastembed_checked
+    model_name = os.environ.get('LOCAL_EMBED_MODEL', '').strip()
+    if not model_name:
+        return None
+    with _fastembed_lock:
+        if not _fastembed_checked:
+            _fastembed_checked = True
+            try:
+                from fastembed import TextEmbedding  # type: ignore
+                _fastembed_model = TextEmbedding(model_name=model_name)
+            except Exception as exc:
+                log.warning('fastembed unavailable (%s); falling back to local feature projection', exc)
+                _fastembed_model = None
+        if _fastembed_model is None:
+            return None
+        vec = list(next(_fastembed_model.embed([text])))
+    return _align_vector(vec), f'fastembed:{model_name}'
+
+
+def _align_vector(raw: list[float]) -> list[float]:
+    arr = [float(x) for x in raw if math.isfinite(float(x))]
+    if not arr:
+        raise ValueError('empty vector')
+    if len(arr) <= EMBED_DIM:
+        out = arr + [0.0] * (EMBED_DIM - len(arr))
+    else:
+        out = [0.0] * EMBED_DIM
+        for idx, val in enumerate(arr):
+            out[idx % EMBED_DIM] += val
+    norm = math.sqrt(sum(v * v for v in out))
+    if norm <= 0:
+        raise ValueError('zero norm vector')
+    return [v / norm for v in out]
+
+
+_TOKEN_RE = re.compile(r'\\[a-z]+|[a-z0-9_]+|[\u4e00-\u9fff]+|[+\-*/=<>^_()]')
+
+
+def _normalize_search_text(text: str) -> str:
+    s = unicodedata.normalize('NFKC', text)
+    s = re.sub(r'\\(?:left|right|displaystyle|quad|qquad)(?![A-Za-z])|\\[,;!]', '', s)
+    s = re.sub(r'\\times(?![A-Za-z])', '*', s)
+    s = re.sub(r'\\div(?![A-Za-z])', '/', s)
+    s = s.replace('$', '')
+    return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def _local_hash_embed(text: str) -> list[float]:
+    """Deterministic SHA-256 signed feature projection matching packages/grading-core localTextEmbedding1536 bit-for-bit."""
+    norm_text = _normalize_search_text(text)
+    features: dict[str, float] = {}
+    for tok in _TOKEN_RE.findall(norm_text):
+        if '\u4e00' <= tok[0] <= '\u9fff':
+            n = len(tok)
+            for ch in tok:
+                features['c1:' + ch] = features.get('c1:' + ch, 0.0) + 0.6
+            for i in range(n - 1):
+                bg = 'c2:' + tok[i:i + 2]
+                features[bg] = features.get(bg, 0.0) + 1.4
+            for i in range(n - 2):
+                tg = 'c3:' + tok[i:i + 3]
+                features[tg] = features.get(tg, 0.0) + 1.8
+        elif tok.startswith('\\'):
+            features['m:' + tok] = features.get('m:' + tok, 0.0) + 1.6
+        else:
+            features['w:' + tok] = features.get('w:' + tok, 0.0) + 1.2
+    if not features:
+        features['fallback:' + (norm_text[:64] or '_')] = 1.0
+    vec = [0.0] * EMBED_DIM
+    for feat, count in features.items():
+        weight = 1.0 + math.log(count)
+        digest = hashlib.sha256(feat.encode('utf-8')).digest()
+        v1 = int.from_bytes(digest[0:4], 'little')
+        v2 = int.from_bytes(digest[4:8], 'little')
+        vec[v1 % EMBED_DIM] += (-1.0 if (v1 & 0x10000) else 1.0) * weight
+        vec[v2 % EMBED_DIM] += (-1.0 if (v2 & 0x10000) else 1.0) * weight * 0.5
+    return _align_vector(vec)
+
+
+class LocalEmbedInput(BaseModel):
+    text: str = Field(min_length=1, max_length=40_000)
+
+
+@app.post('/embed/local')
+def local_embed(body: LocalEmbedInput):
+    try:
+        fast = _try_fastembed(body.text)
+        if fast is not None:
+            vec, engine = fast
+            return {'embedding': vec, 'engine': engine}
+        return {'embedding': _local_hash_embed(body.text), 'engine': 'local-sha256-1536'}
+    except Exception as e:
+        raise HTTPException(422, 'cannot compute local embedding') from e
+
+
+DOCX_MAX_BYTES = 15_000_000
+DOCX_XML_MAX_BYTES = 15_000_000
+DOCX_MAX_ELEMENTS = 200_000
+DOCX_MAX_TEXT_CHARS = 2_000_000
+
+
+class DocxInput(BaseModel):
+    data: str = Field(min_length=4, max_length=((DOCX_MAX_BYTES + 2) // 3) * 4)
+
+
+def _parse_docx_xml_safe(xml_bytes: bytes) -> tuple[str, int]:
+    """Parser-level DTD/entity rejection independent of XML character encoding (UTF-8/UTF-16/etc.)."""
+    lines: list[str] = []
+    para_parts: list[str] | None = None
+    in_text = False
+    elements = 0
+    total_chars = 0
+
+    def forbid(*_args):
+        raise ValueError('DTD or entity declarations are forbidden in docx XML')
+
+    def start_el(name: str, _attrs):
+        nonlocal para_parts, in_text, elements
+        elements += 1
+        if elements > DOCX_MAX_ELEMENTS:
+            raise ValueError('docx XML element budget exceeded')
+        local = name.rsplit(' ', 1)[-1]
+        if local == 'p':
+            para_parts = []
+        elif para_parts is not None:
+            if local == 't':
+                in_text = True
+            elif local == 'tab':
+                para_parts.append('\t')
+            elif local == 'br':
+                para_parts.append('\n')
+
+    def end_el(name: str):
+        nonlocal para_parts, in_text
+        local = name.rsplit(' ', 1)[-1]
+        if local == 't':
+            in_text = False
+        elif local == 'p' and para_parts is not None:
+            line = ''.join(para_parts).strip()
+            if line:
+                lines.append(line)
+            para_parts = None
+
+    def char_data(data: str):
+        nonlocal total_chars
+        if in_text and para_parts is not None:
+            total_chars += len(data)
+            if total_chars > DOCX_MAX_TEXT_CHARS:
+                raise ValueError('docx text budget exceeded')
+            para_parts.append(data)
+
+    parser = expat.ParserCreate(namespace_separator=' ')
+    parser.StartDoctypeDeclHandler = forbid
+    parser.EntityDeclHandler = forbid
+    parser.UnparsedEntityDeclHandler = forbid
+    parser.NotationDeclHandler = forbid
+    parser.ExternalEntityRefHandler = lambda *_a: (_ for _ in ()).throw(ValueError('external entity forbidden'))
+    parser.StartElementHandler = start_el
+    parser.EndElementHandler = end_el
+    parser.CharacterDataHandler = char_data
+    parser.Parse(xml_bytes, True)
+    return '\n'.join(lines), len(lines)
+
+
+@app.post('/docx/extract')
+def extract_docx(body: DocxInput):
+    try:
+        raw = decode(body.data)
+        if len(raw) > DOCX_MAX_BYTES:
+            raise ValueError('docx exceeds byte budget')
+        with zipfile.ZipFile(BytesIO(raw)) as zf:
+            if 'word/document.xml' not in zf.namelist():
+                raise ValueError('missing word/document.xml')
+            info = zf.getinfo('word/document.xml')
+            if info.file_size > DOCX_XML_MAX_BYTES:
+                raise ValueError('document.xml too large')
+            with zf.open(info) as fp:
+                xml_bytes = fp.read(DOCX_XML_MAX_BYTES + 1)
+            if len(xml_bytes) > DOCX_XML_MAX_BYTES:
+                raise ValueError('document.xml too large')
+        text, paragraphs = _parse_docx_xml_safe(xml_bytes)
+        return {'text': text, 'paragraphs': paragraphs}
+    except Exception as e:
+        raise HTTPException(422, 'cannot parse docx file') from e

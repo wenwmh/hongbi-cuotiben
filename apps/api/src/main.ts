@@ -17,7 +17,7 @@ const workflow = new Workflow({
   storage,
   events,
   py: new PyToolsClient(process.env.PY_TOOLS_URL ?? 'http://127.0.0.1:8010'),
-  resolveModel: (owner, pid) => modelFor(db, box, owner, pid),
+  resolveModel: (owner, pid, purpose) => modelFor(db, box, owner, pid, purpose),
 });
 const app = await buildApi({
   workflow,

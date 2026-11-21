@@ -1,94 +1,390 @@
-import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, FileText, X } from 'lucide-react';
-import { resolveAllowedMime } from '@/lib/files';
+import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  ArrowDownAZ,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import { compressImageForSort, computeNaturalFileOrder, resolveAllowedMime } from '@/lib/files';
+import { Button } from '@/components/ui/primitives';
+import { IconButton } from '@/components/ui/icon-button';
+import { EASE_EDITORIAL } from '@/components/ui/motion';
+import { useToast } from '@/app/providers';
+
+interface PageHint {
+  pageLabel: string;
+  questionRange: string;
+  rotationDeg: number;
+  reason: string;
+}
 
 interface FileThumbStripProps {
   files: File[];
   onMove: (index: number, delta: -1 | 1) => void;
+  onReorder?: (order: number[]) => void;
+  /** 优先使用的稳定引用重排回调：传递排好序的 File 对象列表，异步排序期间追加的新页绝不丢失 */
+  onReorderFiles?: (orderedFiles: File[]) => void;
   onRemove?: (index: number) => void;
+  /** 批次上传多页分组时，把单页拆出为独立一份新答卷 */
+  onDetachPage?: (index: number) => void;
+  enableAiSort?: boolean;
 }
 
-/** 多页答卷图片缩略图条：在同一 effect 生命周期内配对创建与回收 ObjectURL（兼容 React StrictMode） */
-export function FileThumbStrip({ files, onMove, onRemove }: FileThumbStripProps) {
-  const [urls, setUrls] = useState<Array<string | null>>([]);
+/**
+ * 多页试卷缩略图条：
+ * - 按 File 对象引用增量 diff 创建/回收 ObjectURL（纯重排真正 0 闪烁不重新解码，卸载严格配对 revoke，兼容 StrictMode）
+ * - 支持自然页序瞬间整理 + AI 视觉智能排页序（卷头/页码/题号识别）+ 一键撤销
+ * - framer-motion layout 平滑重排动画 + 28px 舒适命中区 + Radix Tooltip
+ */
+export function FileThumbStrip({
+  files,
+  onMove,
+  onReorder,
+  onReorderFiles,
+  onRemove,
+  onDetachPage,
+  enableAiSort = true,
+}: FileThumbStripProps) {
+  const { push } = useToast();
+  const urlCacheRef = useRef<Map<File, string>>(new Map());
+  const [urlSnapshot, setUrlSnapshot] = useState<Map<File, string>>(() => new Map());
+  const [sortingAi, setSortingAi] = useState(false);
+  const [hints, setHints] = useState<Map<File, PageHint>>(() => new Map());
+  const [sortNote, setSortNote] = useState<string | null>(null);
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
+  const undoOrderRef = useRef<File[] | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
 
+  const keyMapRef = useRef<WeakMap<File, string>>(new WeakMap());
+  const keySeqRef = useRef(0);
+  const fileKey = (f: File) => {
+    let k = keyMapRef.current.get(f);
+    if (!k) {
+      k = `thumb-${++keySeqRef.current}`;
+      keyMapRef.current.set(f, k);
+    }
+    return k;
+  };
+
+  // 增量 diff：仅对新增 File 创建 ObjectURL、仅对被移除 File 撤销 ObjectURL，纯重排零闪烁
   useEffect(() => {
     const canBlob = typeof URL.createObjectURL === 'function';
-    const created: Array<string | null> = files.map((file) => {
-      const mime = resolveAllowedMime(file);
-      return canBlob && mime && mime !== 'application/pdf' ? URL.createObjectURL(file) : null;
-    });
-    setUrls(created);
-    return () => {
-      if (typeof URL.revokeObjectURL !== 'function') return;
-      for (const u of created) {
-        if (u) URL.revokeObjectURL(u);
+    const canRevoke = typeof URL.revokeObjectURL === 'function';
+    const cache = urlCacheRef.current;
+    const active = new Set(files);
+    let changed = false;
+
+    for (const [f, url] of cache) {
+      if (!active.has(f)) {
+        if (canRevoke) URL.revokeObjectURL(url);
+        cache.delete(f);
+        changed = true;
       }
-    };
+    }
+    if (canBlob) {
+      for (const f of files) {
+        if (cache.has(f)) continue;
+        const mime = resolveAllowedMime(f);
+        if (mime && mime !== 'application/pdf') {
+          cache.set(f, URL.createObjectURL(f));
+          changed = true;
+        }
+      }
+    }
+    if (changed || urlSnapshot.size !== cache.size) {
+      setUrlSnapshot(new Map(cache));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
 
+  // 组件卸载（含 StrictMode 双周期）成对回收全部缓存的 ObjectURL
+  useEffect(() => {
+    return () => {
+      const canRevoke = typeof URL.revokeObjectURL === 'function';
+      const cache = urlCacheRef.current;
+      if (canRevoke) {
+        for (const u of cache.values()) URL.revokeObjectURL(u);
+      }
+      cache.clear();
+    };
+  }, []);
+
+  const canReorder = Boolean(onReorderFiles || onReorder);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+
+  const commitOrderedFiles = (ordered: File[], fallbackOrder?: number[]) => {
+    if (onReorderFiles) {
+      onReorderFiles(ordered);
+    } else if (onReorder) {
+      if (fallbackOrder) {
+        onReorder(fallbackOrder);
+      } else {
+        const live = filesRef.current;
+        const idxByFile = new Map(live.map((f, i) => [f, i]));
+        const out = ordered.map((f) => idxByFile.get(f)).filter((i): i is number => i !== undefined);
+        const seen = new Set(out);
+        for (let i = 0; i < live.length; i++) if (!seen.has(i)) out.push(i);
+        onReorder(out);
+      }
+    }
+  };
+
+  const applyNaturalSort = () => {
+    if (!canReorder || files.length < 2) return;
+    const order = computeNaturalFileOrder(files);
+    const unchanged = order.every((origIdx, pos) => origIdx === pos);
+    if (unchanged) {
+      push('当前已按文件名页码自然顺序排列', 'info');
+      return;
+    }
+    undoOrderRef.current = [...files];
+    setCanUndo(true);
+    setSortNote('已按文件名数字/页码自然序整理');
+    commitOrderedFiles(
+      order.map((idx) => files[idx]).filter(Boolean),
+      order,
+    );
+    push('已按自然页序重排页面', 'success');
+  };
+
+  const applyAiSort = async () => {
+    if (!canReorder || files.length < 2 || sortingAi) return;
+    const snapshotFiles = [...files];
+    setSortingAi(true);
+    try {
+      const sortable: Array<{
+        origIndex: number;
+        file: File;
+        payload: { mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string };
+      }> = [];
+      for (let i = 0; i < snapshotFiles.length; i++) {
+        const compressed = await compressImageForSort(snapshotFiles[i]);
+        if (compressed) sortable.push({ origIndex: i, file: snapshotFiles[i], payload: compressed });
+      }
+      if (sortable.length < 2) {
+        push('AI 智能排页序需要至少 2 张图片（PDF 请先按自然页序整理）', 'info');
+        return;
+      }
+      if (sortable.length > 20) {
+        push('AI 智能排页序单次最多识别 20 张图片，将按前 20 张识别排序', 'info');
+      }
+      const batch = sortable.slice(0, 20);
+      const res = await api.sortPages(
+        batch.map((item, idx) => ({
+          index: idx,
+          name: item.file.name,
+          mime: item.payload.mime,
+          data: item.payload.data,
+        })),
+      );
+      const nextHints = new Map<File, PageHint>();
+      for (const p of res.pages) {
+        const entry = batch[p.index];
+        if (entry) {
+          nextHints.set(entry.file, {
+            pageLabel: p.pageLabel,
+            questionRange: p.questionRange,
+            rotationDeg: p.rotationDeg,
+            reason: p.reason,
+          });
+        }
+      }
+      setHints(nextHints);
+      const sortedFiles = res.order
+        .map((localIdx) => batch[localIdx]?.file)
+        .filter((f): f is File => Boolean(f));
+      const sortedSet = new Set(sortedFiles);
+      const snapshotOrdered = [...sortedFiles, ...snapshotFiles.filter((f) => !sortedSet.has(f))];
+      undoOrderRef.current = [...filesRef.current];
+      setCanUndo(true);
+      setSortNote(res.note || 'AI 已按卷头、页码与题号重排页序');
+      commitOrderedFiles(snapshotOrdered);
+      push(res.note || 'AI 已完成智能排页序', 'success');
+    } catch (err) {
+      push(`AI 智能排页序失败：${(err as Error).message}`, 'error');
+    } finally {
+      setSortingAi(false);
+    }
+  };
+
+  const undoSort = () => {
+    if (!canReorder || !undoOrderRef.current) return;
+    const prev = undoOrderRef.current;
+    undoOrderRef.current = null;
+    setCanUndo(false);
+    setSortNote(null);
+    commitOrderedFiles(prev);
+    push('已恢复排序前的页面顺序', 'info');
+  };
+
+  const handleMove = (idx: number, delta: -1 | 1) => {
+    const f = files[idx];
+    if (f) {
+      const k = fileKey(f);
+      setHighlightKey(k);
+      setTimeout(() => setHighlightKey((cur) => (cur === k ? null : cur)), 280);
+    }
+    onMove(idx, delta);
+  };
+
+  const hasImageForAi =
+    enableAiSort &&
+    files.filter((f) => {
+      const m = resolveAllowedMime(f);
+      return m && m !== 'application/pdf' && m !== 'image/heic';
+    }).length >= 2;
+
   return (
-    <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
-      {files.map((file, idx) => {
-        const url = urls[idx] ?? null;
-        return (
-          <div
-            key={`${file.name}-${file.size}-${idx}`}
-            className="group relative flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]"
-          >
-            <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
-              {url ? (
-                <img
-                  src={url}
-                  alt={`第 ${idx + 1} 页`}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
-                  <FileText className="h-6 w-6 text-[var(--brand)]" />
-                  <span className="line-clamp-2 break-all">{file.name}</span>
-                </div>
+    <div className="space-y-2.5">
+      {canReorder && files.length >= 2 && (
+        <div className="relative overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-2.5 py-1.5">
+          {sortingAi && (
+            <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--brand)]/25">
+              <div className="h-full w-1/3 animate-pulse bg-[var(--brand)]" />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" variant="secondary" onClick={applyNaturalSort} disabled={sortingAi}>
+                <ArrowDownAZ className="h-3.5 w-3.5" />
+                自然页序整理
+              </Button>
+              {hasImageForAi && (
+                <Button size="sm" variant="brand" loading={sortingAi} onClick={() => void applyAiSort()}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {sortingAi ? '正在识别页码与题号…' : 'AI 智能排页序'}
+                </Button>
               )}
-              <span className="absolute left-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
-                P{idx + 1}
-              </span>
-              {onRemove && files.length > 1 && (
-                <button
-                  type="button"
-                  title="移除此页"
-                  onClick={() => onRemove(idx)}
-                  className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white opacity-80 transition hover:bg-[var(--verdict-wrong)] hover:opacity-100"
-                >
-                  <X className="h-3 w-3" />
-                </button>
+              {canUndo && (
+                <Button size="sm" variant="ghost" onClick={undoSort} disabled={sortingAi}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  撤销排序
+                </Button>
               )}
             </div>
-            <div className="flex items-center justify-between border-t border-[var(--border-default)] px-1 py-1">
-              <button
-                type="button"
-                disabled={idx === 0}
-                title="往前移一页"
-                onClick={() => onMove(idx, -1)}
-                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="truncate px-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]" title={file.name}>
-                第{idx + 1}页
+            {sortNote && (
+              <span className="truncate text-[11px] text-[var(--ink-muted)]" title={sortNote}>
+                {sortNote}
               </span>
-              <button
-                type="button"
-                disabled={idx === files.length - 1}
-                title="往后移一页"
-                onClick={() => onMove(idx, 1)}
-                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            )}
           </div>
-        );
-      })}
+        </div>
+      )}
+
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5">
+        <AnimatePresence initial={false}>
+          {files.map((file, idx) => {
+            const url = urlSnapshot.get(file) ?? null;
+            const hint = hints.get(file);
+            const k = fileKey(file);
+            const highlighted = highlightKey === k;
+            return (
+              <motion.div
+                layout="position"
+                key={k}
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+                className={`group relative flex flex-col overflow-hidden rounded-lg border bg-[var(--bg-surface)] shadow-2xs transition-[border-color,box-shadow] duration-150 ${
+                  highlighted
+                    ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/20'
+                    : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
+                  {url ? (
+                    <img
+                      src={url}
+                      alt={`第 ${idx + 1} 页`}
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
+                      <FileText className="h-6 w-6 text-[var(--brand)]" />
+                      <span className="line-clamp-2 break-all">{file.name}</span>
+                    </div>
+                  )}
+                  <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
+                    P{idx + 1}
+                  </span>
+                  <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                    {onDetachPage && files.length > 1 && (
+                      <IconButton
+                        aria-label={`将第 ${idx + 1} 页拆出为独立答卷`}
+                        tooltip="拆出为单独答卷"
+                        tone="dark"
+                        onClick={() => onDetachPage(idx)}
+                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-info)]"
+                      >
+                        <Scissors className="h-3 w-3" />
+                      </IconButton>
+                    )}
+                    {onRemove && files.length > 1 && (
+                      <IconButton
+                        aria-label={`移除第 ${idx + 1} 页`}
+                        tooltip="移除此页"
+                        tone="dark"
+                        onClick={() => onRemove(idx)}
+                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-wrong)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </IconButton>
+                    )}
+                  </div>
+                  {hint && (hint.pageLabel || hint.questionRange) && (
+                    <div
+                      className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/55 to-transparent px-1.5 pb-1 pt-3 text-[10px] leading-tight text-white"
+                      title={hint.reason}
+                    >
+                      <p className="truncate font-medium">
+                        {hint.pageLabel || `第${idx + 1}页`}
+                        {hint.questionRange ? ` · ${hint.questionRange}` : ''}
+                      </p>
+                      {hint.rotationDeg !== 0 && (
+                        <p className="text-[9px] text-amber-200">疑似偏转 {hint.rotationDeg}°</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center justify-between border-t border-[var(--border-default)] px-1 py-0.5">
+                  <IconButton
+                    aria-label="往前移一页"
+                    tooltip="前移一页"
+                    disabled={idx === 0 || sortingAi}
+                    onClick={() => handleMove(idx, -1)}
+                    className="h-6 w-6"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </IconButton>
+                  <span
+                    className="truncate px-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]"
+                    title={file.name}
+                  >
+                    第{idx + 1}页
+                  </span>
+                  <IconButton
+                    aria-label="往后移一页"
+                    tooltip="后移一页"
+                    disabled={idx === files.length - 1 || sortingAi}
+                    onClick={() => handleMove(idx, 1)}
+                    className="h-6 w-6"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </IconButton>
+                </div>
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }

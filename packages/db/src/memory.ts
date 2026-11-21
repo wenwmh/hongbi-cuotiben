@@ -121,7 +121,8 @@ export class MemoryRepositories implements Repositories {
         r.ownerId === f.ownerId &&
         (!f.paperId || ('paperId' in r && r.paperId === f.paperId)) &&
         (!f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId))) &&
-        (f.favorite === undefined || ('favorite' in r && r.favorite === f.favorite)),
+        (f.favorite === undefined || ('favorite' in r && r.favorite === f.favorite)) &&
+        (f.mastered === undefined || ('mastered' in r && r.mastered === f.mastered)),
     );
   }
   async nearest<K extends SearchTable>(k: K, f: SearchFilter, v: number[], limit: number) {
@@ -129,7 +130,7 @@ export class MemoryRepositories implements Repositories {
     const norm = Math.hypot(...v);
     return (await this.candidates(k, f))
       .flatMap((row) =>
-        row.embedding
+        row.embedding && (!f.embeddingSpace || row.embeddingSpace === f.embeddingSpace)
           ? [
               {
                 row,
@@ -145,13 +146,26 @@ export class MemoryRepositories implements Repositories {
       .map((x) => x.row);
   }
   async keyword<K extends SearchTable>(k: K, f: SearchFilter, q: string, limit: number) {
-    const tokens = [...new Set(q.toLowerCase().trim().split(/\s+/))].slice(0, 24);
+    const cleaned = q.toLowerCase().trim();
+    const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
+    const cjkBigrams = [
+      ...new Set(
+        (cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((seg) => {
+          const out: string[] = [];
+          for (let i = 0; i < seg.length - 1 && out.length < 16; i++) out.push(seg.slice(i, i + 2));
+          return out;
+        }),
+      ),
+    ].slice(0, 16);
+    const terms = [...new Set([...tokens, ...cjkBigrams])];
     return (await this.candidates(k, f))
       .map((row) => {
         const text = (row.normalizedText + ('title' in row ? ' ' + row.title : '')).toLowerCase();
-        return { row, rank: tokens.filter((t) => text.includes(t)).length };
+        const exactBonus = cleaned && text.includes(cleaned) ? 3 : 0;
+        const termHits = terms.filter((t) => text.includes(t)).length;
+        return { row, rank: exactBonus + termHits };
       })
-      .filter((x) => x.rank)
+      .filter((x) => x.rank > 0)
       .sort((a, b) => b.rank - a.rank || a.row.id.localeCompare(b.row.id))
       .slice(0, limit)
       .map((x) => x.row);

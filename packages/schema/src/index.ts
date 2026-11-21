@@ -14,13 +14,26 @@ const optionalId = id.nullable().default(null);
 export const questionNo = z.string().trim().min(1).max(64);
 export const normalizeQuestionNo = (no: string) => no.normalize('NFKC').replace(/\s+/gu, '');
 export const role = z.enum(['admin', 'teacher', 'student']);
+export const embeddingMode = z.enum(['auto', 'local', 'provider', 'rerank', 'off']);
 export const prefs = z.object({
   locale: z.string().min(1).max(16).default('zh-CN'),
   providerId: id.optional(),
+  paperProviderId: id.optional(),
+  helperProviderId: id.optional(),
+  embeddingMode: embeddingMode.default('auto'),
+  embeddingProviderId: id.optional(),
 });
 export const prefsPatch = z.strictObject({
   locale: prefs.shape.locale.unwrap().optional(),
   providerId: id.nullable().optional(),
+  paperProviderId: id.nullable().optional(),
+  helperProviderId: id.nullable().optional(),
+  embeddingMode: embeddingMode.optional(),
+  embeddingProviderId: id.nullable().optional(),
+});
+export const passwordPatch = z.strictObject({
+  oldPassword: z.string().min(1).max(256),
+  newPassword: z.string().min(12).max(256),
 });
 export const user = z.object({
   id,
@@ -121,7 +134,11 @@ export const embedding = z
   .array(z.number().refine((n) => Number.isFinite(Math.fround(n))))
   .length(1536)
   .refine((v) => v.some((n) => Math.fround(n) !== 0));
-const searchable = { normalizedText: z.string().default(''), embedding: embedding.nullable().default(null) };
+const searchable = {
+  normalizedText: z.string().default(''),
+  embedding: embedding.nullable().default(null),
+  embeddingSpace: z.string().default(''),
+};
 export const questionFields = z.object({
   no: questionNo,
   kind: z.enum(['choice', 'boolean', 'fill', 'written']),
@@ -159,6 +176,30 @@ export const publishPatch = z.strictObject({
   published: z.boolean().optional(),
   showAnswers: z.boolean().optional(),
 });
+export const batchAiSummary = z.object({
+  generatedAt: date,
+  overview: z.string(),
+  weakQuestions: z
+    .array(
+      z.object({
+        questionNo: z.string(),
+        errorRate: z.number().min(0).max(1).optional(),
+        issue: z.string(),
+        advice: z.string(),
+      }),
+    )
+    .default([]),
+  attentionStudents: z
+    .array(
+      z.object({
+        label: z.string(),
+        reason: z.string(),
+      }),
+    )
+    .default([]),
+  teachingAdvice: z.array(z.string()).default([]),
+});
+export type BatchAiSummary = z.output<typeof batchAiSummary>;
 export const batch = z.object({
   id,
   ownerId: id,
@@ -171,6 +212,7 @@ export const batch = z.object({
   instructions: empty,
   published: z.boolean().default(false),
   showAnswers: z.boolean().default(false),
+  aiSummary: batchAiSummary.nullable().default(null),
   createdAt: date,
 });
 export const createPaper = paper
@@ -219,13 +261,22 @@ export const createSubmission = submission
 export type CreateSubmission = z.input<typeof createSubmission>;
 export type CreatePaper = z.input<typeof createPaper>;
 export type CreateBatch = z.input<typeof createBatch>;
+export const aiCallUsage = z.object({
+  callId: z.string(),
+  durationMs: count,
+  inputTokens: count,
+  outputTokens: count,
+  costUsd: z.number().nonnegative().optional(),
+});
 export const aiMeta = z.object({
+  callId: z.string().optional(),
   model: z.string(),
   durationMs: count,
   inputTokens: count,
   outputTokens: count,
   costUsd: z.number().nonnegative().optional(),
   toolCalls: z.array(z.object({ tool: z.string(), summary: z.string(), durationMs: count })).optional(),
+  extraCalls: z.array(aiCallUsage).optional(),
 });
 export const questionResult = z.object({
   id,
@@ -255,8 +306,99 @@ export const resultPatch = z
   })
   .refine((v) => Object.keys(v).length > 0);
 export type ResultPatch = z.input<typeof resultPatch>;
+export const createQuestionResult = z.strictObject({
+  questionNo,
+  page: page.default(1),
+  anchorY: coord.nullable().optional(),
+  maxScore: score.default(5),
+  score: score.nullable().optional(),
+  verdict: verdict.optional(),
+  studentAnswerLatex: latex.optional(),
+  comment: latex.optional(),
+  autoRegrade: z.boolean().default(false),
+});
+export const splitResultPart = z.strictObject({
+  questionNo,
+  maxScore: score,
+  score: score.nullable().optional(),
+  verdict: verdict.optional(),
+  studentAnswerLatex: latex.optional(),
+  comment: latex.optional(),
+  page: page.optional(),
+  anchorY: coord.nullable().optional(),
+});
+export const splitResultInput = z.strictObject({
+  parts: z.array(splitResultPart).min(2).max(12),
+  autoRegrade: z.boolean().default(false),
+});
+export const mergeResultsInput = z.strictObject({
+  resultIds: z.array(id).min(2).max(12),
+  questionNo: questionNo.optional(),
+  maxScore: score.optional(),
+});
+export const splitPaperQuestionInput = z.strictObject({
+  parts: z
+    .array(
+      z.strictObject({
+        no: questionNo,
+        kind: questionFields.shape.kind.optional(),
+        maxScore: score,
+        stemLatex: latex.min(1),
+        optionsJson: z.array(latex).max(40).optional(),
+        answerLatex: latex.optional(),
+        analysisLatex: latex.optional(),
+      }),
+    )
+    .min(2)
+    .max(12),
+});
+export const mergePaperQuestionsInput = z.strictObject({
+  questionIds: z.array(id).min(2).max(12),
+  no: questionNo.optional(),
+});
+export const promotePaperInput = z.strictObject({
+  submissionId: id,
+  title: title.optional(),
+  subject: latex.max(200).optional(),
+});
+export const sortPagesInput = z.strictObject({
+  pages: z
+    .array(
+      z.strictObject({
+        index: count,
+        name: title,
+        mime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+        data: z.base64().min(4).max(3_000_000),
+      }),
+    )
+    .min(2)
+    .max(20),
+});
+export const sortPagesOutput = z.object({
+  order: z.array(count),
+  pages: z.array(
+    z.object({
+      index: count,
+      suggestedOrder: count,
+      pageLabel: z.string().default(''),
+      questionRange: z.string().default(''),
+      rotationDeg: z.number().int().default(0),
+      confidence: z.number().min(0).max(1).default(0.8),
+      reason: z.string().default(''),
+    }),
+  ),
+  note: z.string().default(''),
+});
+export type SortPagesOutput = z.output<typeof sortPagesOutput>;
 export const topic = z.object({ id, ownerId: id, title, createdAt: date });
 export const correction = z.object({ createdAt: date, answer: latex.min(1), note: latex.optional() });
+export const similarItem = z.object({
+  createdAt: date,
+  stemLatex: latex,
+  answerLatex: empty,
+  analysisLatex: empty,
+});
+export type SimilarItem = z.output<typeof similarItem>;
 export const mistakeFields = z.object({
   title,
   stemLatex: latex,
@@ -265,6 +407,7 @@ export const mistakeFields = z.object({
   figureSvg: latex.nullable(),
   topicIds: z.array(id).max(200),
   favorite: z.boolean(),
+  mastered: z.boolean(),
   paperQuestionId: id.nullable(),
 });
 export const mistake = mistakeFields.extend({
@@ -277,10 +420,17 @@ export const mistake = mistakeFields.extend({
   figureSvg: latex.nullable().default(null),
   topicIds: mistakeFields.shape.topicIds.default([]),
   favorite: z.boolean().default(false),
+  mastered: z.boolean().default(false),
   corrections: z.array(correction).default([]),
+  similarItems: z.array(similarItem).default([]),
   ...searchable,
   createdAt: date,
   updatedAt: date,
+});
+export const mistakeBulkPatch = z.strictObject({
+  ids: z.array(id).min(1).max(200),
+  action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
+  topicId: id.optional(),
 });
 export const mistakeIndexResult = z.object({ mistake, candidates: z.array(paperQuestion) });
 export const linkPaperResult = z.object({ batch, matched: count });
@@ -333,6 +483,7 @@ export const progressEvent = z.discriminatedUnion('type', [
     submissionId: id,
     status: submissionStatus,
     progressText: z.string(),
+    pageCount: count.max(200).optional(),
   }),
   z.object({ type: z.literal('result'), batchId: id, submissionId: id, resultId: id, status: resultStatus }),
 ]);

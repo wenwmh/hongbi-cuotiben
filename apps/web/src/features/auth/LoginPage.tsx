@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, Lock, User as UserIcon } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, User as UserIcon } from 'lucide-react';
 import { api, ApiError, safeRedirectTarget } from '@/lib/api';
 import { Button, Input } from '@/components/ui/primitives';
 import { useToast } from '@/app/providers';
@@ -14,6 +14,7 @@ export function LoginPage() {
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const meQuery = useQuery({
@@ -162,8 +163,12 @@ export function LoginPage() {
                   id="login-username"
                   autoComplete="username"
                   autoFocus
+                  disabled={loginMutation.isPending}
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
                   placeholder="请输入用户名"
                   className="pl-9"
                 />
@@ -178,13 +183,25 @@ export function LoginPage() {
                 <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
                 <Input
                   id="login-password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  disabled={loginMutation.isPending}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
                   placeholder="请输入密码"
-                  className="pl-9"
+                  className="pl-9 pr-9"
                 />
+                <button
+                  type="button"
+                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,17 +19,25 @@ import {
   EyeOff,
   X,
   Layers,
+  Sparkles,
+  Copy,
+  ChevronDown,
+  ChevronRight,
+  Merge,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
+  extractClipboardImageFiles,
   matchStudentFromFilename,
+  mergeReorderedItems,
   prepareUploadPayloads,
   resolveAllowedMime,
   stripExtension,
   validateUploadFile,
 } from '@/lib/files';
-import { formatPercent, formatScore, SUBMISSION_STATUS_META } from '@/lib/format';
+import { formatDateTime, formatPercent, formatScore, SUBMISSION_STATUS_META, VERDICT_META } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { MathText } from '@/components/MathText';
 import {
   Badge,
   Button,
@@ -40,6 +48,18 @@ import {
   Select,
   Spinner,
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
 import { useBatchStream } from './BatchLayout';
 
@@ -137,6 +157,7 @@ export function BatchDetailPage() {
   const [failedDrafts, setFailedDrafts] = useState<PendingSubmissionDraft[]>([]);
 
   // 事后回绑结构化试卷弹窗
+  const [expandedStatKey, setExpandedStatKey] = useState<string | null>(null);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
 
@@ -144,6 +165,7 @@ export function BatchDetailPage() {
   const [deleteSubTarget, setDeleteSubTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
+  const [reportDismissed, setReportDismissed] = useState(false);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const batchQuery = useQuery({
@@ -375,6 +397,117 @@ export function BatchDetailPage() {
     );
   };
 
+  const reorderDraftFilesByRef = (localId: string, orderedFiles: File[]) => {
+    setPendingDrafts((prev) =>
+      prev.map((d) => {
+        if (d.localId !== localId) return d;
+        const entryByFile = new Map(d.entries.map((e) => [e.file, e]));
+        const orderedEntries = orderedFiles
+          .map((f) => entryByFile.get(f))
+          .filter((e): e is DraftFileEntry => Boolean(e));
+        return {
+          ...d,
+          entries: mergeReorderedItems(d.entries, orderedEntries, (e) => e.sourceId),
+        };
+      }),
+    );
+  };
+
+  const detachDraftFile = (localId: string, index: number) => {
+    setPendingDrafts((prev) => {
+      const target = prev.find((d) => d.localId === localId);
+      if (!target || target.entries.length <= 1) return prev;
+      const detached = target.entries[index];
+      if (!detached) return prev;
+      const remaining = target.entries.filter((_, i) => i !== index);
+      const detachedDraft = buildDraftsFromEntries([detached], 'per_file')[0];
+      return prev.flatMap((d) =>
+        d.localId === localId
+          ? [
+              {
+                ...d,
+                entries: remaining,
+                matchNote:
+                  !batch?.classId && remaining.length > 1
+                    ? `整卷合并（共 ${remaining.length} 页一次交由 Agent）`
+                    : d.matchNote,
+              },
+              detachedDraft,
+            ]
+          : [d],
+      );
+    });
+    push('已将该页拆出为独立答卷', 'info');
+  };
+
+  const mergeDraftInto = (fromLocalId: string, targetLocalId: string) => {
+    if (fromLocalId === targetLocalId) return;
+    setPendingDrafts((prev) => {
+      const src = prev.find((d) => d.localId === fromLocalId);
+      const dst = prev.find((d) => d.localId === targetLocalId);
+      if (!src || !dst) return prev;
+      const mergedEntries = [...dst.entries, ...src.entries];
+      const sameStudent = Boolean(src.studentId && dst.studentId && src.studentId === dst.studentId);
+      const needsDecision = Boolean(batch?.classId && !sameStudent && (!dst.studentId || Boolean(src.studentId)));
+      return prev
+        .filter((d) => d.localId !== fromLocalId)
+        .map((d) =>
+          d.localId === targetLocalId
+            ? {
+                ...d,
+                entries: mergedEntries,
+                studentId: sameStudent ? dst.studentId : batch?.classId ? (src.studentId ? '' : dst.studentId) : '',
+                needsDecision,
+                matchNote: !batch?.classId
+                  ? `整卷合并（共 ${mergedEntries.length} 页一次交由 Agent）`
+                  : sameStudent
+                    ? `已合并同一学生的 ${mergedEntries.length} 页`
+                    : '合并后请确认学生归属或勾选不绑定',
+              }
+            : d,
+        );
+    });
+  };
+
+  // 用 ref 始终持有最新 batch/roster/草稿状态，杜绝冷启动首屏闭包陈旧导致班级批改被误判为自由批改
+  const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  pasteHandlerRef.current = (e: ClipboardEvent) => {
+    if (linkPaperOpen || deleteBatchOpen || Boolean(deleteSubTarget)) return;
+    const imgs = extractClipboardImageFiles(e.clipboardData);
+    if (!imgs.length) return;
+    e.preventDefault();
+    if (batchQuery.isLoading || !batch || (batch.classId && rosterQuery.isLoading)) {
+      push('正在加载批次与班级名册，请稍后再粘贴', 'info');
+      return;
+    }
+    if (confirmOpen) {
+      const extra: DraftFileEntry[] = imgs.map((file) => ({
+        sourceId: `paste_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        file,
+      }));
+      // 确认弹窗已打开时只追加，绝不覆写现有草稿或已确认的学生绑定
+      if (pendingDrafts.length === 1 && !batch.classId) {
+        setPendingDrafts((prev) =>
+          prev.map((d, i) => (i === 0 ? { ...d, entries: [...d.entries, ...extra] } : d)),
+        );
+        push(`已从剪贴板追加 ${imgs.length} 页到当前整卷`, 'success');
+      } else {
+        const appended = buildDraftsFromEntries(extra, 'auto');
+        setPendingDrafts((prev) => [...prev, ...appended]);
+        push(`已从剪贴板追加 ${appended.length} 份待上传答卷（保留已有草稿）`, 'success');
+      }
+    } else {
+      prepareFiles(imgs, 'auto');
+      push(`已从剪贴板读取 ${imgs.length} 页截图`, 'success');
+    }
+  };
+
+  useEffect(() => {
+    const listener = (e: ClipboardEvent) => pasteHandlerRef.current(e);
+    window.addEventListener('paste', listener);
+    return () => window.removeEventListener('paste', listener);
+  }, []);
+
   // 将当前单份多页整卷一键拆为每文件 1 份独立答卷（保留每个文件自己的稳定 sourceId）
   const splitAllPendingPerFile = () => {
     const allEntries = pendingDrafts.flatMap((d) => d.entries);
@@ -471,6 +604,7 @@ export function BatchDetailPage() {
     setConfirmOpen(false);
     setUploading(true);
     setLastReport(null);
+    setReportDismissed(false);
     const report: UploadReportItem[] = [];
     const failedThisRun: PendingSubmissionDraft[] = [];
 
@@ -571,6 +705,74 @@ export function BatchDetailPage() {
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
+
+  const generateSummaryMutation = useMutation({
+    mutationFn: () => api.generateBatchSummary(batchId!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      push('AI 全班讲评总结已生成', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const scoreDistribution = useMemo(() => {
+    const buckets = [
+      { label: '优秀 (≥90%)', count: 0, tone: 'bg-[var(--verdict-correct)]' },
+      { label: '良好 (80–89%)', count: 0, tone: 'bg-[var(--verdict-info)]' },
+      { label: '中等 (70–79%)', count: 0, tone: 'bg-[var(--ink-secondary)]' },
+      { label: '及格 (60–69%)', count: 0, tone: 'bg-[var(--verdict-review)]' },
+      { label: '待提升 (<60%)', count: 0, tone: 'bg-[var(--verdict-wrong)]' },
+    ];
+    let scored = 0;
+    for (const s of submissions) {
+      if (s.status !== 'done' || s.totalScore === null || !s.maxScore || s.maxScore <= 0) continue;
+      scored++;
+      const pct = (s.totalScore / s.maxScore) * 100;
+      if (pct >= 90) buckets[0].count++;
+      else if (pct >= 80) buckets[1].count++;
+      else if (pct >= 70) buckets[2].count++;
+      else if (pct >= 60) buckets[3].count++;
+      else buckets[4].count++;
+    }
+    return { buckets, scored };
+  }, [submissions]);
+
+  const copySummaryMarkdown = async () => {
+    const s = batch?.aiSummary;
+    if (!s || !batch) return;
+    const lines = [
+      `# ${batch.title} · 全班讲评总结`,
+      '',
+      s.overview,
+      '',
+      ...(s.weakQuestions.length
+        ? [
+            '## 高频失分题与讲评切入点',
+            ...s.weakQuestions.map(
+              (q) =>
+                `- **第 ${q.questionNo} 题**${q.errorRate !== undefined ? `（失分率 ${Math.round(q.errorRate * 100)}%）` : ''}：${q.issue} → 建议：${q.advice}`,
+            ),
+            '',
+          ]
+        : []),
+      ...(s.attentionStudents.length
+        ? [
+            '## 重点关注学生',
+            ...s.attentionStudents.map((st) => `- **${st.label}**：${st.reason}`),
+            '',
+          ]
+        : []),
+      ...(s.teachingAdvice.length
+        ? ['## 课堂讲评与巩固建议', ...s.teachingAdvice.map((a, i) => `${i + 1}. ${a}`)]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      push('讲评总结 Markdown 已复制到剪贴板', 'success');
+    } catch {
+      push('复制失败，请手动选中复制', 'error');
+    }
+  };
 
   const linkPaperMutation = useMutation({
     mutationFn: () => api.linkBatchPaper(batchId!, linkPaperId),
@@ -697,33 +899,40 @@ export function BatchDetailPage() {
             <Link2 className="h-3.5 w-3.5" />
             {batch.paper ? '切换关联试卷' : '关联结构化试卷'}
           </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={Boolean(exporting) || summary.done === 0}
-            onClick={() => void handleExport('csv')}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            {exporting === 'csv' ? '导出中…' : '导出 CSV'}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={Boolean(exporting) || summary.done === 0}
-            onClick={() => void handleExport('zip')}
-          >
-            <FolderArchive className="h-3.5 w-3.5" />
-            {exporting === 'zip' ? '打包中…' : '导出批注 ZIP'}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={Boolean(exporting) || summary.done === 0}
+                loading={Boolean(exporting)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {exporting ? (exporting === 'csv' ? '导出 CSV…' : '打包 ZIP…') : '导出成绩与批注'}
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuLabel>全班成绩与红笔卷导出</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => void handleExport('csv')}>
+                <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                导出成绩表 (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleExport('zip')}>
+                <FolderArchive className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                打包全部红笔批注卷 (.zip)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <IconButton
+            aria-label="删除整个阅卷任务"
+            tooltip="删除整个阅卷任务"
+            tone="danger"
             disabled={summary.running > 0}
-            className="text-[var(--verdict-wrong)]"
             onClick={() => setDeleteBatchOpen(true)}
           >
             <Trash2 className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
         </div>
       </header>
 
@@ -848,7 +1057,7 @@ export function BatchDetailPage() {
           />
         </div>
 
-        {((lastReport && lastReport.some((r) => !r.ok)) || failedDrafts.length > 0) && (
+        {((lastReport && lastReport.some((r) => !r.ok) && !reportDismissed) || failedDrafts.length > 0) && (
           <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/50 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--verdict-wrong)]">
@@ -869,19 +1078,18 @@ export function BatchDetailPage() {
                     重试失败项（{failedDrafts.length}）
                   </Button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLastReport(null);
-                    setFailedDrafts([]);
-                  }}
-                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                {lastReport && !reportDismissed && (
+                  <IconButton
+                    aria-label="收起失败详情"
+                    tooltip="仅收起提示详情（保留失败项供重试）"
+                    onClick={() => setReportDismissed(true)}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
               </div>
             </div>
-            {lastReport && lastReport.some((r) => !r.ok) && (
+            {lastReport && !reportDismissed && lastReport.some((r) => !r.ok) && (
               <ul className="mt-1.5 space-y-1">
                 {lastReport.map((r, i) => (
                   <li key={i} className="flex justify-between gap-3">
@@ -896,31 +1104,26 @@ export function BatchDetailPage() {
           </Card>
         )}
 
-        {/* 标签切换：答卷列表 / 班级逐题错率统计 */}
-        <div className="flex items-center gap-2 border-b border-[var(--border-default)]">
-          <button
-            type="button"
-            onClick={() => setActiveTab('submissions')}
-            className={`border-b-2 px-3 py-2 text-xs font-semibold cursor-pointer ${
-              activeTab === 'submissions'
-                ? 'border-[var(--brand)] text-[var(--brand)]'
-                : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            答卷与成绩（{submissions.length}）
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('stats')}
-            className={`inline-flex items-center gap-1 border-b-2 px-3 py-2 text-xs font-semibold cursor-pointer ${
-              activeTab === 'stats'
-                ? 'border-[var(--brand)] text-[var(--brand)]'
-                : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            逐题平均分与共性错题
-          </button>
+        {/* 标签切换：答卷列表 / 班级逐题错率统计（统一 SegmentedControl 平滑滑块） */}
+        <div className="flex items-center justify-between">
+          <SegmentedControl
+            aria-label="批次视图切换"
+            size="md"
+            value={activeTab}
+            onValueChange={setActiveTab}
+            options={[
+              { value: 'submissions', label: `答卷与成绩（${submissions.length}）` },
+              {
+                value: 'stats',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    逐题平均分与共性错题
+                  </span>
+                ),
+              },
+            ]}
+          />
         </div>
 
         {activeTab === 'submissions' ? (
@@ -1051,65 +1254,259 @@ export function BatchDetailPage() {
             )}
           </Card>
         ) : (
-          <Card className="overflow-hidden">
-            {statsQuery.isLoading ? (
-              <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
-                <Spinner className="mr-2" />
-                正在汇总逐题数据…
-              </div>
-            ) : statsQuery.isError ? (
-              <div className="p-6 text-center text-xs text-[var(--verdict-wrong)]">
-                加载统计失败：{(statsQuery.error as Error).message}
-              </div>
-            ) : !(statsQuery.data?.length) ? (
-              <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                尚无已完成批改的答卷统计数据。
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
-                  <tr>
-                    <th className="px-4 py-2.5">题号</th>
-                    <th className="px-4 py-2.5">关联题库</th>
-                    <th className="px-4 py-2.5">已批人数</th>
-                    <th className="px-4 py-2.5">平均得分</th>
-                    <th className="px-4 py-2.5">失分率</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-default)]">
-                  {[...(statsQuery.data ?? [])]
-                    .sort((a, b) => b.errorRate - a.errorRate)
-                    .map((row) => (
-                      <tr key={row.paperQuestionId ?? row.questionNo}>
-                        <td className="px-4 py-2.5 font-mono-data font-semibold">第 {row.questionNo} 题</td>
-                        <td className="px-4 py-2.5">
-                          {row.paperQuestionId ? (
-                            <Badge tone="info">已关联原题</Badge>
-                          ) : (
-                            <Badge tone="neutral">按题号聚合</Badge>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono-data">{row.count}</td>
-                        <td className="px-4 py-2.5 font-mono-data">{formatScore(row.averageScore)}</td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <div className="h-2 w-28 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--verdict-wrong)]"
-                                style={{ width: `${Math.round(row.errorRate * 100)}%` }}
-                              />
-                            </div>
-                            <span className="font-mono-data font-medium text-[var(--verdict-wrong)]">
-                              {formatPercent(row.errorRate)}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <Card className="p-4 lg:col-span-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">成绩分布概览</h3>
+                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                    已出分 {scoreDistribution.scored} 份
+                  </span>
+                </div>
+                {scoreDistribution.scored === 0 ? (
+                  <p className="py-6 text-center text-xs text-[var(--ink-muted)]">暂无已出分答卷</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {scoreDistribution.buckets.map((b) => {
+                      const pct = scoreDistribution.scored
+                        ? Math.round((b.count / scoreDistribution.scored) * 100)
+                        : 0;
+                      return (
+                        <div key={b.label} className="space-y-1 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[var(--ink-secondary)]">{b.label}</span>
+                            <span className="font-mono-data font-medium text-[var(--ink-primary)]">
+                              {b.count} 人（{pct}%）
                             </span>
                           </div>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${b.tone}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="p-4 lg:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                      AI 全班讲评总结
+                    </h3>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      {batch.aiSummary
+                        ? `生成于 ${formatDateTime(batch.aiSummary.generatedAt)}`
+                        : '基于全班高频错题与典型错因自动生成讲评提纲'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {batch.aiSummary && (
+                      <Button size="sm" variant="secondary" onClick={() => void copySummaryMarkdown()}>
+                        <Copy className="h-3.5 w-3.5" />
+                        复制讲评稿
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="brand"
+                      disabled={summary.done === 0}
+                      loading={generateSummaryMutation.isPending}
+                      onClick={() => generateSummaryMutation.mutate()}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {batch.aiSummary ? '重新生成总结' : 'AI 总结全班'}
+                    </Button>
+                  </div>
+                </div>
+
+                {batch.aiSummary ? (
+                  <div className="space-y-3 text-xs">
+                    <p className="rounded-md bg-[var(--bg-subtle)] p-3 leading-relaxed text-[var(--ink-primary)]">
+                      {batch.aiSummary.overview}
+                    </p>
+                    {batch.aiSummary.weakQuestions.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点讲评题目</p>
+                        <div className="space-y-1.5">
+                          {batch.aiSummary.weakQuestions.map((w, i) => (
+                            <div
+                              key={`${w.questionNo}-${i}`}
+                              className="rounded border border-[var(--border-default)] px-2.5 py-2"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-data font-semibold text-[var(--brand)]">
+                                  第 {w.questionNo} 题
+                                </span>
+                                {w.errorRate !== undefined && (
+                                  <Badge tone="wrong">失分率 {formatPercent(w.errorRate)}</Badge>
+                                )}
+                              </div>
+                              <p className="mt-1 text-[var(--ink-primary)]">错因：{w.issue}</p>
+                              <p className="mt-0.5 text-[var(--ink-muted)]">讲评切入：{w.advice}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {batch.aiSummary.attentionStudents.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点关注学生</p>
+                        <ul className="divide-y divide-[var(--border-default)] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                          {batch.aiSummary.attentionStudents.map((st, i) => (
+                            <li key={i} className="flex items-start justify-between gap-3 px-3 py-1.5 text-xs">
+                              <span className="shrink-0 font-medium text-[var(--ink-primary)]">{st.label}</span>
+                              <span className="text-right text-[var(--ink-secondary)]">{st.reason}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {batch.aiSummary.teachingAdvice.length > 0 && (
+                      <ul className="list-disc space-y-1 pl-4 text-[var(--ink-secondary)]">
+                        {batch.aiSummary.teachingAdvice.map((tip, i) => (
+                          <li key={i}>{tip}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : (
+                  <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                    {summary.done > 0
+                      ? '点击右上角「AI 总结全班」，提炼全班高频失分题、典型错因与课堂讲评建议。'
+                      : '等待至少 1 份答卷批改完成后即可生成全班讲评总结。'}
+                  </p>
+                )}
+              </Card>
+            </div>
+
+            <Card className="overflow-hidden">
+              {statsQuery.isLoading ? (
+                <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
+                  <Spinner className="mr-2" />
+                  正在汇总逐题数据…
+                </div>
+              ) : statsQuery.isError ? (
+                <div className="p-6 text-center text-xs text-[var(--verdict-wrong)]">
+                  加载统计失败：{(statsQuery.error as Error).message}
+                </div>
+              ) : !(statsQuery.data?.length) ? (
+                <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
+                  尚无已完成批改的答卷统计数据。
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="px-4 py-2.5">题号（点击展开全班对比）</th>
+                      <th className="px-4 py-2.5">关联题库</th>
+                      <th className="px-4 py-2.5">已批人数</th>
+                      <th className="px-4 py-2.5">平均得分</th>
+                      <th className="px-4 py-2.5">失分率</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-default)]">
+                    {[...(statsQuery.data ?? [])]
+                      .sort((a, b) => b.errorRate - a.errorRate)
+                      .map((row) => {
+                        const rowKey = row.paperQuestionId ?? row.questionNo;
+                        const expanded = expandedStatKey === rowKey;
+                        return (
+                          <Fragment key={rowKey}>
+                            <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
+                              <td className="px-4 py-2.5 font-mono-data font-semibold">
+                                <button
+                                  type="button"
+                                  aria-expanded={expanded}
+                                  onClick={() => setExpandedStatKey(expanded ? null : rowKey)}
+                                  className="inline-flex items-center gap-1.5 text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 rounded cursor-pointer"
+                                >
+                                  <ChevronRight
+                                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                                      expanded ? 'rotate-90 text-[var(--brand)]' : 'text-[var(--ink-muted)]'
+                                    }`}
+                                  />
+                                  第 {row.questionNo} 题
+                                </button>
+                              </td>
+                              <td className="px-4 py-2.5">
+                                {row.paperQuestionId ? (
+                                  <Badge tone="info">已关联原题</Badge>
+                                ) : (
+                                  <Badge tone="neutral">按题号聚合</Badge>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono-data">{row.count}</td>
+                              <td className="px-4 py-2.5 font-mono-data">
+                                {formatScore(row.averageScore)}
+                                {row.maxScore != null && (
+                                  <span className="text-[var(--ink-muted)]"> / {formatScore(row.maxScore)}</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="flex items-center gap-2">
+                                  <div className="h-2 w-28 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                    <div
+                                      className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                      style={{ width: `${Math.round(row.errorRate * 100)}%` }}
+                                    />
+                                  </div>
+                                  <span className="font-mono-data font-medium text-[var(--verdict-wrong)]">
+                                    {formatPercent(row.errorRate)}
+                                  </span>
+                                </div>
+                              </td>
+                            </tr>
+                            {expanded && row.samples && row.samples.length > 0 && (
+                              <tr className="bg-[var(--bg-canvas)]/70">
+                                <td colSpan={5} className="px-5 py-3">
+                                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                    {row.samples.map((sp) => {
+                                      const vm =
+                                        VERDICT_META[sp.verdict as keyof typeof VERDICT_META] ?? VERDICT_META.review;
+                                      return (
+                                        <div
+                                          key={`${rowKey}-${sp.submissionId}`}
+                                          className="flex flex-col gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <Link
+                                              to={`/batches/${batch.id}/submissions/${sp.submissionId}`}
+                                              className="font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] hover:underline"
+                                            >
+                                              {sp.label}
+                                            </Link>
+                                            <Badge tone={vm.tone}>
+                                              {vm.symbol} {formatScore(sp.score)}/{formatScore(sp.maxScore)}
+                                            </Badge>
+                                          </div>
+                                          {sp.studentAnswerLatex && (
+                                            <div className="text-[11px] text-[var(--ink-secondary)]">
+                                              作答：<MathText text={sp.studentAnswerLatex} />
+                                            </div>
+                                          )}
+                                          {sp.comment && (
+                                            <p className="text-[11px] text-[var(--ink-muted)]">{sp.comment}</p>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          </div>
         )}
       </div>
 
@@ -1180,7 +1577,9 @@ export function BatchDetailPage() {
               <FileThumbStrip
                 files={singleMergedFiles}
                 onMove={(idx, delta) => moveDraftFile(pendingDrafts[0].localId, idx, delta)}
+                onReorderFiles={(ordered) => reorderDraftFilesByRef(pendingDrafts[0].localId, ordered)}
                 onRemove={(idx) => removeDraftFile(pendingDrafts[0].localId, idx)}
+                onDetachPage={(idx) => detachDraftFile(pendingDrafts[0].localId, idx)}
               />
             </div>
           )}
@@ -1226,6 +1625,7 @@ export function BatchDetailPage() {
                       {batch.classId && (
                         <td className="px-3 py-2">
                           <Select
+                            aria-label={`答卷 ${row.label} 绑定学生`}
                             value={row.studentId}
                             onChange={(e) => {
                               const nextId = e.target.value;
@@ -1265,23 +1665,22 @@ export function BatchDetailPage() {
                         {isDup ? (
                           <span className="text-[var(--verdict-wrong)]">该学生重复或已有答卷</span>
                         ) : batch.classId && !row.studentId ? (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <p className="text-[var(--verdict-review)]">{row.matchNote}</p>
-                            <label className="inline-flex items-center gap-1.5 text-[var(--ink-primary)] cursor-pointer">
-                              <input
-                                type="checkbox"
+                            <label className="inline-flex items-center gap-2 text-[var(--ink-primary)] cursor-pointer select-none">
+                              <Checkbox
                                 checked={row.confirmedUnbound}
-                                onChange={(e) =>
+                                onCheckedChange={(v) =>
                                   setPendingDrafts((prev) =>
                                     prev.map((d) =>
                                       d.localId === row.localId
-                                        ? { ...d, confirmedUnbound: e.target.checked }
+                                        ? { ...d, confirmedUnbound: Boolean(v) }
                                         : d,
                                     ),
                                   )
                                 }
                               />
-                              确认不绑定学生账号
+                              <span>确认不绑定学生账号</span>
                             </label>
                           </div>
                         ) : (
@@ -1292,16 +1691,45 @@ export function BatchDetailPage() {
                         )}
                       </td>
                       <td className="px-2 py-2">
-                        <button
-                          type="button"
-                          aria-label="移除"
-                          onClick={() =>
-                            setPendingDrafts((prev) => prev.filter((d) => d.localId !== row.localId))
-                          }
-                          className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center justify-end gap-1">
+                          {pendingDrafts.length > 1 && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button size="sm" variant="ghost" aria-label="并入其他答卷" className="h-7 px-2 text-[11px]">
+                                  <Merge className="h-3.5 w-3.5" />
+                                  并入
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="min-w-[220px]">
+                                <DropdownMenuLabel>将此行页面并入哪份答卷？</DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                {pendingDrafts
+                                  .filter((other) => other.localId !== row.localId)
+                                  .map((other) => (
+                                    <DropdownMenuItem
+                                      key={other.localId}
+                                      onSelect={() => mergeDraftInto(row.localId, other.localId)}
+                                    >
+                                      <span className="min-w-0 flex-1 truncate">{other.label}</span>
+                                      <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                                        {other.entries.length} 页
+                                      </span>
+                                    </DropdownMenuItem>
+                                  ))}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                          <IconButton
+                            aria-label="移除"
+                            tooltip="移除该待上传行"
+                            tone="danger"
+                            onClick={() =>
+                              setPendingDrafts((prev) => prev.filter((d) => d.localId !== row.localId))
+                            }
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </IconButton>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1349,7 +1777,7 @@ export function BatchDetailPage() {
               当前没有可绑定的已完成试卷。请先前往「试卷与题库」上传空白试卷并完成提取。
             </p>
           ) : (
-            <Select value={linkPaperId} onChange={(e) => setLinkPaperId(e.target.value)}>
+            <Select aria-label="选择要绑定的结构化试卷" value={linkPaperId} onChange={(e) => setLinkPaperId(e.target.value)}>
               <option value="">请选择要绑定的试卷…</option>
               {linkablePapers.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1378,47 +1806,27 @@ export function BatchDetailPage() {
         </div>
       </ModalDialog>
 
-      {/* 删除答卷确认 */}
-      <ModalDialog
+      {/* 删除答卷确认（Radix AlertDialog，默认焦点在取消） */}
+      <ConfirmDialog
         open={Boolean(deleteSubTarget)}
         onOpenChange={(v) => !v && setDeleteSubTarget(null)}
         title={`确认删除答卷「${deleteSubTarget?.label ?? ''}」？`}
         description="删除后该答卷的原卷文件与批改记录将被永久清除。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteSubTarget(null)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteSubMutation.isPending}
-            onClick={() => deleteSubTarget && deleteSubMutation.mutate(deleteSubTarget.id)}
-          >
-            确认删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认删除"
+        loading={deleteSubMutation.isPending}
+        onConfirm={() => deleteSubTarget && deleteSubMutation.mutate(deleteSubTarget.id)}
+      />
 
       {/* 删除整个批次确认 */}
-      <ModalDialog
+      <ConfirmDialog
         open={deleteBatchOpen}
         onOpenChange={setDeleteBatchOpen}
         title={`确认删除整个阅卷任务「${batch.title}」？`}
         description="将一并删除任务下的全部答卷文件与批改结果，无法恢复。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteBatchOpen(false)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteBatchMutation.isPending}
-            onClick={() => deleteBatchMutation.mutate()}
-          >
-            确认永久删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认永久删除"
+        loading={deleteBatchMutation.isPending}
+        onConfirm={() => deleteBatchMutation.mutate()}
+      />
     </div>
   );
 }

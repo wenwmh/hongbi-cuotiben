@@ -1,116 +1,132 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import { X, AlertCircle, CheckCircle2, Info, Loader2 } from 'lucide-react';
+import * as React from 'react';
+import { cva, type VariantProps } from 'class-variance-authority';
+import { toast as sonnerToast, Toaster as SonnerToaster } from 'sonner';
+import { cn } from './utils';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from './dialog';
+import { RadixSelect, type SelectOption } from './select';
 
-export function cn(...classes: (string | false | null | undefined)[]): string {
-  return classes.filter(Boolean).join(' ');
-}
+export { cn, RadixSelect };
+export type { SelectOption };
 
 export function Spinner({ className }: { className?: string }) {
-  return <Loader2 className={cn('h-4 w-4 animate-spin', className)} aria-hidden="true" />;
+  return (
+    <span
+      className={cn(
+        'inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent',
+        className,
+      )}
+      aria-hidden="true"
+    />
+  );
 }
 
-/* ---------- Button ---------- */
-export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'brand';
-  size?: 'sm' | 'md' | 'lg';
+const buttonVariants = cva(
+  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
+  {
+    variants: {
+      variant: {
+        primary: 'bg-[var(--action-primary)] text-white hover:bg-[var(--action-primary-hover)] shadow-2xs',
+        brand: 'bg-[var(--brand)] text-white hover:bg-[var(--brand-hover)] shadow-2xs',
+        secondary:
+          'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]',
+        ghost: 'text-[var(--ink-secondary)] hover:bg-black/[0.045] hover:text-[var(--ink-primary)]',
+        danger:
+          'border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white',
+      },
+      size: {
+        sm: 'h-7 px-2.5 text-xs',
+        md: 'h-9 px-3.5 text-[13px]',
+        lg: 'h-10 px-4 text-sm',
+      },
+    },
+    defaultVariants: {
+      variant: 'secondary',
+      size: 'md',
+    },
+  },
+);
+
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
+    VariantProps<typeof buttonVariants> {
   loading?: boolean;
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = 'secondary', size = 'md', type = 'button', loading = false, disabled, children, ...props }, ref) => {
-    const variantCls = {
-      primary:
-        'bg-[var(--action-primary)] text-white border-transparent hover:bg-[var(--action-primary-hover)] disabled:opacity-45',
-      brand:
-        'bg-[var(--brand)] text-white border-transparent hover:brightness-95 disabled:opacity-45',
-      secondary:
-        'bg-[var(--bg-surface)] text-[var(--ink-primary)] border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-45',
-      ghost:
-        'bg-transparent text-[var(--ink-secondary)] border-transparent hover:bg-black/[0.04] hover:text-[var(--ink-primary)] disabled:opacity-40',
-      danger:
-        'bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] border-[var(--verdict-wrong-border)] hover:brightness-95 disabled:opacity-45',
-    }[variant];
-
-    const sizeCls = {
-      sm: 'h-7 px-2.5 text-xs gap-1.5',
-      md: 'h-8.5 px-3.5 text-[13px] gap-1.5',
-      lg: 'h-10 px-4 text-sm gap-2',
-    }[size];
-
-    return (
-      <button
-        ref={ref}
-        type={type}
-        disabled={disabled || loading}
-        className={cn(
-          'inline-flex items-center justify-center rounded-md border font-medium transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--verdict-info)]',
-          variantCls,
-          sizeCls,
-          className,
-        )}
-        {...props}
-      >
-        {loading && <Spinner className="h-3.5 w-3.5" />}
-        {children}
-      </button>
-    );
-  },
+  ({ className, variant, size, loading, disabled, children, type = 'button', ...props }, ref) => (
+    <button
+      ref={ref}
+      type={type}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      className={cn(
+        buttonVariants({ variant, size }),
+        // pending 态保持 85% 视觉强度不显“失效”，真正禁用才降至 45%
+        loading ? 'opacity-85 cursor-wait' : 'disabled:opacity-45',
+        className,
+      )}
+      {...props}
+    >
+      {loading && <Spinner className="h-3.5 w-3.5 shrink-0" />}
+      {children}
+    </button>
+  ),
 );
 Button.displayName = 'Button';
 
-/* ---------- Badge ---------- */
+const badgeVariants = cva(
+  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
+  {
+    variants: {
+      tone: {
+        neutral: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-default)]',
+        correct:
+          'bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)] border-[var(--verdict-correct-border)]',
+        wrong:
+          'bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] border-[var(--verdict-wrong-border)]',
+        review:
+          'bg-[var(--verdict-review-tint)] text-[var(--verdict-review)] border-[var(--verdict-review-border)]',
+        info: 'bg-[var(--verdict-info-tint)] text-[var(--verdict-info)] border-[var(--verdict-info-border)]',
+        brand: 'bg-[var(--brand-tint)] text-[var(--brand)] border-[var(--brand-border)]',
+      },
+    },
+    defaultVariants: {
+      tone: 'neutral',
+    },
+  },
+);
+
 export function Badge({
+  children,
   tone = 'neutral',
   pulse = false,
   className,
-  children,
 }: {
-  tone?: 'neutral' | 'info' | 'review' | 'correct' | 'wrong';
+  children: React.ReactNode;
+  tone?: 'neutral' | 'correct' | 'wrong' | 'review' | 'info' | 'brand';
   pulse?: boolean;
   className?: string;
-  children: React.ReactNode;
 }) {
-  const toneCls = {
-    neutral: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-default)]',
-    info: 'bg-[var(--verdict-info-tint)] text-[var(--verdict-info)] border-[var(--verdict-info-border)]',
-    review: 'bg-[var(--verdict-review-tint)] text-[var(--verdict-review)] border-[var(--verdict-review-border)]',
-    correct: 'bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)] border-[var(--verdict-correct-border)]',
-    wrong: 'bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] border-[var(--verdict-wrong-border)]',
-  }[tone];
-
-  const dotCls = {
-    neutral: 'bg-[var(--ink-muted)]',
-    info: 'bg-[var(--verdict-info)]',
-    review: 'bg-[var(--verdict-review)]',
-    correct: 'bg-[var(--verdict-correct)]',
-    wrong: 'bg-[var(--verdict-wrong)]',
-  }[tone];
-
   return (
-    <span
-      className={cn(
-        'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium leading-tight tabular-nums',
-        toneCls,
-        className,
-      )}
-    >
-      <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', dotCls, pulse && 'animate-pulse')} />
+    <span className={cn(badgeVariants({ tone }), className)}>
+      {pulse && <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />}
       {children}
     </span>
   );
 }
 
-/* ---------- Card ---------- */
-export function Card({
-  className,
-  children,
-  ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+export function Card({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)]',
+        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color] duration-150',
         className,
       )}
       {...props}
@@ -120,56 +136,172 @@ export function Card({
   );
 }
 
-/* ---------- Form Controls ---------- */
 const fieldBase =
-  'w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--verdict-info)] focus:outline-none disabled:bg-[var(--bg-subtle)] disabled:text-[var(--ink-muted)]';
+  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
+
+interface FieldCtxValue {
+  controlId: string;
+  describedBy?: string;
+  invalid: boolean;
+}
+const FieldContext = React.createContext<FieldCtxValue | null>(null);
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
-  ({ className, ...props }, ref) => <input ref={ref} className={cn(fieldBase, 'h-8.5', className)} {...props} />,
+  ({ className, id, 'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, ...props }, ref) => {
+    const fieldCtx = React.useContext(FieldContext);
+    return (
+      <input
+        ref={ref}
+        id={id ?? fieldCtx?.controlId}
+        aria-invalid={ariaInvalid ?? (fieldCtx?.invalid || undefined)}
+        aria-describedby={ariaDescribedBy ?? fieldCtx?.describedBy}
+        className={cn(fieldBase, 'h-9 px-3', className)}
+        {...props}
+      />
+    );
+  },
 );
 Input.displayName = 'Input';
 
 export const Textarea = React.forwardRef<
   HTMLTextAreaElement,
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(({ className, ...props }, ref) => (
-  <textarea ref={ref} className={cn(fieldBase, 'min-h-[76px] resize-y py-2', className)} {...props} />
-));
+>(({ className, id, 'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, ...props }, ref) => {
+  const fieldCtx = React.useContext(FieldContext);
+  return (
+    <textarea
+      ref={ref}
+      id={id ?? fieldCtx?.controlId}
+      aria-invalid={ariaInvalid ?? (fieldCtx?.invalid || undefined)}
+      aria-describedby={ariaDescribedBy ?? fieldCtx?.describedBy}
+      className={cn(fieldBase, 'px-3 py-2 leading-relaxed', className)}
+      {...props}
+    />
+  );
+});
 Textarea.displayName = 'Textarea';
 
-export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttributes<HTMLSelectElement>>(
-  ({ className, ...props }, ref) => (
-    <select ref={ref} className={cn(fieldBase, 'h-8.5 cursor-pointer', className)} {...props} />
-  ),
-);
-Select.displayName = 'Select';
+/**
+ * 统一自定义 Radix Select 下拉栏（彻底淘汰浏览器原生 <select>）：
+ * - 推荐直接传 options + onValueChange；
+ * - 亦平滑支持现有页面迁移期传入 <option> children（自动提取为 RadixSelect options，全站 19 处下拉栏 0 遗漏瞬间升级！）。
+ */
+export interface SelectProps {
+  value?: string;
+  onValueChange?: (value: string) => void;
+  onChange?: (e: { target: { value: string } }) => void;
+  options?: SelectOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  size?: 'sm' | 'md';
+  id?: string;
+  className?: string;
+  contentClassName?: string;
+  'aria-label'?: string;
+  title?: string;
+  children?: React.ReactNode;
+}
+
+function extractOptionsFromChildren(children: React.ReactNode): SelectOption[] {
+  const out: SelectOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      out.push(...extractOptionsFromChildren((child.props as { children?: React.ReactNode }).children));
+      return;
+    }
+    const p = child.props as { value?: string; disabled?: boolean; children?: React.ReactNode };
+    const val = p.value !== undefined ? String(p.value) : '';
+    const flattenText = (node: React.ReactNode): string => {
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(flattenText).join('');
+      if (React.isValidElement(node)) return flattenText((node.props as { children?: React.ReactNode }).children);
+      return '';
+    };
+    const label = flattenText(p.children).trim() || val;
+    out.push({ value: val, label, disabled: Boolean(p.disabled) });
+  });
+  return out;
+}
+
+export function Select({
+  value = '',
+  onValueChange,
+  onChange,
+  options,
+  placeholder,
+  disabled,
+  size,
+  id,
+  className,
+  contentClassName,
+  'aria-label': ariaLabel,
+  children,
+}: SelectProps) {
+  const fieldCtx = React.useContext(FieldContext);
+  const resolvedOptions = React.useMemo(
+    () => options ?? extractOptionsFromChildren(children),
+    [options, children],
+  );
+  const compact = size ?? (className && /\bh-(?:7|8)\b/.test(className) ? 'sm' : 'md');
+  return (
+    <RadixSelect
+      id={id ?? fieldCtx?.controlId}
+      value={value}
+      onValueChange={(next) => {
+        onValueChange?.(next);
+        onChange?.({ target: { value: next } });
+      }}
+      options={resolvedOptions}
+      placeholder={placeholder}
+      disabled={disabled}
+      size={compact}
+      aria-label={ariaLabel}
+      aria-invalid={fieldCtx?.invalid || undefined}
+      aria-describedby={fieldCtx?.describedBy}
+      className={className}
+      contentClassName={contentClassName}
+    />
+  );
+}
 
 export function Field({
   label,
   hint,
+  error,
   required,
   children,
-  className,
 }: {
   label: string;
   hint?: string;
+  error?: string;
   required?: boolean;
   children: React.ReactNode;
-  className?: string;
 }) {
+  const controlId = React.useId();
+  const messageId = error || hint ? `${controlId}-desc` : undefined;
   return (
-    <label className={cn('block space-y-1', className)}>
-      <span className="flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
-        {label}
-        {required && <span className="text-[var(--brand)]">*</span>}
-      </span>
-      {children}
-      {hint && <span className="block text-[11px] text-[var(--ink-muted)]">{hint}</span>}
-    </label>
+    <FieldContext.Provider value={{ controlId, describedBy: messageId, invalid: Boolean(error) }}>
+      <div className="space-y-1.5">
+        <label htmlFor={controlId} className="block text-xs font-medium text-[var(--ink-secondary)]">
+          {label}
+          {required && <span className="ml-0.5 text-[var(--brand)]">*</span>}
+        </label>
+        {children}
+        {error ? (
+          <p id={messageId} role="alert" className="text-xs text-[var(--verdict-wrong)]">
+            {error}
+          </p>
+        ) : hint ? (
+          <p id={messageId} className="text-xs text-[var(--ink-muted)]">
+            {hint}
+          </p>
+        ) : null}
+      </div>
+    </FieldContext.Provider>
   );
 }
 
-/* ---------- Empty State ---------- */
 export function EmptyState({
   icon,
   title,
@@ -182,130 +314,129 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-14 text-center">
+    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/65 px-6 py-12 text-center">
       {icon && <div className="mb-3 text-[var(--ink-muted)]">{icon}</div>}
-      <p className="text-[15px] font-semibold text-[var(--ink-primary)]">{title}</p>
-      {description && <p className="mt-1 max-w-md text-[13px] text-[var(--ink-secondary)]">{description}</p>}
+      <p className="font-display text-base font-medium text-[var(--ink-primary)]">{title}</p>
+      {description && <p className="mt-1.5 max-w-md text-xs text-[var(--ink-muted)]">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
 
-/* ---------- Modal Dialog ---------- */
+/** 统一基于 Radix Dialog 的模态框：自带无障碍焦点陷阱、Esc 关闭、pending 防误关与进出场纸墨动效 */
 export function ModalDialog({
   open,
+  onClose,
   onOpenChange,
+  preventClose = false,
   title,
   description,
-  widthClass = 'max-w-lg',
+  maxWidth,
+  widthClass,
   children,
+  footer,
 }: {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  preventClose?: boolean;
   title: string;
   description?: string;
+  maxWidth?: string;
   widthClass?: string;
   children: React.ReactNode;
+  footer?: React.ReactNode;
 }) {
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/35" />
-        <Dialog.Content
-          className={cn(
-            'fixed left-1/2 top-1/2 z-50 max-h-[86vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-popover)] focus:outline-none',
-            widthClass,
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && preventClose) return;
+        onOpenChange?.(next);
+        if (!next) onClose?.();
+      }}
+    >
+      <DialogContent
+        className={widthClass ?? maxWidth ?? 'max-w-lg'}
+        hideClose={preventClose}
+        onEscapeKeyDown={(e) => {
+          if (preventClose) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (preventClose) e.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {description ? (
+            <DialogDescription>{description}</DialogDescription>
+          ) : (
+            <DialogDescription className="sr-only">{title}</DialogDescription>
           )}
-        >
-          <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] pb-3">
-            <div>
-              <Dialog.Title className="text-[16px] font-semibold text-[var(--ink-primary)]">
-                {title}
-              </Dialog.Title>
-              {description && (
-                <Dialog.Description className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-                  {description}
-                </Dialog.Description>
-              )}
-            </div>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                aria-label="关闭"
-                className="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </Dialog.Close>
-          </div>
-          <div className="pt-4">{children}</div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        </DialogHeader>
+        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        {footer && <DialogFooter>{footer}</DialogFooter>}
+      </DialogContent>
+    </Dialog>
   );
 }
 
-/* ---------- Toast ---------- */
-export interface ToastItem {
-  id: number;
-  tone: 'info' | 'success' | 'error';
-  message: string;
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastPushOptions {
+  action?: ToastAction;
+  duration?: number;
 }
 
 interface ToastContextValue {
-  push: (message: string, tone?: ToastItem['tone']) => void;
+  push: (message: string, tone?: 'info' | 'success' | 'error', options?: ToastPushOptions) => void;
 }
 
-const ToastContext = createContext<ToastContextValue>({ push: () => {} });
+const ToastContext = React.createContext<ToastContextValue>({
+  push: () => {},
+});
 
+/** 统一基于 Sonner 的纸墨风全局通知条（3 秒 Undo 撤销动作） */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const [items, setItems] = useState<ToastItem[]>([]);
-
-  const push = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
-    const id = Date.now() + Math.random();
-    setItems((prev) => [...prev.slice(-3), { id, tone, message }]);
-    setTimeout(() => {
-      setItems((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
-  }, []);
-
-  const value = useMemo(() => ({ push }), [push]);
+  const push = React.useCallback(
+    (message: string, tone: 'info' | 'success' | 'error' = 'info', options?: ToastPushOptions) => {
+      const payload = {
+        duration: options?.duration ?? (options?.action ? 3000 : 3200),
+        action: options?.action
+          ? {
+              label: options.action.label,
+              onClick: options.action.onClick,
+            }
+          : undefined,
+      };
+      if (tone === 'success') sonnerToast.success(message, payload);
+      else if (tone === 'error') sonnerToast.error(message, payload);
+      else sonnerToast.message(message, payload);
+    },
+    [],
+  );
 
   return (
-    <ToastContext.Provider value={value}>
+    <ToastContext.Provider value={{ push }}>
       {children}
-      <div
-        aria-live="polite"
-        className="pointer-events-none fixed bottom-4 right-4 z-[60] flex flex-col gap-2"
-      >
-        {items.map((item) => (
-          <div
-            key={item.id}
-            role="status"
-            className={cn(
-              'pointer-events-auto flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-[13px] font-medium shadow-[var(--shadow-popover)]',
-              item.tone === 'error'
-                ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
-                : item.tone === 'success'
-                  ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)]',
-            )}
-          >
-            {item.tone === 'error' ? (
-              <AlertCircle className="h-4 w-4 shrink-0" />
-            ) : item.tone === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <Info className="h-4 w-4 shrink-0 text-[var(--verdict-info)]" />
-            )}
-            <span>{item.message}</span>
-          </div>
-        ))}
-      </div>
+      <SonnerToaster
+        position="bottom-right"
+        toastOptions={{
+          classNames: {
+            toast:
+              'rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-xs',
+            actionButton:
+              'rounded bg-[var(--brand)] text-white px-2.5 py-1 text-xs font-medium hover:bg-[var(--brand-hover)]',
+          },
+        }}
+      />
     </ToastContext.Provider>
   );
 }
 
 export function useToast() {
-  return useContext(ToastContext);
+  return React.useContext(ToastContext);
 }

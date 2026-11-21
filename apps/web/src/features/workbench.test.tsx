@@ -6,6 +6,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
 import { ApiError } from '@/lib/api';
+import { TooltipProvider } from '@/components/ui/controls';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { BatchesPage } from '@/features/batches/BatchesPage';
 
@@ -20,11 +21,21 @@ const mockApi = vi.hoisted(() => ({
   listClasses: vi.fn(),
   listProviders: vi.fn(),
   listClassStudents: vi.fn(),
+  addClassStudents: vi.fn(),
   createSubmission: vi.fn(),
   runSubmission: vi.fn(),
   getSubmission: vi.fn(),
   patchResult: vi.fn(),
+  getLastUndoToken: vi.fn(() => null),
+  undoResult: vi.fn(),
   regradeResult: vi.fn(),
+  splitResult: vi.fn(),
+  mergeResults: vi.fn(),
+  createQuestionResult: vi.fn(),
+  deleteResult: vi.fn(),
+  sortPages: vi.fn(),
+  updatePassword: vi.fn(),
+  updatePrefs: vi.fn(),
   listPapers: vi.fn(),
   getPaper: vi.fn(),
   updatePaperQuestion: vi.fn(),
@@ -32,6 +43,7 @@ const mockApi = vi.hoisted(() => ({
   listMistakes: vi.fn(),
   searchMistakes: vi.fn(),
   updateMistake: vi.fn(),
+  bulkMistakes: vi.fn(),
   indexMistake: vi.fn(),
   submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
   paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
@@ -151,6 +163,7 @@ describe('v3 极简工作台端到端交互测试', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue(sampleTeacher);
+    mockApi.listProviders.mockResolvedValue([]);
     mockApi.getBatch.mockResolvedValue(sampleBatchDetail);
     mockApi.getBatchStats.mockResolvedValue([]);
     mockApi.getSubmission.mockResolvedValue(sampleSubmissionDetail);
@@ -313,15 +326,28 @@ describe('v3 极简工作台端到端交互测试', () => {
     });
     try {
       const f1 = new File([new Uint8Array([137, 80, 78, 71])], 'p1.png', { type: 'image/png' });
-      const { unmount } = render(
+      const f2 = new File([new Uint8Array([137, 80, 78, 71])], 'p2.png', { type: 'image/png' });
+      const { rerender, unmount } = render(
         <StrictMode>
-          <FileThumbStrip files={[f1]} onMove={() => {}} />
+          <TooltipProvider>
+            <FileThumbStrip files={[f1, f2]} onMove={() => {}} />
+          </TooltipProvider>
         </StrictMode>,
       );
       const img = screen.getByAltText('第 1 页') as HTMLImageElement;
       expect(img.src).toMatch(/^blob:test-/);
       // 当前显示中的 URL 绝不能在已撤销列表中
       expect(revoked).not.toContain(img.src);
+      const createdBeforeReorder = created.length;
+      // 纯重排 [f1, f2] -> [f2, f1] 绝不重新创建或撤销 ObjectURL，实现真正零闪烁
+      rerender(
+        <StrictMode>
+          <TooltipProvider>
+            <FileThumbStrip files={[f2, f1]} onMove={() => {}} />
+          </TooltipProvider>
+        </StrictMode>,
+      );
+      expect(created.length).toBe(createdBeforeReorder);
       unmount();
       // 卸载后所有创建的 URL 100% 配对释放
       expect(revoked).toEqual(created);
@@ -385,7 +411,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     // 重试 -> 合并 -> 调序 (B 在前, A 在后) -> 拆分 -> 移除 A -> 仅提交 B 成功
     fireEvent.click(screen.getByRole('button', { name: /重试失败项（2）/ }));
     fireEvent.click(await screen.findByRole('button', { name: '合并为 1 份整卷' }));
-    const moveRightBtns = await screen.findAllByTitle('往后移一页');
+    const moveRightBtns = await screen.findAllByRole('button', { name: '往后移一页' });
     fireEvent.click(moveRightBtns[0]); // 把第 1 页 A 移到后面 -> [B, A]
     fireEvent.click(screen.getByRole('button', { name: '逐文件拆分' }));
     const removeBtns = screen.getAllByRole('button', { name: '移除' });
@@ -443,15 +469,18 @@ describe('v3 极简工作台端到端交互测试', () => {
     fireEvent.click(submitBtn);
     await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
 
     // 第 2 次点击（重试）：getBatch 500 临时错误 -> 绝不能调用 createBatch 新建空批次
     fireEvent.click(submitBtn);
     await waitFor(() => expect(mockApi.getBatch).toHaveBeenCalledWith('b-quick-1'));
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
     expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
 
     // 第 3 次点击（重试）：getBatch 命中失败答卷但 runSubmission 报 404 -> 仍保留 b-quick-1，绝不重建批次
     fireEvent.click(submitBtn);
     await waitFor(() => expect(mockApi.runSubmission).toHaveBeenCalledWith('s-gone'));
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
     expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
 
     // 第 4 次点击（恢复重试）：复用 b-quick-1 提交成功，全程 createBatch 仍只调了 1 次
@@ -459,5 +488,329 @@ describe('v3 极简工作台端到端交互测试', () => {
     await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(2));
     expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
     expect(mockApi.createSubmission.mock.calls[1][0]).toBe('b-quick-1');
+  });
+
+  it('FileThumbStrip 支持自然页序整理、AI 智能排页序与一键撤销排序', async () => {
+    const f3 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第3页.jpg', { type: 'image/jpeg' });
+    const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第1页.jpg', { type: 'image/jpeg' });
+    const f2 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第2页.jpg', { type: 'image/jpeg' });
+    mockApi.sortPages.mockResolvedValueOnce({
+      order: [1, 2, 0],
+      pages: [
+        { index: 1, suggestedOrder: 1, pageLabel: '首页', questionRange: '1-8题', rotationDeg: 0, confidence: 0.95, reason: '卷头' },
+        { index: 2, suggestedOrder: 2, pageLabel: '第2页', questionRange: '9-15题', rotationDeg: 0, confidence: 0.9, reason: '题号连续' },
+        { index: 0, suggestedOrder: 3, pageLabel: '第3页', questionRange: '16-22题', rotationDeg: 0, confidence: 0.9, reason: '尾页' },
+      ],
+      note: '已按卷头与题号重排',
+    });
+
+    const onReorder = vi.fn();
+    render(
+      <AppProviders>
+        <FileThumbStrip files={[f3, f1, f2]} onMove={vi.fn()} onReorder={onReorder} />
+      </AppProviders>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /自然页序整理/ }));
+    expect(onReorder).toHaveBeenLastCalledWith([1, 2, 0]);
+
+    fireEvent.click(screen.getByRole('button', { name: /AI 智能排页序/ }));
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    expect(onReorder).toHaveBeenLastCalledWith([1, 2, 0]);
+    expect(await screen.findByRole('button', { name: /撤销排序/ })).toBeInTheDocument();
+  });
+
+  it('双栏工作台 5 态闭环：支持直播进度态渲染、题卡原地拆小问与设置页主流服务商一键预设', async () => {
+    // 1. LIVE_GRADING 实时直播态
+    mockApi.getSubmission.mockResolvedValueOnce({
+      ...sampleSubmissionDetail,
+      status: 'grading',
+      progressText: '正在调用 SymPy 验证第 19 题等价性',
+      results: [],
+    });
+    const liveView = renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText(/AI 正在整卷直批中/)).toBeInTheDocument();
+    expect(screen.getByText(/正在调用 SymPy 验证第 19 题等价性/)).toBeInTheDocument();
+    liveView.unmount();
+
+    // 2. 题卡原地拆小问
+    mockApi.getSubmission.mockResolvedValue(sampleSubmissionDetail);
+    mockApi.splitResult.mockResolvedValueOnce([
+      { ...sampleSubmissionDetail.results[0], id: 'r1', questionNo: '14(1)', maxScore: 3 },
+      { ...sampleSubmissionDetail.results[0], id: 'r2', questionNo: '14(2)', maxScore: 3 },
+    ]);
+    const splitView = renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /拆小问/ }));
+    expect(await screen.findByText(/原地拆题 · 第 14 题/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /确认拆分（2 题）/ }));
+    await waitFor(() => expect(mockApi.splitResult).toHaveBeenCalledTimes(1));
+    splitView.unmount();
+
+    // 3. 设置页：主流服务商一键预设 & 个人自主改密
+    mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
+    renderAt('/settings');
+    expect(await screen.findByText('分场景默认 AI 模型路由')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'DeepSeek 官方' }));
+    expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
+      'https://api.deepseek.com',
+    );
+  });
+
+  it('双栏工作台防误操作：筛选后绝不隔题合并也不改判隐藏题、regrading 未完不显示已核清、同 callId 不重复计 Token', async () => {
+    const sharedMeta = {
+      callId: 'call-same-window',
+      model: 'gpt-5',
+      durationMs: 1200,
+      inputTokens: 800,
+      outputTokens: 200,
+      costUsd: 0.02,
+    };
+    mockApi.getSubmission.mockResolvedValue({
+      ...sampleSubmissionDetail,
+      needsReviewCount: 0,
+      results: [
+        {
+          ...sampleSubmissionDetail.results[0],
+          id: 'r-1',
+          orderIndex: 0,
+          questionNo: '1',
+          verdict: 'wrong' as const,
+          score: 0,
+          maxScore: 5,
+          status: 'ok' as const,
+          aiMeta: sharedMeta,
+        },
+        {
+          ...sampleSubmissionDetail.results[0],
+          id: 'r-2',
+          orderIndex: 1,
+          questionNo: '2',
+          verdict: 'correct' as const,
+          score: 5,
+          maxScore: 5,
+          status: 'ok' as const,
+          aiMeta: sharedMeta,
+        },
+        {
+          ...sampleSubmissionDetail.results[0],
+          id: 'r-3',
+          orderIndex: 2,
+          questionNo: '3',
+          verdict: 'wrong' as const,
+          score: 0,
+          maxScore: 5,
+          status: 'regrading' as const,
+          aiMeta: sharedMeta,
+        },
+      ],
+    });
+
+    renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('第 1 题')).toBeInTheDocument();
+
+    // P1 #4: 虽然 needsReviewCount === 0，但有 1 题仍在 regrading，绝不显示「本卷已核清」
+    expect(screen.queryByText('本卷已核清')).toBeNull();
+    expect(screen.getByText('1 题重批中')).toBeInTheDocument();
+
+    // P1 #10: 3 题共享同一 callId，Token 汇总为 1,000 tok 而非 3,000 tok
+    expect(screen.getByText(/1,000 tok/)).toBeInTheDocument();
+
+    // P1 #3: 切到「失分」仅可见第 1、3 题（第 2 题隐藏），第 1 题绝不可出现把第 1 和第 3 题隔题合并的「合下题」按钮
+    fireEvent.click(screen.getByRole('button', { name: /失分/ }));
+    await waitFor(() => expect(screen.queryByText('第 2 题')).toBeNull());
+    expect(screen.queryByRole('button', { name: /合下题/ })).toBeNull();
+  });
+
+  it('第二轮反例回归：跨批次错误页禁用 C/W 快捷键、班级首屏延迟加载后再粘贴不绕过学生绑定、错题本批量删除仅删可见项且需二次确认', async () => {
+    // 1. batchMismatch 错误页下按 C/W 绝不触发 patchResult
+    mockApi.getSubmission.mockResolvedValueOnce({
+      ...sampleSubmissionDetail,
+      batchId: 'other_batch',
+    });
+    const mismatchView = renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('答卷不属于当前阅卷任务')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'c' });
+    fireEvent.keyDown(window, { key: 'w' });
+    expect(mockApi.patchResult).not.toHaveBeenCalled();
+    mismatchView.unmount();
+
+    // 2. 班级模式冷启动（batch 与名册异步返回后）首次粘贴截图：必须保持未决状态，绝不默认 confirmedUnbound: true 放行提交
+    mockApi.getBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-cls',
+      classId: 'c1',
+      submissions: [],
+    });
+    mockApi.listClassStudents.mockResolvedValueOnce([
+      { id: 'stu1', username: 'zhang_san', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    const clsView = renderAt('/batches/b-cls');
+    expect(await screen.findByText(/期中数学直批任务/)).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.listClassStudents).toHaveBeenCalledWith('c1'));
+    // 等名册渲染稳定后再粘贴截图：验证绝不按冷启动自由批改放行 confirmedUnbound: true
+    await new Promise((r) => setTimeout(r, 20));
+    const pasteFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'unknown.jpg', { type: 'image/jpeg' });
+    const pasteEv = new Event('paste', { bubbles: true, cancelable: true }) as unknown as ClipboardEvent;
+    Object.defineProperty(pasteEv, 'clipboardData', {
+      value: { items: [{ kind: 'file', getAsFile: () => pasteFile }] },
+    });
+    window.dispatchEvent(pasteEv);
+    const confirmBtn = await screen.findByRole('button', { name: /确认上传并自动批改/ });
+    expect(confirmBtn).toBeDisabled();
+    clsView.unmount();
+
+    // 3. 错题本勾选两条后切换筛选隐藏其一：批量操作只针对可见已选的 1 道且删除需二次确认
+    const m1 = {
+      id: 'm1',
+      ownerId: 'u1',
+      questionResultId: null,
+      paperQuestionId: null,
+      title: '错题一',
+      stemLatex: 'x+1=2',
+      studentWrongLatex: '0',
+      analysisLatex: '',
+      figureSvg: null,
+      topicIds: [],
+      favorite: false,
+      mastered: false,
+      corrections: [],
+      similarItems: [],
+      normalizedText: 'x+1=2',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+    };
+    const m2 = { ...m1, id: 'm2', title: '错题二', mastered: true };
+    mockApi.listMistakes.mockImplementation(async (params?: { mastered?: boolean }) => {
+      if (params?.mastered === false) return [m1];
+      if (params?.mastered === true) return [m2];
+      return [m1, m2];
+    });
+    mockApi.bulkMistakes.mockResolvedValueOnce({ updated: 1 });
+
+    renderAt('/mistakes');
+    expect(await screen.findByLabelText('选择错题 错题一')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('选择错题 错题一'));
+    fireEvent.click(screen.getByLabelText('选择错题 错题二'));
+    expect(screen.getByText('已选 2 道')).toBeInTheDocument();
+
+    // 切到「待攻克」隐藏 m2 -> 已选自动收敛为 1 道，批量删除需二次确认且只传 ['m1']
+    fireEvent.click(screen.getByRole('button', { name: '待攻克' }));
+    await waitFor(() => expect(screen.getByText('已选 1 道')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(mockApi.bulkMistakes).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: /确认永久删除（1 道）/ }));
+    await waitFor(() => expect(mockApi.bulkMistakes).toHaveBeenCalledWith({ ids: ['m1'], action: 'delete' }));
+
+    // 验证 #9 普通打印不裁剪：未打开练习卷抽屉时无 tiji-printing-worksheet/Portal；错题详情末行及其所有带限高/裁剪类的祖先均带 .print-flow（打印时解除限高与 overflow）
+    expect(document.body.classList.contains('tiji-printing-worksheet')).toBe(false);
+    expect(document.body.querySelector('.print-only-worksheet')).toBeNull();
+    const detailHeading = await screen.findByRole('heading', { name: '错题一' });
+    expect(detailHeading.closest('.no-print')).toBeNull();
+    let cur: HTMLElement | null = detailHeading.parentElement;
+    let checkedFlowAncestors = 0;
+    while (cur && cur !== document.body) {
+      const cls = cur.className || '';
+      if (typeof cls === 'string' && /\b(h-screen|h-full|overflow-hidden|overflow-y-auto)\b/.test(cls)) {
+        expect(cls).toContain('print-flow');
+        checkedFlowAncestors++;
+      }
+      cur = cur.parentElement;
+    }
+    expect(checkedFlowAncestors).toBeGreaterThanOrEqual(5);
+
+    // 验证 #10 语义搜索第二次查询挂起加载中时，渲染行数为 0，批量栏立即隐藏且练习卷入口禁用，绝不打开 0 题练习卷或误删上次结果
+    const deferred: { resolve?: (rows: (typeof m1)[]) => void } = {};
+    mockApi.searchMistakes
+      .mockResolvedValueOnce([m1])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      );
+    fireEvent.click(screen.getByRole('button', { name: /智能语义/ }));
+    const searchInput = screen.getByPlaceholderText(/本地免配置向量/);
+    fireEvent.change(searchInput, { target: { value: '方程' } });
+    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    fireEvent.click(await screen.findByLabelText('选择错题 错题一'));
+    expect(screen.getByText('已选 1 道')).toBeInTheDocument();
+    expect(screen.getByTitle('生成可打印错题练习卷')).not.toBeDisabled();
+
+    // 发起第二次检索进入加载态 -> 列表隐藏，批量栏同步消失且练习卷入口禁用
+    fireEvent.change(searchInput, { target: { value: '二次函数' } });
+    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    await waitFor(() => expect(screen.queryByText(/已选 1 道/)).toBeNull());
+    expect(screen.getByTitle('生成可打印错题练习卷')).toBeDisabled();
+    deferred.resolve?.([]);
+  });
+
+  it('Kimi 复验回归：手动改分 pending 不回跳、失败不丢输入可重试、Enter 后 blur 不重复提交；班级批量录入逗号分隔与去重一致', async () => {
+    // 1. 手动改分：输入 4.5 -> Enter（挂起 pending）-> 值保持 4.5 不回跳 -> blur 不重复发请求 -> 首次失败仍保留 4.5 -> 再次 blur 重试成功
+    const deferredPatch: { reject?: (err: Error) => void } = {};
+    mockApi.getSubmission.mockResolvedValue({
+      ...sampleSubmissionDetail,
+      results: [{ ...sampleSubmissionDetail.results[0], score: 2, verdict: 'partial', status: 'ok' }],
+    });
+    mockApi.patchResult
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            deferredPatch.reject = reject;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...sampleSubmissionDetail.results[0],
+        score: 4.5,
+        verdict: 'partial',
+        status: 'ok',
+      });
+
+    const gradeView = renderAt('/batches/b1/submissions/s1');
+    const scoreInput = (await screen.findByLabelText('第 14 题得分')) as HTMLInputElement;
+    expect(scoreInput.value).toBe('2');
+
+    fireEvent.change(scoreInput, { target: { value: '4.5' } });
+    fireEvent.keyDown(scoreInput, { key: 'Enter' });
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(1));
+    // pending 期间绝不回跳成旧值 2
+    expect(scoreInput.value).toBe('4.5');
+    // pending 期间失焦绝不重复提交
+    fireEvent.blur(scoreInput);
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(1);
+
+    // 模拟首次失败：仍保留草稿 4.5，且失焦可直接重试成功
+    deferredPatch.reject?.(new Error('网络瞬断'));
+    await waitFor(() => expect(scoreInput).not.toBeDisabled());
+    expect(scoreInput.value).toBe('4.5');
+    fireEvent.blur(scoreInput);
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(2));
+    expect(mockApi.patchResult).toHaveBeenLastCalledWith('r1', { score: 4.5 });
+    gradeView.unmount();
+
+    // 2. 班级批量录入：逗号分隔 + 重复项，预览与提交完全一致且提交已去重数组
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'c1', ownerId: 'u1', name: '八年级 1 班', code: '123456', createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    mockApi.listClassStudents.mockResolvedValue([]);
+    mockApi.addClassStudents.mockResolvedValueOnce([
+      { id: 's1', username: 'zhang_san', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+      { id: 's2', username: 'li_si', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    renderAt('/classes');
+    fireEvent.click(await screen.findByRole('button', { name: /批量录入学生/ }));
+    const textarea = await screen.findByPlaceholderText(/zhang_san/);
+    fireEvent.change(textarea, { target: { value: 'zhang_san, li_si，zhang_san' } });
+    expect(screen.getByText('有效 2 人')).toBeInTheDocument();
+    expect(screen.getByText('去重 1 行')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /确认录入（2 人）/ }));
+    await waitFor(() =>
+      expect(mockApi.addClassStudents).toHaveBeenCalledWith('c1', {
+        students: [{ username: 'zhang_san' }, { username: 'li_si' }],
+      }),
+    );
   });
 });

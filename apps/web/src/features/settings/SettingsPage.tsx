@@ -12,20 +12,132 @@ import {
   Cpu,
   CheckCircle2,
   UserPlus,
+  Check,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { formatDateTime } from '@/lib/format';
+import { api, type PrefsPatchInput } from '@/lib/api';
+import { formatDateTime, formatUsd } from '@/lib/format';
 import {
   Badge,
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Select,
   Spinner,
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
+
+interface ProviderPreset {
+  id: string;
+  label: string;
+  api: Provider['api'];
+  baseUrl: string;
+  modelHint: string;
+  thinking: Provider['thinking'];
+  embeddingHint?: string;
+}
+
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek 官方',
+    api: 'openai-completions',
+    baseUrl: 'https://api.deepseek.com',
+    modelHint: 'deepseek-chat',
+    thinking: 'off',
+  },
+  {
+    id: 'qwen',
+    label: '通义千问（百炼）',
+    api: 'openai-completions',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    modelHint: 'qwen-vl-max-latest',
+    thinking: 'off',
+    embeddingHint: 'text-embedding-v3',
+  },
+  {
+    id: 'zhipu',
+    label: '智谱 GLM',
+    api: 'openai-completions',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    modelHint: 'glm-4.5v',
+    thinking: 'off',
+    embeddingHint: 'embedding-3',
+  },
+  {
+    id: 'ark',
+    label: '豆包（火山方舟）',
+    api: 'openai-completions',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    modelHint: 'doubao-1-5-vision-pro-32k',
+    thinking: 'off',
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动',
+    api: 'openai-completions',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    modelHint: 'Qwen/Qwen2.5-VL-72B-Instruct',
+    thinking: 'off',
+    embeddingHint: 'BAAI/bge-m3',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi（月之暗面）',
+    api: 'openai-completions',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    modelHint: 'kimi-k2.5',
+    thinking: 'off',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI 官方',
+    api: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    modelHint: 'gpt-5',
+    thinking: 'medium',
+    embeddingHint: 'text-embedding-3-small',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    api: 'anthropic-messages',
+    baseUrl: 'https://api.anthropic.com',
+    modelHint: 'claude-sonnet-4-6',
+    thinking: 'medium',
+  },
+  {
+    id: 'google',
+    label: 'Google Gemini',
+    api: 'google-generative-ai',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    modelHint: 'gemini-2.5-pro',
+    thinking: 'medium',
+  },
+  {
+    id: 'ollama',
+    label: '本机 Ollama（仅管理员）',
+    api: 'openai-completions',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    modelHint: 'qwen2.5vl:7b',
+    thinking: 'off',
+    embeddingHint: 'bge-m3',
+  },
+];
+
+const EMBEDDING_MODE_LABELS: Record<'auto' | 'local' | 'provider' | 'rerank' | 'off', string> = {
+  auto: '自动（推荐：有外部向量用外部，未配自动用本地免配置向量）',
+  local: '纯本地免配置向量（零 API Key、零费用、1536 维中文+数学投影）',
+  provider: '强制独立外部 Embedding 通道（需下方指定含 Embedding 模型的接口）',
+  rerank: '本地粗筛 + 辅助聊天模型语义精排（无需 Embedding 接口）',
+  off: '关闭向量索引（仅使用 PostgreSQL pg_trgm 中文模糊检索）',
+};
 
 type Role = User['role'];
 
@@ -83,8 +195,19 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
+  const [pendingUserAction, setPendingUserAction] = useState<{
+    id: string;
+    username: string;
+    title: string;
+    description: string;
+    body: { role?: Role; disabled?: boolean };
+  } | null>(null);
 
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
@@ -92,6 +215,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const [newRole, setNewRole] = useState<Role>('teacher');
   const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
   const [resetPasswordText, setResetPasswordText] = useState('');
+  const [oldPassword, setOldPassword] = useState('');
+  const [nextSelfPassword, setNextSelfPassword] = useState('');
+  const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
 
   const me = meQuery.data;
   const usableProviders = useMemo(
@@ -102,11 +228,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const openCreateProvider = () => {
     setEditingProvider(null);
     setForm(EMPTY_PROVIDER);
+    setSelectedPresetId(null);
+    setNameManuallyEdited(false);
+    setShowApiKey(false);
     setProviderModalOpen(true);
   };
 
   const openEditProvider = (p: Provider) => {
     setEditingProvider(p);
+    setSelectedPresetId(null);
+    setNameManuallyEdited(true);
+    setShowApiKey(false);
     setForm({
       name: p.name,
       api: p.api,
@@ -176,18 +308,43 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const testProviderMutation = useMutation({
     mutationFn: async (id: string) => {
       setTestingId(id);
-      return api.testProvider(id);
+      const started = performance.now();
+      const res = await api.testProvider(id);
+      return { id, res, durationMs: Math.round(performance.now() - started) };
     },
-    onSuccess: () => push('连通性测试通过，模型可正常响应', 'success'),
-    onError: (err) => push(`连通测试失败：${(err as Error).message}`, 'error'),
+    onSuccess: ({ id, durationMs }) => {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: true, durationMs, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
+      }));
+      push(`连通性测试通过（${durationMs} ms），模型可正常响应`, 'success');
+    },
+    onError: (err, id) => {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, durationMs: 0, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
+      }));
+      push(`连通测试失败：${(err as Error).message}`, 'error');
+    },
     onSettled: () => setTestingId(null),
   });
 
   const updatePrefsMutation = useMutation({
-    mutationFn: (providerId: string | null) => api.updatePrefs({ providerId }),
+    mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
     onSuccess: (updated) => {
       queryClient.setQueryData(['me'], updated);
-      push(updated.prefs.providerId ? '默认模型接口已保存' : '已清除默认模型接口', 'success');
+      push('个人模型与检索偏好已保存', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const changePasswordMutation = useMutation({
+    mutationFn: () => api.updatePassword({ oldPassword, newPassword: nextSelfPassword }),
+    onSuccess: () => {
+      setOldPassword('');
+      setNextSelfPassword('');
+      setConfirmSelfPassword('');
+      push('密码修改成功，其他设备的旧登录态已自动吊销', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -262,6 +419,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     <th className="px-5 py-3">用户名</th>
                     <th className="px-5 py-3">角色</th>
                     <th className="px-5 py-3">状态</th>
+                    <th className="px-5 py-3">用量概览</th>
                     <th className="px-5 py-3">创建时间</th>
                     <th className="px-5 py-3 text-right">操作</th>
                   </tr>
@@ -276,11 +434,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                         </td>
                         <td className="px-5 py-3">
                           <Select
+                            aria-label={`账号 ${u.username} 角色`}
                             disabled={isSelf || patchUserMutation.isPending}
                             value={u.role}
-                            onChange={(e) =>
-                              patchUserMutation.mutate({ id: u.id, body: { role: e.target.value as Role } })
-                            }
+                            onValueChange={(nextRole) => {
+                              const roleVal = nextRole as Role;
+                              if (roleVal === u.role) return;
+                              if (roleVal === 'admin') {
+                                setPendingUserAction({
+                                  id: u.id,
+                                  username: u.username,
+                                  title: `确认将「${u.username}」提升为系统管理员？`,
+                                  description: '管理员拥有用户管理与内网模型配置权限；变更角色后该账号现有登录会话将立即吊销。',
+                                  body: { role: roleVal },
+                                });
+                              } else {
+                                patchUserMutation.mutate({ id: u.id, body: { role: roleVal } });
+                              }
+                            }}
                             className="h-7 w-28 text-xs"
                           >
                             <option value="teacher">教师</option>
@@ -292,6 +463,21 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                           <Badge tone={u.disabled ? 'wrong' : 'correct'}>
                             {u.disabled ? '已停用' : '正常'}
                           </Badge>
+                        </td>
+                        <td className="px-5 py-3 font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                          {u.stats ? (
+                            <div className="space-y-0.5">
+                              <p>
+                                {u.stats.batches} 批 · {u.stats.submissions} 卷 · {u.stats.mistakes} 错题
+                              </p>
+                              <p className="text-[10px] text-[var(--ink-muted)]">
+                                {u.stats.totalTokens.toLocaleString()} tok
+                                {u.stats.estimatedCostUsd > 0 ? ` · ${formatUsd(u.stats.estimatedCostUsd)}` : ''}
+                              </p>
+                            </div>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="px-5 py-3 font-mono-data text-[var(--ink-muted)]">
                           {formatDateTime(u.createdAt)}
@@ -313,9 +499,19 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               size="sm"
                               variant={u.disabled ? 'secondary' : 'ghost'}
                               disabled={isSelf || patchUserMutation.isPending}
-                              onClick={() =>
-                                patchUserMutation.mutate({ id: u.id, body: { disabled: !u.disabled } })
-                              }
+                              onClick={() => {
+                                if (!u.disabled) {
+                                  setPendingUserAction({
+                                    id: u.id,
+                                    username: u.username,
+                                    title: `确认停用账号「${u.username}」？`,
+                                    description: '停用后该账号所有在线登录会话将立即失效，且无法继续登录或运行后台任务。',
+                                    body: { disabled: true },
+                                  });
+                                } else {
+                                  patchUserMutation.mutate({ id: u.id, body: { disabled: false } });
+                                }
+                              }}
                             >
                               {u.disabled ? '启用' : '停用'}
                             </Button>
@@ -353,14 +549,13 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（12–256 位）*</label>
               <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">账号角色</label>
-              <Select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
+            <Field label="账号角色">
+              <Select aria-label="账号角色" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 <option value="teacher">教师</option>
                 <option value="student">学生</option>
                 <option value="admin">管理员</option>
               </Select>
-            </div>
+            </Field>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>
                 取消
@@ -408,6 +603,22 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </div>
           </form>
         </ModalDialog>
+
+        <ConfirmDialog
+          open={Boolean(pendingUserAction)}
+          onOpenChange={(v) => !v && setPendingUserAction(null)}
+          title={pendingUserAction?.title ?? ''}
+          description={pendingUserAction?.description}
+          confirmLabel="确认变更"
+          loading={patchUserMutation.isPending}
+          onConfirm={() => {
+            if (!pendingUserAction) return;
+            patchUserMutation.mutate(
+              { id: pendingUserAction.id, body: pendingUserAction.body },
+              { onSuccess: () => setPendingUserAction(null) },
+            );
+          }}
+        />
       </div>
     );
   }
@@ -430,27 +641,108 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       </header>
 
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
-        <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">我的默认 AI 模型接口</h2>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              整卷批改、试卷 LaTeX 提取与 pgvector 向量化索引默认调用此接口；若设为「未指定」，需在各任务中显式指定
-            </p>
-          </div>
-          <Select
-            value={me?.prefs.providerId ?? ''}
-            onChange={(e) => updatePrefsMutation.mutate(e.target.value || null)}
-            disabled={updatePrefsMutation.isPending}
-            className="w-72"
-          >
-            <option value="">未指定默认接口</option>
-            {usableProviders.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}（{p.model}）
-              </option>
-            ))}
-          </Select>
-        </Card>
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <Card className="p-5 xl:col-span-7 space-y-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">分场景默认 AI 模型路由</h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                可给高难整卷批改配强视觉推理模型，给试卷提取或排页序/讲评/变式题配更快更便宜的模型；留空自动沿用主阅卷接口
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <Field label="整卷阅卷默认模型">
+                <Select
+                  value={me?.prefs.providerId ?? ''}
+                  onChange={(e) => updatePrefsMutation.mutate({ providerId: e.target.value || null })}
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  <option value="">未指定默认接口</option>
+                  {usableProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.model}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="试卷提取默认模型">
+                <Select
+                  value={me?.prefs.paperProviderId ?? ''}
+                  onChange={(e) => updatePrefsMutation.mutate({ paperProviderId: e.target.value || null })}
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  <option value="">沿用阅卷默认模型</option>
+                  {usableProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.model}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="辅助工具模型（排页序/讲评/变式）">
+                <Select
+                  value={me?.prefs.helperProviderId ?? ''}
+                  onChange={(e) => updatePrefsMutation.mutate({ helperProviderId: e.target.value || null })}
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  <option value="">沿用阅卷默认模型</option>
+                  {usableProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.model}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+          </Card>
+
+          <Card className="p-5 xl:col-span-5 space-y-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">题库与错题语义检索引擎</h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                默认免配置即可用（PG pg_trgm 中文模糊检索 + 本地 1536 维语义投影）；也可单独外接硅基流动 / Ollama 向量接口
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <Field label="检索向量策略">
+                <Select
+                  value={me?.prefs.embeddingMode ?? 'auto'}
+                  onChange={(e) =>
+                    updatePrefsMutation.mutate({
+                      embeddingMode: e.target.value as 'auto' | 'local' | 'provider' | 'rerank' | 'off',
+                    })
+                  }
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  {(
+                    Object.entries(EMBEDDING_MODE_LABELS) as Array<
+                      ['auto' | 'local' | 'provider' | 'rerank' | 'off', string]
+                    >
+                  ).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="独立外部 Embedding 通道（可选，与阅卷模型解耦）">
+                <Select
+                  value={me?.prefs.embeddingProviderId ?? ''}
+                  onChange={(e) => updatePrefsMutation.mutate({ embeddingProviderId: e.target.value || null })}
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  <option value="">不单独指定（自动回落本地免配置向量）</option>
+                  {usableProviders
+                    .filter((p) => Boolean(p.embeddingModel))
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} · {p.embeddingModel}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+            </div>
+          </Card>
+        </div>
 
         {providersQuery.isLoading ? (
           <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
@@ -521,9 +813,28 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       单价（$/1M Token）：输入 ${p.inputCost} / 输出 ${p.outputCost}
                       {p.embeddingModel ? ` · Embedding: ${p.embeddingModel}` : ''}
                     </p>
+                    {testResults[p.id] && (
+                      <p
+                        className={`font-mono-data text-[11px] ${
+                          testResults[p.id].ok ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]'
+                        }`}
+                      >
+                        最近测试（{testResults[p.id].at}）：
+                        {testResults[p.id].ok ? `连通正常 · ${testResults[p.id].durationMs} ms` : '连通失败'}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-default)] pt-3">
+                    {!isDefault && (isMine || p.shared) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => updatePrefsMutation.mutate({ providerId: p.id })}
+                      >
+                        设为默认
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="secondary"
@@ -556,13 +867,85 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             })}
           </div>
         )}
+
+        {/* 账户安全：修改个人密码 */}
+        <Card className="p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">账户安全 · 修改登录密码</h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                修改成功后当前浏览器保持登录，其他设备上的旧会话将立即失效（新密码至少 12 位）
+              </p>
+            </div>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!oldPassword) {
+                push('请输入当前原密码', 'error');
+                return;
+              }
+              if (nextSelfPassword.length < 12) {
+                push('新密码长度至少需要 12 位', 'error');
+                return;
+              }
+              if (nextSelfPassword !== confirmSelfPassword) {
+                push('两次输入的新密码不一致', 'error');
+                return;
+              }
+              changePasswordMutation.mutate();
+            }}
+            className="mt-4 grid grid-cols-1 items-end gap-3 md:grid-cols-4"
+          >
+            <Field label="原密码" required>
+              <Input
+                type="password"
+                autoComplete="current-password"
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+                placeholder="当前登录密码"
+              />
+            </Field>
+            <Field label="新密码（至少 12 位）" required>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={nextSelfPassword}
+                onChange={(e) => setNextSelfPassword(e.target.value)}
+                placeholder="至少 12 位"
+              />
+            </Field>
+            <Field
+              label="确认新密码"
+              required
+              error={
+                confirmSelfPassword && nextSelfPassword !== confirmSelfPassword
+                  ? '两次输入的新密码不一致'
+                  : undefined
+              }
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={confirmSelfPassword}
+                onChange={(e) => setConfirmSelfPassword(e.target.value)}
+                placeholder="再次输入新密码"
+              />
+            </Field>
+            <Button type="submit" variant="primary" loading={changePasswordMutation.isPending}>
+              <KeyRound className="h-3.5 w-3.5" />
+              更新我的密码
+            </Button>
+          </form>
+        </Card>
       </div>
 
       <ModalDialog
         open={providerModalOpen}
         onOpenChange={setProviderModalOpen}
         title={editingProvider ? `编辑接口 · ${editingProvider.name}` : '新增 AI 模型接口'}
-        description="支持 OpenAI 兼容或 Anthropic 协议；配置 OpenAI 兼容的 Embedding 模型即可开启题库与错题向量混合检索。"
+        description="支持主流服务商快捷预设与 OpenAI / Anthropic / Google 四大协议；即使不填 Embedding 模型也可使用内置本地语义检索。"
+        widthClass="max-w-xl"
       >
         <form
           onSubmit={(e) => {
@@ -579,18 +962,60 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           }}
           className="space-y-3"
         >
+          {!editingProvider && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3">
+              <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                一键填充主流服务商预设（填入后仅需粘贴 API Key）：
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_PRESETS.filter((preset) => preset.id !== 'ollama' || me?.role === 'admin').map((preset) => {
+                  const active = selectedPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setSelectedPresetId(preset.id);
+                        setForm((prev) => ({
+                          ...prev,
+                          name: nameManuallyEdited ? prev.name : preset.label,
+                          api: preset.api,
+                          baseUrl: preset.baseUrl,
+                          model: preset.modelHint,
+                          thinking: preset.thinking,
+                          embeddingModel: preset.embeddingHint ?? '',
+                        }));
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {active && <Check className="h-3 w-3" />}
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs text-[var(--ink-secondary)]">显示名称 *</label>
               <Input
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) => {
+                  setNameManuallyEdited(Boolean(e.target.value.trim()));
+                  setForm({ ...form, name: e.target.value });
+                }}
                 placeholder="如：主阅卷模型"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">协议类型</label>
+            <Field label="协议类型">
               <Select
+                aria-label="协议类型"
                 value={form.api}
                 onChange={(e) => setForm({ ...form, api: e.target.value as Provider['api'] })}
               >
@@ -599,7 +1024,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 <option value="anthropic-messages">Anthropic Messages</option>
                 <option value="google-generative-ai">Google Generative AI</option>
               </Select>
-            </div>
+            </Field>
           </div>
 
           <div>
@@ -622,9 +1047,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 className="font-mono-data"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">推理强度（Thinking / Effort）</label>
+            <Field label="推理强度（Thinking / Effort）">
               <Select
+                aria-label="推理强度"
                 value={form.thinking}
                 onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
               >
@@ -634,7 +1059,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
           </div>
 
           <div>
@@ -653,13 +1078,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
               API Key {editingProvider ? '（留空保留原密钥）' : '*'}
             </label>
-            <Input
-              type="password"
-              value={form.apiKey}
-              onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-              placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
-              className="font-mono-data"
-            />
+            <div className="relative">
+              <Input
+                type={showApiKey ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={form.apiKey}
+                onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+                placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
+                className="pr-9 font-mono-data"
+              />
+              <button
+                type="button"
+                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                onClick={() => setShowApiKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -671,7 +1107,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 min="0"
                 value={form.inputCost}
                 onChange={(e) => setForm({ ...form, inputCost: e.target.value })}
-                className="font-mono-data"
+                className="font-mono-data text-right"
               />
             </div>
             <div>
@@ -682,18 +1118,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 min="0"
                 value={form.outputCost}
                 onChange={(e) => setForm({ ...form, outputCost: e.target.value })}
-                className="font-mono-data"
+                className="font-mono-data text-right"
               />
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer">
-            <input
-              type="checkbox"
+          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+            <Checkbox
               checked={form.shared}
-              onChange={(e) => setForm({ ...form, shared: e.target.checked })}
+              onCheckedChange={(v) => setForm({ ...form, shared: Boolean(v) })}
             />
-            允许同校其他教师共享此接口
+            <span>允许同校其他教师共享此接口（他人仅可调用，无法查看密钥）</span>
           </label>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -707,25 +1142,15 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
         </form>
       </ModalDialog>
 
-      <ModalDialog
+      <ConfirmDialog
         open={Boolean(deletingProvider)}
         onOpenChange={(v) => !v && setDeletingProvider(null)}
         title={`确认删除接口「${deletingProvider?.name ?? ''}」？`}
         description="删除后无法恢复；引用此接口的任务需切换其他接口。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeletingProvider(null)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteProviderMutation.isPending}
-            onClick={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
-          >
-            确认删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认删除"
+        loading={deleteProviderMutation.isPending}
+        onConfirm={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
+      />
     </div>
   );
 }

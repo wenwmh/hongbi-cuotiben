@@ -169,3 +169,158 @@ export async function prepareUploadPayloads(
   }
   return out;
 }
+
+export function isDocxFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const mime = (file.type || '').toLowerCase();
+  return (
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    /\.docx$/i.test(file.name)
+  );
+}
+
+/** 从粘贴事件提取剪贴板图片文件（支持微信/系统截图 Ctrl+V 直接粘入上传区） */
+export function extractClipboardImageFiles(clipboardData: DataTransfer | null): File[] {
+  if (!clipboardData) return [];
+  const files: File[] = [];
+  const items = Array.from(clipboardData.items ?? []);
+  let seq = 1;
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    const f = item.getAsFile();
+    if (!f) continue;
+    const mime = resolveAllowedMime(f);
+    if (!mime) continue;
+    if (!f.name || f.name === 'image.png' || f.name === 'blob') {
+      const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+      const stamped = new File([f], `粘贴页面_${String(Date.now()).slice(-4)}_${seq++}.${ext}`, {
+        type: mime,
+        lastModified: Date.now(),
+      });
+      files.push(stamped);
+    } else {
+      files.push(f);
+    }
+  }
+  return files;
+}
+
+const CN_PAGE_NUM: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+
+function pageOrderKey(name: string): { explicitPage: number | null; norm: string } {
+  const stem = stripExtension(name).normalize('NFKC');
+  const mExplicit =
+    stem.match(/(?:第\s*(\d+)\s*页|page[\s._-]*(\d+)|(?:^|[\s._-])p(\d+)(?:$|[\s._-]))/i) ??
+    stem.match(/第([一二三四五六七八九十])页/);
+  if (mExplicit) {
+    const raw = mExplicit[1] ?? mExplicit[2] ?? mExplicit[3];
+    if (raw) {
+      const num = /^\d+$/.test(raw) ? Number(raw) : (CN_PAGE_NUM[raw] ?? null);
+      if (num !== null) return { explicitPage: num, norm: stem };
+    }
+  }
+  return { explicitPage: null, norm: stem };
+}
+
+/**
+ * 本地零延迟自然页序整理：
+ * 1) 优先识别显式页码（第1页 / page2 / p3）；
+ * 2) 其次按文件名自然数字序（IMG_2 < IMG_10）；
+ * 返回新的索引排列 order[]（对应原数组下标）。
+ */
+export function computeNaturalFileOrder(files: ReadonlyArray<Pick<File, 'name'>>): number[] {
+  return files
+    .map((f, index) => ({ index, ...pageOrderKey(f.name) }))
+    .sort((a, b) => {
+      if (a.explicitPage !== null && b.explicitPage !== null && a.explicitPage !== b.explicitPage) {
+        return a.explicitPage - b.explicitPage;
+      }
+      if (a.explicitPage !== null && b.explicitPage === null) return -1;
+      if (a.explicitPage === null && b.explicitPage !== null) return 1;
+      const cmp = a.norm.localeCompare(b.norm, 'zh-CN', { numeric: true, sensitivity: 'base' });
+      return cmp !== 0 ? cmp : a.index - b.index;
+    })
+    .map((x) => x.index);
+}
+
+/**
+ * 按稳定对象/ID 合并异步排序结果到最新列表：
+ * - 仅重排仍存在于 current 中的目标子集；
+ * - 异步排序期间新追加的文件顺延保留在末尾，已删除的文件不会被复活，彻底杜绝丢页或死灰复燃。
+ */
+export function mergeReorderedItems<T>(
+  current: readonly T[],
+  orderedSnapshot: readonly T[],
+  keyOf: (item: T) => unknown = (x) => x,
+): T[] {
+  const currentMap = new Map<unknown, T>();
+  for (const item of current) currentMap.set(keyOf(item), item);
+  const placed = new Set<unknown>();
+  const out: T[] = [];
+  for (const snap of orderedSnapshot) {
+    const k = keyOf(snap);
+    const live = currentMap.get(k);
+    if (live !== undefined && !placed.has(k)) {
+      out.push(live);
+      placed.add(k);
+    }
+  }
+  for (const item of current) {
+    const k = keyOf(item);
+    if (!placed.has(k)) {
+      out.push(item);
+      placed.add(k);
+    }
+  }
+  return out;
+}
+
+/** 将待排页序的图片压为轻缩略图（<= 768px JPEG）供 AI 智能排页序低成本秒判 */
+export async function compressImageForSort(
+  file: File,
+  maxDim = 768,
+): Promise<{ mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string } | null> {
+  const mime = resolveAllowedMime(file);
+  if (!mime || mime === 'application/pdf' || mime === 'image/heic') return null;
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return { mime, data: await fileToBase64(file) };
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode failed'));
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return { mime, data: await fileToBase64(file) };
+    const scale = Math.min(1, maxDim / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { mime, data: await fileToBase64(file) };
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    const comma = dataUrl.indexOf(',');
+    return { mime: 'image/jpeg', data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl };
+  } catch {
+    return { mime, data: await fileToBase64(file) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
