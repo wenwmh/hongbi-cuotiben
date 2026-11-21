@@ -1,18 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { pageKey } from '@hongbi/grading-core';
+import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
 import { paperMarkdown, paperTex, prepareQuestion } from '@hongbi/pi-grader';
 import {
   createPaper,
   id,
+  mergePaperQuestionsInput,
   normalizeQuestionNo,
   paper,
   questionFields,
   questionInput,
+  splitPaperQuestionInput,
   z,
 } from '@hongbi/schema';
 import { byOrder, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { exists, one, prefix, requireState } from './context.js';
+import { bad, exists, one, prefix, requireState } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import { search, searchBody } from './search.js';
 export function paperRoutes(ctx: Context) {
@@ -136,10 +138,20 @@ export function paperRoutes(ctx: Context) {
           paperId: pid,
           orderIndex: old?.orderIndex ?? Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1,
           embedding: old?.normalizedText === next.normalizedText ? old.embedding : null,
+          embeddingSpace: old?.normalizedText === next.normalizedText ? old.embeddingSpace : '',
           createdAt: old?.createdAt ?? now(),
           updatedAt: now(),
         });
-      } else if (qid) await tx.remove('paperQuestions', qid);
+      } else if (qid) {
+        await tx.remove('paperQuestions', qid);
+        // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
+        const remaining = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+        for (const [idx, row] of remaining.entries()) {
+          if (row.orderIndex !== idx) {
+            await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+          }
+        }
+      }
       await tx.put('papers', {
         ...p,
         fullLatex: paperTex(p.title, (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder)),
@@ -170,14 +182,186 @@ export function paperRoutes(ctx: Context) {
     await editQuestion(a, q.paperId, q.id, null);
     return reply.code(204).send();
   });
+  app.post(
+    prefix + '/paper-questions/:qid/split',
+    { schema: { params, body: splitPaperQuestionInput } },
+    async (req) => {
+      const a = await teacher(req),
+        target = exists(await db.get('paperQuestions', req.params.qid));
+      return db.transaction(async (tx) => {
+        const p = exists(await tx.lock('papers', target.paperId));
+        own(a, p.ownerId);
+        requireState(p.status === 'done', '试卷尚未完成');
+        const all = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const live = exists(all.find((x) => x.id === target.id));
+        const otherNos = new Set(all.filter((x) => x.id !== live.id).map((x) => normalizeQuestionNo(x.no)));
+        const seenNew = new Set<string>();
+        const prepared = req.body.parts.map((part) => {
+          const norm = normalizeQuestionNo(part.no);
+          if (otherNos.has(norm) || seenNew.has(norm)) bad(`题号「${part.no}」重复`);
+          seenNew.add(norm);
+          return prepareQuestion(
+            questionInput.parse({
+              no: part.no,
+              kind: part.kind ?? live.kind,
+              maxScore: part.maxScore,
+              stemLatex: part.stemLatex,
+              optionsJson: part.optionsJson ?? [],
+              answerLatex: part.answerLatex ?? '',
+              analysisLatex: part.analysisLatex ?? '',
+              figureSvg: null,
+              figureTikz: null,
+              figureCaption: null,
+              knowledgePoints: live.knowledgePoints,
+            }),
+          );
+        });
+        const idx = all.findIndex((x) => x.id === live.id);
+        const shift = prepared.length - 1;
+        // 统一紧致分配顺序：idx 之前为 0..idx-1，拆出小问占 idx..idx+shift，之后紧接 idx+shift+1..
+        for (let i = all.length - 1; i > idx; i--) {
+          const nextOrder = i + shift;
+          if (all[i].orderIndex !== nextOrder) {
+            await tx.put('paperQuestions', { ...all[i], orderIndex: nextOrder, updatedAt: now() });
+          }
+        }
+        for (let i = 0; i < idx; i++) {
+          if (all[i].orderIndex !== i) {
+            await tx.put('paperQuestions', { ...all[i], orderIndex: i, updatedAt: now() });
+          }
+        }
+        const inserted: typeof all = [];
+        for (let i = 0; i < prepared.length; i++) {
+          const part = prepared[i];
+          const isFirst = i === 0;
+          inserted.push(
+            await tx.put('paperQuestions', {
+              ...part,
+              id: isFirst ? live.id : randomUUID(),
+              ownerId: p.ownerId,
+              paperId: p.id,
+              orderIndex: idx + i,
+              figureSvg: isFirst ? live.figureSvg : null,
+              figureTikz: isFirst ? live.figureTikz : null,
+              figureCaption: isFirst ? live.figureCaption : null,
+              embedding: null,
+              embeddingSpace: '',
+              createdAt: isFirst ? live.createdAt : now(),
+              updatedAt: now(),
+            }),
+          );
+        }
+        const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
+        return inserted;
+      });
+    },
+  );
+  app.post(
+    prefix + '/papers/:id/questions/merge',
+    { schema: { params: one, body: mergePaperQuestionsInput } },
+    async (req) => {
+      const a = await teacher(req);
+      const idSet = new Set(req.body.questionIds);
+      if (idSet.size !== req.body.questionIds.length || idSet.size < 2) {
+        bad('请至少选择 2 道不同的题目进行合并');
+      }
+      return db.transaction(async (tx) => {
+        const p = exists(await tx.lock('papers', req.params.id));
+        own(a, p.ownerId);
+        requireState(p.status === 'done', '试卷尚未完成');
+        const all = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const positions: number[] = [];
+        const picked: typeof all = [];
+        for (let i = 0; i < all.length; i++) {
+          if (idSet.has(all[i].id)) {
+            positions.push(i);
+            picked.push(all[i]);
+          }
+        }
+        if (picked.length !== idSet.size) bad('部分题目不存在或不属于当前试卷');
+        for (let i = 1; i < positions.length; i++) {
+          if (positions[i] !== positions[i - 1] + 1) {
+            bad('只能合并相邻连续的题目');
+          }
+        }
+        const targetNo = req.body.no?.trim() || picked[0].no;
+        const normNo = normalizeQuestionNo(targetNo);
+        if (all.some((q) => !idSet.has(q.id) && normalizeQuestionNo(q.no) === normNo)) {
+          bad('合并后的题号与现有题目冲突');
+        }
+        const [first, ...rest] = picked;
+        const merged = prepareQuestion(
+          questionInput.parse({
+            no: targetNo,
+            kind: first.kind,
+            maxScore: picked.reduce((s, q) => s + q.maxScore, 0),
+            stemLatex: picked.map((q) => q.stemLatex).join('\n\n'),
+            optionsJson: picked.flatMap((q) => q.optionsJson),
+            answerLatex: picked
+              .map((q) => q.answerLatex)
+              .filter(Boolean)
+              .join('\n'),
+            analysisLatex: picked
+              .map((q) => q.analysisLatex)
+              .filter(Boolean)
+              .join('\n\n'),
+            figureSvg: picked.find((q) => q.figureSvg)?.figureSvg ?? null,
+            figureTikz: picked.find((q) => q.figureTikz)?.figureTikz ?? null,
+            figureCaption: picked.find((q) => q.figureCaption)?.figureCaption ?? null,
+            knowledgePoints: [...new Set(picked.flatMap((q) => q.knowledgePoints))],
+          }),
+        );
+        for (const r of rest) await tx.remove('paperQuestions', r.id);
+        const saved = await tx.put('paperQuestions', {
+          ...merged,
+          id: first.id,
+          ownerId: p.ownerId,
+          paperId: p.id,
+          orderIndex: first.orderIndex,
+          embedding: null,
+          createdAt: first.createdAt,
+          updatedAt: now(),
+        });
+        const remaining = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        for (const [idx, row] of remaining.entries()) {
+          if (row.orderIndex !== idx) await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+        }
+        const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
+        return saved;
+      });
+    },
+  );
+  app.post(prefix + '/papers/:id/questions/sort', { schema: { params: one } }, async (req) => {
+    const a = await teacher(req);
+    return db.transaction(async (tx) => {
+      const p = exists(await tx.lock('papers', req.params.id));
+      own(a, p.ownerId);
+      requireState(p.status === 'done', '试卷尚未完成');
+      const all = await tx.list('paperQuestions', { paperId: p.id });
+      const sorted = [...all].sort((x, y) => naturalQuestionCompare(x.no, y.no));
+      const out = [];
+      for (const [orderIndex, row] of sorted.entries()) {
+        out.push(await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }));
+      }
+      await tx.put('papers', { ...p, fullLatex: paperTex(p.title, out), updatedAt: now() });
+      return out;
+    });
+  });
   app.post(prefix + '/papers/:id/index', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req),
       p = await read(a, req.params.id);
     limitAi(a.id);
     requireState(p.status === 'done', '提取尚未完成');
     const { all } = z.object({ all: z.boolean().optional() }).parse(req.body ?? {});
-    const c = await workflow.model(p.ownerId);
-    requireState(!!c.embeddingModel, '请先配置 Embedding 模型');
+    const owner = await db.get('users', p.ownerId);
+    const mode = owner?.prefs.embeddingMode ?? 'auto';
+    requireState(mode !== 'off', '当前账号已关闭向量索引，请在设置页切换检索引擎');
+    if (mode === 'provider') {
+      const c = await workflow.model(p.ownerId, owner?.prefs.embeddingProviderId ?? null, 'embedding');
+      requireState(!!c.embeddingModel, '请先配置外部 Embedding 模型，或将检索引擎切为“自动 / 本地免配置”');
+    }
     await enqueue({ type: 'index_vectors', id: p.id, all });
     return reply.code(202).send({ queued: true });
   });

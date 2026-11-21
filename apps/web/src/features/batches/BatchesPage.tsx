@@ -18,7 +18,14 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import { prepareUploadPayloads, validateUploadFile } from '@/lib/files';
+import {
+  extractClipboardImageFiles,
+  fileToBase64,
+  isDocxFile,
+  mergeReorderedItems,
+  prepareUploadPayloads,
+  validateUploadFile,
+} from '@/lib/files';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Badge,
@@ -127,6 +134,26 @@ export function BatchesPage() {
     setQuickCreatedBatchId(null);
     setQuickOpen(true);
   };
+
+  // 支持在阅卷台或快速直批弹窗中直接 Ctrl/⌘+V 粘贴截图作为试卷页
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (createOpen) return;
+      const imgs = extractClipboardImageFiles(e.clipboardData);
+      if (!imgs.length) return;
+      e.preventDefault();
+      if (quickOpen) {
+        setQuickFiles((prev) => [...prev, ...imgs]);
+        push(`已从剪贴板追加 ${imgs.length} 页截图`, 'success');
+      } else {
+        openQuickFiles(imgs);
+        push(`已从剪贴板读取 ${imgs.length} 页截图`, 'success');
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen, quickOpen]);
 
   const quickGradeMutation = useMutation({
     mutationFn: async () => {
@@ -570,12 +597,28 @@ export function BatchesPage() {
                 ref={refFileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.docx"
                 className="hidden"
-                onChange={(e) => {
-                  const next = Array.from(e.target.files ?? []);
-                  if (next.length) setRefFiles((prev) => [...prev, ...next]);
+                onChange={async (e) => {
+                  const picked = Array.from(e.target.files ?? []);
                   e.target.value = '';
+                  const mediaFiles: File[] = [];
+                  for (const f of picked) {
+                    if (isDocxFile(f)) {
+                      try {
+                        const res = await api.parseDocx(await fileToBase64(f));
+                        if (res.text.trim()) {
+                          setReferenceText((prev) => (prev.trim() ? `${prev}\n\n${res.text}` : res.text));
+                          push(`已从 Word 文档「${f.name}」导入 ${res.paragraphs} 段参考文本`, 'success');
+                        }
+                      } catch (err) {
+                        push((err as Error).message, 'error');
+                      }
+                    } else {
+                      mediaFiles.push(f);
+                    }
+                  }
+                  if (mediaFiles.length) setRefFiles((prev) => [...prev, ...mediaFiles]);
                 }}
               />
             </div>
@@ -663,6 +706,7 @@ export function BatchesPage() {
                   return next;
                 });
               }}
+              onReorderFiles={(ordered) => setQuickFiles((prev) => mergeReorderedItems(prev, ordered))}
               onRemove={(idx) =>
                 setQuickFiles((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))
               }

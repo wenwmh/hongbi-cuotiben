@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import {
   PDF_BYTES,
   PyToolsClient,
+  alignEmbeddingTo1536,
   checkProviderUrl,
   csv,
   hashPassword,
   LocalFsStorageAdapter,
+  localTextEmbedding1536,
+  naturalQuestionCompare,
   S3StorageAdapter,
   SecretBox,
   verifyPassword,
@@ -119,4 +122,24 @@ it('uses the S3 HTTP protocol against a local test endpoint and rejects invalid 
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+it('sorts question numbers naturally and aligns/computes local 1536-dim embeddings preserving cosine similarity', () => {
+  const unsorted = ['19(10)', '10', '2', '19(2)', '1', '19(1)', '3'];
+  expect([...unsorted].sort(naturalQuestionCompare)).toEqual(['1', '2', '3', '10', '19(1)', '19(2)', '19(10)']);
+
+  const a768 = Array.from({ length: 768 }, (_, i) => (i % 2 === 0 ? 1 : 0.25));
+  const b768 = Array.from({ length: 768 }, (_, i) => (i % 3 === 0 ? 0.8 : 0.1));
+  const dot = (u: number[], v: number[]) => u.reduce((s, x, i) => s + x * v[i], 0);
+  const cos = (u: number[], v: number[]) => dot(u, v) / (Math.hypot(...u) * Math.hypot(...v));
+  const a1536 = alignEmbeddingTo1536(a768);
+  const b1536 = alignEmbeddingTo1536(b768);
+  expect(a1536).toHaveLength(1536);
+  expect(cos(a1536, b1536)).toBeCloseTo(cos(a768, b768), 6);
+
+  const va = localTextEmbedding1536('已知二次函数 f(x) = x^2 - 4x + 3，求最小值的坐标');
+  const vb = localTextEmbedding1536('求二次函数 f(x) = x^2 - 4x + 3 的最小值');
+  const vc = localTextEmbedding1536('历史朝代更替与近代工业革命背景分析');
+  expect(va).toHaveLength(1536);
+  expect(dot(va, vb)).toBeGreaterThan(dot(va, vc) + 0.25);
 });

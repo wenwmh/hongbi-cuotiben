@@ -199,6 +199,7 @@
 ## 7. 运行与质量基线
 
 - 详细启动、Docker Compose 部署、数据库迁移、向量索引 CLI 与零跳过全栈测试见 [`docs/v3/RUNBOOK.md`](./RUNBOOK.md)。
+- PR #2 增量升级规范（统一 `shadcn/ui` 组件库与微动效、阅卷工作台 5 态闭环、自动排页序、原地拆合补题、零配置多级检索引擎与 v1 精华回流）见 [`docs/v3/PR2_WORKBENCH_AND_UX_SPEC.md`](./PR2_WORKBENCH_AND_UX_SPEC.md)。
 - **隐私与协作红线**：遵循根 [`AGENTS.md`](../../AGENTS.md)，严禁提交或推送 `data/`、`.env`、`eval-data/`、`eval-runs/`、真实学生作业或 API 密钥。
 
 ---

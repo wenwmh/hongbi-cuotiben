@@ -71,6 +71,7 @@ async function gradeWindow(
   signal: AbortSignal,
   only?: string,
   scanning = false,
+  expectedMaxScore?: number,
 ) {
   const standards = input.questions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex }) => ({
     no,
@@ -79,17 +80,24 @@ async function gradeWindow(
     answerLatex,
     analysisLatex,
   }));
+  const maxScoreRule =
+    only && expectedMaxScore !== undefined
+      ? `本题已设定满分为 ${expectedMaxScore} 分，返回结果中的 max_score 必须严格等于 ${expectedMaxScore} 且 score 不得超过 ${expectedMaxScore}。`
+      : '';
   const prompt = [
     only
       ? scanning
         ? `只查找并重批第 ${only} 题；如果当前页段中未出现该题，请返回空数组 {"results":[]}，切勿批改其他题。`
         : `只重批第 ${only} 题，提交该题的批改结果。`
       : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
+    maxScoreRule,
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
     '遇到模糊小字可按需调用 crop_and_zoom（如需放大多个区域，请尽量在同一轮并行发起多次调用）；复杂公式或计算可调用 verify_math / run_python_math 核验。',
     '错题、空白、部分分或存疑题请尽量在 wrong_excerpt_latex 摘录原题题干 LaTeX。page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标。',
     JSON.stringify({ standards, instructions: input.instructions, referenceText: input.referenceText }),
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const allowedPages = pages.map((p) => p.page);
   const allowedSet = new Set(allowedPages);
@@ -125,7 +133,7 @@ async function gradeWindow(
   signal.throwIfAborted();
 
   const { results } = schema.parse(raw);
-  return results.map((r) => {
+  const rows = results.map((r) => {
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
     const standard = matchStandard(r.question_no, standards);
@@ -164,18 +172,56 @@ async function gradeWindow(
       wrongExcerptLatex: excerpt,
     };
   });
+  return { rows, meta };
 }
 
-export type GradedQuestion = Awaited<ReturnType<typeof gradeWindow>>[number];
+export type GradedQuestion = Awaited<ReturnType<typeof gradeWindow>>['rows'][number];
 
 export async function gradeWindows(input: GradingInput) {
   const unique = new Map<string, GradedQuestion>();
+  const windowMetas: NonNullable<QuestionResult['aiMeta']>[] = [];
   for (const pages of windows(input.pages)) {
     const signal = deadline(input.signal);
     signal.throwIfAborted();
-    for (const r of await gradeWindow(input, pages, signal)) {
+    const { rows, meta } = await gradeWindow(input, pages, signal);
+    if (meta) windowMetas.push(meta);
+    for (const r of rows) {
       const key = normalizeQuestionNo(r.questionNo);
       if (!unique.has(key)) unique.set(key, r);
+    }
+  }
+  // 后续滑窗若只返回已被前窗占位的重叠题，将其窗口调用用量挂载到首题 aiMeta.extraCalls，确保整卷多窗口耗时/Token/费用零丢失
+  if (windowMetas.length > 0 && unique.size > 0) {
+    const attachedObjects = new Set<NonNullable<QuestionResult['aiMeta']>>();
+    const attachedIds = new Set<string>();
+    for (const row of unique.values()) {
+      if (row.aiMeta) {
+        attachedObjects.add(row.aiMeta);
+        if (row.aiMeta.callId) attachedIds.add(row.aiMeta.callId);
+      }
+    }
+    const orphanCalls = windowMetas
+      .filter((m) => !attachedObjects.has(m) && (!m.callId || !attachedIds.has(m.callId)))
+      .map((m, idx) => ({
+        callId: m.callId ?? `win-extra-${idx}-${m.durationMs}-${m.inputTokens}-${m.outputTokens}`,
+        durationMs: m.durationMs,
+        inputTokens: m.inputTokens,
+        outputTokens: m.outputTokens,
+        ...(m.costUsd !== undefined ? { costUsd: m.costUsd } : {}),
+      }));
+    if (orphanCalls.length > 0) {
+      for (const [k, row] of unique) {
+        if (row.aiMeta) {
+          unique.set(k, {
+            ...row,
+            aiMeta: {
+              ...row.aiMeta,
+              extraCalls: [...(row.aiMeta.extraCalls ?? []), ...orphanCalls],
+            },
+          });
+          break;
+        }
+      }
     }
   }
   return unique;
@@ -211,15 +257,52 @@ export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion
   return row;
 }
 
+function mergeAiMetaCalls(
+  target: QuestionResult['aiMeta'],
+  incoming: QuestionResult['aiMeta'],
+): QuestionResult['aiMeta'] {
+  if (!incoming) return target;
+  if (!target) return incoming;
+  const seen = new Set<string>();
+  const keyOf = (m: { callId?: string; durationMs: number; inputTokens: number; outputTokens: number }) =>
+    m.callId ?? `legacy:${m.durationMs}:${m.inputTokens}:${m.outputTokens}`;
+  seen.add(keyOf(target));
+  for (const ex of target.extraCalls ?? []) seen.add(ex.callId);
+
+  const incomingCalls = [
+    {
+      callId: incoming.callId ?? `merged-${incoming.durationMs}-${incoming.inputTokens}-${incoming.outputTokens}`,
+      durationMs: incoming.durationMs,
+      inputTokens: incoming.inputTokens,
+      outputTokens: incoming.outputTokens,
+      ...(incoming.costUsd !== undefined ? { costUsd: incoming.costUsd } : {}),
+    },
+    ...(incoming.extraCalls ?? []),
+  ];
+  const extras = [...(target.extraCalls ?? [])];
+  for (const c of incomingCalls) {
+    if (seen.has(c.callId)) continue;
+    seen.add(c.callId);
+    extras.push(c);
+  }
+  return extras.length > (target.extraCalls?.length ?? 0) ? { ...target, extraCalls: extras } : target;
+}
+
 export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: readonly Standard[] = []) {
-  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配，杜绝同一题出现两条记录重算满分
+  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配；若两窗异名同题（如 "6" 与 "第6题"）被二次归并，合并保留其 aiMeta 用量不漏计
   const normalizedMerged = new Map<string, GradedQuestion>();
   for (const [, row] of merged) {
     const std = matchStandard(row.questionNo, standards);
     const canonicalNo = std ? std.no : row.questionNo;
     const key = normalizeQuestionNo(canonicalNo);
-    if (!normalizedMerged.has(key)) {
+    const existing = normalizedMerged.get(key);
+    if (!existing) {
       normalizedMerged.set(key, std ? { ...row, questionNo: std.no } : row);
+    } else if (row.aiMeta) {
+      normalizedMerged.set(key, {
+        ...existing,
+        aiMeta: mergeAiMetaCalls(existing.aiMeta, row.aiMeta),
+      });
     }
   }
 
@@ -250,11 +333,16 @@ export async function gradeSubmission(input: GradingInput) {
 
 export async function regradeSingleQuestion(
   input: GradingInput,
-  target: { questionNo: string; page: number; pageKnown?: boolean },
+  target: { questionNo: string; page: number; pageKnown?: boolean; expectedMaxScore?: number },
 ) {
   const targetKey = normalizeQuestionNo(target.questionNo);
   const targetBare = stripQuestionDecor(target.questionNo);
   const standard = matchStandard(target.questionNo, input.questions);
+  const effectiveStandard =
+    standard ??
+    (target.expectedMaxScore !== undefined
+      ? { no: target.questionNo, maxScore: target.expectedMaxScore }
+      : undefined);
 
   // 仅接受题号精确匹配，或在不与标准卷任何其他题冲突的前提下接受去“第/题”规范化匹配
   const allowBareMatch =
@@ -272,9 +360,9 @@ export async function regradeSingleQuestion(
     for (const chunk of windows(input.pages)) {
       const signal = deadline(input.signal);
       signal.throwIfAborted();
-      const rows = await gradeWindow(input, chunk, signal, target.questionNo, true);
+      const { rows } = await gradeWindow(input, chunk, signal, target.questionNo, true, effectiveStandard?.maxScore);
       const hit = pickTarget(rows);
-      if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, standard);
+      if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
     }
     throw new Error('模型未在原卷中找到对应题号');
   }
@@ -282,8 +370,8 @@ export async function regradeSingleQuestion(
   const pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
   if (!pages.length) throw new Error('原卷页不存在');
   const signal = deadline(input.signal);
-  const rows = await gradeWindow(input, pages, signal, target.questionNo, false);
+  const { rows } = await gradeWindow(input, pages, signal, target.questionNo, false, effectiveStandard?.maxScore);
   const hit = pickTarget(rows);
   if (!hit) throw new Error('模型重批未返回目标题号');
-  return checkStandard({ ...hit, questionNo: target.questionNo }, standard);
+  return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
 }

@@ -7,6 +7,8 @@ export interface SearchFilter {
   paperId?: string;
   topicId?: string;
   favorite?: boolean;
+  mastered?: boolean;
+  embeddingSpace?: string;
 }
 export type Summary = z.infer<typeof batchSummary>;
 export interface Repositories {

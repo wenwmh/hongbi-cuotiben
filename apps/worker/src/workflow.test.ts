@@ -296,3 +296,52 @@ it('cleans up written page images when a later source file fails to render', asy
   await expect(wf.run({ type: 'grade_submission', id: 's-fail' })).rejects.toThrow('second file corrupt');
   expect([...data.keys()].filter((k) => k.startsWith('pages/submission/s-fail/'))).toEqual([]);
 });
+
+it('preserves teacher-defined maxScore on free-batch single-question regrade when AI returns a mismatched max_score', async () => {
+  const { db, wf, data, at } = await fixture(async () => ({
+    results: [
+      {
+        question_no: '19(1)',
+        page: 1,
+        verdict: 'correct',
+        score: 8,
+        max_score: 8,
+        needs_review: false,
+        student_answer_latex: 'x=1',
+        comment: 'AI 擅自把满分改成 8',
+      },
+    ],
+  }));
+  const b = await db.put('batches', { id: 'b-free', ownerId: 'owner', title: '自由卷', createdAt: at });
+  const s = await db.put('submissions', {
+    id: 's-free',
+    batchId: b.id,
+    label: 'S',
+    sourceFiles: [file],
+    status: 'done',
+    pageCount: 1,
+    createdAt: at,
+    updatedAt: at,
+  });
+  data.set('pages/submission/s-free/p-1-preview.jpg', Buffer.from('jpg'));
+  data.set('pages/submission/s-free/p-1-full.jpg', Buffer.from('jpg'));
+  await db.put('questionResults', {
+    id: 'r-split-1',
+    submissionId: s.id,
+    orderIndex: 0,
+    questionNo: '19(1)',
+    page: 1,
+    verdict: 'review',
+    score: null,
+    maxScore: 4,
+    status: 'regrading',
+    updatedAt: at,
+  });
+
+  await wf.run({ type: 'regrade_question', id: 'r-split-1' });
+  const updated = await db.get('questionResults', 'r-split-1');
+  expect(updated?.maxScore).toBe(4);
+  expect(updated?.status).toBe('needs_review');
+  expect(updated?.score).toBeNull();
+  expect(updated?.comment).toContain('与标准满分 4 不符');
+});

@@ -221,3 +221,48 @@ def test_pdf_render_queues_concurrent_requests_and_rejects_over_budget(monkeypat
             over=await c.post('/pdf/render',json=body)
             assert over.status_code==422 and 'pages' not in over.json()
     asyncio.run(exercise())
+
+
+def test_local_embed_returns_normalized_1536_vector_with_semantic_similarity():
+    import math
+    a = post('/embed/local', {'text': '已知函数 f(x) = x^2 - 2x + 1，求最小值'})
+    b = post('/embed/local', {'text': '求二次函数 f(x) = x^2 - 2x + 1 的最小值'})
+    c = post('/embed/local', {'text': '化学实验室制取氧气的方法与方程式'})
+    assert len(a['embedding']) == 1536
+    assert a['engine'] == 'local-sha256-1536'
+    assert math.isclose(sum(v * v for v in a['embedding']), 1.0, rel_tol=1e-4)
+    sim_ab = sum(x * y for x, y in zip(a['embedding'], b['embedding']))
+    sim_ac = sum(x * y for x, y in zip(a['embedding'], c['embedding']))
+    assert sim_ab > sim_ac + 0.2
+
+
+def test_docx_extract_parses_paragraphs_and_rejects_dtd_including_utf16():
+    import io, zipfile
+    buf = io.BytesIO()
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        '<w:p><w:r><w:t>1. 解方程 2x + 3 = 7</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>答案：x = 2</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    with zipfile.ZipFile(buf, 'w') as zf:
+        zf.writestr('word/document.xml', xml)
+    res = post('/docx/extract', {'data': base64.b64encode(buf.getvalue()).decode()})
+    assert res['paragraphs'] == 2
+    assert '2x + 3 = 7' in res['text'] and 'x = 2' in res['text']
+
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, 'w') as zf:
+        zf.writestr('word/document.xml', '<!DOCTYPE foo [<!ENTITY xxe "bad">]><root/>')
+    assert client.post('/docx/extract', json={'data': base64.b64encode(bad.getvalue()).decode()}).status_code == 422
+
+    # UTF-16 编码带 DTD 的恶意 XML 同样在解析器层硬拒绝
+    bad_utf16 = io.BytesIO()
+    with zipfile.ZipFile(bad_utf16, 'w') as zf:
+        zf.writestr(
+            'word/document.xml',
+            '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE foo [<!ENTITY xxe "bad">]><root/>'.encode('utf-16'),
+        )
+    assert client.post('/docx/extract', json={'data': base64.b64encode(bad_utf16.getvalue()).decode()}).status_code == 422

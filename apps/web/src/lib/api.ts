@@ -1,5 +1,6 @@
 import type {
   Batch,
+  BatchAiSummary,
   BatchDetail,
   BatchSummary,
   ClassRoom,
@@ -15,36 +16,80 @@ import type {
   Provider,
   QuestionResult,
   ResultPatch,
+  SimilarItem,
+  SortPagesOutput,
   Submission,
   SubmissionDetail,
   Topic,
   User,
 } from '@hongbi/schema';
 import type { z } from 'zod';
-import type { providerInput, providerPatch, questionFields, questionInput, mistakeFields } from '@hongbi/schema';
+import type {
+  createQuestionResult,
+  mergePaperQuestionsInput,
+  mergeResultsInput,
+  mistakeBulkPatch,
+  mistakeFields,
+  prefsPatch,
+  promotePaperInput,
+  providerInput,
+  providerPatch,
+  questionFields,
+  questionInput,
+  splitPaperQuestionInput,
+  splitResultInput,
+} from '@hongbi/schema';
 
 export type ProviderCreateInput = z.input<typeof providerInput>;
 export type ProviderPatchInput = z.input<typeof providerPatch>;
 export type QuestionCreateInput = z.input<typeof questionInput>;
 export type QuestionPatchInput = Partial<z.input<typeof questionFields>>;
 export type MistakePatchInput = Partial<z.input<typeof mistakeFields>>;
+export type PrefsPatchInput = z.input<typeof prefsPatch>;
+export type CreateResultInput = z.input<typeof createQuestionResult>;
+export type SplitResultInput = z.input<typeof splitResultInput>;
+export type MergeResultsInput = z.input<typeof mergeResultsInput>;
+export type SplitPaperQuestionInput = z.input<typeof splitPaperQuestionInput>;
+export type MergePaperQuestionsInput = z.input<typeof mergePaperQuestionsInput>;
+export type PromotePaperInput = z.input<typeof promotePaperInput>;
+export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
+
+export interface UserWithStats extends User {
+  stats?: {
+    batches: number;
+    submissions: number;
+    mistakes: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  };
+}
+
+export interface BatchQuestionStatSample {
+  submissionId: string;
+  label: string;
+  score: number | null;
+  maxScore: number;
+  verdict: string;
+  studentAnswerLatex: string;
+  comment: string;
+}
 
 export interface BatchQuestionStat {
   questionNo: string;
   paperQuestionId: string | null;
   count: number;
   averageScore: number | null;
+  maxScore?: number | null;
   errorRate: number;
+  samples?: BatchQuestionStatSample[];
 }
 
 export type MistakeIndexResponse = MistakeIndexResult;
 export type LinkPaperResponse = LinkPaperResult;
 
-export interface SimilarPracticeResponse {
-  stemLatex: string;
-  answerLatex: string;
-  analysisLatex: string;
-}
+export type SimilarPracticeResponse = SimilarItem;
+
+export type SearchMode = 'keyword' | 'hybrid' | 'rerank';
 
 /** 严格校验登录后回跳地址：只允许站内相对路径，且对归一化后的最终路径复验 */
 export function safeRedirectTarget(raw: string | null | undefined, fallback = '/batches'): string {
@@ -90,9 +135,13 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 
 export async function requestJson<T>(
   path: string,
-  init: RequestInit & { skipUnauthorizedRedirect?: boolean; isAuthAttempt?: boolean } = {},
+  init: RequestInit & {
+    skipUnauthorizedRedirect?: boolean;
+    isAuthAttempt?: boolean;
+    onResponse?: (res: Response) => void;
+  } = {},
 ): Promise<T> {
-  const { skipUnauthorizedRedirect, isAuthAttempt = false, headers, ...rest } = init;
+  const { skipUnauthorizedRedirect, isAuthAttempt = false, onResponse, headers, ...rest } = init;
   const mergedHeaders = new Headers(headers);
   if (rest.body !== undefined && !mergedHeaders.has('Content-Type')) {
     mergedHeaders.set('Content-Type', 'application/json');
@@ -108,6 +157,8 @@ export async function requestJson<T>(
   } catch {
     throw new ApiError(0, '无法连接到服务器，请确认后端服务已启动', isAuthAttempt);
   }
+
+  onResponse?.(response);
 
   if (response.status === 204) return undefined as T;
 
@@ -169,6 +220,8 @@ export async function downloadEndpoint(path: string, fallbackName: string): Prom
   }, 1500);
 }
 
+const lastUndoTokens = new Map<string, string>();
+
 export const api = {
   health: () => requestJson<{ ok: boolean }>('/health', { skipUnauthorizedRedirect: true }),
 
@@ -182,11 +235,29 @@ export const api = {
       isAuthAttempt: true,
     }),
   logout: () => requestJson<void>('/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true }),
-  updatePrefs: (body: { locale?: string; providerId?: string | null }) =>
+  updatePrefs: (body: PrefsPatchInput) =>
     requestJson<User>('/me/prefs', { method: 'PATCH', body: JSON.stringify(body) }),
+  updatePassword: (body: { oldPassword: string; newPassword: string }) =>
+    requestJson<{ ok: boolean }>('/me/password', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      isAuthAttempt: true,
+    }),
+
+  // Utility tools (AI page sorting & Word .docx extraction)
+  sortPages: (pages: Array<{ index: number; name: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string }>) =>
+    requestJson<SortPagesOutput>('/tools/sort-pages', {
+      method: 'POST',
+      body: JSON.stringify({ pages }),
+    }),
+  parseDocx: (data: string) =>
+    requestJson<{ text: string; paragraphs: number }>('/tools/parse-docx', {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+    }),
 
   // Admin Users
-  listUsers: () => requestJson<User[]>('/admin/users'),
+  listUsers: () => requestJson<UserWithStats[]>('/admin/users'),
   createUser: (body: { username: string; password: string; role: User['role'] }) =>
     requestJson<User>('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id: string, body: { role?: User['role']; disabled?: boolean; password?: string }) =>
@@ -250,6 +321,20 @@ export const api = {
     }),
   deletePaperQuestion: (qid: string) =>
     requestJson<void>(`/paper-questions/${encodeURIComponent(qid)}`, { method: 'DELETE' }),
+  splitPaperQuestion: (qid: string, body: SplitPaperQuestionInput) =>
+    requestJson<PaperQuestion[]>(`/paper-questions/${encodeURIComponent(qid)}/split`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  mergePaperQuestions: (paperId: string, body: MergePaperQuestionsInput) =>
+    requestJson<PaperQuestion>(`/papers/${encodeURIComponent(paperId)}/questions/merge`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sortPaperQuestions: (paperId: string) =>
+    requestJson<PaperQuestion[]>(`/papers/${encodeURIComponent(paperId)}/questions/sort`, {
+      method: 'POST',
+    }),
   indexPaper: (id: string, all = false) =>
     requestJson<{ queued: boolean }>(`/papers/${encodeURIComponent(id)}/index`, {
       method: 'POST',
@@ -262,7 +347,7 @@ export const api = {
       `/papers/${encodeURIComponent(paperId)}/export?format=${format}`,
       `${title || paperId}.${format}`,
     ),
-  searchQuestions: (body: { q: string; mode: 'keyword' | 'hybrid'; paperId?: string; limit?: number }) =>
+  searchQuestions: (body: { q: string; mode: SearchMode; paperId?: string; limit?: number }) =>
     requestJson<PaperQuestion[]>('/questions/search', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -285,6 +370,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ paperId }),
     }),
+  promoteBatchPaper: (batchId: string, body: PromotePaperInput) =>
+    requestJson<{ paper: Paper; questionCount: number; batch: Batch; matched: number }>(
+      `/batches/${encodeURIComponent(batchId)}/promote-paper`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  generateBatchSummary: (batchId: string) =>
+    requestJson<BatchAiSummary>(`/batches/${encodeURIComponent(batchId)}/summary`, { method: 'POST' }),
   createSubmission: (batchId: string, body: CreateSubmission) =>
     requestJson<Submission>(`/batches/${encodeURIComponent(batchId)}/submissions`, {
       method: 'POST',
@@ -312,14 +404,51 @@ export const api = {
       `/submissions/${encodeURIComponent(submissionId)}/export.pdf`,
       `${label || submissionId}-批改原卷.pdf`,
     ),
+  fetchSubmissionPdfBlob: async (submissionId: string, signal?: AbortSignal): Promise<Blob> => {
+    const res = await fetch(`/api/v2/submissions/${encodeURIComponent(submissionId)}/export.pdf`, {
+      credentials: 'include',
+      signal,
+    });
+    if (!res.ok) throw new ApiError(res.status, `加载批注 PDF 失败（HTTP ${res.status}）`);
+    return res.blob();
+  },
 
-  patchResult: (resultId: string, body: ResultPatch) =>
-    requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}`, {
+  createQuestionResult: (submissionId: string, body: CreateResultInput) =>
+    requestJson<QuestionResult>(`/submissions/${encodeURIComponent(submissionId)}/results`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchResult: (resultId: string, body: ResultPatch) => {
+    lastUndoTokens.delete(resultId);
+    return requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
+      onResponse: (res) => {
+        const token = res.headers.get('x-undo-token');
+        if (token) lastUndoTokens.set(resultId, token);
+      },
+    });
+  },
+  getLastUndoToken: (resultId: string) => lastUndoTokens.get(resultId) ?? null,
+  undoResult: (resultId: string, token: string) =>
+    requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
     }),
   regradeResult: (resultId: string) =>
     requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}/regrade`, { method: 'POST' }),
+  splitResult: (resultId: string, body: SplitResultInput) =>
+    requestJson<QuestionResult[]>(`/results/${encodeURIComponent(resultId)}/split`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  mergeResults: (submissionId: string, body: MergeResultsInput) =>
+    requestJson<QuestionResult>(`/submissions/${encodeURIComponent(submissionId)}/results/merge`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteResult: (resultId: string) =>
+    requestJson<void>(`/results/${encodeURIComponent(resultId)}`, { method: 'DELETE' }),
 
   // Mistakes & Topics
   listTopics: () => requestJson<Topic[]>('/topics'),
@@ -333,22 +462,29 @@ export const api = {
   deleteTopic: (id: string) =>
     requestJson<void>(`/topics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listMistakes: (params: { topicId?: string; favorite?: boolean; q?: string } = {}) => {
+  listMistakes: (params: { topicId?: string; favorite?: boolean; mastered?: boolean; q?: string } = {}) => {
     const sp = new URLSearchParams();
     if (params.topicId) sp.set('topicId', params.topicId);
     if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
+    if (params.mastered !== undefined) sp.set('mastered', String(params.mastered));
     if (params.q) sp.set('q', params.q);
     const qs = sp.toString();
     return requestJson<Mistake[]>(`/mistakes${qs ? `?${qs}` : ''}`);
   },
   searchMistakes: (body: {
     q: string;
-    mode: 'keyword' | 'hybrid';
+    mode: SearchMode;
     topicId?: string;
     favorite?: boolean;
+    mastered?: boolean;
     limit?: number;
   }) =>
     requestJson<Mistake[]>('/mistakes/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  bulkMistakes: (body: MistakeBulkInput) =>
+    requestJson<{ updated: number }>('/mistakes/bulk', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

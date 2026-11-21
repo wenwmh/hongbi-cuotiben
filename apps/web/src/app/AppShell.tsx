@@ -11,10 +11,16 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   LogOut,
+  Search,
+  Keyboard,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { cn, Badge } from '@/components/ui/primitives';
+import { cn, Badge, Button } from '@/components/ui/primitives';
+import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
+import { PageTransition } from '@/components/ui/motion';
 import { useToast } from './providers';
 
 const NAV_ITEMS = [
@@ -32,7 +38,14 @@ export function AppShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
-  const { sidebarCollapsed, setSidebarCollapsed } = useWorkbenchStore();
+  const {
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    setCommandPaletteOpen,
+    setShortcutsHelpOpen,
+    setupBannerDismissed,
+    dismissSetupBanner,
+  } = useWorkbenchStore();
 
   const [isNarrowViewport, setIsNarrowViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= NARROW_DESKTOP_BP,
@@ -51,6 +64,20 @@ export function AppShell() {
     staleTime: 60_000,
     retry: false,
   });
+
+  const providersQuery = useQuery({
+    queryKey: ['providers'],
+    queryFn: api.listProviders,
+    enabled: Boolean(meQuery.data),
+    staleTime: 60_000,
+  });
+
+  const showSetupBanner =
+    Boolean(meQuery.data) &&
+    !setupBannerDismissed &&
+    !location.pathname.startsWith('/settings') &&
+    providersQuery.isSuccess &&
+    (providersQuery.data?.length ?? 0) === 0;
 
   // 双栏阅卷核对页或三栏试卷 LaTeX 校对页自动折叠导航栏
   const isFullscreenWorkbench =
@@ -80,10 +107,10 @@ export function AppShell() {
   const user = meQuery.data;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div className="print-flow flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <aside
         className={cn(
-          'flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-150',
+          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-150',
           effectiveCollapsed ? 'w-14' : 'w-[220px]',
         )}
       >
@@ -157,18 +184,48 @@ export function AppShell() {
           )}
         </nav>
 
-        <div className="border-t border-[var(--border-default)] p-2.5">
+        <div className="space-y-1.5 border-t border-[var(--border-default)] p-2.5">
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title="全局命令面板 (Ctrl/⌘ + K)"
+            className={cn(
+              'flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
+              effectiveCollapsed && 'justify-center px-0',
+            )}
+          >
+            <span className="flex items-center gap-1.5">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              {!effectiveCollapsed && <span>快捷跳转</span>}
+            </span>
+            {!effectiveCollapsed && (
+              <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                ⌘K
+              </kbd>
+            )}
+          </button>
+
           {!effectiveCollapsed && user && (
-            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+            <div className="flex items-center justify-between gap-2 px-1 pt-1">
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-[var(--ink-primary)]">{user.username}</p>
                 <p className="text-[11px] text-[var(--ink-muted)]">
                   {user.role === 'admin' ? '系统管理员' : '教师端'}
                 </p>
               </div>
-              <Badge tone={user.role === 'admin' ? 'info' : 'neutral'}>
-                {user.role === 'admin' ? 'Admin' : '教师'}
-              </Badge>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShortcutsHelpOpen(true)}
+                  title="快捷键速查 (?)"
+                  className="rounded p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+                <Badge tone={user.role === 'admin' ? 'info' : 'neutral'}>
+                  {user.role === 'admin' ? 'Admin' : '教师'}
+                </Badge>
+              </div>
             </div>
           )}
           <button
@@ -187,9 +244,36 @@ export function AppShell() {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Outlet />
+      <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
+        {showSetupBanner && (
+          <div className="no-print flex shrink-0 items-center justify-between gap-3 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-5 py-2 text-xs text-[var(--verdict-review)]">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                尚未配置 AI 模型接口：前往「模型与设置」选择内置主流服务商预设，填入 API Key 即可开始整卷直批。
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
+                去配置模型
+              </Button>
+              <button
+                type="button"
+                aria-label="暂时关闭引导"
+                onClick={dismissSetupBanner}
+                className="rounded p-1 text-[var(--verdict-review)] hover:bg-black/5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        <PageTransition key={location.pathname} className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Outlet />
+        </PageTransition>
       </main>
+      <CommandPalette />
+      <ShortcutsHelpDialog />
     </div>
   );
 }

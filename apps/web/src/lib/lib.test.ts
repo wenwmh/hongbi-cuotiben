@@ -3,7 +3,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  computeNaturalFileOrder,
   matchStudentFromFilename,
+  mergeReorderedItems,
   validateUploadFile,
   validateFileGroup,
   resolveAllowedMime,
@@ -182,5 +184,25 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
       vi.advanceTimersByTime(30000);
     });
     expect(instances).toHaveLength(countBeforeUnmount);
+  });
+
+  it('computeNaturalFileOrder 优先按显式中文/英文页码及自然数字序整理多页试卷', () => {
+    const files = [
+      { name: '试卷_第3页.jpg' },
+      { name: '试卷_第10页.jpg' },
+      { name: '试卷_第1页.jpg' },
+      { name: '试卷_第2页.jpg' },
+    ];
+    expect(computeNaturalFileOrder(files)).toEqual([2, 3, 0, 1]);
+
+    const imgs = [{ name: 'IMG_10.jpg' }, { name: 'IMG_2.jpg' }, { name: 'IMG_1.jpg' }];
+    expect(computeNaturalFileOrder(imgs)).toEqual([2, 1, 0]);
+
+    // P1 #8: 异步排序期间追加的新页和已删页都能安全合并，不丢页不复活
+    const f1 = { id: '1' },
+      f2 = { id: '2' },
+      f3 = { id: '3' },
+      f4New = { id: '4' };
+    expect(mergeReorderedItems([f1, f3, f4New], [f3, f2, f1], (x) => x.id)).toEqual([f3, f1, f4New]);
   });
 });

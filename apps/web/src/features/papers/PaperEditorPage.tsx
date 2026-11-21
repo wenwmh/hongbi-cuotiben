@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion } from 'framer-motion';
+import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import type { PaperQuestion } from '@hongbi/schema';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import {
@@ -17,6 +19,10 @@ import {
   Check,
   AlertCircle,
   FileCode2,
+  Scissors,
+  Merge,
+  ArrowDownAZ,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { usePaperEvents } from '@/lib/sse';
@@ -29,23 +35,51 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Select,
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
-/** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器 */
+interface PaperSplitDraft {
+  no: string;
+  maxScore: string;
+  stemLatex: string;
+  answerLatex: string;
+}
+
+function defaultPaperSplitDrafts(q: PaperQuestion): PaperSplitDraft[] {
+  const base = q.no.replace(/[（(]\d+[)）]$/, '');
+  const half1 = Math.floor((q.maxScore / 2) * 2) / 2 || 1;
+  const half2 = Math.max(0.5, Number((q.maxScore - half1).toFixed(2)));
+  // 尝试自动按 (2) 或 （2） 切分题干
+  const splitMatch = q.stemLatex.search(/(?:\n|\s)(?:\(2\)|（2）|②)/);
+  const stem1 = splitMatch > 0 ? q.stemLatex.slice(0, splitMatch).trim() : q.stemLatex.trim();
+  const stem2 =
+    splitMatch > 0 ? q.stemLatex.slice(splitMatch).trim() : `（接第 ${base} 题条件）请补充第 (2) 问内容`;
+  return [
+    { no: `${base}(1)`, maxScore: String(half1), stemLatex: stem1 || '第 (1) 问', answerLatex: q.answerLatex },
+    { no: `${base}(2)`, maxScore: String(half2), stemLatex: stem2, answerLatex: '' },
+  ];
+}
+
+/** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器（含原地拆小问与合并下题） */
 function QuestionEditorPane({
   paperId,
   question,
+  nextQuestion,
   onDeleted,
+  onSelectQuestion,
 }: {
   paperId: string;
   question: PaperQuestion;
+  nextQuestion: PaperQuestion | null;
   onDeleted: () => void;
+  onSelectQuestion: (qid: string) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -62,6 +96,10 @@ function QuestionEditorPane({
   const [figureCaption, setFigureCaption] = useState(question.figureCaption ?? '');
   const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitDrafts, setSplitDrafts] = useState<PaperSplitDraft[]>([]);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeNo, setMergeNo] = useState(question.no);
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -112,6 +150,47 @@ function QuestionEditorPane({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
+  const splitMutation = useMutation({
+    mutationFn: () => {
+      const parts = splitDrafts.map((d) => {
+        const ms = Number(d.maxScore);
+        if (!d.no.trim() || !d.stemLatex.trim()) throw new Error('每道小问的题号与题干均不能为空');
+        if (!Number.isFinite(ms) || ms <= 0) throw new Error(`「${d.no}」满分须大于 0`);
+        return {
+          no: d.no.trim(),
+          maxScore: ms,
+          stemLatex: d.stemLatex.trim(),
+          answerLatex: d.answerLatex.trim(),
+        };
+      });
+      return api.splitPaperQuestion(question.id, { parts });
+    },
+    onSuccess: (created) => {
+      setSplitOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      if (created[0]) onSelectQuestion(created[0].id);
+      push(`已拆分为 ${created.length} 道小问`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const mergeMutation = useMutation({
+    mutationFn: () => {
+      if (!nextQuestion) throw new Error('没有可合并的下一题');
+      return api.mergePaperQuestions(paperId, {
+        questionIds: [question.id, nextQuestion.id],
+        no: mergeNo.trim() || question.no,
+      });
+    },
+    onSuccess: (merged) => {
+      setMergeOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      onSelectQuestion(merged.id);
+      push(`已合并为第 ${merged.no} 题`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
   const previewOptions = useMemo(
     () =>
       optionsText
@@ -132,7 +211,33 @@ function QuestionEditorPane({
               {question.embedding ? '已建向量索引' : '未建向量'}
             </Badge>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              title="将当前题拆分为多个小问"
+              onClick={() => {
+                setSplitDrafts(defaultPaperSplitDrafts(question));
+                setSplitOpen(true);
+              }}
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              拆小问
+            </Button>
+            {nextQuestion && (
+              <Button
+                size="sm"
+                variant="ghost"
+                title={`将第 ${question.no} 题与第 ${nextQuestion.no} 题合并`}
+                onClick={() => {
+                  setMergeNo(question.no);
+                  setMergeOpen(true);
+                }}
+              >
+                <Merge className="h-3.5 w-3.5" />
+                合下题
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -326,6 +431,130 @@ function QuestionEditorPane({
           </Button>
         </div>
       </ModalDialog>
+
+      {/* 原地拆题弹窗 */}
+      <ModalDialog
+        open={splitOpen}
+        onOpenChange={setSplitOpen}
+        title={`原地拆题 · 第 ${question.no} 题`}
+        description="将大题拆为多个独立小问，题号紧邻插入并自动重建整卷 LaTeX。"
+        widthClass="max-w-2xl"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSplitOpen(false)}>
+              取消
+            </Button>
+            <Button variant="brand" loading={splitMutation.isPending} onClick={() => splitMutation.mutate()}>
+              确认拆分为 {splitDrafts.length} 题
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {splitDrafts.map((d, idx) => (
+            <div key={idx} className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Field label={`小问 ${idx + 1} 题号`} required>
+                    <Input
+                      value={d.no}
+                      onChange={(e) =>
+                        setSplitDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, no: e.target.value } : x)))
+                      }
+                      className="h-8 font-mono-data text-xs"
+                    />
+                  </Field>
+                </div>
+                <div className="w-24">
+                  <Field label="满分" required>
+                    <Input
+                      type="number"
+                      min="0.5"
+                      step="0.5"
+                      value={d.maxScore}
+                      onChange={(e) =>
+                        setSplitDrafts((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, maxScore: e.target.value } : x)),
+                        )
+                      }
+                      className="h-8 font-mono-data text-xs"
+                    />
+                  </Field>
+                </div>
+                {splitDrafts.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => setSplitDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                    className="mb-1 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <Field label="小问题干 LaTeX" required>
+                <Textarea
+                  rows={2}
+                  value={d.stemLatex}
+                  onChange={(e) =>
+                    setSplitDrafts((prev) =>
+                      prev.map((x, i) => (i === idx ? { ...x, stemLatex: e.target.value } : x)),
+                    )
+                  }
+                  className="font-mono-data text-xs bg-white"
+                />
+              </Field>
+              <Field label="参考答案（可选）">
+                <Input
+                  value={d.answerLatex}
+                  onChange={(e) =>
+                    setSplitDrafts((prev) =>
+                      prev.map((x, i) => (i === idx ? { ...x, answerLatex: e.target.value } : x)),
+                    )
+                  }
+                  className="h-8 font-mono-data text-xs bg-white"
+                />
+              </Field>
+            </div>
+          ))}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={splitDrafts.length >= 10}
+            onClick={() => {
+              const base = question.no.replace(/[（(]\d+[)）]$/, '');
+              setSplitDrafts((prev) => [
+                ...prev,
+                { no: `${base}(${prev.length + 1})`, maxScore: '2', stemLatex: '', answerLatex: '' },
+              ]);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            再加 1 道小问
+          </Button>
+        </div>
+      </ModalDialog>
+
+      {/* 原地合并相邻题弹窗 */}
+      <ModalDialog
+        open={mergeOpen}
+        onOpenChange={setMergeOpen}
+        title="合并两道题目"
+        description={`将第 ${question.no} 题与第 ${nextQuestion?.no ?? ''} 题的题干、分值、答案与知识点合并为一题。`}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMergeOpen(false)}>
+              取消
+            </Button>
+            <Button variant="brand" loading={mergeMutation.isPending} onClick={() => mergeMutation.mutate()}>
+              确认合并
+            </Button>
+          </>
+        }
+      >
+        <Field label="合并后题号" required>
+          <Input value={mergeNo} onChange={(e) => setMergeNo(e.target.value)} className="font-mono-data" />
+        </Field>
+      </ModalDialog>
     </div>
   );
 }
@@ -336,6 +565,11 @@ export function PaperEditorPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const safeStorage =
+    typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
+      ? window.localStorage
+      : undefined;
+  const editorLayout = useDefaultLayout({ id: 'tiji-paper-editor-split-v1', storage: safeStorage });
 
   usePaperEvents(paperId);
 
@@ -399,6 +633,15 @@ export function PaperEditorPage() {
   const indexMutation = useMutation({
     mutationFn: () => api.indexPaper(paperId!, true),
     onSuccess: () => push('已提交后台向量化索引任务（pgvector）', 'success'),
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const sortQuestionsMutation = useMutation({
+    mutationFn: () => api.sortPaperQuestions(paperId!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      push('已按自然题号顺序（1, 2, …, 19(1), 19(2)）重排题单', 'success');
+    },
     onError: (err) => push((err as Error).message, 'error'),
   });
 
@@ -594,9 +837,14 @@ export function PaperEditorPage() {
           )}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Group
+          orientation="horizontal"
+          defaultLayout={editorLayout.defaultLayout}
+          onLayoutChanged={editorLayout.onLayoutChanged}
+          className="min-h-0 flex-1 overflow-hidden"
+        >
           {/* 左：原试卷高清阅读 */}
-          <div className="hidden lg:block lg:w-[34%] min-w-[320px] shrink-0">
+          <Panel id="paper-viewer" defaultSize="34%" minSize="20%" className="hidden lg:block min-w-0">
             <PageViewer
               documentKey={paper.id}
               imageUrl={pageUrl}
@@ -604,69 +852,89 @@ export function PaperEditorPage() {
               totalPages={Math.max(1, paper.pageCount)}
               onPageChange={setPage}
             />
-          </div>
+          </Panel>
 
-          {/* 题号目录条 */}
-          <div className="w-36 shrink-0 overflow-y-auto border-x border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1">
-            <div className="flex items-center justify-between px-1 pb-1">
-              <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
-                题单（{questions.length}）
-              </span>
-              <button
-                type="button"
-                disabled={addQuestionMutation.isPending}
-                onClick={() => addQuestionMutation.mutate()}
-                title="手动加题"
-                className="rounded p-0.5 text-[var(--verdict-info)] hover:bg-black/5 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
+          <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
+
+          {/* 题号目录条 + 编辑预览区 */}
+          <Panel id="paper-editor" defaultSize="66%" minSize="40%" className="flex min-w-0 overflow-hidden">
+            <div className="w-40 shrink-0 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1">
+              <div className="flex items-center justify-between px-1 pb-1">
+                <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                  题单（{questions.length}）
+                </span>
+                <div className="flex items-center gap-0.5">
+                  {questions.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={sortQuestionsMutation.isPending}
+                      onClick={() => sortQuestionsMutation.mutate()}
+                      title="按自然题号自动排序（1, 2, …, 10, 19(1), 19(2)）"
+                      className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--brand)] cursor-pointer"
+                    >
+                      <ArrowDownAZ className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={addQuestionMutation.isPending}
+                    onClick={() => addQuestionMutation.mutate()}
+                    title="手动加题"
+                    className="rounded p-0.5 text-[var(--verdict-info)] hover:bg-black/5 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              {questions.map((q) => {
+                const active = q.id === activeQ?.id;
+                return (
+                  <motion.button
+                    layout="position"
+                    transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+                    key={q.id}
+                    type="button"
+                    onClick={() => setSelectedQid(q.id)}
+                    className={`flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs cursor-pointer ${
+                      active
+                        ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
+                        : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
+                    }`}
+                  >
+                    <span className="truncate font-mono-data">第 {q.no} 题</span>
+                    <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                      {formatScore(q.maxScore)}
+                    </span>
+                  </motion.button>
+                );
+              })}
             </div>
-            {questions.map((q) => {
-              const active = q.id === activeQ?.id;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => setSelectedQid(q.id)}
-                  className={`flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs cursor-pointer ${
-                    active
-                      ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)]'
-                      : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
-                  }`}
-                >
-                  <span className="truncate font-mono-data">第 {q.no} 题</span>
-                  <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                    {formatScore(q.maxScore)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
 
-          {/* 中+右：按 activeQ.id 强隔离的编辑与预览区 */}
-          {activeQ ? (
-            <QuestionEditorPane
-              key={activeQ.id}
-              paperId={paper.id}
-              question={activeQ}
-              onDeleted={() => setSelectedQid(null)}
-            />
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <EmptyState
-                icon={<FileCode2 className="h-6 w-6" />}
-                title="试卷中暂无题目"
-                action={
-                  <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
-                    <Plus className="h-4 w-4" />
-                    添加第一道题
-                  </Button>
-                }
+            {activeQ ? (
+              <QuestionEditorPane
+                key={activeQ.id}
+                paperId={paper.id}
+                question={activeQ}
+                nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
+                onDeleted={() => setSelectedQid(null)}
+                onSelectQuestion={(qid) => setSelectedQid(qid)}
               />
-            </div>
-          )}
-        </div>
+            ) : (
+              <div className="flex flex-1 items-center justify-center p-6">
+                <EmptyState
+                  icon={<FileCode2 className="h-6 w-6" />}
+                  title="试卷中暂无题目"
+                  action={
+                    <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
+                      <Plus className="h-4 w-4" />
+                      添加第一道题
+                    </Button>
+                  }
+                />
+              </div>
+            )}
+          </Panel>
+        </Group>
       )}
 
       {/* 整卷 LaTeX 源码查看与复制弹窗 */}

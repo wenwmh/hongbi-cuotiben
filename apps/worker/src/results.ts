@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { normalizeLatexForSearch } from '@hongbi/grading-core';
+import { naturalQuestionCompare, normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
+import type { StorageAdapter } from '@hongbi/grading-core';
+import { paperTex } from '@hongbi/pi-grader';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type { Batch, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
 import type { Repositories } from '@hongbi/db';
@@ -37,6 +39,7 @@ export async function syncMistake(
     figureSvg: original?.figureSvg ?? null,
     normalizedText,
     embedding: previous?.normalizedText === normalizedText ? previous.embedding : null,
+    embeddingSpace: previous?.normalizedText === normalizedText ? previous.embeddingSpace : '',
     createdAt: previous?.createdAt ?? now(),
     updatedAt: now(),
   });
@@ -81,4 +84,144 @@ export async function linkPaper(db: Repositories, batch: Batch, paperId: string)
     }
     return { batch: await tx.put('batches', { ...live, paperId }), matched };
   });
+}
+
+/**
+ * 自由批改一键固化为本批标准试卷：
+ * 1) 先独立复制原答卷的 sourceFiles 与已渲染页图到 paper 独立命名空间（删试卷绝不影响原答卷，且新试卷可立即预览原图）；
+ * 2) 在单一数据库事务内锁 batch + sub 校验状态仍有效，原子创建 paper / paperQuestions 并回绑本批全部答卷与错题；
+ * 3) 若中途任一步失败或并发冲突，清理全部已复制的独立存储文件。
+ */
+export async function promoteBatchPaper(
+  db: Repositories,
+  storage: StorageAdapter,
+  batch: Batch,
+  submissionId: string,
+  title?: string,
+  subject = '',
+) {
+  const preSub = await db.get('submissions', submissionId);
+  if (!preSub || preSub.batchId !== batch.id) throw new Error('答卷不存在或不属于当前批次');
+  if (preSub.status !== 'done') throw new Error('请等待该答卷批改完成后再固化为标准试卷');
+  if (batch.paperId) throw new Error('当前批次已关联结构化试卷，无需重复固化');
+
+  const paperId = randomUUID();
+  const writtenKeys: string[] = [];
+  const copiedSources: Submission['sourceFiles'] = [];
+  let copiedPageCount = 0;
+
+  try {
+    // 1. 独立复制全部原文件至 originals/paper/{paperId}/...（写入前即登记目标键，防止 put 落盘后回执丢失遗留孤儿对象）
+    for (let i = 0; i < preSub.sourceFiles.length; i++) {
+      const f = preSub.sourceFiles[i];
+      const ext = f.key.includes('.') ? f.key.slice(f.key.lastIndexOf('.')) : '';
+      const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
+      const data = await storage.get(f.key, 21_000_000);
+      writtenKeys.push(destKey);
+      await storage.put(destKey, data);
+      copiedSources.push({ ...f, key: destKey });
+    }
+
+    // 2. 独立复制全部已渲染的高清与预览页图至 pages/paper/{paperId}/...；写入前即登记目标键，任一失败立即抛错并全量清理
+    for (let p = 1; p <= preSub.pageCount; p++) {
+      for (const res of ['preview', 'full'] as const) {
+        const srcKey = pageKey('submission', preSub.id, p, res);
+        const dstKey = pageKey('paper', paperId, p, res);
+        const buf = await storage.get(srcKey, 16_000_000);
+        writtenKeys.push(dstKey);
+        await storage.put(dstKey, buf);
+      }
+      copiedPageCount = p;
+    }
+
+    // 3. 单事务原子校验、创建试卷并绑定全批答卷与错题
+    return await db.transaction(async (tx) => {
+      const liveBatch = await tx.lock('batches', batch.id);
+      if (!liveBatch) throw new Error('批次不存在');
+      if (liveBatch.paperId) throw new Error('当前批次已关联结构化试卷，请勿重复固化');
+
+      const liveSub = await tx.lock('submissions', submissionId);
+      if (!liveSub || liveSub.batchId !== liveBatch.id || liveSub.status !== 'done') {
+        throw new Error('源答卷状态已变更，请刷新后重试');
+      }
+
+      const rows = (await tx.list('questionResults', { submissionId: liveSub.id })).sort(
+        (a, b) => a.orderIndex - b.orderIndex || naturalQuestionCompare(a.questionNo, b.questionNo),
+      );
+      if (!rows.length) throw new Error('该答卷尚未生成题目结果，无法固化为标准试卷');
+
+      const paperTitle = title?.trim() || `${liveBatch.title} · 固化标准卷`;
+      const ts = now();
+      const questionsDraft = rows.map((r, idx) => {
+        const stemLatex =
+          (r.wrongExcerptLatex && r.wrongExcerptLatex.trim()) ||
+          `第 ${r.questionNo} 题（从「${liveSub.label}」批改结果固化，可在试卷校对台补全原题干）`;
+        return {
+          id: randomUUID(),
+          paperId,
+          ownerId: liveBatch.ownerId,
+          orderIndex: idx,
+          no: r.questionNo,
+          kind: 'written' as const,
+          maxScore: r.maxScore,
+          stemLatex,
+          optionsJson: [] as string[],
+          answerLatex: '',
+          analysisLatex: r.comment || '',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          knowledgePoints: [] as string[],
+          normalizedText: normalizeLatexForSearch(stemLatex),
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: ts,
+          updatedAt: ts,
+        };
+      });
+
+      const paper = await tx.put('papers', {
+        id: paperId,
+        ownerId: liveBatch.ownerId,
+        title: paperTitle,
+        subject,
+        sourceFiles: copiedSources,
+        answerFiles: [],
+        pageCount: copiedPageCount,
+        status: 'done',
+        progressText: '已从批改结果固化',
+        error: null,
+        fullLatex: paperTex(paperTitle, questionsDraft),
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      const savedQuestions: PaperQuestion[] = [];
+      for (const q of questionsDraft) savedQuestions.push(await tx.put('paperQuestions', q));
+
+      const map = questionMap(savedQuestions);
+      let matched = 0;
+      const allSubs = (await tx.list('submissions', { batchId: liveBatch.id })).sort((a, b) =>
+        a.id.localeCompare(b.id),
+      );
+      for (const s of allSubs) {
+        if (s.id !== liveSub.id) await tx.lock('submissions', s.id);
+        for (const row of await tx.list('questionResults', { submissionId: s.id })) {
+          const q = map.get(normalizeQuestionNo(row.questionNo));
+          const savedRow = await tx.put('questionResults', {
+            ...row,
+            paperQuestionId: q?.id ?? null,
+            updatedAt: now(),
+          });
+          if (q) matched++;
+          await syncMistake(tx, liveBatch.ownerId, savedRow, q);
+        }
+      }
+
+      const updatedBatch = await tx.put('batches', { ...liveBatch, paperId: paper.id });
+      return { paper, questionCount: savedQuestions.length, batch: updatedBatch, matched };
+    });
+  } catch (err) {
+    await Promise.allSettled(writtenKeys.map((k) => storage.delete(k)));
+    throw err;
+  }
 }

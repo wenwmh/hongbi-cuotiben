@@ -2,7 +2,7 @@
 
 > **文档状态**：产品与视觉权威规范（Source of Truth）
 > **适用范围**：题迹 v3 桌面端教师与管理员工作台（`apps/web`）
-> **配套文档**：[`docs/v3/DESIGN_AND_SPEC.md`](./docs/v3/DESIGN_AND_SPEC.md)、[`docs/v3/RUNBOOK.md`](./docs/v3/RUNBOOK.md)
+> **配套文档**：[`docs/v3/DESIGN_AND_SPEC.md`](./docs/v3/DESIGN_AND_SPEC.md)、[`docs/v3/PR2_WORKBENCH_AND_UX_SPEC.md`](./docs/v3/PR2_WORKBENCH_AND_UX_SPEC.md)、[`docs/v3/RUNBOOK.md`](./docs/v3/RUNBOOK.md)
 
 ---
 
@@ -71,12 +71,16 @@
 
 ---
 
-## 4. 空间、圆角、边框与动效
+## 4. 组件库统一、空间栅格与精致微动效
 
+- **唯一组件底座**：全站统一使用 `src/components/ui/*`（基于 **Radix UI + Tailwind v4 `shadcn/ui` 模式**），辅以 `react-resizable-panels`（可拖拽多栏）、`sonner`（含 Undo 撤销动作的通知条）、`cmdk`（`Cmd/Ctrl+K` 命令面板）与 `framer-motion`（克制过渡与 `layout` 动画）。业务页面严禁重复手写弹窗、下拉或遮罩层。
 - **基础栅格**：4px 基准网格（常用间距 `8 / 12 / 16 / 20 / 24`）。
 - **圆角克制**：按钮/输入框/徽章 `6px`，卡片/面板 `10px`，弹窗 `12px`。
 - **边框与阴影**：以 `1px solid var(--border-default)` 划分层级为主；常规卡片无重阴影。
-- **动效纪律**：过渡控制在 `150ms ease-out` 内；仅活跃 SSE / 后台运行状态允许克制脉冲指示。
+- **精致克制的微动效纪律**：
+  - 全局启用 `<MotionConfig reducedMotion="user">`，遵循系统减弱动态设置；
+  - 常规过渡保持 `160ms–240ms`（`cubic-bezier(0.22, 1, 0.36, 1)`），确保手感清脆不拖泥带水；
+  - 在**视图切换、多页缩略图自动排页序、题卡原地拆合、存疑清零确认与侧抽屉展开**处使用克制平滑过渡与 `layout` 动画。
 
 ---
 

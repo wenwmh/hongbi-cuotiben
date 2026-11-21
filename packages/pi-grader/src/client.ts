@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   createAgentSession,
   createExtensionRuntime,
@@ -23,7 +24,7 @@ import {
   streamSimpleOpenAIResponses,
 } from '@earendil-works/pi-ai/compat';
 import { Unsafe } from 'typebox';
-import { createSafeFetch, providerJSON } from '@hongbi/grading-core';
+import { alignEmbeddingTo1536, createSafeFetch, providerJSON } from '@hongbi/grading-core';
 import { descriptions, executeTool } from '@hongbi/grading-mcp';
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { aiMeta, embedding, toolInputs, z } from '@hongbi/schema';
@@ -217,13 +218,32 @@ export class EmbeddingConfigurationError extends Error {
 
 export async function embedText(c: ModelConfig, text: string, signal?: AbortSignal) {
   if (!c.embeddingModel) throw new EmbeddingConfigurationError();
-  const raw = await providerJSON(c.baseUrl, 'embeddings', {
-    admin: c.admin,
-    signal,
-    headers: { Authorization: 'Bearer ' + c.key },
-    body: { model: c.embeddingModel, input: text, dimensions: 1536 },
+  const rawVecSchema = z.object({
+    data: z.array(z.object({ embedding: z.array(z.number()).min(16).max(8192) })).min(1),
   });
-  return z.object({ data: z.array(z.object({ embedding })).min(1) }).parse(raw).data[0].embedding;
+  const call = (withDim: boolean) =>
+    providerJSON(c.baseUrl, 'embeddings', {
+      admin: c.admin,
+      signal,
+      headers: { Authorization: 'Bearer ' + c.key },
+      body: withDim
+        ? { model: c.embeddingModel, input: text, dimensions: 1536 }
+        : { model: c.embeddingModel, input: text },
+    });
+  let raw: unknown;
+  try {
+    raw = await call(true);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    // 兼容 Ollama / 硅基流动 / BGE 等不支持 dimensions 参数的 OpenAI 兼容向量服务：仅在 400/422 时无参重试
+    if (status === 400 || status === 422) {
+      raw = await call(false);
+    } else {
+      throw err;
+    }
+  }
+  const vec = rawVecSchema.parse(raw).data[0].embedding;
+  return embedding.parse(alignEmbeddingTo1536(vec));
 }
 
 type ProviderConfig = Parameters<ModelRuntime['registerProvider']>[1];
@@ -910,6 +930,7 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
 
       if (sawUsage) {
         req.onMeta?.({
+          callId: randomUUID(),
           model: c.model,
           durationMs: Date.now() - started,
           inputTokens,

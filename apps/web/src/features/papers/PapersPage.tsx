@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,9 +15,10 @@ import {
   ClipboardCheck,
   AlertCircle,
 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { prepareUploadPayloads } from '@/lib/files';
+import { api, type SearchMode } from '@/lib/api';
+import { extractClipboardImageFiles, mergeReorderedItems, prepareUploadPayloads } from '@/lib/files';
 import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
+import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import {
@@ -47,12 +48,26 @@ export function PapersPage() {
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
 
-  // 题库检索状态（显式点击搜索才发请求，避免误触发付费 Embedding）
-  const [searchMode, setSearchMode] = useState<'keyword' | 'hybrid'>('hybrid');
+  // 题库检索状态（支持零配置智能语义 / 聊天模型 AI 精排 / 中文模糊关键词）
+  const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof api.searchQuestions>> | null>(
     null,
   );
+
+  // 上传弹窗内支持 Ctrl/⌘+V 粘贴试卷截图
+  useEffect(() => {
+    if (!createOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const imgs = extractClipboardImageFiles(e.clipboardData);
+      if (!imgs.length) return;
+      e.preventDefault();
+      setSourceFiles((prev) => [...prev, ...imgs]);
+      push(`已从剪贴板追加 ${imgs.length} 页试卷图`, 'success');
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [createOpen, push]);
 
   const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
 
@@ -294,7 +309,18 @@ export function PapersPage() {
                         : 'text-[var(--ink-muted)]'
                     }`}
                   >
-                    混合语义（向量+关键词）
+                    智能语义（免配置）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchMode('rerank')}
+                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                      searchMode === 'rerank'
+                        ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs'
+                        : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    AI 语义精排
                   </button>
                   <button
                     type="button"
@@ -305,7 +331,7 @@ export function PapersPage() {
                         : 'text-[var(--ink-muted)]'
                     }`}
                   >
-                    纯关键词
+                    中文关键词
                   </button>
                 </div>
               </div>
@@ -340,7 +366,7 @@ export function PapersPage() {
 
             {searchResults === null ? (
               <p className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                输入题目文本或知识点并点击「检索题库」开始查重与相似题搜索（混合模式需先为试卷建立向量索引）。
+                输入题目文本、公式片段或知识点并点击「检索题库」开始查重与相似题搜索（智能语义默认使用本地免配置向量 + 中文模糊检索；无需单独配置 Embedding 接口）。
               </p>
             ) : searchResults.length === 0 ? (
               <p className="py-12 text-center text-xs text-[var(--ink-muted)]">未检索到匹配的题目。</p>
@@ -396,7 +422,7 @@ export function PapersPage() {
         onOpenChange={setCreateOpen}
         title="上传试卷进行高保真 LaTeX 提取"
         description="支持空白试卷 PDF 或扫描图；可选一并上传参考答案。遇到几何/函数配图时，将生成完整干净的矢量图（SVG/TikZ）而非抠取扫描脏图。"
-        widthClass="max-w-xl"
+        widthClass="max-w-3xl"
       >
         <form
           onSubmit={(e) => {
@@ -455,23 +481,20 @@ export function PapersPage() {
               />
             </div>
             {sourceFiles.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {sourceFiles.map((f, idx) => (
-                  <span
-                    key={`${f.name}_${idx}`}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-white px-2 py-0.5 text-[11px]"
-                  >
-                    {f.name}
-                    <button
-                      type="button"
-                      onClick={() => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
+              <FileThumbStrip
+                files={sourceFiles}
+                onMove={(idx, delta) => {
+                  const target = idx + delta;
+                  if (target < 0 || target >= sourceFiles.length) return;
+                  setSourceFiles((prev) => {
+                    const next = [...prev];
+                    [next[idx], next[target]] = [next[target], next[idx]];
+                    return next;
+                  });
+                }}
+                onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
+                onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
+              />
             )}
           </div>
 

@@ -179,12 +179,26 @@ export function useBatchEvents(batchId: string | undefined) {
           return {
             ...prev,
             submissions: prev.submissions.map((s) =>
-              s.id === ev.submissionId ? { ...s, status: ev.status, progressText: ev.progressText } : s,
+              s.id === ev.submissionId
+                ? {
+                    ...s,
+                    status: ev.status,
+                    progressText: ev.progressText,
+                    ...(ev.pageCount !== undefined ? { pageCount: ev.pageCount } : {}),
+                  }
+                : s,
             ),
           };
         });
         queryClient.setQueryData<SubmissionDetail>(subKey, (prev) =>
-          prev ? { ...prev, status: ev.status, progressText: ev.progressText } : prev,
+          prev
+            ? {
+                ...prev,
+                status: ev.status,
+                progressText: ev.progressText,
+                ...(ev.pageCount !== undefined ? { pageCount: ev.pageCount } : {}),
+              }
+            : prev,
         );
         if (ev.status === 'done' || ev.status === 'failed') {
           refreshQuery(queryClient, batchKey);

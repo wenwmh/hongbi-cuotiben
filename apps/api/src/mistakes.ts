@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from '@hongbi/pi-grader';
-import { correction, id, mistakeFields, mistakeIndexResult, topic, z } from '@hongbi/schema';
+import { correction, id, mistakeBulkPatch, mistakeFields, mistakeIndexResult, topic, z } from '@hongbi/schema';
 import { now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { deny, exists, HttpError, one, prefix } from './context.js';
@@ -58,35 +58,91 @@ export function mistakeRoutes(ctx: Context) {
         querystring: z.object({
           topicId: id.optional(),
           favorite: z.stringbool().optional(),
+          mastered: z.stringbool().optional(),
           q: z.string().max(4000).optional(),
         }),
       },
     },
     async (req) => {
       const a = await teacher(req),
-        { topicId, favorite, q } = req.query;
-      const rows = await db.list('mistakes', { ownerId: a.id, favorite }),
-        term = normalizeLatexForSearch(q ?? '').toLowerCase();
-      return rows.filter(
-        (m) =>
-          (!topicId || m.topicIds.includes(topicId)) &&
-          (!term || (m.title + ' ' + m.normalizedText).toLowerCase().includes(term)),
-      );
+        { topicId, favorite, mastered, q } = req.query;
+      const cleaned = normalizeLatexForSearch(q ?? '');
+      if (cleaned) {
+        // 带关键词时直接走 db.keyword，利用 PostgreSQL pg_trgm GIN 索引做中文模糊匹配与排序
+        return db.keyword('mistakes', { ownerId: a.id, topicId, favorite, mastered }, cleaned, 200);
+      }
+      const rows = await db.list('mistakes', { ownerId: a.id, favorite, mastered });
+      return rows.filter((m) => !topicId || m.topicIds.includes(topicId));
     },
   );
   app.post(
     prefix + '/mistakes/search',
-    { schema: { body: searchBody.extend({ topicId: id.optional(), favorite: z.boolean().optional() }) } },
+    {
+      schema: {
+        body: searchBody.extend({
+          topicId: id.optional(),
+          favorite: z.boolean().optional(),
+          mastered: z.boolean().optional(),
+        }),
+      },
+    },
     async (req) => {
       const a = await teacher(req);
       return search(
         ctx,
         'mistakes',
-        { ownerId: a.id, topicId: req.body.topicId, favorite: req.body.favorite },
+        {
+          ownerId: a.id,
+          topicId: req.body.topicId,
+          favorite: req.body.favorite,
+          mastered: req.body.mastered,
+        },
         req.body,
       );
     },
   );
+  app.post(prefix + '/mistakes/bulk', { schema: { body: mistakeBulkPatch } }, async (req) => {
+    const a = await teacher(req);
+    const { ids, action, topicId } = req.body;
+    if ((action === 'add_topic' || action === 'remove_topic') && !topicId) {
+      throw new HttpError(400, '请选择目标专题');
+    }
+    // 去重并按固定字典序排序加锁，彻底杜绝并发批量操作逆序死锁
+    const orderedIds = [...new Set(ids)].sort();
+    let updated = 0;
+    await db.transaction(async (tx) => {
+      let lockedTopic: Awaited<ReturnType<typeof tx.lock<'topics'>>> | undefined;
+      if (topicId) {
+        lockedTopic = exists(await tx.lock('topics', topicId));
+        own(a, lockedTopic.ownerId);
+      }
+      for (const mid of orderedIds) {
+        const live = await tx.lock('mistakes', mid);
+        if (!live) continue;
+        own(a, live.ownerId);
+        // 严格保证专题与错题属于同一所有者（管理员也不可跨所有者混绑）
+        if (lockedTopic && lockedTopic.ownerId !== live.ownerId) deny();
+        if (action === 'delete') {
+          await tx.remove('mistakes', live.id);
+          updated++;
+          continue;
+        }
+        const next = { ...live, updatedAt: now() };
+        if (action === 'master') next.mastered = true;
+        else if (action === 'unmaster') next.mastered = false;
+        else if (action === 'favorite') next.favorite = true;
+        else if (action === 'unfavorite') next.favorite = false;
+        else if (action === 'add_topic' && topicId && !next.topicIds.includes(topicId)) {
+          next.topicIds = [...next.topicIds, topicId];
+        } else if (action === 'remove_topic' && topicId) {
+          next.topicIds = next.topicIds.filter((tid) => tid !== topicId);
+        }
+        await tx.put('mistakes', next);
+        updated++;
+      }
+    });
+    return { updated };
+  });
   async function edit(a: Actor, id: string | undefined, fields: Partial<z.infer<typeof mistakeFields>>) {
     return db.transaction(async (tx) => {
       const old = id ? exists(await tx.lock('mistakes', id)) : undefined,
@@ -118,6 +174,7 @@ export function mistakeRoutes(ctx: Context) {
         analysisLatex: fields.analysisLatex ?? original?.analysisLatex ?? old?.analysisLatex,
         normalizedText,
         embedding: old?.normalizedText === normalizedText ? old.embedding : null,
+        embeddingSpace: old?.normalizedText === normalizedText ? old.embeddingSpace : '',
         createdAt: old?.createdAt ?? now(),
         updatedAt: now(),
       });
@@ -152,7 +209,12 @@ export function mistakeRoutes(ctx: Context) {
       if (!saved?.embedding) throw new HttpError(409, '错题已更新，请重新索引');
       return {
         mistake: saved,
-        candidates: await db.nearest('paperQuestions', { ownerId: m.ownerId }, saved.embedding, 3),
+        candidates: await db.nearest(
+          'paperQuestions',
+          { ownerId: m.ownerId, embeddingSpace: saved.embeddingSpace || undefined },
+          saved.embedding,
+          3,
+        ),
       };
     },
   );
@@ -187,8 +249,8 @@ export function mistakeRoutes(ctx: Context) {
       answerLatex: z.string().max(12000),
       analysisLatex: z.string().max(12000),
     });
-    return schema.parse(
-      await workflow.client(await workflow.model(m.ownerId))({
+    const generated = schema.parse(
+      await workflow.client(await workflow.model(m.ownerId, null, 'helper'))({
         system:
           '生成一题考查相同知识点的变式练习，不照抄原题。以下是原题数据：' + JSON.stringify(m.stemLatex),
         pages: [],
@@ -197,5 +259,16 @@ export function mistakeRoutes(ctx: Context) {
         signal: deadline(),
       }),
     );
+    const entry = { createdAt: now(), ...generated };
+    await db.transaction(async (tx) => {
+      const live = await tx.lock('mistakes', m.id);
+      if (!live) return;
+      await tx.put('mistakes', {
+        ...live,
+        similarItems: [...live.similarItems, entry],
+        updatedAt: now(),
+      });
+    });
+    return entry;
   });
 }

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,17 +19,24 @@ import {
   EyeOff,
   X,
   Layers,
+  Sparkles,
+  Copy,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
+  extractClipboardImageFiles,
   matchStudentFromFilename,
+  mergeReorderedItems,
   prepareUploadPayloads,
   resolveAllowedMime,
   stripExtension,
   validateUploadFile,
 } from '@/lib/files';
-import { formatPercent, formatScore, SUBMISSION_STATUS_META } from '@/lib/format';
+import { formatDateTime, formatPercent, formatScore, SUBMISSION_STATUS_META, VERDICT_META } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { MathText } from '@/components/MathText';
 import {
   Badge,
   Button,
@@ -137,6 +144,7 @@ export function BatchDetailPage() {
   const [failedDrafts, setFailedDrafts] = useState<PendingSubmissionDraft[]>([]);
 
   // 事后回绑结构化试卷弹窗
+  const [expandedStatKey, setExpandedStatKey] = useState<string | null>(null);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
 
@@ -375,6 +383,117 @@ export function BatchDetailPage() {
     );
   };
 
+  const reorderDraftFilesByRef = (localId: string, orderedFiles: File[]) => {
+    setPendingDrafts((prev) =>
+      prev.map((d) => {
+        if (d.localId !== localId) return d;
+        const entryByFile = new Map(d.entries.map((e) => [e.file, e]));
+        const orderedEntries = orderedFiles
+          .map((f) => entryByFile.get(f))
+          .filter((e): e is DraftFileEntry => Boolean(e));
+        return {
+          ...d,
+          entries: mergeReorderedItems(d.entries, orderedEntries, (e) => e.sourceId),
+        };
+      }),
+    );
+  };
+
+  const detachDraftFile = (localId: string, index: number) => {
+    setPendingDrafts((prev) => {
+      const target = prev.find((d) => d.localId === localId);
+      if (!target || target.entries.length <= 1) return prev;
+      const detached = target.entries[index];
+      if (!detached) return prev;
+      const remaining = target.entries.filter((_, i) => i !== index);
+      const detachedDraft = buildDraftsFromEntries([detached], 'per_file')[0];
+      return prev.flatMap((d) =>
+        d.localId === localId
+          ? [
+              {
+                ...d,
+                entries: remaining,
+                matchNote:
+                  !batch?.classId && remaining.length > 1
+                    ? `整卷合并（共 ${remaining.length} 页一次交由 Agent）`
+                    : d.matchNote,
+              },
+              detachedDraft,
+            ]
+          : [d],
+      );
+    });
+    push('已将该页拆出为独立答卷', 'info');
+  };
+
+  const mergeDraftInto = (fromLocalId: string, targetLocalId: string) => {
+    if (fromLocalId === targetLocalId) return;
+    setPendingDrafts((prev) => {
+      const src = prev.find((d) => d.localId === fromLocalId);
+      const dst = prev.find((d) => d.localId === targetLocalId);
+      if (!src || !dst) return prev;
+      const mergedEntries = [...dst.entries, ...src.entries];
+      const sameStudent = Boolean(src.studentId && dst.studentId && src.studentId === dst.studentId);
+      const needsDecision = Boolean(batch?.classId && !sameStudent && (!dst.studentId || Boolean(src.studentId)));
+      return prev
+        .filter((d) => d.localId !== fromLocalId)
+        .map((d) =>
+          d.localId === targetLocalId
+            ? {
+                ...d,
+                entries: mergedEntries,
+                studentId: sameStudent ? dst.studentId : batch?.classId ? (src.studentId ? '' : dst.studentId) : '',
+                needsDecision,
+                matchNote: !batch?.classId
+                  ? `整卷合并（共 ${mergedEntries.length} 页一次交由 Agent）`
+                  : sameStudent
+                    ? `已合并同一学生的 ${mergedEntries.length} 页`
+                    : '合并后请确认学生归属或勾选不绑定',
+              }
+            : d,
+        );
+    });
+  };
+
+  // 用 ref 始终持有最新 batch/roster/草稿状态，杜绝冷启动首屏闭包陈旧导致班级批改被误判为自由批改
+  const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  pasteHandlerRef.current = (e: ClipboardEvent) => {
+    if (linkPaperOpen || deleteBatchOpen || Boolean(deleteSubTarget)) return;
+    const imgs = extractClipboardImageFiles(e.clipboardData);
+    if (!imgs.length) return;
+    e.preventDefault();
+    if (batchQuery.isLoading || !batch || (batch.classId && rosterQuery.isLoading)) {
+      push('正在加载批次与班级名册，请稍后再粘贴', 'info');
+      return;
+    }
+    if (confirmOpen) {
+      const extra: DraftFileEntry[] = imgs.map((file) => ({
+        sourceId: `paste_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        file,
+      }));
+      // 确认弹窗已打开时只追加，绝不覆写现有草稿或已确认的学生绑定
+      if (pendingDrafts.length === 1 && !batch.classId) {
+        setPendingDrafts((prev) =>
+          prev.map((d, i) => (i === 0 ? { ...d, entries: [...d.entries, ...extra] } : d)),
+        );
+        push(`已从剪贴板追加 ${imgs.length} 页到当前整卷`, 'success');
+      } else {
+        const appended = buildDraftsFromEntries(extra, 'auto');
+        setPendingDrafts((prev) => [...prev, ...appended]);
+        push(`已从剪贴板追加 ${appended.length} 份待上传答卷（保留已有草稿）`, 'success');
+      }
+    } else {
+      prepareFiles(imgs, 'auto');
+      push(`已从剪贴板读取 ${imgs.length} 页截图`, 'success');
+    }
+  };
+
+  useEffect(() => {
+    const listener = (e: ClipboardEvent) => pasteHandlerRef.current(e);
+    window.addEventListener('paste', listener);
+    return () => window.removeEventListener('paste', listener);
+  }, []);
+
   // 将当前单份多页整卷一键拆为每文件 1 份独立答卷（保留每个文件自己的稳定 sourceId）
   const splitAllPendingPerFile = () => {
     const allEntries = pendingDrafts.flatMap((d) => d.entries);
@@ -571,6 +690,74 @@ export function BatchDetailPage() {
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
+
+  const generateSummaryMutation = useMutation({
+    mutationFn: () => api.generateBatchSummary(batchId!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      push('AI 全班讲评总结已生成', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const scoreDistribution = useMemo(() => {
+    const buckets = [
+      { label: '优秀 (≥90%)', count: 0, tone: 'bg-[var(--verdict-correct)]' },
+      { label: '良好 (80–89%)', count: 0, tone: 'bg-[var(--verdict-info)]' },
+      { label: '中等 (70–79%)', count: 0, tone: 'bg-[var(--ink-secondary)]' },
+      { label: '及格 (60–69%)', count: 0, tone: 'bg-[var(--verdict-review)]' },
+      { label: '待提升 (<60%)', count: 0, tone: 'bg-[var(--verdict-wrong)]' },
+    ];
+    let scored = 0;
+    for (const s of submissions) {
+      if (s.status !== 'done' || s.totalScore === null || !s.maxScore || s.maxScore <= 0) continue;
+      scored++;
+      const pct = (s.totalScore / s.maxScore) * 100;
+      if (pct >= 90) buckets[0].count++;
+      else if (pct >= 80) buckets[1].count++;
+      else if (pct >= 70) buckets[2].count++;
+      else if (pct >= 60) buckets[3].count++;
+      else buckets[4].count++;
+    }
+    return { buckets, scored };
+  }, [submissions]);
+
+  const copySummaryMarkdown = async () => {
+    const s = batch?.aiSummary;
+    if (!s || !batch) return;
+    const lines = [
+      `# ${batch.title} · 全班讲评总结`,
+      '',
+      s.overview,
+      '',
+      ...(s.weakQuestions.length
+        ? [
+            '## 高频失分题与讲评切入点',
+            ...s.weakQuestions.map(
+              (q) =>
+                `- **第 ${q.questionNo} 题**${q.errorRate !== undefined ? `（失分率 ${Math.round(q.errorRate * 100)}%）` : ''}：${q.issue} → 建议：${q.advice}`,
+            ),
+            '',
+          ]
+        : []),
+      ...(s.attentionStudents.length
+        ? [
+            '## 重点关注学生',
+            ...s.attentionStudents.map((st) => `- **${st.label}**：${st.reason}`),
+            '',
+          ]
+        : []),
+      ...(s.teachingAdvice.length
+        ? ['## 课堂讲评与巩固建议', ...s.teachingAdvice.map((a, i) => `${i + 1}. ${a}`)]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      push('讲评总结 Markdown 已复制到剪贴板', 'success');
+    } catch {
+      push('复制失败，请手动选中复制', 'error');
+    }
+  };
 
   const linkPaperMutation = useMutation({
     mutationFn: () => api.linkBatchPaper(batchId!, linkPaperId),
@@ -1051,65 +1238,254 @@ export function BatchDetailPage() {
             )}
           </Card>
         ) : (
-          <Card className="overflow-hidden">
-            {statsQuery.isLoading ? (
-              <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
-                <Spinner className="mr-2" />
-                正在汇总逐题数据…
-              </div>
-            ) : statsQuery.isError ? (
-              <div className="p-6 text-center text-xs text-[var(--verdict-wrong)]">
-                加载统计失败：{(statsQuery.error as Error).message}
-              </div>
-            ) : !(statsQuery.data?.length) ? (
-              <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                尚无已完成批改的答卷统计数据。
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
-                  <tr>
-                    <th className="px-4 py-2.5">题号</th>
-                    <th className="px-4 py-2.5">关联题库</th>
-                    <th className="px-4 py-2.5">已批人数</th>
-                    <th className="px-4 py-2.5">平均得分</th>
-                    <th className="px-4 py-2.5">失分率</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-default)]">
-                  {[...(statsQuery.data ?? [])]
-                    .sort((a, b) => b.errorRate - a.errorRate)
-                    .map((row) => (
-                      <tr key={row.paperQuestionId ?? row.questionNo}>
-                        <td className="px-4 py-2.5 font-mono-data font-semibold">第 {row.questionNo} 题</td>
-                        <td className="px-4 py-2.5">
-                          {row.paperQuestionId ? (
-                            <Badge tone="info">已关联原题</Badge>
-                          ) : (
-                            <Badge tone="neutral">按题号聚合</Badge>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono-data">{row.count}</td>
-                        <td className="px-4 py-2.5 font-mono-data">{formatScore(row.averageScore)}</td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <div className="h-2 w-28 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--verdict-wrong)]"
-                                style={{ width: `${Math.round(row.errorRate * 100)}%` }}
-                              />
-                            </div>
-                            <span className="font-mono-data font-medium text-[var(--verdict-wrong)]">
-                              {formatPercent(row.errorRate)}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <Card className="p-4 lg:col-span-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">成绩分布概览</h3>
+                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                    已出分 {scoreDistribution.scored} 份
+                  </span>
+                </div>
+                {scoreDistribution.scored === 0 ? (
+                  <p className="py-6 text-center text-xs text-[var(--ink-muted)]">暂无已出分答卷</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {scoreDistribution.buckets.map((b) => {
+                      const pct = scoreDistribution.scored
+                        ? Math.round((b.count / scoreDistribution.scored) * 100)
+                        : 0;
+                      return (
+                        <div key={b.label} className="space-y-1 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[var(--ink-secondary)]">{b.label}</span>
+                            <span className="font-mono-data font-medium text-[var(--ink-primary)]">
+                              {b.count} 人（{pct}%）
                             </span>
                           </div>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${b.tone}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="p-4 lg:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                      AI 全班讲评总结
+                    </h3>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      {batch.aiSummary
+                        ? `生成于 ${formatDateTime(batch.aiSummary.generatedAt)}`
+                        : '基于全班高频错题与典型错因自动生成讲评提纲'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {batch.aiSummary && (
+                      <Button size="sm" variant="secondary" onClick={() => void copySummaryMarkdown()}>
+                        <Copy className="h-3.5 w-3.5" />
+                        复制讲评稿
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="brand"
+                      disabled={summary.done === 0}
+                      loading={generateSummaryMutation.isPending}
+                      onClick={() => generateSummaryMutation.mutate()}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {batch.aiSummary ? '重新生成总结' : 'AI 总结全班'}
+                    </Button>
+                  </div>
+                </div>
+
+                {batch.aiSummary ? (
+                  <div className="space-y-3 text-xs">
+                    <p className="rounded-md bg-[var(--bg-subtle)] p-3 leading-relaxed text-[var(--ink-primary)]">
+                      {batch.aiSummary.overview}
+                    </p>
+                    {batch.aiSummary.weakQuestions.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点讲评题目</p>
+                        <div className="space-y-1.5">
+                          {batch.aiSummary.weakQuestions.map((w, i) => (
+                            <div
+                              key={`${w.questionNo}-${i}`}
+                              className="rounded border border-[var(--border-default)] px-2.5 py-2"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-data font-semibold text-[var(--brand)]">
+                                  第 {w.questionNo} 题
+                                </span>
+                                {w.errorRate !== undefined && (
+                                  <Badge tone="wrong">失分率 {formatPercent(w.errorRate)}</Badge>
+                                )}
+                              </div>
+                              <p className="mt-1 text-[var(--ink-primary)]">错因：{w.issue}</p>
+                              <p className="mt-0.5 text-[var(--ink-muted)]">讲评切入：{w.advice}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {batch.aiSummary.attentionStudents.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点关注：</span>
+                        {batch.aiSummary.attentionStudents.map((st, i) => (
+                          <Badge key={i} tone="review" className="font-normal">
+                            {st.label}（{st.reason}）
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {batch.aiSummary.teachingAdvice.length > 0 && (
+                      <ul className="list-disc space-y-1 pl-4 text-[var(--ink-secondary)]">
+                        {batch.aiSummary.teachingAdvice.map((tip, i) => (
+                          <li key={i}>{tip}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : (
+                  <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                    {summary.done > 0
+                      ? '点击右上角「AI 总结全班」，提炼全班高频失分题、典型错因与课堂讲评建议。'
+                      : '等待至少 1 份答卷批改完成后即可生成全班讲评总结。'}
+                  </p>
+                )}
+              </Card>
+            </div>
+
+            <Card className="overflow-hidden">
+              {statsQuery.isLoading ? (
+                <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
+                  <Spinner className="mr-2" />
+                  正在汇总逐题数据…
+                </div>
+              ) : statsQuery.isError ? (
+                <div className="p-6 text-center text-xs text-[var(--verdict-wrong)]">
+                  加载统计失败：{(statsQuery.error as Error).message}
+                </div>
+              ) : !(statsQuery.data?.length) ? (
+                <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
+                  尚无已完成批改的答卷统计数据。
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="px-4 py-2.5">题号（点击展开全班对比）</th>
+                      <th className="px-4 py-2.5">关联题库</th>
+                      <th className="px-4 py-2.5">已批人数</th>
+                      <th className="px-4 py-2.5">平均得分</th>
+                      <th className="px-4 py-2.5">失分率</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-default)]">
+                    {[...(statsQuery.data ?? [])]
+                      .sort((a, b) => b.errorRate - a.errorRate)
+                      .map((row) => {
+                        const rowKey = row.paperQuestionId ?? row.questionNo;
+                        const expanded = expandedStatKey === rowKey;
+                        return (
+                          <Fragment key={rowKey}>
+                            <tr
+                              onClick={() => setExpandedStatKey(expanded ? null : rowKey)}
+                              className="cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]/70"
+                            >
+                              <td className="px-4 py-2.5 font-mono-data font-semibold">
+                                <span className="inline-flex items-center gap-1.5">
+                                  {expanded ? (
+                                    <ChevronDown className="h-3.5 w-3.5 text-[var(--brand)]" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                                  )}
+                                  第 {row.questionNo} 题
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5">
+                                {row.paperQuestionId ? (
+                                  <Badge tone="info">已关联原题</Badge>
+                                ) : (
+                                  <Badge tone="neutral">按题号聚合</Badge>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono-data">{row.count}</td>
+                              <td className="px-4 py-2.5 font-mono-data">
+                                {formatScore(row.averageScore)}
+                                {row.maxScore != null && (
+                                  <span className="text-[var(--ink-muted)]"> / {formatScore(row.maxScore)}</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="flex items-center gap-2">
+                                  <div className="h-2 w-28 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                    <div
+                                      className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                      style={{ width: `${Math.round(row.errorRate * 100)}%` }}
+                                    />
+                                  </div>
+                                  <span className="font-mono-data font-medium text-[var(--verdict-wrong)]">
+                                    {formatPercent(row.errorRate)}
+                                  </span>
+                                </div>
+                              </td>
+                            </tr>
+                            {expanded && row.samples && row.samples.length > 0 && (
+                              <tr className="bg-[var(--bg-canvas)]/70">
+                                <td colSpan={5} className="px-5 py-3">
+                                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                    {row.samples.map((sp) => {
+                                      const vm =
+                                        VERDICT_META[sp.verdict as keyof typeof VERDICT_META] ?? VERDICT_META.review;
+                                      return (
+                                        <div
+                                          key={`${rowKey}-${sp.submissionId}`}
+                                          className="flex flex-col gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <Link
+                                              to={`/batches/${batch.id}/submissions/${sp.submissionId}`}
+                                              className="font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] hover:underline"
+                                            >
+                                              {sp.label}
+                                            </Link>
+                                            <Badge tone={vm.tone}>
+                                              {vm.symbol} {formatScore(sp.score)}/{formatScore(sp.maxScore)}
+                                            </Badge>
+                                          </div>
+                                          {sp.studentAnswerLatex && (
+                                            <div className="text-[11px] text-[var(--ink-secondary)]">
+                                              作答：<MathText text={sp.studentAnswerLatex} />
+                                            </div>
+                                          )}
+                                          {sp.comment && (
+                                            <p className="text-[11px] text-[var(--ink-muted)]">{sp.comment}</p>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          </div>
         )}
       </div>
 
@@ -1180,7 +1556,9 @@ export function BatchDetailPage() {
               <FileThumbStrip
                 files={singleMergedFiles}
                 onMove={(idx, delta) => moveDraftFile(pendingDrafts[0].localId, idx, delta)}
+                onReorderFiles={(ordered) => reorderDraftFilesByRef(pendingDrafts[0].localId, ordered)}
                 onRemove={(idx) => removeDraftFile(pendingDrafts[0].localId, idx)}
+                onDetachPage={(idx) => detachDraftFile(pendingDrafts[0].localId, idx)}
               />
             </div>
           )}
@@ -1292,16 +1670,38 @@ export function BatchDetailPage() {
                         )}
                       </td>
                       <td className="px-2 py-2">
-                        <button
-                          type="button"
-                          aria-label="移除"
-                          onClick={() =>
-                            setPendingDrafts((prev) => prev.filter((d) => d.localId !== row.localId))
-                          }
-                          className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center justify-end gap-1">
+                          {pendingDrafts.length > 1 && (
+                            <Select
+                              value=""
+                              aria-label="并入其他答卷"
+                              title="将此行页面并入另一份答卷"
+                              onChange={(e) => {
+                                if (e.target.value) mergeDraftInto(row.localId, e.target.value);
+                              }}
+                              className="h-7 w-20 text-[11px]"
+                            >
+                              <option value="">并入…</option>
+                              {pendingDrafts
+                                .filter((other) => other.localId !== row.localId)
+                                .map((other) => (
+                                  <option key={other.localId} value={other.localId}>
+                                    → {other.label}
+                                  </option>
+                                ))}
+                            </Select>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="移除"
+                            onClick={() =>
+                              setPendingDrafts((prev) => prev.filter((d) => d.localId !== row.localId))
+                            }
+                            className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

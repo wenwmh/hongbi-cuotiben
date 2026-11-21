@@ -1,0 +1,156 @@
+import { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Command } from 'cmdk';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import {
+  ClipboardCheck,
+  FileCode2,
+  BookmarkCheck,
+  Users,
+  SlidersHorizontal,
+  Keyboard,
+  Search,
+} from 'lucide-react';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
+
+export function CommandPalette() {
+  const navigate = useNavigate();
+  const { commandPaletteOpen, setCommandPaletteOpen, setShortcutsHelpOpen } = useWorkbenchStore();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(!commandPaletteOpen);
+        return;
+      }
+      if (
+        e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLSelectElement)
+      ) {
+        e.preventDefault();
+        setShortcutsHelpOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandPaletteOpen, setCommandPaletteOpen, setShortcutsHelpOpen]);
+
+  const go = (to: string) => {
+    setCommandPaletteOpen(false);
+    navigate(to);
+  };
+
+  return (
+    <DialogPrimitive.Root open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="tiji-overlay-in fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px]" />
+        <DialogPrimitive.Content className="tiji-dialog-in fixed left-1/2 top-[22%] z-50 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none">
+          <DialogPrimitive.Title className="sr-only">全局命令面板</DialogPrimitive.Title>
+          <DialogPrimitive.Description className="sr-only">快速跳转工作台页面与常用操作</DialogPrimitive.Description>
+          <Command label="全局命令面板" className="flex flex-col">
+            <div className="flex items-center gap-2 border-b border-[var(--border-default)] px-3.5 py-2.5">
+              <Search className="h-4 w-4 text-[var(--ink-muted)]" />
+              <Command.Input
+                autoFocus
+                placeholder="输入页面或命令（如：阅卷台、试卷库、错题本、快捷键）…"
+                className="w-full bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+              <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                ESC
+              </kbd>
+            </div>
+            <Command.List className="max-h-72 overflow-y-auto p-1.5">
+              <Command.Empty className="py-8 text-center text-xs text-[var(--ink-muted)]">
+                未找到匹配的页面或命令
+              </Command.Empty>
+              <Command.Group heading="工作台导航" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                {[
+                  { label: '阅卷台 · 整卷直批与批次管理', to: '/batches', icon: ClipboardCheck },
+                  { label: '试卷与题库 · 高保真 LaTeX 与矢量配图', to: '/papers', icon: FileCode2 },
+                  { label: '错题本 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
+                  { label: '班级管理 · 花名册与班级码', to: '/classes', icon: Users },
+                  { label: '模型与设置 · 预设接口、场景路由与密码安全', to: '/settings', icon: SlidersHorizontal },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Command.Item
+                      key={item.to}
+                      value={item.label}
+                      onSelect={() => go(item.to)}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--bg-subtle)] aria-selected:text-[var(--brand)]"
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </Command.Item>
+                  );
+                })}
+              </Command.Group>
+              <Command.Group heading="效率工具" className="mt-1 px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                <Command.Item
+                  value="查看阅卷快捷键速查表 shortcuts"
+                  onSelect={() => {
+                    setCommandPaletteOpen(false);
+                    setShortcutsHelpOpen(true);
+                  }}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--bg-subtle)] aria-selected:text-[var(--brand)]"
+                >
+                  <Keyboard className="h-4 w-4 shrink-0" />
+                  <span>查看快捷键速查表</span>
+                </Command.Item>
+              </Command.Group>
+            </Command.List>
+          </Command>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
+
+export function ShortcutsHelpDialog() {
+  const { shortcutsHelpOpen, setShortcutsHelpOpen } = useWorkbenchStore();
+  const rows = [
+    { keys: 'Ctrl / ⌘ + K', desc: '打开全局命令面板' },
+    { keys: '?', desc: '打开快捷键速查表' },
+    { keys: 'Alt + ↑ / ↓', desc: '批改台：切换上一题 / 下一题并联动原卷页码' },
+    { keys: 'C', desc: '批改台：当前题一键判满分（支持 3 秒撤销）' },
+    { keys: 'W', desc: '批改台：当前题一键判 0 分（支持 3 秒撤销）' },
+    { keys: '[ / ]', desc: '批改台：切换同批次上一份 / 下一份答卷' },
+    { keys: 'Ctrl / ⌘ + V', desc: '上传区 / 弹窗：直接粘贴剪贴板截图作为试卷页' },
+  ];
+  return (
+    <DialogPrimitive.Root open={shortcutsHelpOpen} onOpenChange={setShortcutsHelpOpen}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="tiji-overlay-in fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px]" />
+        <DialogPrimitive.Content className="tiji-dialog-in fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-xl focus:outline-none">
+          <DialogPrimitive.Title className="font-display text-base font-semibold text-[var(--ink-primary)]">
+            工作台快捷键速查
+          </DialogPrimitive.Title>
+          <DialogPrimitive.Description className="mt-1 text-xs text-[var(--ink-muted)]">
+            输入框获得焦点时自动禁用单键快捷键，防止误触。
+          </DialogPrimitive.Description>
+          <div className="mt-4 divide-y divide-[var(--border-default)]">
+            {rows.map((r) => (
+              <div key={r.keys} className="flex items-center justify-between gap-3 py-2 text-xs">
+                <span className="text-[var(--ink-secondary)]">{r.desc}</span>
+                <kbd className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono-data text-[11px] font-medium text-[var(--ink-primary)]">
+                  {r.keys}
+                </kbd>
+              </div>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end">
+            <DialogPrimitive.Close className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer">
+              知道了
+            </DialogPrimitive.Close>
+          </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
