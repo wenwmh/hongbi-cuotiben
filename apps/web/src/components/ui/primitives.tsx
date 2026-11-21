@@ -329,6 +329,7 @@ export function ModalDialog({
   onClose,
   onOpenChange,
   preventClose = false,
+  onCloseAutoFocus,
   title,
   description,
   maxWidth,
@@ -340,6 +341,7 @@ export function ModalDialog({
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
   preventClose?: boolean;
+  onCloseAutoFocus?: (event: Event) => void;
   title: string;
   description?: string;
   maxWidth?: string;
@@ -359,6 +361,7 @@ export function ModalDialog({
       <DialogContent
         className={widthClass ?? maxWidth ?? 'max-w-lg'}
         hideClose={preventClose}
+        onCloseAutoFocus={onCloseAutoFocus}
         onEscapeKeyDown={(e) => {
           if (preventClose) e.preventDefault();
         }}

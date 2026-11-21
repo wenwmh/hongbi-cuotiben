@@ -4,9 +4,11 @@ import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey } from '@hongbi/
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
 import {
   checkStandard,
+  defaultPromptTemplateForScope,
   EmbeddingConfigurationError,
   embedText,
   extractPaper,
+  getBuiltinPromptTemplate,
   gradeWindows,
   modelClient,
   paperTex,
@@ -26,13 +28,20 @@ import type {
   SortPageItem,
 } from '@hongbi/pi-grader';
 import { normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, Paper, ProgressEvent, QuestionResult, Submission } from '@hongbi/schema';
+import type { Batch, Paper, ProgressEvent, PromptScope, QuestionResult, Submission } from '@hongbi/schema';
 import { byOrder, now, questionMap, recompute, syncMistake } from './results.js';
 import type { ModelPurpose } from './runtime.js';
 import { indexVector } from './vectors.js';
 
 export type Job =
-  | { type: 'grade_submission' | 'regrade_question' | 'extract_paper'; id: string }
+  | { type: 'grade_submission' | 'extract_paper'; id: string }
+  | {
+      type: 'regrade_question';
+      id: string;
+      requestId?: string;
+      instructions?: string;
+      promptTemplateId?: string | null;
+    }
   | { type: 'index_vectors'; id: string; all?: boolean };
 export interface Dispatcher {
   enqueue(job: Job): Promise<void>;
@@ -43,6 +52,42 @@ export interface Events {
 }
 export const channel = (e: ProgressEvent) =>
   e.type === 'paper' ? 'paper-' + e.paperId : 'batch-' + e.batchId;
+
+const REFERENCE_FULL_MAX_PAGES = 4;
+const REFERENCE_FULL_MAX_BYTES = 16_000_000;
+const REGRADE_WINDOW_FULL_BUDGET_BYTES = 16_000_000;
+const REGRADE_TOTAL_FULL_BUDGET_BYTES = 48_000_000;
+
+function isMissingAssetError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    name?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+    message?: unknown;
+  };
+  if (e.name === 'AbortError' || e.name === 'TimeoutError') return false;
+  // 结构化 HTTP 状态码优先：凡明确返回非 404 状态（如 503/500/403），绝不因消息文本包含 "not found" 而降级
+  const httpStatus = [e.status, e.statusCode, e.$metadata?.httpStatusCode].find(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v),
+  );
+  if (httpStatus !== undefined) return httpStatus === 404;
+  if (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.code === 'NotFound' ||
+    e.name === 'NoSuchKey' ||
+    e.name === 'NotFound'
+  ) {
+    return true;
+  }
+  // 存在其他明确错误码（如 ECONNRESET / ETIMEDOUT / EACCES）时也不按文本猜测
+  if (typeof e.code === 'string' && e.code.length > 0) return false;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /\bENOENT\b|\bnot\s+found\b|不存在/i.test(msg);
+}
 export class LocalEvents implements Events {
   private listeners = new Map<string, Set<(e: ProgressEvent) => void>>();
   async publish(e: ProgressEvent) {
@@ -188,9 +233,79 @@ export class Workflow {
   async paperEvent(p: Paper) {
     await this.report({ type: 'paper', paperId: p.id, status: p.status, progressText: p.progressText });
   }
+  async resolvePromptBody(
+    ownerId: string,
+    scope: PromptScope,
+    templateId?: string | null,
+  ): Promise<string> {
+    if (templateId) {
+      const builtin = getBuiltinPromptTemplate(templateId);
+      if (builtin && builtin.scope === scope) return builtin.body;
+      const custom = await this.deps.db.get('promptTemplates', templateId);
+      if (custom && custom.ownerId === ownerId && custom.scope === scope) return custom.body;
+    }
+    return defaultPromptTemplateForScope(scope).body;
+  }
+  private async readSubmissionPageBuffer(
+    subId: string,
+    pageNum: number,
+    maxBytes = 12_000_000,
+    signal?: AbortSignal,
+    preferResolution: 'full' | 'preview' = 'full',
+  ): Promise<Buffer> {
+    const { storage } = this.deps;
+    if (preferResolution === 'full') {
+      try {
+        const full = await storage.get(pageKey('submission', subId, pageNum, 'full'), maxBytes, signal);
+        if (full && full.length > 0) return full;
+      } catch (err) {
+        if (!isMissingAssetError(err)) throw err;
+      }
+    }
+    const preview = await storage.get(pageKey('submission', subId, pageNum, 'preview'), maxBytes, signal);
+    if (!preview || preview.length === 0) throw new Error(`原卷第 ${pageNum} 页图片不存在`);
+    return preview;
+  }
+  private async renderReferences(
+    files: Batch['referenceFiles'],
+    preferFull: boolean,
+  ): Promise<PageImage[]> {
+    if (!files.length) return [];
+    const { py, storage } = this.deps;
+    let useFull = preferFull;
+    let fullBytes = 0;
+    let previewBytes = 0;
+    const collected: Array<{ page: number; preview: string; full?: string }> = [];
+    for (const file of files) {
+      const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+      for (const img of rendered.pages) {
+        const page = collected.length + 1;
+        previewBytes += img.preview.length;
+        if (page > 200 || previewBytes > 128_000_000) throw new Error('原卷超出渲染预算');
+        if (useFull) {
+          const candidate = img.full || img.preview;
+          fullBytes += candidate.length;
+          if (page > REFERENCE_FULL_MAX_PAGES || fullBytes > REFERENCE_FULL_MAX_BYTES) {
+            useFull = false;
+            for (const prev of collected) delete prev.full;
+          }
+        }
+        collected.push({
+          page,
+          preview: img.preview,
+          ...(useFull ? { full: img.full || img.preview } : {}),
+        });
+      }
+    }
+    return collected.map((p) => ({
+      page: p.page,
+      data: useFull ? (p.full ?? p.preview) : p.preview,
+    }));
+  }
   private async render(
     files: Submission['sourceFiles'],
     target?: { type: 'submission' | 'paper'; id: string },
+    resolution: 'preview' | 'full' = 'preview',
   ) {
     const { py, storage } = this.deps,
       pages: PageImage[] = [],
@@ -201,16 +316,19 @@ export class Workflow {
         const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
         for (const img of rendered.pages) {
           const page = pages.length + 1;
-          bytes += img.preview.length;
+          const chosen = resolution === 'full' ? img.full || img.preview : img.preview;
+          bytes += chosen.length;
           if (page > 200 || bytes > 128_000_000) throw new Error('原卷超出渲染预算');
           if (target) {
-            for (const resolution of ['preview', 'full'] as const) {
-              const key = pageKey(target.type, target.id, page, resolution);
+            for (const res of ['preview', 'full'] as const) {
+              const raw = img[res];
+              if (!raw) continue;
+              const key = pageKey(target.type, target.id, page, res);
               written.push(key);
-              await storage.put(key, Buffer.from(img[resolution], 'base64'));
+              await storage.put(key, Buffer.from(raw, 'base64'));
             }
           }
-          pages.push({ page, data: img.preview });
+          pages.push({ page, data: chosen });
         }
       }
       return pages;
@@ -219,17 +337,32 @@ export class Workflow {
       throw e;
     }
   }
-  private async gradingInput(sub: Submission, b: Batch, pages: PageImage[]): Promise<GradingInput> {
-    const { db, py, storage } = this.deps,
+  private async gradingInput(
+    sub: Submission,
+    b: Batch,
+    pages: PageImage[],
+    opts?: { instructions?: string; promptTemplateId?: string | null; highRes?: boolean },
+  ): Promise<GradingInput> {
+    const { db, py } = this.deps,
       c = await this.model(b.ownerId, b.providerId);
+    const effectiveTemplateId =
+      opts?.promptTemplateId !== undefined ? opts.promptTemplateId : b.promptTemplateId;
+    const promptBody = await this.resolvePromptBody(b.ownerId, 'grade', effectiveTemplateId);
+    const instructions = [b.instructions?.trim(), opts?.instructions?.trim()].filter(Boolean).join('\n\n');
+    const highRes = opts?.highRes ?? b.highRes;
     return {
       ask: this.client(c),
       pages,
       questions: b.paperId ? await db.list('paperQuestions', { paperId: b.paperId }) : [],
       referenceText: b.referenceText,
-      instructions: b.instructions,
-      references: await this.render(b.referenceFiles),
-      tools: { py, readPage: (n, s) => storage.get(pageKey('submission', sub.id, n, 'full'), 12_000_000, s) },
+      instructions,
+      promptBody,
+      highRes,
+      references: await this.renderReferences(b.referenceFiles, highRes),
+      tools: {
+        py,
+        readPage: (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s),
+      },
     };
   }
   async submissionState(id: string, patch: Partial<Submission>) {
@@ -253,7 +386,7 @@ export class Workflow {
       case 'grade_submission':
         return this.grade(job.id);
       case 'regrade_question':
-        return this.regrade(job.id);
+        return this.regrade(job);
       case 'extract_paper':
         return this.extract(job.id);
       case 'index_vectors':
@@ -269,7 +402,11 @@ export class Workflow {
     let saved: Awaited<ReturnType<typeof recompute>> | undefined;
     try {
       await this.submissionState(id, { status: 'grading', progressText: '正在渲染原卷', error: null });
-      const pages = await this.render(sub.sourceFiles, { type: 'submission', id });
+      const pages = await this.render(
+        sub.sourceFiles,
+        { type: 'submission', id },
+        batch.highRes ? 'full' : 'preview',
+      );
       await this.submissionState(id, { pageCount: pages.length });
       const input = await this.gradingInput(sub, batch, pages);
       const merged = await gradeWindows({
@@ -305,6 +442,7 @@ export class Workflow {
             submissionId: id,
             paperQuestionId: q?.id ?? null,
             orderIndex,
+            regradeOptions: null,
             updatedAt: now(),
           });
           await syncMistake(tx, b.ownerId, result, q);
@@ -325,35 +463,97 @@ export class Workflow {
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
     }
   }
-  private async regrade(id: string) {
+  private async regrade(job: Extract<Job, { type: 'regrade_question' }>) {
+    const { id } = job;
     const { db, storage } = this.deps,
       row = await db.get('questionResults', id);
     if (row?.status !== 'regrading') return;
+    const persistedOpts = row.regradeOptions ?? undefined;
+    const jobRequestId = job.requestId ?? null;
+    const activeRequestId = persistedOpts?.requestId ?? null;
+    // 严格按 (job.requestId ?? null) === (row.regradeOptions?.requestId ?? null) 匹配轮次：
+    // 无 requestId 的旧队列消息只能处理无 requestId 的旧记录，绝不能切入带 requestId 的新一轮重批
+    if (jobRequestId !== activeRequestId) {
+      return;
+    }
     const s = await db.get('submissions', row.submissionId),
       b = s && (await db.get('batches', s.batchId));
     if (!s || !b) return;
     let saved: { result: QuestionResult; oldExportKey: string | null } | undefined;
     try {
       const pageKnown = row.aiMeta !== null;
-      const startPage = pageKnown ? Math.max(1, row.page - 1) : 1;
-      const endPage = pageKnown ? Math.min(s.pageCount, row.page + 1) : s.pageCount;
-      const pages = [];
-      for (let n = startPage; n <= endPage; n++)
-        pages.push({
-          page: n,
-          data: (await storage.get(pageKey('submission', s.id, n, 'preview'))).toString('base64'),
-        });
-      const graded = await regradeSingleQuestion(await this.gradingInput(s, b, pages), {
-        questionNo: row.questionNo,
-        page: row.page,
-        pageKnown,
-        expectedMaxScore: row.maxScore,
-      });
+      // 以数据库持久化的当前轮次参数为权威；仅在未持久化 regradeOptions 时兼容直接传参的单测调用
+      const effectiveInstructions =
+        persistedOpts !== undefined ? persistedOpts.instructions : job.instructions;
+      const effectivePromptTemplateId =
+        persistedOpts !== undefined ? persistedOpts.promptTemplateId : job.promptTemplateId;
+      let cumulativeBytes = 0;
+      const loadPages = async (pageNums: number[], signal?: AbortSignal): Promise<PageImage[]> => {
+        let windowBytes = 0;
+        const loaded: PageImage[] = [];
+        for (const n of pageNums) {
+          signal?.throwIfAborted();
+          const preferFull =
+            windowBytes < REGRADE_WINDOW_FULL_BUDGET_BYTES &&
+            cumulativeBytes < REGRADE_TOTAL_FULL_BUDGET_BYTES;
+          let buf = await this.readSubmissionPageBuffer(
+            s.id,
+            n,
+            12_000_000,
+            signal,
+            preferFull ? 'full' : 'preview',
+          );
+          if (
+            preferFull &&
+            (windowBytes + buf.length > REGRADE_WINDOW_FULL_BUDGET_BYTES ||
+              cumulativeBytes + buf.length > REGRADE_TOTAL_FULL_BUDGET_BYTES)
+          ) {
+            try {
+              const previewBuf = await this.readSubmissionPageBuffer(
+                s.id,
+                n,
+                12_000_000,
+                signal,
+                'preview',
+              );
+              if (previewBuf.length < buf.length) buf = previewBuf;
+            } catch (err) {
+              if (!isMissingAssetError(err)) throw err;
+            }
+          }
+          windowBytes += buf.length;
+          cumulativeBytes += buf.length;
+          loaded.push({ page: n, data: buf.toString('base64') });
+        }
+        return loaded;
+      };
+      const graded = await regradeSingleQuestion(
+        await this.gradingInput(s, b, [], {
+          instructions: effectiveInstructions,
+          promptTemplateId: effectivePromptTemplateId,
+          highRes: true,
+        }),
+        {
+          questionNo: row.questionNo,
+          page: row.page,
+          pageKnown,
+          pageCount: s.pageCount,
+          expectedMaxScore: row.maxScore,
+          loadPages,
+        },
+      );
       saved = await db.transaction(async (tx) => {
         const batch = await tx.lock('batches', b.id);
         const sub = await tx.lock('submissions', s.id),
           live = await tx.lock('questionResults', id);
-        if (!batch || !sub || live?.status !== 'regrading') return;
+        if (
+          !batch ||
+          !sub ||
+          live?.status !== 'regrading' ||
+          (live.regradeOptions?.requestId ?? null) !== activeRequestId
+        ) {
+          return;
+        }
         const q = live.paperQuestionId
           ? await tx.get('paperQuestions', live.paperQuestionId)
           : batch.paperId
@@ -369,6 +569,7 @@ export class Workflow {
           questionNo: live.questionNo,
           paperQuestionId: q?.id ?? null,
           teacherOverridden: false,
+          regradeOptions: null,
           updatedAt: now(),
         });
         await syncMistake(tx, b.ownerId, result, q);
@@ -376,7 +577,7 @@ export class Workflow {
         return { result, oldExportKey };
       });
     } catch (e) {
-      await this.failRegrade(id);
+      await this.failRegrade(id, activeRequestId);
       throw e;
     }
     if (saved) {
@@ -384,7 +585,7 @@ export class Workflow {
       if (saved.oldExportKey) await storage.delete(saved.oldExportKey);
     }
   }
-  async failRegrade(id: string) {
+  async failRegrade(id: string, expectedRequestId: string | null = null) {
     const { db } = this.deps,
       r = await db.get('questionResults', id);
     if (!r) return;
@@ -392,7 +593,15 @@ export class Workflow {
       const s = await tx.lock('submissions', r.submissionId),
         live = await tx.lock('questionResults', id);
       if (!s || live?.status !== 'regrading') return;
-      const result = await tx.put('questionResults', { ...live, status: 'needs_review', updatedAt: now() });
+      if ((live.regradeOptions?.requestId ?? null) !== expectedRequestId) {
+        return;
+      }
+      const result = await tx.put('questionResults', {
+        ...live,
+        status: 'needs_review',
+        regradeOptions: null,
+        updatedAt: now(),
+      });
       const { oldExportKey } = await recompute(tx, s);
       return { batchId: s.batchId, result, oldExportKey };
     });
@@ -409,10 +618,12 @@ export class Workflow {
       await this.paperState(id, { status: 'extracting', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(p.sourceFiles, { type: 'paper', id });
       await this.paperState(id, { pageCount: pages.length });
+      const promptBody = await this.resolvePromptBody(p.ownerId, 'extract_paper', p.promptTemplateId);
       const rows = await extractPaper({
         ask: this.client(await this.model(p.ownerId, null, 'paper')),
         pages,
         references: await this.render(p.answerFiles),
+        promptBody,
         progress: async (progressText) => {
           await this.paperState(id, { progressText });
         },

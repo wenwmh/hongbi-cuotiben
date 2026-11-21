@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { PaperQuestion } from '@hongbi/schema';
+import type { PaperDetail, PaperQuestion } from '@hongbi/schema';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import {
   ArrowLeft,
@@ -25,8 +25,15 @@ import {
   X,
   ChevronDown,
   PanelLeft,
+  BookOpenText,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  DEFAULT_EXTRACT_PROMPT_ID,
+  filterTemplatesForOwner,
+  resolveEffectiveDefaultPromptId,
+} from '@/lib/prompts';
 import { usePaperEvents } from '@/lib/sse';
 import { formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
 import { PageViewer } from '@/components/PageViewer';
@@ -586,14 +593,51 @@ export function PaperEditorPage() {
   const [metaTitle, setMetaTitle] = useState('');
   const [metaSubject, setMetaSubject] = useState('');
 
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const paperQuery = useQuery({
     queryKey: ['paper', paperId],
     queryFn: () => api.getPaper(paperId!),
     enabled: Boolean(paperId),
   });
+  const extractTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates', 'extract_paper'],
+    queryFn: () => api.listPromptTemplates('extract_paper'),
+  });
 
   const paper = paperQuery.data;
   const questions = paper?.questions ?? [];
+  const extractTemplates = extractTemplatesQuery.data ?? [];
+  const extractTemplatesLoadState = extractTemplatesQuery.isLoading
+    ? 'loading'
+    : extractTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const usableExtractTemplates = useMemo(
+    () => filterTemplatesForOwner(extractTemplates, paper?.ownerId),
+    [extractTemplates, paper?.ownerId],
+  );
+  const effectiveDefaultExtractId = useMemo(
+    () =>
+      resolveEffectiveDefaultPromptId(
+        'extract_paper',
+        paper && meQuery.data && paper.ownerId === meQuery.data.id ? meQuery.data.prefs : undefined,
+        usableExtractTemplates,
+      ),
+    [paper, meQuery.data, usableExtractTemplates],
+  );
+  const extractPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        usableExtractTemplates,
+        'extract_paper',
+        effectiveDefaultExtractId,
+        undefined,
+        paper?.promptTemplateId,
+        extractTemplatesLoadState,
+      ),
+    [usableExtractTemplates, effectiveDefaultExtractId, paper?.promptTemplateId, extractTemplatesLoadState],
+  );
+  const currentPaperTemplateId = paper?.promptTemplateId ?? DEFAULT_EXTRACT_PROMPT_ID;
 
   useEffect(() => {
     if (!questions.length) return;
@@ -608,6 +652,17 @@ export function PaperEditorPage() {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push('试卷信息已更新', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const updateTemplateMutation = useMutation({
+    mutationFn: (promptTemplateId: string) =>
+      api.updatePaper(paperId!, { promptTemplateId: promptTemplateId || null }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      push('提取口径模板已保存，点击「重新提取」即可按新模板重新转录', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -652,7 +707,11 @@ export function PaperEditorPage() {
 
   const retryMutation = useMutation({
     mutationFn: () => api.runPaper(paperId!),
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      // 立即将缓存切入 queued 态，避免 GET 刷新或 SSE 延迟期间提取模板下拉框提前解锁
+      queryClient.setQueryData<PaperDetail | undefined>(['paper', paperId], (prev) =>
+        prev ? { ...prev, ...updated, status: updated?.status ?? 'queued' } : prev,
+      );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       push('已重新启动整卷 LaTeX 提取', 'success');
     },
@@ -760,6 +819,35 @@ export function PaperEditorPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <BookOpenText className="hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
+            <Select
+              aria-label="试卷提取口径模板"
+              size="sm"
+              value={currentPaperTemplateId}
+              options={extractPromptOptions}
+              disabled={
+                updateTemplateMutation.isPending ||
+                retryMutation.isPending ||
+                ['queued', 'extracting'].includes(paper.status)
+              }
+              onValueChange={(val) => {
+                if (val === currentPaperTemplateId) return;
+                updateTemplateMutation.mutate(val);
+              }}
+              className="w-44"
+            />
+            {extractTemplatesQuery.isError && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-[11px] text-[var(--verdict-wrong)]"
+                onClick={() => void extractTemplatesQuery.refetch()}
+              >
+                重试
+              </Button>
+            )}
+          </div>
           {paper.status === 'done' && (
             <>
               <Button
@@ -836,7 +924,9 @@ export function PaperEditorPage() {
             <Button
               size="sm"
               variant="ghost"
-              title="重新提取整卷"
+              title="按当前提取模板重新提取整卷"
+              aria-label="重新提取整卷"
+              disabled={updateTemplateMutation.isPending}
               loading={retryMutation.isPending}
               onClick={() => retryMutation.mutate()}
             >
@@ -854,7 +944,12 @@ export function PaperEditorPage() {
               <AlertCircle className="h-8 w-8 text-[var(--verdict-wrong)]" />
               <p className="text-sm font-semibold text-[var(--ink-primary)]">试卷提取失败</p>
               <p className="max-w-md text-xs text-[var(--verdict-wrong)]">{paper.error || '未知错误'}</p>
-              <Button variant="primary" loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
+              <Button
+                variant="primary"
+                disabled={updateTemplateMutation.isPending}
+                loading={retryMutation.isPending}
+                onClick={() => retryMutation.mutate()}
+              >
                 <RotateCw className="h-3.5 w-3.5" />
                 重新提取
               </Button>

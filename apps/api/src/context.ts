@@ -28,6 +28,15 @@ export function exists<T>(v: T | undefined): T {
 export const requireState = (ok: boolean, msg: string) => {
   if (!ok) throw new HttpError(409, msg);
 };
+export function parseOptionalBody<T>(req: FastifyRequest, schema: z.ZodType<T>): T {
+  const hasJsonContentType = Boolean(
+    req.headers['content-type'] && /\bjson\b/i.test(String(req.headers['content-type'])),
+  );
+  if (req.body === undefined && !hasJsonContentType) {
+    return schema.parse({});
+  }
+  return schema.parse(req.body);
+}
 export const prefix = '/api/v2',
   one = z.object({ id });
 export type Actor = Entities['users'];

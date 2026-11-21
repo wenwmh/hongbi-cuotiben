@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
-import { paperMarkdown, paperTex, prepareQuestion } from '@hongbi/pi-grader';
+import { isBuiltinPromptId, paperMarkdown, paperTex, prepareQuestion } from '@hongbi/pi-grader';
 import {
   createPaper,
   id,
   mergePaperQuestionsInput,
   normalizeQuestionNo,
-  paper,
+  paperPatch,
   questionFields,
   questionInput,
   splitPaperQuestionInput,
@@ -16,6 +16,11 @@ import { byOrder, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { bad, exists, one, prefix, requireState } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
+import {
+  lockAndValidatePromptTemplateId,
+  validatePromptTemplateId,
+  withLockedDefaultPrompt,
+} from './prompts.js';
 import { search, searchBody } from './search.js';
 export function paperRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi } = ctx,
@@ -32,31 +37,59 @@ export function paperRoutes(ctx: Context) {
   });
   app.post(prefix + '/papers', { schema: { body: createPaper } }, async (req, reply) => {
     const a = await teacher(req);
+    const { title, subject, promptTemplateId } = req.body;
+    if (promptTemplateId !== undefined && promptTemplateId !== null) {
+      await validatePromptTemplateId(db, a.id, 'extract_paper', promptTemplateId);
+    }
     limitAi(a.id);
     const pid = randomUUID(),
-      at = now(),
-      { title, subject } = req.body;
+      at = now();
     const files = await saveUploads(
       storage,
       [...req.body.sourceFiles, ...req.body.answerFiles],
       'originals/paper/' + pid,
     );
     const n = req.body.sourceFiles.length;
-    const p = await db
-      .put('papers', {
-        id: pid,
-        ownerId: a.id,
-        title,
-        subject,
-        sourceFiles: files.slice(0, n),
-        answerFiles: files.slice(n),
-        createdAt: at,
-        updatedAt: at,
-      })
-      .catch(async (e) => {
-        await removeFiles(storage, files);
-        throw e;
-      });
+    const persistPaper =
+      promptTemplateId !== undefined
+        ? db.transaction(async (tx) => {
+            if (promptTemplateId !== null) {
+              await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', promptTemplateId);
+            }
+            return tx.put('papers', {
+              id: pid,
+              ownerId: a.id,
+              title,
+              subject,
+              promptTemplateId,
+              sourceFiles: files.slice(0, n),
+              answerFiles: files.slice(n),
+              createdAt: at,
+              updatedAt: at,
+            });
+          })
+        : withLockedDefaultPrompt(
+            db,
+            a.id,
+            'extract_paper',
+            a.prefs.defaultExtractPromptId,
+            async (tx, resolvedPromptTemplateId) =>
+              tx.put('papers', {
+                id: pid,
+                ownerId: a.id,
+                title,
+                subject,
+                promptTemplateId: resolvedPromptTemplateId,
+                sourceFiles: files.slice(0, n),
+                answerFiles: files.slice(n),
+                createdAt: at,
+                updatedAt: at,
+              }),
+          );
+    const p = await persistPaper.catch(async (e) => {
+      await removeFiles(storage, files);
+      throw e;
+    });
     await workflow.paperEvent(p);
     await enqueue({ type: 'extract_paper', id: pid });
     return reply.code(201).send(p);
@@ -83,16 +116,32 @@ export function paperRoutes(ctx: Context) {
     {
       schema: {
         params: one,
-        body: paper
-          .pick({ title: true })
-          .partial()
-          .extend({ subject: z.string().max(200).optional() }),
+        body: paperPatch,
       },
     },
     async (req) => {
-      const p = await read(await teacher(req), req.params.id);
+      const a = await teacher(req);
+      const p = await read(a, req.params.id);
       return db.transaction(async (tx) => {
+        if (req.body.promptTemplateId && !isBuiltinPromptId(req.body.promptTemplateId)) {
+          await tx.lock('promptTemplates', req.body.promptTemplateId);
+        }
         const live = exists(await tx.lock('papers', p.id));
+        own(a, live.ownerId);
+        if (
+          req.body.promptTemplateId !== undefined &&
+          req.body.promptTemplateId !== live.promptTemplateId
+        ) {
+          requireState(!['queued', 'extracting'].includes(live.status), '试卷提取进行中，暂不可切换提取模板');
+        }
+        if (req.body.promptTemplateId) {
+          await lockAndValidatePromptTemplateId(
+            tx,
+            live.ownerId,
+            'extract_paper',
+            req.body.promptTemplateId,
+          );
+        }
         const qs = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         return tx.put('papers', {
           ...live,

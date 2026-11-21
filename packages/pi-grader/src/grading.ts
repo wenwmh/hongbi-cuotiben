@@ -3,11 +3,13 @@ import type { PaperQuestion, QuestionResult } from '@hongbi/schema';
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { deadline } from './client.js';
 import type { AskModel, PageImage } from './client.js';
+import { composeGradingPrompt } from './prompts.js';
 
 export interface EngineInput {
   ask: AskModel;
   pages: PageImage[];
   references?: PageImage[];
+  promptBody?: string;
   signal?: AbortSignal;
   progress?: (text: string) => Promise<void>;
 }
@@ -16,16 +18,35 @@ export interface GradingInput extends EngineInput {
   questions?: Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'>[];
   referenceText?: string;
   instructions?: string;
+  highRes?: boolean;
   tools?: ToolContext;
 }
 
-export function windows<T>(pages: readonly T[]): T[][] {
+export interface WindowOptions {
+  highRes?: boolean;
+  maxSingle?: number;
+  windowSize?: number;
+  stride?: number;
+}
+
+const isPositiveInt = (n: number) => Number.isInteger(n) && n >= 1;
+
+export function windows<T>(pages: readonly T[], opts?: WindowOptions): T[][] {
   if (!pages.length || pages.length > 200) throw new Error('原卷页数不合法');
-  if (pages.length <= 8) return [[...pages]];
+  const maxSingle = opts?.maxSingle ?? (opts?.highRes ? 4 : 8);
+  const windowSize = opts?.windowSize ?? (opts?.highRes ? 4 : 6);
+  const stride = opts?.stride ?? (opts?.highRes ? 3 : 5);
+  if (!isPositiveInt(maxSingle) || !isPositiveInt(windowSize) || !isPositiveInt(stride)) {
+    throw new Error('滑窗参数必须为正整数');
+  }
+  if (stride > windowSize) {
+    throw new Error('滑窗步长不得大于窗口大小');
+  }
+  if (pages.length <= maxSingle) return [[...pages]];
   const result: T[][] = [];
-  for (let i = 0; i < pages.length; i += 5) {
-    result.push(pages.slice(i, i + 6));
-    if (i + 6 >= pages.length) break;
+  for (let i = 0; i < pages.length; i += stride) {
+    result.push(pages.slice(i, i + windowSize));
+    if (i + windowSize >= pages.length) break;
   }
   return result;
 }
@@ -80,24 +101,15 @@ async function gradeWindow(
     answerLatex,
     analysisLatex,
   }));
-  const maxScoreRule =
-    only && expectedMaxScore !== undefined
-      ? `本题已设定满分为 ${expectedMaxScore} 分，返回结果中的 max_score 必须严格等于 ${expectedMaxScore} 且 score 不得超过 ${expectedMaxScore}。`
-      : '';
-  const prompt = [
-    only
-      ? scanning
-        ? `只查找并重批第 ${only} 题；如果当前页段中未出现该题，请返回空数组 {"results":[]}，切勿批改其他题。`
-        : `只重批第 ${only} 题，提交该题的批改结果。`
-      : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
-    maxScoreRule,
-    '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
-    '遇到模糊小字可按需调用 crop_and_zoom（如需放大多个区域，请尽量在同一轮并行发起多次调用）；复杂公式或计算可调用 verify_math / run_python_math 核验。',
-    '错题、空白、部分分或存疑题请尽量在 wrong_excerpt_latex 摘录原题题干 LaTeX。page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标。',
-    JSON.stringify({ standards, instructions: input.instructions, referenceText: input.referenceText }),
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const prompt = composeGradingPrompt({
+    templateBody: input.promptBody,
+    instructions: input.instructions,
+    standards,
+    referenceText: input.referenceText,
+    only,
+    scanning,
+    expectedMaxScore,
+  });
 
   const allowedPages = pages.map((p) => p.page);
   const allowedSet = new Set(allowedPages);
@@ -180,7 +192,7 @@ export type GradedQuestion = Awaited<ReturnType<typeof gradeWindow>>['rows'][num
 export async function gradeWindows(input: GradingInput) {
   const unique = new Map<string, GradedQuestion>();
   const windowMetas: NonNullable<QuestionResult['aiMeta']>[] = [];
-  for (const pages of windows(input.pages)) {
+  for (const pages of windows(input.pages, { highRes: input.highRes })) {
     const signal = deadline(input.signal);
     signal.throwIfAborted();
     const { rows, meta } = await gradeWindow(input, pages, signal);
@@ -331,10 +343,16 @@ export async function gradeSubmission(input: GradingInput) {
   return reconcileGrades(await gradeWindows(input), input.questions);
 }
 
-export async function regradeSingleQuestion(
-  input: GradingInput,
-  target: { questionNo: string; page: number; pageKnown?: boolean; expectedMaxScore?: number },
-) {
+export interface RegradeTarget {
+  questionNo: string;
+  page: number;
+  pageKnown?: boolean;
+  pageCount?: number;
+  expectedMaxScore?: number;
+  loadPages?: (pageNums: number[], signal?: AbortSignal) => Promise<PageImage[]>;
+}
+
+export async function regradeSingleQuestion(input: GradingInput, target: RegradeTarget) {
   const targetKey = normalizeQuestionNo(target.questionNo);
   const targetBare = stripQuestionDecor(target.questionNo);
   const standard = matchStandard(target.questionNo, input.questions);
@@ -357,7 +375,31 @@ export async function regradeSingleQuestion(
       : undefined);
 
   if (target.pageKnown === false) {
-    for (const chunk of windows(input.pages)) {
+    if (target.loadPages) {
+      const allPageNums =
+        target.pageCount !== undefined
+          ? Array.from({ length: target.pageCount }, (_, i) => i + 1)
+          : input.pages.map((p) => p.page);
+      for (const pageNums of windows(allPageNums, { highRes: input.highRes })) {
+        const signal = deadline(input.signal);
+        signal.throwIfAborted();
+        const chunk = await target.loadPages(pageNums, signal);
+        if (!chunk.length) continue;
+        const { rows } = await gradeWindow(
+          input,
+          chunk,
+          signal,
+          target.questionNo,
+          true,
+          effectiveStandard?.maxScore,
+        );
+        const hit = pickTarget(rows);
+        if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
+      }
+      throw new Error('模型未在原卷中找到对应题号');
+    }
+
+    for (const chunk of windows(input.pages, { highRes: input.highRes })) {
       const signal = deadline(input.signal);
       signal.throwIfAborted();
       const { rows } = await gradeWindow(input, chunk, signal, target.questionNo, true, effectiveStandard?.maxScore);
@@ -367,9 +409,21 @@ export async function regradeSingleQuestion(
     throw new Error('模型未在原卷中找到对应题号');
   }
 
-  const pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
-  if (!pages.length) throw new Error('原卷页不存在');
   const signal = deadline(input.signal);
+  signal.throwIfAborted();
+  let pages: PageImage[];
+  if (target.loadPages && input.pages.length === 0) {
+    const maxPage = target.pageCount ?? Math.max(target.page, 1);
+    const startPage = Math.max(1, target.page - 1);
+    const endPage = Math.min(maxPage, target.page + 1);
+    const pageNums: number[] = [];
+    for (let n = startPage; n <= endPage; n++) pageNums.push(n);
+    if (!pageNums.length) throw new Error('原卷页不存在');
+    pages = await target.loadPages(pageNums, signal);
+  } else {
+    pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
+  }
+  if (!pages.length) throw new Error('原卷页不存在');
   const { rows } = await gradeWindow(input, pages, signal, target.questionNo, false, effectiveStandard?.maxScore);
   const hit = pickTarget(rows);
   if (!hit) throw new Error('模型重批未返回目标题号');

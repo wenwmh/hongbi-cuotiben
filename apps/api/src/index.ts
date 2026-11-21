@@ -33,6 +33,11 @@ import type { ApiOptions, Context } from './context.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
+import {
+  lockAndValidatePromptTemplateId,
+  lockPromptTemplateIds,
+  promptRoutes,
+} from './prompts.js';
 const sessionCookie = 'hongbi_session',
   sessionSeconds = 7 * 86400;
 const address = async (raw: string, admin: boolean) => {
@@ -166,13 +171,36 @@ export async function buildApi(opts: ApiOptions) {
     }
     return user.parse(
       await db.transaction(async (r) => {
+        await lockPromptTemplateIds(r, [
+          req.body.defaultGradePromptId,
+          req.body.defaultExtractPromptId,
+        ]);
+        if (req.body.defaultGradePromptId) {
+          await lockAndValidatePromptTemplateId(r, a.id, 'grade', req.body.defaultGradePromptId);
+        }
+        if (req.body.defaultExtractPromptId) {
+          await lockAndValidatePromptTemplateId(
+            r,
+            a.id,
+            'extract_paper',
+            req.body.defaultExtractPromptId,
+          );
+        }
         const live = exists(await r.lock('users', a.id));
         const nextPrefs: Record<string, unknown> = {
           ...live.prefs,
           ...(req.body.locale !== undefined ? { locale: req.body.locale } : {}),
           ...(req.body.embeddingMode !== undefined ? { embeddingMode: req.body.embeddingMode } : {}),
+          ...(req.body.defaultHighRes !== undefined ? { defaultHighRes: req.body.defaultHighRes } : {}),
         };
-        for (const key of ['providerId', 'paperProviderId', 'helperProviderId', 'embeddingProviderId'] as const) {
+        for (const key of [
+          'providerId',
+          'paperProviderId',
+          'helperProviderId',
+          'embeddingProviderId',
+          'defaultGradePromptId',
+          'defaultExtractPromptId',
+        ] as const) {
           const val = req.body[key];
           if (val === null) delete nextPrefs[key];
           else if (val !== undefined) nextPrefs[key] = val;
@@ -429,7 +457,7 @@ export async function buildApi(opts: ApiOptions) {
           await workflow.submissionState(job.id, { status: 'failed', error: '队列不可用，请重试' });
         if (job.type === 'extract_paper')
           await workflow.paperState(job.id, { status: 'failed', error: '队列不可用，请重试' });
-        if (job.type === 'regrade_question') await workflow.failRegrade(job.id);
+        if (job.type === 'regrade_question') await workflow.failRegrade(job.id, job.requestId ?? null);
         throw new HttpError(503, '队列不可用，请重试');
       }
     },
@@ -508,6 +536,7 @@ export async function buildApi(opts: ApiOptions) {
       });
     },
   );
+  promptRoutes(ctx);
   paperRoutes(ctx);
   gradingRoutes(ctx);
   mistakeRoutes(ctx);

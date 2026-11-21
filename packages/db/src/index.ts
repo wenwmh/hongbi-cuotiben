@@ -69,10 +69,17 @@ export class PgRepositories implements Repositories {
   }
   async list<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const kv = Object.entries(filter).filter(([, v]) => v !== undefined);
-    const where = kv.map(([key], i) => `${column(k, key)} IS NOT DISTINCT FROM $${i + 1}`).join(' AND ');
+    const params: unknown[] = [];
+    const clauses = kv.map(([key, v]) => {
+      const col = column(k, key);
+      if (v === null) return `${col} IS NULL`;
+      params.push(encode(v));
+      return `${col} = $${params.length}`;
+    });
+    const where = clauses.join(' AND ');
     const { rows } = await this.query(
       `SELECT * FROM ${table(k)} ${where ? 'WHERE ' + where : ''} ORDER BY id`,
-      kv.map(([, v]) => encode(v)),
+      params,
     );
     return rows.map((row) => parse(k, row));
   }

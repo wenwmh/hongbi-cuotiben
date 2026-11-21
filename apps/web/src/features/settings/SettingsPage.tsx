@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Provider, User } from '@hongbi/schema';
+import type { PromptScope, Provider, User } from '@hongbi/schema';
 import { newUser } from '@hongbi/schema';
 import {
   Plus,
@@ -17,6 +17,11 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  resolveEffectiveDefaultPromptId,
+  type PromptLoadState,
+} from '@/lib/prompts';
 import { formatDateTime, formatUsd } from '@/lib/format';
 import {
   Badge,
@@ -32,6 +37,7 @@ import {
 import { Checkbox } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
+import { PromptTemplatesSection } from './PromptTemplatesSection';
 
 interface ProviderPreset {
   id: string;
@@ -186,6 +192,11 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     queryFn: api.listProviders,
     enabled: mode === 'settings',
   });
+  const promptTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates'],
+    queryFn: () => api.listPromptTemplates(),
+    enabled: mode === 'settings',
+  });
   const usersQuery = useQuery({
     queryKey: ['admin', 'users'],
     queryFn: api.listUsers,
@@ -223,6 +234,51 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const usableProviders = useMemo(
     () => (providersQuery.data ?? []).filter((p) => !me || p.ownerId === me.id || p.shared),
     [providersQuery.data, me],
+  );
+  const gradeTemplates = useMemo(
+    () => (promptTemplatesQuery.data ?? []).filter((t) => t.scope === 'grade'),
+    [promptTemplatesQuery.data],
+  );
+  const extractTemplates = useMemo(
+    () => (promptTemplatesQuery.data ?? []).filter((t) => t.scope === 'extract_paper'),
+    [promptTemplatesQuery.data],
+  );
+  const effectiveGradePromptId = useMemo(
+    () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
+    [me?.prefs, gradeTemplates],
+  );
+  const effectiveExtractPromptId = useMemo(
+    () => resolveEffectiveDefaultPromptId('extract_paper', me?.prefs, extractTemplates),
+    [me?.prefs, extractTemplates],
+  );
+  const promptTemplatesLoadState: PromptLoadState = promptTemplatesQuery.isLoading
+    ? 'loading'
+    : promptTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const gradePromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        gradeTemplates,
+        'grade',
+        effectiveGradePromptId,
+        undefined,
+        effectiveGradePromptId,
+        promptTemplatesLoadState,
+      ),
+    [gradeTemplates, effectiveGradePromptId, promptTemplatesLoadState],
+  );
+  const extractPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        extractTemplates,
+        'extract_paper',
+        effectiveExtractPromptId,
+        undefined,
+        effectiveExtractPromptId,
+        promptTemplatesLoadState,
+      ),
+    [extractTemplates, effectiveExtractPromptId, promptTemplatesLoadState],
   );
 
   const openCreateProvider = () => {
@@ -333,10 +389,18 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
     onSuccess: (updated) => {
       queryClient.setQueryData(['me'], updated);
-      push('个人模型与检索偏好已保存', 'success');
+      push('个人模型与阅卷偏好已保存', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
+
+  const handleSetDefaultPrompt = (scope: PromptScope, templateId: string) => {
+    updatePrefsMutation.mutate(
+      scope === 'grade'
+        ? { defaultGradePromptId: templateId }
+        : { defaultExtractPromptId: templateId },
+    );
+  };
 
   const changePasswordMutation = useMutation({
     mutationFn: () => api.updatePassword({ oldPassword, newPassword: nextSelfPassword }),
@@ -743,6 +807,75 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </div>
           </Card>
         </div>
+
+        {/* 默认批改口径、试卷提取模板与 2400px 高清直批偏好 */}
+        <Card className="p-5 space-y-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+              默认批改口径与高清读图偏好
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+              新建阅卷任务、快速整卷直批与提取新试卷时将自动预选下方默认模板与高清设置
+            </p>
+          </div>
+          <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-3">
+            <Field label="默认批改模板">
+              <Select
+                aria-label="默认批改模板"
+                value={effectiveGradePromptId}
+                options={gradePromptOptions}
+                onValueChange={(val) => updatePrefsMutation.mutate({ defaultGradePromptId: val || null })}
+                disabled={updatePrefsMutation.isPending}
+              />
+            </Field>
+            <Field label="默认试卷提取模板">
+              <Select
+                aria-label="默认试卷提取模板"
+                value={effectiveExtractPromptId}
+                options={extractPromptOptions}
+                onValueChange={(val) => updatePrefsMutation.mutate({ defaultExtractPromptId: val || null })}
+                disabled={updatePrefsMutation.isPending}
+              />
+            </Field>
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+              <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+                <Checkbox
+                  aria-label="默认开启 2400px 高清原图直批"
+                  checked={Boolean(me?.prefs.defaultHighRes)}
+                  disabled={updatePrefsMutation.isPending}
+                  onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
+                  className="mt-0.5"
+                />
+                <span className="space-y-0.5">
+                  <span className="block font-medium">默认开启 2400px 高清原图直批</span>
+                  <span className="block text-[11px] text-[var(--ink-muted)]">
+                    复杂读图与大考卷推荐，每窗 4 页更精细
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+          {promptTemplatesQuery.isError && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--verdict-wrong)]/30 bg-[var(--verdict-wrong-bg)] px-3 py-1.5 text-[11px] text-[var(--verdict-wrong)]">
+              <span>自定义模板列表加载失败，已保留当前默认配置占位，请重试加载完整列表。</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void promptTemplatesQuery.refetch()}
+                className="h-6 px-2 text-[11px]"
+              >
+                重试
+              </Button>
+            </div>
+          )}
+        </Card>
+
+        {/* Prompt 模板库（系统预设 + 个人自定义模板 + 实时预览合成） */}
+        <PromptTemplatesSection
+          me={me}
+          onSetDefault={handleSetDefaultPrompt}
+          prefsPending={updatePrefsMutation.isPending}
+        />
 
         {providersQuery.isLoading ? (
           <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
+import { isBuiltinPromptId } from '@hongbi/pi-grader';
 import {
+  batchPatch,
   createBatch,
   createQuestionResult,
   createSubmission,
@@ -10,6 +12,7 @@ import {
   normalizeQuestionNo,
   promotePaperInput,
   publishPatch,
+  regradeInput,
   resultPatch,
   splitResultInput,
   z,
@@ -17,7 +20,12 @@ import {
 import type { Mistake, QuestionResult, Submission } from '@hongbi/schema';
 import { byOrder, linkPaper, now, promoteBatchPaper, recompute, syncMistake } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { HttpError, bad, deny, exists, one, prefix, requireState } from './context.js';
+import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState } from './context.js';
+import {
+  lockAndValidatePromptTemplateId,
+  validatePromptTemplateId,
+  withLockedDefaultPrompt,
+} from './prompts.js';
 
 interface UndoSnapshot {
   token: string;
@@ -76,18 +84,96 @@ export function gradingRoutes(ctx: Context) {
   app.post(prefix + '/batches', { schema: { body: createBatch } }, async (req, reply) => {
     const a = await teacher(req),
       bid = randomUUID(),
-      { classId, paperId, providerId } = req.body;
+      { classId, paperId, providerId, promptTemplateId, highRes } = req.body;
     if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
     if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
     if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
+    if (promptTemplateId !== undefined && promptTemplateId !== null) {
+      await validatePromptTemplateId(db, a.id, 'grade', promptTemplateId);
+    }
     const files = await saveUploads(storage, req.body.referenceFiles, 'originals/batch/' + bid);
-    const b = await db
-      .put('batches', { ...req.body, id: bid, ownerId: a.id, referenceFiles: files, createdAt: now() })
-      .catch(async (e) => {
-        await removeFiles(storage, files);
-        throw e;
-      });
+    // 严格遵守全局拓扑锁序：promptTemplates → batches → papers → classes → users
+    // 在锁 users 或执行带 paper_id 外键的 INSERT batches 之前，先锁被引用试卷并复核归属，杜绝与 DELETE 提取模板产生 AB-BA 死锁
+    const lockBatchRefs = async (tx: typeof db) => {
+      if (paperId) {
+        const livePaper = exists(await tx.lock('papers', paperId));
+        if (livePaper.ownerId !== a.id) deny();
+      }
+      if (classId) {
+        const liveClass = exists(await tx.lock('classes', classId));
+        if (liveClass.ownerId !== a.id) deny();
+      }
+    };
+    const persistBatch =
+      promptTemplateId !== undefined
+        ? db.transaction(async (tx) => {
+            if (promptTemplateId !== null) {
+              await lockAndValidatePromptTemplateId(tx, a.id, 'grade', promptTemplateId);
+            }
+            await lockBatchRefs(tx);
+            const resolvedHighRes =
+              highRes !== undefined
+                ? highRes
+                : ((await tx.get('users', a.id))?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+            return tx.put('batches', {
+              ...req.body,
+              id: bid,
+              ownerId: a.id,
+              promptTemplateId,
+              highRes: resolvedHighRes,
+              referenceFiles: files,
+              createdAt: now(),
+            });
+          })
+        : withLockedDefaultPrompt(
+            db,
+            a.id,
+            'grade',
+            a.prefs.defaultGradePromptId,
+            async (tx, resolvedPromptTemplateId, liveUser) => {
+              const resolvedHighRes =
+                highRes !== undefined
+                  ? highRes
+                  : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+              return tx.put('batches', {
+                ...req.body,
+                id: bid,
+                ownerId: a.id,
+                promptTemplateId: resolvedPromptTemplateId,
+                highRes: resolvedHighRes,
+                referenceFiles: files,
+                createdAt: now(),
+              });
+            },
+            lockBatchRefs,
+          );
+    const b = await persistBatch.catch(async (e) => {
+      await removeFiles(storage, files);
+      throw e;
+    });
     return reply.code(201).send(b);
+  });
+  app.patch(prefix + '/batches/:id', { schema: { params: one, body: batchPatch } }, async (req) => {
+    const a = await teacher(req);
+    const b = await readBatch(a, req.params.id);
+    return db.transaction(async (tx) => {
+      if (req.body.promptTemplateId && !isBuiltinPromptId(req.body.promptTemplateId)) {
+        await tx.lock('promptTemplates', req.body.promptTemplateId);
+      }
+      const live = exists(await tx.lock('batches', b.id));
+      own(a, live.ownerId);
+      if (req.body.promptTemplateId) {
+        await lockAndValidatePromptTemplateId(tx, live.ownerId, 'grade', req.body.promptTemplateId);
+      }
+      return tx.put('batches', {
+        ...live,
+        ...(req.body.promptTemplateId !== undefined
+          ? { promptTemplateId: req.body.promptTemplateId }
+          : {}),
+        ...(req.body.highRes !== undefined ? { highRes: req.body.highRes } : {}),
+        ...(req.body.instructions !== undefined ? { instructions: req.body.instructions } : {}),
+      });
+    });
   });
   app.get(prefix + '/batches/:id', { schema: { params: one } }, async (req) => {
     const b = await readBatch(await teacher(req), req.params.id),
@@ -582,16 +668,45 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       r = exists(await db.get('questionResults', req.params.resultId)),
       { b } = await readSub(a, r.submissionId);
+    const body = parseOptionalBody(req, regradeInput);
+    if (body.promptTemplateId) {
+      await validatePromptTemplateId(db, b.ownerId, 'grade', body.promptTemplateId);
+    }
     limitAi(a.id);
+    const requestId = randomUUID();
+    const nextRegradeOptions = {
+      requestId,
+      ...(body.instructions !== undefined ? { instructions: body.instructions } : {}),
+      ...(body.promptTemplateId !== undefined ? { promptTemplateId: body.promptTemplateId } : {}),
+    };
     const row = await db.transaction(async (tx) => {
+      if (body.promptTemplateId && !isBuiltinPromptId(body.promptTemplateId)) {
+        await tx.lock('promptTemplates', body.promptTemplateId);
+      }
       const sub = exists(await tx.lock('submissions', r.submissionId)),
         live = exists(await tx.lock('questionResults', r.id));
+      const liveBatch = exists(await tx.get('batches', sub.batchId));
+      own(a, liveBatch.ownerId);
+      if (body.promptTemplateId) {
+        await lockAndValidatePromptTemplateId(tx, liveBatch.ownerId, 'grade', body.promptTemplateId);
+      }
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
-      return tx.put('questionResults', { ...live, status: 'regrading', updatedAt: now() });
+      return tx.put('questionResults', {
+        ...live,
+        status: 'regrading',
+        regradeOptions: nextRegradeOptions,
+        updatedAt: now(),
+      });
     });
     invalidateUndoForResult(r.id);
     await workflow.resultEvent(b.id, row);
-    await enqueue({ type: 'regrade_question', id: r.id });
+    await enqueue({
+      type: 'regrade_question',
+      id: r.id,
+      requestId,
+      ...(body.instructions !== undefined ? { instructions: body.instructions } : {}),
+      ...(body.promptTemplateId !== undefined ? { promptTemplateId: body.promptTemplateId } : {}),
+    });
     return reply.code(202).send(row);
   });
   app.post(
@@ -622,6 +737,7 @@ export function gradingRoutes(ctx: Context) {
                 ? 'wrong'
                 : 'partial');
         const status = autoRegrade ? 'regrading' : verdict === 'review' ? 'needs_review' : 'ok';
+        const autoRegradeRequestId = autoRegrade ? randomUUID() : undefined;
         const row = await tx.put('questionResults', {
           id: randomUUID(),
           submissionId: sub.id,
@@ -639,15 +755,22 @@ export function gradingRoutes(ctx: Context) {
           wrongExcerptLatex: null,
           teacherOverridden: !autoRegrade,
           aiMeta: null,
+          regradeOptions: autoRegradeRequestId ? { requestId: autoRegradeRequestId } : null,
           updatedAt: now(),
         });
         await syncMistake(tx, b.ownerId, row, matchedQ);
         const { oldExportKey } = await recompute(tx, sub);
-        return { row, oldExportKey };
+        return { row, oldExportKey, requestId: autoRegradeRequestId };
       });
       await workflow.resultEvent(b.id, saved.row);
       try {
-        if (req.body.autoRegrade) await enqueue({ type: 'regrade_question', id: saved.row.id });
+        if (req.body.autoRegrade) {
+          await enqueue({
+            type: 'regrade_question',
+            id: saved.row.id,
+            ...(saved.requestId ? { requestId: saved.requestId } : {}),
+          });
+        }
       } finally {
         if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
       }
@@ -703,6 +826,7 @@ export function gradingRoutes(ctx: Context) {
                     ? 'wrong'
                     : 'partial');
           const status = autoRegrade ? 'regrading' : verdict === 'review' || score === null ? 'needs_review' : 'ok';
+          const partRequestId = autoRegrade ? randomUUID() : undefined;
           const row = await tx.put('questionResults', {
             id: isFirst ? live.id : randomUUID(),
             submissionId: sub.id,
@@ -720,6 +844,7 @@ export function gradingRoutes(ctx: Context) {
             wrongExcerptLatex: isFirst ? live.wrongExcerptLatex : null,
             teacherOverridden: !autoRegrade,
             aiMeta: isFirst ? live.aiMeta : null,
+            regradeOptions: partRequestId ? { requestId: partRequestId } : null,
             updatedAt: now(),
           });
           await syncMistake(tx, b.ownerId, row, matchedQ);
@@ -734,10 +859,17 @@ export function gradingRoutes(ctx: Context) {
       if (req.body.autoRegrade) {
         for (let i = 0; i < saved.rows.length; i++) {
           try {
-            await enqueue({ type: 'regrade_question', id: saved.rows[i].id });
+            const reqId = saved.rows[i].regradeOptions?.requestId;
+            await enqueue({
+              type: 'regrade_question',
+              id: saved.rows[i].id,
+              ...(reqId ? { requestId: reqId } : {}),
+            });
           } catch (err) {
             for (let j = i; j < saved.rows.length; j++) {
-              await workflow.failRegrade(saved.rows[j].id).catch(() => {});
+              await workflow
+                .failRegrade(saved.rows[j].id, saved.rows[j].regradeOptions?.requestId ?? null)
+                .catch(() => {});
             }
             if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
             throw err;

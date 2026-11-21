@@ -68,8 +68,20 @@
 
    ALTER TABLE papers
      ADD COLUMN IF NOT EXISTS prompt_template_id text;
+
+   ALTER TABLE question_results
+     ADD COLUMN IF NOT EXISTS regrade_options jsonb;
+
+   CREATE INDEX IF NOT EXISTS batches_owner_prompt_template_idx
+     ON batches(owner_id, prompt_template_id)
+     WHERE prompt_template_id IS NOT NULL;
+
+   CREATE INDEX IF NOT EXISTS papers_owner_prompt_template_idx
+     ON papers(owner_id, prompt_template_id)
+     WHERE prompt_template_id IS NOT NULL;
    ```
-   - `prompt_template_id` 可存系统内置预设 ID 或当前用户的自定义 `prompt_templates.id`（不建硬 SQL 外键以同时兼容只读内置预设；在 API 写入时严格校验归属与 `scope` 匹配；删除自定义模板时在同一数据库事务中将引用该模板的 `batches`、`papers` 与用户 `prefs` 原子置空，Worker 运行时若模板缺失亦平滑回退到默认内置模板）。
+   - `prompt_template_id` 可存系统内置预设 ID 或当前用户的自定义 `prompt_templates.id`（不建硬 SQL 外键以同时兼容只读内置预设；在 API 写入时按全局拓扑锁序 `promptTemplates → batches → papers → users` 在事务内带锁校验归属与 `scope` 匹配；删除自定义模板时在同一数据库事务中按拓扑锁序将引用该模板的 `batches`、`papers` 与用户 `prefs` 原子置空，Worker 运行时若模板缺失亦平滑回退到默认内置模板）。
+   - `question_results.regrade_options`（`jsonb`）持久化单题重批覆盖参数（`instructions`、`promptTemplateId`），用于进程重启或队列丢失后的 `recoverQueuedJobs` 崩溃恢复重放；重批完成或失败降级回 `needs_review` 时自动清空为 `null`。
    - `users.prefs` 扩展：
      - `defaultGradePromptId?: string`
      - `defaultExtractPromptId?: string`
@@ -107,7 +119,7 @@
 - `POST /prompt-templates`：`{ scope, name, description?, body }`（`body` 1..16000 字），创建自定义模板。
 - `PATCH /prompt-templates/:id`：修改自定义模板（对内置预设返回 `403` 或 `400` 明确提示不可直接编辑，请先克隆）。
 - `DELETE /prompt-templates/:id`：删除自定义模板，并在同一事务中清理引用该模板的 `batches.promptTemplateId`、`papers.promptTemplateId` 和用户 `prefs.defaultGradePromptId` / `defaultExtractPromptId`。
-- `POST /prompt-templates/:id/clone`：支持克隆内置预设或自有自定义模板，生成一条新的个人自定义模板（可选传 `{ name? }`）。
+- `POST /prompt-templates/:id/clone`：支持克隆内置预设或本人私有自定义模板（有意保护教师私有教学资产，不开放克隆他人私有模板），生成一条新的个人自定义模板（可选传 `{ name? }`）。
 - `POST /prompt-templates/preview`：`{ scope, templateId?, body?, instructions? }`，返回 `{ resolvedName, prompt }`，让教师在设置页或建批时实时看到拼装后的完整系统提示词。
 - 现有接口扩展：
   - `PATCH /me/prefs`：支持 `defaultGradePromptId: id | null`、`defaultExtractPromptId: id | null`、`defaultHighRes: boolean`（校验非空 ID 合法且 `scope` 匹配）；
