@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { pgFromEnv, migrate } from '@hongbi/db';
 import { hashPassword, LocalFsStorageAdapter, PyToolsClient, SecretBox } from '@hongbi/grading-core';
-import { BullDispatcher, bullWorker, modelFor, RedisEvents, Workflow } from '@hongbi/worker';
+import { BullDispatcher, bullWorker, LocalEvents, modelFor, RedisEvents, Workflow } from '@hongbi/worker';
 import { buildApi } from './index.js';
 
 // Opt-in isolated services; never use a live provider or read a real submission.
@@ -182,6 +182,195 @@ it.skipIf(!enabled)(
       events.close();
       mock.closeAllConnections();
       await new Promise<void>((resolve) => mock.close(() => resolve()));
+      await db.remove('users', owner);
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
+it.skipIf(!process.env.TEST_DATABASE_URL)(
+  'PG PR #3A: 0004 migration, NUL rejection, and concurrent DELETE template vs POST/PATCH batch leaves zero dangling references',
+  async () => {
+    await migrate(process.env.TEST_DATABASE_URL!);
+    const db = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
+    const dir = await mkdtemp(join(tmpdir(), 'tiji-v3-pr3a-pg-'));
+    const owner = randomUUID(),
+      pass = randomUUID(),
+      at = new Date().toISOString();
+    const box = new SecretBox(randomBytes(32).toString('hex'));
+    const wf = new Workflow({
+      db,
+      events: new LocalEvents(),
+      storage: new LocalFsStorageAdapter(dir),
+      py: new PyToolsClient('http://unused'),
+      resolveModel: (a, id) => modelFor(db, box, a, id),
+    });
+    const app = await buildApi({
+      workflow: wf,
+      dispatcher: { enqueue: async () => {} },
+      box,
+      origin: 'https://tiji.test',
+    });
+    try {
+      await db.put('users', {
+        id: owner,
+        username: owner,
+        passwordHash: await hashPassword(pass),
+        role: 'teacher',
+        prefs: {},
+        createdAt: at,
+      });
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/v2/auth/login',
+        headers: { origin: 'https://tiji.test' },
+        payload: { username: owner, password: pass },
+      });
+      const headers = { origin: 'https://tiji.test', cookie: 'hongbi_session=' + login.cookies[0].value };
+      const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
+        app.inject({ method, url: '/api/v2' + path, payload, headers });
+
+      // NUL 字符在 PG 环境下必须被 Schema 拦成 400 而非 PG 500
+      expect(
+        (await call('POST', '/prompt-templates', { scope: 'grade', name: 'bad\u0000name', body: 'ok' }))
+          .statusCode,
+      ).toBe(400);
+
+      // 多轮并发竞态：DELETE 模板 vs POST /batches & PATCH /batches/:id，绝不死锁且绝无悬空引用
+      for (let round = 0; round < 5; round++) {
+        const tpl = (
+          await call('POST', '/prompt-templates', {
+            scope: 'grade',
+            name: `并发模板-${round}`,
+            body: '严审步骤',
+          })
+        ).json();
+        const existingBatch = (
+          await call('POST', '/batches', { title: `已有批次-${round}`, promptTemplateId: null })
+        ).json();
+
+        const [delRes, createRes, patchRes] = await Promise.all([
+          call('DELETE', `/prompt-templates/${tpl.id}`),
+          call('POST', '/batches', { title: `并发新建-${round}`, promptTemplateId: tpl.id }),
+          call('PATCH', `/batches/${existingBatch.id}`, { promptTemplateId: tpl.id }),
+        ]);
+
+        expect(delRes.statusCode).toBe(204);
+        expect([201, 400]).toContain(createRes.statusCode);
+        expect([200, 400]).toContain(patchRes.statusCode);
+
+        // 模板已删除，任何批次的 promptTemplateId 都绝不能悬空指向 tpl.id
+        expect(await db.get('promptTemplates', tpl.id)).toBeUndefined();
+        const allBatches = await db.list('batches', { ownerId: owner });
+        expect(allBatches.some((b) => b.promptTemplateId === tpl.id)).toBe(false);
+      }
+
+      // 回归测试（Astra & Carbon P1）：删除绑定于试卷 P 的 extract_paper 模板（锁序 papers → users）
+      // 与携带 paperId: P 的默认建批 / 显式模板建批并发，绝不触发 PostgreSQL 40P01 AB-BA 死锁
+      const defaultGradeTpl = (
+        await call('POST', '/prompt-templates', {
+          scope: 'grade',
+          name: '默认批改模板-死锁回归',
+          body: '严审过程',
+        })
+      ).json();
+      expect(
+        (await call('PATCH', '/me/prefs', { defaultGradePromptId: defaultGradeTpl.id })).statusCode,
+      ).toBe(200);
+
+      for (let round = 0; round < 5; round++) {
+        const extractTpl = (
+          await call('POST', '/prompt-templates', {
+            scope: 'extract_paper',
+            name: `提取模板-死锁回归-${round}`,
+            body: '逐字转录',
+          })
+        ).json();
+        expect(
+          (await call('PATCH', '/me/prefs', { defaultExtractPromptId: extractTpl.id })).statusCode,
+        ).toBe(200);
+        const paper = await db.put('papers', {
+          id: randomUUID(),
+          ownerId: owner,
+          title: `关联试卷-${round}`,
+          subject: '数学',
+          promptTemplateId: extractTpl.id,
+          sourceFiles: [{ key: `originals/paper/dl-${round}/0.png`, mime: 'image/png', name: 'p.png', bytes: 8 }],
+          answerFiles: [],
+          status: 'done',
+          createdAt: at,
+          updatedAt: at,
+        });
+
+        // 同时并发：1) 删除提取模板（锁 promptTemplates → papers(P) → users）
+        // 2) 省略 promptTemplateId 带 paperId: P 建批（锁 defaultGradeTpl → papers(P) → users）
+        // 3) 显式传 promptTemplateId 带 paperId: P 建批（锁 defaultGradeTpl → papers(P) → INSERT batches）
+        const [delExtractRes, defaultBatchRes, explicitBatchRes] = await Promise.all([
+          call('DELETE', `/prompt-templates/${extractTpl.id}`),
+          call('POST', '/batches', { title: `默认带卷批次-${round}`, paperId: paper.id }),
+          call('POST', '/batches', {
+            title: `显式带卷批次-${round}`,
+            paperId: paper.id,
+            promptTemplateId: defaultGradeTpl.id,
+          }),
+        ]);
+
+        expect(delExtractRes.statusCode).toBe(204);
+        expect(defaultBatchRes.statusCode).toBe(201);
+        expect(explicitBatchRes.statusCode).toBe(201);
+        expect((await db.get('papers', paper.id))?.promptTemplateId).toBeNull();
+        expect((await db.get('users', owner))?.prefs.defaultExtractPromptId).toBeUndefined();
+      }
+
+      // 显式双连接同步屏障验证：连接 1 持有 papers(P) FOR UPDATE 后再锁 users(owner)，
+      // 期间触发带 paperId: P 的默认建批请求，确认它阻塞在 papers(P) 而非先锁 users 制造 40P01 死锁
+      const db2 = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
+      try {
+        const barrierExtractTpl = (
+          await call('POST', '/prompt-templates', {
+            scope: 'extract_paper',
+            name: '屏障提取模板',
+            body: '逐字转录',
+          })
+        ).json();
+        const barrierPaper = await db.put('papers', {
+          id: randomUUID(),
+          ownerId: owner,
+          title: '屏障试卷',
+          subject: '数学',
+          promptTemplateId: barrierExtractTpl.id,
+          sourceFiles: [{ key: 'originals/paper/barrier/0.png', mime: 'image/png', name: 'p.png', bytes: 8 }],
+          answerFiles: [],
+          status: 'done',
+          createdAt: at,
+          updatedAt: at,
+        });
+        let pendingBatchPromise: ReturnType<typeof call> | undefined;
+        let batchSettledBeforeUnlock = false;
+        await db2.transaction(async (tx) => {
+          await tx.lock('papers', barrierPaper.id);
+          // 在连接 1 持有 papers(P) 期间发起默认建批：若 POST /batches 先锁 users 再锁 papers，下一句 tx.lock('users') 会立刻触发 40P01
+          pendingBatchPromise = call('POST', '/batches', {
+            title: '屏障并发默认建批',
+            paperId: barrierPaper.id,
+          });
+          void pendingBatchPromise.finally(() => {
+            batchSettledBeforeUnlock = true;
+          });
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          // 确认连接 2 确实阻塞在 papers(P) 行锁上而未提前完成
+          expect(batchSettledBeforeUnlock).toBe(false);
+          await tx.lock('users', owner);
+        });
+        const barrierBatchRes = await pendingBatchPromise!;
+        expect(barrierBatchRes.statusCode).toBe(201);
+      } finally {
+        await db2.close();
+      }
+    } finally {
+      await app.close();
       await db.remove('users', owner);
       await db.close();
       await rm(dir, { recursive: true, force: true });

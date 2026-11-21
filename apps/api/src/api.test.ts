@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
+import type { Entity, Repositories } from '@hongbi/db';
 import { hashPassword, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
+import { modelClient } from '@hongbi/pi-grader';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -161,12 +164,13 @@ it('uploads once; handles late paper binding, human overrides, independent regra
   expect((await request('POST', '/questions/search', { q: '高保真', mode: 'hybrid' })).json()[0].id).toBe(
     q.id,
   );
-  expect((await request('POST', '/results/r/regrade')).statusCode).toBe(202);
+  const regradeStarted = await request('POST', '/results/r/regrade');
+  expect(regradeStarted.statusCode).toBe(202);
   expect((await db.get('submissions', sid))?.status).toBe('done');
   expect((await db.get('questionResults', 'r'))?.status).toBe('regrading');
   expect((await request('PATCH', '/results/r2', { score: 2 })).statusCode).toBe(200);
   expect((await request('PATCH', '/results/r', { score: 3 })).statusCode).toBe(409);
-  await f.wf.failRegrade('r');
+  await f.wf.failRegrade('r', regradeStarted.json().regradeOptions?.requestId ?? null);
   await request('POST', '/mistakes', { title: '手动', stemLatex: '高保真题干' });
   await request('PATCH', '/results/r', { verdict: 'correct' });
   expect(await db.get('mistakes', m.id)).toBeUndefined();
@@ -987,4 +991,785 @@ it('closes round-2 counterexamples: promote rollback on page copy error, undo co
   expect(offRes.json().length).toBeGreaterThanOrEqual(2);
   expect(rerankSpy).not.toHaveBeenCalled();
   rerankSpy.mockRestore();
+});
+
+it('supports PR #3A prompt templates CRUD/clone/preview, readonly builtin protection, cross-user isolation, scope checks, cascading delete, prefs defaults, batch/paper patch, and regrade overrides', async () => {
+  const { app, db, request, jobs, at } = f;
+
+  // 创建两名普通教师，验证跨用户隔离
+  const passA = randomUUID();
+  const passB = randomUUID();
+  await db.put('users', {
+    id: 'teacher-a',
+    username: 'teacher_a',
+    role: 'teacher',
+    passwordHash: await hashPassword(passA),
+    prefs: {},
+    createdAt: at,
+  });
+  await db.put('users', {
+    id: 'teacher-b',
+    username: 'teacher_b',
+    role: 'teacher',
+    passwordHash: await hashPassword(passB),
+    prefs: {},
+    createdAt: at,
+  });
+  const loginAs = async (username: string, password: string) => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v2/auth/login',
+      headers: { origin: 'https://tiji.test' },
+      payload: { username, password },
+    });
+    expect(res.statusCode).toBe(200);
+    const hdr = { cookie: 'hongbi_session=' + res.cookies[0].value, origin: 'https://tiji.test' };
+    return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
+      app.inject({ method, url: '/api/v2' + path, headers: hdr, payload });
+  };
+  const reqA = await loginAs('teacher_a', passA);
+  const reqB = await loginAs('teacher_b', passB);
+
+  // 1. GET /prompt-templates 返回内置只读预设 + 过滤 scope
+  const allInitial = await reqA('GET', '/prompt-templates');
+  expect(allInitial.statusCode).toBe(200);
+  expect(allInitial.json().map((t: { id: string; builtin: boolean }) => [t.id, t.builtin])).toEqual([
+    ['builtin-grade-strict', true],
+    ['builtin-grade-homework', true],
+    ['builtin-extract-fidelity', true],
+  ]);
+  const gradeOnly = await reqA('GET', '/prompt-templates?scope=grade');
+  expect(gradeOnly.json()).toHaveLength(2);
+  const extractOnly = await reqA('GET', '/prompt-templates?scope=extract_paper');
+  expect(extractOnly.json()).toHaveLength(1);
+
+  // 2. 内置预设不可直接修改或删除（返回 403）
+  const editBuiltin = await reqA('PATCH', '/prompt-templates/builtin-grade-strict', { name: '改名' });
+  expect(editBuiltin.statusCode).toBe(403);
+  expect(editBuiltin.json().error).toContain('克隆');
+  const delBuiltin = await reqA('DELETE', '/prompt-templates/builtin-grade-strict');
+  expect(delBuiltin.statusCode).toBe(403);
+
+  // 3. 创建自定义模板 & 禁止修改 scope & 排序（内置在前，自定义按 updatedAt 倒序）
+  const createGradeA = await reqA('POST', '/prompt-templates', {
+    scope: 'grade',
+    name: '高三数学过程严判',
+    description: '严审分类讨论与定义域',
+    body: '逐行核查步骤与符号，禁止跳步。',
+  });
+  expect(createGradeA.statusCode).toBe(201);
+  const tplGradeA = createGradeA.json();
+  expect(tplGradeA).toMatchObject({ builtin: false, ownerId: 'teacher-a', scope: 'grade' });
+
+  const createExtractA = await reqA('POST', '/prompt-templates', {
+    scope: 'extract_paper',
+    name: '物理图题高保真提取',
+    body: '保留受力分析图全部标注字母与箭头方向。',
+  });
+  expect(createExtractA.statusCode).toBe(201);
+  const tplExtractA = createExtractA.json();
+
+  // 不允许在 PATCH 中修改 scope
+  const badScopePatch = await reqA('PATCH', `/prompt-templates/${tplGradeA.id}`, {
+    scope: 'extract_paper',
+    name: '试图跨 scope',
+  });
+  expect(badScopePatch.statusCode).toBe(400);
+
+  const patchGradeA = await reqA('PATCH', `/prompt-templates/${tplGradeA.id}`, {
+    name: '高三压轴严判 v2',
+    body: '逐行核查步骤与符号，保留 {{literal}} 原样不解析。',
+  });
+  expect(patchGradeA.statusCode).toBe(200);
+  expect(patchGradeA.json().name).toBe('高三压轴严判 v2');
+
+  // 4. 克隆内置预设与自有模板；跨用户不可编辑/删除/克隆他人私有模板
+  const cloneBuiltin = await reqA('POST', '/prompt-templates/builtin-grade-homework/clone');
+  expect(cloneBuiltin.statusCode).toBe(201);
+  expect(cloneBuiltin.json()).toMatchObject({
+    builtin: false,
+    ownerId: 'teacher-a',
+    scope: 'grade',
+    name: '常规作业版（副本）',
+  });
+  const cloneCustom = await reqA('POST', `/prompt-templates/${tplGradeA.id}/clone`, {
+    name: '压轴微调版',
+  });
+  expect(cloneCustom.statusCode).toBe(201);
+  expect(cloneCustom.json().name).toBe('压轴微调版');
+
+  // Teacher B 看不到 Teacher A 的自定义模板，也无法 PATCH / DELETE / CLONE / PREVIEW
+  expect((await reqB('GET', '/prompt-templates')).json()).toHaveLength(3);
+  expect((await reqB('PATCH', `/prompt-templates/${tplGradeA.id}`, { name: '偷改' })).statusCode).toBe(403);
+  expect((await reqB('DELETE', `/prompt-templates/${tplGradeA.id}`)).statusCode).toBe(403);
+  expect((await reqB('POST', `/prompt-templates/${tplGradeA.id}/clone`)).statusCode).toBe(403);
+  expect(
+    (
+      await reqB('POST', '/prompt-templates/preview', {
+        scope: 'grade',
+        templateId: tplGradeA.id,
+      })
+    ).statusCode,
+  ).toBe(403);
+
+  // 5. POST /prompt-templates/preview 支持 templateId、草稿 body、instructions 与 scope 校验
+  const previewTpl = await reqA('POST', '/prompt-templates/preview', {
+    scope: 'grade',
+    templateId: tplGradeA.id,
+    instructions: '注意检查单位换算',
+  });
+  expect(previewTpl.statusCode).toBe(200);
+  expect(previewTpl.json().resolvedName).toBe('高三压轴严判 v2');
+  expect(previewTpl.json().prompt).toContain('【系统安全与输出契约】');
+  expect(previewTpl.json().prompt).toContain('{{literal}}');
+  expect(previewTpl.json().prompt).toContain('注意检查单位换算');
+
+  const previewDraft = await reqA('POST', '/prompt-templates/preview', {
+    scope: 'extract_paper',
+    body: '草稿提取口径正文',
+  });
+  expect(previewDraft.statusCode).toBe(200);
+  expect(previewDraft.json().resolvedName).toBe('自定义草稿');
+  expect(previewDraft.json().prompt).toContain('草稿提取口径正文');
+
+  expect(
+    (
+      await reqA('POST', '/prompt-templates/preview', {
+        scope: 'extract_paper',
+        templateId: tplGradeA.id,
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  // 6. PATCH /me/prefs 校验默认模板 scope 与权限，支持 defaultHighRes
+  expect(
+    (await reqA('PATCH', '/me/prefs', { defaultGradePromptId: tplExtractA.id })).statusCode,
+  ).toBe(400);
+  expect(
+    (await reqA('PATCH', '/me/prefs', { defaultExtractPromptId: tplGradeA.id })).statusCode,
+  ).toBe(400);
+  expect(
+    (await reqB('PATCH', '/me/prefs', { defaultGradePromptId: tplGradeA.id })).statusCode,
+  ).toBe(403);
+
+  const prefsSaved = await reqA('PATCH', '/me/prefs', {
+    defaultGradePromptId: tplGradeA.id,
+    defaultExtractPromptId: tplExtractA.id,
+    defaultHighRes: true,
+  });
+  expect(prefsSaved.statusCode).toBe(200);
+  expect(prefsSaved.json().prefs).toMatchObject({
+    defaultGradePromptId: tplGradeA.id,
+    defaultExtractPromptId: tplExtractA.id,
+    defaultHighRes: true,
+  });
+
+  // 7. POST /batches 区分“未传→沿用偏好”与“显式传值”，且严格校验 scope 与归属
+  const batchFromPrefs = await reqA('POST', '/batches', { title: '继承偏好批次' });
+  expect(batchFromPrefs.statusCode).toBe(201);
+  expect(batchFromPrefs.json()).toMatchObject({
+    promptTemplateId: tplGradeA.id,
+    highRes: true,
+  });
+
+  const batchExplicitOverride = await reqA('POST', '/batches', {
+    title: '显式覆盖批次',
+    promptTemplateId: null,
+    highRes: false,
+  });
+  expect(batchExplicitOverride.statusCode).toBe(201);
+  expect(batchExplicitOverride.json()).toMatchObject({
+    promptTemplateId: null,
+    highRes: false,
+  });
+
+  expect(
+    (await reqA('POST', '/batches', { title: '错 scope', promptTemplateId: tplExtractA.id })).statusCode,
+  ).toBe(400);
+  expect(
+    (await reqB('POST', '/batches', { title: '越权模板', promptTemplateId: tplGradeA.id })).statusCode,
+  ).toBe(403);
+
+  // 8. PATCH /batches/:id 校验空 body、归属、scope，支持原子更新 promptTemplateId / highRes / instructions
+  const batchId = batchFromPrefs.json().id;
+  expect((await reqA('PATCH', `/batches/${batchId}`, {})).statusCode).toBe(400);
+  expect(
+    (await reqA('PATCH', `/batches/${batchId}`, { promptTemplateId: tplExtractA.id })).statusCode,
+  ).toBe(400);
+  expect(
+    (await reqB('PATCH', `/batches/${batchId}`, { highRes: false })).statusCode,
+  ).toBe(403);
+  const patchedBatch = await reqA('PATCH', `/batches/${batchId}`, {
+    promptTemplateId: 'builtin-grade-homework',
+    highRes: false,
+    instructions: '更新后的批改补充口径',
+  });
+  expect(patchedBatch.statusCode).toBe(200);
+  expect(patchedBatch.json()).toMatchObject({
+    promptTemplateId: 'builtin-grade-homework',
+    highRes: false,
+    instructions: '更新后的批改补充口径',
+  });
+  // 改回指向 tplGradeA 以验证后续删除级联置空
+  expect(
+    (await reqA('PATCH', `/batches/${batchId}`, { promptTemplateId: tplGradeA.id })).statusCode,
+  ).toBe(200);
+
+  // 9. POST /papers & PATCH /papers/:id 继承偏好、校验 scope、支持设为 null
+  const paperFromPrefs = await reqA('POST', '/papers', {
+    title: '继承偏好试卷',
+    sourceFiles: [file],
+  });
+  expect(paperFromPrefs.statusCode).toBe(201);
+  expect(paperFromPrefs.json().promptTemplateId).toBe(tplExtractA.id);
+
+  expect(
+    (
+      await reqA('POST', '/papers', {
+        title: '错 scope 试卷',
+        promptTemplateId: tplGradeA.id,
+        sourceFiles: [file],
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await reqB('POST', '/papers', {
+        title: '越权试卷',
+        promptTemplateId: tplExtractA.id,
+        sourceFiles: [file],
+      })
+    ).statusCode,
+  ).toBe(403);
+
+  const paperId = paperFromPrefs.json().id;
+  // 刚创建处于 queued 时禁止切换提取模板（返回 409）
+  expect(
+    (await reqA('PATCH', `/papers/${paperId}`, { promptTemplateId: null })).statusCode,
+  ).toBe(409);
+  // 试卷进入 done 后可校验 scope 与切换模板
+  await db.put('papers', { ...(await db.get('papers', paperId))!, status: 'done', updatedAt: at });
+  expect(
+    (await reqA('PATCH', `/papers/${paperId}`, { promptTemplateId: tplGradeA.id })).statusCode,
+  ).toBe(400);
+  const paperCleared = await reqA('PATCH', `/papers/${paperId}`, { promptTemplateId: null });
+  expect(paperCleared.statusCode).toBe(200);
+  expect(paperCleared.json().promptTemplateId).toBeNull();
+  // 改回指向 tplExtractA 以验证后续删除级联置空
+  const paperRestored = await reqA('PATCH', `/papers/${paperId}`, { promptTemplateId: tplExtractA.id });
+  expect(paperRestored.statusCode).toBe(200);
+  expect(paperRestored.json().promptTemplateId).toBe(tplExtractA.id);
+
+  // 10. POST /results/:resultId/regrade 兼容空请求体，同时支持 { instructions, promptTemplateId } 并透传到任务队列
+  const sub = await db.put('submissions', {
+    id: 'sub-regrade-3a',
+    batchId,
+    label: '学生甲',
+    sourceFiles: [{ key: 'k', name: 'a.pdf', mime: 'application/pdf', bytes: 10 }],
+    status: 'done',
+    pageCount: 1,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const resRow = await db.put('questionResults', {
+    id: 'qr-regrade-3a',
+    submissionId: sub.id,
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    updatedAt: at,
+  });
+
+  // 空 body 兼容（始终生成每轮唯一 requestId 供崩溃恢复防串轮次）
+  const jobsBeforeEmpty = jobs.length;
+  const regradeEmpty = await reqA('POST', `/results/${resRow.id}/regrade`);
+  expect(regradeEmpty.statusCode).toBe(202);
+  expect(jobs[jobsBeforeEmpty]).toEqual({
+    type: 'regrade_question',
+    id: resRow.id,
+    requestId: expect.any(String),
+  });
+
+  // 恢复状态后校验 scope 错配拒绝 & 自定义覆盖透传
+  await db.put('questionResults', { ...(await db.get('questionResults', resRow.id))!, status: 'ok' });
+  expect(
+    (
+      await reqA('POST', `/results/${resRow.id}/regrade`, {
+        promptTemplateId: tplExtractA.id,
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  const jobsBeforeCustom = jobs.length;
+  const regradeCustom = await reqA('POST', `/results/${resRow.id}/regrade`, {
+    instructions: '请重点核查第二步移项符号',
+    promptTemplateId: 'builtin-grade-homework',
+  });
+  expect(regradeCustom.statusCode).toBe(202);
+  expect(jobs[jobsBeforeCustom]).toEqual({
+    type: 'regrade_question',
+    id: resRow.id,
+    requestId: expect.any(String),
+    instructions: '请重点核查第二步移项符号',
+    promptTemplateId: 'builtin-grade-homework',
+  });
+
+  // 11. DELETE /prompt-templates/:id 原子级联清理 batches / papers / users.prefs 引用
+  const delGradeA = await reqA('DELETE', `/prompt-templates/${tplGradeA.id}`);
+  expect(delGradeA.statusCode).toBe(204);
+  expect(await db.get('promptTemplates', tplGradeA.id)).toBeUndefined();
+  expect((await db.get('batches', batchId))?.promptTemplateId).toBeNull();
+  expect((await db.get('users', 'teacher-a'))?.prefs.defaultGradePromptId).toBeUndefined();
+  // 未被删除的 extract 偏好与试卷引用不受影响
+  expect((await db.get('users', 'teacher-a'))?.prefs.defaultExtractPromptId).toBe(tplExtractA.id);
+  expect((await db.get('papers', paperId))?.promptTemplateId).toBe(tplExtractA.id);
+
+  const delExtractA = await reqA('DELETE', `/prompt-templates/${tplExtractA.id}`);
+  expect(delExtractA.statusCode).toBe(204);
+  expect((await db.get('papers', paperId))?.promptTemplateId).toBeNull();
+  expect((await db.get('users', 'teacher-a'))?.prefs.defaultExtractPromptId).toBeUndefined();
+
+  // admin 仍只列出内置 + 自己的自定义模板（不混入 teacher-a 残留克隆模板）
+  const adminList = await request('GET', '/prompt-templates');
+  expect(adminList.statusCode).toBe(200);
+  expect(adminList.json()).toHaveLength(3);
+});
+
+it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch strictness, preview===modelClient parity, lock order & upload-race cleanup', async () => {
+  const { app, db, jobs, request, storage, wf } = await fixture();
+  const at = now();
+  const file = {
+    mime: 'image/png' as const,
+    name: 'a.png',
+    data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64'),
+  };
+
+  // 建立登录会话以使用原始 app.inject 精确测试 Content-Type / 原始 JSON payload
+  const pass = 'SecretPass123456';
+  await db.put('users', {
+    id: 'teacher-strict',
+    username: 'teacher_strict',
+    role: 'teacher',
+    passwordHash: await hashPassword(pass),
+    prefs: {},
+    createdAt: at,
+  });
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/v2/auth/login',
+    headers: { origin: 'https://tiji.test' },
+    payload: { username: 'teacher_strict', password: pass },
+  });
+  const cookie = 'hongbi_session=' + loginRes.cookies[0].value;
+  const authHeaders = { cookie, origin: 'https://tiji.test' };
+
+  // 1. NUL 字符在模板、preview、batchPatch、paperPatch、regrade 中全部返回 400
+  expect(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v2/prompt-templates',
+        headers: authHeaders,
+        payload: { scope: 'grade', name: 'bad\u0000name', body: 'ok' },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v2/prompt-templates',
+        headers: authHeaders,
+        payload: { scope: 'grade', name: 'ok', description: 'bad\u0000desc', body: 'ok' },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v2/prompt-templates',
+        headers: authHeaders,
+        payload: { scope: 'grade', name: 'ok', body: 'bad\u0000body' },
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  const tpl = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/prompt-templates',
+      headers: authHeaders,
+      payload: { scope: 'grade', name: '严审模板', body: '逐行核查推导过程。' },
+    })
+  ).json();
+
+  // 2. clone 显式发送 JSON null / "" / 数组 / 非对象必须返回 400，无 body 或 {} 才成功
+  for (const rawPayload of ['null', '""', '123', '[]']) {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      payload: rawPayload,
+    });
+    expect(res.statusCode).toBe(400);
+  }
+  const cloneNoBody = await app.inject({
+    method: 'POST',
+    url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+    headers: authHeaders,
+  });
+  expect(cloneNoBody.statusCode).toBe(201);
+  const cloneEmptyObj = await app.inject({
+    method: 'POST',
+    url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+    headers: { ...authHeaders, 'content-type': 'application/json' },
+    payload: '{}',
+  });
+  expect(cloneEmptyObj.statusCode).toBe(201);
+
+  // 3. PATCH /papers/:id 拒绝空对象 {}、未知字段与 NUL 字符
+  const createdPaper = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/papers',
+      headers: authHeaders,
+      payload: { title: '严格校验试卷', sourceFiles: [file] },
+    })
+  ).json();
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v2/papers/${createdPaper.id}`,
+        headers: authHeaders,
+        payload: {},
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v2/papers/${createdPaper.id}`,
+        headers: authHeaders,
+        payload: { title: '新名', unexpected: true },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v2/papers/${createdPaper.id}`,
+        headers: authHeaders,
+        payload: { subject: '数\u0000学' },
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  // 4. POST /results/:resultId/regrade 显式 JSON null / "" 返回 400 且不触发重批；合法调用持久化 regradeOptions
+  const createdBatch = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/batches',
+      headers: authHeaders,
+      payload: { title: '严格重批批次', promptTemplateId: tpl.id },
+    })
+  ).json();
+  const sub = await db.put('submissions', {
+    id: 'sub-strict-regrade',
+    batchId: createdBatch.id,
+    label: '学生乙',
+    sourceFiles: [{ key: 'k', name: 'a.pdf', mime: 'application/pdf', bytes: 10 }],
+    status: 'done',
+    pageCount: 1,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const qr = await db.put('questionResults', {
+    id: 'qr-strict-regrade',
+    submissionId: sub.id,
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    updatedAt: at,
+  });
+
+  const jobCountBefore = jobs.length;
+  for (const rawPayload of ['null', '""', '123', '[]']) {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v2/results/${qr.id}/regrade`,
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      payload: rawPayload,
+    });
+    expect(res.statusCode).toBe(400);
+  }
+  expect(jobs).toHaveLength(jobCountBefore);
+  expect((await db.get('questionResults', qr.id))?.status).toBe('ok');
+
+  // 显式传 { promptTemplateId: null, instructions } 持久化到 questionResults.regradeOptions（含每轮 requestId）
+  const regradeNullTpl = await app.inject({
+    method: 'POST',
+    url: `/api/v2/results/${qr.id}/regrade`,
+    headers: authHeaders,
+    payload: { promptTemplateId: null, instructions: '回退内置模板核对' },
+  });
+  expect(regradeNullTpl.statusCode).toBe(202);
+  expect((await db.get('questionResults', qr.id))?.regradeOptions).toEqual({
+    requestId: expect.any(String),
+    promptTemplateId: null,
+    instructions: '回退内置模板核对',
+  });
+
+  // 4b. PATCH /papers/:id 在试卷处于 queued / extracting 状态时拒绝切换提取模板（返回 409）
+  const runningPaper = await db.put('papers', {
+    id: 'paper-running-guard',
+    ownerId: 'teacher-strict',
+    title: '提取中试卷',
+    subject: '数学',
+    promptTemplateId: 'builtin-extract-fidelity',
+    sourceFiles: [{ key: 'originals/paper/rg/0.png', mime: 'image/png', name: 'p.png', bytes: 10 }],
+    answerFiles: [],
+    status: 'extracting',
+    createdAt: at,
+    updatedAt: at,
+  });
+  const tplExtractGuard = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/prompt-templates',
+      headers: authHeaders,
+      payload: { scope: 'extract_paper', name: '新提取口径', body: '逐字转录' },
+    })
+  ).json();
+  const patchRunningRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/v2/papers/${runningPaper.id}`,
+    headers: authHeaders,
+    payload: { promptTemplateId: tplExtractGuard.id },
+  });
+  expect(patchRunningRes.statusCode).toBe(409);
+  expect((await db.get('papers', runningPaper.id))?.promptTemplateId).toBe('builtin-extract-fidelity');
+  // 但仅改标题（未切换模板）或进入 done 后切换模板应成功
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v2/papers/${runningPaper.id}`,
+        headers: authHeaders,
+        payload: { title: '提取中改名允许' },
+      })
+    ).statusCode,
+  ).toBe(200);
+
+  // 5. 预览接口返回值与 modelClient 实际传给模型的 systemPrompt 逐字一致
+  const previewRes = await app.inject({
+    method: 'POST',
+    url: '/api/v2/prompt-templates/preview',
+    headers: authHeaders,
+    payload: { scope: 'grade', templateId: tpl.id, instructions: '核查符号' },
+  });
+  expect(previewRes.statusCode).toBe(200);
+  const previewPrompt: string = previewRes.json().prompt;
+  let capturedSystem = '';
+  const mockLlm = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+      messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
+    };
+    const sys = body.messages.find((m) => m.role === 'system' || m.role === 'developer');
+    capturedSystem =
+      typeof sys?.content === 'string'
+        ? sys.content
+        : Array.isArray(sys?.content)
+          ? sys.content.map((p) => p.text ?? '').join('\n')
+          : '';
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    const base = { id: 'cmpl-preview', object: 'chat.completion.chunk', created: 1, model: 'fixture' };
+    res.write(
+      `data: ${JSON.stringify({
+        ...base,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_preview',
+                  type: 'function',
+                  function: { name: 'submit_result', arguments: JSON.stringify({ ok: true }) },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
+    );
+    res.write(
+      `data: ${JSON.stringify({
+        ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      })}\n\n`,
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+  const addr = mockLlm.address();
+  if (!addr || typeof addr === 'string') throw new Error('No port');
+  try {
+    await modelClient({
+      provider: 'test',
+      model: 'fixture',
+      api: 'openai-completions',
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      key: 'k',
+      admin: true,
+      inputCost: 0,
+      outputCost: 0,
+    })({
+      system: previewPrompt,
+      pages: [],
+      references: [],
+      shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      signal: AbortSignal.timeout(5000),
+    });
+  } finally {
+    mockLlm.closeAllConnections();
+    await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
+  }
+  const expectedCwdSection = `\n\n<cwd>\n${process.cwd().replace(/\\/g, '/')}\n</cwd>`;
+  const strippedCaptured = capturedSystem.endsWith(expectedCwdSection)
+    ? capturedSystem.slice(0, -expectedCwdSection.length)
+    : capturedSystem;
+  expect(strippedCaptured).toBe(previewPrompt);
+
+  // 6. POST /batches 文件上传期间模板被并发删除 -> 事务内复核返回 400 且自动清理已上传附件
+  const raceTpl = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/prompt-templates',
+      headers: authHeaders,
+      payload: { scope: 'grade', name: '上传竞态模板', body: '正文' },
+    })
+  ).json();
+  const origPut = wf.deps.storage.put;
+  let uploadedKey = '';
+  wf.deps.storage.put = async (k, v) => {
+    uploadedKey = k;
+    await origPut(k, v);
+    // 模拟上传完成瞬间并发删除了模板
+    await db.remove('promptTemplates', raceTpl.id);
+  };
+  const raceRes = await app.inject({
+    method: 'POST',
+    url: '/api/v2/batches',
+    headers: authHeaders,
+    payload: { title: '竞态批次', promptTemplateId: raceTpl.id, referenceFiles: [file] },
+  });
+  wf.deps.storage.put = origPut;
+  expect(raceRes.statusCode).toBe(400);
+  expect(uploadedKey).not.toBe('');
+  expect(storage.has(uploadedKey)).toBe(false);
+
+  // 7. 验证全局拓扑锁序（promptTemplates -> batches -> papers -> users）
+  const lockLog: Array<{ table: Entity; id: string }> = [];
+  const origTx = db.transaction.bind(db);
+  vi.spyOn(db, 'transaction').mockImplementation(async (fn) =>
+    origTx(async (tx) => {
+      const wrappedTx: Repositories = {
+        ...tx,
+        get: tx.get.bind(tx),
+        list: tx.list.bind(tx),
+        put: tx.put.bind(tx),
+        remove: tx.remove.bind(tx),
+        transaction: tx.transaction.bind(tx),
+        batchSummaries: tx.batchSummaries.bind(tx),
+        keyword: tx.keyword.bind(tx),
+        nearest: tx.nearest.bind(tx),
+        insertUserIfAbsent: tx.insertUserIfAbsent.bind(tx),
+        lock: async (table, id) => {
+          lockLog.push({ table, id });
+          return tx.lock(table, id);
+        },
+      };
+      return fn(wrappedTx);
+    }),
+  );
+
+  // PATCH /me/prefs 同时传两个自定义模板：必须先按字典序锁 promptTemplates，再锁 users
+  const extractTpl = (
+    await app.inject({
+      method: 'POST',
+      url: '/api/v2/prompt-templates',
+      headers: authHeaders,
+      payload: { scope: 'extract_paper', name: '提取锁序模板', body: '正文' },
+    })
+  ).json();
+  lockLog.length = 0;
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: '/api/v2/me/prefs',
+        headers: authHeaders,
+        payload: { defaultGradePromptId: tpl.id, defaultExtractPromptId: extractTpl.id },
+      })
+    ).statusCode,
+  ).toBe(200);
+  const expectedFirstTwo = [tpl.id, extractTpl.id].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  expect(lockLog.slice(0, 2)).toEqual([
+    { table: 'promptTemplates', id: expectedFirstTwo[0] },
+    { table: 'promptTemplates', id: expectedFirstTwo[1] },
+  ]);
+  expect(lockLog.at(-1)).toEqual({ table: 'users', id: 'teacher-strict' });
+
+  // PATCH /batches/:id 必须先锁 promptTemplates 再锁 batches
+  lockLog.length = 0;
+  expect(
+    (
+      await app.inject({
+        method: 'PATCH',
+        url: `/api/v2/batches/${createdBatch.id}`,
+        headers: authHeaders,
+        payload: { promptTemplateId: tpl.id },
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect(lockLog[0]).toEqual({ table: 'promptTemplates', id: tpl.id });
+  expect(lockLog[1]).toEqual({ table: 'batches', id: createdBatch.id });
+
+  // DELETE /prompt-templates/:id 必须按 promptTemplates -> batches(按id) -> papers(按id) -> users 顺序加锁
+  lockLog.length = 0;
+  expect(
+    (
+      await app.inject({
+        method: 'DELETE',
+        url: `/api/v2/prompt-templates/${tpl.id}`,
+        headers: authHeaders,
+      })
+    ).statusCode,
+  ).toBe(204);
+  expect(lockLog[0]).toEqual({ table: 'promptTemplates', id: tpl.id });
+  const batchLockIdx = lockLog.findIndex((l) => l.table === 'batches');
+  const userLockIdx = lockLog.findIndex((l) => l.table === 'users');
+  expect(batchLockIdx).toBeGreaterThan(0);
+  expect(userLockIdx).toBeGreaterThan(batchLockIdx);
+  // 顺便确认 admin request 仍可正常执行
+  expect((await request('GET', '/health')).statusCode).toBe(200);
 });

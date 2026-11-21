@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import { PyToolsClient, pageKey } from '@hongbi/grading-core';
+import { DEFAULT_EXTRACT_PROMPT_ID, DEFAULT_GRADE_PROMPT_ID, getBuiltinPromptTemplate } from '@hongbi/pi-grader';
 import type { AskModel } from '@hongbi/pi-grader';
 import {
   BullDispatcher,
@@ -12,6 +13,7 @@ import {
   now,
   recoverQueuedJobs,
 } from './index.js';
+import type { Job } from './index.js';
 const file = { key: 'original', name: 'fixture.png', mime: 'image/png' as const, bytes: 8 };
 async function fixture(ask: AskModel) {
   const db = new MemoryRepositories(),
@@ -344,4 +346,498 @@ it('preserves teacher-defined maxScore on free-batch single-question regrade whe
   expect(updated?.status).toBe('needs_review');
   expect(updated?.score).toBeNull();
   expect(updated?.comment).toContain('与标准满分 4 不符');
+});
+
+it('PR #3A: uses 2400px full images & 4-page windows for highRes batches, prefers full with preview fallback on regrade, and resolves prompt templates safely', async () => {
+  const calls: Array<{ pages: Array<{ page: number; data: string }>; system: string }> = [];
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    calls.push({ pages: req.pages, system: req.system });
+    return {
+      results: req.pages.map((p) => ({
+        question_no: String(p.page),
+        page: p.page,
+        verdict: 'correct',
+        score: 5,
+        max_score: 5,
+        needs_review: false,
+        student_answer_latex: 'x',
+        comment: 'ok',
+      })),
+    };
+  });
+  const { db, wf, data, at } = await fixture(ask);
+
+  // 渲染返回 6 页，preview 与 full 内容不同
+  const previewB64 = Buffer.from('preview-img').toString('base64');
+  const fullB64 = Buffer.from('full-2400px-img').toString('base64');
+  vi.spyOn(wf.deps.py, 'render').mockResolvedValue({
+    page_count: 6,
+    pages: Array.from({ length: 6 }, (_, i) => ({
+      page: i + 1,
+      width: 2400,
+      height: 3200,
+      rotation: 0,
+      matrix: [1, 0, 0, 1, 0, 0],
+      preview: previewB64,
+      full: fullB64,
+    })),
+  });
+
+  await db.put('promptTemplates', {
+    id: 'tpl-grade-custom',
+    ownerId: 'owner',
+    scope: 'grade',
+    name: '数学严审模板',
+    body: '数学压轴严审自定义口径正文',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('promptTemplates', {
+    id: 'tpl-grade-override',
+    ownerId: 'owner',
+    scope: 'grade',
+    name: '重批覆盖模板',
+    body: '单题重批专属覆盖口径正文',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('promptTemplates', {
+    id: 'tpl-extract-custom',
+    ownerId: 'owner',
+    scope: 'extract_paper',
+    name: '物理提取模板',
+    body: '物理受力图提取专属口径正文',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('users', {
+    id: 'other-user',
+    username: 'other',
+    role: 'teacher',
+    passwordHash: '',
+    prefs: {},
+    createdAt: at,
+  });
+  await db.put('promptTemplates', {
+    id: 'tpl-other-user',
+    ownerId: 'other-user',
+    scope: 'grade',
+    name: '他人模板',
+    body: '绝不可泄露的他人模板',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. highRes 批次：6 页切分为 [1,2,3,4] 与 [4,5,6] 两窗，且全部使用 full 2400px 原图与自定义批改模板
+  await db.put('batches', {
+    id: 'b-hires',
+    ownerId: 'owner',
+    title: '高清严批',
+    promptTemplateId: 'tpl-grade-custom',
+    highRes: true,
+    instructions: '批次统一补充说明',
+    createdAt: at,
+  });
+  await db.put('submissions', {
+    id: 's-hires',
+    batchId: 'b-hires',
+    label: 'S1',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  await wf.run({ type: 'grade_submission', id: 's-hires' });
+  expect(calls).toHaveLength(2);
+  expect(calls.map((c) => c.pages.map((p) => p.page))).toEqual([
+    [1, 2, 3, 4],
+    [4, 5, 6],
+  ]);
+  expect(calls.every((c) => c.pages.every((p) => p.data === fullB64))).toBe(true);
+  expect(calls[0].system).toContain('数学压轴严审自定义口径正文');
+  expect(calls[0].system).toContain('批次统一补充说明');
+
+  // 2. 单题重批默认优先读取 2400px full 图，合并追加单次 instructions，并支持覆盖 promptTemplateId
+  const [firstResult] = (await db.list('questionResults', { submissionId: 's-hires' })).sort(
+    (a, b) => a.orderIndex - b.orderIndex,
+  );
+  await db.put('questionResults', { ...firstResult, status: 'regrading' });
+  calls.length = 0;
+  await wf.run({
+    type: 'regrade_question',
+    id: firstResult.id,
+    instructions: '本题请重点核查第二步移项符号',
+    promptTemplateId: 'tpl-grade-override',
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].pages.every((p) => p.data === fullB64)).toBe(true);
+  expect(calls[0].system).toContain('单题重批专属覆盖口径正文');
+  expect(calls[0].system).toContain('批次统一补充说明');
+  expect(calls[0].system).toContain('本题请重点核查第二步移项符号');
+
+  // 3. 当存储缺失 full 图时，单题重批优雅回退到 preview
+  for (let n = 1; n <= 6; n++) data.delete(pageKey('submission', 's-hires', n, 'full'));
+  await db.put('questionResults', { ...firstResult, status: 'regrading' });
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: firstResult.id });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].pages.every((p) => p.data === previewB64)).toBe(true);
+  expect(calls[0].system).toContain('数学压轴严审自定义口径正文');
+
+  // 4. resolvePromptBody 对他人模板、错误 scope 或已删除模板均安全回退到默认内置预设
+  const defaultGradeBody = getBuiltinPromptTemplate(DEFAULT_GRADE_PROMPT_ID)!.body;
+  const defaultExtractBody = getBuiltinPromptTemplate(DEFAULT_EXTRACT_PROMPT_ID)!.body;
+  expect(await wf.resolvePromptBody('owner', 'grade', 'tpl-other-user')).toBe(defaultGradeBody);
+  expect(await wf.resolvePromptBody('owner', 'grade', 'tpl-extract-custom')).toBe(defaultGradeBody);
+  expect(await wf.resolvePromptBody('owner', 'grade', 'non-existent')).toBe(defaultGradeBody);
+  expect(await wf.resolvePromptBody('owner', 'extract_paper', 'builtin-grade-homework')).toBe(
+    defaultExtractBody,
+  );
+
+  // 5. extract_paper 使用试卷绑定的自定义提取模板
+  let extractSystem = '';
+  const extractAsk: AskModel = vi.fn<AskModel>(async (req) => {
+    extractSystem = req.system;
+    return { questions: [{ no: '1', stemLatex: '$F=ma$' }] };
+  });
+  vi.spyOn(wf, 'client').mockReturnValue(extractAsk);
+  await db.put('papers', {
+    id: 'p-tpl',
+    ownerId: 'owner',
+    title: '物理模拟卷',
+    promptTemplateId: 'tpl-extract-custom',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  await wf.run({ type: 'extract_paper', id: 'p-tpl' });
+  expect(extractSystem).toContain('物理受力图提取专属口径正文');
+});
+
+it('PR #3A fixes: explicit null promptTemplateId fallback, regradeOptions recovery & cleanup, missing-only crop fallback, lazy unknown-page scan, and reference page budget', async () => {
+  const calls: Array<{
+    pages: Array<{ page: number; data: string }>;
+    references: Array<{ page: number; data: string }>;
+    system: string;
+    readPage?: (page: number) => Promise<Buffer>;
+  }> = [];
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    calls.push({
+      pages: req.pages,
+      references: req.references,
+      system: req.system,
+      readPage: req.tools ? (n) => req.tools!.readPage(n) : undefined,
+    });
+    return {
+      results: [
+        {
+          question_no: req.system.includes('第 2 题') ? '2' : '1',
+          page: req.pages[0]?.page ?? 1,
+          verdict: 'correct',
+          score: 5,
+          max_score: 5,
+          needs_review: false,
+          student_answer_latex: '42',
+          comment: 'ok',
+        },
+      ],
+    };
+  });
+  const { db, wf, data, at } = await fixture(ask);
+
+  const previewBuf = Buffer.from('preview-bytes');
+  const fullBuf = Buffer.from('full-2400px-bytes');
+  const previewB64 = previewBuf.toString('base64');
+  const fullB64 = fullBuf.toString('base64');
+
+  await db.put('promptTemplates', {
+    id: 'tpl-custom-batch',
+    ownerId: 'owner',
+    scope: 'grade',
+    name: '批次自定义模板',
+    body: '批次专属自定义模板正文-XYZ',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('promptTemplates', {
+    id: 'tpl-regrade-temp',
+    ownerId: 'owner',
+    scope: 'grade',
+    name: '重批临时模板',
+    body: '重批临时模板正文-RECOVER',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('batches', {
+    id: 'b-fix',
+    ownerId: 'owner',
+    title: '修复验证批次',
+    promptTemplateId: 'tpl-custom-batch',
+    highRes: true,
+    createdAt: at,
+  });
+  await db.put('submissions', {
+    id: 's-fix',
+    batchId: 'b-fix',
+    label: 'S-Fix',
+    sourceFiles: [file],
+    status: 'done',
+    pageCount: 10,
+    createdAt: at,
+    updatedAt: at,
+  });
+  for (let n = 1; n <= 10; n++) {
+    data.set(pageKey('submission', 's-fix', n, 'full'), fullBuf);
+    data.set(pageKey('submission', 's-fix', n, 'preview'), previewBuf);
+  }
+
+  // 1. 单题重批显式传 { promptTemplateId: null } 必须回退默认内置模板，不能被 batch.promptTemplateId 吞掉
+  await db.put('questionResults', {
+    id: 'qr-null-override',
+    submissionId: 's-fix',
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'regrading',
+    aiMeta: { model: 'm', durationMs: 10, inputTokens: 1, outputTokens: 1 },
+    regradeOptions: { instructions: '回退内置模板核查', promptTemplateId: null },
+    updatedAt: at,
+  });
+  await wf.run({
+    type: 'regrade_question',
+    id: 'qr-null-override',
+    instructions: '回退内置模板核查',
+    promptTemplateId: null,
+  });
+  const defaultGradeBody = getBuiltinPromptTemplate(DEFAULT_GRADE_PROMPT_ID)!.body;
+  expect(calls[0].system).toContain(defaultGradeBody);
+  expect(calls[0].system).not.toContain('批次专属自定义模板正文-XYZ');
+  expect(calls[0].system).toContain('回退内置模板核查');
+  expect((await db.get('questionResults', 'qr-null-override'))?.regradeOptions).toBeNull();
+
+  // 2. recoverQueuedJobs 在队列丢失后从 question_results.regrade_options 完整重放 requestId、临时模板与补充口径；
+  //    且当 A 轮完成后教师发起 B 轮重批、延迟到达的旧 A 恢复任务绝不覆盖 B 轮口径与成绩
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-round-A',
+      instructions: '崩溃恢复补充口径-A',
+      promptTemplateId: 'tpl-regrade-temp',
+    },
+  });
+  // 同时验证非 done 答卷降级 needs_review 时会清空 regradeOptions
+  await db.put('submissions', {
+    id: 's-grading',
+    batchId: 'b-fix',
+    label: 'S-Grading',
+    sourceFiles: [file],
+    status: 'grading',
+    pageCount: 1,
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    id: 'qr-non-done',
+    submissionId: 's-grading',
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-non-done',
+      instructions: '应被清空',
+      promptTemplateId: 'tpl-regrade-temp',
+    },
+    updatedAt: at,
+  });
+  const replayed: Job[] = [];
+  await recoverQueuedJobs(db, {
+    enqueue: async (job) => {
+      replayed.push(job);
+    },
+  });
+  expect(replayed).toEqual([
+    {
+      type: 'regrade_question',
+      id: 'qr-null-override',
+      requestId: 'req-round-A',
+      instructions: '崩溃恢复补充口径-A',
+      promptTemplateId: 'tpl-regrade-temp',
+    },
+  ]);
+  expect((await db.get('questionResults', 'qr-non-done'))).toMatchObject({
+    status: 'needs_review',
+    regradeOptions: null,
+  });
+  // 模拟「恢复读到 A → A 正常完成 → 教师发起新一轮 B → 延迟的旧 A 恢复任务到达 → B 不被覆盖并按 B 口径完成」
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override', requestId: 'req-round-A' });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].system).toContain('重批临时模板正文-RECOVER');
+  expect(calls[0].system).toContain('崩溃恢复补充口径-A');
+  expect((await db.get('questionResults', 'qr-null-override'))?.regradeOptions).toBeNull();
+
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-round-B',
+      instructions: '新一轮B补充口径',
+      promptTemplateId: null,
+    },
+  });
+  // 延迟的旧 A 恢复任务（无论携带旧 requestId 还是来自旧版本无 requestId 的精简消息）到达：
+  // 必须直接跳过，既不调模型、也不覆盖 B 的状态与 regradeOptions
+  calls.length = 0;
+  await wf.run(replayed[0]);
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override' });
+  expect(calls).toHaveLength(0);
+  expect((await db.get('questionResults', 'qr-null-override'))).toMatchObject({
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-round-B',
+      instructions: '新一轮B补充口径',
+      promptTemplateId: null,
+    },
+  });
+  // 即使旧 A 在异常路径调用 failRegrade(id, 'req-round-A') 或无 ID 的 failRegrade(id)，也不得破坏 B
+  await wf.failRegrade('qr-null-override', 'req-round-A');
+  await wf.failRegrade('qr-null-override');
+  expect((await db.get('questionResults', 'qr-null-override'))).toMatchObject({
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-round-B',
+      instructions: '新一轮B补充口径',
+      promptTemplateId: null,
+    },
+  });
+
+  // 即使收到不含覆盖字段的精简 B job，Workflow.regrade 也以数据库持久化 B 参数为权威并最终清空
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override', requestId: 'req-round-B' });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].system).toContain('新一轮B补充口径');
+  expect(calls[0].system).not.toContain('重批临时模板正文-RECOVER');
+  expect((await db.get('questionResults', 'qr-null-override'))).toMatchObject({
+    status: 'ok',
+    regradeOptions: null,
+  });
+
+  // 3. 缺 full（ENOENT）时主图与 crop_and_zoom (tools.readPage) 同步降级 preview
+  const rawGet = wf.deps.storage.get;
+  const readKeys: string[] = [];
+  wf.deps.storage.get = async (k, maxBytes, sig) => {
+    readKeys.push(k);
+    if (k === pageKey('submission', 's-fix', 1, 'full')) {
+      const enoent = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      throw enoent;
+    }
+    return rawGet(k, maxBytes, sig);
+  };
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+    regradeOptions: null,
+  });
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override' });
+  expect(calls[0].pages.find((p) => p.page === 1)?.data).toBe(previewB64);
+  expect(calls[0].pages.find((p) => p.page === 2)?.data).toBe(fullB64);
+  expect(await calls[0].readPage!(1)).toEqual(previewBuf);
+
+  // 4. 非缺失存储错误（如 503 且消息含 "not found" 文案）绝不可误吞降级到 preview，必须失败并清理 regradeOptions
+  wf.deps.storage.get = async (k, maxBytes, sig) => {
+    if (k === pageKey('submission', 's-fix', 1, 'full')) {
+      const err503 = Object.assign(new Error('upstream endpoint not found'), { statusCode: 503 });
+      throw err503;
+    }
+    return rawGet(k, maxBytes, sig);
+  };
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+    regradeOptions: { requestId: 'req-503', instructions: '失败后应清理' },
+  });
+  await expect(
+    wf.run({ type: 'regrade_question', id: 'qr-null-override', requestId: 'req-503' }),
+  ).rejects.toThrow('upstream endpoint not found');
+  expect(await db.get('questionResults', 'qr-null-override')).toMatchObject({
+    status: 'needs_review',
+    regradeOptions: null,
+  });
+
+  // 5. pageKnown === false（aiMeta === null）时按 4 页滑窗惰性读取，第 1 窗命中即停，绝不读取第 5..10 页
+  readKeys.length = 0;
+  wf.deps.storage.get = async (k, maxBytes, sig) => {
+    readKeys.push(k);
+    return rawGet(k, maxBytes, sig);
+  };
+  await db.put('questionResults', {
+    id: 'qr-unknown-page',
+    submissionId: 's-fix',
+    orderIndex: 1,
+    questionNo: '2',
+    page: 1,
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    aiMeta: null,
+    regradeOptions: null,
+    updatedAt: at,
+  });
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-unknown-page' });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].pages.map((p) => p.page)).toEqual([1, 2, 3, 4]);
+  expect(readKeys).toEqual([1, 2, 3, 4].map((p) => pageKey('submission', 's-fix', p, 'full')));
+  for (let p = 5; p <= 10; p++) {
+    expect(readKeys).not.toContain(pageKey('submission', 's-fix', p, 'full'));
+    expect(readKeys).not.toContain(pageKey('submission', 's-fix', p, 'preview'));
+  }
+
+  // 6. 参考材料预算：highRes=true 且参考总页数 <=4 时使用 full，超过 4 页自动降级 preview
+  const refFile = { key: 'ref-pdf', name: 'ref.pdf', mime: 'application/pdf' as const, bytes: 100 };
+  data.set('ref-pdf', Buffer.from('ref-bytes'));
+  const renderSpy = vi.spyOn(wf.deps.py, 'render');
+  const makeRendered = (count: number) => ({
+    page_count: count,
+    pages: Array.from({ length: count }, (_, i) => ({
+      page: i + 1,
+      width: 2400,
+      height: 3200,
+      rotation: 0,
+      matrix: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number],
+      preview: previewB64,
+      full: fullB64,
+    })),
+  });
+  await db.put('batches', {
+    ...(await db.get('batches', 'b-fix'))!,
+    referenceFiles: [refFile],
+  });
+  renderSpy.mockResolvedValueOnce(makeRendered(4));
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+  });
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override' });
+  expect(calls[0].references).toHaveLength(4);
+  expect(calls[0].references.every((r) => r.data === fullB64)).toBe(true);
+
+  renderSpy.mockResolvedValueOnce(makeRendered(5));
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', 'qr-null-override'))!,
+    status: 'regrading',
+  });
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-null-override' });
+  expect(calls[0].references).toHaveLength(5);
+  expect(calls[0].references.every((r) => r.data === previewB64)).toBe(true);
 });

@@ -26,8 +26,15 @@ import {
   FileCode2,
   Radio,
   Keyboard,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, type RegradeInput } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  DEFAULT_GRADE_PROMPT_ID,
+  filterTemplatesForOwner,
+  resolvePromptTemplateName,
+} from '@/lib/prompts';
 import {
   formatDuration,
   formatScore,
@@ -49,6 +56,7 @@ import {
   Field,
   Input,
   ModalDialog,
+  Select,
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
@@ -68,6 +76,8 @@ import { useToast } from '@/app/providers';
 
 type ResultItem = SubmissionDetail['results'][number];
 type ResultFilter = 'all' | 'needs_review' | 'wrong';
+
+const REGRADE_SYSTEM_DEFAULT_VALUE = '__system_default__';
 
 interface SplitPartDraft {
   questionNo: string;
@@ -91,10 +101,12 @@ function QuestionResultCard({
   item,
   nextItem,
   selected,
+  regradingPending,
   submissionDone,
   onSelect,
   onAfterReview,
-  onRequestRegrade,
+  onQuickRegrade,
+  onOpenCustomRegrade,
   onRequestSplit,
   onRequestMergeWithNext,
   onRequestDelete,
@@ -102,10 +114,12 @@ function QuestionResultCard({
   item: ResultItem;
   nextItem: ResultItem | null;
   selected: boolean;
+  regradingPending: boolean;
   submissionDone: boolean;
   onSelect: () => void;
   onAfterReview: (itemId: string) => void;
-  onRequestRegrade: (item: ResultItem) => void;
+  onQuickRegrade: (item: ResultItem) => void;
+  onOpenCustomRegrade: (item: ResultItem) => void;
   onRequestSplit: (item: ResultItem) => void;
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
   onRequestDelete: (item: ResultItem) => void;
@@ -173,7 +187,8 @@ function QuestionResultCard({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const busy = patchMutation.isPending || item.status === 'regrading' || !submissionDone;
+  const isRegrading = item.status === 'regrading' || regradingPending;
+  const busy = patchMutation.isPending || isRegrading || !submissionDone;
   const vMeta = VERDICT_META[item.verdict];
   const sMeta = RESULT_STATUS_META[item.status];
 
@@ -400,16 +415,38 @@ function QuestionResultCard({
                 合下题
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              title="单独让 AI 重批本题（不锁整卷）"
-              onClick={() => onRequestRegrade(item)}
-            >
-              <RotateCw className={`h-3.5 w-3.5 ${item.status === 'regrading' ? 'animate-spin' : ''}`} />
-              {item.status === 'regrading' ? '重批中' : 'AI 重批此题'}
-            </Button>
+            <div className="inline-flex items-center">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                title="一键以 2400px 高清原图和本批模板立即重批此题（不锁整卷）"
+                onClick={() => onQuickRegrade(item)}
+              >
+                <RotateCw className={`h-3.5 w-3.5 ${isRegrading ? 'animate-spin' : ''}`} />
+                {isRegrading ? '重批中' : 'AI 重批此题'}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`第 ${item.questionNo} 题更多重批选项`}
+                    title="带补充口径或临时切换模板重批"
+                    className="px-1"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => onOpenCustomRegrade(item)}>
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                    带补充口径 / 换模板重批…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             <Button
               size="sm"
               variant="ghost"
@@ -471,6 +508,9 @@ export function SubmissionGradePage() {
     questionNo: string;
     submissionLabel: string;
   } | null>(null);
+  const [regradeInstructions, setRegradeInstructions] = useState('');
+  const [regradeTemplateId, setRegradeTemplateId] = useState('');
+  const [pendingRegradeIds, setPendingRegradeIds] = useState<Record<string, boolean>>({});
 
   // 原地拆题、合题、补漏题、删题、固化标准卷与 PDF 预览抽屉状态
   const [splitTarget, setSplitTarget] = useState<ResultItem | null>(null);
@@ -515,10 +555,47 @@ export function SubmissionGradePage() {
     queryFn: () => api.getSubmission(submissionId!),
     enabled: Boolean(submissionId),
   });
+  const gradeTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates', 'grade'],
+    queryFn: () => api.listPromptTemplates('grade'),
+  });
 
   const batch = batchQuery.data;
   const submission = subQuery.data;
   const results = submission?.results ?? [];
+  const gradeTemplates = gradeTemplatesQuery.data ?? [];
+  const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
+    ? 'loading'
+    : gradeTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const usableGradeTemplates = useMemo(
+    () => filterTemplatesForOwner(gradeTemplates, batch?.ownerId),
+    [gradeTemplates, batch?.ownerId],
+  );
+  const batchTemplateName = useMemo(
+    () => resolvePromptTemplateName(usableGradeTemplates, batch?.promptTemplateId, 'grade', gradeTemplatesLoadState),
+    [usableGradeTemplates, batch?.promptTemplateId, gradeTemplatesLoadState],
+  );
+  const regradeTemplateOptions = useMemo(() => {
+    const base = buildPromptSelectOptions(
+      usableGradeTemplates,
+      'grade',
+      batch?.promptTemplateId ?? undefined,
+      `沿用本批模板（${batchTemplateName}）`,
+      undefined,
+      gradeTemplatesLoadState,
+    );
+    const systemDefaultName = resolvePromptTemplateName(usableGradeTemplates, DEFAULT_GRADE_PROMPT_ID, 'grade');
+    return [
+      base[0],
+      {
+        value: REGRADE_SYSTEM_DEFAULT_VALUE,
+        label: `恢复系统默认（${systemDefaultName}）`,
+      },
+      ...base.slice(1),
+    ];
+  }, [usableGradeTemplates, batch?.promptTemplateId, batchTemplateName, gradeTemplatesLoadState]);
 
   const batchMismatch = Boolean(submission && batchId && submission.batchId !== batchId);
 
@@ -807,13 +884,29 @@ export function SubmissionGradePage() {
   });
 
   const regradeMutation = useMutation({
-    mutationFn: (resultId: string) => api.regradeResult(resultId),
-    onSuccess: () => {
-      setRegradeTarget(null);
+    mutationFn: ({ resultId, input }: { resultId: string; input?: RegradeInput }) =>
+      input ? api.regradeResult(resultId, input) : api.regradeResult(resultId),
+    onMutate: ({ resultId }) => {
+      setPendingRegradeIds((prev) => ({ ...prev, [resultId]: true }));
+    },
+    onSuccess: (_res, vars) => {
+      if (regradeTarget?.resultId === vars.resultId) {
+        setRegradeTarget(null);
+        setRegradeInstructions('');
+        setRegradeTemplateId('');
+      }
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
-      push('已提交单题 AI 重批，其余题目可继续正常改分', 'info');
+      push('已提交单题 2400px 高清 AI 重批，其余题目可继续正常改分', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: (_data, _err, vars) => {
+      setPendingRegradeIds((prev) => {
+        if (!prev[vars.resultId]) return prev;
+        const next = { ...prev };
+        delete next[vars.resultId];
+        return next;
+      });
+    },
   });
 
   const splitMutation = useMutation({
@@ -1286,19 +1379,25 @@ export function SubmissionGradePage() {
                       item={item}
                       nextItem={canMergeNext}
                       selected={item.id === selectedResultId}
+                      regradingPending={Boolean(pendingRegradeIds[item.id])}
                       submissionDone={submission.status === 'done'}
                       onSelect={() => {
                         setSelectedResultId(item.id);
                         setPage(item.page || 1);
                       }}
                       onAfterReview={advanceToNextReview}
-                      onRequestRegrade={(target) =>
+                      onQuickRegrade={(target) => {
+                        regradeMutation.mutate({ resultId: target.id });
+                      }}
+                      onOpenCustomRegrade={(target) => {
+                        setRegradeInstructions('');
+                        setRegradeTemplateId('');
                         setRegradeTarget({
                           resultId: target.id,
                           questionNo: target.questionNo,
                           submissionLabel: submission.label,
-                        })
-                      }
+                        });
+                      }}
                       onRequestSplit={(target) => {
                         setSplitTarget(target);
                         setSplitParts(defaultSplitParts(target));
@@ -1323,31 +1422,101 @@ export function SubmissionGradePage() {
         </Panel>
       </Group>
 
-      {/* 单题重批二次确认 */}
+      {/* 单题带补充口径 / 换模板重批弹窗 */}
       <ModalDialog
         open={Boolean(regradeTarget)}
-        onClose={() => setRegradeTarget(null)}
-        title={`重批「${regradeTarget?.submissionLabel ?? ''}」第 ${regradeTarget?.questionNo ?? ''} 题`}
-        description="单题重批仅锁定这一题（不锁整卷），其余题目仍可正常改分；将产生 1 次单题 AI 调用。"
+        preventClose={regradeMutation.isPending}
+        onClose={() => {
+          if (regradeMutation.isPending) return;
+          setRegradeTarget(null);
+          setRegradeInstructions('');
+          setRegradeTemplateId('');
+        }}
+        title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」第 ${regradeTarget?.questionNo ?? ''} 题`}
+        description="单题重批默认使用 2400px 高清原图并仅锁定这一题（不锁整卷），其余题目仍可正常改分。"
+        widthClass="max-w-lg"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setRegradeTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={regradeMutation.isPending}
+              onClick={() => {
+                setRegradeTarget(null);
+                setRegradeInstructions('');
+                setRegradeTemplateId('');
+              }}
+            >
               取消
             </Button>
             <Button
               variant="brand"
               loading={regradeMutation.isPending}
-              onClick={() => regradeTarget && regradeMutation.mutate(regradeTarget.resultId)}
+              onClick={() => {
+                if (!regradeTarget) return;
+                const trimmed = regradeInstructions.trim();
+                const isSystemDefault = regradeTemplateId === REGRADE_SYSTEM_DEFAULT_VALUE;
+                const hasTemplateOverride = isSystemDefault || Boolean(regradeTemplateId);
+                const hasOverride = Boolean(trimmed || hasTemplateOverride);
+                regradeMutation.mutate({
+                  resultId: regradeTarget.resultId,
+                  input: hasOverride
+                    ? {
+                        ...(trimmed ? { instructions: trimmed } : {}),
+                        ...(isSystemDefault
+                          ? { promptTemplateId: null }
+                          : regradeTemplateId
+                            ? { promptTemplateId: regradeTemplateId }
+                            : {}),
+                      }
+                    : undefined,
+                });
+              }}
             >
               确认重批此题
             </Button>
           </>
         }
       >
-        <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-          将重新截取 <strong>{regradeTarget?.submissionLabel}</strong> 的相关页面，对第{' '}
-          <strong>{regradeTarget?.questionNo}</strong> 题独立执行 AI 复核并覆盖该题当前得分与评语。
-        </p>
+        <div className="space-y-3">
+          <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+            将以 <strong>2400px 高清原图</strong> 重新审阅{' '}
+            <strong>{regradeTarget?.submissionLabel}</strong> 的第{' '}
+            <strong>{regradeTarget?.questionNo}</strong> 题并覆盖该题当前得分与评语（当前本批口径：
+            <strong>{batchTemplateName}</strong>）。
+          </p>
+
+          <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3">
+            <Field
+              label="本次单题临时补充口径（可选）"
+              hint="仅对本次单题重批生效，不会修改批次设置。"
+            >
+              <Textarea
+                rows={3}
+                value={regradeInstructions}
+                onChange={(e) => setRegradeInstructions(e.target.value)}
+                placeholder="例如：本题重点核查第二步移项符号，若符号有误扣 2 分"
+                className="bg-[var(--bg-surface)] text-xs"
+                autoFocus
+              />
+            </Field>
+            <Field label="临时切换批改口径模板（可选）">
+              <Select
+                aria-label="单题重批口径模板"
+                value={regradeTemplateId}
+                options={regradeTemplateOptions}
+                onValueChange={setRegradeTemplateId}
+              />
+              {gradeTemplatesQuery.isError && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                  <span>自定义模板列表加载失败</span>
+                  <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              )}
+            </Field>
+          </div>
+        </div>
       </ModalDialog>
 
       {/* 原地拆题弹窗 */}

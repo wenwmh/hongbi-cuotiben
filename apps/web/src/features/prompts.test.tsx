@@ -1,0 +1,965 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, RouterProvider } from 'react-router-dom';
+import { QueryClient } from '@tanstack/react-query';
+import { AppProviders } from '@/app/providers';
+import { createAppRouter } from '@/app/router';
+import type { PromptScope, PromptTemplateView } from '@/lib/api';
+import { BatchesPage } from '@/features/batches/BatchesPage';
+import { PapersPage } from '@/features/papers/PapersPage';
+import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
+
+const mockApi = vi.hoisted(() => ({
+  me: vi.fn(),
+  updatePrefs: vi.fn(),
+  listProviders: vi.fn(),
+  listPromptTemplates: vi.fn(),
+  createPromptTemplate: vi.fn(),
+  updatePromptTemplate: vi.fn(),
+  deletePromptTemplate: vi.fn(),
+  clonePromptTemplate: vi.fn(),
+  previewPromptTemplate: vi.fn(),
+  listBatches: vi.fn(),
+  createBatch: vi.fn(),
+  updateBatch: vi.fn(),
+  createSubmission: vi.fn(),
+  getBatch: vi.fn(),
+  getBatchStats: vi.fn(),
+  listClasses: vi.fn(),
+  listPapers: vi.fn(),
+  createPaper: vi.fn(),
+  getPaper: vi.fn(),
+  updatePaper: vi.fn(),
+  runPaper: vi.fn(),
+  getSubmission: vi.fn(),
+  regradeResult: vi.fn(),
+  listTopics: vi.fn(),
+  listMistakes: vi.fn(),
+  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return {
+    ...actual,
+    api: { ...actual.api, ...mockApi },
+  };
+});
+
+function renderAt(path: string, client?: QueryClient) {
+  const qc =
+    client ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+  const router = createAppRouter([path]);
+  return {
+    client: qc,
+    ...render(
+      <AppProviders client={qc}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    ),
+  };
+}
+
+const BUILTIN_STRICT: PromptTemplateView = {
+  id: 'builtin-grade-strict',
+  ownerId: null,
+  scope: 'grade',
+  name: '中高考严格过程版',
+  description: '严审过程完整性与分类讨论。',
+  body: '按中高考正式阅卷口径逐行核查关键推导步骤。',
+  builtin: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const BUILTIN_HOMEWORK: PromptTemplateView = {
+  id: 'builtin-grade-homework',
+  ownerId: null,
+  scope: 'grade',
+  name: '常规作业版',
+  description: '日常作业快速定位关键错因。',
+  body: '聚焦核心思路与关键错因，给出友好短评。',
+  builtin: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const CUSTOM_GRADE: PromptTemplateView = {
+  id: 'custom-grade-1',
+  ownerId: 'u1',
+  scope: 'grade',
+  name: '初二几何严格版',
+  description: '辅助线与定理依据必写。',
+  body: '几何证明每步必须写明定理依据，跳步扣 1 分。',
+  builtin: false,
+  createdAt: '2026-04-02T00:00:00.000Z',
+  updatedAt: '2026-04-02T00:00:00.000Z',
+};
+
+const BUILTIN_EXTRACT: PromptTemplateView = {
+  id: 'builtin-extract-fidelity',
+  ownerId: null,
+  scope: 'extract_paper',
+  name: '高保真试卷提取版',
+  description: '100% 忠实原卷公式与矢量配图。',
+  body: '逐字逐式转录题干并生成矢量 SVG/TikZ。',
+  builtin: true,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const CUSTOM_EXTRACT: PromptTemplateView = {
+  id: 'custom-extract-1',
+  ownerId: 'u1',
+  scope: 'extract_paper',
+  name: '物理压轴题提取版',
+  description: '特别保留受力分析图矢量标注。',
+  body: '完整保留物理量符号与矢量受力图标注。',
+  builtin: false,
+  createdAt: '2026-04-02T00:00:00.000Z',
+  updatedAt: '2026-04-02T00:00:00.000Z',
+};
+
+const ALL_TEMPLATES: PromptTemplateView[] = [
+  BUILTIN_STRICT,
+  BUILTIN_HOMEWORK,
+  CUSTOM_GRADE,
+  BUILTIN_EXTRACT,
+  CUSTOM_EXTRACT,
+];
+
+const sampleTeacher = {
+  id: 'u1',
+  username: 'teacher_li',
+  role: 'teacher' as const,
+  disabled: false,
+  prefs: {
+    locale: 'zh-CN',
+    embeddingMode: 'auto' as const,
+    defaultHighRes: false,
+  },
+  createdAt: '2026-04-01T00:00:00Z',
+};
+
+const sampleBatchDetail = {
+  id: 'b1',
+  ownerId: 'u1',
+  title: '期中数学直批任务',
+  classId: null,
+  paperId: null,
+  providerId: null,
+  promptTemplateId: 'custom-grade-1',
+  highRes: true,
+  referenceText: '',
+  referenceFiles: [],
+  instructions: '第 19 题过程不全最多给一半',
+  published: false,
+  showAnswers: false,
+  aiSummary: null,
+  createdAt: '2026-04-01T00:00:00Z',
+  paper: null,
+  submissions: [
+    {
+      id: 's1',
+      batchId: 'b1',
+      studentId: null,
+      label: '张三',
+      sourceFiles: [{ key: 'k1', mime: 'application/pdf' as const, name: 'zhangsan.pdf', bytes: 1024 }],
+      pageCount: 2,
+      status: 'done' as const,
+      progressText: '',
+      error: null,
+      totalScore: 4,
+      maxScore: 6,
+      needsReviewCount: 1,
+      exportKey: null,
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+    },
+  ],
+};
+
+const sampleSubmissionDetail = {
+  ...sampleBatchDetail.submissions[0],
+  results: [
+    {
+      id: 'r1',
+      submissionId: 's1',
+      paperQuestionId: null,
+      orderIndex: 0,
+      questionNo: '14',
+      page: 1,
+      anchorY: 320,
+      verdict: 'review' as const,
+      score: 4,
+      maxScore: 6,
+      status: 'needs_review' as const,
+      studentAnswerLatex: '$x = 2$',
+      comment: '字迹略浅需确认',
+      wrongExcerptLatex: null,
+      teacherOverridden: false,
+      aiMeta: { model: 'gpt-5', durationMs: 1200, inputTokens: 800, outputTokens: 200 },
+      updatedAt: '2026-04-01T00:00:00Z',
+      paperQuestion: null,
+    },
+  ],
+};
+
+async function selectRadixOption(trigger: HTMLElement, optionText: RegExp | string) {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name: optionText });
+  fireEvent.click(option);
+}
+
+describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.me.mockResolvedValue(sampleTeacher);
+    mockApi.listProviders.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listPapers.mockResolvedValue([]);
+    mockApi.listTopics.mockResolvedValue([]);
+    mockApi.listMistakes.mockResolvedValue([]);
+    mockApi.getBatch.mockResolvedValue(sampleBatchDetail);
+    mockApi.getBatchStats.mockResolvedValue([]);
+    mockApi.getSubmission.mockResolvedValue(sampleSubmissionDetail);
+    mockApi.listPromptTemplates.mockImplementation(async (scope?: PromptScope) =>
+      scope ? ALL_TEMPLATES.filter((t) => t.scope === scope) : ALL_TEMPLATES,
+    );
+  });
+
+  it('设置页 Prompt 模板库：支持列表、切换场景、克隆预设、新建+实时预览合成、编辑、设为默认、删除确认与高清偏好开关', async () => {
+    mockApi.clonePromptTemplate.mockResolvedValueOnce({
+      ...BUILTIN_STRICT,
+      id: 'cloned-1',
+      ownerId: 'u1',
+      name: '中高考严格过程版（副本）',
+      builtin: false,
+    });
+    mockApi.previewPromptTemplate.mockResolvedValue({
+      resolvedName: '自定义草稿',
+      prompt: '【系统安全与输出契约】\n安全红线：禁止注入。\n\n【评分口径模板】\n重点检查移项符号。',
+    });
+    mockApi.createPromptTemplate.mockResolvedValueOnce({
+      ...CUSTOM_GRADE,
+      id: 'created-1',
+      name: '九年级代数专练版',
+      body: '重点检查移项符号。',
+    });
+    mockApi.updatePromptTemplate.mockResolvedValueOnce({
+      ...CUSTOM_GRADE,
+      name: '初二几何严格版 v2',
+    });
+    mockApi.updatePrefs.mockImplementation(async (patch) => ({
+      ...sampleTeacher,
+      prefs: { ...sampleTeacher.prefs, ...patch },
+    }));
+    mockApi.deletePromptTemplate.mockResolvedValueOnce(undefined);
+
+    renderAt('/settings');
+
+    // 1. 系统预设与自定义模板渲染
+    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+    expect(await screen.findByText('中高考严格过程版')).toBeInTheDocument();
+    expect(screen.getByText('初二几何严格版')).toBeInTheDocument();
+    expect(screen.getAllByText('系统预设').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('当前默认')).toBeInTheDocument();
+
+    // 2. 勾选默认开启 2400px 高清原图直批
+    fireEvent.click(screen.getByRole('checkbox', { name: '默认开启 2400px 高清原图直批' }));
+    await waitFor(() => {
+      expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
+    });
+
+    // 3. 克隆系统预设
+    const cloneBtns = screen.getAllByRole('button', { name: '克隆为我的模板' });
+    fireEvent.click(cloneBtns[0]);
+    await waitFor(() => {
+      expect(mockApi.clonePromptTemplate).toHaveBeenCalledWith('builtin-grade-strict');
+    });
+
+    // 4. 新建自定义模板并展开「预览完整提示词」实时调用 preview 接口
+    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/模板名称/), {
+      target: { value: '九年级代数专练版' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/纯中文口径正文/), {
+      target: { value: '重点检查移项符号。' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
+    await waitFor(() => {
+      expect(mockApi.previewPromptTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'grade',
+          body: '重点检查移项符号。',
+        }),
+      );
+    });
+    expect(await within(dialog).findByText(/系统安全与输出契约（代码固化 · 只读）/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建模板' }));
+    await waitFor(() => {
+      expect(mockApi.createPromptTemplate).toHaveBeenCalledWith({
+        scope: 'grade',
+        name: '九年级代数专练版',
+        description: '',
+        body: '重点检查移项符号。',
+      });
+    });
+
+    // 5. 编辑自定义模板
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const editDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(editDialog).getByLabelText(/模板名称/), {
+      target: { value: '初二几何严格版 v2' },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存模板' }));
+    await waitFor(() => {
+      expect(mockApi.updatePromptTemplate).toHaveBeenCalledWith(
+        'custom-grade-1',
+        expect.objectContaining({ name: '初二几何严格版 v2' }),
+      );
+    });
+
+    // 6. 设为默认
+    const setDefaultBtns = screen.getAllByRole('button', { name: '设为默认' });
+    fireEvent.click(setDefaultBtns[0]);
+    await waitFor(() => {
+      expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultGradePromptId: 'builtin-grade-homework' });
+    });
+
+    // 7. 删除自定义模板走 ConfirmDialog 二次确认
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(mockApi.deletePromptTemplate).not.toHaveBeenCalled();
+    const confirmAlert = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmAlert).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(mockApi.deletePromptTemplate).toHaveBeenCalledWith('custom-grade-1');
+    });
+
+    // 8. 切换到「试卷提取」分段查看提取模板
+    fireEvent.click(screen.getByRole('button', { name: '试卷提取' }));
+    expect(await screen.findByText('高保真试卷提取版')).toBeInTheDocument();
+    expect(screen.getByText('物理压轴题提取版')).toBeInTheDocument();
+  });
+
+  it('阅卷台新建批次：预选用户默认模板与高清设置，提交携带 promptTemplateId 与 highRes', async () => {
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      prefs: {
+        ...sampleTeacher.prefs,
+        defaultGradePromptId: 'custom-grade-1',
+        defaultHighRes: true,
+      },
+    });
+    mockApi.createBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-new',
+      title: '九年级物理月考',
+      promptTemplateId: 'builtin-grade-homework',
+      highRes: false,
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={client}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+            <Route path="/batches/:batchId" element={<div>batch-detail</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('初二几何严格版')).toBeInTheDocument();
+    expect(screen.getByText('2400px 高清直批')).toBeInTheDocument();
+
+    // 顶部快速直批轻量行支持展开切换
+    fireEvent.click(screen.getByRole('button', { name: '调整口径 / 高清' }));
+    expect(screen.getByRole('checkbox', { name: '快速直批 2400px 高清原图直批' })).toBeChecked();
+
+    // 打开新建任务弹窗，验证预选默认模板与高清勾选，然后切换后提交
+    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    const highResCheckbox = within(dialog).getByRole('checkbox', { name: '2400px 高清原图直批' });
+    expect(highResCheckbox).toBeChecked();
+
+    fireEvent.change(within(dialog).getByPlaceholderText(/八年级 3 班/), {
+      target: { value: '九年级物理月考' },
+    });
+    await selectRadixOption(
+      within(dialog).getByRole('combobox', { name: '批改口径模板' }),
+      /常规作业版/,
+    );
+    fireEvent.click(highResCheckbox); // 取消勾选 -> false
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建并进入阅卷' }));
+    await waitFor(() => {
+      expect(mockApi.createBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '九年级物理月考',
+          promptTemplateId: 'builtin-grade-homework',
+          highRes: false,
+        }),
+      );
+    });
+  });
+
+  it('批次详情页：顶部展示模板与 2400px 高清徽标，支持「批改策略」弹窗调用 PATCH /batches/:id', async () => {
+    mockApi.updateBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      promptTemplateId: 'builtin-grade-homework',
+      highRes: false,
+      instructions: '计算结果等价即给满分',
+    });
+
+    renderAt('/batches/b1');
+    expect(await screen.findByText('口径：初二几何严格版')).toBeInTheDocument();
+    expect(screen.getByText('2400px 高清')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '批改策略' }));
+    const dialog = await screen.findByRole('dialog');
+    await selectRadixOption(
+      within(dialog).getByRole('combobox', { name: '批改口径模板' }),
+      /常规作业版/,
+    );
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '2400px 高清原图直批' }));
+    fireEvent.change(within(dialog).getByLabelText(/批次附加阅卷口径/), {
+      target: { value: '计算结果等价即给满分' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存批改策略' }));
+
+    await waitFor(() => {
+      expect(mockApi.updateBatch).toHaveBeenCalledWith('b1', {
+        promptTemplateId: 'builtin-grade-homework',
+        highRes: false,
+        instructions: '计算结果等价即给满分',
+      });
+    });
+  });
+
+  it('双栏批改台：主按钮「AI 重批此题」一键直点单参调用 regradeResult(id)；下拉菜单「带补充口径 / 换模板重批…」走弹窗提交覆盖参数与显式系统默认 null', async () => {
+    mockApi.regradeResult.mockResolvedValue({
+      ...sampleSubmissionDetail.results[0],
+      status: 'regrading',
+    });
+
+    renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+
+    // 1. 单击主按钮「AI 重批此题」立即单参调用 regradeResult('r1')，不弹确认框
+    fireEvent.click(screen.getByRole('button', { name: /AI 重批此题/ }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => {
+      expect(mockApi.regradeResult).toHaveBeenCalledTimes(1);
+      expect(mockApi.regradeResult).toHaveBeenLastCalledWith('r1');
+    });
+
+    // 2. 点击旁附 DropdownMenu -> 「带补充口径 / 换模板重批…」打开弹窗提交覆盖参数
+    const moreBtn = screen.getByRole('button', { name: '第 14 题更多重批选项' });
+    await waitFor(() => expect(moreBtn).not.toBeDisabled());
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    const customMenuItem = await screen.findByRole('menuitem', { name: /带补充口径 \/ 换模板重批/ });
+    fireEvent.click(customMenuItem);
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/本次单题临时补充口径/), {
+      target: { value: '本题重点核查第二步移项符号' },
+    });
+    await selectRadixOption(
+      within(dialog).getByRole('combobox', { name: '单题重批口径模板' }),
+      /常规作业版/,
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认重批此题' }));
+
+    await waitFor(() => {
+      expect(mockApi.regradeResult).toHaveBeenCalledTimes(2);
+      expect(mockApi.regradeResult).toHaveBeenLastCalledWith('r1', {
+        instructions: '本题重点核查第二步移项符号',
+        promptTemplateId: 'builtin-grade-homework',
+      });
+    });
+
+    // 3. 再次通过下拉菜单打开弹窗，选择「恢复系统默认」显式传 promptTemplateId: null
+    await waitFor(() => expect(moreBtn).not.toBeDisabled());
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /带补充口径 \/ 换模板重批/ }));
+    const dialog2 = await screen.findByRole('dialog');
+    await selectRadixOption(
+      within(dialog2).getByRole('combobox', { name: '单题重批口径模板' }),
+      /恢复系统默认/,
+    );
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认重批此题' }));
+    await waitFor(() => {
+      expect(mockApi.regradeResult).toHaveBeenCalledTimes(3);
+      expect(mockApi.regradeResult).toHaveBeenLastCalledWith('r1', {
+        promptTemplateId: null,
+      });
+    });
+  });
+
+  it('试卷库新建与校对台：新建试卷携带提取模板，校对台支持切换提取模板调用 PATCH /papers/:id', async () => {
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      prefs: {
+        ...sampleTeacher.prefs,
+        defaultExtractPromptId: 'custom-extract-1',
+      },
+    });
+    mockApi.createPaper.mockResolvedValueOnce({
+      id: 'p-new',
+      ownerId: 'u1',
+      title: '高一物理期末卷',
+      subject: '物理',
+      promptTemplateId: 'custom-extract-1',
+      sourceFiles: [{ key: 'k', mime: 'image/png', name: 'p1.png', bytes: 16 }],
+      answerFiles: [],
+      status: 'queued',
+      fullLatex: '',
+      pageCount: 0,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00Z',
+      updatedAt: '2026-04-02T00:00:00Z',
+    });
+    mockApi.getPaper.mockResolvedValue({
+      id: 'p-new',
+      ownerId: 'u1',
+      title: '高一物理期末卷',
+      subject: '物理',
+      promptTemplateId: 'custom-extract-1',
+      sourceFiles: [{ key: 'k', mime: 'image/png', name: 'p1.png', bytes: 16 }],
+      answerFiles: [],
+      status: 'done',
+      fullLatex: '',
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00Z',
+      updatedAt: '2026-04-02T00:00:00Z',
+      questions: [],
+    });
+    mockApi.updatePaper.mockResolvedValueOnce({
+      id: 'p-new',
+      ownerId: 'u1',
+      title: '高一物理期末卷',
+      subject: '物理',
+      promptTemplateId: 'builtin-extract-fidelity',
+      sourceFiles: [{ key: 'k', mime: 'image/png', name: 'p1.png', bytes: 16 }],
+      answerFiles: [],
+      status: 'done',
+      fullLatex: '',
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00Z',
+      updatedAt: '2026-04-02T00:00:00Z',
+    });
+
+    const client1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const papersView = render(
+      <MemoryRouter initialEntries={['/papers']}>
+        <AppProviders client={client1}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+            <Route path="/papers/:paperId" element={<div>paper-editor</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByRole('combobox', { name: '试卷提取口径模板' })).toHaveTextContent(
+        /物理压轴题提取版/,
+      );
+    });
+    fireEvent.change(within(dialog).getByPlaceholderText(/2026 春八年级下/), {
+      target: { value: '高一物理期末卷' },
+    });
+    const fileInput = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const png = new File([new Uint8Array([137, 80, 78, 71])], 'p1.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [png] } });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' }));
+    await waitFor(() => {
+      expect(mockApi.createPaper).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '高一物理期末卷',
+          promptTemplateId: 'custom-extract-1',
+        }),
+      );
+    });
+    papersView.unmount();
+
+    // 试卷校对台切换提取模板
+    const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/papers/p-new']}>
+        <AppProviders client={client2}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('高一物理期末卷')).toBeInTheDocument();
+    await selectRadixOption(
+      screen.getByRole('combobox', { name: '试卷提取口径模板' }),
+      /高保真试卷提取版/,
+    );
+    await waitFor(() => {
+      expect(mockApi.updatePaper).toHaveBeenCalledWith('p-new', {
+        promptTemplateId: 'builtin-extract-fidelity',
+      });
+    });
+  });
+
+  it('回归 1：删除自定义模板同时失效 [' + "'batch'" + '] 与 [' + "'paper'" + '] 单条详情缓存', async () => {
+    mockApi.deletePromptTemplate.mockResolvedValueOnce(undefined);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
+    renderAt('/settings', qc);
+    expect(await screen.findByText('初二几何严格版')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const confirmAlert = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmAlert).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(mockApi.deletePromptTemplate).toHaveBeenCalledWith('custom-grade-1');
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['batch'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['paper'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['batches'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['papers'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['me'] });
+  });
+
+  it('回归 2：管理员查看他人批次时不出现管理员私有模板选项', async () => {
+    const adminPrivateGrade: PromptTemplateView = {
+      id: 'admin-private-grade',
+      ownerId: 'admin-1',
+      scope: 'grade',
+      name: '管理员私密模板',
+      description: '仅管理员本人可用',
+      body: '管理员私有批改口径。',
+      builtin: false,
+      createdAt: '2026-04-02T00:00:00.000Z',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+    };
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      id: 'admin-1',
+      username: 'admin',
+      role: 'admin' as const,
+      prefs: { ...sampleTeacher.prefs, defaultGradePromptId: 'admin-private-grade' },
+    });
+    mockApi.listPromptTemplates.mockResolvedValue([BUILTIN_STRICT, BUILTIN_HOMEWORK, adminPrivateGrade]);
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatchDetail,
+      ownerId: 'teacher-other',
+      promptTemplateId: 'teacher-other-custom',
+    });
+
+    renderAt('/batches/b1');
+    expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '批改策略' }));
+    const dialog = await screen.findByRole('dialog');
+    const trigger = within(dialog).getByRole('combobox', { name: '批改口径模板' });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    expect(await screen.findByRole('option', { name: /中高考严格过程版/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /常规作业版/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '当前自定义模板' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /管理员私密模板/ })).toBeNull();
+  });
+
+  it('回归 4：快速直批失败重试修改策略后会先调 updateBatch 再上传，关闭后清空 quickInstructions 且说明文案随高清开关切换', async () => {
+    mockApi.createBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-quick-retry',
+      promptTemplateId: 'builtin-grade-strict',
+      highRes: false,
+      instructions: '初次口径',
+    });
+    mockApi.createSubmission
+      .mockRejectedValueOnce(new Error('上传临时失败'))
+      .mockResolvedValueOnce({
+        ...sampleBatchDetail.submissions[0],
+        id: 's-quick-retry',
+        batchId: 'b-quick-retry',
+      });
+    mockApi.getBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-quick-retry',
+      promptTemplateId: 'builtin-grade-strict',
+      highRes: false,
+      instructions: '初次口径',
+      submissions: [],
+    });
+    mockApi.updateBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-quick-retry',
+      promptTemplateId: 'builtin-grade-homework',
+      highRes: true,
+      instructions: '修改后的口径',
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={client}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+            <Route path="/batches/:batchId/submissions/:submissionId" element={<div>grade-page</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'exam.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [f1] } });
+
+    const dialog = await screen.findByRole('dialog');
+    // 标准模式说明文案
+    expect(within(dialog).getByText(/标准模式 · ≤8 页单窗/)).toBeInTheDocument();
+
+    const instructionsInput = within(dialog).getByPlaceholderText(/请重点检查几何证明过程/) as HTMLInputElement;
+    fireEvent.change(instructionsInput, { target: { value: '初次口径' } });
+
+    // 取消后重新打开：quickInstructions 必须清空
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    fireEvent.change(fileInput, { target: { files: [f1] } });
+    const dialogReopened = await screen.findByRole('dialog');
+    const instructionsInput2 = within(dialogReopened).getByPlaceholderText(
+      /请重点检查几何证明过程/,
+    ) as HTMLInputElement;
+    expect(instructionsInput2.value).toBe('');
+
+    // 第 1 次提交：建批成功但上传答卷失败
+    fireEvent.change(instructionsInput2, { target: { value: '初次口径' } });
+    fireEvent.click(within(dialogReopened).getByRole('button', { name: /立即整卷批改/ }));
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+
+    // 修改策略（换模板、勾选高清、改补充口径）并验证高清文案切换
+    await selectRadixOption(
+      within(dialogReopened).getByRole('combobox', { name: '弹窗批改口径模板' }),
+      /常规作业版/,
+    );
+    fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '弹窗 2400px 高清原图直批' }));
+    expect(within(dialogReopened).getByText(/2400px 高清原图直批 · 每窗 4 页/)).toBeInTheDocument();
+    fireEvent.change(instructionsInput2, { target: { value: '修改后的口径' } });
+
+    // 第 2 次提交（重试）：先 updateBatch 再 createSubmission，不重复 createBatch
+    fireEvent.click(within(dialogReopened).getByRole('button', { name: /立即整卷批改/ }));
+    await waitFor(() => expect(mockApi.updateBatch).toHaveBeenCalledTimes(1));
+    expect(mockApi.updateBatch).toHaveBeenCalledWith('b-quick-retry', {
+      promptTemplateId: 'builtin-grade-homework',
+      highRes: true,
+      instructions: '修改后的口径',
+    });
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(2));
+    expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.updateBatch.mock.invocationCallOrder[0]).toBeLessThan(
+      mockApi.createSubmission.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('回归 5：编辑弹窗空正文不触发预览、未保存草稿关闭弹二次确认、Esc 关闭后焦点回到触发按钮', async () => {
+    renderAt('/settings');
+    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+
+    // 1. 新建弹窗：记录触发按钮焦点，空正文展开预览不发请求
+    const createBtn = screen.getByRole('button', { name: '新建模板' });
+    createBtn.focus();
+    fireEvent.click(createBtn);
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
+    expect(await within(dialog).findByText('请输入纯中文口径正文后实时预览')).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 250));
+    expect(mockApi.previewPromptTemplate).not.toHaveBeenCalled();
+
+    // 未输入内容直接按 Esc 关闭 -> 立即关闭且焦点回到「新建模板」按钮
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(createBtn));
+
+    // 2. 再次打开并输入草稿 -> 点取消弹出未保存二次确认；点「继续编辑」保留草稿，点「放弃修改」后关闭
+    createBtn.focus();
+    fireEvent.click(createBtn);
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog2).getByLabelText(/模板名称/), {
+      target: { value: '未保存草稿' },
+    });
+    fireEvent.click(within(dialog2).getByRole('button', { name: '取消' }));
+    const discardAlert = await screen.findByRole('alertdialog');
+    expect(within(discardAlert).getByText('放弃未保存的模板草稿？')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { hidden: true })).toBeInTheDocument();
+
+    fireEvent.click(within(discardAlert).getByRole('button', { name: '继续编辑' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect((within(screen.getByRole('dialog')).getByLabelText(/模板名称/) as HTMLInputElement).value).toBe(
+      '未保存草稿',
+    );
+
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+    const discardAlert2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(discardAlert2).getByRole('button', { name: '放弃修改' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { hidden: true })).toBeNull());
+  });
+
+  it('回归 7：模板列表加载失败显示重试提示、保留占位不留空白选择器，且未改下拉时提交省略 promptTemplateId', async () => {
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      prefs: {
+        ...sampleTeacher.prefs,
+        defaultGradePromptId: 'custom-grade-1',
+        defaultExtractPromptId: 'custom-extract-1',
+      },
+    });
+    mockApi.listPromptTemplates.mockReset();
+    mockApi.listPromptTemplates.mockRejectedValueOnce(new Error('模板服务暂不可用'));
+    mockApi.createBatch.mockResolvedValueOnce({
+      ...sampleBatchDetail,
+      id: 'b-fallback',
+      title: '加载失败容错批次',
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const firstView = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={client}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+            <Route path="/batches/:batchId" element={<div>batch-detail</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('自定义模板列表加载失败')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试加载模板' })).toBeInTheDocument();
+
+    // 打开新建任务弹窗：选择器显示占位文案而非空白，且有「重试」按钮
+    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    const selectTrigger = within(dialog).getByRole('combobox', { name: '批改口径模板' });
+    expect(selectTrigger).toHaveTextContent('自定义模板列表加载失败');
+    expect(within(dialog).getByRole('button', { name: '重试' })).toBeInTheDocument();
+
+    // 未显式改动模板下拉直接提交 -> 省略 promptTemplateId 字段交由服务端解析默认偏好
+    fireEvent.change(within(dialog).getByPlaceholderText(/八年级 3 班/), {
+      target: { value: '加载失败容错批次' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建并进入阅卷' }));
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    const submittedPayload = mockApi.createBatch.mock.calls[0][0] as Record<string, unknown>;
+    expect('promptTemplateId' in submittedPayload).toBe(false);
+    firstView.unmount();
+
+    // 验证点击重试会重新拉取模板列表并恢复显示默认模板名称
+    const clientRetry = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mockApi.listPromptTemplates
+      .mockRejectedValueOnce(new Error('模板服务暂不可用'))
+      .mockResolvedValueOnce([BUILTIN_STRICT, BUILTIN_HOMEWORK, CUSTOM_GRADE]);
+    const retryView = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={clientRetry}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    const topRetryBtn = await retryView.findByRole('button', { name: '重试加载模板' });
+    fireEvent.click(topRetryBtn);
+    expect(await retryView.findByText('初二几何严格版')).toBeInTheDocument();
+  });
+
+  it('回归 8：试卷点击重新提取返回 queued 后即使后续 GET 延迟，提取模板下拉仍立刻保持锁定', async () => {
+    const paperFixture = {
+      id: 'p1',
+      ownerId: 'u1',
+      title: '八年级期末卷',
+      subject: '数学',
+      promptTemplateId: 'custom-extract-1',
+      sourceFiles: [{ key: 'k', mime: 'image/png' as const, name: 'p1.png', bytes: 16 }],
+      answerFiles: [],
+      status: 'done' as 'queued' | 'extracting' | 'done' | 'failed',
+      fullLatex: '',
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00Z',
+      updatedAt: '2026-04-02T00:00:00Z',
+      questions: [],
+    };
+    let resolveDelayedGet: ((v: typeof paperFixture) => void) | undefined;
+    mockApi.getPaper
+      .mockResolvedValueOnce(paperFixture)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDelayedGet = resolve;
+          }),
+      );
+    mockApi.runPaper.mockResolvedValueOnce({
+      ...paperFixture,
+      status: 'queued',
+      progressText: '',
+      error: null,
+    });
+
+    renderAt('/papers/p1');
+    expect(await screen.findByText('八年级期末卷')).toBeInTheDocument();
+
+    const tplSelect = screen.getByRole('combobox', { name: '试卷提取口径模板' });
+    expect(tplSelect).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新提取整卷' }));
+    await waitFor(() => expect(mockApi.runPaper).toHaveBeenCalledWith('p1'));
+
+    // 即使第二次 getPaper 仍未返回，缓存已同步切入 queued，提取模板选择器必须保持禁用
+    await waitFor(() => expect(tplSelect).toBeDisabled());
+    resolveDelayedGet?.({ ...paperFixture, status: 'queued' });
+  });
+
+  it('回归 9：设置页默认模板在模板列表加载失败时保留自定义默认占位而非空白，并提供重试入口', async () => {
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      prefs: {
+        ...sampleTeacher.prefs,
+        defaultGradePromptId: CUSTOM_GRADE.id,
+        defaultExtractPromptId: CUSTOM_EXTRACT.id,
+      },
+    });
+    mockApi.listPromptTemplates.mockRejectedValue(new Error('网络中断'));
+
+    renderAt('/settings');
+    expect(await screen.findByText('默认批改口径与高清读图偏好')).toBeInTheDocument();
+
+    const gradeTrigger = screen.getByRole('combobox', { name: '默认批改模板' });
+    const extractTrigger = screen.getByRole('combobox', { name: '默认试卷提取模板' });
+    await waitFor(() => {
+      expect(gradeTrigger).toHaveTextContent('自定义模板列表加载失败');
+      expect(extractTrigger).toHaveTextContent('自定义模板列表加载失败');
+    });
+    expect(
+      screen.getByText(/自定义模板列表加载失败，已保留当前默认配置占位/),
+    ).toBeInTheDocument();
+  });
+});

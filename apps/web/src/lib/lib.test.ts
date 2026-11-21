@@ -12,7 +12,8 @@ import {
   MAX_SINGLE_FILE_BYTES,
   MAX_SUBMISSION_BYTES,
 } from './files';
-import { safeRedirectTarget } from './api';
+import { api, safeRedirectTarget } from './api';
+import { AGENT_FINAL_DIRECTIVES, splitComposedPrompt } from './prompts';
 import { useBatchEvents } from './sse';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 
@@ -204,5 +205,61 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
       f3 = { id: '3' },
       f4New = { id: '4' };
     expect(mergeReorderedItems([f1, f3, f4New], [f3, f2, f1], (x) => x.id)).toEqual([f3, f1, f4New]);
+  });
+
+  it('api.regradeResult 无参时不发 JSON body，带补充口径或模板时发送 JSON body；splitComposedPrompt 拆分契约与正文', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ id: 'r1', status: 'regrading' }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    try {
+      await api.regradeResult('r1');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [, init1] = fetchSpy.mock.calls[0];
+      expect(init1?.body).toBeUndefined();
+
+      await api.regradeResult('r1', { instructions: '核查符号', promptTemplateId: 'tpl-1' });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const [, init2] = fetchSpy.mock.calls[1];
+      expect(init2?.body).toBe(JSON.stringify({ instructions: '核查符号', promptTemplateId: 'tpl-1' }));
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const parts = splitComposedPrompt(
+      '【系统安全与输出契约】\n红线内容\n\n【评分口径模板】\n我的口径\n\n【本次补充要求】\n额外说明',
+    );
+    expect(parts).toEqual({
+      contract: '【系统安全与输出契约】\n红线内容',
+      templateHeading: '【评分口径模板】',
+      templateBody: '我的口径',
+      extra: '【本次补充要求】\n额外说明',
+      finalDirectives: null,
+    });
+
+    // 带统一尾部系统强约束指令 AGENT_FINAL_DIRECTIVES 时，清晰分离顶部契约、中间模板正文与底部强约束指令
+    const withFooter = splitComposedPrompt(
+      `【系统安全与输出契约】\n红线内容\n\n【评分口径模板】\n严审推导步骤。\n${AGENT_FINAL_DIRECTIVES}`,
+    );
+    expect(withFooter).toEqual({
+      contract: '【系统安全与输出契约】\n红线内容',
+      templateHeading: '【评分口径模板】',
+      templateBody: '严审推导步骤。',
+      extra: null,
+      finalDirectives: AGENT_FINAL_DIRECTIVES,
+    });
+
+    const withExtraAndFooter = splitComposedPrompt(
+      `【系统安全与输出契约】\n红线内容\n\n【提取口径模板】\n逐字转录原卷。\n\n【本次补充要求】\n保留几何图\n${AGENT_FINAL_DIRECTIVES}`,
+    );
+    expect(withExtraAndFooter).toEqual({
+      contract: '【系统安全与输出契约】\n红线内容',
+      templateHeading: '【提取口径模板】',
+      templateBody: '逐字转录原卷。',
+      extra: '【本次补充要求】\n保留几何图',
+      finalDirectives: AGENT_FINAL_DIRECTIVES,
+    });
   });
 });

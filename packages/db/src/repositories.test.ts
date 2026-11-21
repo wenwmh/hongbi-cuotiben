@@ -20,21 +20,60 @@ async function contract(db: Repositories) {
   try {
     expect(await db.insertUserIfAbsent(u)).toBe(true);
     expect(await db.insertUserIfAbsent({ ...u, id: randomUUID() })).toBe(false);
+    const tpl = await db.put('promptTemplates', {
+      id: randomUUID(),
+      ownerId: owner,
+      scope: 'grade',
+      name: '高三过程严判',
+      description: '严格检查符号',
+      body: '逐行检查推导过程',
+      createdAt: at,
+      updatedAt: at,
+    });
+    expect(await db.get('promptTemplates', tpl.id)).toMatchObject({
+      ownerId: owner,
+      scope: 'grade',
+      name: '高三过程严判',
+    });
+    expect(await db.list('promptTemplates', { ownerId: owner, scope: 'grade' })).toHaveLength(1);
+    const updatedTpl = await db.put('promptTemplates', {
+      ...tpl,
+      name: '高三压轴严判',
+      body: '逐行检查推导过程并核查定义域',
+    });
+    expect(updatedTpl.name).toBe('高三压轴严判');
+
     const p = await db.put('papers', {
       id: randomUUID(),
       ownerId: owner,
       title: 'test',
+      promptTemplateId: 'builtin-extract-fidelity',
       sourceFiles: src,
       createdAt: at,
       updatedAt: at,
     });
+    expect(p.promptTemplateId).toBe('builtin-extract-fidelity');
     const b = await db.put('batches', {
       id: randomUUID(),
       ownerId: owner,
       title: 'test',
       paperId: p.id,
+      promptTemplateId: tpl.id,
+      highRes: true,
       createdAt: at,
     });
+    expect(b.promptTemplateId).toBe(tpl.id);
+    expect(b.highRes).toBe(true);
+    const bBuiltin = await db.put('batches', {
+      id: randomUUID(),
+      ownerId: owner,
+      title: 'builtin-ref',
+      promptTemplateId: 'builtin-grade-strict',
+      createdAt: at,
+    });
+    expect(bBuiltin.promptTemplateId).toBe('builtin-grade-strict');
+    expect(bBuiltin.highRes).toBe(false);
+    await db.remove('batches', bBuiltin.id);
     const s = await db.put('submissions', {
       id: randomUUID(),
       batchId: b.id,
@@ -46,6 +85,24 @@ async function contract(db: Repositories) {
       updatedAt: at,
     });
     await db.put('submissions', { ...s, id: randomUUID(), status: 'queued', needsReviewCount: 0 });
+    const qr = await db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: s.id,
+      orderIndex: 0,
+      questionNo: '1',
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'regrading',
+      regradeOptions: { instructions: '核查第二步', promptTemplateId: null },
+      updatedAt: at,
+    });
+    expect((await db.get('questionResults', qr.id))?.regradeOptions).toEqual({
+      instructions: '核查第二步',
+      promptTemplateId: null,
+    });
+    await db.put('questionResults', { ...qr, status: 'ok', regradeOptions: null });
+    expect((await db.get('questionResults', qr.id))?.regradeOptions).toBeNull();
     expect((await db.batchSummaries(owner))[0].counts).toEqual({
       total: 2,
       done: 1,
@@ -84,6 +141,8 @@ async function contract(db: Repositories) {
     await db.remove('papers', p.id);
     expect(await db.get('paperQuestions', q.id)).toBeUndefined();
     expect((await db.get('batches', b.id))?.paperId).toBeNull();
+    await db.remove('users', owner);
+    expect(await db.get('promptTemplates', tpl.id)).toBeUndefined();
   } finally {
     await db.remove('users', owner);
   }
@@ -106,6 +165,51 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
           )
         ).rowCount,
       ).toBe(2);
+      expect(
+        (
+          await pool.query(
+            "SELECT indexname FROM pg_indexes WHERE indexname IN ('batches_owner_prompt_template_idx', 'papers_owner_prompt_template_idx')",
+          )
+        ).rowCount,
+      ).toBe(2);
+      // 拦截 db.list() 实际发出的 SQL 与参数并执行 EXPLAIN，确保真实生成器语句命中 0004 部分索引（防止未来回退）
+      const captured: Array<{ sql: string; params: unknown[] }> = [];
+      const origQuery = pool.query.bind(pool);
+      const wrappedPool = Object.create(pool) as pg.Pool;
+      wrappedPool.query = ((sql: string, params?: unknown[]) => {
+        if (typeof sql === 'string') captured.push({ sql, params: params ?? [] });
+        return origQuery(sql as never, params as never);
+      }) as pg.Pool['query'];
+      const spyDb = new PgRepositories(wrappedPool);
+      await spyDb.list('batches', { ownerId: 'u-plan', promptTemplateId: 'tpl-plan' });
+      await spyDb.list('papers', { ownerId: 'u-plan', promptTemplateId: 'tpl-plan' });
+      expect(captured).toHaveLength(2);
+      const explainClient = await pool.connect();
+      try {
+        await explainClient.query('BEGIN');
+        await explainClient.query('SET LOCAL enable_seqscan = off');
+        const batchPlan = (
+          await explainClient.query<{ 'QUERY PLAN': string }>(
+            'EXPLAIN (FORMAT TEXT) ' + captured[0].sql,
+            captured[0].params,
+          )
+        ).rows
+          .map((r) => r['QUERY PLAN'])
+          .join('\n');
+        const paperPlan = (
+          await explainClient.query<{ 'QUERY PLAN': string }>(
+            'EXPLAIN (FORMAT TEXT) ' + captured[1].sql,
+            captured[1].params,
+          )
+        ).rows
+          .map((r) => r['QUERY PLAN'])
+          .join('\n');
+        expect(batchPlan).toContain('batches_owner_prompt_template_idx');
+        expect(paperPlan).toContain('papers_owner_prompt_template_idx');
+        await explainClient.query('ROLLBACK');
+      } finally {
+        explainClient.release();
+      }
       // 验证 PostgreSQL CHECK 约束接受全部 4 种协议
       const uid = randomUUID(),
         at = new Date().toISOString();

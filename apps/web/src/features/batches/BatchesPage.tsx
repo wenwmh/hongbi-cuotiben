@@ -15,8 +15,16 @@ import {
   Paperclip,
   Upload,
   X,
+  SlidersHorizontal,
+  BookOpenText,
+  Sparkle,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  resolveEffectiveDefaultPromptId,
+  resolvePromptTemplateName,
+} from '@/lib/prompts';
 import { formatDateTime } from '@/lib/format';
 import {
   extractClipboardImageFiles,
@@ -39,7 +47,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Skeleton } from '@/components/ui/controls';
+import { Checkbox, Skeleton } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
 
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
@@ -65,14 +73,24 @@ export function BatchesPage() {
   const [quickTitle, setQuickTitle] = useState('');
   const [quickProviderId, setQuickProviderId] = useState('');
   const [quickInstructions, setQuickInstructions] = useState('');
+  const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
+  const [quickHighResOverride, setQuickHighResOverride] = useState<boolean | null>(null);
+  const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
+  const quickCreatedStrategyRef = useRef<{
+    promptTemplateId: string | null | undefined;
+    highRes: boolean;
+    instructions: string;
+  } | null>(null);
 
   // 新建任务表单
   const [title, setTitle] = useState('');
   const [classId, setClassId] = useState('');
   const [paperId, setPaperId] = useState('');
   const [providerId, setProviderId] = useState('');
+  const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
+  const [highResOverride, setHighResOverride] = useState<boolean | null>(null);
   const [referenceText, setReferenceText] = useState('');
   const [instructions, setInstructions] = useState('');
   const [refFiles, setRefFiles] = useState<File[]>([]);
@@ -82,8 +100,55 @@ export function BatchesPage() {
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
+  const gradeTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates', 'grade'],
+    queryFn: () => api.listPromptTemplates('grade'),
+  });
 
   const me = meQuery.data;
+  const gradeTemplates = gradeTemplatesQuery.data ?? [];
+  const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
+    ? 'loading'
+    : gradeTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const effectiveDefaultGradeId = useMemo(
+    () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
+    [me?.prefs, gradeTemplates],
+  );
+  const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
+  const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
+  const highRes = highResOverride ?? defaultHighRes;
+  const quickPromptTemplateId = quickPromptOverride ?? effectiveDefaultGradeId;
+  const quickHighRes = quickHighResOverride ?? defaultHighRes;
+  const createPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        gradeTemplates,
+        'grade',
+        effectiveDefaultGradeId,
+        undefined,
+        promptTemplateId,
+        gradeTemplatesLoadState,
+      ),
+    [gradeTemplates, effectiveDefaultGradeId, promptTemplateId, gradeTemplatesLoadState],
+  );
+  const quickPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        gradeTemplates,
+        'grade',
+        effectiveDefaultGradeId,
+        undefined,
+        quickPromptTemplateId,
+        gradeTemplatesLoadState,
+      ),
+    [gradeTemplates, effectiveDefaultGradeId, quickPromptTemplateId, gradeTemplatesLoadState],
+  );
+  const quickTemplateName = useMemo(
+    () => resolvePromptTemplateName(gradeTemplates, quickPromptTemplateId, 'grade', gradeTemplatesLoadState),
+    [gradeTemplates, quickPromptTemplateId, gradeTemplatesLoadState],
+  );
   const usableClasses = useMemo(
     () => (classesQuery.data ?? []).filter((c) => !me || c.ownerId === me.id),
     [classesQuery.data, me],
@@ -134,7 +199,9 @@ export function BatchesPage() {
     const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setQuickFiles(valid);
     setQuickTitle(`整卷批改 · ${stamp}`);
+    setQuickInstructions('');
     setQuickCreatedBatchId(null);
+    quickCreatedStrategyRef.current = null;
     setQuickOpen(true);
   };
 
@@ -161,6 +228,9 @@ export function BatchesPage() {
   const quickGradeMutation = useMutation({
     mutationFn: async () => {
       const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}页）`;
+      const trimmedInstructions = quickInstructions.trim();
+      const omitQuickPromptTemplate = gradeTemplatesQuery.isError && quickPromptOverride === null;
+      const desiredTemplateId = omitQuickPromptTemplate ? undefined : quickPromptTemplateId || null;
       // 先完成整组文件预算与 base64 校验，未通过绝不创建空批次
       const payloads = await prepareUploadPayloads(quickFiles);
 
@@ -174,8 +244,34 @@ export function BatchesPage() {
           if (err instanceof ApiError && err.status === 404) {
             batchId = null;
             setQuickCreatedBatchId(null);
+            quickCreatedStrategyRef.current = null;
           } else {
             throw err;
+          }
+        }
+        if (existing) {
+          const prev = quickCreatedStrategyRef.current;
+          const prevTemplateId =
+            existing.promptTemplateId !== undefined ? existing.promptTemplateId : prev?.promptTemplateId;
+          const prevHighRes =
+            existing.highRes !== undefined ? Boolean(existing.highRes) : Boolean(prev?.highRes);
+          const prevInstructions =
+            existing.instructions !== undefined ? existing.instructions : (prev?.instructions ?? '');
+          const templateChanged =
+            desiredTemplateId !== undefined && desiredTemplateId !== (prevTemplateId ?? null);
+          const highResChanged = quickHighRes !== prevHighRes;
+          const instructionsChanged = trimmedInstructions !== prevInstructions;
+          if (templateChanged || highResChanged || instructionsChanged) {
+            await api.updateBatch(existing.id, {
+              ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
+              highRes: quickHighRes,
+              instructions: trimmedInstructions,
+            });
+            quickCreatedStrategyRef.current = {
+              promptTemplateId: desiredTemplateId !== undefined ? desiredTemplateId : prevTemplateId,
+              highRes: quickHighRes,
+              instructions: trimmedInstructions,
+            };
           }
         }
         if (existing && existing.submissions.length > 0) {
@@ -191,12 +287,21 @@ export function BatchesPage() {
           classId: null,
           paperId: null,
           providerId: quickProviderId || null,
+          ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
+          highRes: quickHighRes,
           referenceText: '',
-          instructions: quickInstructions.trim(),
+          instructions: trimmedInstructions,
           referenceFiles: [],
         });
         batchId = createdBatch.id;
         setQuickCreatedBatchId(batchId);
+        quickCreatedStrategyRef.current = {
+          promptTemplateId:
+            createdBatch.promptTemplateId !== undefined ? createdBatch.promptTemplateId : desiredTemplateId,
+          highRes: createdBatch.highRes !== undefined ? Boolean(createdBatch.highRes) : quickHighRes,
+          instructions:
+            createdBatch.instructions !== undefined ? createdBatch.instructions : trimmedInstructions,
+        };
       }
 
       const sub = await api.createSubmission(batchId, {
@@ -212,6 +317,7 @@ export function BatchesPage() {
       setQuickFiles([]);
       setQuickInstructions('');
       setQuickCreatedBatchId(null);
+      quickCreatedStrategyRef.current = null;
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
@@ -221,11 +327,14 @@ export function BatchesPage() {
   const createMutation = useMutation({
     mutationFn: async () => {
       const uploadedRefs = refFiles.length > 0 ? await prepareUploadPayloads(refFiles) : [];
+      const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
       return api.createBatch({
         title: title.trim(),
         classId: classId || null,
         paperId: paperId || null,
         providerId: providerId || null,
+        ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
+        highRes,
         referenceText: referenceText.trim(),
         instructions: instructions.trim(),
         referenceFiles: uploadedRefs,
@@ -237,6 +346,8 @@ export function BatchesPage() {
       setTitle('');
       setClassId('');
       setPaperId('');
+      setPromptTemplateOverride(null);
+      setHighResOverride(null);
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
@@ -359,35 +470,113 @@ export function BatchesPage() {
             setQuickDragOver(false);
             openQuickFiles(e.dataTransfer.files);
           }}
-          className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
+          className={`flex flex-col gap-3 rounded-xl border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
             quickDragOver
               ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
           }`}
         >
-          <div className="flex items-center gap-3.5">
-            <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)] transition-transform duration-150 ${
-                quickDragOver ? '-translate-y-0.5' : ''
-              }`}
-            >
-              <Upload className="h-5 w-5" />
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)] transition-transform duration-150 ${
+                  quickDragOver ? '-translate-y-0.5' : ''
+                }`}
+              >
+                <Upload className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {quickDragOver
+                    ? '松开以添加整卷文件'
+                    : '快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent'}
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  无需先建空批次——支持直接 Ctrl/⌘+V 贴图，多页自动合并为整卷并可智能排页序，提交后直达批改台
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-sm font-semibold text-[var(--ink-primary)]">
-                {quickDragOver
-                  ? '松开以添加整卷文件'
-                  : '快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent'}
-              </p>
-              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                无需先建空批次——支持直接 Ctrl/⌘+V 贴图，多页自动合并为整卷并可智能排页序，提交后直达批改台
-              </p>
-            </div>
+            <Button variant="brand" size="sm" onClick={() => quickInputRef.current?.click()}>
+              <Upload className="h-3.5 w-3.5" />
+              选择整套试卷文件
+            </Button>
           </div>
-          <Button variant="brand" size="sm" onClick={() => quickInputRef.current?.click()}>
-            <Upload className="h-3.5 w-3.5" />
-            选择整套试卷文件
-          </Button>
+
+          {/* 轻量口径与高清直批状态条（不打断拖放直批，可按需一键切换） */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)]/70 pt-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
+              <span className="inline-flex items-center gap-1">
+                <BookOpenText className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>当前口径：</span>
+                <span className="font-medium text-[var(--ink-primary)]">{quickTemplateName}</span>
+              </span>
+              {gradeTemplatesQuery.isError && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[11px] text-[var(--verdict-wrong)]"
+                  onClick={() => void gradeTemplatesQuery.refetch()}
+                >
+                  重试加载模板
+                </Button>
+              )}
+              {quickHighRes ? (
+                <Badge tone="brand">
+                  <Sparkle className="h-3 w-3" />
+                  2400px 高清直批
+                </Badge>
+              ) : (
+                <Badge tone="neutral">标准清晰度</Badge>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={quickOptionsExpanded}
+              onClick={() => setQuickOptionsExpanded((v) => !v)}
+              className="h-6 px-2 text-[11px]"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              {quickOptionsExpanded ? '收起直批选项' : '调整口径 / 高清'}
+            </Button>
+          </div>
+
+          {quickOptionsExpanded && (
+            <div className="grid grid-cols-1 items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 md:grid-cols-2">
+              <Field label="快速直批口径模板">
+                <Select
+                  aria-label="快速直批口径模板"
+                  size="sm"
+                  value={quickPromptTemplateId}
+                  options={quickPromptOptions}
+                  onValueChange={(val) => setQuickPromptOverride(val)}
+                />
+                {gradeTemplatesQuery.isError && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                    <span>自定义模板列表加载失败</span>
+                    <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                )}
+              </Field>
+              <label className="flex items-start gap-2 pt-3 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:pt-4">
+                <Checkbox
+                  aria-label="快速直批 2400px 高清原图直批"
+                  checked={quickHighRes}
+                  onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-medium">2400px 高清原图直批</span>
+                  <span className="block text-[11px] text-[var(--ink-muted)]">
+                    每窗 4 页精细读图，适合复杂几何与大考卷
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+
           <input
             ref={quickInputRef}
             type="file"
@@ -507,6 +696,7 @@ export function BatchesPage() {
                       ) : (
                         <Badge tone="neutral">AI 自主求解批改</Badge>
                       )}
+                      {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
                       {batch.published && <Badge tone="correct">已发布成绩</Badge>}
                     </div>
 
@@ -604,16 +794,50 @@ export function BatchesPage() {
             </Field>
           </div>
 
-          <Field label="AI 模型接口（可选）">
-            <Select aria-label="AI 模型接口" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-              <option value="">沿用我的默认模型接口</option>
-              {usableProviders.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}（{p.model}）
-                </option>
-              ))}
-            </Select>
-          </Field>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="AI 模型接口（可选）">
+              <Select aria-label="AI 模型接口" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+                <option value="">沿用我的默认模型接口</option>
+                {usableProviders.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}（{p.model}）
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="批改口径模板">
+              <Select
+                aria-label="批改口径模板"
+                value={promptTemplateId}
+                options={createPromptOptions}
+                onValueChange={(val) => setPromptTemplateOverride(val)}
+              />
+              {gradeTemplatesQuery.isError && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                  <span>自定义模板列表加载失败</span>
+                  <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              )}
+            </Field>
+          </div>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="2400px 高清原图直批"
+              checked={highRes}
+              onCheckedChange={(v) => setHighResOverride(Boolean(v))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">2400px 高清原图直批</span>
+              <span className="block text-[11px] text-[var(--ink-muted)]">
+                直接发送 2400px 高清原图并按每窗 4 页紧凑阅读，复杂几何图、小指数与大考卷推荐开启
+              </span>
+            </span>
+          </label>
 
           <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -714,12 +938,18 @@ export function BatchesPage() {
         onOpenChange={(open) => {
           if (!open && !quickGradeMutation.isPending) {
             setQuickFiles([]);
+            setQuickInstructions('');
             setQuickCreatedBatchId(null);
+            quickCreatedStrategyRef.current = null;
           }
           setQuickOpen(open);
         }}
         title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
-        description="全部页面将作为一个整体一次性送入 Pi Agent（≤8 页单窗直接读完）；可先预览并调整页序。"
+        description={
+          quickHighRes
+            ? '全部页面将作为一个整体送入 Pi Agent（2400px 高清原图直批 · 每窗 4 页）；可先预览并调整页序。'
+            : '全部页面将作为一个整体送入 Pi Agent（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
+        }
         widthClass="max-w-3xl"
       >
         <form
@@ -749,7 +979,7 @@ export function BatchesPage() {
             />
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">整卷名称</label>
               <Input
@@ -769,7 +999,38 @@ export function BatchesPage() {
                 ))}
               </Select>
             </Field>
+            <Field label="批改口径模板">
+              <Select
+                aria-label="弹窗批改口径模板"
+                value={quickPromptTemplateId}
+                options={quickPromptOptions}
+                onValueChange={(val) => setQuickPromptOverride(val)}
+              />
+              {gradeTemplatesQuery.isError && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                  <span>自定义模板列表加载失败</span>
+                  <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              )}
+            </Field>
           </div>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="弹窗 2400px 高清原图直批"
+              checked={quickHighRes}
+              onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">2400px 高清原图直批</span>
+              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                （每窗 4 页更精细，复杂读图与大考卷推荐）
+              </span>
+            </span>
+          </label>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
@@ -788,7 +1049,9 @@ export function BatchesPage() {
               onClick={() => {
                 setQuickOpen(false);
                 setQuickFiles([]);
+                setQuickInstructions('');
                 setQuickCreatedBatchId(null);
+                quickCreatedStrategyRef.current = null;
               }}
             >
               取消

@@ -24,8 +24,17 @@ import {
   ChevronDown,
   ChevronRight,
   Merge,
+  BookOpenText,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  DEFAULT_GRADE_PROMPT_ID,
+  filterTemplatesForOwner,
+  resolveEffectiveDefaultPromptId,
+  resolvePromptTemplateName,
+} from '@/lib/prompts';
 import {
   extractClipboardImageFiles,
   matchStudentFromFilename,
@@ -43,10 +52,12 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Select,
   Spinner,
+  Textarea,
 } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
@@ -161,6 +172,24 @@ export function BatchDetailPage() {
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
 
+  // 批改策略（模板 / 高清 / 补充口径）轻量编辑弹窗（显式绑定打开时锁定的 strategyBatchId）
+  const [strategyOpen, setStrategyOpen] = useState(false);
+  const [strategyBatchId, setStrategyBatchId] = useState<string | null>(null);
+  const strategyBatchIdRef = useRef<string | null>(null);
+  const [strategyTemplateId, setStrategyTemplateId] = useState('');
+  const [strategyHighRes, setStrategyHighRes] = useState(false);
+  const [strategyInstructions, setStrategyInstructions] = useState('');
+
+  // 路由切换批次时自动关闭批改策略弹窗并清空草稿，杜绝跨批次误写
+  useEffect(() => {
+    strategyBatchIdRef.current = null;
+    setStrategyOpen(false);
+    setStrategyBatchId(null);
+    setStrategyTemplateId('');
+    setStrategyHighRes(false);
+    setStrategyInstructions('');
+  }, [batchId]);
+
   // 删除确认弹窗
   const [deleteSubTarget, setDeleteSubTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
@@ -183,8 +212,47 @@ export function BatchDetailPage() {
     queryFn: api.listPapers,
     enabled: linkPaperOpen,
   });
+  const gradeTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates', 'grade'],
+    queryFn: () => api.listPromptTemplates('grade'),
+  });
 
   const batch = batchQuery.data;
+  const gradeTemplates = gradeTemplatesQuery.data ?? [];
+  const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
+    ? 'loading'
+    : gradeTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const usableGradeTemplates = useMemo(
+    () => filterTemplatesForOwner(gradeTemplates, batch?.ownerId),
+    [gradeTemplates, batch?.ownerId],
+  );
+  const effectiveDefaultGradeId = useMemo(
+    () =>
+      resolveEffectiveDefaultPromptId(
+        'grade',
+        batch && meQuery.data && batch.ownerId === meQuery.data.id ? meQuery.data.prefs : undefined,
+        usableGradeTemplates,
+      ),
+    [batch, meQuery.data, usableGradeTemplates],
+  );
+  const gradePromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        usableGradeTemplates,
+        'grade',
+        effectiveDefaultGradeId,
+        undefined,
+        batch?.promptTemplateId,
+        gradeTemplatesLoadState,
+      ),
+    [usableGradeTemplates, effectiveDefaultGradeId, batch?.promptTemplateId, gradeTemplatesLoadState],
+  );
+  const activeTemplateName = useMemo(
+    () => resolvePromptTemplateName(usableGradeTemplates, batch?.promptTemplateId, 'grade', gradeTemplatesLoadState),
+    [usableGradeTemplates, batch?.promptTemplateId, gradeTemplatesLoadState],
+  );
 
   const rosterQuery = useQuery({
     queryKey: ['class', batch?.classId, 'students'],
@@ -787,6 +855,31 @@ export function BatchDetailPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
+  const updateStrategyMutation = useMutation({
+    mutationFn: (payload: {
+      targetBatchId: string;
+      promptTemplateId: string | null;
+      highRes: boolean;
+      instructions: string;
+    }) =>
+      api.updateBatch(payload.targetBatchId, {
+        promptTemplateId: payload.promptTemplateId,
+        highRes: payload.highRes,
+        instructions: payload.instructions,
+      }),
+    onSuccess: (_saved, vars) => {
+      if (strategyBatchIdRef.current === vars.targetBatchId) {
+        strategyBatchIdRef.current = null;
+        setStrategyOpen(false);
+        setStrategyBatchId(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      push('批改策略已保存，重新批改或单题重批将立即采用新策略', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
   const handleExport = async (kind: 'csv' | 'zip') => {
     if (!batch) return;
     setExporting(kind);
@@ -860,6 +953,11 @@ export function BatchDetailPage() {
                   重连中…
                 </Badge>
               )}
+              <Badge tone="neutral">
+                <BookOpenText className="h-3 w-3" />
+                口径：{activeTemplateName}
+              </Badge>
+              {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
             </div>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
               {batch.paper ? (
@@ -888,6 +986,21 @@ export function BatchDetailPage() {
               重试失败卷（{summary.failed}）
             </Button>
           )}
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              strategyBatchIdRef.current = batch.id;
+              setStrategyBatchId(batch.id);
+              setStrategyTemplateId(batch.promptTemplateId ?? DEFAULT_GRADE_PROMPT_ID);
+              setStrategyHighRes(Boolean(batch.highRes));
+              setStrategyInstructions(batch.instructions ?? '');
+              setStrategyOpen(true);
+            }}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            批改策略
+          </Button>
           <Button
             size="sm"
             variant="secondary"
@@ -1756,6 +1869,101 @@ export function BatchDetailPage() {
               确认上传并自动批改（{pendingDrafts.length} 份）
             </Button>
           </div>
+        </div>
+      </ModalDialog>
+
+      {/* 批改策略轻量编辑弹窗 */}
+      <ModalDialog
+        open={strategyOpen}
+        preventClose={updateStrategyMutation.isPending}
+        onOpenChange={(open) => {
+          if (!open && updateStrategyMutation.isPending) return;
+          setStrategyOpen(open);
+          if (!open) {
+            strategyBatchIdRef.current = null;
+            setStrategyBatchId(null);
+          }
+        }}
+        title="调整本批批改策略"
+        description="修改本批次的批改口径模板、2400px 高清原图直批与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
+        widthClass="max-w-xl"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={updateStrategyMutation.isPending}
+              onClick={() => {
+                strategyBatchIdRef.current = null;
+                setStrategyOpen(false);
+                setStrategyBatchId(null);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!strategyBatchId}
+              loading={updateStrategyMutation.isPending}
+              onClick={() => {
+                if (!strategyBatchId) return;
+                updateStrategyMutation.mutate({
+                  targetBatchId: strategyBatchId,
+                  promptTemplateId: strategyTemplateId || null,
+                  highRes: strategyHighRes,
+                  instructions: strategyInstructions.trim(),
+                });
+              }}
+            >
+              保存批改策略
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="批改口径模板">
+            <Select
+              aria-label="批改口径模板"
+              value={strategyTemplateId}
+              options={gradePromptOptions}
+              onValueChange={setStrategyTemplateId}
+            />
+            {gradeTemplatesQuery.isError && (
+              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                <span>自定义模板列表加载失败</span>
+                <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
+                  重试
+                </Button>
+              </div>
+            )}
+          </Field>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="2400px 高清原图直批"
+              checked={strategyHighRes}
+              onCheckedChange={(v) => setStrategyHighRes(Boolean(v))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">2400px 高清原图直批</span>
+              <span className="block text-[11px] text-[var(--ink-muted)]">
+                整卷批改直接读取 2400px 高清原图，按每窗 4 页紧凑滑窗精审
+              </span>
+            </span>
+          </label>
+
+          <Field
+            label="批次附加阅卷口径（可选）"
+            hint="将作为【本次补充要求】追加在所选模板正文之后，例如对特定题号的特殊给分说明。"
+          >
+            <Textarea
+              rows={3}
+              value={strategyInstructions}
+              onChange={(e) => setStrategyInstructions(e.target.value)}
+              placeholder="例如：第 19 题过程缺失但结果正确最多给一半分数"
+              className="text-xs"
+            />
+          </Field>
         </div>
       </ModalDialog>
 

@@ -20,6 +20,7 @@ const mockApi = vi.hoisted(() => ({
   getBatchStats: vi.fn(),
   listClasses: vi.fn(),
   listProviders: vi.fn(),
+  listPromptTemplates: vi.fn(),
   listClassStudents: vi.fn(),
   addClassStudents: vi.fn(),
   createSubmission: vi.fn(),
@@ -164,6 +165,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue(sampleTeacher);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.getBatch.mockResolvedValue(sampleBatchDetail);
     mockApi.getBatchStats.mockResolvedValue([]);
     mockApi.getSubmission.mockResolvedValue(sampleSubmissionDetail);
@@ -209,10 +211,9 @@ describe('v3 极简工作台端到端交互测试', () => {
       expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'correct', score: 6 });
     });
 
-    // 打开单题重批确认弹窗并确认
+    // 主按钮一键直点立即触发无 body 单题重批，不弹确认框
     fireEvent.click(screen.getByRole('button', { name: /AI 重批此题/ }));
-    expect(await screen.findByText(/重批「张三」第 14 题/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '确认重批此题' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => {
       expect(mockApi.regradeResult).toHaveBeenCalledWith('r1');
     });

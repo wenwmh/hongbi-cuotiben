@@ -7,14 +7,56 @@ export const bbox = z.tuple([coord, coord, coord, coord]).refine(([x, y, r, b]) 
 const date = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const score = z.number().nonnegative().max(100000);
-const title = z.string().trim().min(1).max(200);
-const latex = z.string().max(100000);
+const noNul = (s: string) => !s.includes('\u0000');
+const safeText = (max: number) => z.string().max(max).refine(noNul, '不允许包含 NUL 字符');
+const safeTrimmed = (min: number, max: number) =>
+  z.string().trim().min(min).max(max).refine(noNul, '不允许包含 NUL 字符');
+const title = safeTrimmed(1, 200);
+const safeLatex = safeText(100000);
+const latex = safeLatex;
 const empty = latex.default('');
 const optionalId = id.nullable().default(null);
-export const questionNo = z.string().trim().min(1).max(64);
+export const questionNo = safeTrimmed(1, 64);
 export const normalizeQuestionNo = (no: string) => no.normalize('NFKC').replace(/\s+/gu, '');
 export const role = z.enum(['admin', 'teacher', 'student']);
 export const embeddingMode = z.enum(['auto', 'local', 'provider', 'rerank', 'off']);
+export const promptScope = z.enum(['grade', 'extract_paper']);
+export const promptTemplate = z.object({
+  id,
+  ownerId: id,
+  scope: promptScope,
+  name: title,
+  description: safeText(1000).default(''),
+  body: safeTrimmed(1, 16000),
+  createdAt: date,
+  updatedAt: date,
+});
+export const promptTemplateView = promptTemplate.extend({
+  ownerId: id.nullable(),
+  builtin: z.boolean(),
+});
+export const promptTemplateInput = z.strictObject({
+  scope: promptScope,
+  name: title,
+  description: safeText(1000).default(''),
+  body: safeTrimmed(1, 16000),
+});
+export const promptTemplatePatch = z
+  .strictObject({
+    name: title.optional(),
+    description: safeText(1000).optional(),
+    body: safeTrimmed(1, 16000).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0);
+export const promptTemplateCloneInput = z.strictObject({
+  name: title.optional(),
+});
+export const promptPreviewInput = z.strictObject({
+  scope: promptScope,
+  templateId: id.nullable().optional(),
+  body: safeText(16000).optional(),
+  instructions: safeLatex.optional(),
+});
 export const prefs = z.object({
   locale: z.string().min(1).max(16).default('zh-CN'),
   providerId: id.optional(),
@@ -22,6 +64,9 @@ export const prefs = z.object({
   helperProviderId: id.optional(),
   embeddingMode: embeddingMode.default('auto'),
   embeddingProviderId: id.optional(),
+  defaultGradePromptId: id.optional(),
+  defaultExtractPromptId: id.optional(),
+  defaultHighRes: z.boolean().default(false),
 });
 export const prefsPatch = z.strictObject({
   locale: prefs.shape.locale.unwrap().optional(),
@@ -30,6 +75,9 @@ export const prefsPatch = z.strictObject({
   helperProviderId: id.nullable().optional(),
   embeddingMode: embeddingMode.optional(),
   embeddingProviderId: id.nullable().optional(),
+  defaultGradePromptId: id.nullable().optional(),
+  defaultExtractPromptId: id.nullable().optional(),
+  defaultHighRes: z.boolean().optional(),
 });
 export const passwordPatch = z.strictObject({
   oldPassword: z.string().min(1).max(256),
@@ -124,6 +172,7 @@ export const paper = z.object({
   ownerId: id,
   title,
   subject: empty,
+  promptTemplateId: optionalId,
   sourceFiles: sources,
   answerFiles: optionalSources,
   status: paperStatus.default('queued'),
@@ -207,6 +256,8 @@ export const batch = z.object({
   classId: optionalId,
   paperId: optionalId,
   providerId: optionalId,
+  promptTemplateId: optionalId,
+  highRes: z.boolean().default(false),
   referenceText: empty,
   referenceFiles: optionalSources,
   instructions: empty,
@@ -218,6 +269,7 @@ export const batch = z.object({
 export const createPaper = paper
   .pick({ title: true, subject: true })
   .extend({
+    promptTemplateId: id.nullable().optional(),
     sourceFiles: z.array(uploadFile).min(1).max(40),
     answerFiles: z.array(uploadFile).max(40).default([]),
   })
@@ -231,7 +283,36 @@ export const createBatch = batch
     referenceText: true,
     instructions: true,
   })
-  .extend({ referenceFiles: z.array(uploadFile).max(40).default([]) })
+  .extend({
+    promptTemplateId: id.nullable().optional(),
+    highRes: z.boolean().optional(),
+    referenceFiles: z.array(uploadFile).max(40).default([]),
+  })
+  .strict();
+export const paperPatch = z
+  .strictObject({
+    title: title.optional(),
+    subject: safeText(200).optional(),
+    promptTemplateId: id.nullable().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0);
+export const batchPatch = z
+  .strictObject({
+    promptTemplateId: id.nullable().optional(),
+    highRes: z.boolean().optional(),
+    instructions: safeLatex.optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0);
+export const regradeInput = z
+  .object({
+    instructions: safeLatex.optional(),
+    promptTemplateId: id.nullable().optional(),
+  })
+  .strict();
+export const regradeOptions = regradeInput
+  .extend({
+    requestId: id.optional(),
+  })
   .strict();
 export const batchCounts = z.object({
   total: count,
@@ -295,6 +376,7 @@ export const questionResult = z.object({
   wrongExcerptLatex: latex.nullable().default(null),
   teacherOverridden: z.boolean().default(false),
   aiMeta: aiMeta.nullable().default(null),
+  regradeOptions: regradeOptions.nullable().optional(),
   updatedAt: date,
 });
 export const resultPatch = z
@@ -440,6 +522,7 @@ export const entities = {
   users: account,
   sessions: session,
   providers: storedProvider,
+  promptTemplates: promptTemplate,
   classes: classRoom,
   memberships: membership,
   papers: paper,
@@ -453,6 +536,17 @@ export const entities = {
 export type Entities = { [K in keyof typeof entities]: z.output<(typeof entities)[K]> };
 export type EntityInput<K extends keyof Entities> = z.input<(typeof entities)[K]>;
 export type Box = z.infer<typeof bbox>;
+export type PromptScope = z.output<typeof promptScope>;
+export type PromptTemplate = Entities['promptTemplates'];
+export type PromptTemplateView = z.output<typeof promptTemplateView>;
+export type PromptTemplateInput = z.input<typeof promptTemplateInput>;
+export type PromptTemplatePatch = z.input<typeof promptTemplatePatch>;
+export type PromptTemplateCloneInput = z.input<typeof promptTemplateCloneInput>;
+export type PromptPreviewInput = z.input<typeof promptPreviewInput>;
+export type PaperPatch = z.input<typeof paperPatch>;
+export type BatchPatch = z.input<typeof batchPatch>;
+export type RegradeOptions = z.output<typeof regradeOptions>;
+export type RegradeInput = z.input<typeof regradeInput>;
 export type Paper = Entities['papers'];
 export type PaperQuestion = Entities['paperQuestions'];
 export type Batch = Entities['batches'];

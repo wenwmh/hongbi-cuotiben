@@ -2,6 +2,7 @@ import type {
   Batch,
   BatchAiSummary,
   BatchDetail,
+  BatchPatch,
   BatchSummary,
   ClassRoom,
   CreateBatch,
@@ -13,8 +14,15 @@ import type {
   Paper,
   PaperDetail,
   PaperQuestion,
+  PromptPreviewInput,
+  PromptScope,
+  PromptTemplateCloneInput,
+  PromptTemplateInput,
+  PromptTemplatePatch,
+  PromptTemplateView,
   Provider,
   QuestionResult,
+  RegradeInput,
   ResultPatch,
   SimilarItem,
   SortPagesOutput,
@@ -53,6 +61,21 @@ export type SplitPaperQuestionInput = z.input<typeof splitPaperQuestionInput>;
 export type MergePaperQuestionsInput = z.input<typeof mergePaperQuestionsInput>;
 export type PromotePaperInput = z.input<typeof promotePaperInput>;
 export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
+export type {
+  BatchPatch,
+  PromptPreviewInput,
+  PromptScope,
+  PromptTemplateCloneInput,
+  PromptTemplateInput,
+  PromptTemplatePatch,
+  PromptTemplateView,
+  RegradeInput,
+};
+
+export interface PromptPreviewResponse {
+  resolvedName: string;
+  prompt: string;
+}
 
 export interface UserWithStats extends User {
   stats?: {
@@ -280,6 +303,36 @@ export const api = {
   testProvider: (id: string) =>
     requestJson<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
+  // Prompt Templates (批改口径 / 试卷提取模板库)
+  listPromptTemplates: (scope?: PromptScope) =>
+    requestJson<PromptTemplateView[]>(
+      scope ? `/prompt-templates?scope=${encodeURIComponent(scope)}` : '/prompt-templates',
+    ),
+  createPromptTemplate: (body: PromptTemplateInput) =>
+    requestJson<PromptTemplateView>('/prompt-templates', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePromptTemplate: (id: string, body: PromptTemplatePatch) =>
+    requestJson<PromptTemplateView>(`/prompt-templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deletePromptTemplate: (id: string) =>
+    requestJson<void>(`/prompt-templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clonePromptTemplate: (id: string, body?: PromptTemplateCloneInput) => {
+    const hasBody = Boolean(body && body.name !== undefined);
+    return requestJson<PromptTemplateView>(
+      `/prompt-templates/${encodeURIComponent(id)}/clone`,
+      hasBody ? { method: 'POST', body: JSON.stringify(body) } : { method: 'POST' },
+    );
+  },
+  previewPromptTemplate: (body: PromptPreviewInput) =>
+    requestJson<PromptPreviewResponse>('/prompt-templates/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   // Classes
   listClasses: () => requestJson<ClassRoom[]>('/classes'),
   createClass: (body: { name: string }) =>
@@ -302,7 +355,7 @@ export const api = {
   getPaper: (id: string) => requestJson<PaperDetail>(`/papers/${encodeURIComponent(id)}`),
   runPaper: (id: string) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}/run`, { method: 'POST' }),
-  updatePaper: (id: string, body: { title?: string; subject?: string }) =>
+  updatePaper: (id: string, body: { title?: string; subject?: string; promptTemplateId?: string | null }) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -357,6 +410,11 @@ export const api = {
   listBatches: () => requestJson<BatchSummary[]>('/batches'),
   createBatch: (body: CreateBatch) =>
     requestJson<Batch>('/batches', { method: 'POST', body: JSON.stringify(body) }),
+  updateBatch: (id: string, body: BatchPatch) =>
+    requestJson<Batch>(`/batches/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   getBatch: (id: string) => requestJson<BatchDetail>(`/batches/${encodeURIComponent(id)}`),
   deleteBatch: (id: string) =>
     requestJson<void>(`/batches/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -435,8 +493,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
-  regradeResult: (resultId: string) =>
-    requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}/regrade`, { method: 'POST' }),
+  regradeResult: (resultId: string, input?: RegradeInput) => {
+    const hasBody = Boolean(
+      input && (input.instructions !== undefined || input.promptTemplateId !== undefined),
+    );
+    return requestJson<QuestionResult>(
+      `/results/${encodeURIComponent(resultId)}/regrade`,
+      hasBody ? { method: 'POST', body: JSON.stringify(input) } : { method: 'POST' },
+    );
+  },
   splitResult: (resultId: string, body: SplitResultInput) =>
     requestJson<QuestionResult[]>(`/results/${encodeURIComponent(resultId)}/split`, {
       method: 'POST',

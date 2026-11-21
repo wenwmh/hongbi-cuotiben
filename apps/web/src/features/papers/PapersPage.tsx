@@ -16,6 +16,10 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
+import {
+  buildPromptSelectOptions,
+  resolveEffectiveDefaultPromptId,
+} from '@/lib/prompts';
 import { extractClipboardImageFiles, mergeReorderedItems, prepareUploadPayloads } from '@/lib/files';
 import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
@@ -26,8 +30,10 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
+  Select,
 } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -46,6 +52,7 @@ export function PapersPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
+  const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
   const [sourceDragOver, setSourceDragOver] = useState(false);
@@ -72,16 +79,47 @@ export function PapersPage() {
     return () => window.removeEventListener('paste', onPaste);
   }, [createOpen, push]);
 
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
+  const extractTemplatesQuery = useQuery({
+    queryKey: ['prompt-templates', 'extract_paper'],
+    queryFn: () => api.listPromptTemplates('extract_paper'),
+  });
+
+  const extractTemplates = extractTemplatesQuery.data ?? [];
+  const extractTemplatesLoadState = extractTemplatesQuery.isLoading
+    ? 'loading'
+    : extractTemplatesQuery.isError
+      ? 'error'
+      : 'ready';
+  const effectiveDefaultExtractId = useMemo(
+    () => resolveEffectiveDefaultPromptId('extract_paper', meQuery.data?.prefs, extractTemplates),
+    [meQuery.data?.prefs, extractTemplates],
+  );
+  const promptTemplateId = promptTemplateOverride ?? effectiveDefaultExtractId;
+  const extractPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        extractTemplates,
+        'extract_paper',
+        effectiveDefaultExtractId,
+        undefined,
+        promptTemplateId,
+        extractTemplatesLoadState,
+      ),
+    [extractTemplates, effectiveDefaultExtractId, promptTemplateId, extractTemplatesLoadState],
+  );
 
   const createMutation = useMutation({
     mutationFn: async () => {
       if (!sourceFiles.length) throw new Error('请上传至少 1 份空白试卷 PDF 或图片');
       const sources = await prepareUploadPayloads(sourceFiles);
       const answers = answerFiles.length ? await prepareUploadPayloads(answerFiles) : [];
+      const omitPromptTemplate = extractTemplatesQuery.isError && promptTemplateOverride === null;
       return api.createPaper({
         title: title.trim(),
         subject: subject.trim(),
+        ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
         sourceFiles: sources,
         answerFiles: answers,
       });
@@ -91,6 +129,7 @@ export function PapersPage() {
       setCreateOpen(false);
       setTitle('');
       setSubject('');
+      setPromptTemplateOverride(null);
       setSourceFiles([]);
       setAnswerFiles([]);
       push(`已上传试卷「${created.title}」，正在后台提取高保真 LaTeX…`, 'success');
@@ -447,6 +486,23 @@ export function PapersPage() {
               />
             </div>
           </div>
+
+          <Field label="试卷提取口径模板">
+            <Select
+              aria-label="试卷提取口径模板"
+              value={promptTemplateId}
+              options={extractPromptOptions}
+              onValueChange={(val) => setPromptTemplateOverride(val)}
+            />
+            {extractTemplatesQuery.isError && (
+              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                <span>自定义模板列表加载失败</span>
+                <Button size="sm" variant="ghost" onClick={() => void extractTemplatesQuery.refetch()}>
+                  重试
+                </Button>
+              </div>
+            )}
+          </Field>
 
           {/* 空白试卷文件（支持真正拖放 + Ctrl/⌘+V 贴图） */}
           <div

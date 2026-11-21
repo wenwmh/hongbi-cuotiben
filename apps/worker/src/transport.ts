@@ -29,8 +29,12 @@ export class BullDispatcher implements Dispatcher {
     });
   }
   async enqueue(job: Job) {
+    const dedupId =
+      job.type === 'regrade_question' && job.requestId
+        ? `${job.type}-${job.id}-${job.requestId}`
+        : `${job.type}-${job.id}`;
     await this.queue.add(job.type, job, {
-      deduplication: { id: job.type + '-' + job.id, ...this.dedup },
+      deduplication: { id: dedupId, ...this.dedup },
       removeOnComplete: true,
       removeOnFail: { count: 50 },
     });
