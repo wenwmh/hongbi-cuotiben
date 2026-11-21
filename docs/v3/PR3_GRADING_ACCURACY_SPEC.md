@@ -146,14 +146,97 @@
 
 ---
 
-## 3. 后续 3 刀高阶契约预览（供前后对齐，PR #3A 不提前越界实现）
+## 3. PR #3B 详细设计规范（分支：`feat/v3-pr3b-rubric-steps`）
 
-### PR #3B（迁移 `0005`）：Rubric 采分点 + 先抄后评 + `verify_step_chain` + 讲评红笔 PDF
-- `paper_questions.rubric`: `[{ id, step, points, rule }]`
-- `question_results`: `student_steps: string[]`, `step_scores: [{ stepId?, step, score, maxScore, note? }]`, `step_scores_overridden: boolean`, `pages: number[]`, `error_tag: string | null`
-- `services/py-tools` 新增 `POST /math/step-chain` & MCP 新增 `verify_step_chain`
-- `PATCH /results/:id` 接受 `stepScores`（自动重算总分）或手改 `score`（直接放行并置 `stepScoresOverridden = true`）
-- `GET /submissions/:id/export.pdf?mode=compact|detailed`
+### 3.1 数据模型与迁移（`0005_v3_pr3b_rubric_and_steps.sql`）
+
+```sql
+ALTER TABLE paper_questions
+  ADD COLUMN IF NOT EXISTS rubric jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE question_results
+  ADD COLUMN IF NOT EXISTS pages jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS student_steps jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS step_scores jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS step_scores_overridden boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS error_tag text CHECK (
+    error_tag IS NULL OR error_tag IN ('calculation', 'concept', 'reading', 'case_miss', 'strategy', 'blank', 'other')
+  );
+
+ALTER TABLE submissions
+  ADD COLUMN IF NOT EXISTS export_detailed_key text;
+```
+
+- **Schema 契约（`packages/schema/src/index.ts`）**：
+  - `errorTag = z.enum(['calculation', 'concept', 'reading', 'case_miss', 'strategy', 'blank', 'other'])`
+  - `rubricItem = z.strictObject({ id, step: safeText(400).min(1), points: score, rule: safeText(1000).default('') })`
+  - `stepScoreItem = z.strictObject({ stepId: id.optional(), step: safeText(400).min(1), score, maxScore: score, note: safeText(1000).default('') }).refine((v) => v.score <= v.maxScore, '步骤得分不得大于步骤满分')`
+  - `paperQuestion` / `questionInput` / `questionFields` 扩展 `rubric: z.array(rubricItem).max(30).default([])`；
+  - `questionResult` 扩展：
+    - `pages: z.array(page).max(40).default([])`（去重升序并始终包含 `page`）
+    - `studentSteps: z.array(safeLatex).max(60).default([])`
+    - `stepScores: z.array(stepScoreItem).max(30).default([])`
+    - `stepScoresOverridden: z.boolean().default(false)`
+    - `errorTag: errorTag.nullable().default(null)`
+  - `submission` 扩展 `exportDetailedKey: z.string().nullable().default(null)`；
+  - `resultPatch` 扩展可选 `stepScores`、`errorTag`、`pages`、`studentSteps`；
+  - `stepChainInput` / `stepChainOutput` 及 `toolInputs.verify_step_chain` 注册至工具定义。
+
+### 3.2 `verify_step_chain` 步骤链 SymPy 验算（`services/py-tools` + `grading-core` + `grading-mcp`）
+
+- `services/py-tools/math_worker.py` 新增 `step_chain(data)`，在现有隔离受限子进程（3s CPU、128MB RAM、无文件/网络权限）中运行：
+  - 输入 `{ steps: list[str] (2..20 项，每项 <= 1200 字), domain?: 'real' | 'complex', variables?: list[str] }`；
+  - 逐相邻步 `(steps[i], steps[i + 1])` 校验等价性：
+    - 若两步均为普通表达式（不含 `=`），直接复用现有 `equivalence()` 严格定义域与等价性校验；
+    - 若两步均为单等式 `L = R`（不含 `<=`/`>=`/`!=`），在同定义域约束下对比解集（单变量通过 `solveset` 与定义域交集判对称差，多变量检查是否存在非零常数倍数关系并执行反例采样）；若一方是等式另一方是普通表达式则返回 `equivalent: null` 不误报；
+  - 输出 `{ all_equivalent: boolean | null, first_error_index: number | null, transitions: [{ from_index, to_index, equivalent, counterexample?, error? }], error? }`（`first_error_index` 为首个不等价转移的 `to_index`，即 1-based 步骤下标）；
+- `services/py-tools/app.py` 暴露 `POST /math/step-chain`；
+- `packages/grading-core/src/py.ts` 新增 `PyToolsClient.stepChain()`；
+- `packages/grading-mcp/src/index.ts` 注册第 4 个无状态工具 `verify_step_chain`（自动接入 Pi Agent 与 MCP Server）。
+
+### 3.3 引擎层：先抄后评、Rubric 过程分校验、跨页联读与固化（`packages/pi-grader` + `apps/worker`）
+
+- **`composeGradingPrompt` & `composeExtractPrompt`**：
+  - 批改契约层要求：解答题/计算题/证明题在 `student_steps[]` 逐行原样抄录学生手写步骤（禁止脑补纠错），复杂代数/方程变形链可调用 `verify_step_chain` 核查首次出错步；提供 `rubric` 时按采分点输出 `step_scores[]` 并保证各步之和等于 `score`；跨页作答填写完整 `pages[]`；失分题标注结构化 `error_tag`。
+  - 标准题单 `standards` 同步注入 `rubric`；试卷提取 `extractPaper` 引导为解答题拆出可选 `rubric`。
+- **AI 侧强校验（回传 Pi 当场自纠 + 兜底标 `needs_review`）**：
+  - 在 `submit_result` 的 Zod 校验阶段：若某题返回非空 `step_scores` 且 `score !== null`，每步满足 `0 <= s.score <= s.maxScore` 且 `|sum(step_scores.score) - score| <= 0.01`，否则抛出明确中文校验错误让模型当场自纠；
+  - 进入后处理 `checkStandard` 时，若总分与标准满分冲突降级为 `needs_review`，`pages` 过滤夹紧至合法页并去重升序包含 `page`（若模型标注越界页则标 `needs_review`）；`verdict === 'correct'` 时清空 `errorTag = null`。
+- **跨页单题重批（`Workflow.regrade`）**：
+  - 已知页重批取 `row.pages`（含 `row.page`）最小/最大页区间 `[min - 1 .. max + 1]`（夹紧至 `1..pageCount`）加载高清单页，确保跨页大题重批不再丢半页。
+- **一键固化采分点（`promoteBatchPaper`）**：
+  - 从已完成答卷固化为标准卷时，若源题带有 `stepScores`，自动反推生成标准卷 `paper_questions.rubric`（按 `{ id, step, points: s.maxScore, rule: '' }`）。
+- **双模式红笔批注 PDF 缓存（`exportKey` + `exportDetailedKey`）**：
+  - `exportPdf(workflow, id, mode: 'compact' | 'detailed' = 'compact')`：
+    - `compact`：沿用简洁分值标注并缓存至 `exportKey`；
+    - `detailed`（讲评模式）：对失分题附 1 句核心扣分理由（优先取失分 `stepScores` 的步骤与 `note` 或首句 `comment`，结合错因标签中文名，总长控 150 字内）并独立缓存至 `exportDetailedKey`；
+  - `recompute()`、`queueSub()`、`cleanup()` 与改分/重批/拆合/撤销路径同步清理 `exportKey` 与 `exportDetailedKey`，杜绝串缓存。
+
+### 3.4 REST API 契约（`apps/api`）
+
+- `PATCH /paper-questions/:qid` & `POST /papers/:id/questions`：支持读写 `rubric`。
+- `PATCH /results/:resultId`（**守住「AI 严谨，人类极简」**）：
+  - 仅传 `stepScores`（未传 `score`）：校验每步 `0 <= s.score <= s.maxScore`，自动汇总 `score = round2(sum(stepScores))`（若超 `live.maxScore` 返回 400），置 `stepScoresOverridden = false` 并自动推导 `verdict` / `status`；
+  - 直接手改 `score`（未传 `stepScores`）：**立即放行保存，绝不阻断老师**；若原题有 `stepScores.length > 0` 则自动置 `stepScoresOverridden = true`；
+  - 同时传 `score` 与 `stepScores`：同样放行，按 `|score - sum| > 0.01` 自动设置 `stepScoresOverridden`；
+  - 同步更新 `UndoSnapshot` 与 `POST /results/:resultId/undo`，精确比对并完整恢复 `stepScores`、`stepScoresOverridden`、`errorTag`、`pages`、`studentSteps`。
+- `GET /submissions/:id/export.pdf?mode=compact|detailed` & `GET /batches/:id/export/zip?mode=compact|detailed`（默认 `compact`）。
+- `GET /batches/:id/stats`：每题统计扩展 `errorTagCounts: Record<ErrorTag, number>` 与 `stepStats: Array<{ step, avgScore, maxScore, lossRate, count }>`。
+
+### 3.5 前端桌面工作台（`apps/web`，零原生 select/checkbox）
+
+- **试卷校对台（`PaperEditorPage.tsx`）**：解答题内联「采分点（Rubric）」编辑器（增删改步骤说明/分值/细则 + 实时核对合计 vs 本题满分提示 + 右侧预览同步展示）。
+- **双栏秒改核对台（`SubmissionGradePage.tsx`）**：
+  - 跨页题显示可点击页码胶囊（如 `P3`、`P4`），点击直接让左侧 `PageViewer` 跳至对应页；
+  - 可折叠「AI 抄录手写步骤（`studentSteps`）」区；
+  - 可交互「过程分采分点（`stepScores`）」得分条（单步快捷满分/0分或输入步骤分即刻保存并重算总分；若老师手改总分则显示温和「已由人工总分覆盖」徽标）；
+  - 轻量错因标签（Radix `Select`）；
+  - 导出 PDF 下拉菜单提供「红笔批注 PDF（简洁版）」与「讲评批注 PDF（附扣分理由）」。
+- **批次详情页（`BatchDetailPage.tsx`）**：全班共性题情统计区新增「高频错因标签分布」与解答题「高频失分采分点」展示；ZIP 导出菜单同步提供简洁版与讲评版。
+
+---
+
+## 4. 后续 2 刀高阶契约预览（PR #3C → PR #3D）
 
 ### PR #3C（迁移 `0006`）：Solve-Before-Grade 批次共享定锚 + 教师少样本校准
 - `batches.solve_before_grade: boolean`, `batches.draft_standard: jsonb | null`（首卷原子加锁求解并缓存，复用于全班，可编辑并一键固化为 `paper`）
