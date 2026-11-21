@@ -19,8 +19,8 @@ import {
 import { api, ApiError } from '@/lib/api';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn, Badge, Button } from '@/components/ui/primitives';
+import { IconButton } from '@/components/ui/icon-button';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
-import { PageTransition } from '@/components/ui/motion';
 import { useToast } from './providers';
 
 const NAV_ITEMS = [
@@ -110,15 +110,32 @@ export function AppShell() {
     <div className="print-flow flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <aside
         className={cn(
-          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-150',
+          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-200 ease-[var(--ease-editorial)]',
           effectiveCollapsed ? 'w-14' : 'w-[220px]',
         )}
       >
-        <div className="flex h-14 items-center justify-between border-b border-[var(--border-default)] px-3">
+        <div
+          className={cn(
+            'flex h-14 items-center border-b border-[var(--border-default)]',
+            effectiveCollapsed ? 'justify-center px-1.5' : 'justify-between px-3',
+          )}
+        >
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs">
-              题
-            </div>
+            {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
+              <IconButton
+                aria-label="展开侧边栏"
+                tooltip="展开侧边栏"
+                size="md"
+                onClick={() => setSidebarCollapsed(false)}
+                className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
+              >
+                题
+              </IconButton>
+            ) : (
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs">
+                题
+              </div>
+            )}
             {!effectiveCollapsed && (
               <div className="min-w-0">
                 <p className="font-display text-[15px] font-semibold leading-tight tracking-tight text-[var(--ink-primary)]">
@@ -128,15 +145,14 @@ export function AppShell() {
               </div>
             )}
           </div>
-          {!isFullscreenWorkbench && !isNarrowViewport && (
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-              aria-label={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
-              className="rounded p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+          {!effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport && (
+            <IconButton
+              aria-label="折叠侧边栏"
+              tooltip="折叠侧边栏"
+              onClick={() => setSidebarCollapsed(true)}
             >
-              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-            </button>
+              <PanelLeftClose className="h-4 w-4" />
+            </IconButton>
           )}
         </div>
 
@@ -150,9 +166,9 @@ export function AppShell() {
                 title={effectiveCollapsed ? item.label : undefined}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors',
+                    'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
                     isActive
-                      ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs ring-1 ring-[var(--border-default)]'
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]'
                       : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
                     effectiveCollapsed && 'justify-center px-0',
                   )
@@ -170,9 +186,9 @@ export function AppShell() {
               title={effectiveCollapsed ? '用户管理' : undefined}
               className={({ isActive }) =>
                 cn(
-                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors',
+                  'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
                   isActive
-                    ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs ring-1 ring-[var(--border-default)]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]'
                     : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
                   effectiveCollapsed && 'justify-center px-0',
                 )
@@ -247,9 +263,9 @@ export function AppShell() {
       <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
         {showSetupBanner && (
           <div className="no-print flex shrink-0 items-center justify-between gap-3 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-5 py-2 text-xs text-[var(--verdict-review)]">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span>
+              <span className="line-clamp-2">
                 尚未配置 AI 模型接口：前往「模型与设置」选择内置主流服务商预设，填入 API Key 即可开始整卷直批。
               </span>
             </div>
@@ -257,20 +273,21 @@ export function AppShell() {
               <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
                 去配置模型
               </Button>
-              <button
-                type="button"
+              <IconButton
                 aria-label="暂时关闭引导"
+                tooltip="暂时关闭"
                 onClick={dismissSetupBanner}
-                className="rounded p-1 text-[var(--verdict-review)] hover:bg-black/5 cursor-pointer"
+                className="text-[var(--verdict-review)] hover:bg-black/5"
               >
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </IconButton>
             </div>
           </div>
         )}
-        <PageTransition key={location.pathname} className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* 保持 Outlet 稳定挂载，避免同批切换答卷或详情↔批改台时销毁 BatchLayout 重连 SSE */}
+        <div className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet />
-        </PageTransition>
+        </div>
       </main>
       <CommandPalette />
       <ShortcutsHelpDialog />

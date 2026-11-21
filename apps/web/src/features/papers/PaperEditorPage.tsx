@@ -23,6 +23,8 @@ import {
   Merge,
   ArrowDownAZ,
   X,
+  ChevronDown,
+  PanelLeft,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { usePaperEvents } from '@/lib/sse';
@@ -43,6 +45,14 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
 
 interface PaperSplitDraft {
@@ -258,9 +268,9 @@ function QuestionEditorPane({
             <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">题号</label>
             <Input value={no} onChange={(e) => setNo(e.target.value)} className="h-8 font-mono-data text-xs" />
           </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">题型</label>
+          <Field label="题型">
             <Select
+              aria-label="题型"
               value={kind}
               onChange={(e) => setKind(e.target.value as PaperQuestion['kind'])}
               className="h-8 text-xs"
@@ -271,7 +281,7 @@ function QuestionEditorPane({
                 </option>
               ))}
             </Select>
-          </div>
+          </Field>
           <div>
             <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">满分</label>
             <Input
@@ -416,21 +426,15 @@ function QuestionEditorPane({
         </Card>
       </div>
 
-      <ModalDialog
+      <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`确认删除第 ${no} 题？`}
-        description="删除后将从试卷中移除该题并更新整卷 LaTeX。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteOpen(false)}>
-            取消
-          </Button>
-          <Button variant="danger" loading={deleteMutation.isPending} onClick={() => deleteMutation.mutate()}>
-            确认删除
-          </Button>
-        </div>
-      </ModalDialog>
+        description="删除后将从试卷中移除该题并更新整卷 LaTeX，此操作不可撤销。"
+        confirmLabel="确认删除"
+        loading={deleteMutation.isPending}
+        onConfirm={() => deleteMutation.mutate()}
+      />
 
       {/* 原地拆题弹窗 */}
       <ModalDialog
@@ -574,6 +578,7 @@ export function PaperEditorPage() {
   usePaperEvents(paperId);
 
   const [page, setPage] = useState(1);
+  const [showSourceViewer, setShowSourceViewer] = useState(true);
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
   const [showFullLatex, setShowFullLatex] = useState(false);
   const [copiedTex, setCopiedTex] = useState(false);
@@ -757,29 +762,57 @@ export function PaperEditorPage() {
         <div className="flex flex-wrap items-center gap-1.5">
           {paper.status === 'done' && (
             <>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowSourceViewer((v) => !v)}
+                className="hidden lg:inline-flex"
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+                {showSourceViewer ? '收起原卷' : '展开原卷'}
+              </Button>
               <Button size="sm" variant="secondary" onClick={() => setShowFullLatex(true)}>
                 <Code2 className="h-3.5 w-3.5" />
                 整卷 LaTeX
               </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  void api.downloadPaperExport(paper.id, 'tex', paper.title).catch((e) => push((e as Error).message, 'error'))
-                }
-              >
-                <Download className="h-3.5 w-3.5" />
-                .tex
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  void api.downloadPaperExport(paper.id, 'md', paper.title).catch((e) => push((e as Error).message, 'error'))
-                }
-              >
-                .md
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="secondary">
+                    <Download className="h-3.5 w-3.5" />
+                    导出
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void api
+                        .downloadPaperExport(paper.id, 'tex', paper.title)
+                        .catch((e) => push((e as Error).message, 'error'))
+                    }
+                  >
+                    导出 LaTeX 源码 (.tex)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void api
+                        .downloadPaperExport(paper.id, 'md', paper.title)
+                        .catch((e) => push((e as Error).message, 'error'))
+                    }
+                  >
+                    导出 Markdown (.md)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void api
+                        .downloadPaperExport(paper.id, 'json', paper.title)
+                        .catch((e) => push((e as Error).message, 'error'))
+                    }
+                  >
+                    导出结构化数据 (.json)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 size="sm"
                 variant="secondary"
@@ -839,25 +872,28 @@ export function PaperEditorPage() {
       ) : (
         <Group
           orientation="horizontal"
-          defaultLayout={editorLayout.defaultLayout}
-          onLayoutChanged={editorLayout.onLayoutChanged}
+          defaultLayout={showSourceViewer ? editorLayout.defaultLayout : undefined}
+          onLayoutChanged={showSourceViewer ? editorLayout.onLayoutChanged : undefined}
           className="min-h-0 flex-1 overflow-hidden"
         >
-          {/* 左：原试卷高清阅读 */}
-          <Panel id="paper-viewer" defaultSize="34%" minSize="20%" className="hidden lg:block min-w-0">
-            <PageViewer
-              documentKey={paper.id}
-              imageUrl={pageUrl}
-              page={page}
-              totalPages={Math.max(1, paper.pageCount)}
-              onPageChange={setPage}
-            />
-          </Panel>
-
-          <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
+          {/* 左：原试卷高清阅读（1024-1279px 可一键收起给源码+预览释放双栏空间） */}
+          {showSourceViewer && (
+            <>
+              <Panel id="paper-viewer" defaultSize="34%" minSize="20%" className="hidden lg:block min-w-0">
+                <PageViewer
+                  documentKey={paper.id}
+                  imageUrl={pageUrl}
+                  page={page}
+                  totalPages={Math.max(1, paper.pageCount)}
+                  onPageChange={setPage}
+                />
+              </Panel>
+              <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
+            </>
+          )}
 
           {/* 题号目录条 + 编辑预览区 */}
-          <Panel id="paper-editor" defaultSize="66%" minSize="40%" className="flex min-w-0 overflow-hidden">
+          <Panel id="paper-editor" defaultSize={showSourceViewer ? '66%' : '100%'} minSize="40%" className="flex min-w-0 overflow-hidden">
             <div className="w-40 shrink-0 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1">
               <div className="flex items-center justify-between px-1 pb-1">
                 <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
@@ -865,25 +901,25 @@ export function PaperEditorPage() {
                 </span>
                 <div className="flex items-center gap-0.5">
                   {questions.length > 1 && (
-                    <button
-                      type="button"
+                    <IconButton
+                      aria-label="按自然题号自动排序"
+                      tooltip="按自然题号排序（1, 2, …, 19(1), 19(2)）"
                       disabled={sortQuestionsMutation.isPending}
                       onClick={() => sortQuestionsMutation.mutate()}
-                      title="按自然题号自动排序（1, 2, …, 10, 19(1), 19(2)）"
-                      className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--brand)] cursor-pointer"
+                      className="h-6 w-6"
                     >
                       <ArrowDownAZ className="h-3.5 w-3.5" />
-                    </button>
+                    </IconButton>
                   )}
-                  <button
-                    type="button"
+                  <IconButton
+                    aria-label="手动加题"
+                    tooltip="新增一道题目"
                     disabled={addQuestionMutation.isPending}
                     onClick={() => addQuestionMutation.mutate()}
-                    title="手动加题"
-                    className="rounded p-0.5 text-[var(--verdict-info)] hover:bg-black/5 cursor-pointer"
+                    className="h-6 w-6 text-[var(--verdict-info)]"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                  </button>
+                  </IconButton>
                 </div>
               </div>
               {questions.map((q) => {

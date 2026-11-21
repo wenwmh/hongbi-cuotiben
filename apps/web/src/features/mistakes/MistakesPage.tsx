@@ -21,6 +21,7 @@ import {
   Printer,
   Download,
   CheckCheck,
+  ChevronDown,
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -31,6 +32,7 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Select,
@@ -38,6 +40,15 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { Checkbox, Switch } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { useToast } from '@/app/providers';
 
@@ -723,9 +734,10 @@ export function MistakesPage() {
     return renderedList;
   }, [visibleCheckedIds, renderedList]);
 
+  // 详情区严格与当前实际渲染列表 renderedList 同步，绝不出现左空/加载中而右栏滞留旧错题
   const selected = useMemo(
-    () => list.find((m) => m.id === selectedMistakeId) ?? list[0] ?? null,
-    [list, selectedMistakeId],
+    () => renderedList.find((m) => m.id === selectedMistakeId) ?? renderedList[0] ?? null,
+    [renderedList, selectedMistakeId],
   );
 
   const createTopicMutation = useMutation({
@@ -841,43 +853,27 @@ export function MistakesPage() {
           </div>
         </div>
 
-        <div className="border-b border-[var(--border-default)] p-3 space-y-2">
-          <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setSearchMode('keyword')}
-              className={`flex-1 rounded py-1 font-medium cursor-pointer ${
-                searchMode === 'keyword'
-                  ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                  : 'text-[var(--ink-muted)]'
-              }`}
-            >
-              关键词
-            </button>
-            <button
-              type="button"
-              onClick={() => setSearchMode('hybrid')}
-              className={`flex-1 rounded py-1 font-medium cursor-pointer ${
-                searchMode === 'hybrid'
-                  ? 'bg-[var(--bg-surface)] text-[var(--verdict-info)] shadow-2xs'
-                  : 'text-[var(--ink-muted)]'
-              }`}
-            >
-              <Sparkles className="mr-0.5 inline h-3 w-3" />
-              智能语义
-            </button>
-            <button
-              type="button"
-              onClick={() => setSearchMode('rerank')}
-              className={`flex-1 rounded py-1 font-medium cursor-pointer ${
-                searchMode === 'rerank'
-                  ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs'
-                  : 'text-[var(--ink-muted)]'
-              }`}
-            >
-              AI精排
-            </button>
-          </div>
+        <div className="border-b border-[var(--border-default)] p-3 space-y-2.5">
+          <SegmentedControl
+            aria-label="错题检索模式"
+            size="xs"
+            fullWidth
+            value={searchMode}
+            onValueChange={setSearchMode}
+            options={[
+              { value: 'keyword', label: '关键词' },
+              {
+                value: 'hybrid',
+                label: (
+                  <span className="inline-flex items-center gap-0.5">
+                    <Sparkles className="h-3 w-3" />
+                    智能语义
+                  </span>
+                ),
+              },
+              { value: 'rerank', label: 'AI 精排' },
+            ]}
+          />
 
           <form onSubmit={onSearchSubmit} className="flex gap-1.5">
             <div className="relative flex-1">
@@ -905,31 +901,21 @@ export function MistakesPage() {
             </Button>
           </form>
 
-          {/* 掌握状态筛选 */}
-          <div className="flex items-center gap-1 text-[11px]">
-            {(
-              [
-                { id: 'all', label: '全部状态' },
-                { id: 'active', label: '待攻克' },
-                { id: 'mastered', label: '已掌握' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setMasteredFilter(opt.id)}
-                className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                  masteredFilter === opt.id
-                    ? 'bg-[var(--ink-primary)] text-white'
-                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          {/* 掌握状态筛选（统一 SegmentedControl 滑块） */}
+          <SegmentedControl
+            aria-label="掌握状态筛选"
+            size="xs"
+            fullWidth
+            value={masteredFilter}
+            onValueChange={setMasteredFilter}
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'active', label: '待攻克' },
+              { value: 'mastered', label: '已掌握' },
+            ]}
+          />
 
-          {/* 专题筛选 */}
+          {/* 专题与收藏筛选（统一深墨/纸面克制色调，专题操作悬停显露不显杂乱） */}
           <div className="flex flex-wrap gap-1 pt-0.5">
             <button
               type="button"
@@ -937,10 +923,10 @@ export function MistakesPage() {
                 setSelectedTopicId(null);
                 setFavoriteOnly(false);
               }}
-              className={`rounded-full px-2 py-0.5 text-[11px] cursor-pointer ${
+              className={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
                 !selectedTopicId && !favoriteOnly
-                  ? 'bg-[var(--brand)] text-white'
-                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                  ? 'bg-[var(--ink-primary)] text-white'
+                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`}
             >
               全部
@@ -948,10 +934,10 @@ export function MistakesPage() {
             <button
               type="button"
               onClick={() => setFavoriteOnly((v) => !v)}
-              className={`rounded-full px-2 py-0.5 text-[11px] cursor-pointer ${
+              className={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
                 favoriteOnly
-                  ? 'bg-[var(--verdict-review)] text-white'
-                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                  ? 'bg-[var(--ink-primary)] text-white'
+                  : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`}
             >
               ★ 收藏
@@ -959,10 +945,10 @@ export function MistakesPage() {
             {topics.map((t) => (
               <span
                 key={t.id}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                className={`group inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] transition-colors ${
                   selectedTopicId === t.id
-                    ? 'bg-[var(--verdict-info)] text-white'
-                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                    ? 'bg-[var(--ink-primary)] text-white'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
                 <button
@@ -979,7 +965,7 @@ export function MistakesPage() {
                     setRenameTopic(t);
                     setRenameTopicText(t.title);
                   }}
-                  className="opacity-70 hover:opacity-100 cursor-pointer"
+                  className="opacity-0 transition-opacity group-hover:opacity-80 group-focus-within:opacity-80 hover:!opacity-100 cursor-pointer"
                 >
                   <Pencil className="h-2.5 w-2.5" />
                 </button>
@@ -987,7 +973,7 @@ export function MistakesPage() {
                   type="button"
                   aria-label={`删除专题 ${t.title}`}
                   onClick={() => setDeleteTarget({ kind: 'topic', item: t })}
-                  className="opacity-70 hover:opacity-100 cursor-pointer"
+                  className="opacity-0 transition-opacity group-hover:opacity-80 group-focus-within:opacity-80 hover:!opacity-100 cursor-pointer"
                 >
                   ×
                 </button>
@@ -1110,6 +1096,7 @@ export function MistakesPage() {
             {topics.length > 0 && (
               <div className="flex items-center gap-1.5">
                 <Select
+                  aria-label="批量归入目标专题"
                   value={bulkTopicId}
                   onChange={(e) => setBulkTopicId(e.target.value)}
                   className="h-7 flex-1 text-[11px]"
@@ -1224,38 +1211,26 @@ export function MistakesPage() {
           document.body,
         )}
 
-      {/* 批量删除二次确认弹窗 */}
-      <ModalDialog
+      {/* 批量删除二次确认（Radix AlertDialog，默认焦点在取消） */}
+      <ConfirmDialog
         open={bulkDeleteOpen}
         onOpenChange={setBulkDeleteOpen}
         title={`确认永久删除当前选中的 ${visibleCheckedIds.length} 道错题？`}
-        description="仅删除当前列表可见且已勾选的错题；删除后无法恢复。"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setBulkDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button
-              variant="danger"
-              loading={bulkMutation.isPending}
-              disabled={visibleCheckedIds.length === 0}
-              onClick={() => bulkMutation.mutate({ ids: visibleCheckedIds, action: 'delete' })}
-            >
-              确认永久删除（{visibleCheckedIds.length} 道）
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs text-[var(--ink-secondary)]">
-          将删除当前可见已选的 <strong>{visibleCheckedIds.length}</strong> 道错题及其订正记录与变式题。
-        </p>
-      </ModalDialog>
+        description="仅删除当前列表可见且已勾选的错题及其订正记录与变式题；删除后无法恢复。"
+        confirmLabel={`确认永久删除（${visibleCheckedIds.length} 道）`}
+        loading={bulkMutation.isPending}
+        onConfirm={() => {
+          if (visibleCheckedIds.length > 0) {
+            bulkMutation.mutate({ ids: visibleCheckedIds, action: 'delete' });
+          }
+        }}
+      />
 
       {/* 印刷级错题练习卷打印与导出抽屉 */}
       <Sheet open={printOpen} onOpenChange={setPrintOpen}>
         <SheetContent
           title={`错题巩固练习卷（共 ${worksheetItems.length} 题）`}
-          description="高清 KaTeX 公式与矢量 SVG 排版，支持直接打印为 A4 PDF 或导出 .tex / .md"
+          description="高清 KaTeX 公式与矢量 SVG 排版，支持直接打印为 A4 PDF 或导出源码"
           widthClass="max-w-4xl"
           headerRight={
             <div className="flex items-center gap-2">
@@ -1263,25 +1238,31 @@ export function MistakesPage() {
                 <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
                 <span>含错解与解析</span>
               </label>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  downloadTextFile('错题练习卷.tex', buildWorksheetTex(worksheetItems, printWithAnswers))
-                }
-              >
-                <Download className="h-3.5 w-3.5" />
-                .tex
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  downloadTextFile('错题练习卷.md', buildWorksheetMarkdown(worksheetItems, printWithAnswers))
-                }
-              >
-                .md
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="secondary">
+                    <Download className="h-3.5 w-3.5" />
+                    导出
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      downloadTextFile('错题练习卷.tex', buildWorksheetTex(worksheetItems, printWithAnswers))
+                    }
+                  >
+                    导出 LaTeX (.tex)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      downloadTextFile('错题练习卷.md', buildWorksheetMarkdown(worksheetItems, printWithAnswers))
+                    }
+                  >
+                    导出 Markdown (.md)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button size="sm" variant="brand" onClick={() => window.print()}>
                 <Printer className="h-3.5 w-3.5" />
                 打印 / 存为 PDF
@@ -1363,21 +1344,17 @@ export function MistakesPage() {
             />
           </div>
           {topics.length > 0 && (
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">归属专题（可选）</label>
-              <select
+            <Field label="归属专题（可选）">
+              <Select
+                aria-label="归属专题"
                 value={mTopicId}
-                onChange={(e) => setMTopicId(e.target.value)}
-                className="h-9 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
-              >
-                <option value="">不归类</option>
-                {topics.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-            </div>
+                onValueChange={setMTopicId}
+                options={[
+                  { value: '', label: '不归类' },
+                  ...topics.map((t) => ({ value: t.id, label: t.title })),
+                ]}
+              />
+            </Field>
           )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setNewMistakeOpen(false)}>

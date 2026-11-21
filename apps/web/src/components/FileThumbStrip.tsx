@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { compressImageForSort, computeNaturalFileOrder, resolveAllowedMime } from '@/lib/files';
-import { Button, Spinner } from '@/components/ui/primitives';
+import { Button } from '@/components/ui/primitives';
+import { IconButton } from '@/components/ui/icon-button';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
@@ -37,9 +38,9 @@ interface FileThumbStripProps {
 
 /**
  * 多页试卷缩略图条：
- * - StrictMode 安全的配对 ObjectURL 生命周期（按 File 对象引用缓存，重排零闪烁）
+ * - 按 File 对象引用增量 diff 创建/回收 ObjectURL（纯重排真正 0 闪烁不重新解码，卸载严格配对 revoke，兼容 StrictMode）
  * - 支持自然页序瞬间整理 + AI 视觉智能排页序（卷头/页码/题号识别）+ 一键撤销
- * - framer-motion layout 平滑重排动画
+ * - framer-motion layout 平滑重排动画 + 28px 舒适命中区 + Radix Tooltip
  */
 export function FileThumbStrip({
   files,
@@ -51,14 +52,15 @@ export function FileThumbStrip({
   enableAiSort = true,
 }: FileThumbStripProps) {
   const { push } = useToast();
-  const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
+  const urlCacheRef = useRef<Map<File, string>>(new Map());
+  const [urlSnapshot, setUrlSnapshot] = useState<Map<File, string>>(() => new Map());
   const [sortingAi, setSortingAi] = useState(false);
   const [hints, setHints] = useState<Map<File, PageHint>>(() => new Map());
   const [sortNote, setSortNote] = useState<string | null>(null);
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const undoOrderRef = useRef<File[] | null>(null);
   const [canUndo, setCanUndo] = useState(false);
 
-  // 为每份 File 对象分配稳定 React key（用于 layout 动画追踪）
   const keyMapRef = useRef<WeakMap<File, string>>(new WeakMap());
   const keySeqRef = useRef(0);
   const fileKey = (f: File) => {
@@ -70,21 +72,48 @@ export function FileThumbStrip({
     return k;
   };
 
+  // 增量 diff：仅对新增 File 创建 ObjectURL、仅对被移除 File 撤销 ObjectURL，纯重排零闪烁
   useEffect(() => {
     const canBlob = typeof URL.createObjectURL === 'function';
-    const next = new Map<File, string>();
-    for (const file of files) {
-      const mime = resolveAllowedMime(file);
-      if (canBlob && mime && mime !== 'application/pdf') {
-        next.set(file, URL.createObjectURL(file));
+    const canRevoke = typeof URL.revokeObjectURL === 'function';
+    const cache = urlCacheRef.current;
+    const active = new Set(files);
+    let changed = false;
+
+    for (const [f, url] of cache) {
+      if (!active.has(f)) {
+        if (canRevoke) URL.revokeObjectURL(url);
+        cache.delete(f);
+        changed = true;
       }
     }
-    setUrlMap(next);
-    return () => {
-      if (typeof URL.revokeObjectURL !== 'function') return;
-      for (const u of next.values()) URL.revokeObjectURL(u);
-    };
+    if (canBlob) {
+      for (const f of files) {
+        if (cache.has(f)) continue;
+        const mime = resolveAllowedMime(f);
+        if (mime && mime !== 'application/pdf') {
+          cache.set(f, URL.createObjectURL(f));
+          changed = true;
+        }
+      }
+    }
+    if (changed || urlSnapshot.size !== cache.size) {
+      setUrlSnapshot(new Map(cache));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
+
+  // 组件卸载（含 StrictMode 双周期）成对回收全部缓存的 ObjectURL
+  useEffect(() => {
+    return () => {
+      const canRevoke = typeof URL.revokeObjectURL === 'function';
+      const cache = urlCacheRef.current;
+      if (canRevoke) {
+        for (const u of cache.values()) URL.revokeObjectURL(u);
+      }
+      cache.clear();
+    };
+  }, []);
 
   const canReorder = Boolean(onReorderFiles || onReorder);
   const filesRef = useRef(files);
@@ -168,7 +197,6 @@ export function FileThumbStrip({
         }
       }
       setHints(nextHints);
-      // 始终基于稳定 File 对象引用传递排序结果，避免异步等待期间新增页被丢弃
       const sortedFiles = res.order
         .map((localIdx) => batch[localIdx]?.file)
         .filter((f): f is File => Boolean(f));
@@ -196,6 +224,16 @@ export function FileThumbStrip({
     push('已恢复排序前的页面顺序', 'info');
   };
 
+  const handleMove = (idx: number, delta: -1 | 1) => {
+    const f = files[idx];
+    if (f) {
+      const k = fileKey(f);
+      setHighlightKey(k);
+      setTimeout(() => setHighlightKey((cur) => (cur === k ? null : cur)), 280);
+    }
+    onMove(idx, delta);
+  };
+
   const hasImageForAi =
     enableAiSort &&
     files.filter((f) => {
@@ -206,54 +244,67 @@ export function FileThumbStrip({
   return (
     <div className="space-y-2.5">
       {canReorder && files.length >= 2 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-2.5 py-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" variant="secondary" onClick={applyNaturalSort} disabled={sortingAi}>
-              <ArrowDownAZ className="h-3.5 w-3.5" />
-              自然页序整理
-            </Button>
-            {hasImageForAi && (
-              <Button size="sm" variant="brand" loading={sortingAi} onClick={() => void applyAiSort()}>
-                <Sparkles className="h-3.5 w-3.5" />
-                {sortingAi ? 'AI 正在识页排序…' : 'AI 智能排页序'}
+        <div className="relative overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-2.5 py-1.5">
+          {sortingAi && (
+            <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--brand)]/25">
+              <div className="h-full w-1/3 animate-pulse bg-[var(--brand)]" />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" variant="secondary" onClick={applyNaturalSort} disabled={sortingAi}>
+                <ArrowDownAZ className="h-3.5 w-3.5" />
+                自然页序整理
               </Button>
-            )}
-            {canUndo && (
-              <Button size="sm" variant="ghost" onClick={undoSort} disabled={sortingAi}>
-                <RotateCcw className="h-3.5 w-3.5" />
-                撤销排序
-              </Button>
+              {hasImageForAi && (
+                <Button size="sm" variant="brand" loading={sortingAi} onClick={() => void applyAiSort()}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {sortingAi ? '正在识别页码与题号…' : 'AI 智能排页序'}
+                </Button>
+              )}
+              {canUndo && (
+                <Button size="sm" variant="ghost" onClick={undoSort} disabled={sortingAi}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  撤销排序
+                </Button>
+              )}
+            </div>
+            {sortNote && (
+              <span className="truncate text-[11px] text-[var(--ink-muted)]" title={sortNote}>
+                {sortNote}
+              </span>
             )}
           </div>
-          {sortNote && (
-            <span className="truncate text-[11px] text-[var(--ink-muted)]" title={sortNote}>
-              {sortNote}
-            </span>
-          )}
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5">
         <AnimatePresence initial={false}>
           {files.map((file, idx) => {
-            const url = urlMap.get(file) ?? null;
+            const url = urlSnapshot.get(file) ?? null;
             const hint = hints.get(file);
+            const k = fileKey(file);
+            const highlighted = highlightKey === k;
             return (
               <motion.div
                 layout="position"
-                key={fileKey(file)}
-                initial={{ opacity: 0, scale: 0.96 }}
+                key={k}
+                initial={{ opacity: 0, scale: 0.97 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.94 }}
-                transition={{ duration: 0.22, ease: EASE_EDITORIAL }}
-                className="group relative flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xs transition-colors hover:border-[var(--border-strong)]"
+                exit={{ opacity: 0, scale: 0.95 }}
+                transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+                className={`group relative flex flex-col overflow-hidden rounded-lg border bg-[var(--bg-surface)] shadow-2xs transition-[border-color,box-shadow] duration-150 ${
+                  highlighted
+                    ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/20'
+                    : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                }`}
               >
                 <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
                   {url ? (
                     <img
                       src={url}
                       alt={`第 ${idx + 1} 页`}
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                     />
                   ) : (
                     <div className="flex flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
@@ -264,31 +315,28 @@ export function FileThumbStrip({
                   <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
                     P{idx + 1}
                   </span>
-                  {sortingAi && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/25 backdrop-blur-[1px]">
-                      <Spinner className="h-4 w-4 text-white" />
-                    </div>
-                  )}
-                  <div className="absolute right-1 top-1 flex items-center gap-1">
+                  <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
                     {onDetachPage && files.length > 1 && (
-                      <button
-                        type="button"
-                        title="将此页拆出为单独一份答卷"
+                      <IconButton
+                        aria-label={`将第 ${idx + 1} 页拆出为独立答卷`}
+                        tooltip="拆出为单独答卷"
+                        tone="dark"
                         onClick={() => onDetachPage(idx)}
-                        className="flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white opacity-80 transition hover:bg-[var(--verdict-info)] hover:opacity-100 cursor-pointer"
+                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-info)]"
                       >
                         <Scissors className="h-3 w-3" />
-                      </button>
+                      </IconButton>
                     )}
                     {onRemove && files.length > 1 && (
-                      <button
-                        type="button"
-                        title="移除此页"
+                      <IconButton
+                        aria-label={`移除第 ${idx + 1} 页`}
+                        tooltip="移除此页"
+                        tone="dark"
                         onClick={() => onRemove(idx)}
-                        className="flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white opacity-80 transition hover:bg-[var(--verdict-wrong)] hover:opacity-100 cursor-pointer"
+                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-wrong)]"
                       >
                         <X className="h-3 w-3" />
-                      </button>
+                      </IconButton>
                     )}
                   </div>
                   {hint && (hint.pageLabel || hint.questionRange) && (
@@ -306,31 +354,31 @@ export function FileThumbStrip({
                     </div>
                   )}
                 </div>
-                <div className="flex items-center justify-between border-t border-[var(--border-default)] px-1 py-1">
-                  <button
-                    type="button"
+                <div className="flex items-center justify-between border-t border-[var(--border-default)] px-1 py-0.5">
+                  <IconButton
+                    aria-label="往前移一页"
+                    tooltip="前移一页"
                     disabled={idx === 0 || sortingAi}
-                    title="往前移一页"
-                    onClick={() => onMove(idx, -1)}
-                    className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30 cursor-pointer"
+                    onClick={() => handleMove(idx, -1)}
+                    className="h-6 w-6"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
+                  </IconButton>
                   <span
                     className="truncate px-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]"
                     title={file.name}
                   >
                     第{idx + 1}页
                   </span>
-                  <button
-                    type="button"
+                  <IconButton
+                    aria-label="往后移一页"
+                    tooltip="后移一页"
                     disabled={idx === files.length - 1 || sortingAi}
-                    title="往后移一页"
-                    onClick={() => onMove(idx, 1)}
-                    className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-30 cursor-pointer"
+                    onClick={() => handleMove(idx, 1)}
+                    className="h-6 w-6"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
+                  </IconButton>
                 </div>
               </motion.div>
             );

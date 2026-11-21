@@ -10,8 +10,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from './dialog';
+import { RadixSelect, type SelectOption } from './select';
 
-export { cn };
+export { cn, RadixSelect };
+export type { SelectOption };
 
 export function Spinner({ className }: { className?: string }) {
   return (
@@ -26,7 +28,7 @@ export function Spinner({ className }: { className?: string }) {
 }
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none active:scale-[0.985]',
+  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
   {
     variants: {
       variant: {
@@ -63,10 +65,16 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       ref={ref}
       type={type}
       disabled={disabled || loading}
-      className={cn(buttonVariants({ variant, size }), className)}
+      aria-busy={loading || undefined}
+      className={cn(
+        buttonVariants({ variant, size }),
+        // pending 态保持 85% 视觉强度不显“失效”，真正禁用才降至 45%
+        loading ? 'opacity-85 cursor-wait' : 'disabled:opacity-45',
+        className,
+      )}
       {...props}
     >
-      {loading && <Spinner className="h-3.5 w-3.5" />}
+      {loading && <Spinner className="h-3.5 w-3.5 shrink-0" />}
       {children}
     </button>
   ),
@@ -74,7 +82,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = 'Button';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors',
+  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
   {
     variants: {
       tone: {
@@ -114,15 +122,11 @@ export function Badge({
   );
 }
 
-export function Card({
-  className,
-  children,
-  ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+export function Card({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-colors duration-150',
+        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color] duration-150',
         className,
       )}
       {...props}
@@ -133,29 +137,133 @@ export function Card({
 }
 
 const fieldBase =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors duration-150 focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:bg-[var(--bg-subtle)] disabled:opacity-60';
+  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
+
+interface FieldCtxValue {
+  controlId: string;
+  describedBy?: string;
+  invalid: boolean;
+}
+const FieldContext = React.createContext<FieldCtxValue | null>(null);
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
-  ({ className, ...props }, ref) => (
-    <input ref={ref} className={cn(fieldBase, 'h-9 px-3', className)} {...props} />
-  ),
+  ({ className, id, 'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, ...props }, ref) => {
+    const fieldCtx = React.useContext(FieldContext);
+    return (
+      <input
+        ref={ref}
+        id={id ?? fieldCtx?.controlId}
+        aria-invalid={ariaInvalid ?? (fieldCtx?.invalid || undefined)}
+        aria-describedby={ariaDescribedBy ?? fieldCtx?.describedBy}
+        className={cn(fieldBase, 'h-9 px-3', className)}
+        {...props}
+      />
+    );
+  },
 );
 Input.displayName = 'Input';
 
 export const Textarea = React.forwardRef<
   HTMLTextAreaElement,
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(({ className, ...props }, ref) => (
-  <textarea ref={ref} className={cn(fieldBase, 'px-3 py-2 leading-relaxed', className)} {...props} />
-));
+>(({ className, id, 'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, ...props }, ref) => {
+  const fieldCtx = React.useContext(FieldContext);
+  return (
+    <textarea
+      ref={ref}
+      id={id ?? fieldCtx?.controlId}
+      aria-invalid={ariaInvalid ?? (fieldCtx?.invalid || undefined)}
+      aria-describedby={ariaDescribedBy ?? fieldCtx?.describedBy}
+      className={cn(fieldBase, 'px-3 py-2 leading-relaxed', className)}
+      {...props}
+    />
+  );
+});
 Textarea.displayName = 'Textarea';
 
-export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttributes<HTMLSelectElement>>(
-  ({ className, ...props }, ref) => (
-    <select ref={ref} className={cn(fieldBase, 'h-9 px-2.5 cursor-pointer', className)} {...props} />
-  ),
-);
-Select.displayName = 'Select';
+/**
+ * 统一自定义 Radix Select 下拉栏（彻底淘汰浏览器原生 <select>）：
+ * - 推荐直接传 options + onValueChange；
+ * - 亦平滑支持现有页面迁移期传入 <option> children（自动提取为 RadixSelect options，全站 19 处下拉栏 0 遗漏瞬间升级！）。
+ */
+export interface SelectProps {
+  value?: string;
+  onValueChange?: (value: string) => void;
+  onChange?: (e: { target: { value: string } }) => void;
+  options?: SelectOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  size?: 'sm' | 'md';
+  id?: string;
+  className?: string;
+  contentClassName?: string;
+  'aria-label'?: string;
+  title?: string;
+  children?: React.ReactNode;
+}
+
+function extractOptionsFromChildren(children: React.ReactNode): SelectOption[] {
+  const out: SelectOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      out.push(...extractOptionsFromChildren((child.props as { children?: React.ReactNode }).children));
+      return;
+    }
+    const p = child.props as { value?: string; disabled?: boolean; children?: React.ReactNode };
+    const val = p.value !== undefined ? String(p.value) : '';
+    const flattenText = (node: React.ReactNode): string => {
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(flattenText).join('');
+      if (React.isValidElement(node)) return flattenText((node.props as { children?: React.ReactNode }).children);
+      return '';
+    };
+    const label = flattenText(p.children).trim() || val;
+    out.push({ value: val, label, disabled: Boolean(p.disabled) });
+  });
+  return out;
+}
+
+export function Select({
+  value = '',
+  onValueChange,
+  onChange,
+  options,
+  placeholder,
+  disabled,
+  size,
+  id,
+  className,
+  contentClassName,
+  'aria-label': ariaLabel,
+  children,
+}: SelectProps) {
+  const fieldCtx = React.useContext(FieldContext);
+  const resolvedOptions = React.useMemo(
+    () => options ?? extractOptionsFromChildren(children),
+    [options, children],
+  );
+  const compact = size ?? (className && /\bh-(?:7|8)\b/.test(className) ? 'sm' : 'md');
+  return (
+    <RadixSelect
+      id={id ?? fieldCtx?.controlId}
+      value={value}
+      onValueChange={(next) => {
+        onValueChange?.(next);
+        onChange?.({ target: { value: next } });
+      }}
+      options={resolvedOptions}
+      placeholder={placeholder}
+      disabled={disabled}
+      size={compact}
+      aria-label={ariaLabel}
+      aria-invalid={fieldCtx?.invalid || undefined}
+      aria-describedby={fieldCtx?.describedBy}
+      className={className}
+      contentClassName={contentClassName}
+    />
+  );
+}
 
 export function Field({
   label,
@@ -170,19 +278,27 @@ export function Field({
   required?: boolean;
   children: React.ReactNode;
 }) {
+  const controlId = React.useId();
+  const messageId = error || hint ? `${controlId}-desc` : undefined;
   return (
-    <div className="space-y-1.5">
-      <label className="block text-xs font-medium text-[var(--ink-secondary)]">
-        {label}
-        {required && <span className="ml-0.5 text-[var(--brand)]">*</span>}
-      </label>
-      {children}
-      {error ? (
-        <p className="text-xs text-[var(--verdict-wrong)]">{error}</p>
-      ) : hint ? (
-        <p className="text-xs text-[var(--ink-muted)]">{hint}</p>
-      ) : null}
-    </div>
+    <FieldContext.Provider value={{ controlId, describedBy: messageId, invalid: Boolean(error) }}>
+      <div className="space-y-1.5">
+        <label htmlFor={controlId} className="block text-xs font-medium text-[var(--ink-secondary)]">
+          {label}
+          {required && <span className="ml-0.5 text-[var(--brand)]">*</span>}
+        </label>
+        {children}
+        {error ? (
+          <p id={messageId} role="alert" className="text-xs text-[var(--verdict-wrong)]">
+            {error}
+          </p>
+        ) : hint ? (
+          <p id={messageId} className="text-xs text-[var(--ink-muted)]">
+            {hint}
+          </p>
+        ) : null}
+      </div>
+    </FieldContext.Provider>
   );
 }
 
@@ -207,11 +323,12 @@ export function EmptyState({
   );
 }
 
-/** 统一基于 Radix Dialog 的模态框：自带无障碍焦点陷阱、Esc 关闭与纸墨动效 */
+/** 统一基于 Radix Dialog 的模态框：自带无障碍焦点陷阱、Esc 关闭、pending 防误关与进出场纸墨动效 */
 export function ModalDialog({
   open,
   onClose,
   onOpenChange,
+  preventClose = false,
   title,
   description,
   maxWidth,
@@ -222,6 +339,7 @@ export function ModalDialog({
   open: boolean;
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
+  preventClose?: boolean;
   title: string;
   description?: string;
   maxWidth?: string;
@@ -233,11 +351,21 @@ export function ModalDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        if (!next && preventClose) return;
         onOpenChange?.(next);
         if (!next) onClose?.();
       }}
     >
-      <DialogContent className={widthClass ?? maxWidth ?? 'max-w-lg'}>
+      <DialogContent
+        className={widthClass ?? maxWidth ?? 'max-w-lg'}
+        hideClose={preventClose}
+        onEscapeKeyDown={(e) => {
+          if (preventClose) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (preventClose) e.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description ? (
@@ -271,7 +399,7 @@ const ToastContext = React.createContext<ToastContextValue>({
   push: () => {},
 });
 
-/** 统一基于 Sonner 的纸墨风全局通知条（支持 3 秒 Undo 撤销动作） */
+/** 统一基于 Sonner 的纸墨风全局通知条（3 秒 Undo 撤销动作） */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const push = React.useCallback(
     (message: string, tone: 'info' | 'success' | 'error' = 'info', options?: ToastPushOptions) => {
@@ -299,7 +427,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         toastOptions={{
           classNames: {
             toast:
-              'rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-lg font-sans text-xs',
+              'rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-xs',
             actionButton:
               'rounded bg-[var(--brand)] text-white px-2.5 py-1 text-xs font-medium hover:bg-[var(--brand-hover)]',
           },

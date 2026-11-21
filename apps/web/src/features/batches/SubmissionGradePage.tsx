@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence } from 'framer-motion';
+import { AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import type { SubmissionDetail } from '@hongbi/schema';
 import {
@@ -53,6 +53,15 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { AnimatedLayoutItem, ClearCelebration } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
@@ -105,14 +114,16 @@ function QuestionResultCard({
   const { push } = useToast();
 
   const [scoreInput, setScoreInput] = useState(item.score !== null ? String(item.score) : '');
+  const [scoreDirty, setScoreDirty] = useState(false);
   const [commentInput, setCommentInput] = useState(item.comment);
   const [commentDirty, setCommentDirty] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
 
+  // 后台刷新只同步非编辑中字段，绝不打断或覆盖教师正在输入的分数与评语
   useEffect(() => {
-    setScoreInput(item.score !== null ? String(item.score) : '');
+    if (!scoreDirty) setScoreInput(item.score !== null ? String(item.score) : '');
     if (!commentDirty) setCommentInput(item.comment);
-  }, [item.score, item.comment, item.updatedAt, commentDirty]);
+  }, [item.score, item.comment, item.updatedAt, scoreDirty, commentDirty]);
 
   const patchMutation = useMutation({
     mutationFn: async ({
@@ -128,6 +139,7 @@ function QuestionResultCard({
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars) => {
+      setScoreDirty(false);
       setCommentDirty(false);
       setScoreInput(updated.score !== null ? String(updated.score) : '');
       setCommentInput(updated.comment);
@@ -175,14 +187,23 @@ function QuestionResultCard({
   };
 
   const commitScore = () => {
+    if (!scoreDirty || patchMutation.isPending) return;
     const raw = scoreInput.trim();
-    if (!raw) return;
+    if (!raw) {
+      setScoreDirty(false);
+      setScoreInput(item.score !== null ? String(item.score) : '');
+      return;
+    }
     const num = Number(raw);
     if (!Number.isFinite(num) || num < 0 || num > item.maxScore) {
       push(`得分必须在 0 到 ${item.maxScore} 之间`, 'error');
       return;
     }
-    if (num === item.score && item.status === 'ok') return;
+    if (num === item.score && item.status === 'ok') {
+      setScoreDirty(false);
+      return;
+    }
+    // 绝不在请求发起前清除 scoreDirty：pending 期间不回跳旧值，失败保留用户输入以便直接重试，仅 onSuccess 清除
     patchMutation.mutate({
       body: { score: num },
       allowUndo: true,
@@ -199,9 +220,9 @@ function QuestionResultCard({
   return (
     <Card
       onClick={onSelect}
-      className={`p-3.5 transition-all duration-150 space-y-2.5 cursor-pointer ${
+      className={`relative overflow-hidden p-3.5 transition-[border-color,background-color,box-shadow] duration-150 space-y-2.5 cursor-pointer ${
         selected
-          ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25 bg-[var(--bg-surface)] shadow-xs'
+          ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xs before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-[var(--brand)]'
           : item.status === 'needs_review'
             ? 'border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/35 hover:border-[var(--verdict-review)]'
             : 'hover:border-[var(--border-strong)]'
@@ -261,7 +282,10 @@ function QuestionResultCard({
             <Input
               value={scoreInput}
               disabled={busy}
-              onChange={(e) => setScoreInput(e.target.value)}
+              onChange={(e) => {
+                setScoreInput(e.target.value);
+                setScoreDirty(true);
+              }}
               onBlur={commitScore}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -325,23 +349,27 @@ function QuestionResultCard({
           className="text-xs"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {commentDirty && (
+              <span className="text-[11px] font-medium text-[var(--verdict-review)]">评语有未保存更改</span>
+            )}
             {item.aiMeta ? (
               <button
                 type="button"
+                aria-expanded={metaOpen}
                 onClick={() => setMetaOpen((v) => !v)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <Cpu className="h-3 w-3" />
                 <span>{item.aiMeta.model}</span>
                 <span>· {formatDuration(item.aiMeta.durationMs)}</span>
-                {metaOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                <ChevronRight
+                  className={`h-3 w-3 transition-transform duration-150 ${metaOpen ? 'rotate-90' : ''}`}
+                />
               </button>
-            ) : (
-              <span className="text-[11px] text-[var(--ink-muted)]">
-                {commentDirty ? '评语有未保存更改' : '改分后自动同步总分与错题本'}
-              </span>
-            )}
+            ) : !commentDirty ? (
+              <span className="text-[11px] text-[var(--ink-muted)]">改分后自动同步总分与错题本</span>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
@@ -424,6 +452,8 @@ export function SubmissionGradePage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const { autoAdvanceOnReview, setAutoAdvanceOnReview, setShortcutsHelpOpen } = useWorkbenchStore();
+  const prefersReducedMotion = useReducedMotion();
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   // 复用父级 BatchLayout 共享的单一 SSE 连接，不重复建立 EventSource
   const { connection } = useBatchStream();
@@ -553,6 +583,18 @@ export function SubmissionGradePage() {
     setSelectedResultId(initial.id);
     setPage(initial.page || 1);
   }, [filteredResults, selectedResultId]);
+
+  // 键盘切题或改判自动跳题时，确保当前选题平滑滚入可见区域，不改屏外题
+  useEffect(() => {
+    if (!selectedResultId) return;
+    const el = cardRefs.current.get(selectedResultId);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({
+        block: 'nearest',
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
+    }
+  }, [selectedResultId, prefersReducedMotion]);
 
   const closePdfPreview = useCallback(() => {
     pdfReqIdRef.current += 1;
@@ -1063,34 +1105,42 @@ export function SubmissionGradePage() {
           )}
 
           {submission.status === 'done' && (
-            <>
-              <Button size="sm" variant="secondary" onClick={() => void openPdfPreview()}>
-                <Eye className="h-3.5 w-3.5" />
-                预览批注 PDF
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  void api
-                    .downloadSubmissionPdf(submission.id, submission.label)
-                    .catch((e) => push((e as Error).message, 'error'))
-                }
-              >
-                <Download className="h-3.5 w-3.5" />
-                导出批注 PDF
-              </Button>
-            </>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="secondary">
+                  <Download className="h-3.5 w-3.5" />
+                  批注 PDF
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void openPdfPreview()}>
+                  <Eye className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                  在线预览红笔批注 PDF
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void api
+                      .downloadSubmissionPdf(submission.id, submission.label)
+                      .catch((e) => push((e as Error).message, 'error'))
+                  }
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                  下载批注 PDF 到本地
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
 
-          <button
-            type="button"
+          <IconButton
+            aria-label="快捷键速查"
+            tooltip="阅卷快捷键速查"
+            shortcut="?"
             onClick={() => setShortcutsHelpOpen(true)}
-            title="快捷键速查 (?)"
-            className="rounded-md border border-[var(--border-default)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="border border-[var(--border-default)]"
           >
             <Keyboard className="h-3.5 w-3.5" />
-          </button>
+          </IconButton>
         </div>
       </header>
 
@@ -1115,42 +1165,26 @@ export function SubmissionGradePage() {
         <Separator className="tiji-resize-handle" aria-label="拖拽调节左右分栏宽度" />
 
         <Panel id="cards" defaultSize="42%" minSize="28%" className="flex min-w-[340px] flex-col bg-[var(--bg-canvas)]">
-          {/* 顶部筛选条 + 补漏题 + 自动跳下一存疑题开关 */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2 text-xs">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: 'all', label: `全部（${results.length}）` },
+          {/* 顶部筛选条：明确两行防窄栏杂乱换行，筛选用统一 SegmentedControl 滑块 */}
+          <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <SegmentedControl
+                aria-label="题目筛选"
+                size="xs"
+                value={filter}
+                onValueChange={setFilter}
+                options={[
+                  { value: 'all', label: `全部（${results.length}）` },
                   {
-                    id: 'needs_review',
+                    value: 'needs_review',
                     label: `存疑（${results.filter((r) => r.status === 'needs_review').length}）`,
                   },
                   {
-                    id: 'wrong',
+                    value: 'wrong',
                     label: `失分（${results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict)).length}）`,
                   },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setFilter(t.id)}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    filter === t.id
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)] cursor-pointer select-none">
-                <Switch checked={autoAdvanceOnReview} onCheckedChange={setAutoAdvanceOnReview} />
-                <span>改判自动跳下题</span>
-              </label>
+                ]}
+              />
               {submission.status === 'done' && (
                 <Button
                   size="sm"
@@ -1164,6 +1198,13 @@ export function SubmissionGradePage() {
                   补漏题
                 </Button>
               )}
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+              <label className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)] cursor-pointer select-none">
+                <Switch checked={autoAdvanceOnReview} onCheckedChange={setAutoAdvanceOnReview} />
+                <span>改判后自动跳下一道存疑题</span>
+              </label>
+              <span className="font-mono-data">Alt+↑/↓ 切题 · C 满分 · W 0分</span>
             </div>
           </div>
 
@@ -1234,7 +1275,13 @@ export function SubmissionGradePage() {
                       ? adjacentNext
                       : null;
                   return (
-                  <AnimatedLayoutItem key={item.id}>
+                  <AnimatedLayoutItem
+                    key={item.id}
+                    ref={(node) => {
+                      if (node) cardRefs.current.set(item.id, node);
+                      else cardRefs.current.delete(item.id);
+                    }}
+                  >
                     <QuestionResultCard
                       item={item}
                       nextItem={canMergeNext}
@@ -1322,6 +1369,23 @@ export function SubmissionGradePage() {
         }
       >
         <div className="space-y-3">
+          {splitTarget && (
+            <div className="flex items-center justify-between rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs">
+              <span className="text-[var(--ink-secondary)]">小问满分合计核对</span>
+              <span
+                className={`font-mono-data font-semibold ${
+                  Math.abs(
+                    splitParts.reduce((sum, p) => sum + (Number(p.maxScore) || 0), 0) - splitTarget.maxScore,
+                  ) < 0.001
+                    ? 'text-[var(--verdict-correct)]'
+                    : 'text-[var(--verdict-review)]'
+                }`}
+              >
+                {formatScore(splitParts.reduce((sum, p) => sum + (Number(p.maxScore) || 0), 0))} / 原题{' '}
+                {formatScore(splitTarget.maxScore)} 分
+              </span>
+            </div>
+          )}
           {splitParts.map((part, idx) => (
             <div
               key={idx}
@@ -1503,31 +1567,16 @@ export function SubmissionGradePage() {
         </div>
       </ModalDialog>
 
-      {/* 删除幽灵题确认弹窗 */}
-      <ModalDialog
+      {/* 删除幽灵题确认（Radix AlertDialog，默认焦点在取消） */}
+      <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onOpenChange={(v) => !v && setDeleteTarget(null)}
         title={`删除第 ${deleteTarget?.questionNo ?? ''} 题`}
-        description="删除多余或误识别题目后，将自动重算本卷总分并清理对应自动错题。"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
-              取消
-            </Button>
-            <Button
-              variant="danger"
-              loading={deleteResultMutation.isPending}
-              onClick={() => deleteTarget && deleteResultMutation.mutate(deleteTarget.id)}
-            >
-              确认删除
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs text-[var(--ink-secondary)]">
-          确认移除 <strong>第 {deleteTarget?.questionNo} 题</strong> 吗？
-        </p>
-      </ModalDialog>
+        description="删除多余或误识别题目后，将自动重算本卷总分并清理对应自动错题，此操作不可撤销。"
+        confirmLabel="确认删除"
+        loading={deleteResultMutation.isPending}
+        onConfirm={() => deleteTarget && deleteResultMutation.mutate(deleteTarget.id)}
+      />
 
       {/* 自由批改一键固化为标准试卷 */}
       <ModalDialog

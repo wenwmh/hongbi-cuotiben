@@ -12,6 +12,9 @@ import {
   Cpu,
   CheckCircle2,
   UserPlus,
+  Check,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
 import { formatDateTime, formatUsd } from '@/lib/format';
@@ -26,6 +29,8 @@ import {
   Select,
   Spinner,
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 
 interface ProviderPreset {
@@ -190,8 +195,19 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
+  const [pendingUserAction, setPendingUserAction] = useState<{
+    id: string;
+    username: string;
+    title: string;
+    description: string;
+    body: { role?: Role; disabled?: boolean };
+  } | null>(null);
 
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
@@ -212,11 +228,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const openCreateProvider = () => {
     setEditingProvider(null);
     setForm(EMPTY_PROVIDER);
+    setSelectedPresetId(null);
+    setNameManuallyEdited(false);
+    setShowApiKey(false);
     setProviderModalOpen(true);
   };
 
   const openEditProvider = (p: Provider) => {
     setEditingProvider(p);
+    setSelectedPresetId(null);
+    setNameManuallyEdited(true);
+    setShowApiKey(false);
     setForm({
       name: p.name,
       api: p.api,
@@ -286,10 +308,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const testProviderMutation = useMutation({
     mutationFn: async (id: string) => {
       setTestingId(id);
-      return api.testProvider(id);
+      const started = performance.now();
+      const res = await api.testProvider(id);
+      return { id, res, durationMs: Math.round(performance.now() - started) };
     },
-    onSuccess: () => push('连通性测试通过，模型可正常响应', 'success'),
-    onError: (err) => push(`连通测试失败：${(err as Error).message}`, 'error'),
+    onSuccess: ({ id, durationMs }) => {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: true, durationMs, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
+      }));
+      push(`连通性测试通过（${durationMs} ms），模型可正常响应`, 'success');
+    },
+    onError: (err, id) => {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, durationMs: 0, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
+      }));
+      push(`连通测试失败：${(err as Error).message}`, 'error');
+    },
     onSettled: () => setTestingId(null),
   });
 
@@ -398,11 +434,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                         </td>
                         <td className="px-5 py-3">
                           <Select
+                            aria-label={`账号 ${u.username} 角色`}
                             disabled={isSelf || patchUserMutation.isPending}
                             value={u.role}
-                            onChange={(e) =>
-                              patchUserMutation.mutate({ id: u.id, body: { role: e.target.value as Role } })
-                            }
+                            onValueChange={(nextRole) => {
+                              const roleVal = nextRole as Role;
+                              if (roleVal === u.role) return;
+                              if (roleVal === 'admin') {
+                                setPendingUserAction({
+                                  id: u.id,
+                                  username: u.username,
+                                  title: `确认将「${u.username}」提升为系统管理员？`,
+                                  description: '管理员拥有用户管理与内网模型配置权限；变更角色后该账号现有登录会话将立即吊销。',
+                                  body: { role: roleVal },
+                                });
+                              } else {
+                                patchUserMutation.mutate({ id: u.id, body: { role: roleVal } });
+                              }
+                            }}
                             className="h-7 w-28 text-xs"
                           >
                             <option value="teacher">教师</option>
@@ -450,9 +499,19 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               size="sm"
                               variant={u.disabled ? 'secondary' : 'ghost'}
                               disabled={isSelf || patchUserMutation.isPending}
-                              onClick={() =>
-                                patchUserMutation.mutate({ id: u.id, body: { disabled: !u.disabled } })
-                              }
+                              onClick={() => {
+                                if (!u.disabled) {
+                                  setPendingUserAction({
+                                    id: u.id,
+                                    username: u.username,
+                                    title: `确认停用账号「${u.username}」？`,
+                                    description: '停用后该账号所有在线登录会话将立即失效，且无法继续登录或运行后台任务。',
+                                    body: { disabled: true },
+                                  });
+                                } else {
+                                  patchUserMutation.mutate({ id: u.id, body: { disabled: false } });
+                                }
+                              }}
                             >
                               {u.disabled ? '启用' : '停用'}
                             </Button>
@@ -490,14 +549,13 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（12–256 位）*</label>
               <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">账号角色</label>
-              <Select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
+            <Field label="账号角色">
+              <Select aria-label="账号角色" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 <option value="teacher">教师</option>
                 <option value="student">学生</option>
                 <option value="admin">管理员</option>
               </Select>
-            </div>
+            </Field>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>
                 取消
@@ -545,6 +603,22 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </div>
           </form>
         </ModalDialog>
+
+        <ConfirmDialog
+          open={Boolean(pendingUserAction)}
+          onOpenChange={(v) => !v && setPendingUserAction(null)}
+          title={pendingUserAction?.title ?? ''}
+          description={pendingUserAction?.description}
+          confirmLabel="确认变更"
+          loading={patchUserMutation.isPending}
+          onConfirm={() => {
+            if (!pendingUserAction) return;
+            patchUserMutation.mutate(
+              { id: pendingUserAction.id, body: pendingUserAction.body },
+              { onSuccess: () => setPendingUserAction(null) },
+            );
+          }}
+        />
       </div>
     );
   }
@@ -739,6 +813,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       单价（$/1M Token）：输入 ${p.inputCost} / 输出 ${p.outputCost}
                       {p.embeddingModel ? ` · Embedding: ${p.embeddingModel}` : ''}
                     </p>
+                    {testResults[p.id] && (
+                      <p
+                        className={`font-mono-data text-[11px] ${
+                          testResults[p.id].ok ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]'
+                        }`}
+                      >
+                        最近测试（{testResults[p.id].at}）：
+                        {testResults[p.id].ok ? `连通正常 · ${testResults[p.id].durationMs} ms` : '连通失败'}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-default)] pt-3">
@@ -831,7 +915,15 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 placeholder="至少 12 位"
               />
             </Field>
-            <Field label="确认新密码" required>
+            <Field
+              label="确认新密码"
+              required
+              error={
+                confirmSelfPassword && nextSelfPassword !== confirmSelfPassword
+                  ? '两次输入的新密码不一致'
+                  : undefined
+              }
+            >
               <Input
                 type="password"
                 autoComplete="new-password"
@@ -876,26 +968,36 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 一键填充主流服务商预设（填入后仅需粘贴 API Key）：
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {PROVIDER_PRESETS.filter((preset) => preset.id !== 'ollama' || me?.role === 'admin').map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        name: prev.name || preset.label,
-                        api: preset.api,
-                        baseUrl: preset.baseUrl,
-                        model: preset.modelHint,
-                        thinking: preset.thinking,
-                        embeddingModel: preset.embeddingHint ?? '',
-                      }))
-                    }
-                    className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {PROVIDER_PRESETS.filter((preset) => preset.id !== 'ollama' || me?.role === 'admin').map((preset) => {
+                  const active = selectedPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setSelectedPresetId(preset.id);
+                        setForm((prev) => ({
+                          ...prev,
+                          name: nameManuallyEdited ? prev.name : preset.label,
+                          api: preset.api,
+                          baseUrl: preset.baseUrl,
+                          model: preset.modelHint,
+                          thinking: preset.thinking,
+                          embeddingModel: preset.embeddingHint ?? '',
+                        }));
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {active && <Check className="h-3 w-3" />}
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -904,13 +1006,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <label className="mb-1 block text-xs text-[var(--ink-secondary)]">显示名称 *</label>
               <Input
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) => {
+                  setNameManuallyEdited(Boolean(e.target.value.trim()));
+                  setForm({ ...form, name: e.target.value });
+                }}
                 placeholder="如：主阅卷模型"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">协议类型</label>
+            <Field label="协议类型">
               <Select
+                aria-label="协议类型"
                 value={form.api}
                 onChange={(e) => setForm({ ...form, api: e.target.value as Provider['api'] })}
               >
@@ -919,7 +1024,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 <option value="anthropic-messages">Anthropic Messages</option>
                 <option value="google-generative-ai">Google Generative AI</option>
               </Select>
-            </div>
+            </Field>
           </div>
 
           <div>
@@ -942,9 +1047,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 className="font-mono-data"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">推理强度（Thinking / Effort）</label>
+            <Field label="推理强度（Thinking / Effort）">
               <Select
+                aria-label="推理强度"
                 value={form.thinking}
                 onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
               >
@@ -954,7 +1059,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
           </div>
 
           <div>
@@ -973,13 +1078,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
               API Key {editingProvider ? '（留空保留原密钥）' : '*'}
             </label>
-            <Input
-              type="password"
-              value={form.apiKey}
-              onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-              placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
-              className="font-mono-data"
-            />
+            <div className="relative">
+              <Input
+                type={showApiKey ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={form.apiKey}
+                onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+                placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
+                className="pr-9 font-mono-data"
+              />
+              <button
+                type="button"
+                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                onClick={() => setShowApiKey((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -991,7 +1107,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 min="0"
                 value={form.inputCost}
                 onChange={(e) => setForm({ ...form, inputCost: e.target.value })}
-                className="font-mono-data"
+                className="font-mono-data text-right"
               />
             </div>
             <div>
@@ -1002,18 +1118,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 min="0"
                 value={form.outputCost}
                 onChange={(e) => setForm({ ...form, outputCost: e.target.value })}
-                className="font-mono-data"
+                className="font-mono-data text-right"
               />
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer">
-            <input
-              type="checkbox"
+          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+            <Checkbox
               checked={form.shared}
-              onChange={(e) => setForm({ ...form, shared: e.target.checked })}
+              onCheckedChange={(v) => setForm({ ...form, shared: Boolean(v) })}
             />
-            允许同校其他教师共享此接口
+            <span>允许同校其他教师共享此接口（他人仅可调用，无法查看密钥）</span>
           </label>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -1027,25 +1142,15 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
         </form>
       </ModalDialog>
 
-      <ModalDialog
+      <ConfirmDialog
         open={Boolean(deletingProvider)}
         onOpenChange={(v) => !v && setDeletingProvider(null)}
         title={`确认删除接口「${deletingProvider?.name ?? ''}」？`}
         description="删除后无法恢复；引用此接口的任务需切换其他接口。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeletingProvider(null)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteProviderMutation.isPending}
-            onClick={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
-          >
-            确认删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认删除"
+        loading={deleteProviderMutation.isPending}
+        onConfirm={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
+      />
     </div>
   );
 }

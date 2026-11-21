@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -32,12 +32,14 @@ import {
   Button,
   Card,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Select,
-  Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
 
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
@@ -57,6 +59,7 @@ export function BatchesPage() {
 
   // 1 步快速整卷直批状态
   const [quickDragOver, setQuickDragOver] = useState(false);
+  const quickDragDepthRef = useRef(0);
   const [quickFiles, setQuickFiles] = useState<File[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickTitle, setQuickTitle] = useState('');
@@ -283,99 +286,101 @@ export function BatchesPage() {
         </Button>
       </header>
 
-      {/* 筛选栏 */}
+      {/* 筛选栏：模式 Segmented + 状态 Radix 下拉 + 弹性搜索框（1024px 工整不乱换行） */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-7 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-xs">
-            {(
-              [
-                { id: 'all', label: '全部任务' },
-                { id: 'class', label: '班级任务' },
-                { id: 'free', label: '自由批改' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setModeFilter(tab.id)}
-                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
-                  modeFilter === tab.id
-                    ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SegmentedControl
+            aria-label="任务模式筛选"
+            value={modeFilter}
+            onValueChange={setModeFilter}
+            options={[
+              { value: 'all', label: '全部任务' },
+              { value: 'class', label: '班级任务' },
+              { value: 'free', label: '自由批改' },
+            ]}
+          />
 
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-xs">
-            {(
-              [
-                { id: 'all', label: '全部状态' },
-                { id: 'running', label: '批改中' },
-                { id: 'review', label: '有待确认' },
-                { id: 'done', label: '全部完成' },
-                { id: 'failed', label: '有失败' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
-                  statusFilter === tab.id
-                    ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <Select
+            aria-label="任务状态筛选"
+            size="sm"
+            value={statusFilter}
+            onValueChange={(v) => setStatusFilter(v as StatusFilter)}
+            className="w-36"
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'running', label: '批改中' },
+              { value: 'review', label: '有待确认' },
+              { value: 'done', label: '全部完成' },
+              { value: 'failed', label: '有失败' },
+            ]}
+          />
         </div>
 
-        <div className="relative w-72">
+        <div className="relative min-w-[220px] flex-1 max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索任务、班级或关联试卷…"
-            className="h-8 pl-8 text-xs"
+            className="h-8 pl-8 pr-8 text-xs"
           />
+          {search && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => setSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* 任务卡片网格 */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
-        {/* 1 步快速整卷批改直达条 */}
+        {/* 1 步快速整卷批改直达条（drag depth 计数防子元素闪烁） */}
         <div
-          onDragOver={(e) => {
+          onDragEnter={(e) => {
             e.preventDefault();
+            quickDragDepthRef.current += 1;
             setQuickDragOver(true);
           }}
-          onDragLeave={() => setQuickDragOver(false)}
+          onDragOver={(e) => {
+            e.preventDefault();
+          }}
+          onDragLeave={() => {
+            quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
+            if (quickDragDepthRef.current === 0) setQuickDragOver(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
+            quickDragDepthRef.current = 0;
             setQuickDragOver(false);
             openQuickFiles(e.dataTransfer.files);
           }}
-          className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-dashed px-5 py-4 transition-colors ${
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
             quickDragOver
               ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
           }`}
         >
           <div className="flex items-center gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)]">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)] transition-transform duration-150 ${
+                quickDragOver ? '-translate-y-0.5' : ''
+              }`}
+            >
               <Upload className="h-5 w-5" />
             </div>
             <div>
               <p className="text-sm font-semibold text-[var(--ink-primary)]">
-                快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent
+                {quickDragOver
+                  ? '松开以添加整卷文件'
+                  : '快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent'}
               </p>
               <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                无需先建空批次——多张照片自动合并为 1 份多页整卷（支持预览调页序），上传后直达批改台
+                无需先建空批次——支持直接 Ctrl/⌘+V 贴图，多页自动合并为整卷并可智能排页序，提交后直达批改台
               </p>
             </div>
           </div>
@@ -397,9 +402,20 @@ export function BatchesPage() {
         </div>
 
         {batchesQuery.isLoading ? (
-          <div className="flex items-center justify-center py-20 text-sm text-[var(--ink-muted)]">
-            <Spinner className="mr-2" />
-            正在加载阅卷任务…
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Card key={i} className="p-5 space-y-3">
+                <div className="flex justify-between gap-2">
+                  <Skeleton className="h-5 w-44" />
+                  <Skeleton className="h-5 w-16" />
+                </div>
+                <Skeleton className="h-3.5 w-32" />
+                <div className="flex justify-between pt-3 border-t border-[var(--border-default)]">
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-4 w-20" />
+                </div>
+              </Card>
+            ))}
           </div>
         ) : batchesQuery.isError ? (
           <EmptyState
@@ -413,17 +429,37 @@ export function BatchesPage() {
             }
           />
         ) : filtered.length === 0 ? (
-          <EmptyState
-            icon={<ClipboardCheck className="h-6 w-6" />}
-            title={search || modeFilter !== 'all' || statusFilter !== 'all' ? '没有匹配的阅卷任务' : '还没有阅卷任务'}
-            description="点击右上角「新建阅卷任务」，拖入学生答卷即可自动批改并出分。"
-            action={
-              <Button variant="primary" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4" />
-                新建首个阅卷任务
-              </Button>
-            }
-          />
+          search || modeFilter !== 'all' || statusFilter !== 'all' ? (
+            <EmptyState
+              icon={<Search className="h-6 w-6" />}
+              title="没有匹配的阅卷任务"
+              description="尝试调整筛选条件或清空搜索关键词。"
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSearch('');
+                    setModeFilter('all');
+                    setStatusFilter('all');
+                  }}
+                >
+                  清除全部筛选
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={<ClipboardCheck className="h-6 w-6" />}
+              title="还没有阅卷任务"
+              description="可直接拖拽试卷至上方「快速整卷直批」，或点击右上角新建班级/标准试卷阅卷任务。"
+              action={
+                <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  新建首个阅卷任务
+                </Button>
+              }
+            />
+          )
         ) : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
             {filtered.map((batch) => {
@@ -433,15 +469,19 @@ export function BatchesPage() {
               return (
                 <Card
                   key={batch.id}
-                  onClick={() => navigate(`/batches/${batch.id}`)}
-                  className="group flex cursor-pointer flex-col justify-between p-5 transition-all hover:border-[var(--border-strong)] hover:shadow-xs"
+                  className="group relative flex flex-col justify-between p-5 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <h2 className="font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                        {batch.title}
+                      <h2 className="line-clamp-2 font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                        <Link
+                          to={`/batches/${batch.id}`}
+                          className="after:absolute after:inset-0 focus:outline-none"
+                        >
+                          {batch.title}
+                        </Link>
                       </h2>
-                      <Badge tone={batch.classId ? 'info' : 'neutral'}>
+                      <Badge tone={batch.classId ? 'info' : 'neutral'} className="shrink-0">
                         {batch.classId ? (
                           <span className="inline-flex items-center gap-1">
                             <Users className="h-3 w-3" />
@@ -540,9 +580,8 @@ export function BatchesPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">归属班级（可选）</label>
-              <Select value={classId} onChange={(e) => setClassId(e.target.value)}>
+            <Field label="归属班级（可选）">
+              <Select aria-label="归属班级" value={classId} onChange={(e) => setClassId(e.target.value)}>
                 <option value="">自由批改（不绑定班级）</option>
                 {usableClasses.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -550,13 +589,10 @@ export function BatchesPage() {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                关联结构化试卷（可选）
-              </label>
-              <Select value={paperId} onChange={(e) => setPaperId(e.target.value)}>
+            <Field label="关联结构化试卷（可选）">
+              <Select aria-label="关联结构化试卷" value={paperId} onChange={(e) => setPaperId(e.target.value)}>
                 <option value="">不关联（或事后一键回绑）</option>
                 {usablePapers.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -565,12 +601,11 @@ export function BatchesPage() {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">AI 模型接口（可选）</label>
-            <Select value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+          <Field label="AI 模型接口（可选）">
+            <Select aria-label="AI 模型接口" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
               <option value="">沿用我的默认模型接口</option>
               {usableProviders.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -578,7 +613,7 @@ export function BatchesPage() {
                 </option>
               ))}
             </Select>
-          </div>
+          </Field>
 
           <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -672,9 +707,10 @@ export function BatchesPage() {
         </form>
       </ModalDialog>
 
-      {/* 1 步快速整卷直批确认弹窗 */}
+      {/* 1 步快速整卷直批确认弹窗（提交中禁止误关丢失草稿与报错） */}
       <ModalDialog
         open={quickOpen}
+        preventClose={quickGradeMutation.isPending}
         onOpenChange={(open) => {
           if (!open && !quickGradeMutation.isPending) {
             setQuickFiles([]);
@@ -722,9 +758,8 @@ export function BatchesPage() {
                 placeholder="例如：八年级数学期中卷"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">使用模型接口</label>
-              <Select value={quickProviderId} onChange={(e) => setQuickProviderId(e.target.value)}>
+            <Field label="使用模型接口">
+              <Select aria-label="使用模型接口" value={quickProviderId} onChange={(e) => setQuickProviderId(e.target.value)}>
                 <option value="">跟随个人默认模型</option>
                 {usableProviders.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -733,7 +768,7 @@ export function BatchesPage() {
                   </option>
                 ))}
               </Select>
-            </div>
+            </Field>
           </div>
 
           <div>

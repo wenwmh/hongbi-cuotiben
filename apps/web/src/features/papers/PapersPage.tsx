@@ -28,8 +28,10 @@ import {
   EmptyState,
   Input,
   ModalDialog,
-  Spinner,
 } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
 
 export function PapersPage() {
@@ -46,6 +48,7 @@ export function PapersPage() {
   const [subject, setSubject] = useState('');
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
+  const [sourceDragOver, setSourceDragOver] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
 
   // 题库检索状态（支持零配置智能语义 / 聊天模型 AI 精排 / 中文模糊关键词）
@@ -147,40 +150,47 @@ export function PapersPage() {
         </Button>
       </header>
 
-      {/* 顶部模式切换：我的试卷库 / 题库相似题检索 */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-7 py-2.5 text-xs">
-        <button
-          type="button"
-          onClick={() => setTab('papers')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
-            tab === 'papers'
-              ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs ring-1 ring-[var(--border-default)]'
-              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-          }`}
-        >
-          <FileCode2 className="h-3.5 w-3.5" />
-          已录入试卷（{papers.length}）
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('search')}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer ${
-            tab === 'search'
-              ? 'bg-[var(--bg-surface)] text-[var(--verdict-info)] shadow-2xs ring-1 ring-[var(--border-default)]'
-              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-          }`}
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          题库混合语义检索 / 查重
-        </button>
+      {/* 顶部模式切换：统一 SegmentedControl 滑块 */}
+      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-7 py-2.5 text-xs">
+        <SegmentedControl
+          aria-label="试卷库视图"
+          size="md"
+          value={tab}
+          onValueChange={setTab}
+          options={[
+            {
+              value: 'papers',
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  已录入试卷（{papers.length}）
+                </span>
+              ),
+            },
+            {
+              value: 'search',
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  题库混合语义检索 / 查重
+                </span>
+              ),
+            },
+          ]}
+        />
       </div>
 
       <div className="flex-1 overflow-y-auto px-7 py-6">
         {tab === 'papers' ? (
           papersQuery.isLoading ? (
-            <div className="flex items-center justify-center py-20 text-sm text-[var(--ink-muted)]">
-              <Spinner className="mr-2" />
-              正在加载试卷库…
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Card key={i} className="p-5 space-y-3">
+                  <Skeleton className="h-5 w-44" />
+                  <Skeleton className="h-3.5 w-28" />
+                  <Skeleton className="h-8 w-full" />
+                </Card>
+              ))}
             </div>
           ) : papersQuery.isError ? (
             <EmptyState
@@ -299,41 +309,20 @@ export function PapersPage() {
                 <p className="text-xs font-semibold text-[var(--ink-primary)]">
                   以题搜题 / 知识点查重（pgvector 余弦相似度 + 关键词 RRF 融合）
                 </p>
-                <div className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setSearchMode('hybrid')}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                      searchMode === 'hybrid'
-                        ? 'bg-[var(--bg-surface)] text-[var(--verdict-info)] shadow-2xs'
-                        : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    智能语义（免配置）
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSearchMode('rerank')}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                      searchMode === 'rerank'
-                        ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs'
-                        : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    AI 语义精排
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSearchMode('keyword')}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                      searchMode === 'keyword'
-                        ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs'
-                        : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    中文关键词
-                  </button>
-                </div>
+                <SegmentedControl
+                  aria-label="题库检索模式"
+                  size="xs"
+                  value={searchMode}
+                  onValueChange={(m) => {
+                    setSearchMode(m);
+                    setSearchResults(null);
+                  }}
+                  options={[
+                    { value: 'hybrid', label: '智能语义（免配置）' },
+                    { value: 'rerank', label: 'AI 语义精排' },
+                    { value: 'keyword', label: '中文关键词' },
+                  ]}
+                />
               </div>
 
               <form
@@ -459,10 +448,29 @@ export function PapersPage() {
             </div>
           </div>
 
-          {/* 空白试卷文件 */}
-          <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3.5 space-y-2">
+          {/* 空白试卷文件（支持真正拖放 + Ctrl/⌘+V 贴图） */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setSourceDragOver(true);
+            }}
+            onDragLeave={() => setSourceDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setSourceDragOver(false);
+              const list = Array.from(e.dataTransfer.files ?? []);
+              if (list.length) setSourceFiles((prev) => [...prev, ...list]);
+            }}
+            className={`rounded-lg border border-dashed p-3.5 space-y-2 transition-colors ${
+              sourceDragOver
+                ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+                : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+            }`}
+          >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ink-primary)]">原试卷 PDF / 图片 *</span>
+              <span className="text-xs font-medium text-[var(--ink-primary)]">
+                原试卷 PDF / 图片 *（支持拖放或 Ctrl/⌘+V 贴图）
+              </span>
               <Button size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
                 <Upload className="h-3.5 w-3.5" />
                 选择原卷
@@ -551,26 +559,16 @@ export function PapersPage() {
         </form>
       </ModalDialog>
 
-      {/* 删除试卷二次确认 */}
-      <ModalDialog
+      {/* 删除试卷二次确认（Radix AlertDialog，默认焦点在取消） */}
+      <ConfirmDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(v) => !v && setDeleteTarget(null)}
         title={`确认删除试卷「${deleteTarget?.title ?? ''}」？`}
         description="将移除该试卷及下属全部结构化题目与向量索引（已批改的答卷结果和错题内容会保留本地快照）。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteMutation.isPending}
-            onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
-          >
-            确认永久删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认永久删除"
+        loading={deleteMutation.isPending}
+        onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+      />
     </div>
   );
 }

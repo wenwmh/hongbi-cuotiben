@@ -23,6 +23,7 @@ import {
   Copy,
   ChevronDown,
   ChevronRight,
+  Merge,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
@@ -47,6 +48,18 @@ import {
   Select,
   Spinner,
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/controls';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { IconButton } from '@/components/ui/icon-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
 import { useBatchStream } from './BatchLayout';
 
@@ -152,6 +165,7 @@ export function BatchDetailPage() {
   const [deleteSubTarget, setDeleteSubTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
+  const [reportDismissed, setReportDismissed] = useState(false);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const batchQuery = useQuery({
@@ -590,6 +604,7 @@ export function BatchDetailPage() {
     setConfirmOpen(false);
     setUploading(true);
     setLastReport(null);
+    setReportDismissed(false);
     const report: UploadReportItem[] = [];
     const failedThisRun: PendingSubmissionDraft[] = [];
 
@@ -884,33 +899,40 @@ export function BatchDetailPage() {
             <Link2 className="h-3.5 w-3.5" />
             {batch.paper ? '切换关联试卷' : '关联结构化试卷'}
           </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={Boolean(exporting) || summary.done === 0}
-            onClick={() => void handleExport('csv')}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            {exporting === 'csv' ? '导出中…' : '导出 CSV'}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={Boolean(exporting) || summary.done === 0}
-            onClick={() => void handleExport('zip')}
-          >
-            <FolderArchive className="h-3.5 w-3.5" />
-            {exporting === 'zip' ? '打包中…' : '导出批注 ZIP'}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={Boolean(exporting) || summary.done === 0}
+                loading={Boolean(exporting)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {exporting ? (exporting === 'csv' ? '导出 CSV…' : '打包 ZIP…') : '导出成绩与批注'}
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuLabel>全班成绩与红笔卷导出</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => void handleExport('csv')}>
+                <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                导出成绩表 (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleExport('zip')}>
+                <FolderArchive className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                打包全部红笔批注卷 (.zip)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <IconButton
+            aria-label="删除整个阅卷任务"
+            tooltip="删除整个阅卷任务"
+            tone="danger"
             disabled={summary.running > 0}
-            className="text-[var(--verdict-wrong)]"
             onClick={() => setDeleteBatchOpen(true)}
           >
             <Trash2 className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
         </div>
       </header>
 
@@ -1035,7 +1057,7 @@ export function BatchDetailPage() {
           />
         </div>
 
-        {((lastReport && lastReport.some((r) => !r.ok)) || failedDrafts.length > 0) && (
+        {((lastReport && lastReport.some((r) => !r.ok) && !reportDismissed) || failedDrafts.length > 0) && (
           <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/50 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-[var(--verdict-wrong)]">
@@ -1056,19 +1078,18 @@ export function BatchDetailPage() {
                     重试失败项（{failedDrafts.length}）
                   </Button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLastReport(null);
-                    setFailedDrafts([]);
-                  }}
-                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                {lastReport && !reportDismissed && (
+                  <IconButton
+                    aria-label="收起失败详情"
+                    tooltip="仅收起提示详情（保留失败项供重试）"
+                    onClick={() => setReportDismissed(true)}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </IconButton>
+                )}
               </div>
             </div>
-            {lastReport && lastReport.some((r) => !r.ok) && (
+            {lastReport && !reportDismissed && lastReport.some((r) => !r.ok) && (
               <ul className="mt-1.5 space-y-1">
                 {lastReport.map((r, i) => (
                   <li key={i} className="flex justify-between gap-3">
@@ -1083,31 +1104,26 @@ export function BatchDetailPage() {
           </Card>
         )}
 
-        {/* 标签切换：答卷列表 / 班级逐题错率统计 */}
-        <div className="flex items-center gap-2 border-b border-[var(--border-default)]">
-          <button
-            type="button"
-            onClick={() => setActiveTab('submissions')}
-            className={`border-b-2 px-3 py-2 text-xs font-semibold cursor-pointer ${
-              activeTab === 'submissions'
-                ? 'border-[var(--brand)] text-[var(--brand)]'
-                : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            答卷与成绩（{submissions.length}）
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('stats')}
-            className={`inline-flex items-center gap-1 border-b-2 px-3 py-2 text-xs font-semibold cursor-pointer ${
-              activeTab === 'stats'
-                ? 'border-[var(--brand)] text-[var(--brand)]'
-                : 'border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            逐题平均分与共性错题
-          </button>
+        {/* 标签切换：答卷列表 / 班级逐题错率统计（统一 SegmentedControl 平滑滑块） */}
+        <div className="flex items-center justify-between">
+          <SegmentedControl
+            aria-label="批次视图切换"
+            size="md"
+            value={activeTab}
+            onValueChange={setActiveTab}
+            options={[
+              { value: 'submissions', label: `答卷与成绩（${submissions.length}）` },
+              {
+                value: 'stats',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    逐题平均分与共性错题
+                  </span>
+                ),
+              },
+            ]}
+          />
         </div>
 
         {activeTab === 'submissions' ? (
@@ -1338,13 +1354,16 @@ export function BatchDetailPage() {
                       </div>
                     )}
                     {batch.aiSummary.attentionStudents.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点关注：</span>
-                        {batch.aiSummary.attentionStudents.map((st, i) => (
-                          <Badge key={i} tone="review" className="font-normal">
-                            {st.label}（{st.reason}）
-                          </Badge>
-                        ))}
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">重点关注学生</p>
+                        <ul className="divide-y divide-[var(--border-default)] rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                          {batch.aiSummary.attentionStudents.map((st, i) => (
+                            <li key={i} className="flex items-start justify-between gap-3 px-3 py-1.5 text-xs">
+                              <span className="shrink-0 font-medium text-[var(--ink-primary)]">{st.label}</span>
+                              <span className="text-right text-[var(--ink-secondary)]">{st.reason}</span>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
                     )}
                     {batch.aiSummary.teachingAdvice.length > 0 && (
@@ -1398,19 +1417,21 @@ export function BatchDetailPage() {
                         const expanded = expandedStatKey === rowKey;
                         return (
                           <Fragment key={rowKey}>
-                            <tr
-                              onClick={() => setExpandedStatKey(expanded ? null : rowKey)}
-                              className="cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]/70"
-                            >
+                            <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
                               <td className="px-4 py-2.5 font-mono-data font-semibold">
-                                <span className="inline-flex items-center gap-1.5">
-                                  {expanded ? (
-                                    <ChevronDown className="h-3.5 w-3.5 text-[var(--brand)]" />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                                  )}
+                                <button
+                                  type="button"
+                                  aria-expanded={expanded}
+                                  onClick={() => setExpandedStatKey(expanded ? null : rowKey)}
+                                  className="inline-flex items-center gap-1.5 text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 rounded cursor-pointer"
+                                >
+                                  <ChevronRight
+                                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                                      expanded ? 'rotate-90 text-[var(--brand)]' : 'text-[var(--ink-muted)]'
+                                    }`}
+                                  />
                                   第 {row.questionNo} 题
-                                </span>
+                                </button>
                               </td>
                               <td className="px-4 py-2.5">
                                 {row.paperQuestionId ? (
@@ -1604,6 +1625,7 @@ export function BatchDetailPage() {
                       {batch.classId && (
                         <td className="px-3 py-2">
                           <Select
+                            aria-label={`答卷 ${row.label} 绑定学生`}
                             value={row.studentId}
                             onChange={(e) => {
                               const nextId = e.target.value;
@@ -1643,23 +1665,22 @@ export function BatchDetailPage() {
                         {isDup ? (
                           <span className="text-[var(--verdict-wrong)]">该学生重复或已有答卷</span>
                         ) : batch.classId && !row.studentId ? (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <p className="text-[var(--verdict-review)]">{row.matchNote}</p>
-                            <label className="inline-flex items-center gap-1.5 text-[var(--ink-primary)] cursor-pointer">
-                              <input
-                                type="checkbox"
+                            <label className="inline-flex items-center gap-2 text-[var(--ink-primary)] cursor-pointer select-none">
+                              <Checkbox
                                 checked={row.confirmedUnbound}
-                                onChange={(e) =>
+                                onCheckedChange={(v) =>
                                   setPendingDrafts((prev) =>
                                     prev.map((d) =>
                                       d.localId === row.localId
-                                        ? { ...d, confirmedUnbound: e.target.checked }
+                                        ? { ...d, confirmedUnbound: Boolean(v) }
                                         : d,
                                     ),
                                   )
                                 }
                               />
-                              确认不绑定学生账号
+                              <span>确认不绑定学生账号</span>
                             </label>
                           </div>
                         ) : (
@@ -1672,35 +1693,42 @@ export function BatchDetailPage() {
                       <td className="px-2 py-2">
                         <div className="flex items-center justify-end gap-1">
                           {pendingDrafts.length > 1 && (
-                            <Select
-                              value=""
-                              aria-label="并入其他答卷"
-                              title="将此行页面并入另一份答卷"
-                              onChange={(e) => {
-                                if (e.target.value) mergeDraftInto(row.localId, e.target.value);
-                              }}
-                              className="h-7 w-20 text-[11px]"
-                            >
-                              <option value="">并入…</option>
-                              {pendingDrafts
-                                .filter((other) => other.localId !== row.localId)
-                                .map((other) => (
-                                  <option key={other.localId} value={other.localId}>
-                                    → {other.label}
-                                  </option>
-                                ))}
-                            </Select>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button size="sm" variant="ghost" aria-label="并入其他答卷" className="h-7 px-2 text-[11px]">
+                                  <Merge className="h-3.5 w-3.5" />
+                                  并入
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="min-w-[220px]">
+                                <DropdownMenuLabel>将此行页面并入哪份答卷？</DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                {pendingDrafts
+                                  .filter((other) => other.localId !== row.localId)
+                                  .map((other) => (
+                                    <DropdownMenuItem
+                                      key={other.localId}
+                                      onSelect={() => mergeDraftInto(row.localId, other.localId)}
+                                    >
+                                      <span className="min-w-0 flex-1 truncate">{other.label}</span>
+                                      <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                                        {other.entries.length} 页
+                                      </span>
+                                    </DropdownMenuItem>
+                                  ))}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           )}
-                          <button
-                            type="button"
+                          <IconButton
                             aria-label="移除"
+                            tooltip="移除该待上传行"
+                            tone="danger"
                             onClick={() =>
                               setPendingDrafts((prev) => prev.filter((d) => d.localId !== row.localId))
                             }
-                            className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
                           >
                             <X className="h-3.5 w-3.5" />
-                          </button>
+                          </IconButton>
                         </div>
                       </td>
                     </tr>
@@ -1749,7 +1777,7 @@ export function BatchDetailPage() {
               当前没有可绑定的已完成试卷。请先前往「试卷与题库」上传空白试卷并完成提取。
             </p>
           ) : (
-            <Select value={linkPaperId} onChange={(e) => setLinkPaperId(e.target.value)}>
+            <Select aria-label="选择要绑定的结构化试卷" value={linkPaperId} onChange={(e) => setLinkPaperId(e.target.value)}>
               <option value="">请选择要绑定的试卷…</option>
               {linkablePapers.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1778,47 +1806,27 @@ export function BatchDetailPage() {
         </div>
       </ModalDialog>
 
-      {/* 删除答卷确认 */}
-      <ModalDialog
+      {/* 删除答卷确认（Radix AlertDialog，默认焦点在取消） */}
+      <ConfirmDialog
         open={Boolean(deleteSubTarget)}
         onOpenChange={(v) => !v && setDeleteSubTarget(null)}
         title={`确认删除答卷「${deleteSubTarget?.label ?? ''}」？`}
         description="删除后该答卷的原卷文件与批改记录将被永久清除。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteSubTarget(null)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteSubMutation.isPending}
-            onClick={() => deleteSubTarget && deleteSubMutation.mutate(deleteSubTarget.id)}
-          >
-            确认删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认删除"
+        loading={deleteSubMutation.isPending}
+        onConfirm={() => deleteSubTarget && deleteSubMutation.mutate(deleteSubTarget.id)}
+      />
 
       {/* 删除整个批次确认 */}
-      <ModalDialog
+      <ConfirmDialog
         open={deleteBatchOpen}
         onOpenChange={setDeleteBatchOpen}
         title={`确认删除整个阅卷任务「${batch.title}」？`}
         description="将一并删除任务下的全部答卷文件与批改结果，无法恢复。"
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteBatchOpen(false)}>
-            取消
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteBatchMutation.isPending}
-            onClick={() => deleteBatchMutation.mutate()}
-          >
-            确认永久删除
-          </Button>
-        </div>
-      </ModalDialog>
+        confirmLabel="确认永久删除"
+        loading={deleteBatchMutation.isPending}
+        onConfirm={() => deleteBatchMutation.mutate()}
+      />
     </div>
   );
 }

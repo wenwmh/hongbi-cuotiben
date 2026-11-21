@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Copy, Check, Users, UserPlus, AlertCircle } from 'lucide-react';
+import { Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -13,7 +13,10 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { Skeleton } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
+
+const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 
 export function ClassesPage() {
   const queryClient = useQueryClient();
@@ -26,6 +29,29 @@ export function ClassesPage() {
 
   const [addStudentsOpen, setAddStudentsOpen] = useState(false);
   const [studentsText, setStudentsText] = useState('');
+  const [studentSearch, setStudentSearch] = useState('');
+
+  const parsedBatchStudents = useMemo(() => {
+    const rawTokens = studentsText
+      .split(/[\n,，、\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const seen = new Set<string>();
+    const valid: string[] = [];
+    const duplicates: string[] = [];
+    const invalid: string[] = [];
+    for (const token of rawTokens) {
+      if (!USERNAME_RE.test(token)) {
+        invalid.push(token);
+      } else if (seen.has(token)) {
+        duplicates.push(token);
+      } else {
+        seen.add(token);
+        valid.push(token);
+      }
+    }
+    return { valid, duplicates, invalid };
+  }, [studentsText]);
 
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
 
@@ -55,17 +81,14 @@ export function ClassesPage() {
 
   const addStudentsMutation = useMutation({
     mutationFn: async () => {
-      const usernames = studentsText
-        .split(/[\n,，、\s]+/)
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      if (!usernames.length) throw new Error('请输入至少一个学生用户名');
-      const invalid = usernames.find((u) => !/^[a-z0-9_.-]{3,64}$/.test(u));
-      if (invalid) {
-        throw new Error(`用户名「${invalid}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`);
+      if (!parsedBatchStudents.valid.length) throw new Error('请输入至少一个合法学生用户名');
+      if (parsedBatchStudents.invalid.length > 0) {
+        throw new Error(
+          `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
+        );
       }
       return api.addClassStudents(selectedId!, {
-        students: usernames.map((username) => ({ username })),
+        students: parsedBatchStudents.valid.map((username) => ({ username })),
       });
     },
     onSuccess: (added) => {
@@ -193,19 +216,33 @@ export function ClassesPage() {
             </Card>
 
             <Card className="overflow-hidden">
-              <div className="flex items-center justify-between border-b border-[var(--border-default)] px-5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                   学生花名册（{studentsQuery.isSuccess ? studentsQuery.data.length : '…'}）
                 </h3>
-                <Button size="sm" variant="secondary" onClick={() => setAddStudentsOpen(true)}>
-                  <UserPlus className="h-3.5 w-3.5" />
-                  批量录入学生
-                </Button>
+                <div className="flex items-center gap-2">
+                  {(studentsQuery.data ?? []).length > 0 && (
+                    <div className="relative w-44">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                      <Input
+                        value={studentSearch}
+                        onChange={(e) => setStudentSearch(e.target.value)}
+                        placeholder="筛选学生…"
+                        className="h-7 pl-8 text-xs"
+                      />
+                    </div>
+                  )}
+                  <Button size="sm" variant="secondary" onClick={() => setAddStudentsOpen(true)}>
+                    <UserPlus className="h-3.5 w-3.5" />
+                    批量录入学生
+                  </Button>
+                </div>
               </div>
               {studentsQuery.isLoading ? (
-                <div className="flex items-center justify-center py-8 text-xs text-[var(--ink-muted)]">
-                  <Spinner className="mr-2" />
-                  正在加载学生名册…
+                <div className="space-y-2 p-5">
+                  <Skeleton className="h-8 w-full" />
+                  <Skeleton className="h-8 w-full" />
+                  <Skeleton className="h-8 w-full" />
                 </div>
               ) : studentsQuery.isError ? (
                 <div className="flex items-center justify-between px-5 py-4 text-xs text-[var(--verdict-wrong)]">
@@ -231,7 +268,9 @@ export function ClassesPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
-                    {(studentsQuery.data ?? []).map((s) => (
+                    {(studentsQuery.data ?? [])
+                      .filter((s) => !studentSearch.trim() || s.username.includes(studentSearch.trim().toLowerCase()))
+                      .map((s) => (
                       <tr key={s.id}>
                         <td className="px-5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)]">
                           {s.username}
@@ -306,6 +345,29 @@ export function ClassesPage() {
             className="font-mono-data text-xs"
             autoFocus
           />
+          {studentsText.trim() && (
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] space-y-1">
+              <div className="flex flex-wrap items-center gap-3 font-mono-data">
+                <span className="text-[var(--verdict-correct)]">有效 {parsedBatchStudents.valid.length} 人</span>
+                {parsedBatchStudents.duplicates.length > 0 && (
+                  <span className="text-[var(--verdict-review)]">
+                    去重 {parsedBatchStudents.duplicates.length} 行
+                  </span>
+                )}
+                {parsedBatchStudents.invalid.length > 0 && (
+                  <span className="text-[var(--verdict-wrong)]">
+                    格式不合法 {parsedBatchStudents.invalid.length} 行
+                  </span>
+                )}
+              </div>
+              {parsedBatchStudents.invalid.length > 0 && (
+                <p className="text-[var(--verdict-wrong)]">
+                  不合法标识：{parsedBatchStudents.invalid.slice(0, 5).join('、')}
+                  {parsedBatchStudents.invalid.length > 5 ? ' 等' : ''}（须 3–64 位小写字母/数字/._-）
+                </p>
+              )}
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setAddStudentsOpen(false)}>
               取消
@@ -313,10 +375,10 @@ export function ClassesPage() {
             <Button
               type="submit"
               variant="primary"
-              disabled={!studentsText.trim()}
+              disabled={parsedBatchStudents.valid.length === 0 || parsedBatchStudents.invalid.length > 0}
               loading={addStudentsMutation.isPending}
             >
-              确认录入
+              确认录入（{parsedBatchStudents.valid.length} 人）
             </Button>
           </div>
         </form>
