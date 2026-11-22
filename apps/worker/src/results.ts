@@ -93,7 +93,8 @@ export async function linkPaper(db: Repositories, batch: Batch, paperId: string)
         await syncMistake(tx, live.ownerId, saved, q);
       }
     }
-    return { batch: await tx.put('batches', { ...live, paperId }), matched };
+    const nextDraft = live.draftStandard?.status === 'solving' ? null : live.draftStandard;
+    return { batch: await tx.put('batches', { ...live, paperId, draftStandard: nextDraft }), matched };
   });
 }
 
@@ -107,14 +108,40 @@ export async function promoteBatchPaper(
   db: Repositories,
   storage: StorageAdapter,
   batch: Batch,
-  submissionId: string,
+  submissionId?: string,
   title?: string,
   subject = '',
+  fromDraft = false,
 ) {
-  const preSub = await db.get('submissions', submissionId);
-  if (!preSub || preSub.batchId !== batch.id) throw new Error('答卷不存在或不属于当前批次');
-  if (preSub.status !== 'done') throw new Error('请等待该答卷批改完成后再固化为标准试卷');
-  if (batch.paperId) throw new Error('当前批次已关联结构化试卷，无需重复固化');
+  const livePreBatch = await db.get('batches', batch.id);
+  if (!livePreBatch) throw new Error('批次不存在');
+  if (livePreBatch.paperId) throw new Error('当前批次已关联结构化试卷，请勿重复固化');
+  if (fromDraft) {
+    if (
+      livePreBatch.draftStandard?.status !== 'ready' ||
+      livePreBatch.draftStandard.questions.length === 0
+    ) {
+      throw new Error('请先生成或编辑好批次共享草稿标准后再固化为标准试卷');
+    }
+  }
+  let preSub: Submission | undefined;
+  if (submissionId) {
+    preSub = await db.get('submissions', submissionId);
+    if (!preSub || preSub.batchId !== livePreBatch.id) throw new Error('答卷不存在或不属于当前批次');
+    if (preSub.status !== 'done') throw new Error('请等待该答卷批改完成后再固化为标准试卷');
+  } else {
+    const draftSrcId = livePreBatch.draftStandard?.sourceSubmissionId;
+    const draftSrc = draftSrcId ? await db.get('submissions', draftSrcId) : undefined;
+    if (draftSrc && draftSrc.batchId === livePreBatch.id && draftSrc.status === 'done') {
+      preSub = draftSrc;
+    } else {
+      preSub = (await db.list('submissions', { batchId: livePreBatch.id, status: 'done' })).sort(
+        (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      )[0];
+    }
+    if (!preSub) throw new Error('请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷');
+  }
+  const resolvedSubId = preSub.id;
 
   const paperId = randomUUID();
   const writtenKeys: string[] = [];
@@ -151,69 +178,110 @@ export async function promoteBatchPaper(
       if (!liveBatch) throw new Error('批次不存在');
       if (liveBatch.paperId) throw new Error('当前批次已关联结构化试卷，请勿重复固化');
 
-      const liveSub = await tx.lock('submissions', submissionId);
+      const liveSub = await tx.lock('submissions', resolvedSubId);
       if (!liveSub || liveSub.batchId !== liveBatch.id || liveSub.status !== 'done') {
         throw new Error('源答卷状态已变更，请刷新后重试');
       }
 
-      const rows = (await tx.list('questionResults', { submissionId: liveSub.id })).sort(
-        (a, b) => a.orderIndex - b.orderIndex || naturalQuestionCompare(a.questionNo, b.questionNo),
-      );
-      if (!rows.length) throw new Error('该答卷尚未生成题目结果，无法固化为标准试卷');
-
       const paperTitle = title?.trim() || `${liveBatch.title} · 固化标准卷`;
       const ts = now();
       const backfilledStepScoresByResultId = new Map<string, QuestionResult['stepScores']>();
-      const questionsDraft = rows.map((r, idx) => {
-        const stemLatex =
-          (r.wrongExcerptLatex && r.wrongExcerptLatex.trim()) ||
-          `第 ${r.questionNo} 题（从「${liveSub.label}」批改结果固化，可在试卷校对台补全原题干）`;
-        const allocatedIds =
-          !r.stepScoresOverridden && r.stepScores.length
-            ? allocateUniqueIds(r.stepScores.map((s) => s.stepId))
-            : [];
-        const promotedRubric =
-          !r.stepScoresOverridden && r.stepScores.length
-            ? r.stepScores.map((s, i) => ({
-                id: allocatedIds[i],
-                step: s.step,
-                points: s.maxScore,
-                rule: '',
-              }))
-            : [];
-        if (promotedRubric.length > 0) {
-          const nextStepScores = r.stepScores.map((s, i) => ({
-            ...s,
-            stepId: promotedRubric[i].id,
-          }));
-          if (nextStepScores.some((s, i) => s.stepId !== r.stepScores[i].stepId)) {
-            backfilledStepScoresByResultId.set(r.id, nextStepScores);
-          }
+      let questionsDraft: PaperQuestion[];
+
+      if (fromDraft) {
+        if (
+          liveBatch.draftStandard?.status !== 'ready' ||
+          liveBatch.draftStandard.questions.length === 0
+        ) {
+          throw new Error('批次草稿标准已变更或尚未就绪，请刷新后重试');
         }
-        return {
-          id: randomUUID(),
-          paperId,
-          ownerId: liveBatch.ownerId,
-          orderIndex: idx,
-          no: r.questionNo,
-          kind: 'written' as const,
-          maxScore: r.maxScore,
-          stemLatex,
-          optionsJson: [] as string[],
-          answerLatex: '',
-          analysisLatex: r.comment || '',
-          figureSvg: null,
-          figureTikz: null,
-          figureCaption: null,
-          knowledgePoints: [] as string[],
-          rubric: promotedRubric,
-          normalizedText: normalizeLatexForSearch(stemLatex),
-          embedding: null,
-          embeddingSpace: '',
-          createdAt: ts,
-          updatedAt: ts,
-        };
-      });
+        questionsDraft = liveBatch.draftStandard.questions.map((dq, idx) => {
+          const allocatedIds = allocateUniqueIds(dq.rubric.map((r) => r.id));
+          const rubric = dq.rubric.map((r, i) => ({ ...r, id: allocatedIds[i] }));
+          const stemLatex =
+            dq.stemLatex.trim() ||
+            `第 ${dq.no} 题（从批次草稿标准固化，可在试卷校对台补全原题干）`;
+          return {
+            id: randomUUID(),
+            paperId,
+            ownerId: liveBatch.ownerId,
+            orderIndex: idx,
+            no: dq.no,
+            kind: dq.kind,
+            maxScore: dq.maxScore,
+            stemLatex,
+            optionsJson: [] as string[],
+            answerLatex: dq.answerLatex,
+            analysisLatex: dq.analysisLatex,
+            figureSvg: null,
+            figureTikz: null,
+            figureCaption: null,
+            knowledgePoints: [] as string[],
+            rubric,
+            normalizedText: normalizeLatexForSearch(stemLatex),
+            embedding: null,
+            embeddingSpace: '',
+            createdAt: ts,
+            updatedAt: ts,
+          };
+        });
+      } else {
+        const rows = (await tx.list('questionResults', { submissionId: liveSub.id })).sort(
+          (a, b) => a.orderIndex - b.orderIndex || naturalQuestionCompare(a.questionNo, b.questionNo),
+        );
+        if (!rows.length) throw new Error('该答卷尚未生成题目结果，无法固化为标准试卷');
+
+        questionsDraft = rows.map((r, idx) => {
+          const stemLatex =
+            (r.wrongExcerptLatex && r.wrongExcerptLatex.trim()) ||
+            `第 ${r.questionNo} 题（从「${liveSub.label}」批改结果固化，可在试卷校对台补全原题干）`;
+          const allocatedIds =
+            !r.stepScoresOverridden && r.stepScores.length
+              ? allocateUniqueIds(r.stepScores.map((s) => s.stepId))
+              : [];
+          const promotedRubric =
+            !r.stepScoresOverridden && r.stepScores.length
+              ? r.stepScores.map((s, i) => ({
+                  id: allocatedIds[i],
+                  step: s.step,
+                  points: s.maxScore,
+                  rule: '',
+                }))
+              : [];
+          if (promotedRubric.length > 0) {
+            const nextStepScores = r.stepScores.map((s, i) => ({
+              ...s,
+              stepId: promotedRubric[i].id,
+            }));
+            if (nextStepScores.some((s, i) => s.stepId !== r.stepScores[i].stepId)) {
+              backfilledStepScoresByResultId.set(r.id, nextStepScores);
+            }
+          }
+          return {
+            id: randomUUID(),
+            paperId,
+            ownerId: liveBatch.ownerId,
+            orderIndex: idx,
+            no: r.questionNo,
+            kind: 'written' as const,
+            maxScore: r.maxScore,
+            stemLatex,
+            optionsJson: [] as string[],
+            answerLatex: '',
+            analysisLatex: r.comment || '',
+            figureSvg: null,
+            figureTikz: null,
+            figureCaption: null,
+            knowledgePoints: [] as string[],
+            rubric: promotedRubric,
+            normalizedText: normalizeLatexForSearch(stemLatex),
+            embedding: null,
+            embeddingSpace: '',
+            createdAt: ts,
+            updatedAt: ts,
+          };
+        });
+      }
 
       const paper = await tx.put('papers', {
         id: paperId,
@@ -254,7 +322,8 @@ export async function promoteBatchPaper(
         }
       }
 
-      const updatedBatch = await tx.put('batches', { ...liveBatch, paperId: paper.id });
+      const nextDraft = liveBatch.draftStandard?.status === 'solving' ? null : liveBatch.draftStandard;
+      const updatedBatch = await tx.put('batches', { ...liveBatch, paperId: paper.id, draftStandard: nextDraft });
       return { paper, questionCount: savedQuestions.length, batch: updatedBatch, matched };
     });
   } catch (err) {

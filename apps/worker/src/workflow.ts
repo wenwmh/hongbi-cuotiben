@@ -16,6 +16,7 @@ import {
   reconcileGrades,
   regradeSingleQuestion,
   rerankCandidates,
+  solveBeforeGrade,
   sortExamPages,
   summarizeBatch,
 } from '@hongbi/pi-grader';
@@ -29,13 +30,23 @@ import type {
   SortPageItem,
 } from '@hongbi/pi-grader';
 import { normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, Paper, ProgressEvent, PromptScope, QuestionResult, Submission } from '@hongbi/schema';
+import type {
+  Batch,
+  CalibrationExample,
+  DraftStandard,
+  Paper,
+  ProgressEvent,
+  PromptScope,
+  QuestionResult,
+  Submission,
+} from '@hongbi/schema';
 import { byOrder, nextUpdatedAt, now, questionMap, recompute, syncMistake } from './results.js';
 import type { ModelPurpose } from './runtime.js';
 import { indexVector } from './vectors.js';
 
 export type Job =
   | { type: 'grade_submission' | 'extract_paper'; id: string }
+  | { type: 'solve_anchor'; id: string; submissionId: string; token?: string }
   | {
       type: 'regrade_question';
       id: string;
@@ -59,6 +70,24 @@ const REFERENCE_FULL_MAX_BYTES = 16_000_000;
 const REGRADE_WINDOW_FULL_BUDGET_BYTES = 16_000_000;
 const REGRADE_WINDOW_HARD_MAX_BYTES = 20_000_000;
 const REGRADE_TOTAL_FULL_BUDGET_BYTES = 48_000_000;
+const SOLVE_LEASE_MS = 5 * 60_000;
+const SOLVE_WAIT_TIMEOUT_MS = 180_000;
+
+export function needsSolveBeforeGrade(b: Batch): boolean {
+  return (
+    b.solveBeforeGrade &&
+    !b.paperId &&
+    !b.referenceText.trim() &&
+    b.referenceFiles.length === 0
+  );
+}
+
+export function isSolveLeaseActive(draft: DraftStandard | null, nowMs = Date.now()): boolean {
+  if (!draft || draft.status !== 'solving') return false;
+  const startedMs = draft.solvingStartedAt ? Date.parse(draft.solvingStartedAt) : Number.NaN;
+  if (!Number.isFinite(startedMs)) return false;
+  return nowMs - startedMs < SOLVE_LEASE_MS;
+}
 
 function isMissingAssetError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -343,7 +372,12 @@ export class Workflow {
     sub: Submission,
     b: Batch,
     pages: PageImage[],
-    opts?: { instructions?: string; promptTemplateId?: string | null; highRes?: boolean },
+    opts?: {
+      instructions?: string;
+      promptTemplateId?: string | null;
+      highRes?: boolean;
+      calibrationExamples?: readonly CalibrationExample[];
+    },
   ): Promise<GradingInput> {
     const { db, py } = this.deps,
       c = await this.model(b.ownerId, b.providerId);
@@ -352,10 +386,16 @@ export class Workflow {
     const promptBody = await this.resolvePromptBody(b.ownerId, 'grade', effectiveTemplateId);
     const instructions = [b.instructions?.trim(), opts?.instructions?.trim()].filter(Boolean).join('\n\n');
     const highRes = opts?.highRes ?? b.highRes;
+    const questions = b.paperId
+      ? (await db.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
+      : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
+        ? b.draftStandard.questions
+        : [];
     return {
       ask: this.client(c),
       pages,
-      questions: b.paperId ? await db.list('paperQuestions', { paperId: b.paperId }) : [],
+      questions,
+      calibrationExamples: opts?.calibrationExamples,
       referenceText: b.referenceText,
       instructions,
       promptBody,
@@ -366,6 +406,252 @@ export class Workflow {
         readPage: (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s),
       },
     };
+  }
+  async batchDraftEvent(
+    batchId: string,
+    status: DraftStandard['status'],
+    progressText: string,
+  ) {
+    await this.deps.events.publish({ type: 'batch_draft', batchId, status, progressText });
+  }
+  private async waitForDraftStandard(batchId: string, initialToken: string | null): Promise<Batch | null> {
+    const { db, events } = this.deps;
+    const deadlineAt = Date.now() + SOLVE_WAIT_TIMEOUT_MS;
+    let watchedToken = initialToken;
+    let wakeResolve: (() => void) | null = null;
+    const unsub = await events.subscribe('batch-' + batchId, (ev) => {
+      if (ev.type === 'batch_draft' && wakeResolve) {
+        const fn = wakeResolve;
+        wakeResolve = null;
+        fn();
+      }
+    });
+    try {
+      let delayMs = 200;
+      while (Date.now() < deadlineAt) {
+        const live = await db.get('batches', batchId);
+        if (!live) return null;
+        if (live.paperId || !needsSolveBeforeGrade(live)) return live;
+        const ds = live.draftStandard;
+        if (ds?.status === 'ready' && ds.questions.length > 0) return live;
+        if (ds?.status === 'failed') {
+          throw new Error(`批次共享标准定锚失败：${ds.error || '请检查模型配置后重试'}`);
+        }
+        if (!isSolveLeaseActive(ds)) return live;
+        if (ds?.solvingToken && ds.solvingToken !== watchedToken) {
+          watchedToken = ds.solvingToken;
+        }
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) break;
+        const sleepMs = Math.min(delayMs, remaining);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (wakeResolve === done) wakeResolve = null;
+            resolve();
+          }, sleepMs);
+          const done = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          wakeResolve = done;
+        });
+        delayMs = Math.min(1000, Math.round(delayMs * 1.5));
+      }
+      throw new Error('等待批次共享标准定锚超时，请稍后重试');
+    } finally {
+      unsub();
+    }
+  }
+  private async executeSolveAnchor(
+    batchId: string,
+    sub: Submission,
+    token: string,
+    preRenderedPages?: PageImage[],
+    progressSink?: (text: string) => Promise<void>,
+  ) {
+    const { db, py } = this.deps;
+    const batch = await db.get('batches', batchId);
+    if (!batch || batch.paperId) return;
+    try {
+      let pages: PageImage[];
+      let readPage: (n: number, s?: AbortSignal) => Promise<Buffer>;
+      if (preRenderedPages && preRenderedPages.length > 0) {
+        pages = preRenderedPages;
+        readPage = (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s);
+      } else if (sub.pageCount > 0) {
+        const resolution = batch.highRes ? 'full' : 'preview';
+        const loaded: PageImage[] = [];
+        for (let p = 1; p <= sub.pageCount; p++) {
+          const buf = await this.readSubmissionPageBuffer(sub.id, p, 12_000_000, undefined, resolution);
+          loaded.push({ page: p, data: buf.toString('base64') });
+        }
+        pages = loaded;
+        readPage = (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s);
+      } else {
+        const inMemory = await this.render(sub.sourceFiles, undefined, batch.highRes ? 'full' : 'preview');
+        pages = inMemory;
+        const pageMap = new Map(inMemory.map((p) => [p.page, p.data]));
+        readPage = async (n) => {
+          const b64 = pageMap.get(n);
+          if (!b64) throw new Error(`原卷第 ${n} 页图片不存在`);
+          return Buffer.from(b64, 'base64');
+        };
+      }
+
+      const c = await this.model(batch.ownerId, batch.providerId);
+      const promptBody = await this.resolvePromptBody(batch.ownerId, 'grade', batch.promptTemplateId);
+      const solved = await solveBeforeGrade({
+        ask: this.client(c),
+        pages,
+        promptBody,
+        instructions: batch.instructions,
+        highRes: batch.highRes,
+        tools: { py, readPage },
+        progress: async (text) => {
+          await this.batchDraftEvent(batchId, 'solving', text);
+          await progressSink?.(text);
+        },
+      });
+      const finalized = await db.transaction(async (tx) => {
+        const live = await tx.lock('batches', batchId);
+        if (!live || live.paperId || live.draftStandard?.solvingToken !== token) return false;
+        const ts = nextUpdatedAt(live.draftStandard.updatedAt);
+        await tx.put('batches', {
+          ...live,
+          draftStandard: {
+            status: 'ready',
+            sourceSubmissionId: sub.id,
+            solvingToken: null,
+            solvingStartedAt: null,
+            generatedAt: ts,
+            updatedAt: ts,
+            error: null,
+            questions: solved.questions,
+          },
+        });
+        return true;
+      });
+      if (finalized) {
+        await this.batchDraftEvent(batchId, 'ready', `已完成 ${solved.questions.length} 题共享定锚`);
+      }
+    } catch (e) {
+      const markedFailed = await db.transaction(async (tx) => {
+        const live = await tx.lock('batches', batchId);
+        if (!live || live.draftStandard?.solvingToken !== token) return false;
+        await tx.put('batches', {
+          ...live,
+          draftStandard: {
+            ...live.draftStandard,
+            status: 'failed',
+            solvingToken: null,
+            solvingStartedAt: null,
+            updatedAt: nextUpdatedAt(live.draftStandard.updatedAt),
+            error: message(e),
+          },
+        });
+        return true;
+      });
+      if (markedFailed) {
+        await this.batchDraftEvent(batchId, 'failed', '批次共享标准定锚失败');
+      }
+      throw e;
+    }
+  }
+  private async ensureDraftStandardForGrade(
+    sub: Submission,
+    initialBatch: Batch,
+    pages: PageImage[],
+  ): Promise<Batch> {
+    const { db } = this.deps;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const decision = await db.transaction(async (tx) => {
+        const live = await tx.lock('batches', initialBatch.id);
+        if (!live || !needsSolveBeforeGrade(live)) {
+          return { action: 'done' as const, batch: live ?? initialBatch };
+        }
+        if (live.draftStandard?.status === 'ready' && live.draftStandard.questions.length > 0) {
+          return { action: 'done' as const, batch: live };
+        }
+        if (isSolveLeaseActive(live.draftStandard)) {
+          return {
+            action: 'wait' as const,
+            token: live.draftStandard?.solvingToken ?? null,
+          };
+        }
+        const token = randomUUID();
+        const ts = nextUpdatedAt(live.draftStandard?.updatedAt);
+        await tx.put('batches', {
+          ...live,
+          draftStandard: {
+            status: 'solving',
+            sourceSubmissionId: sub.id,
+            solvingToken: token,
+            solvingStartedAt: ts,
+            generatedAt: null,
+            updatedAt: ts,
+            error: null,
+            questions: [],
+          },
+        });
+        return { action: 'solve' as const, token };
+      });
+      if (decision.action === 'done') return decision.batch;
+      if (decision.action === 'solve') {
+        await this.batchDraftEvent(initialBatch.id, 'solving', '正在独立求解生成批次共享标准');
+        await this.submissionState(sub.id, { progressText: '正在独立求解生成批次共享标准' });
+        await this.executeSolveAnchor(initialBatch.id, sub, decision.token, pages, (text) =>
+          this.submissionState(sub.id, { progressText: text }).then(() => undefined),
+        );
+        return (await db.get('batches', initialBatch.id)) ?? initialBatch;
+      }
+      await this.submissionState(sub.id, { progressText: '正在等待同批首卷完成独立定锚' });
+      const latest = await this.waitForDraftStandard(initialBatch.id, decision.token);
+      if (!latest) return initialBatch;
+      if (
+        latest.paperId ||
+        !needsSolveBeforeGrade(latest) ||
+        (latest.draftStandard?.status === 'ready' && latest.draftStandard.questions.length > 0)
+      ) {
+        return latest;
+      }
+    }
+    return (await db.get('batches', initialBatch.id)) ?? initialBatch;
+  }
+  async failSolveAnchor(batchId: string, expectedToken: string | null, reason: string) {
+    const { db } = this.deps;
+    const marked = await db.transaction(async (tx) => {
+      const live = await tx.lock('batches', batchId);
+      if (!live || live.draftStandard?.status !== 'solving') return false;
+      if ((live.draftStandard.solvingToken ?? null) !== expectedToken) return false;
+      await tx.put('batches', {
+        ...live,
+        draftStandard: {
+          ...live.draftStandard,
+          status: 'failed',
+          solvingToken: null,
+          solvingStartedAt: null,
+          updatedAt: nextUpdatedAt(live.draftStandard.updatedAt),
+          error: reason,
+        },
+      });
+      return true;
+    });
+    if (marked) await this.batchDraftEvent(batchId, 'failed', reason);
+  }
+  private async solveAnchorJob(job: Extract<Job, { type: 'solve_anchor' }>) {
+    const { db } = this.deps;
+    const batch = await db.get('batches', job.id);
+    if (!batch || batch.paperId) return;
+    if (batch.draftStandard?.status !== 'solving') return;
+    const jobToken = job.token ?? null;
+    const activeToken = batch.draftStandard.solvingToken ?? null;
+    if (jobToken !== activeToken || !activeToken) return;
+    const sub = await db.get('submissions', job.submissionId);
+    if (!sub || sub.batchId !== batch.id) {
+      await this.failSolveAnchor(batch.id, activeToken, '源答卷不存在，无法生成草稿标准');
+      return;
+    }
+    await this.executeSolveAnchor(batch.id, sub, activeToken);
   }
   async submissionState(id: string, patch: Partial<Submission>) {
     const saved = await this.deps.db.transaction(async (tx) => {
@@ -387,6 +673,8 @@ export class Workflow {
     switch (job.type) {
       case 'grade_submission':
         return this.grade(job.id);
+      case 'solve_anchor':
+        return this.solveAnchorJob(job);
       case 'regrade_question':
         return this.regrade(job);
       case 'extract_paper':
@@ -399,17 +687,18 @@ export class Workflow {
     const { db } = this.deps,
       sub = await db.get('submissions', id);
     if (!sub || !['queued', 'grading'].includes(sub.status)) return;
-    const batch = await db.get('batches', sub.batchId);
-    if (!batch) return;
+    const initialBatch = await db.get('batches', sub.batchId);
+    if (!initialBatch) return;
     let saved: Awaited<ReturnType<typeof recompute>> | undefined;
     try {
       await this.submissionState(id, { status: 'grading', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(
         sub.sourceFiles,
         { type: 'submission', id },
-        batch.highRes ? 'full' : 'preview',
+        initialBatch.highRes ? 'full' : 'preview',
       );
       await this.submissionState(id, { pageCount: pages.length });
+      const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages);
       const input = await this.gradingInput(sub, batch, pages);
       const merged = await gradeWindows({
         ...input,
@@ -421,12 +710,17 @@ export class Workflow {
         const b = await tx.lock('batches', sub.batchId),
           s = await tx.lock('submissions', id);
         if (!b || s?.status !== 'grading') return;
-        // Use the binding at write time: a teacher can link or edit the paper during model I/O.
-        const standards = b.paperId
+        // Use the binding at write time: formal paper wins over batch draftStandard.
+        const paperStandards = b.paperId
           ? (await tx.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
           : [];
-        const rows = reconcileGrades(merged, standards),
-          map = questionMap(standards);
+        const activeStandards = paperStandards.length
+          ? paperStandards
+          : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
+            ? b.draftStandard.questions
+            : [];
+        const rows = reconcileGrades(merged, activeStandards),
+          map = questionMap(paperStandards);
         const previous = new Map(
           (await tx.list('questionResults', { submissionId: id })).map((r) => [
             normalizeQuestionNo(r.questionNo),
@@ -494,6 +788,7 @@ export class Workflow {
         persistedOpts !== undefined ? persistedOpts.instructions : job.instructions;
       const effectivePromptTemplateId =
         persistedOpts !== undefined ? persistedOpts.promptTemplateId : job.promptTemplateId;
+      const effectiveCalibrationExamples = persistedOpts?.calibrationExamples;
       let cumulativeBytes = 0;
       const loadPages = async (pageNums: number[], signal?: AbortSignal): Promise<PageImage[]> => {
         let windowBytes = 0;
@@ -542,6 +837,7 @@ export class Workflow {
           instructions: effectiveInstructions,
           promptTemplateId: effectivePromptTemplateId,
           highRes: true,
+          calibrationExamples: effectiveCalibrationExamples,
         }),
         {
           questionNo: row.questionNo,
@@ -572,8 +868,17 @@ export class Workflow {
                 normalizeQuestionNo(live.questionNo),
               )
             : undefined;
-        // 自由卷拆题/补题时以教师已保存的 live.maxScore 作为硬约束，防止 AI 静默改写评分标准
-        const constraint = q ?? { no: live.questionNo, maxScore: live.maxScore };
+        const draftQ =
+          !q && batch.draftStandard?.status === 'ready'
+            ? batch.draftStandard.questions.find(
+                (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(live.questionNo),
+              )
+            : undefined;
+        // 优先级：正式标准题 > 批次草稿标准 > 教师已保存的 live.maxScore
+        const constraint = q ??
+          (draftQ
+            ? { no: live.questionNo, maxScore: draftQ.maxScore, rubric: draftQ.rubric }
+            : { no: live.questionNo, maxScore: live.maxScore });
         const result = await tx.put('questionResults', {
           ...live,
           ...checkStandard(graded, constraint),

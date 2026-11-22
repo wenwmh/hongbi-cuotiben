@@ -214,6 +214,9 @@ export function useBatchEvents(batchId: string | undefined) {
         refreshQuery(queryClient, batchKey);
         refreshQuery(queryClient, ['batch', batchId, 'stats']);
         refreshQuery(queryClient, ['batches']);
+      } else if (ev.type === 'batch_draft') {
+        refreshQuery(queryClient, batchKey);
+        refreshQuery(queryClient, ['batches']);
       }
     },
   });

@@ -4,9 +4,11 @@ import { isBuiltinPromptId, isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
   allocateUniqueIds,
   batchPatch,
+  calibrateQuestionInput,
   createBatch,
   createQuestionResult,
   createSubmission,
+  draftStandardPatch,
   id,
   linkPaperResult,
   mergeResultsInput,
@@ -15,12 +17,22 @@ import {
   publishPatch,
   regradeInput,
   resultPatch,
+  solveAnchorInput,
   splitResultInput,
   STUDENT_STEPS_MAX_TOTAL_CHARS,
   z,
 } from '@hongbi/schema';
-import type { ErrorTag, Mistake, QuestionResult, Submission } from '@hongbi/schema';
-import { byOrder, linkPaper, nextUpdatedAt, now, promoteBatchPaper, recompute, syncMistake } from '@hongbi/worker';
+import type { CalibrationExample, ErrorTag, Mistake, QuestionResult, Submission } from '@hongbi/schema';
+import {
+  byOrder,
+  isSolveLeaseActive,
+  linkPaper,
+  nextUpdatedAt,
+  now,
+  promoteBatchPaper,
+  recompute,
+  syncMistake,
+} from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState } from './context.js';
 import {
@@ -131,7 +143,7 @@ export function gradingRoutes(ctx: Context) {
   app.post(prefix + '/batches', { schema: { body: createBatch } }, async (req, reply) => {
     const a = await teacher(req),
       bid = randomUUID(),
-      { classId, paperId, providerId, promptTemplateId, highRes } = req.body;
+      { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade } = req.body;
     if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
     if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
     if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
@@ -158,16 +170,22 @@ export function gradingRoutes(ctx: Context) {
               await lockAndValidatePromptTemplateId(tx, a.id, 'grade', promptTemplateId);
             }
             await lockBatchRefs(tx);
+            const liveUser = await tx.get('users', a.id);
             const resolvedHighRes =
               highRes !== undefined
                 ? highRes
-                : ((await tx.get('users', a.id))?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+                : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+            const resolvedSolveBeforeGrade =
+              solveBeforeGrade !== undefined
+                ? solveBeforeGrade
+                : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
             return tx.put('batches', {
               ...req.body,
               id: bid,
               ownerId: a.id,
               promptTemplateId,
               highRes: resolvedHighRes,
+              solveBeforeGrade: resolvedSolveBeforeGrade,
               referenceFiles: files,
               createdAt: now(),
             });
@@ -182,12 +200,17 @@ export function gradingRoutes(ctx: Context) {
                 highRes !== undefined
                   ? highRes
                   : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+              const resolvedSolveBeforeGrade =
+                solveBeforeGrade !== undefined
+                  ? solveBeforeGrade
+                  : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
               return tx.put('batches', {
                 ...req.body,
                 id: bid,
                 ownerId: a.id,
                 promptTemplateId: resolvedPromptTemplateId,
                 highRes: resolvedHighRes,
+                solveBeforeGrade: resolvedSolveBeforeGrade,
                 referenceFiles: files,
                 createdAt: now(),
               });
@@ -218,6 +241,9 @@ export function gradingRoutes(ctx: Context) {
           ? { promptTemplateId: req.body.promptTemplateId }
           : {}),
         ...(req.body.highRes !== undefined ? { highRes: req.body.highRes } : {}),
+        ...(req.body.solveBeforeGrade !== undefined
+          ? { solveBeforeGrade: req.body.solveBeforeGrade }
+          : {}),
         ...(req.body.instructions !== undefined ? { instructions: req.body.instructions } : {}),
       });
     });
@@ -259,6 +285,7 @@ export function gradingRoutes(ctx: Context) {
         const liveSub = await tx.lock('submissions', s.id);
         if (liveSub) lockedSubs.push(liveSub);
       }
+      requireState(!isSolveLeaseActive(liveBatch.draftStandard), '正在生成批次草稿标准，请等待完成后再删除');
       requireState(!lockedSubs.some((s) => s.status === 'grading'), '请等待批改完成');
       await tx.remove('batches', liveBatch.id);
       return { batch: liveBatch, subs: lockedSubs };
@@ -383,12 +410,18 @@ export function gradingRoutes(ctx: Context) {
       wrong: number;
       errorTagCounts: Partial<Record<ErrorTag, number>>;
       stepBuckets: Map<string, { step: string; scoreSum: number; maxScoreSum: number; count: number }>;
+      overriddenCount: number;
+      calibratableCount: number;
       samples: Array<{
+        resultId: string;
         submissionId: string;
         label: string;
         score: number | null;
         maxScore: number;
         verdict: string;
+        status: string;
+        teacherOverridden: boolean;
+        updatedAt: string;
         studentAnswerLatex: string;
         comment: string;
       }>;
@@ -407,10 +440,17 @@ export function gradingRoutes(ctx: Context) {
           wrong: 0,
           errorTagCounts: {},
           stepBuckets: new Map(),
+          overriddenCount: 0,
+          calibratableCount: 0,
           samples: [],
         };
         v.count++;
         v.maxSum += r.maxScore;
+        if (r.teacherOverridden && r.status === 'ok' && r.score !== null) {
+          v.overriddenCount++;
+        } else if (!r.teacherOverridden && r.status !== 'regrading') {
+          v.calibratableCount++;
+        }
         if (r.score !== null) {
           v.sum += r.score;
           v.scored++;
@@ -435,11 +475,15 @@ export function gradingRoutes(ctx: Context) {
         }
         v.wrong += Number(['wrong', 'partial', 'blank'].includes(r.verdict));
         v.samples.push({
+          resultId: r.id,
           submissionId: s.id,
           label: s.label,
           score: r.score,
           maxScore: r.maxScore,
           verdict: r.verdict,
+          status: r.status,
+          teacherOverridden: r.teacherOverridden,
+          updatedAt: r.updatedAt,
           studentAnswerLatex: r.studentAnswerLatex,
           comment: r.comment,
         });
@@ -455,6 +499,8 @@ export function gradingRoutes(ctx: Context) {
         maxScore: v.count ? v.maxSum / v.count : null,
         errorRate: v.wrong / v.count,
         errorTagCounts: v.errorTagCounts,
+        overriddenCount: v.overriddenCount,
+        calibratableCount: v.calibratableCount,
         stepStats: [...v.stepBuckets.values()].map((st) => ({
           step: st.step,
           avgScore: Number((st.scoreSum / st.count).toFixed(2)),
@@ -465,9 +511,289 @@ export function gradingRoutes(ctx: Context) {
               : 0,
           count: st.count,
         })),
-        samples: v.samples.slice(0, 50),
+        samples: v.samples
+          .sort((a, b) => {
+            const aAnchor = a.teacherOverridden && a.status === 'ok' && a.score !== null ? 0 : 1;
+            const bAnchor = b.teacherOverridden && b.status === 'ok' && b.score !== null ? 0 : 1;
+            if (aAnchor !== bAnchor) return aAnchor - bAnchor;
+            return b.updatedAt.localeCompare(a.updatedAt) || a.resultId.localeCompare(b.resultId);
+          })
+          .slice(0, 50),
       }));
   });
+  app.post(prefix + '/batches/:id/solve-anchor', { schema: { params: one } }, async (req, reply) => {
+    const a = await teacher(req);
+    const b = await readBatch(a, req.params.id);
+    const body = parseOptionalBody(req, solveAnchorInput);
+    limitAi(a.id);
+    const saved = await db.transaction(async (tx) => {
+      const live = exists(await tx.lock('batches', b.id));
+      own(a, live.ownerId);
+      requireState(!live.paperId, '当前批次已关联结构化试卷，无需生成草稿标准');
+      requireState(!isSolveLeaseActive(live.draftStandard), '正在生成批次草稿标准，请稍候');
+      let src: Submission | undefined;
+      if (body.submissionId) {
+        src = exists(await tx.get('submissions', body.submissionId));
+        if (src.batchId !== live.id) bad('所选答卷不属于当前批次');
+      } else {
+        const subs = (await tx.list('submissions', { batchId: live.id })).sort(
+          (x, y) =>
+            (x.status === 'done' ? 0 : 1) - (y.status === 'done' ? 0 : 1) ||
+            x.createdAt.localeCompare(y.createdAt) ||
+            x.id.localeCompare(y.id),
+        );
+        src = subs.find((s) => s.sourceFiles.length > 0);
+      }
+      if (!src) return bad('请先上传至少 1 份答卷后再生成批次共享标准');
+      const token = randomUUID();
+      const ts = nextUpdatedAt(live.draftStandard?.updatedAt);
+      const updated = await tx.put('batches', {
+        ...live,
+        solveBeforeGrade: true,
+        draftStandard: {
+          status: 'solving',
+          sourceSubmissionId: src.id,
+          solvingToken: token,
+          solvingStartedAt: ts,
+          generatedAt: live.draftStandard?.generatedAt ?? null,
+          updatedAt: ts,
+          error: null,
+          questions: live.draftStandard?.questions ?? [],
+        },
+      });
+      return { batch: updated, submissionId: src.id, token };
+    });
+    await workflow.batchDraftEvent(b.id, 'solving', '正在独立求解生成批次共享标准');
+    try {
+      await enqueue({
+        type: 'solve_anchor',
+        id: b.id,
+        submissionId: saved.submissionId,
+        token: saved.token,
+      });
+    } catch (err) {
+      await workflow.failSolveAnchor(b.id, saved.token, '队列暂不可用，请稍后重试').catch(() => {});
+      throw err;
+    }
+    return reply.code(202).send(saved.batch);
+  });
+  app.patch(
+    prefix + '/batches/:id/draft-standard',
+    { schema: { params: one, body: draftStandardPatch } },
+    async (req) => {
+      const a = await teacher(req);
+      const b = await readBatch(a, req.params.id);
+      const updated = await db.transaction(async (tx) => {
+        const live = exists(await tx.lock('batches', b.id));
+        own(a, live.ownerId);
+        requireState(!isSolveLeaseActive(live.draftStandard), '正在自动求解批次草稿标准，请等待完成后再编辑');
+        if (req.body.expectedUpdatedAt !== undefined) {
+          requireState(
+            live.draftStandard?.updatedAt === req.body.expectedUpdatedAt,
+            '批次草稿标准刚刚已在其他页面被修改，请刷新核对后再保存',
+          );
+        }
+        const normalizedQuestions = req.body.questions.map((q) => {
+          const allocatedIds = allocateUniqueIds(q.rubric.map((r) => r.id));
+          return {
+            ...q,
+            rubric: q.rubric.map((r, i) => ({ ...r, id: allocatedIds[i] })),
+          };
+        });
+        const ts = nextUpdatedAt(live.draftStandard?.updatedAt);
+        return tx.put('batches', {
+          ...live,
+          draftStandard: {
+            status: 'ready',
+            sourceSubmissionId: live.draftStandard?.sourceSubmissionId ?? null,
+            solvingToken: null,
+            solvingStartedAt: null,
+            generatedAt: live.draftStandard?.generatedAt ?? ts,
+            updatedAt: ts,
+            error: null,
+            questions: normalizedQuestions,
+          },
+        });
+      });
+      await workflow.batchDraftEvent(b.id, 'ready', '批次草稿标准已更新');
+      return updated;
+    },
+  );
+  app.delete(prefix + '/batches/:id/draft-standard', { schema: { params: one } }, async (req, reply) => {
+    const a = await teacher(req);
+    const b = await readBatch(a, req.params.id);
+    await db.transaction(async (tx) => {
+      const live = exists(await tx.lock('batches', b.id));
+      own(a, live.ownerId);
+      requireState(!isSolveLeaseActive(live.draftStandard), '正在自动求解批次草稿标准，暂不可清空');
+      await tx.put('batches', { ...live, draftStandard: null });
+    });
+    return reply.code(204).send();
+  });
+  app.post(
+    prefix + '/batches/:id/calibrate-question',
+    { schema: { params: one, body: calibrateQuestionInput } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const b = await readBatch(a, req.params.id);
+      const targetNormNo = normalizeQuestionNo(req.body.questionNo);
+      const saved = await db.transaction(async (tx) => {
+        // 严格遵守全局锁序：batches → submissions(id asc) → questionResults(id asc)
+        const live = exists(await tx.lock('batches', b.id));
+        own(a, live.ownerId);
+        const doneSubs = (await tx.list('submissions', { batchId: live.id, status: 'done' })).sort((x, y) =>
+          x.id.localeCompare(y.id),
+        );
+        const lockedSubs = new Map<string, Submission>();
+        const matchingRows: Array<{ row: QuestionResult; sub: Submission }> = [];
+        for (const s of doneSubs) {
+          const liveSub = await tx.lock('submissions', s.id);
+          if (!liveSub || liveSub.status !== 'done') continue;
+          lockedSubs.set(liveSub.id, liveSub);
+          const qrs = (await tx.list('questionResults', { submissionId: liveSub.id })).sort((x, y) =>
+            x.id.localeCompare(y.id),
+          );
+          for (const qr of qrs) {
+            if (normalizeQuestionNo(qr.questionNo) !== targetNormNo) continue;
+            const liveQr = await tx.lock('questionResults', qr.id);
+            if (liveQr) matchingRows.push({ row: liveQr, sub: liveSub });
+          }
+        }
+
+        const eligible = matchingRows.filter(
+          ({ row }) => row.teacherOverridden && row.status === 'ok' && row.score !== null,
+        );
+        const eligibleById = new Map(eligible.map((item) => [item.row.id, item]));
+        let chosenExamples: Array<{ row: QuestionResult; sub: Submission }>;
+        if (req.body.exampleResultIds) {
+          chosenExamples = [];
+          for (const eid of req.body.exampleResultIds) {
+            const hit = eligibleById.get(eid);
+            if (!hit) return bad('所选校准判例必须属于本批次同题且已由教师人工确认');
+            chosenExamples.push(hit);
+          }
+        } else {
+          chosenExamples = [...eligible]
+            .sort(
+              (x, y) =>
+                y.row.updatedAt.localeCompare(x.row.updatedAt) || x.row.id.localeCompare(y.row.id),
+            )
+            .slice(0, 3);
+        }
+        if (chosenExamples.length === 0) {
+          bad('请先手动复核或改判至少 1 份本题答卷，再发起同题尺度校准');
+        }
+
+        const exampleIdSet = new Set(chosenExamples.map((e) => e.row.id));
+        const calibrationExamples: CalibrationExample[] = chosenExamples.map(({ row, sub }) => ({
+          sourceResultId: row.id,
+          studentLabel: sub.label.slice(0, 200),
+          score: row.score!,
+          maxScore: row.maxScore,
+          verdict: row.verdict,
+          studentAnswerLatex: row.studentAnswerLatex.slice(0, 4000),
+          studentSteps: row.studentSteps.slice(0, 20).map((s) => s.slice(0, 1000)),
+          stepScores: row.stepScoresOverridden ? [] : row.stepScores,
+          stepScoresOverridden: row.stepScoresOverridden,
+          errorTag: row.errorTag,
+          comment: row.comment.slice(0, 2000),
+        }));
+
+        let skippedOverridden = 0;
+        let skippedRegrading = 0;
+        const targets: QuestionResult[] = [];
+        for (const { row } of matchingRows) {
+          if (exampleIdSet.has(row.id)) continue;
+          if (row.status === 'regrading') {
+            skippedRegrading++;
+            continue;
+          }
+          if (!req.body.includeAlreadyOverridden && row.teacherOverridden) {
+            skippedOverridden++;
+            continue;
+          }
+          targets.push(row);
+        }
+        if (targets.length > 200) {
+          bad('单次尺度校准最多支持 200 份答卷，请分批处理');
+        }
+        if (targets.length === 0) {
+          return {
+            queued: 0,
+            exampleCount: chosenExamples.length,
+            skippedOverridden,
+            skippedRegrading,
+            targetRows: [] as Array<{ row: QuestionResult; requestId: string }>,
+            exampleResultIds: chosenExamples.map((e) => e.row.id),
+          };
+        }
+
+        limitAi(a.id);
+        const extraInstructions = req.body.instructions?.trim();
+        const targetRows: Array<{ row: QuestionResult; requestId: string }> = [];
+        for (const target of targets) {
+          const requestId = randomUUID();
+          const savedRow = await tx.put('questionResults', {
+            ...target,
+            status: 'regrading',
+            regradeOptions: {
+              requestId,
+              ...(extraInstructions ? { instructions: extraInstructions } : {}),
+              calibrationExamples,
+            },
+            updatedAt: nextUpdatedAt(target.updatedAt),
+          });
+          targetRows.push({ row: savedRow, requestId });
+        }
+        return {
+          queued: targetRows.length,
+          exampleCount: chosenExamples.length,
+          skippedOverridden,
+          skippedRegrading,
+          targetRows,
+          exampleResultIds: chosenExamples.map((e) => e.row.id),
+        };
+      });
+
+      if (saved.queued === 0) {
+        return reply.code(200).send({
+          queued: 0,
+          exampleCount: saved.exampleCount,
+          skippedOverridden: saved.skippedOverridden,
+          skippedRegrading: saved.skippedRegrading,
+          targetResultIds: [],
+          exampleResultIds: saved.exampleResultIds,
+        });
+      }
+
+      for (const t of saved.targetRows) invalidateUndoForResult(t.row.id);
+      for (const t of saved.targetRows) await workflow.resultEvent(b.id, t.row);
+      for (let i = 0; i < saved.targetRows.length; i++) {
+        try {
+          await enqueue({
+            type: 'regrade_question',
+            id: saved.targetRows[i].row.id,
+            requestId: saved.targetRows[i].requestId,
+          });
+        } catch (err) {
+          for (let j = i; j < saved.targetRows.length; j++) {
+            await workflow
+              .failRegrade(saved.targetRows[j].row.id, saved.targetRows[j].requestId)
+              .catch(() => {});
+          }
+          throw err;
+        }
+      }
+      return reply.code(202).send({
+        queued: saved.queued,
+        exampleCount: saved.exampleCount,
+        skippedOverridden: saved.skippedOverridden,
+        skippedRegrading: saved.skippedRegrading,
+        targetResultIds: saved.targetRows.map((t) => t.row.id),
+        exampleResultIds: saved.exampleResultIds,
+      });
+    },
+  );
   app.post(
     prefix + '/batches/:id/promote-paper',
     { schema: { params: one, body: promotePaperInput } },
@@ -480,6 +806,7 @@ export function gradingRoutes(ctx: Context) {
         req.body.submissionId,
         req.body.title,
         req.body.subject ?? '',
+        Boolean(req.body.fromDraft),
       );
       return reply.code(201).send(promoted);
     },
@@ -590,12 +917,19 @@ export function gradingRoutes(ctx: Context) {
   app.delete(prefix + '/submissions/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
     const { sub } = await readSub(a, req.params.id);
-    // 事务内持锁获取最终 exportKey / exportDetailedKey 后删除，杜绝并发导出产生孤儿文件
+    // 事务内严格按 batches → submissions 锁序获取最终缓存键，并防止删掉正在定锚求解的源答卷
     const deletedSub = await db.transaction(async (tx) => {
-      const liveSub = exists(await tx.lock('submissions', sub.id));
-      const liveBatch = exists(await tx.get('batches', liveSub.batchId));
+      const liveBatch = exists(await tx.lock('batches', sub.batchId));
       own(a, liveBatch.ownerId);
+      const liveSub = exists(await tx.lock('submissions', sub.id));
       requireState(liveSub.status !== 'grading', '请等待批改完成');
+      requireState(
+        !(
+          isSolveLeaseActive(liveBatch.draftStandard) &&
+          liveBatch.draftStandard?.sourceSubmissionId === liveSub.id
+        ),
+        '该答卷正在用于生成批次共享标准，请等待完成',
+      );
       await tx.remove('submissions', liveSub.id);
       return liveSub;
     });

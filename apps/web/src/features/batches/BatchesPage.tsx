@@ -75,12 +75,14 @@ export function BatchesPage() {
   const [quickInstructions, setQuickInstructions] = useState('');
   const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
   const [quickHighResOverride, setQuickHighResOverride] = useState<boolean | null>(null);
+  const [quickSolveOverride, setQuickSolveOverride] = useState<boolean | null>(null);
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
   const quickCreatedStrategyRef = useRef<{
     promptTemplateId: string | null | undefined;
     highRes: boolean;
+    solveBeforeGrade: boolean;
     instructions: string;
   } | null>(null);
 
@@ -91,6 +93,7 @@ export function BatchesPage() {
   const [providerId, setProviderId] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
   const [highResOverride, setHighResOverride] = useState<boolean | null>(null);
+  const [solveBeforeGradeOverride, setSolveBeforeGradeOverride] = useState<boolean | null>(null);
   const [referenceText, setReferenceText] = useState('');
   const [instructions, setInstructions] = useState('');
   const [refFiles, setRefFiles] = useState<File[]>([]);
@@ -117,10 +120,13 @@ export function BatchesPage() {
     [me?.prefs, gradeTemplates],
   );
   const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
+  const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
+  const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
   const quickPromptTemplateId = quickPromptOverride ?? effectiveDefaultGradeId;
   const quickHighRes = quickHighResOverride ?? defaultHighRes;
+  const quickSolveBeforeGrade = quickSolveOverride ?? defaultSolveBeforeGrade;
   const createPromptOptions = useMemo(
     () =>
       buildPromptSelectOptions(
@@ -255,21 +261,28 @@ export function BatchesPage() {
             existing.promptTemplateId !== undefined ? existing.promptTemplateId : prev?.promptTemplateId;
           const prevHighRes =
             existing.highRes !== undefined ? Boolean(existing.highRes) : Boolean(prev?.highRes);
+          const prevSolve =
+            existing.solveBeforeGrade !== undefined
+              ? Boolean(existing.solveBeforeGrade)
+              : Boolean(prev?.solveBeforeGrade);
           const prevInstructions =
             existing.instructions !== undefined ? existing.instructions : (prev?.instructions ?? '');
           const templateChanged =
             desiredTemplateId !== undefined && desiredTemplateId !== (prevTemplateId ?? null);
           const highResChanged = quickHighRes !== prevHighRes;
+          const solveChanged = quickSolveBeforeGrade !== prevSolve;
           const instructionsChanged = trimmedInstructions !== prevInstructions;
-          if (templateChanged || highResChanged || instructionsChanged) {
+          if (templateChanged || highResChanged || solveChanged || instructionsChanged) {
             await api.updateBatch(existing.id, {
               ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
               highRes: quickHighRes,
+              ...(solveChanged ? { solveBeforeGrade: quickSolveBeforeGrade } : {}),
               instructions: trimmedInstructions,
             });
             quickCreatedStrategyRef.current = {
               promptTemplateId: desiredTemplateId !== undefined ? desiredTemplateId : prevTemplateId,
               highRes: quickHighRes,
+              solveBeforeGrade: quickSolveBeforeGrade,
               instructions: trimmedInstructions,
             };
           }
@@ -289,6 +302,7 @@ export function BatchesPage() {
           providerId: quickProviderId || null,
           ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
           highRes: quickHighRes,
+          ...(quickSolveBeforeGrade ? { solveBeforeGrade: true } : {}),
           referenceText: '',
           instructions: trimmedInstructions,
           referenceFiles: [],
@@ -299,6 +313,10 @@ export function BatchesPage() {
           promptTemplateId:
             createdBatch.promptTemplateId !== undefined ? createdBatch.promptTemplateId : desiredTemplateId,
           highRes: createdBatch.highRes !== undefined ? Boolean(createdBatch.highRes) : quickHighRes,
+          solveBeforeGrade:
+            createdBatch.solveBeforeGrade !== undefined
+              ? Boolean(createdBatch.solveBeforeGrade)
+              : quickSolveBeforeGrade,
           instructions:
             createdBatch.instructions !== undefined ? createdBatch.instructions : trimmedInstructions,
         };
@@ -335,6 +353,7 @@ export function BatchesPage() {
         providerId: providerId || null,
         ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
         highRes,
+        solveBeforeGrade,
         referenceText: referenceText.trim(),
         instructions: instructions.trim(),
         referenceFiles: uploadedRefs,
@@ -574,6 +593,20 @@ export function BatchesPage() {
                   </span>
                 </span>
               </label>
+              <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
+                <Checkbox
+                  aria-label="快速直批独立求解定锚"
+                  checked={quickSolveBeforeGrade}
+                  onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
+                  <span className="block text-[11px] text-[var(--ink-muted)]">
+                    批改前先忽略学生笔迹独立求解建立标准答案与采分点，降低学生错解误导
+                  </span>
+                </span>
+              </label>
             </div>
           )}
 
@@ -697,6 +730,7 @@ export function BatchesPage() {
                         <Badge tone="neutral">AI 自主求解批改</Badge>
                       )}
                       {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
+                      {batch.solveBeforeGrade && !batch.paperId && <Badge tone="info">先解后批定锚</Badge>}
                       {batch.published && <Badge tone="correct">已发布成绩</Badge>}
                     </div>
 
@@ -835,6 +869,21 @@ export function BatchesPage() {
               <span className="font-medium">2400px 高清原图直批</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
                 直接发送 2400px 高清原图并按每窗 4 页紧凑阅读，复杂几何图、小指数与大考卷推荐开启
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="先独立求解定锚（Solve-Before-Grade）"
+              checked={solveBeforeGrade}
+              onCheckedChange={(v) => setSolveBeforeGradeOverride(Boolean(v))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">无参考答案时先独立求解定锚（Solve-Before-Grade）</span>
+              <span className="block text-[11px] text-[var(--ink-muted)]">
+                无关联试卷与参考答案时，首卷忽略学生笔迹独立求解生成共享标准与采分点，同批全班复用统一尺度
               </span>
             </span>
           </label>

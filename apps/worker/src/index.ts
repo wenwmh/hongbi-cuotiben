@@ -8,6 +8,52 @@ export * from './results.js';
 export * from './vectors.js';
 
 export async function recoverQueuedJobs(db: Repositories, dispatcher: Dispatcher) {
+  for (const b of await db.list('batches')) {
+    if (b.draftStandard?.status !== 'solving') continue;
+    const recoveredAnchor = await db.transaction(async (tx) => {
+      const live = await tx.lock('batches', b.id);
+      if (!live || live.draftStandard?.status !== 'solving') return null;
+      if (live.paperId) {
+        await tx.put('batches', {
+          ...live,
+          draftStandard: {
+            ...live.draftStandard,
+            status: 'failed',
+            solvingToken: null,
+            solvingStartedAt: null,
+            updatedAt: nextUpdatedAt(live.draftStandard.updatedAt),
+            error: '批次已关联正式试卷，无需继续定锚',
+          },
+        });
+        return null;
+      }
+      const srcSubId = live.draftStandard.sourceSubmissionId;
+      const srcSub = srcSubId ? await tx.get('submissions', srcSubId) : undefined;
+      if (srcSub && srcSub.batchId === live.id && live.draftStandard.solvingToken) {
+        return { submissionId: srcSub.id, token: live.draftStandard.solvingToken };
+      }
+      await tx.put('batches', {
+        ...live,
+        draftStandard: {
+          ...live.draftStandard,
+          status: 'failed',
+          solvingToken: null,
+          solvingStartedAt: null,
+          updatedAt: nextUpdatedAt(live.draftStandard.updatedAt),
+          error: '源答卷已删除或定锚会话失效，请重新发起定锚求解',
+        },
+      });
+      return null;
+    });
+    if (recoveredAnchor) {
+      await dispatcher.enqueue({
+        type: 'solve_anchor',
+        id: b.id,
+        submissionId: recoveredAnchor.submissionId,
+        token: recoveredAnchor.token,
+      });
+    }
+  }
   for (const s of await db.list('submissions', { status: 'queued' }))
     await dispatcher.enqueue({ type: 'grade_submission', id: s.id });
   for (const p of await db.list('papers', { status: 'queued' }))

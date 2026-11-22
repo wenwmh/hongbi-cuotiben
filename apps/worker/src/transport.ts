@@ -32,7 +32,9 @@ export class BullDispatcher implements Dispatcher {
     const dedupId =
       job.type === 'regrade_question' && job.requestId
         ? `${job.type}-${job.id}-${job.requestId}`
-        : `${job.type}-${job.id}`;
+        : job.type === 'solve_anchor' && job.token
+          ? `${job.type}-${job.id}-${job.token}`
+          : `${job.type}-${job.id}`;
     await this.queue.add(job.type, job, {
       deduplication: { id: dedupId, ...this.dedup },
       removeOnComplete: true,

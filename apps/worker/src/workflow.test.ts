@@ -1159,3 +1159,205 @@ it('PR #3B: persists steps/stepScores/pages/errorTag, regrades cross-page spans,
     vi.useRealTimers();
   }
 });
+
+it('PR #3C: single-flight batch Solve-Before-Grade shares anchor across concurrent submissions, promotes fromDraft, recovers solving anchors, and replays calibrationExamples', async () => {
+  let solveCalls = 0;
+  let gradeCalls = 0;
+  const seenGradeSystems: string[] = [];
+  let releaseSolve!: () => void;
+  const solveGate = new Promise<void>((resolve) => {
+    releaseSolve = resolve;
+  });
+  let notifySolveStarted!: () => void;
+  const solveStarted = new Promise<void>((resolve) => {
+    notifySolveStarted = resolve;
+  });
+
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    if (req.system.includes('独立求解原则')) {
+      solveCalls += 1;
+      notifySolveStarted();
+      await solveGate;
+      return {
+        questions: [
+          {
+            no: '19',
+            kind: 'written',
+            maxScore: 6,
+            stemLatex: '解方程 $2x+1=5$',
+            answerLatex: '$x=2$',
+            analysisLatex: '移项得 $2x=4$，故 $x=2$',
+            rubric: [
+              { id: 'r-1', step: '移项', points: 2, rule: '' },
+              { id: 'r-2', step: '求解', points: 4, rule: '' },
+            ],
+          },
+        ],
+      };
+    }
+    gradeCalls += 1;
+    seenGradeSystems.push(req.system);
+    return {
+      results: [
+        {
+          question_no: '19',
+          page: 1,
+          pages: [1],
+          verdict: 'partial',
+          score: 4,
+          max_score: 6,
+          student_answer_latex: 'x=2',
+          student_steps: ['2x=4', 'x=2'],
+          step_scores: [
+            { stepId: 'r-1', step: '移项', score: 2, maxScore: 2, note: '' },
+            { stepId: 'r-2', step: '求解', score: 2, maxScore: 4, note: '略简' },
+          ],
+          error_tag: 'other',
+          comment: '批改完成',
+        },
+      ],
+    };
+  });
+
+  const { db, wf, at } = await fixture(ask);
+  await db.put('batches', {
+    id: 'b-3c',
+    ownerId: 'owner',
+    title: '先解后批批次',
+    solveBeforeGrade: true,
+    createdAt: at,
+  });
+  await db.put('submissions', {
+    id: 's-3c-1',
+    batchId: 'b-3c',
+    label: '学生1',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('submissions', {
+    id: 's-3c-2',
+    batchId: 'b-3c',
+    label: '学生2',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. 同批两份答卷并发启动：单飞锁保证 solveBeforeGrade 仅调用 1 次，两份卷均复用共享 draftStandard 批改
+  const p1 = wf.run({ type: 'grade_submission', id: 's-3c-1' });
+  await solveStarted;
+  const p2 = wf.run({ type: 'grade_submission', id: 's-3c-2' });
+  // 等 p2 进入等待态再放行 solve
+  await new Promise((r) => setTimeout(r, 30));
+  releaseSolve();
+  await Promise.all([p1, p2]);
+
+  expect(solveCalls).toBe(1);
+  expect(gradeCalls).toBe(2);
+  expect(seenGradeSystems.every((s) => s.includes('解方程 $2x+1=5$') && s.includes('$x=2$'))).toBe(true);
+  const anchoredBatch = (await db.get('batches', 'b-3c'))!;
+  expect(anchoredBatch.draftStandard?.status).toBe('ready');
+  expect(anchoredBatch.draftStandard?.questions).toHaveLength(1);
+
+  // 2. Calibration 崩溃恢复重放：regradeOptions.calibrationExamples 持久化并透传至重批 Prompt，完成后清空
+  const [r2] = await db.list('questionResults', { submissionId: 's-3c-2' });
+  await db.put('questionResults', {
+    ...r2,
+    status: 'regrading',
+    regradeOptions: {
+      requestId: 'req-cal-1',
+      instructions: '对齐教师尺度',
+      calibrationExamples: [
+        {
+          sourceResultId: 'qr-anchor-1',
+          studentLabel: '学生1',
+          score: 5,
+          maxScore: 6,
+          verdict: 'partial',
+          studentAnswerLatex: 'x=2',
+          studentSteps: ['2x=4', 'x=2'],
+          stepScores: [],
+          stepScoresOverridden: true,
+          errorTag: 'reading',
+          comment: '教师判例：过程略简仅扣 1 分',
+        },
+      ],
+    },
+  });
+  const recoveredJobs: Job[] = [];
+  await recoverQueuedJobs(db, {
+    enqueue: async (job) => {
+      recoveredJobs.push(job);
+    },
+  });
+  expect(recoveredJobs).toContainEqual({
+    type: 'regrade_question',
+    id: r2.id,
+    requestId: 'req-cal-1',
+    instructions: '对齐教师尺度',
+  });
+  seenGradeSystems.length = 0;
+  await wf.run({ type: 'regrade_question', id: r2.id, requestId: 'req-cal-1' });
+  expect(seenGradeSystems[0]).toContain('教师判例：过程略简仅扣 1 分');
+  expect(seenGradeSystems[0]).toContain('尺度校准判例');
+  expect((await db.get('questionResults', r2.id))?.regradeOptions).toBeNull();
+
+  // 3. 从 draftStandard 直接固化为正式试卷（保留完整题干、答案、解析与采分点）
+  const promoted = await promoteBatchPaper(db, wf.deps.storage, anchoredBatch, undefined, '草稿固化卷', '数学', true);
+  const promotedQs = await db.list('paperQuestions', { paperId: promoted.paper.id });
+  expect(promotedQs).toHaveLength(1);
+  expect(promotedQs[0]).toMatchObject({
+    no: '19',
+    stemLatex: '解方程 $2x+1=5$',
+    answerLatex: '$x=2$',
+    analysisLatex: '移项得 $2x=4$，故 $x=2$',
+    rubric: [
+      { id: 'r-1', step: '移项', points: 2, rule: '' },
+      { id: 'r-2', step: '求解', points: 4, rule: '' },
+    ],
+  });
+  expect((await db.get('batches', 'b-3c'))?.paperId).toBe(promoted.paper.id);
+
+  // 4. recoverQueuedJobs 恢复 solving 批次；若源答卷已删则安全降级为 failed
+  await db.put('batches', {
+    id: 'b-3c-recover',
+    ownerId: 'owner',
+    title: '恢复定锚',
+    solveBeforeGrade: true,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: 's-3c-recover',
+      solvingToken: 'tok-recover',
+      solvingStartedAt: at,
+      updatedAt: at,
+      questions: [],
+    },
+    createdAt: at,
+  });
+  await db.put('submissions', {
+    id: 's-3c-recover',
+    batchId: 'b-3c-recover',
+    label: 'S',
+    sourceFiles: [file],
+    status: 'done',
+    createdAt: at,
+    updatedAt: at,
+  });
+  const anchorJobs: Job[] = [];
+  await recoverQueuedJobs(db, {
+    enqueue: async (job) => {
+      anchorJobs.push(job);
+    },
+  });
+  expect(anchorJobs).toContainEqual({
+    type: 'solve_anchor',
+    id: 'b-3c-recover',
+    submissionId: 's-3c-recover',
+    token: 'tok-recover',
+  });
+
+  await db.remove('submissions', 's-3c-recover');
+  await recoverQueuedJobs(db, { enqueue: async () => {} });
+  expect((await db.get('batches', 'b-3c-recover'))?.draftStandard?.status).toBe('failed');
+});

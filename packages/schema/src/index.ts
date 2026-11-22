@@ -104,6 +104,7 @@ export const prefs = z.object({
   defaultGradePromptId: id.optional(),
   defaultExtractPromptId: id.optional(),
   defaultHighRes: z.boolean().default(false),
+  defaultSolveBeforeGrade: z.boolean().default(false),
 });
 export const prefsPatch = z.strictObject({
   locale: prefs.shape.locale.unwrap().optional(),
@@ -115,6 +116,7 @@ export const prefsPatch = z.strictObject({
   defaultGradePromptId: id.nullable().optional(),
   defaultExtractPromptId: id.nullable().optional(),
   defaultHighRes: z.boolean().optional(),
+  defaultSolveBeforeGrade: z.boolean().optional(),
 });
 export const passwordPatch = z.strictObject({
   oldPassword: z.string().min(1).max(256),
@@ -335,6 +337,75 @@ export const batchAiSummary = z.object({
   teachingAdvice: z.array(z.string()).default([]),
 });
 export type BatchAiSummary = z.output<typeof batchAiSummary>;
+export const draftStandardQuestion = z.strictObject({
+  no: questionNo,
+  kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
+  maxScore: score,
+  stemLatex: safeText(100000).default(''),
+  answerLatex: safeText(100000).default(''),
+  analysisLatex: safeText(100000).default(''),
+  rubric: rubricList.default([]),
+});
+export const draftStandardQuestionsList = z
+  .array(draftStandardQuestion)
+  .max(500)
+  .refine((items) => {
+    const seen = new Set<string>();
+    for (const item of items) {
+      const k = normalizeQuestionNo(item.no);
+      if (seen.has(k)) return false;
+      seen.add(k);
+    }
+    return true;
+  }, '草稿标准中存在重复题号');
+export const draftStandardStatus = z.enum(['solving', 'ready', 'failed']);
+export const draftStandard = z.strictObject({
+  status: draftStandardStatus,
+  sourceSubmissionId: optionalId,
+  solvingToken: id.nullable().default(null),
+  solvingStartedAt: date.nullable().default(null),
+  generatedAt: date.nullable().default(null),
+  updatedAt: date,
+  error: z.string().max(4000).nullable().default(null),
+  questions: draftStandardQuestionsList.default([]),
+});
+export const draftStandardPatch = z.strictObject({
+  questions: draftStandardQuestionsList.refine((arr) => arr.length >= 1, '草稿标准至少包含 1 道题目'),
+  expectedUpdatedAt: z.string().min(1).max(64).optional(),
+});
+export const solveAnchorInput = z.strictObject({
+  submissionId: id.optional(),
+});
+export const calibrationExample = z.strictObject({
+  sourceResultId: id,
+  studentLabel: safeText(200),
+  score,
+  maxScore: score,
+  verdict,
+  studentAnswerLatex: safeText(4000).default(''),
+  studentSteps: z.array(safeText(1000)).max(20).default([]),
+  stepScores: stepScoresList.default([]),
+  stepScoresOverridden: z.boolean().default(false),
+  errorTag: errorTag.nullable().default(null),
+  comment: safeText(2000).default(''),
+});
+export const calibrateQuestionInput = z.strictObject({
+  questionNo,
+  exampleResultIds: z
+    .array(id)
+    .min(1)
+    .max(3)
+    .refine((ids) => new Set(ids).size === ids.length, '校准判例 ID 不可重复')
+    .optional(),
+  instructions: safeLatex.optional(),
+  includeAlreadyOverridden: z.boolean().default(false),
+});
+export type DraftStandardQuestion = z.output<typeof draftStandardQuestion>;
+export type DraftStandard = z.output<typeof draftStandard>;
+export type DraftStandardPatch = z.input<typeof draftStandardPatch>;
+export type SolveAnchorInput = z.input<typeof solveAnchorInput>;
+export type CalibrationExample = z.output<typeof calibrationExample>;
+export type CalibrateQuestionInput = z.input<typeof calibrateQuestionInput>;
 export const batch = z.object({
   id,
   ownerId: id,
@@ -344,6 +415,8 @@ export const batch = z.object({
   providerId: optionalId,
   promptTemplateId: optionalId,
   highRes: z.boolean().default(false),
+  solveBeforeGrade: z.boolean().default(false),
+  draftStandard: draftStandard.nullable().default(null),
   referenceText: empty,
   referenceFiles: optionalSources,
   instructions: empty,
@@ -372,6 +445,7 @@ export const createBatch = batch
   .extend({
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
+    solveBeforeGrade: z.boolean().optional(),
     referenceFiles: z.array(uploadFile).max(40).default([]),
   })
   .strict();
@@ -386,6 +460,7 @@ export const batchPatch = z
   .strictObject({
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
+    solveBeforeGrade: z.boolean().optional(),
     instructions: safeLatex.optional(),
   })
   .refine((v) => Object.keys(v).length > 0);
@@ -398,6 +473,7 @@ export const regradeInput = z
 export const regradeOptions = regradeInput
   .extend({
     requestId: id.optional(),
+    calibrationExamples: z.array(calibrationExample).max(3).optional(),
   })
   .strict();
 export const batchCounts = z.object({
@@ -545,11 +621,14 @@ export const mergePaperQuestionsInput = z.strictObject({
   questionIds: z.array(id).min(2).max(12),
   no: questionNo.optional(),
 });
-export const promotePaperInput = z.strictObject({
-  submissionId: id,
-  title: title.optional(),
-  subject: latex.max(200).optional(),
-});
+export const promotePaperInput = z
+  .strictObject({
+    submissionId: id.optional(),
+    fromDraft: z.boolean().optional(),
+    title: title.optional(),
+    subject: latex.max(200).optional(),
+  })
+  .refine((v) => Boolean(v.submissionId || v.fromDraft), '请指定源答卷或选择从草稿标准固化');
 export const sortPagesInput = z.strictObject({
   pages: z
     .array(
@@ -690,6 +769,12 @@ export const progressEvent = z.discriminatedUnion('type', [
     pageCount: count.max(200).optional(),
   }),
   z.object({ type: z.literal('result'), batchId: id, submissionId: id, resultId: id, status: resultStatus }),
+  z.object({
+    type: z.literal('batch_draft'),
+    batchId: id,
+    status: draftStandardStatus,
+    progressText: z.string(),
+  }),
 ]);
 export type ProgressEvent = z.infer<typeof progressEvent>;
 export const mathInput = z.strictObject({

@@ -7,7 +7,14 @@ import {
   verdict,
   z,
 } from '@hongbi/schema';
-import type { ErrorTag, PaperQuestion, QuestionResult, RubricItem, StepScoreItem } from '@hongbi/schema';
+import type {
+  CalibrationExample,
+  ErrorTag,
+  PaperQuestion,
+  QuestionResult,
+  RubricItem,
+  StepScoreItem,
+} from '@hongbi/schema';
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { deadline } from './client.js';
 import type { AskModel, PageImage } from './client.js';
@@ -26,6 +33,7 @@ export interface GradingInput extends EngineInput {
   questions?: (Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'> & {
     rubric?: PaperQuestion['rubric'];
   })[];
+  calibrationExamples?: readonly CalibrationExample[];
   referenceText?: string;
   instructions?: string;
   highRes?: boolean;
@@ -346,6 +354,7 @@ async function gradeWindow(
     templateBody: input.promptBody,
     instructions: input.instructions,
     standards,
+    calibrationExamples: input.calibrationExamples,
     referenceText: input.referenceText,
     only,
     scanning,

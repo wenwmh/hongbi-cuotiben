@@ -9,6 +9,7 @@ const V3_MIGRATIONS = [
   '0003_v3_pr2_ux_and_search',
   '0004_v3_pr3a_prompt_templates',
   '0005_v3_pr3b_rubric_and_steps',
+  '0006_v3_pr3c_solve_anchor_and_calibration',
 ] as const;
 const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
 

@@ -192,6 +192,9 @@ export async function buildApi(opts: ApiOptions) {
           ...(req.body.locale !== undefined ? { locale: req.body.locale } : {}),
           ...(req.body.embeddingMode !== undefined ? { embeddingMode: req.body.embeddingMode } : {}),
           ...(req.body.defaultHighRes !== undefined ? { defaultHighRes: req.body.defaultHighRes } : {}),
+          ...(req.body.defaultSolveBeforeGrade !== undefined
+            ? { defaultSolveBeforeGrade: req.body.defaultSolveBeforeGrade }
+            : {}),
         };
         for (const key of [
           'providerId',

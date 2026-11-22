@@ -1,9 +1,14 @@
 import { expect, it } from 'vitest';
 import {
+  batch,
   batchPatch,
   batchSummary,
+  calibrateQuestionInput,
+  calibrationExample,
   createBatch,
   createPaper,
+  draftStandard,
+  draftStandardPatch,
   entities,
   errorTag,
   normalizeQuestionNo,
@@ -11,6 +16,8 @@ import {
   paperQuestion,
   prefs,
   prefsPatch,
+  progressEvent,
+  promotePaperInput,
   promptPreviewInput,
   promptScope,
   promptTemplate,
@@ -24,6 +31,7 @@ import {
   regradeOptions,
   resultPatch,
   rubricItem,
+  solveAnchorInput,
   stepChainInput,
   stepChainOutput,
   stepScoreItem,
@@ -319,4 +327,101 @@ it('validates PR #3B rubric, stepScores, errorTag, exportDetailedKey, and stepCh
       studentSteps: Array.from({ length: 7 }, () => 'a'.repeat(3500)),
     }).success,
   ).toBe(false);
+});
+
+it('validates PR #3C Solve-Before-Grade draftStandard, calibrationExamples, promotePaperInput, and batch_draft event', () => {
+  const now = '2026-04-03T00:00:00.000Z';
+  expect(prefs.parse({}).defaultSolveBeforeGrade).toBe(false);
+  expect(prefsPatch.parse({ defaultSolveBeforeGrade: true })).toEqual({
+    defaultSolveBeforeGrade: true,
+  });
+  expect(createBatch.parse({ title: 'T' }).solveBeforeGrade).toBeUndefined();
+  expect(createBatch.parse({ title: 'T', solveBeforeGrade: true }).solveBeforeGrade).toBe(true);
+  expect(batchPatch.parse({ solveBeforeGrade: true })).toEqual({ solveBeforeGrade: true });
+
+  const ds = draftStandard.parse({
+    status: 'ready',
+    sourceSubmissionId: 's-1',
+    generatedAt: now,
+    updatedAt: now,
+    questions: [
+      {
+        no: '19(1)',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '求导',
+        answerLatex: '$2x$',
+        analysisLatex: '按求导法则',
+        rubric: [{ id: 'r-1', step: '求导正确', points: 6, rule: '' }],
+      },
+    ],
+  });
+  expect(ds.questions).toHaveLength(1);
+  // 重复规范化题号拒绝
+  expect(
+    draftStandardPatch.safeParse({
+      questions: [
+        { no: '19(1)', maxScore: 3 },
+        { no: '１９（１）', maxScore: 3 },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(draftStandardPatch.safeParse({ questions: [] }).success).toBe(false);
+  expect(solveAnchorInput.parse({})).toEqual({});
+  expect(solveAnchorInput.parse({ submissionId: 'sub-1' })).toEqual({ submissionId: 'sub-1' });
+
+  const parsedBatch = batch.parse({
+    id: 'b-3c',
+    ownerId: 'u-1',
+    title: '定锚批次',
+    solveBeforeGrade: true,
+    draftStandard: ds,
+    createdAt: now,
+  });
+  expect(parsedBatch.solveBeforeGrade).toBe(true);
+  expect(parsedBatch.draftStandard?.status).toBe('ready');
+
+  const ex = calibrationExample.parse({
+    sourceResultId: 'qr-1',
+    studentLabel: '张三',
+    score: 4,
+    maxScore: 6,
+    verdict: 'partial',
+    studentAnswerLatex: '$x=2$',
+    studentSteps: ['2x=4', 'x=2'],
+    stepScores: [{ stepId: 'r-1', step: '列式', score: 4, maxScore: 6, note: '' }],
+    errorTag: 'case_miss',
+    comment: '漏讨论',
+  });
+  expect(regradeOptions.parse({ requestId: 'req-1', calibrationExamples: [ex] }).calibrationExamples).toHaveLength(1);
+  expect(
+    regradeOptions.safeParse({ requestId: 'req-1', calibrationExamples: [ex, ex, ex, ex] }).success,
+  ).toBe(false);
+
+  expect(calibrateQuestionInput.parse({ questionNo: '19' }).includeAlreadyOverridden).toBe(false);
+  expect(
+    calibrateQuestionInput.safeParse({ questionNo: '19', exampleResultIds: ['r-1', 'r-1'] }).success,
+  ).toBe(false);
+  expect(
+    calibrateQuestionInput.safeParse({ questionNo: '19', exampleResultIds: ['a', 'b', 'c', 'd'] }).success,
+  ).toBe(false);
+
+  // promotePaperInput 支持 fromDraft: true 或 submissionId，但二者不可同时省略
+  expect(promotePaperInput.safeParse({ fromDraft: true }).success).toBe(true);
+  expect(promotePaperInput.safeParse({ submissionId: 's-1' }).success).toBe(true);
+  expect(promotePaperInput.safeParse({ title: '仅标题' }).success).toBe(false);
+
+  expect(
+    progressEvent.parse({
+      type: 'batch_draft',
+      batchId: 'b-3c',
+      status: 'solving',
+      progressText: '正在定锚',
+    }),
+  ).toEqual({
+    type: 'batch_draft',
+    batchId: 'b-3c',
+    status: 'solving',
+    progressText: '正在定锚',
+  });
 });

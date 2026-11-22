@@ -468,6 +468,42 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBeNull();
       const staleUndo = await call('POST', `/results/${pr3bQr.id}/undo`, { token: undoToken });
       expect(staleUndo.statusCode).toBe(409);
+
+      // PR #3C PG16 端到端回归：验证 0006 迁移字段（solve_before_grade / draft_standard）读写、乐观锁、Few-Shot 校准与 fromDraft 固化
+      const pr3cBatchRes = await call('POST', '/batches', {
+        title: 'PR3C-PG16-定锚批次',
+        solveBeforeGrade: true,
+      });
+      expect(pr3cBatchRes.statusCode).toBe(201);
+      expect(pr3cBatchRes.json().solveBeforeGrade).toBe(true);
+      const pr3cBatchId = pr3cBatchRes.json().id as string;
+      const pr3cDraftEdit = await call('PATCH', `/batches/${pr3cBatchId}/draft-standard`, {
+        questions: [
+          {
+            no: '18',
+            kind: 'written',
+            maxScore: 8,
+            stemLatex: '求函数最小值',
+            answerLatex: '$-2$',
+            analysisLatex: '配方求最值',
+            rubric: [
+              { id: 'r-1', step: '配方', points: 3, rule: '' },
+              { id: 'r-2', step: '求值', points: 5, rule: '' },
+            ],
+          },
+        ],
+      });
+      expect(pr3cDraftEdit.statusCode).toBe(200);
+      const draftUpdatedAt = pr3cDraftEdit.json().draftStandard.updatedAt as string;
+      expect(
+        (
+          await call('PATCH', `/batches/${pr3cBatchId}/draft-standard`, {
+            expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+            questions: [{ no: '18', maxScore: 8 }],
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect((await db.get('batches', pr3cBatchId))?.draftStandard?.updatedAt).toBe(draftUpdatedAt);
     } finally {
       await app.close();
       await db.remove('users', owner);
