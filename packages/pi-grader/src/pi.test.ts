@@ -2337,39 +2337,88 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
         errorTag: 'other',
         comment: 'Ang同学漏证相似，参考 \\angle ABC',
       },
+      {
+        sourceResultId: 'qr-short-3',
+        studentLabel: 'Amy07_二班.pdf',
+        score: 6,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: '$x_1 = 2$, $\\angle ABC$',
+        studentSteps: [],
+        stepScores: [],
+        stepScoresOverridden: false,
+        errorTag: 'other',
+        comment: 'Amy07同学步骤跳跃',
+      },
     ],
   });
   expect(shortPiiPrompt).not.toContain('Li同学');
   expect(shortPiiPrompt).not.toContain('Li的解答');
   expect(shortPiiPrompt).not.toContain('Ang同学');
+  expect(shortPiiPrompt).not.toContain('Amy07同学');
   expect(shortPiiPrompt).toContain('\\\\lim_{x\\\\to 0}');
   expect(shortPiiPrompt).toContain('\\\\angle ABC');
   expect(shortPiiPrompt).toContain('triangle');
+  expect(shortPiiPrompt).toContain('x_1 = 2');
 
-  // 8. 跨窗归并区分“模型未给 maxScore”与“明确给 5 分”：首窗填空缺 maxScore、后窗明确给 10 分 -> 归并结果必须为 10 分
+  // 8. 跨窗归并区分“模型未给 maxScore”与“明确给 5 分”并严格维持非空 rubric 与 maxScore 自洽
   let scoreWin = 0;
   const scoreMerged = await solveBeforeGrade({
     pages: pages(10),
-    ask: async () => {
+    ask: async (req) => {
       scoreWin += 1;
-      if (scoreWin === 1) {
-        return {
-          questions: [
-            { no: '12', kind: 'fill', stemLatex: '填空12', answerLatex: '3' },
-            { no: '13', kind: 'fill', maxScore: 5, stemLatex: '填空13', answerLatex: '4' },
-            { no: '14', kind: 'fill', stemLatex: '填空14', answerLatex: '5' },
-          ],
-        };
-      }
-      return {
-        questions: [
-          { no: '12', kind: 'fill', maxScore: 10, stemLatex: '填空12', answerLatex: '3' },
-          { no: '13', kind: 'fill', stemLatex: '填空13', answerLatex: '4' },
-        ],
-      };
+      const payload =
+        scoreWin === 1
+          ? {
+              questions: [
+                { no: '12', kind: 'fill', stemLatex: '填空12', answerLatex: '3' },
+                { no: '13', kind: 'fill', maxScore: 5, stemLatex: '填空13', answerLatex: '4' },
+                { no: '14', kind: 'fill', stemLatex: '填空14', answerLatex: '5' },
+                // 首窗不报满分、只报合计 10 分的采分点 -> 首窗校验不得误按默认 5 分拒绝
+                {
+                  no: '15',
+                  kind: 'written',
+                  stemLatex: '解答15',
+                  answerLatex: '10',
+                  rubric: [
+                    { id: 'r-1', step: '列式', points: 4, rule: '' },
+                    { id: 'r-2', step: '求解', points: 6, rule: '' },
+                  ],
+                },
+                // 首窗不报满分、只报合计 5 分的采分点，后窗明确满分 10 -> 绝不产出“满分 10、采分点合计 5”的矛盾标准
+                {
+                  no: '16',
+                  kind: 'written',
+                  stemLatex: '解答16',
+                  answerLatex: '20',
+                  rubric: [{ id: 'r-1', step: '初步步', points: 5, rule: '' }],
+                },
+              ],
+            }
+          : {
+              questions: [
+                { no: '12', kind: 'fill', maxScore: 10, stemLatex: '填空12', answerLatex: '3' },
+                { no: '13', kind: 'fill', stemLatex: '填空13', answerLatex: '4' },
+                { no: '14', kind: 'fill', stemLatex: '填空14续', answerLatex: '5' },
+                { no: '15', kind: 'written', maxScore: 10, stemLatex: '解答15', answerLatex: '10', rubric: [] },
+                { no: '16', kind: 'written', maxScore: 10, stemLatex: '解答16', answerLatex: '20', rubric: [] },
+              ],
+            };
+      return req.validate ? req.validate(payload) : payload;
     },
   });
   expect(scoreMerged.questions.find((q) => q.no === '12')?.maxScore).toBe(10);
   expect(scoreMerged.questions.find((q) => q.no === '13')?.maxScore).toBe(5);
   expect(scoreMerged.questions.find((q) => q.no === '14')?.maxScore).toBe(5);
+  expect(scoreMerged.questions.find((q) => q.no === '15')).toMatchObject({
+    maxScore: 10,
+    rubric: [
+      { id: 'r-1', step: '列式', points: 4 },
+      { id: 'r-2', step: '求解', points: 6 },
+    ],
+  });
+  expect(scoreMerged.questions.find((q) => q.no === '16')).toMatchObject({
+    maxScore: 10,
+    rubric: [],
+  });
 });

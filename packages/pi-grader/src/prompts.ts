@@ -231,7 +231,9 @@ function isSafePiiToken(token: string, strictSegment: boolean): boolean {
   if (NON_PII_CJK_WORDS.has(t) || NON_PII_ASCII_WORDS.has(t.toLowerCase())) return false;
   if (!strictSegment) return true;
   if (/\p{Script=Han}{2,}/u.test(t)) return true;
-  if (/^[A-Za-z][A-Za-z'.]{1,}$/.test(t)) return true;
+  // 支持 Li / Ang / Alice / Amy07 / Bob123 等拉丁及字母数字混合姓名标识，排除 x1 / a2 等单字母数学变量
+  if (/^[A-Za-z]{2,}[A-Za-z0-9'.]*$/.test(t)) return true;
+  if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{5,}$/.test(t)) return true;
   if (/\d{6,}/.test(t)) return true;
   return false;
 }
