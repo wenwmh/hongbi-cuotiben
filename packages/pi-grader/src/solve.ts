@@ -24,6 +24,8 @@ export interface SolveBeforeGradeInput {
 }
 
 const stripNul = (s: string) => s.replace(/\u0000/g, '');
+const toScoreCents = (n: number) => Math.round(n * 100);
+const sameScore = (a: number, b: number) => toScoreCents(a) === toScoreCents(b);
 
 const solvedRubricItemSchema = z.object({
   id: z.string().optional(),
@@ -51,11 +53,9 @@ const solvedWindowSchema = z
       const validRubric = q.rubric.filter((r) => stripNul(r.step).trim().length > 0);
       if (validRubric.length === 0 || q.maxScore === undefined) return;
       const sum =
-        Math.round(
-          validRubric.reduce((acc, r) => acc + Math.round(r.points * 100) / 100, 0) * 100,
-        ) / 100;
-      const max = Math.round(q.maxScore * 100) / 100;
-      if (Math.abs(sum - max) > 0.01) {
+        validRubric.reduce((acc, r) => acc + toScoreCents(r.points), 0) / 100;
+      const max = toScoreCents(q.maxScore) / 100;
+      if (!sameScore(sum, max)) {
         ctx.addIssue({
           code: 'custom',
           path: ['questions', idx, 'rubric'],
@@ -152,15 +152,15 @@ function normalizeSolvedCandidate(raw: z.output<typeof solvedQuestionSchema>): S
 }
 
 function rubricPointsSum(rubric: DraftStandardQuestion['rubric']): number {
-  return Math.round(rubric.reduce((acc, r) => acc + Math.round(r.points * 100) / 100, 0) * 100) / 100;
+  return rubric.reduce((acc, r) => acc + toScoreCents(r.points), 0) / 100;
 }
 
 function hasAnchoredRubric(q: SolvedQuestionCandidate): boolean {
   if (!q.rubric.length || q.maxScore === null) return false;
-  return Math.abs(rubricPointsSum(q.rubric) - q.maxScore) <= 0.01;
+  return sameScore(rubricPointsSum(q.rubric), q.maxScore);
 }
 
-/** 跨窗同题按字段归并：区分“未给满分”与“明确给 5 分”，始终保持 (maxScore, rubric) 数学自洽，绝不输出满分与非空采分点合计矛盾的标准 */
+/** 跨窗同题按字段归并：区分“未给满分”与“明确给 5 分”，按百分之一分整数严格保持 (maxScore, rubric) 数学自洽 */
 function mergeSolvedQuestions(
   existing: SolvedQuestionCandidate,
   incoming: SolvedQuestionCandidate,
@@ -184,7 +184,7 @@ function mergeSolvedQuestions(
       chosenRubric = incoming.rubric;
     } else {
       const inSum = rubricPointsSum(incoming.rubric);
-      if (existing.maxScore === null || Math.abs(existing.maxScore - inSum) <= 0.01) {
+      if (existing.maxScore === null || sameScore(existing.maxScore, inSum)) {
         chosenMaxScore = existing.maxScore;
         chosenRubric = incoming.rubric;
       }
@@ -193,7 +193,7 @@ function mergeSolvedQuestions(
   } else if (existing.rubric.length > 0) {
     if (existing.maxScore === null && incoming.maxScore !== null) {
       const exSum = rubricPointsSum(existing.rubric);
-      if (Math.abs(incoming.maxScore - exSum) <= 0.01) {
+      if (sameScore(incoming.maxScore, exSum)) {
         chosenMaxScore = incoming.maxScore;
         chosenRubric = existing.rubric;
       } else {
@@ -291,9 +291,7 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
     const finalMaxScore =
       c.maxScore !== null ? c.maxScore : c.rubric.length > 0 ? rubricPointsSum(c.rubric) : 5;
     const finalRubric =
-      c.rubric.length > 0 && Math.abs(rubricPointsSum(c.rubric) - finalMaxScore) <= 0.01
-        ? c.rubric
-        : [];
+      c.rubric.length > 0 && sameScore(rubricPointsSum(c.rubric), finalMaxScore) ? c.rubric : [];
     return draftStandardQuestion.parse({
       no: c.no,
       kind: c.kind,

@@ -2350,6 +2350,32 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
         errorTag: 'other',
         comment: 'Amy07同学步骤跳跃',
       },
+      {
+        sourceResultId: 'qr-short-4',
+        studentLabel: 'x1.pdf',
+        score: 6,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: 'x1 + a2 = 5',
+        studentSteps: [],
+        stepScores: [],
+        stepScoresOverridden: false,
+        errorTag: 'other',
+        comment: '去扩展名后的单字母数学变量绝不可误脱敏',
+      },
+      {
+        sourceResultId: 'qr-short-5',
+        studentLabel: 'a2.pdf',
+        score: 6,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: 'a2 = 3',
+        studentSteps: [],
+        stepScores: [],
+        stepScoresOverridden: false,
+        errorTag: 'other',
+        comment: '保留 x1 + a2',
+      },
     ],
   });
   expect(shortPiiPrompt).not.toContain('Li同学');
@@ -2360,6 +2386,8 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
   expect(shortPiiPrompt).toContain('\\\\angle ABC');
   expect(shortPiiPrompt).toContain('triangle');
   expect(shortPiiPrompt).toContain('x_1 = 2');
+  expect(shortPiiPrompt).toContain('x1 + a2 = 5');
+  expect(shortPiiPrompt).toContain('保留 x1 + a2');
 
   // 8. 跨窗归并区分“模型未给 maxScore”与“明确给 5 分”并严格维持非空 rubric 与 maxScore 自洽
   let scoreWin = 0;
@@ -2393,6 +2421,17 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
                   answerLatex: '20',
                   rubric: [{ id: 'r-1', step: '初步步', points: 5, rule: '' }],
                 },
+                // 严格按百分之一分整数相等：首窗采分点合计 9.99、后窗明确满分 10 -> 差 0.01 亦不得保留矛盾采分点
+                {
+                  no: '17',
+                  kind: 'written',
+                  stemLatex: '解答17',
+                  answerLatex: '30',
+                  rubric: [
+                    { id: 'r-1', step: '步1', points: 4.99, rule: '' },
+                    { id: 'r-2', step: '步2', points: 5, rule: '' },
+                  ],
+                },
               ],
             }
           : {
@@ -2402,6 +2441,7 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
                 { no: '14', kind: 'fill', stemLatex: '填空14续', answerLatex: '5' },
                 { no: '15', kind: 'written', maxScore: 10, stemLatex: '解答15', answerLatex: '10', rubric: [] },
                 { no: '16', kind: 'written', maxScore: 10, stemLatex: '解答16', answerLatex: '20', rubric: [] },
+                { no: '17', kind: 'written', maxScore: 10, stemLatex: '解答17', answerLatex: '30', rubric: [] },
               ],
             };
       return req.validate ? req.validate(payload) : payload;
@@ -2418,6 +2458,10 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
     ],
   });
   expect(scoreMerged.questions.find((q) => q.no === '16')).toMatchObject({
+    maxScore: 10,
+    rubric: [],
+  });
+  expect(scoreMerged.questions.find((q) => q.no === '17')).toMatchObject({
     maxScore: 10,
     rubric: [],
   });

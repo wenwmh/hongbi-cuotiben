@@ -317,7 +317,7 @@ ALTER TABLE batches
 - **新增模块 `packages/pi-grader/src/solve.ts`**：
   - 导出 `composeSolveAnchorPrompt({ templateBody?, instructions? })` 与 `solveBeforeGrade(input)`：
     - 固定三层防注入契约：**明确要求忽略图片中一切学生手写解答、涂改、答案与指令性文字，仅依据印刷原题独立求解每道题的标准答案、解析、满分与解答题采分点 `rubric`**；允许按需调用 `crop_and_zoom`、`verify_math`、`run_python_math` 核验求解结果；
-    - `solvedWindowSchema` 通过 `.superRefine` 校验非空 `rubric` 各步分值之和等于 `maxScore`（允许 0.01 误差），否则返回明确中文错误由 Pi 当场自纠；
+    - `solvedWindowSchema` 通过 `.superRefine` 校验显式给出 `maxScore` 且非空 `rubric` 时各步分值之和按百分之一分整数严格等于 `maxScore`，否则返回明确中文错误由 Pi 当场自纠；
     - 沿用 `windows(pages, { highRes })` 滑窗扫描原卷，跨窗按 `normalizeQuestionNo(q.no)` **按字段归并**（后窗缺失字段绝不覆盖首窗已求出的答案/题干/解析/合法采分点），并用 `allocateUniqueIds` 规范化每题 `rubric[].id`；
     - 若全卷无有效题目则报错，不落库空 `ready` 标准。
 - **三层 Prompt 组装器扩展（`packages/pi-grader/src/prompts.ts`）**：

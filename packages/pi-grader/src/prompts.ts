@@ -228,10 +228,12 @@ function isSafePiiToken(token: string, strictSegment: boolean): boolean {
   if (t.length < 2) return false;
   if (/^\d{1,5}$/.test(t)) return false;
   if (/^[a-zA-Z]$/.test(t)) return false;
+  // 无论整标签、去扩展名还是分词片段，均排除 x1 / a2 / v0 / x_1 等单字母数学变量，防止污染数学表达式
+  if (/^[A-Za-z]_?\d{1,3}$/.test(t)) return false;
   if (NON_PII_CJK_WORDS.has(t) || NON_PII_ASCII_WORDS.has(t.toLowerCase())) return false;
   if (!strictSegment) return true;
   if (/\p{Script=Han}{2,}/u.test(t)) return true;
-  // 支持 Li / Ang / Alice / Amy07 / Bob123 等拉丁及字母数字混合姓名标识，排除 x1 / a2 等单字母数学变量
+  // 支持 Li / Ang / Alice / Amy07 / Bob123 等拉丁及字母数字混合姓名标识
   if (/^[A-Za-z]{2,}[A-Za-z0-9'.]*$/.test(t)) return true;
   if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]{5,}$/.test(t)) return true;
   if (/\d{6,}/.test(t)) return true;
