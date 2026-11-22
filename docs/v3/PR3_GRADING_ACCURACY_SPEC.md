@@ -332,9 +332,9 @@ ALTER TABLE batches
 - **单飞锁（Single-Flight Lease）**：
   - 多份同批答卷并发进入 `Workflow.grade()` 时，先在事务锁 `tx.lock('batches', batch.id)` 内判定 `draftStandard` 状态：
     1. 若已有 `status === 'ready'` 且非空 `questions`：直接复用，零额外求解调用；
-    2. 若处于 `status === 'solving'` 且租约未超时（5 分钟内）：不重复调用模型，订阅 `batch-${batch.id}` 事件（Pub/Sub 不可用时自动退化为 DB 轮询）等待同一 `solvingToken` 结束（等待期限覆盖租约且随进度心跳延展，更新当前答卷进度 `"正在等待同批首卷完成独立定锚…"`）；若该轮求解失败则当前等待卷直接失败（避免 30 卷惊群重试），等待用户手动重试；
-    3. 若为 `null` / `failed` / 租约已过期：原子写入新 `solvingToken`、`solvingOwner: 'inline'`、`status: 'solving'`、`sourceSubmissionId: sub.id`、`solvingStartedAt: now()`（保留既有 `questions`），释放锁后调用 `solveBeforeGrade`（滑窗进度中定期续期租约）；
-    4. 求解写回前再次锁 `batches` 核对 `live.draftStandard?.solvingToken === token && !live.paperId`；若失去 token（`superseded`）绝不按空标准偷跑批改，而是重进等待/判定循环直至标准就绪或策略关闭。
+    2. 若处于 `status === 'solving'` 且租约未超时（5 分钟内）：不重复调用模型，订阅 `batch-${batch.id}` 事件（Pub/Sub 不可用时自动退化为 DB 轮询）等待同一 `solvingToken` 结束（等待方依据持有者最后一次有效续租时间推进超时窗口，避免长时活跃求解误触固定上限；更新当前答卷进度 `"正在等待同批首卷完成独立定锚…"`）；若该轮求解失败则当前等待卷直接失败（避免 30 卷惊群重试），等待用户手动重试；
+    3. 若为 `null` / `failed` / 租约已过期：原子写入新 `solvingToken`、`solvingOwner: 'inline'`、`status: 'solving'`、`sourceSubmissionId: sub.id`、`solvingStartedAt: now()`（保留既有 `questions`），释放锁后调用 `solveBeforeGrade`（持有者按 `solvingToken` 定时每 30 秒续期租约并在 `finally` 停止）；
+    4. 求解写回或捕获异常前再次锁 `batches` 核对 `live.draftStandard?.solvingToken === token && !live.paperId`；若失去 token（`superseded`，含已失去 token 时的旧轮次异常）绝不抛出旧错打死当前答卷，也不按空标准偷跑批改，放行一律复查最新批次已就绪或策略已关闭，否则重进等待/判定循环。
 - **标准优先级**：只要 `batch.paperId` 非空即严格只用正式 `paperQuestions`（绝不回退残留 `draftStandard`）；无 `paperId` 时 `draftStandard (status='ready')` > 无标准自由批改；整卷批改与单题重批一致适用，且 `draftStandard` 模式下 `question_results.paperQuestionId` 保持 `null`。
 - **独立定锚任务与崩溃恢复**：
   - `Job` 新增 `{ type: 'solve_anchor'; id: string; submissionId: string; token?: string }`（入 `tiji-v3-anchor` 队列，BullMQ 去重键 `solve_anchor-${batchId}-${token}`）；
@@ -346,7 +346,8 @@ ALTER TABLE batches
 - `POST /batches` / `PATCH /batches/:id`：支持 `solveBeforeGrade`（建批未传时读取用户 `prefs.defaultSolveBeforeGrade`）；
 - `PATCH /me/prefs`：支持 `defaultSolveBeforeGrade`；
 - `POST /batches/:id/solve-anchor`（`{ submissionId? }`）：
-  - 校验 `!batch.paperId` 且非 `solving`（冲突返 409），校验限流 `limitAi(a.id)`，选取指定答卷或本批最早一份可用答卷，原子置 `draftStandard.status = 'solving'` 并入队 `solve_anchor`，返回 `202`（含更新后 `batch`）；
+  - 校验 `!batch.paperId` 且当前无活跃未过期 `solving` 租约（活跃租约冲突返 409；若 `solving` 租约已过期，允许作为人工恢复入口轮换新 `solvingToken` 接管），校验限流 `limitAi(a.id)`，选取指定答卷或本批最早一份可用答卷，原子置 `draftStandard.status = 'solving'` 并入队 `solve_anchor`，返回 `202`（含更新后 `batch`）；
+  - 与之区分，编辑草稿（`PATCH /draft-standard`）、清空草稿（`DELETE /draft-standard`）、删除源答卷（`DELETE /submissions/:id`）与删除批次（`DELETE /batches/:id`）对任何 `status === 'solving'`（无论租约是否过期）均严格返回 409，防止破坏进行中的任务；
 - `PATCH /batches/:id/draft-standard`（`{ questions, expectedUpdatedAt? }`）：
   - 事务锁 `batches`，禁止在 `status === 'solving'` 时覆盖（409），校验 `expectedUpdatedAt` 乐观锁（过期 409），校验规范化题号唯一与两遍式 `allocateUniqueIds` 处理每题 `rubric`，单调递增 `draftStandard.updatedAt` 并置 `status = 'ready'`；
 - `DELETE /batches/:id/draft-standard`：非 `solving` 态允许清空草稿标准（409 若正在求解）；
@@ -356,7 +357,7 @@ ALTER TABLE batches
   - 采集 1–3 条本批同题且处于 `done` 答卷、`teacherOverridden === true && status === 'ok' && score !== null` 的判例（显式传 `exampleResultIds` 时逐条校验且去重，省略时按 `updatedAt DESC, id ASC` 自动取最近最多 3 条；无可用判例返 400）；
   - 选出本批同题其余目标（排除所选判例本身与 `regrading` 中题目；默认排除已 `teacherOverridden === true` 题目，除非 `includeAlreadyOverridden: true`；单次上限 200 题），若目标为 0 则返回 `200` `{ queued: 0, exampleCount, skippedOverridden, skippedRegrading, targetResultIds: [], exampleResultIds }` 且不消耗入队；
   - 原子为每条目标生成唯一 `requestId` 写入 `status = 'regrading'` + `regradeOptions = { requestId, instructions?, calibrationExamples }` + 单调 `nextUpdatedAt`，失效目标 Undo 快照；提交后推送 SSE 并逐条入队（中途入队异常时对剩余未入队目标执行 `failRegrade` 补偿），返回 `202`；
-- `GET /batches/:id/stats`：每题统计扩展 `overriddenCount`、`calibratableCount`，`samples` 补充 `resultId`、`teacherOverridden`、`status`、`updatedAt`；
+- `GET /batches/:id/stats`：每题统计扩展 `overriddenCount`（可作校准判例数，`teacherOverridden && status === 'ok' && score !== null`）、`overriddenTargetCount`（勾选覆盖其他人工成绩时会命中的全部人工改判数，`teacherOverridden && status !== 'regrading'`，含 `needs_review`）、`calibratableCount`（非人工改判且非 `regrading`），`samples` 补充 `resultId`、`teacherOverridden`、`status`、`updatedAt`；
 - `DELETE /submissions/:id` / `DELETE /batches/:id`：阻断删除正在用于 `solving` 的源答卷或正在 `solving` 的批次（409）。
 
 ### 4.5 前端桌面工作台（`apps/web`，零原生 select/checkbox）

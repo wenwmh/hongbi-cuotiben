@@ -366,7 +366,8 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     mockApi.getBatchStats.mockResolvedValue([
       {
         ...sampleStats[0],
-        overriddenCount: 3,
+        overriddenCount: 1,
+        overriddenTargetCount: 3,
         calibratableCount: 1,
       },
     ]);
@@ -453,11 +454,26 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     expect(screen.queryByText('批次共享标准（Solve-Before-Grade）')).not.toBeInTheDocument();
     rRef.unmount();
 
-    // 3. SubmissionGradePage：当前题卡存在未保存修改时禁用「以此题校准全班」
+    // 3. SubmissionGradePage：勾选覆盖人工时动态更新说明与含 needs_review 的人工覆盖计数；且当前题卡存在未保存修改时禁用「以此题校准全班」
     mockApi.getBatch.mockResolvedValue(sampleBatch);
+    mockApi.getBatchStats.mockResolvedValue([
+      {
+        ...sampleStats[0],
+        overriddenCount: 1,
+        overriddenTargetCount: 3,
+        calibratableCount: 1,
+      },
+    ]);
     const rSub = renderAt('/batches/b-3c/submissions/s-1');
     const calSelfBtn = await screen.findByRole('button', { name: /以此题校准全班/ });
     expect(calSelfBtn).not.toBeDisabled();
+    fireEvent.click(calSelfBtn);
+    const subCalDialog = await screen.findByRole('dialog');
+    expect(within(subCalDialog).getByText(/不覆盖已人工确认答卷/)).toBeInTheDocument();
+    fireEvent.click(within(subCalDialog).getByRole('checkbox', { name: /同时重批其他已人工改判/ }));
+    expect(within(subCalDialog).queryByText(/不覆盖已人工确认答卷/)).not.toBeInTheDocument();
+    expect(await within(subCalDialog).findByText(/含 2 份其他已人工改判成绩将被重批覆盖/)).toBeInTheDocument();
+    fireEvent.click(within(subCalDialog).getByRole('button', { name: '取消' }));
     const scoreInput = screen.getByLabelText('第 19 题得分');
     fireEvent.change(scoreInput, { target: { value: '4' } });
     expect(calSelfBtn).toBeDisabled();

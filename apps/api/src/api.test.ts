@@ -2928,4 +2928,29 @@ it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive
   expect(hasLoneSurrogate(savedEx.comment)).toBe(false);
   expect(hasLoneSurrogate(savedEx.studentAnswerLatex)).toBe(false);
   expect(hasLoneSurrogate(savedEx.studentSteps[0])).toBe(false);
+
+  // 5. GET /batches/:id/stats 区分可作判例数 overriddenCount 与勾选覆盖时会被重批的全部人工成绩数 overriddenTargetCount（含 needs_review）
+  const s3 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '答卷3', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s3.id))!, status: 'done', pageCount: 1 });
+  await db.put('questionResults', {
+    id: 'qr-overridden-review',
+    submissionId: s3.id,
+    orderIndex: 0,
+    questionNo: '15',
+    page: 1,
+    pages: [1],
+    verdict: 'review',
+    score: 3,
+    maxScore: 6,
+    status: 'needs_review',
+    comment: '人工改分但仍待复核',
+    teacherOverridden: true,
+    updatedAt: at,
+  });
+  const statsDist = (await request('GET', `/batches/${b1.id}/stats`)).json();
+  const q15Stat = statsDist.find((x: { questionNo: string }) => x.questionNo === '15');
+  expect(q15Stat).toMatchObject({
+    overriddenCount: 1,
+    overriddenTargetCount: 2,
+  });
 });

@@ -156,6 +156,7 @@ export interface WorkflowDeps {
   embed?: typeof embedText;
   solveLeaseMs?: number;
   solveWaitTimeoutMs?: number;
+  solveHeartbeatIntervalMs?: number;
 }
 export class ModelConfigurationError extends Error {
   constructor() {
@@ -430,13 +431,13 @@ export class Workflow {
   private get solveWaitTimeoutMs() {
     return Math.max(this.deps.solveWaitTimeoutMs ?? SOLVE_WAIT_TIMEOUT_MS, this.solveLeaseMs);
   }
+  private get solveHeartbeatIntervalMs() {
+    return this.deps.solveHeartbeatIntervalMs ?? SOLVE_HEARTBEAT_INTERVAL_MS;
+  }
   private async waitForDraftStandard(batchId: string, initialToken: string | null): Promise<Batch | null> {
     const { db, events } = this.deps;
-    const startMs = Date.now();
-    let deadlineAt = startMs + this.solveWaitTimeoutMs;
-    const hardDeadlineAt = startMs + this.solveWaitTimeoutMs * 3;
+    const initialDeadlineAt = Date.now() + this.solveWaitTimeoutMs;
     let watchedToken = initialToken;
-    let lastLeaseStartedAt: string | null = null;
     let wakeResolve: (() => void) | null = null;
     let unsub: (() => void) | null = null;
     try {
@@ -452,7 +453,8 @@ export class Workflow {
     }
     try {
       let delayMs = 200;
-      while (Date.now() < deadlineAt) {
+      for (;;) {
+        const nowMs = Date.now();
         const live = await db.get('batches', batchId);
         if (!live) return null;
         if (live.paperId || !needsSolveBeforeGrade(live)) return live;
@@ -461,17 +463,16 @@ export class Workflow {
         if (ds?.status === 'failed') {
           throw new Error(`批次共享标准定锚失败：${ds.error || '请检查模型配置后重试'}`);
         }
-        if (!isSolveLeaseActive(ds, Date.now(), this.solveLeaseMs)) return live;
-        if (ds?.solvingStartedAt) {
-          if (lastLeaseStartedAt !== null && ds.solvingStartedAt !== lastLeaseStartedAt) {
-            deadlineAt = Math.min(hardDeadlineAt, Date.now() + this.solveWaitTimeoutMs);
-          }
-          lastLeaseStartedAt = ds.solvingStartedAt;
-        }
+        if (!isSolveLeaseActive(ds, nowMs, this.solveLeaseMs)) return live;
         if (ds?.solvingToken && ds.solvingToken !== watchedToken) {
           watchedToken = ds.solvingToken;
         }
-        const remaining = deadlineAt - Date.now();
+        // 以持有者最后一次有效续租时间推进超时窗口，避免长时活跃求解误触固定上限
+        const lastRenewalMs = ds?.solvingStartedAt ? Date.parse(ds.solvingStartedAt) : Number.NaN;
+        const effectiveDeadlineAt = Number.isFinite(lastRenewalMs)
+          ? Math.max(initialDeadlineAt, lastRenewalMs + this.solveWaitTimeoutMs)
+          : initialDeadlineAt;
+        const remaining = effectiveDeadlineAt - nowMs;
         if (remaining <= 0) break;
         const sleepMs = Math.min(delayMs, remaining);
         await new Promise<void>((resolve) => {
@@ -502,13 +503,13 @@ export class Workflow {
     const { db, py, storage } = this.deps;
     const batch = await db.get('batches', batchId);
     if (!batch || batch.paperId) return 'superseded';
-    let lastHeartbeatMs = Date.now();
-    const renewLeaseIfNeeded = async () => {
-      const nowMs = Date.now();
-      if (nowMs - lastHeartbeatMs < SOLVE_HEARTBEAT_INTERVAL_MS) return;
-      lastHeartbeatMs = nowMs;
-      await db
+    let heartbeatStopped = false;
+    let inFlightRenew: Promise<void> | null = null;
+    const renewLease = () => {
+      if (heartbeatStopped || inFlightRenew) return inFlightRenew ?? Promise.resolve();
+      const task = db
         .transaction(async (tx) => {
+          if (heartbeatStopped) return;
           const live = await tx.lock('batches', batchId);
           if (!live || live.draftStandard?.status !== 'solving' || live.draftStandard.solvingToken !== token) {
             return;
@@ -523,7 +524,24 @@ export class Workflow {
             },
           });
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (inFlightRenew === task) inFlightRenew = null;
+        });
+      inFlightRenew = task;
+      return task;
+    };
+    const heartbeatTimer =
+      this.solveHeartbeatIntervalMs > 0
+        ? setInterval(() => {
+            void renewLease();
+          }, this.solveHeartbeatIntervalMs)
+        : null;
+    heartbeatTimer?.unref?.();
+    const stopHeartbeat = async () => {
+      heartbeatStopped = true;
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (inFlightRenew) await inFlightRenew;
     };
     try {
       let pages: PageImage[];
@@ -553,31 +571,40 @@ export class Workflow {
         pages = loaded;
         readPage = (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s);
       } else {
-        // 内存渲染：同时保留 full 供 crop_and_zoom 高清裁切，并严格执行 128MB 总字节预算
-        const modelPages: PageImage[] = [];
+        // 内存渲染：默认保留 full 供 highRes/crop_and_zoom；高清总字节超 128MB 时释放高清图并整卷平滑降级为 preview，仅当 preview 亦超限时报错
+        const previewPages: PageImage[] = [];
         const fullMap = new Map<number, string>();
-        let modelBytes = 0;
+        let previewBytes = 0;
         let fullBytes = 0;
+        let fullBudgetExceeded = false;
         for (const file of sub.sourceFiles) {
           const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
           for (const img of rendered.pages) {
-            const page = modelPages.length + 1;
-            const chosen = batch.highRes ? img.full || img.preview : img.preview;
-            const zoomRaw = img.full || img.preview;
-            modelBytes += chosen.length;
-            fullBytes += zoomRaw.length;
-            if (page > 200 || modelBytes > SOLVE_DOC_MAX_BYTES) throw new Error('原卷超出渲染预算');
-            modelPages.push({ page, data: chosen });
-            if (fullBytes <= SOLVE_DOC_MAX_BYTES) {
-              fullMap.set(page, zoomRaw);
-            } else {
-              fullMap.set(page, chosen);
+            const page = previewPages.length + 1;
+            const prevData = img.preview;
+            previewBytes += prevData.length;
+            if (page > 200 || previewBytes > SOLVE_DOC_MAX_BYTES) throw new Error('原卷超出渲染预算');
+            previewPages.push({ page, data: prevData });
+            if (!fullBudgetExceeded) {
+              const zoomRaw = img.full || prevData;
+              if (fullBytes + zoomRaw.length <= SOLVE_DOC_MAX_BYTES) {
+                fullBytes += zoomRaw.length;
+                fullMap.set(page, zoomRaw);
+              } else {
+                fullBudgetExceeded = true;
+                fullMap.clear();
+                fullBytes = 0;
+              }
             }
           }
         }
-        pages = modelPages;
+        const previewMap = new Map(previewPages.map((p) => [p.page, p.data]));
+        pages =
+          batch.highRes && !fullBudgetExceeded
+            ? previewPages.map((p) => ({ page: p.page, data: fullMap.get(p.page) ?? p.data }))
+            : previewPages;
         readPage = async (n) => {
-          const b64 = fullMap.get(n);
+          const b64 = fullMap.get(n) ?? previewMap.get(n);
           if (!b64) throw new Error(`原卷第 ${n} 页图片不存在`);
           return Buffer.from(b64, 'base64');
         };
@@ -593,11 +620,11 @@ export class Workflow {
         highRes: batch.highRes,
         tools: { py, readPage },
         progress: async (text) => {
-          await renewLeaseIfNeeded();
           await this.batchDraftEvent(batchId, 'solving', text);
           await progressSink?.(text);
         },
       });
+      await stopHeartbeat();
       const finalized = await db.transaction(async (tx) => {
         const live = await tx.lock('batches', batchId);
         if (!live || live.paperId || live.draftStandard?.solvingToken !== token) return false;
@@ -624,6 +651,7 @@ export class Workflow {
       }
       return 'superseded';
     } catch (e) {
+      await stopHeartbeat();
       const safeErr = sanitizeStoredError(message(e));
       const markedFailed = await db.transaction(async (tx) => {
         const live = await tx.lock('batches', batchId);
@@ -644,8 +672,12 @@ export class Workflow {
       });
       if (markedFailed) {
         await this.batchDraftEvent(batchId, 'failed', '批次共享标准定锚失败');
+        throw new Error(safeErr);
       }
-      throw e;
+      // 已失去 solvingToken 时绝不抛出旧轮次错误打死当前答卷，交由调用方按最新状态等待或判定
+      return 'superseded';
+    } finally {
+      await stopHeartbeat();
     }
   }
   private async ensureDraftStandardForGrade(
@@ -691,16 +723,20 @@ export class Workflow {
       if (decision.action === 'solve') {
         await this.batchDraftEvent(initialBatch.id, 'solving', '正在独立求解生成批次共享标准');
         await this.submissionState(sub.id, { progressText: '正在独立求解生成批次共享标准' });
-        const outcome = await this.executeSolveAnchor(initialBatch.id, sub, decision.token, pages, (text) =>
+        await this.executeSolveAnchor(initialBatch.id, sub, decision.token, pages, (text) =>
           this.submissionState(sub.id, { progressText: text }).then(() => undefined),
         );
         const latest = (await db.get('batches', initialBatch.id)) ?? initialBatch;
-        if (outcome === 'written' || latest.paperId || !needsSolveBeforeGrade(latest)) {
+        // 放行一律复核最新批次状态：若写入后恰被教师清空/重新定锚，或求解期间已失去 token，均绝不按空标准偷跑批改
+        if (
+          latest.paperId ||
+          !needsSolveBeforeGrade(latest) ||
+          (latest.draftStandard?.status === 'ready' && latest.draftStandard.questions.length > 0)
+        ) {
           return latest;
         }
-        // 若求解耗时超过租约并已被新轮次接管（outcome === 'superseded'），绝不按空标准偷跑批改，而是重进循环等待接管方完成
-        if (latest.draftStandard?.status === 'ready' && latest.draftStandard.questions.length > 0) {
-          return latest;
+        if (latest.draftStandard?.status === 'failed') {
+          throw new Error(`批次共享标准定锚失败：${latest.draftStandard.error || '请检查模型配置后重试'}`);
         }
         continue;
       }
@@ -763,17 +799,21 @@ export class Workflow {
     await this.executeSolveAnchor(batch.id, sub, activeToken);
   }
   async submissionState(id: string, patch: Partial<Submission>) {
+    const safePatch =
+      typeof patch.error === 'string' ? { ...patch, error: sanitizeStoredError(patch.error) } : patch;
     const saved = await this.deps.db.transaction(async (tx) => {
       const s = await tx.lock('submissions', id);
-      if (s) return tx.put('submissions', { ...s, ...patch, updatedAt: now() });
+      if (s) return tx.put('submissions', { ...s, ...safePatch, updatedAt: now() });
     });
     if (saved) await this.subEvent(saved);
     return saved;
   }
   async paperState(id: string, patch: Partial<Paper>) {
+    const safePatch =
+      typeof patch.error === 'string' ? { ...patch, error: sanitizeStoredError(patch.error) } : patch;
     const saved = await this.deps.db.transaction(async (tx) => {
       const p = await tx.lock('papers', id);
-      if (p) return tx.put('papers', { ...p, ...patch, updatedAt: now() });
+      if (p) return tx.put('papers', { ...p, ...safePatch, updatedAt: now() });
     });
     if (saved) await this.paperEvent(saved);
     return saved;
@@ -1100,4 +1140,6 @@ export class Workflow {
   }
 }
 const message = (e: unknown) =>
-  e instanceof Error && !('issues' in e) ? e.message.slice(0, 400) : '模型或文档格式无效';
+  e instanceof Error && !('issues' in e)
+    ? sanitizeStoredError(e.message).slice(0, 400)
+    : '模型或文档格式无效';

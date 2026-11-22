@@ -2305,4 +2305,71 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
   expect(piiPrompt).toContain('r-1');
   expect(piiPrompt).toContain('sin(x)');
   expect(piiPrompt).toContain('x=12');
+
+  // 7. 短英文标签（Li / Ang）精准脱敏：命中 Li同学 / Ang同学，同时绝不误伤 \lim / \angle ABC / triangle
+  const shortPiiPrompt = composeGradingPrompt({
+    only: '19',
+    expectedMaxScore: 10,
+    calibrationExamples: [
+      {
+        sourceResultId: 'qr-short-1',
+        studentLabel: 'Li',
+        score: 8,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: '$\\lim_{x\\to 0} x = 0$',
+        studentSteps: ['Li的解答'],
+        stepScores: [],
+        stepScoresOverridden: false,
+        errorTag: 'other',
+        comment: 'Li同学过程略简',
+      },
+      {
+        sourceResultId: 'qr-short-2',
+        studentLabel: 'Ang',
+        score: 7,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: '$\\angle ABC = 60^\\circ$ in triangle',
+        studentSteps: [],
+        stepScores: [],
+        stepScoresOverridden: false,
+        errorTag: 'other',
+        comment: 'Ang同学漏证相似，参考 \\angle ABC',
+      },
+    ],
+  });
+  expect(shortPiiPrompt).not.toContain('Li同学');
+  expect(shortPiiPrompt).not.toContain('Li的解答');
+  expect(shortPiiPrompt).not.toContain('Ang同学');
+  expect(shortPiiPrompt).toContain('\\\\lim_{x\\\\to 0}');
+  expect(shortPiiPrompt).toContain('\\\\angle ABC');
+  expect(shortPiiPrompt).toContain('triangle');
+
+  // 8. 跨窗归并区分“模型未给 maxScore”与“明确给 5 分”：首窗填空缺 maxScore、后窗明确给 10 分 -> 归并结果必须为 10 分
+  let scoreWin = 0;
+  const scoreMerged = await solveBeforeGrade({
+    pages: pages(10),
+    ask: async () => {
+      scoreWin += 1;
+      if (scoreWin === 1) {
+        return {
+          questions: [
+            { no: '12', kind: 'fill', stemLatex: '填空12', answerLatex: '3' },
+            { no: '13', kind: 'fill', maxScore: 5, stemLatex: '填空13', answerLatex: '4' },
+            { no: '14', kind: 'fill', stemLatex: '填空14', answerLatex: '5' },
+          ],
+        };
+      }
+      return {
+        questions: [
+          { no: '12', kind: 'fill', maxScore: 10, stemLatex: '填空12', answerLatex: '3' },
+          { no: '13', kind: 'fill', stemLatex: '填空13', answerLatex: '4' },
+        ],
+      };
+    },
+  });
+  expect(scoreMerged.questions.find((q) => q.no === '12')?.maxScore).toBe(10);
+  expect(scoreMerged.questions.find((q) => q.no === '13')?.maxScore).toBe(5);
+  expect(scoreMerged.questions.find((q) => q.no === '14')?.maxScore).toBe(5);
 });

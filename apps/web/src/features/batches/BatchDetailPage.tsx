@@ -2886,11 +2886,17 @@ export function BatchDetailPage() {
             </div>
 
             {(() => {
-              const nonOverridden = calibrateTarget.calibratableCount ?? 0;
-              const otherOverridden = Math.max(
-                0,
-                (calibrateTarget.overriddenCount ?? 0) - calibrateExampleIds.length,
+              const targetNorm = normalizeQuestionNo(calibrateTarget.questionNo);
+              const matchedRows = (statsQuery.data ?? []).filter(
+                (r) => normalizeQuestionNo(r.questionNo) === targetNorm,
               );
+              const sourceRows = matchedRows.length > 0 ? matchedRows : [calibrateTarget];
+              const nonOverridden = sourceRows.reduce((acc, r) => acc + (r.calibratableCount ?? 0), 0);
+              const overriddenTargets = sourceRows.reduce(
+                (acc, r) => acc + (r.overriddenTargetCount ?? r.overriddenCount ?? 0),
+                0,
+              );
+              const otherOverridden = Math.max(0, overriddenTargets - calibrateExampleIds.length);
               const totalTargets = calibrateIncludeOverridden
                 ? nonOverridden + otherOverridden
                 : nonOverridden;
@@ -2899,7 +2905,9 @@ export function BatchDetailPage() {
                   当前预计重批其余答卷：约 <strong className="text-[var(--ink-primary)]">{totalTargets}</strong> 份
                   {calibrateIncludeOverridden && otherOverridden > 0
                     ? `（含 ${otherOverridden} 份其他已人工改判成绩将被重批覆盖；所选 ${calibrateExampleIds.length} 条判例本身不会被覆盖）`
-                    : '（已选判例及其他人工改判答卷不会被覆盖）'}
+                    : calibrateIncludeOverridden
+                      ? `（所选 ${calibrateExampleIds.length} 条判例本身不会被覆盖）`
+                      : '（已选判例及其他人工改判答卷不会被覆盖）'}
                   。
                 </p>
               );

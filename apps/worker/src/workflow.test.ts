@@ -1646,3 +1646,195 @@ it('PR #3C review fixes: superseded solver re-waits instead of empty-standard gr
     promoteBatchPaper(dbP, wfP.deps.storage, (await dbP.get('batches', 'b-prio'))!, undefined, '重复固化', '', true),
   ).rejects.toBeInstanceOf(Conflict);
 });
+
+it('PR #3C round-2 fixes: timer heartbeat keeps waiter alive past 3x timeout, superseded error recovers instead of failing A, post-write clear re-loops, and unrendered highRes >128MB downgrades to preview', async () => {
+  // 1. 定时续租 + 依据最后有效续租推进等待窗：持有者静默（零 progress 回调）耗时 420ms > 3.5x waitTimeout(120ms)，定时每 30ms 续租，等待卷绝不提前超时
+  let hbSolveCalls = 0;
+  let hbStarted!: () => void;
+  const hbSolveStarted = new Promise<void>((r) => {
+    hbStarted = r;
+  });
+  const hbGradeSystems: string[] = [];
+  const fxHb = await fixture(async (req) => {
+    if (req.system.includes('独立求解原则')) {
+      hbSolveCalls += 1;
+      hbStarted();
+      await new Promise((r) => setTimeout(r, 420));
+      return {
+        questions: [{ no: '1', kind: 'fill', maxScore: 5, stemLatex: '静默长求解题', answerLatex: 'HB_OK', rubric: [] }],
+      };
+    }
+    hbGradeSystems.push(req.system);
+    return {
+      results: [{ question_no: '1', page: 1, pages: [1], verdict: 'correct', score: 5, max_score: 5, student_answer_latex: 'HB_OK', comment: 'ok' }],
+    };
+  });
+  const wfHb = new Workflow({
+    ...fxHb.wf.deps,
+    solveLeaseMs: 120,
+    solveWaitTimeoutMs: 120,
+    solveHeartbeatIntervalMs: 30,
+  });
+  await fxHb.db.put('batches', { id: 'b-hb', ownerId: 'owner', title: '心跳测试', solveBeforeGrade: true, createdAt: fxHb.at });
+  await fxHb.db.put('submissions', { id: 's-hb-1', batchId: 'b-hb', label: 'A', sourceFiles: [file], createdAt: fxHb.at, updatedAt: fxHb.at });
+  await fxHb.db.put('submissions', { id: 's-hb-2', batchId: 'b-hb', label: 'B', sourceFiles: [file], createdAt: fxHb.at, updatedAt: fxHb.at });
+  const hbP1 = wfHb.run({ type: 'grade_submission', id: 's-hb-1' });
+  await hbSolveStarted;
+  const hbP2 = wfHb.run({ type: 'grade_submission', id: 's-hb-2' });
+  await Promise.all([hbP1, hbP2]);
+  expect(hbSolveCalls).toBe(1);
+  expect(hbGradeSystems).toHaveLength(2);
+  expect(hbGradeSystems.every((s) => s.includes('HB_OK'))).toBe(true);
+
+  // 2. 失去 token 后旧求解抛错（如超时）返回 superseded 而非打死 A；且 A 写完 ready 后若恰被教师清空，放行前复查最新批次不偷跑空标准
+  let errAttempt = 0;
+  let releaseErrA!: () => void;
+  const gateErrA = new Promise<void>((r) => {
+    releaseErrA = r;
+  });
+  let startedErrA!: () => void;
+  const errAStarted = new Promise<void>((r) => {
+    startedErrA = r;
+  });
+  let releaseErrB!: () => void;
+  const gateErrB = new Promise<void>((r) => {
+    releaseErrB = r;
+  });
+  let startedErrB!: () => void;
+  const errBStarted = new Promise<void>((r) => {
+    startedErrB = r;
+  });
+  const errGradeSystems: string[] = [];
+  const fxErr = await fixture(async (req) => {
+    if (req.system.includes('独立求解原则')) {
+      errAttempt += 1;
+      if (errAttempt === 1) {
+        startedErrA();
+        await gateErrA;
+        throw new Error('旧A模型超时');
+      }
+      startedErrB();
+      await gateErrB;
+      return {
+        questions: [{ no: '1', kind: 'fill', maxScore: 5, stemLatex: '接管B标准', answerLatex: 'TAKEOVER_B', rubric: [] }],
+      };
+    }
+    errGradeSystems.push(req.system);
+    return {
+      results: [{ question_no: '1', page: 1, pages: [1], verdict: 'correct', score: 5, max_score: 5, student_answer_latex: 'TAKEOVER_B', comment: 'ok' }],
+    };
+  });
+  const wfErr = new Workflow({
+    ...fxErr.wf.deps,
+    solveLeaseMs: 60,
+    solveWaitTimeoutMs: 2000,
+    solveHeartbeatIntervalMs: 0,
+  });
+  await fxErr.db.put('batches', { id: 'b-sup-err', ownerId: 'owner', title: '失权抛错', solveBeforeGrade: true, createdAt: fxErr.at });
+  await fxErr.db.put('submissions', { id: 's-se-a', batchId: 'b-sup-err', label: 'A', sourceFiles: [file], createdAt: fxErr.at, updatedAt: fxErr.at });
+  await fxErr.db.put('submissions', { id: 's-se-b', batchId: 'b-sup-err', label: 'B', sourceFiles: [file], createdAt: fxErr.at, updatedAt: fxErr.at });
+  const seRunA = wfErr.run({ type: 'grade_submission', id: 's-se-a' });
+  await errAStarted;
+  await new Promise((r) => setTimeout(r, 85));
+  const seRunB = wfErr.run({ type: 'grade_submission', id: 's-se-b' });
+  await errBStarted;
+  // 此时 B 已持有新 token，释放 A 让 A 抛出旧错：A 必须被识别为 superseded，等待 B 并用 TAKEOVER_B 完成，不得失败
+  releaseErrA();
+  await new Promise((r) => setTimeout(r, 30));
+  releaseErrB();
+  await Promise.all([seRunA, seRunB]);
+  expect((await fxErr.db.get('submissions', 's-se-a'))?.status).toBe('done');
+  expect((await fxErr.db.get('submissions', 's-se-b'))?.status).toBe('done');
+  expect(errGradeSystems).toHaveLength(2);
+  expect(errGradeSystems.every((s) => s.includes('TAKEOVER_B'))).toBe(true);
+
+  // 2b. A 刚写完 ready 后教师恰好清空草稿标准：放行前复查最新批次，绝不按空标准偷跑批改，而是重进定锚循环
+  let clearSolveCount = 0;
+  let clearedOnce = false;
+  const clearGradeSystems: string[] = [];
+  const fxClear = await fixture(async (req) => {
+    if (req.system.includes('独立求解原则')) {
+      clearSolveCount += 1;
+      return {
+        questions: [
+          { no: '1', kind: 'fill', maxScore: 5, stemLatex: `第${clearSolveCount}轮标准`, answerLatex: `ANS_${clearSolveCount}`, rubric: [] },
+        ],
+      };
+    }
+    clearGradeSystems.push(req.system);
+    return {
+      results: [{ question_no: '1', page: 1, pages: [1], verdict: 'correct', score: 5, max_score: 5, student_answer_latex: 'ANS_2', comment: 'ok' }],
+    };
+  });
+  const origPub = fxClear.wf.deps.events.publish.bind(fxClear.wf.deps.events);
+  fxClear.wf.deps.events.publish = async (ev) => {
+    if (ev.type === 'batch_draft' && ev.status === 'ready' && !clearedOnce) {
+      clearedOnce = true;
+      const cur = (await fxClear.db.get('batches', 'b-clear-race'))!;
+      await fxClear.db.put('batches', { ...cur, draftStandard: null });
+    }
+    await origPub(ev);
+  };
+  await fxClear.db.put('batches', { id: 'b-clear-race', ownerId: 'owner', title: '写后清空竞态', solveBeforeGrade: true, createdAt: fxClear.at });
+  await fxClear.db.put('submissions', { id: 's-cr-1', batchId: 'b-clear-race', label: 'A', sourceFiles: [file], createdAt: fxClear.at, updatedAt: fxClear.at });
+  await fxClear.wf.run({ type: 'grade_submission', id: 's-cr-1' });
+  expect(clearSolveCount).toBe(2);
+  expect(clearGradeSystems).toHaveLength(1);
+  expect(clearGradeSystems[0]).toContain('ANS_2');
+
+  // 3. pageCount === 0 内存渲染：17 页高清总计 136MB > 128MB、预览仅 17KB，必须自动释放高清图降级 preview 成功完成
+  let memSolvePages = 0;
+  const fxMem = await fixture(async (req) => {
+    if (req.system.includes('独立求解原则')) {
+      memSolvePages += req.pages.length;
+      return {
+        questions: [{ no: '1', kind: 'fill', maxScore: 5, stemLatex: '17页降级题', answerLatex: 'MEM_OK', rubric: [] }],
+      };
+    }
+    return { results: [] };
+  });
+  const bigFull = 'F'.repeat(8_000_000);
+  const tinyPrev = Buffer.from('p').toString('base64').padEnd(1000, 'A');
+  vi.spyOn(fxMem.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 17,
+    pages: Array.from({ length: 17 }, (_, i) => ({
+      page: i + 1,
+      width: 1000,
+      height: 1400,
+      rotation: 0,
+      matrix: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number],
+      preview: tinyPrev,
+      full: bigFull,
+    })),
+  });
+  await fxMem.db.put('batches', {
+    id: 'b-mem-down',
+    ownerId: 'owner',
+    title: '未缓存高清降级',
+    highRes: true,
+    solveBeforeGrade: true,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: 's-mem-0',
+      solvingToken: 'tok-mem',
+      solvingOwner: 'job',
+      solvingStartedAt: fxMem.at,
+      updatedAt: fxMem.at,
+      questions: [],
+    },
+    createdAt: fxMem.at,
+  });
+  await fxMem.db.put('submissions', {
+    id: 's-mem-0',
+    batchId: 'b-mem-down',
+    label: '17页卷',
+    sourceFiles: [file],
+    status: 'queued',
+    pageCount: 0,
+    createdAt: fxMem.at,
+    updatedAt: fxMem.at,
+  });
+  await fxMem.wf.run({ type: 'solve_anchor', id: 'b-mem-down', submissionId: 's-mem-0', token: 'tok-mem' });
+  expect(memSolvePages).toBeGreaterThanOrEqual(17);
+  expect((await fxMem.db.get('batches', 'b-mem-down'))?.draftStandard?.status).toBe('ready');
+});

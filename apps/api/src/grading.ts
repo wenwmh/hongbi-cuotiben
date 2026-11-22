@@ -420,6 +420,7 @@ export function gradingRoutes(ctx: Context) {
       errorTagCounts: Partial<Record<ErrorTag, number>>;
       stepBuckets: Map<string, { step: string; scoreSum: number; maxScoreSum: number; count: number }>;
       overriddenCount: number;
+      overriddenTargetCount: number;
       calibratableCount: number;
       samples: Array<{
         resultId: string;
@@ -450,14 +451,20 @@ export function gradingRoutes(ctx: Context) {
           errorTagCounts: {},
           stepBuckets: new Map(),
           overriddenCount: 0,
+          overriddenTargetCount: 0,
           calibratableCount: 0,
           samples: [],
         };
         v.count++;
         v.maxSum += r.maxScore;
-        if (r.teacherOverridden && r.status === 'ok' && r.score !== null) {
-          v.overriddenCount++;
-        } else if (!r.teacherOverridden && r.status !== 'regrading') {
+        if (r.teacherOverridden) {
+          if (r.status === 'ok' && r.score !== null) {
+            v.overriddenCount++;
+          }
+          if (r.status !== 'regrading') {
+            v.overriddenTargetCount++;
+          }
+        } else if (r.status !== 'regrading') {
           v.calibratableCount++;
         }
         if (r.score !== null) {
@@ -509,6 +516,7 @@ export function gradingRoutes(ctx: Context) {
         errorRate: v.wrong / v.count,
         errorTagCounts: v.errorTagCounts,
         overriddenCount: v.overriddenCount,
+        overriddenTargetCount: v.overriddenTargetCount,
         calibratableCount: v.calibratableCount,
         stepStats: [...v.stepBuckets.values()].map((st) => ({
           step: st.step,

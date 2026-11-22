@@ -146,6 +146,16 @@ const NON_PII_CJK_WORDS = new Set([
 ]);
 
 const NON_PII_ASCII_WORDS = new Set([
+  'ln',
+  'lg',
+  'pi',
+  'dx',
+  'dy',
+  'dz',
+  'dt',
+  'du',
+  'dv',
+  'dr',
   'sin',
   'cos',
   'tan',
@@ -194,6 +204,7 @@ const NON_PII_ASCII_WORDS = new Set([
   'lambda',
   'sigma',
   'omega',
+  'angle',
   'pdf',
   'png',
   'jpg',
@@ -216,11 +227,11 @@ function isSafePiiToken(token: string, strictSegment: boolean): boolean {
   const t = token.trim();
   if (t.length < 2) return false;
   if (/^\d{1,5}$/.test(t)) return false;
-  if (/^[a-zA-Z]{1,2}$/.test(t)) return false;
+  if (/^[a-zA-Z]$/.test(t)) return false;
   if (NON_PII_CJK_WORDS.has(t) || NON_PII_ASCII_WORDS.has(t.toLowerCase())) return false;
   if (!strictSegment) return true;
   if (/\p{Script=Han}{2,}/u.test(t)) return true;
-  if (/[a-zA-Z]{3,}/.test(t)) return true;
+  if (/^[A-Za-z][A-Za-z'.]{1,}$/.test(t)) return true;
   if (/\d{6,}/.test(t)) return true;
   return false;
 }
@@ -244,10 +255,28 @@ function extractCalibrationPiiTokens(examples: readonly CalibrationExample[]): s
   return [...tokens].sort((a, b) => b.length - a.length);
 }
 
+function buildPiiRegex(token: string): RegExp {
+  const escaped = escapeRegexLiteral(token);
+  const first = token[0] ?? '';
+  const last = token[token.length - 1] ?? '';
+  // 拉丁/数字边界使用负向前瞻/后顾并排除反斜杠前缀，防止误伤 \angle、\lim、triangle 等 LaTeX 命令或英文词，同时准确命中 Li同学 / Ang同学
+  const leftBoundary = /[A-Za-z]/.test(first)
+    ? '(?<![A-Za-z\\\\])'
+    : /\d/.test(first)
+      ? '(?<![A-Za-z0-9\\\\])'
+      : '';
+  const rightBoundary = /[A-Za-z]/.test(last)
+    ? '(?![A-Za-z])'
+    : /\d/.test(last)
+      ? '(?![A-Za-z0-9])'
+      : '';
+  return new RegExp(`${leftBoundary}${escaped}${rightBoundary}`, 'giu');
+}
+
 function redactCalibrationPii(text: string, tokens: readonly string[]): string {
   let out = text;
   for (const token of tokens) {
-    out = out.replace(new RegExp(escapeRegexLiteral(token), 'giu'), '[已脱敏]');
+    out = out.replace(buildPiiRegex(token), '[已脱敏]');
   }
   return out;
 }

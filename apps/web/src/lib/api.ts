@@ -147,6 +147,7 @@ export interface BatchQuestionStat {
   errorRate: number;
   errorTagCounts?: Partial<Record<ErrorTag, number>>;
   overriddenCount?: number;
+  overriddenTargetCount?: number;
   calibratableCount?: number;
   stepStats?: BatchQuestionStepStat[];
   samples?: BatchQuestionStatSample[];

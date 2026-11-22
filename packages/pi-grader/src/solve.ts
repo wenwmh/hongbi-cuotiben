@@ -34,8 +34,8 @@ const solvedRubricItemSchema = z.object({
 
 const solvedQuestionSchema = z.object({
   no: questionNo,
-  kind: z.enum(['choice', 'boolean', 'fill', 'written']).optional().default('written'),
-  maxScore: z.number().finite().nonnegative().max(100000).optional().default(5),
+  kind: z.enum(['choice', 'boolean', 'fill', 'written']).optional(),
+  maxScore: z.number().finite().nonnegative().max(100000).optional(),
   stemLatex: z.string().max(100000).optional().default(''),
   answerLatex: z.string().max(100000).optional().default(''),
   analysisLatex: z.string().max(100000).optional().default(''),
@@ -54,7 +54,7 @@ const solvedWindowSchema = z
         Math.round(
           validRubric.reduce((acc, r) => acc + Math.round(r.points * 100) / 100, 0) * 100,
         ) / 100;
-      const max = Math.round(q.maxScore * 100) / 100;
+      const max = Math.round((q.maxScore ?? 5) * 100) / 100;
       if (Math.abs(sum - max) > 0.01) {
         ctx.addIssue({
           code: 'custom',
@@ -99,7 +99,19 @@ export function composeSolveAnchorPrompt(input: ComposeSolveAnchorPromptInput = 
   return finalizeAgentSystemPrompt(sections.join('\n\n'));
 }
 
-function normalizeSolvedQuestion(raw: z.output<typeof solvedQuestionSchema>): DraftStandardQuestion {
+interface SolvedQuestionCandidate {
+  no: string;
+  kind: DraftStandardQuestion['kind'];
+  hasExplicitKind: boolean;
+  /** null 表示模型本窗未给出 maxScore，跨窗归并完成后再落默认值 5 */
+  maxScore: number | null;
+  stemLatex: string;
+  answerLatex: string;
+  analysisLatex: string;
+  rubric: DraftStandardQuestion['rubric'];
+}
+
+function normalizeSolvedCandidate(raw: z.output<typeof solvedQuestionSchema>): SolvedQuestionCandidate {
   const cleanRubricRaw = raw.rubric
     .map((item) => ({
       id: item.id?.trim(),
@@ -115,28 +127,41 @@ function normalizeSolvedQuestion(raw: z.output<typeof solvedQuestionSchema>): Dr
     points: item.points,
     rule: item.rule,
   }));
-  return draftStandardQuestion.parse({
+  const explicitMax =
+    raw.maxScore !== undefined ? Math.round(raw.maxScore * 100) / 100 : null;
+  // 先行按 draftStandardQuestion 校验清洗字段（缺失 maxScore 临时用 5 占位，但不丢失 null 标记）
+  const validated = draftStandardQuestion.parse({
     no: stripNul(raw.no).trim(),
-    kind: raw.kind,
-    maxScore: Math.round(raw.maxScore * 100) / 100,
+    kind: raw.kind ?? 'written',
+    maxScore: explicitMax ?? 5,
     stemLatex: stripNul(raw.stemLatex).trim(),
     answerLatex: stripNul(raw.answerLatex).trim(),
     analysisLatex: stripNul(raw.analysisLatex).trim(),
     rubric,
   });
+  return {
+    no: validated.no,
+    kind: validated.kind,
+    hasExplicitKind: raw.kind !== undefined,
+    maxScore: explicitMax,
+    stemLatex: validated.stemLatex,
+    answerLatex: validated.answerLatex,
+    analysisLatex: validated.analysisLatex,
+    rubric: validated.rubric,
+  };
 }
 
-function rubricPointsMatchMax(q: DraftStandardQuestion): boolean {
-  if (!q.rubric.length) return false;
+function rubricPointsMatchMax(q: SolvedQuestionCandidate): boolean {
+  if (!q.rubric.length || q.maxScore === null) return false;
   const sum = Math.round(q.rubric.reduce((acc, r) => acc + r.points, 0) * 100) / 100;
   return Math.abs(sum - q.maxScore) <= 0.01;
 }
 
-/** 跨窗同题按字段归并：绝不让后窗空字段抹掉首窗已求出的答案、题干、解析或合法采分点 */
+/** 跨窗同题按字段归并：区分“未给满分”与“明确给 5 分”，绝不让后窗空字段抹掉首窗已求出的答案、题干、解析或合法采分点 */
 function mergeSolvedQuestions(
-  existing: DraftStandardQuestion,
-  incoming: DraftStandardQuestion,
-): DraftStandardQuestion {
+  existing: SolvedQuestionCandidate,
+  incoming: SolvedQuestionCandidate,
+): SolvedQuestionCandidate {
   const existingValidRubric = rubricPointsMatchMax(existing);
   const incomingValidRubric = rubricPointsMatchMax(incoming);
   let chosenMaxScore = existing.maxScore;
@@ -145,9 +170,17 @@ function mergeSolvedQuestions(
     chosenMaxScore = incoming.maxScore;
     chosenRubric = incoming.rubric;
   } else if (!existingValidRubric && incoming.rubric.length > existing.rubric.length) {
-    chosenMaxScore = incoming.maxScore;
+    chosenMaxScore = incoming.maxScore ?? existing.maxScore;
     chosenRubric = incoming.rubric;
-  } else if (!existing.rubric.length && !incoming.rubric.length && incoming.maxScore > 0 && existing.maxScore === 0) {
+  } else if (existing.maxScore === null && incoming.maxScore !== null) {
+    chosenMaxScore = incoming.maxScore;
+  } else if (
+    !existing.rubric.length &&
+    !incoming.rubric.length &&
+    existing.maxScore === 0 &&
+    incoming.maxScore !== null &&
+    incoming.maxScore > 0
+  ) {
     chosenMaxScore = incoming.maxScore;
   }
 
@@ -157,9 +190,16 @@ function mergeSolvedQuestions(
     return b.length > a.length ? b : a;
   };
 
+  const chosenKind = !existing.hasExplicitKind && incoming.hasExplicitKind
+    ? incoming.kind
+    : existing.kind === 'written' && incoming.kind !== 'written' && !existing.rubric.length
+      ? incoming.kind
+      : existing.kind;
+
   return {
     no: existing.no,
-    kind: existing.kind === 'written' && incoming.kind !== 'written' && !existing.rubric.length ? incoming.kind : existing.kind,
+    kind: chosenKind,
+    hasExplicitKind: existing.hasExplicitKind || incoming.hasExplicitKind,
     maxScore: chosenMaxScore,
     stemLatex: pickRicherText(existing.stemLatex, incoming.stemLatex),
     answerLatex: pickRicherText(existing.answerLatex, incoming.answerLatex),
@@ -172,7 +212,7 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
   questions: DraftStandardQuestion[];
   meta: QuestionResult['aiMeta'];
 }> {
-  const merged = new Map<string, DraftStandardQuestion>();
+  const merged = new Map<string, SolvedQuestionCandidate>();
   const metas: NonNullable<QuestionResult['aiMeta']>[] = [];
   const prompt = composeSolveAnchorPrompt({
     templateBody: input.promptBody,
@@ -214,14 +254,24 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
     if (winMeta) metas.push(winMeta);
     const parsed = solvedWindowSchema.parse(raw);
     for (const rawQ of parsed.questions) {
-      const normalized = normalizeSolvedQuestion(rawQ);
+      const normalized = normalizeSolvedCandidate(rawQ);
       const key = normalizeQuestionNo(normalized.no);
       const existing = merged.get(key);
       merged.set(key, existing ? mergeSolvedQuestions(existing, normalized) : normalized);
     }
   }
 
-  const questions = [...merged.values()];
+  const questions: DraftStandardQuestion[] = [...merged.values()].map((c) =>
+    draftStandardQuestion.parse({
+      no: c.no,
+      kind: c.kind,
+      maxScore: c.maxScore ?? 5,
+      stemLatex: c.stemLatex,
+      answerLatex: c.answerLatex,
+      analysisLatex: c.analysisLatex,
+      rubric: c.rubric,
+    }),
+  );
   if (questions.length === 0) {
     throw new Error('独立定锚求解未识别到有效题目，请检查原卷清晰度或手动编辑草稿标准');
   }

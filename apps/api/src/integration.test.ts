@@ -716,11 +716,20 @@ it.skipIf(!enabled)(
           updatedAt: at,
         });
       }
-      // 先将全部 3 份 grade_submission 入队占满主队列 concurrency: 3，再于队尾入队 solve_anchor
+      // 先将全部 3 份 grade_submission 入队占满主队列 concurrency: 3，断言三卷在 PG 中均已进入等待态后再于队尾入队 solve_anchor
       for (const sid of subIds) {
         await dispatcher.enqueue({ type: 'grade_submission', id: sid });
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await vi.waitFor(
+        async () => {
+          const subs = await db.list('submissions', { batchId });
+          expect(subs).toHaveLength(3);
+          expect(
+            subs.every((s) => s.status === 'grading' && s.progressText.includes('正在等待同批首卷')),
+          ).toBe(true);
+        },
+        { timeout: 10000 },
+      );
       await dispatcher.enqueue({
         type: 'solve_anchor',
         id: batchId,
@@ -738,6 +747,47 @@ it.skipIf(!enabled)(
       expect(solveCalls).toBe(1);
       expect(gradeCalls).toBe(3);
       expect((await db.get('batches', batchId))?.draftStandard?.status).toBe('ready');
+
+      // 验证内联求解抛出含 NUL 字节错误时，PG16 上 draftStandard 与 submission 均安全落库为 failed（不卡在 grading）
+      const nulBatchId = randomUUID();
+      const nulSubId = randomUUID();
+      await storage.put(`originals/submission/${nulSubId}/0.png`, pngBytes);
+      await db.put('batches', {
+        id: nulBatchId,
+        ownerId: owner,
+        title: 'NUL错误落库测试',
+        solveBeforeGrade: true,
+        createdAt: at,
+      });
+      await db.put('submissions', {
+        id: nulSubId,
+        batchId: nulBatchId,
+        label: 'NUL学生',
+        sourceFiles: [
+          {
+            key: `originals/submission/${nulSubId}/0.png`,
+            mime: 'image/png',
+            name: 'n.png',
+            bytes: pngBytes.length,
+          },
+        ],
+        status: 'queued',
+        createdAt: at,
+        updatedAt: at,
+      });
+      const wfNul = new Workflow({
+        ...wf.deps,
+        client: () => async () => {
+          throw new Error('模型异常\u0000含非法空字节');
+        },
+      });
+      await expect(wfNul.run({ type: 'grade_submission', id: nulSubId })).rejects.toThrow('模型异常含非法空字节');
+      const failedNulBatch = await db.get('batches', nulBatchId);
+      const failedNulSub = await db.get('submissions', nulSubId);
+      expect(failedNulBatch?.draftStandard?.status).toBe('failed');
+      expect(failedNulBatch?.draftStandard?.error).toBe('模型异常含非法空字节');
+      expect(failedNulSub?.status).toBe('failed');
+      expect(failedNulSub?.error).toBe('模型异常含非法空字节');
     } finally {
       await worker.close();
       await dispatcher.close();
