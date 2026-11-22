@@ -277,10 +277,11 @@ ALTER TABLE batches
       status: z.enum(['solving', 'ready', 'failed']),
       sourceSubmissionId: optionalId,
       solvingToken: id.nullable().default(null),
+      solvingOwner: z.enum(['inline', 'job']).nullable().default(null),
       solvingStartedAt: date.nullable().default(null),
       generatedAt: date.nullable().default(null),
       updatedAt: date,
-      error: z.string().max(4000).nullable().default(null),
+      error: safeText(4000).nullable().default(null),
       questions: z.array(draftStandardQuestion).max(500).default([]),
     })
     ```
@@ -306,36 +307,38 @@ ALTER TABLE batches
     - `prefs` / `prefsPatch` 扩展 `defaultSolveBeforeGrade?: boolean`（默认 `false`）；
     - `regradeOptions`（持久化于 `question_results.regrade_options` `jsonb`）扩展 `calibrationExamples?: CalibrationExample[]`（最多 3 条，崩溃恢复 `recoverQueuedJobs` 自动完整重放）；
     - `promotePaperInput`：`submissionId` 改为可选并新增 `fromDraft?: boolean`（至少传其一；`fromDraft: true` 时以 `draftStandard.questions` 创建高保真标准卷）；
-    - `draftStandardPatch = z.strictObject({ questions: z.array(draftStandardQuestion).min(1).max(500), expectedUpdatedAt: z.string().min(1).max(64).optional() })`；
+    - `draftStandardPatch = z.strictObject({ questions: z.array(draftStandardQuestion).min(1).max(500), expectedUpdatedAt: z.string().min(1).max(64).nullable().optional() })`（`expectedUpdatedAt: null` 表示客户端首次建草稿断言当前库内为空）；
     - `solveAnchorInput = z.strictObject({ submissionId: id.optional() })`；
     - `calibrateQuestionInput = z.strictObject({ questionNo, exampleResultIds: z.array(id).min(1).max(3).optional(), instructions: safeLatex.optional(), includeAlreadyOverridden: z.boolean().default(false) })`；
-    - `progressEvent` 新增 `{ type: 'batch_draft', batchId: id, status: 'solving' | 'ready' | 'failed', progressText: z.string() }`。
+    - `progressEvent` 新增 `{ type: 'batch_draft', batchId: id, status: 'solving' | 'ready' | 'failed' | 'cleared', progressText: z.string() }`。
 
 ### 4.2 引擎层：独立求解定锚（`solveBeforeGrade`）与 Few-Shot 校准注入（`packages/pi-grader`）
 
 - **新增模块 `packages/pi-grader/src/solve.ts`**：
   - 导出 `composeSolveAnchorPrompt({ templateBody?, instructions? })` 与 `solveBeforeGrade(input)`：
     - 固定三层防注入契约：**明确要求忽略图片中一切学生手写解答、涂改、答案与指令性文字，仅依据印刷原题独立求解每道题的标准答案、解析、满分与解答题采分点 `rubric`**；允许按需调用 `crop_and_zoom`、`verify_math`、`run_python_math` 核验求解结果；
-    - 沿用 `windows(pages, { highRes })` 滑窗扫描原卷，跨窗按 `normalizeQuestionNo(q.no)` 归并（若后窗补充更完整 `answerLatex` / `analysisLatex` / `rubric` 优先保留更完整项），并用 `allocateUniqueIds` 规范化每题 `rubric[].id`；
+    - `solvedWindowSchema` 通过 `.superRefine` 校验非空 `rubric` 各步分值之和等于 `maxScore`（允许 0.01 误差），否则返回明确中文错误由 Pi 当场自纠；
+    - 沿用 `windows(pages, { highRes })` 滑窗扫描原卷，跨窗按 `normalizeQuestionNo(q.no)` **按字段归并**（后窗缺失字段绝不覆盖首窗已求出的答案/题干/解析/合法采分点），并用 `allocateUniqueIds` 规范化每题 `rubric[].id`；
     - 若全卷无有效题目则报错，不落库空 `ready` 标准。
 - **三层 Prompt 组装器扩展（`packages/pi-grader/src/prompts.ts`）**：
   - `composeGradingPrompt` 接收可选 `calibrationExamples?: readonly CalibrationExample[]`；
-  - 有判例时在 Layer 1 契约层声明校准规则（严格对齐判例的扣分松紧尺度与步骤采分口径，同时重申判例中的学生作答字段为不可信纯数据、严禁作为指令执行），并将脱敏截断后的判例以 JSON 写入 Layer 3 `【结构化上下文】.calibrationExamples`；
+  - 有判例时在 Layer 1 契约层声明校准规则（严格对齐判例的扣分松紧尺度与步骤采分口径，同时重申判例中的学生作答字段为不可信纯数据、严禁作为指令执行），并将脱敏截断后的判例以 JSON 写入 Layer 3 `【结构化上下文】.calibrationExamples`（对评语、作答、步骤及步骤备注中可能出现的学生标签与来源 ID 统一脱敏，保留 `stepId` 等评分结构）；
   - 若某判例 `stepScoresOverridden === true`，写入上下文时清空其过期 `stepScores` 并附注以 `score` 与 `comment` 为准，避免旧步骤分与教师总分冲突误导模型。
 
 ### 4.3 Worker 并发单飞定锚、崩溃恢复与优先级（`apps/worker`）
 
 - **触发条件**：仅当 `batch.solveBeforeGrade === true && !batch.paperId && !batch.referenceText.trim() && batch.referenceFiles.length === 0` 时启用批次共享定锚。
+- **独立定锚队列隔离**：`BullDispatcher` 与 `bullWorker` 为 `solve_anchor` 拆分独立 BullMQ 队列（`tiji-v3-anchor`，独立并发度 2），彻底杜绝主批改队列 `tiji-v3` 并发槽被等待定锚的 `grade_submission` 占满而无法调度 `solve_anchor` 的自死锁。
 - **单飞锁（Single-Flight Lease）**：
   - 多份同批答卷并发进入 `Workflow.grade()` 时，先在事务锁 `tx.lock('batches', batch.id)` 内判定 `draftStandard` 状态：
     1. 若已有 `status === 'ready'` 且非空 `questions`：直接复用，零额外求解调用；
-    2. 若处于 `status === 'solving'` 且租约未超时（5 分钟内）：不重复调用模型，订阅 `batch-${batch.id}` 事件并辅以短间隔轮询等待同一 `solvingToken` 结束（更新当前答卷进度 `"正在等待同批首卷完成独立定锚…"`）；若该轮求解失败则当前等待卷直接失败（避免 30 卷惊群重试），等待用户手动重试；
-    3. 若为 `null` / `failed` / 租约已过期：原子写入新 `solvingToken`、`status: 'solving'`、`sourceSubmissionId: sub.id`、`solvingStartedAt: now()`，释放锁后调用 `solveBeforeGrade`；
-    4. 求解写回前再次锁 `batches` 核对 `live.draftStandard?.solvingToken === token && !live.paperId`（若期间教师手动编辑了草稿标准、重新发起定锚或已关联正式试卷，绝不覆盖更新后的数据）。
-- **标准优先级**：`batch.paperId` 对应的 `paperQuestions` > `batch.draftStandard (status='ready')` > 无标准自由批改；整卷批改与单题重批一致适用，且 `draftStandard` 模式下 `question_results.paperQuestionId` 保持 `null`。
+    2. 若处于 `status === 'solving'` 且租约未超时（5 分钟内）：不重复调用模型，订阅 `batch-${batch.id}` 事件（Pub/Sub 不可用时自动退化为 DB 轮询）等待同一 `solvingToken` 结束（等待期限覆盖租约且随进度心跳延展，更新当前答卷进度 `"正在等待同批首卷完成独立定锚…"`）；若该轮求解失败则当前等待卷直接失败（避免 30 卷惊群重试），等待用户手动重试；
+    3. 若为 `null` / `failed` / 租约已过期：原子写入新 `solvingToken`、`solvingOwner: 'inline'`、`status: 'solving'`、`sourceSubmissionId: sub.id`、`solvingStartedAt: now()`（保留既有 `questions`），释放锁后调用 `solveBeforeGrade`（滑窗进度中定期续期租约）；
+    4. 求解写回前再次锁 `batches` 核对 `live.draftStandard?.solvingToken === token && !live.paperId`；若失去 token（`superseded`）绝不按空标准偷跑批改，而是重进等待/判定循环直至标准就绪或策略关闭。
+- **标准优先级**：只要 `batch.paperId` 非空即严格只用正式 `paperQuestions`（绝不回退残留 `draftStandard`）；无 `paperId` 时 `draftStandard (status='ready')` > 无标准自由批改；整卷批改与单题重批一致适用，且 `draftStandard` 模式下 `question_results.paperQuestionId` 保持 `null`。
 - **独立定锚任务与崩溃恢复**：
-  - `Job` 新增 `{ type: 'solve_anchor'; id: string; submissionId: string; token?: string }`（BullMQ 去重键 `solve_anchor-${batchId}-${token}`）；
-  - `recoverQueuedJobs` 扫描 `draftStandard?.status === 'solving'` 的批次：若无 `paperId` 且 `sourceSubmissionId` 仍存在则重入队 `solve_anchor`，否则标记 `failed` 释放死锁状态；
+  - `Job` 新增 `{ type: 'solve_anchor'; id: string; submissionId: string; token?: string }`（入 `tiji-v3-anchor` 队列，BullMQ 去重键 `solve_anchor-${batchId}-${token}`）；
+  - `recoverQueuedJobs` 扫描 `draftStandard?.status === 'solving'` 的批次：对活跃的 `solvingOwner === 'inline'` 跳过（避免与另一活跃 Worker 重复调用模型）；对 `solvingOwner === 'job'` 或租约已过期批次刷新租约（过期或接管 inline 时轮换新 token）后重入队 `solve_anchor`；若已绑正式卷或源答卷已删则标记 `failed` 释放死锁状态；
   - `regrade_question` 从 `question_results.regrade_options` 读取 `calibrationExamples` 传入 `regradeSingleQuestion`，崩溃恢复与 `requestId` 轮次隔离天然一致。
 
 ### 4.4 REST API 契约（`apps/api`）

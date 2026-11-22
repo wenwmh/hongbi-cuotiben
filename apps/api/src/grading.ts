@@ -59,6 +59,15 @@ const UNDO_TTL_MS = 15 * 60_000;
 const UNDO_MAX_ENTRIES = 1000;
 const UNDO_MAX_BYTES = 8 * 1024 * 1024;
 
+function safeTruncateCodePoints(text: string, maxChars: number): string {
+  const clean = text.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  );
+  const cps = [...clean];
+  return cps.length <= maxChars ? clean : cps.slice(0, maxChars).join('');
+}
+
 function sha256Json(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
@@ -285,7 +294,7 @@ export function gradingRoutes(ctx: Context) {
         const liveSub = await tx.lock('submissions', s.id);
         if (liveSub) lockedSubs.push(liveSub);
       }
-      requireState(!isSolveLeaseActive(liveBatch.draftStandard), '正在生成批次草稿标准，请等待完成后再删除');
+      requireState(liveBatch.draftStandard?.status !== 'solving', '正在生成批次草稿标准，请等待完成后再删除');
       requireState(!lockedSubs.some((s) => s.status === 'grading'), '请等待批改完成');
       await tx.remove('batches', liveBatch.id);
       return { batch: liveBatch, subs: lockedSubs };
@@ -554,6 +563,7 @@ export function gradingRoutes(ctx: Context) {
           status: 'solving',
           sourceSubmissionId: src.id,
           solvingToken: token,
+          solvingOwner: 'job',
           solvingStartedAt: ts,
           generatedAt: live.draftStandard?.generatedAt ?? null,
           updatedAt: ts,
@@ -563,7 +573,6 @@ export function gradingRoutes(ctx: Context) {
       });
       return { batch: updated, submissionId: src.id, token };
     });
-    await workflow.batchDraftEvent(b.id, 'solving', '正在独立求解生成批次共享标准');
     try {
       await enqueue({
         type: 'solve_anchor',
@@ -575,6 +584,7 @@ export function gradingRoutes(ctx: Context) {
       await workflow.failSolveAnchor(b.id, saved.token, '队列暂不可用，请稍后重试').catch(() => {});
       throw err;
     }
+    await workflow.batchDraftEvent(b.id, 'solving', '正在独立求解生成批次共享标准');
     return reply.code(202).send(saved.batch);
   });
   app.patch(
@@ -586,8 +596,13 @@ export function gradingRoutes(ctx: Context) {
       const updated = await db.transaction(async (tx) => {
         const live = exists(await tx.lock('batches', b.id));
         own(a, live.ownerId);
-        requireState(!isSolveLeaseActive(live.draftStandard), '正在自动求解批次草稿标准，请等待完成后再编辑');
-        if (req.body.expectedUpdatedAt !== undefined) {
+        requireState(live.draftStandard?.status !== 'solving', '正在自动求解批次草稿标准，请等待完成后再编辑');
+        if (req.body.expectedUpdatedAt === null) {
+          requireState(
+            live.draftStandard === null,
+            '批次草稿标准已由其他页面或自动定锚创建，请刷新核对后再保存',
+          );
+        } else if (req.body.expectedUpdatedAt !== undefined) {
           requireState(
             live.draftStandard?.updatedAt === req.body.expectedUpdatedAt,
             '批次草稿标准刚刚已在其他页面被修改，请刷新核对后再保存',
@@ -607,6 +622,7 @@ export function gradingRoutes(ctx: Context) {
             status: 'ready',
             sourceSubmissionId: live.draftStandard?.sourceSubmissionId ?? null,
             solvingToken: null,
+            solvingOwner: null,
             solvingStartedAt: null,
             generatedAt: live.draftStandard?.generatedAt ?? ts,
             updatedAt: ts,
@@ -625,9 +641,10 @@ export function gradingRoutes(ctx: Context) {
     await db.transaction(async (tx) => {
       const live = exists(await tx.lock('batches', b.id));
       own(a, live.ownerId);
-      requireState(!isSolveLeaseActive(live.draftStandard), '正在自动求解批次草稿标准，暂不可清空');
+      requireState(live.draftStandard?.status !== 'solving', '正在自动求解批次草稿标准，暂不可清空');
       await tx.put('batches', { ...live, draftStandard: null });
     });
+    await workflow.batchDraftEvent(b.id, 'cleared', '已清空批次草稿标准');
     return reply.code(204).send();
   });
   app.post(
@@ -638,26 +655,30 @@ export function gradingRoutes(ctx: Context) {
       const b = await readBatch(a, req.params.id);
       const targetNormNo = normalizeQuestionNo(req.body.questionNo);
       const saved = await db.transaction(async (tx) => {
-        // 严格遵守全局锁序：batches → submissions(id asc) → questionResults(id asc)
+        // 严格两阶段全局锁序：batches → 全部 submissions(id asc) → 全部 questionResults(id asc)
         const live = exists(await tx.lock('batches', b.id));
         own(a, live.ownerId);
         const doneSubs = (await tx.list('submissions', { batchId: live.id, status: 'done' })).sort((x, y) =>
           x.id.localeCompare(y.id),
         );
         const lockedSubs = new Map<string, Submission>();
-        const matchingRows: Array<{ row: QuestionResult; sub: Submission }> = [];
+        const candidateResultIds: Array<{ id: string; subId: string }> = [];
         for (const s of doneSubs) {
           const liveSub = await tx.lock('submissions', s.id);
           if (!liveSub || liveSub.status !== 'done') continue;
           lockedSubs.set(liveSub.id, liveSub);
-          const qrs = (await tx.list('questionResults', { submissionId: liveSub.id })).sort((x, y) =>
-            x.id.localeCompare(y.id),
-          );
+          const qrs = await tx.list('questionResults', { submissionId: liveSub.id });
           for (const qr of qrs) {
             if (normalizeQuestionNo(qr.questionNo) !== targetNormNo) continue;
-            const liveQr = await tx.lock('questionResults', qr.id);
-            if (liveQr) matchingRows.push({ row: liveQr, sub: liveSub });
+            candidateResultIds.push({ id: qr.id, subId: liveSub.id });
           }
+        }
+        candidateResultIds.sort((x, y) => x.id.localeCompare(y.id));
+        const matchingRows: Array<{ row: QuestionResult; sub: Submission }> = [];
+        for (const item of candidateResultIds) {
+          const liveQr = await tx.lock('questionResults', item.id);
+          const sub = lockedSubs.get(item.subId);
+          if (liveQr && sub) matchingRows.push({ row: liveQr, sub });
         }
 
         const eligible = matchingRows.filter(
@@ -687,16 +708,16 @@ export function gradingRoutes(ctx: Context) {
         const exampleIdSet = new Set(chosenExamples.map((e) => e.row.id));
         const calibrationExamples: CalibrationExample[] = chosenExamples.map(({ row, sub }) => ({
           sourceResultId: row.id,
-          studentLabel: sub.label.slice(0, 200),
+          studentLabel: safeTruncateCodePoints(sub.label, 200),
           score: row.score!,
           maxScore: row.maxScore,
           verdict: row.verdict,
-          studentAnswerLatex: row.studentAnswerLatex.slice(0, 4000),
-          studentSteps: row.studentSteps.slice(0, 20).map((s) => s.slice(0, 1000)),
+          studentAnswerLatex: safeTruncateCodePoints(row.studentAnswerLatex, 4000),
+          studentSteps: row.studentSteps.slice(0, 20).map((s) => safeTruncateCodePoints(s, 1000)),
           stepScores: row.stepScoresOverridden ? [] : row.stepScores,
           stepScoresOverridden: row.stepScoresOverridden,
           errorTag: row.errorTag,
-          comment: row.comment.slice(0, 2000),
+          comment: safeTruncateCodePoints(row.comment, 2000),
         }));
 
         let skippedOverridden = 0;
@@ -925,7 +946,7 @@ export function gradingRoutes(ctx: Context) {
       requireState(liveSub.status !== 'grading', '请等待批改完成');
       requireState(
         !(
-          isSolveLeaseActive(liveBatch.draftStandard) &&
+          liveBatch.draftStandard?.status === 'solving' &&
           liveBatch.draftStandard?.sourceSubmissionId === liveSub.id
         ),
         '该答卷正在用于生成批次共享标准，请等待完成',

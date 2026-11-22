@@ -4,6 +4,7 @@ import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
 import type { Batch, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
+import { Conflict } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
 export const nextUpdatedAt = (previousIso?: string | null) => {
@@ -114,21 +115,21 @@ export async function promoteBatchPaper(
   fromDraft = false,
 ) {
   const livePreBatch = await db.get('batches', batch.id);
-  if (!livePreBatch) throw new Error('批次不存在');
-  if (livePreBatch.paperId) throw new Error('当前批次已关联结构化试卷，请勿重复固化');
+  if (!livePreBatch) throw new Conflict('批次不存在');
+  if (livePreBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
   if (fromDraft) {
     if (
       livePreBatch.draftStandard?.status !== 'ready' ||
       livePreBatch.draftStandard.questions.length === 0
     ) {
-      throw new Error('请先生成或编辑好批次共享草稿标准后再固化为标准试卷');
+      throw new Conflict('请先生成或编辑好批次共享草稿标准后再固化为标准试卷');
     }
   }
   let preSub: Submission | undefined;
   if (submissionId) {
     preSub = await db.get('submissions', submissionId);
-    if (!preSub || preSub.batchId !== livePreBatch.id) throw new Error('答卷不存在或不属于当前批次');
-    if (preSub.status !== 'done') throw new Error('请等待该答卷批改完成后再固化为标准试卷');
+    if (!preSub || preSub.batchId !== livePreBatch.id) throw new Conflict('答卷不存在或不属于当前批次');
+    if (preSub.status !== 'done') throw new Conflict('请等待该答卷批改完成后再固化为标准试卷');
   } else {
     const draftSrcId = livePreBatch.draftStandard?.sourceSubmissionId;
     const draftSrc = draftSrcId ? await db.get('submissions', draftSrcId) : undefined;
@@ -139,7 +140,7 @@ export async function promoteBatchPaper(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       )[0];
     }
-    if (!preSub) throw new Error('请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷');
+    if (!preSub) throw new Conflict('请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷');
   }
   const resolvedSubId = preSub.id;
 
@@ -175,12 +176,12 @@ export async function promoteBatchPaper(
     // 3. 单事务原子校验、创建试卷并绑定全批答卷与错题
     return await db.transaction(async (tx) => {
       const liveBatch = await tx.lock('batches', batch.id);
-      if (!liveBatch) throw new Error('批次不存在');
-      if (liveBatch.paperId) throw new Error('当前批次已关联结构化试卷，请勿重复固化');
+      if (!liveBatch) throw new Conflict('批次不存在');
+      if (liveBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
 
       const liveSub = await tx.lock('submissions', resolvedSubId);
       if (!liveSub || liveSub.batchId !== liveBatch.id || liveSub.status !== 'done') {
-        throw new Error('源答卷状态已变更，请刷新后重试');
+        throw new Conflict('源答卷状态已变更，请刷新后重试');
       }
 
       const paperTitle = title?.trim() || `${liveBatch.title} · 固化标准卷`;
@@ -193,7 +194,7 @@ export async function promoteBatchPaper(
           liveBatch.draftStandard?.status !== 'ready' ||
           liveBatch.draftStandard.questions.length === 0
         ) {
-          throw new Error('批次草稿标准已变更或尚未就绪，请刷新后重试');
+          throw new Conflict('批次草稿标准已变更或尚未就绪，请刷新后重试');
         }
         questionsDraft = liveBatch.draftStandard.questions.map((dq, idx) => {
           const allocatedIds = allocateUniqueIds(dq.rubric.map((r) => r.id));
@@ -229,7 +230,7 @@ export async function promoteBatchPaper(
         const rows = (await tx.list('questionResults', { submissionId: liveSub.id })).sort(
           (a, b) => a.orderIndex - b.orderIndex || naturalQuestionCompare(a.questionNo, b.questionNo),
         );
-        if (!rows.length) throw new Error('该答卷尚未生成题目结果，无法固化为标准试卷');
+        if (!rows.length) throw new Conflict('该答卷尚未生成题目结果，无法固化为标准试卷');
 
         questionsDraft = rows.map((r, idx) => {
           const stemLatex =

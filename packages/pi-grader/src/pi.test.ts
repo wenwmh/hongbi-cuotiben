@@ -2195,4 +2195,114 @@ it('PR #3C: solveBeforeGrade ignores student handwriting, merges richer cross-wi
   expect(calPrompt).not.toContain('王秘密');
   expect(calPrompt).not.toContain('qr-secret-id');
   expect(calPrompt).not.toContain('过期旧步');
+
+  // 4. 跨窗同题按字段归并回归：首窗给出 answerLatex='x=2'，后窗仅补充较长解析且 answerLatex=''，绝不可把首窗答案清空
+  let mergeWin = 0;
+  const fieldMerged = await solveBeforeGrade({
+    pages: pages(10),
+    ask: async () => {
+      mergeWin += 1;
+      if (mergeWin === 1) {
+        return {
+          questions: [
+            {
+              no: '20',
+              kind: 'written',
+              maxScore: 8,
+              stemLatex: '解方程',
+              answerLatex: 'x=2',
+              analysisLatex: '移项',
+              rubric: [
+                { id: 'r-1', step: '移项', points: 3, rule: '' },
+                { id: 'r-2', step: '求解', points: 5, rule: '' },
+              ],
+            },
+          ],
+        };
+      }
+      return {
+        questions: [
+          {
+            no: '20',
+            kind: 'written',
+            maxScore: 8,
+            stemLatex: '',
+            answerLatex: '',
+            analysisLatex: '非常详尽的第二窗续页补充解析：先移项化简再同除系数并检验根的合法性',
+            rubric: [],
+          },
+        ],
+      };
+    },
+  });
+  expect(fieldMerged.questions).toHaveLength(1);
+  expect(fieldMerged.questions[0]).toMatchObject({
+    no: '20',
+    answerLatex: 'x=2',
+    analysisLatex: '非常详尽的第二窗续页补充解析：先移项化简再同除系数并检验根的合法性',
+    rubric: [
+      { id: 'r-1', step: '移项', points: 3, rule: '' },
+      { id: 'r-2', step: '求解', points: 5, rule: '' },
+    ],
+  });
+
+  // 5. solveBeforeGrade 校验非空 rubric 各步分值之和必须等于 maxScore，不等时抛出明确自纠错误
+  await expect(
+    solveBeforeGrade({
+      pages: pages(1),
+      ask: async (req) => {
+        const bad = {
+          questions: [
+            {
+              no: '21',
+              kind: 'written',
+              maxScore: 10,
+              stemLatex: '证明题',
+              answerLatex: '略',
+              rubric: [
+                { id: 'r-1', step: '步骤一', points: 3, rule: '' },
+                { id: 'r-2', step: '步骤二', points: 5, rule: '' },
+              ],
+            },
+          ],
+        };
+        return req.validate ? req.validate(bad) : bad;
+      },
+    }),
+  ).rejects.toThrow('采分点分值合计(8)与本题满分(10)不一致');
+
+  // 6. Few-Shot 判例自由文本 PII 脱敏：评语/作答/步骤/步骤备注中出现的学生姓名（含复合标签与文件名）和来源 ID 全部脱敏，同时保留 stepId 与数学表达式
+  const piiPrompt = composeGradingPrompt({
+    only: '19',
+    expectedMaxScore: 10,
+    calibrationExamples: [
+      {
+        sourceResultId: 'qr-pii-999',
+        studentLabel: '张小飞_高二1班.pdf',
+        score: 7,
+        maxScore: 10,
+        verdict: 'partial',
+        studentAnswerLatex: '张小飞写得 sin(x)=1/2，见 qr-pii-999',
+        studentSteps: ['张小飞第一步列式正确', 'x=12'],
+        stepScores: [
+          {
+            stepId: 'r-1',
+            step: '张小飞步骤一',
+            score: 7,
+            maxScore: 10,
+            note: '张小飞漏写定义域，同 qr-pii-999',
+          },
+        ],
+        stepScoresOverridden: false,
+        errorTag: 'case_miss',
+        comment: '张小飞同学此处扣 3 分，参考 sin(x)',
+      },
+    ],
+  });
+  expect(piiPrompt).not.toContain('张小飞');
+  expect(piiPrompt).not.toContain('qr-pii-999');
+  expect(piiPrompt).toContain('[已脱敏]');
+  expect(piiPrompt).toContain('r-1');
+  expect(piiPrompt).toContain('sin(x)');
+  expect(piiPrompt).toContain('x=12');
 });

@@ -357,6 +357,31 @@ it('validates PR #3C Solve-Before-Grade draftStandard, calibrationExamples, prom
     ],
   });
   expect(ds.questions).toHaveLength(1);
+  expect(ds.solvingOwner).toBeNull();
+  // draftStandard.error 拒绝 NUL 字符；solvingOwner 接受 inline/job
+  expect(
+    draftStandard.safeParse({
+      status: 'failed',
+      updatedAt: now,
+      error: 'bad\u0000error',
+    }).success,
+  ).toBe(false);
+  expect(
+    draftStandard.parse({
+      status: 'solving',
+      solvingOwner: 'inline',
+      solvingToken: 'tok-1',
+      solvingStartedAt: now,
+      updatedAt: now,
+    }).solvingOwner,
+  ).toBe('inline');
+  // draftStandardPatch 支持 expectedUpdatedAt: null（首次建草稿断言当前库内为空）
+  expect(
+    draftStandardPatch.parse({
+      expectedUpdatedAt: null,
+      questions: [{ no: '1', maxScore: 5 }],
+    }).expectedUpdatedAt,
+  ).toBeNull();
   // 重复规范化题号拒绝
   expect(
     draftStandardPatch.safeParse({
@@ -423,5 +448,18 @@ it('validates PR #3C Solve-Before-Grade draftStandard, calibrationExamples, prom
     batchId: 'b-3c',
     status: 'solving',
     progressText: '正在定锚',
+  });
+  expect(
+    progressEvent.parse({
+      type: 'batch_draft',
+      batchId: 'b-3c',
+      status: 'cleared',
+      progressText: '已清空',
+    }),
+  ).toEqual({
+    type: 'batch_draft',
+    batchId: 'b-3c',
+    status: 'cleared',
+    progressText: '已清空',
   });
 });

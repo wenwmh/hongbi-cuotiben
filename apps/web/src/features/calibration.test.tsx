@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider } from 'react-router-dom';
+import { MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import type { BatchDetail, SubmissionDetail, User } from '@hongbi/schema';
 import type { BatchQuestionStat } from '@/lib/api';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
+import { BatchesPage } from '@/features/batches/BatchesPage';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -14,6 +15,7 @@ const mockApi = vi.hoisted(() => ({
   listPromptTemplates: vi.fn(),
   listBatches: vi.fn(),
   createBatch: vi.fn(),
+  createSubmission: vi.fn(),
   updateBatch: vi.fn(),
   getBatch: vi.fn(),
   getBatchStats: vi.fn(),
@@ -85,6 +87,7 @@ const sampleBatch: BatchDetail = {
     status: 'ready',
     sourceSubmissionId: 's-1',
     solvingToken: null,
+    solvingOwner: null,
     solvingStartedAt: null,
     generatedAt: '2026-04-03T01:00:00.000Z',
     updatedAt: '2026-04-03T01:00:00.000Z',
@@ -336,5 +339,170 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
         includeAlreadyOverridden: false,
       });
     });
+  });
+
+  it('PR #3C 复审回归：空满分拦截、采分点删后新增防重 ID、首次建草稿传 null 锁、覆盖人工计数预警、参考答案隐藏定锚卡、未保存禁校准与快速直批显式传 false', async () => {
+    // 1. 批次草稿编辑器：删 r-1 后新增生成唯一 ID（不冲突 r-2）、空满分拦截、合计偏差提醒、勾选覆盖人工更新计数
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatch,
+      draftStandard: {
+        ...sampleBatch.draftStandard!,
+        questions: [
+          {
+            no: '19',
+            kind: 'written',
+            maxScore: 6,
+            stemLatex: '解方程',
+            answerLatex: '$x=2$',
+            analysisLatex: '',
+            rubric: [
+              { id: 'r-1', step: '移项', points: 2, rule: '' },
+              { id: 'r-2', step: '求解', points: 4, rule: '' },
+            ],
+          },
+        ],
+      },
+    });
+    mockApi.getBatchStats.mockResolvedValue([
+      {
+        ...sampleStats[0],
+        overriddenCount: 3,
+        calibratableCount: 1,
+      },
+    ]);
+
+    const { unmount } = renderAt('/batches/b-3c');
+    fireEvent.click(await screen.findByRole('button', { name: /查看 \/ 编辑草稿标准/ }));
+    const editorDialog = await screen.findByRole('dialog');
+
+    // 清空满分不可静默保存为 0
+    const maxInput = within(editorDialog).getByLabelText('草稿题 1 满分');
+    fireEvent.change(maxInput, { target: { value: '' } });
+    fireEvent.click(within(editorDialog).getByRole('button', { name: '保存草稿标准' }));
+    expect(await screen.findByText(/满分不能为空/)).toBeInTheDocument();
+    expect(mockApi.updateBatchDraftStandard).not.toHaveBeenCalled();
+
+    // 恢复满分，删第 1 条采分点（剩 r-2），再点「+ 采分点」新增 1 条 -> ID 必须唯一不重名为 r-2
+    fireEvent.change(maxInput, { target: { value: '6' } });
+    fireEvent.click(within(editorDialog).getByLabelText('删除草稿题 1 采分点 1'));
+    fireEvent.click(within(editorDialog).getByRole('button', { name: '采分点' }));
+    fireEvent.change(within(editorDialog).getByLabelText('草稿题 1 采分点 2 描述'), {
+      target: { value: '检验结论' },
+    });
+    // 分值合计 4+2=6；改第 2 条为 3 触发合计不等提醒
+    fireEvent.change(within(editorDialog).getByLabelText('草稿题 1 采分点 2 分值'), {
+      target: { value: '3' },
+    });
+    expect(within(editorDialog).getByText(/采分点分值合计 7 分，与本题满分 6 分不一致/)).toBeInTheDocument();
+    fireEvent.change(within(editorDialog).getByLabelText('草稿题 1 采分点 2 分值'), {
+      target: { value: '2' },
+    });
+    fireEvent.click(within(editorDialog).getByRole('button', { name: '保存草稿标准' }));
+    await waitFor(() => {
+      expect(mockApi.updateBatchDraftStandard).toHaveBeenCalledWith(
+        'b-3c',
+        expect.objectContaining({
+          expectedUpdatedAt: '2026-04-03T01:00:00.000Z',
+          questions: [
+            expect.objectContaining({
+              rubric: [
+                expect.objectContaining({ id: 'r-2', step: '求解', points: 4 }),
+                expect.objectContaining({ id: 'r-3', step: '检验结论', points: 2 }),
+              ],
+            }),
+          ],
+        }),
+      );
+    });
+
+    // 校准弹窗：勾选「同时重批其他已人工改判」实时更新目标数并明示被覆盖人工份数
+    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '第 19 题尺度校准' }));
+    const calDialog = await screen.findByRole('dialog');
+    expect(within(calDialog).getByText(/约\s*1\s*份|当前预计重批其余答卷/)).toBeInTheDocument();
+    fireEvent.click(within(calDialog).getByRole('checkbox', { name: /同时重批其他已人工改判/ }));
+    expect(within(calDialog).getByText(/含 2 份其他已人工改判成绩将被重批覆盖/)).toBeInTheDocument();
+    unmount();
+
+    // 2. 空草稿首次保存携带 expectedUpdatedAt: null；且附带参考答案的批次隐藏「待首卷自动定锚」状态卡
+    mockApi.updateBatchDraftStandard.mockClear();
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatch,
+      draftStandard: null,
+      referenceText: '',
+      referenceFiles: [],
+    });
+    const rEmpty = renderAt('/batches/b-3c');
+    fireEvent.click(await screen.findByRole('button', { name: /查看 \/ 编辑草稿标准/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存草稿标准' }));
+    await waitFor(() => {
+      expect(mockApi.updateBatchDraftStandard).toHaveBeenCalledWith(
+        'b-3c',
+        expect.objectContaining({ expectedUpdatedAt: null }),
+      );
+    });
+    rEmpty.unmount();
+
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatch,
+      draftStandard: null,
+      referenceText: '标准答案：选 A',
+    });
+    const rRef = renderAt('/batches/b-3c');
+    await screen.findByText('高二数学定锚测试');
+    expect(screen.queryByText('批次共享标准（Solve-Before-Grade）')).not.toBeInTheDocument();
+    rRef.unmount();
+
+    // 3. SubmissionGradePage：当前题卡存在未保存修改时禁用「以此题校准全班」
+    mockApi.getBatch.mockResolvedValue(sampleBatch);
+    const rSub = renderAt('/batches/b-3c/submissions/s-1');
+    const calSelfBtn = await screen.findByRole('button', { name: /以此题校准全班/ });
+    expect(calSelfBtn).not.toBeDisabled();
+    const scoreInput = screen.getByLabelText('第 19 题得分');
+    fireEvent.change(scoreInput, { target: { value: '4' } });
+    expect(calSelfBtn).toBeDisabled();
+    rSub.unmount();
+
+    // 4. BatchesPage：默认偏好 defaultSolveBeforeGrade=true 时，快速直批弹窗中取消勾选必须显式提交 solveBeforeGrade: false
+    mockApi.createBatch.mockResolvedValue({ ...sampleBatch, id: 'b-quick-off', solveBeforeGrade: false });
+    mockApi.createSubmission.mockResolvedValue({
+      ...sampleBatch.submissions[0],
+      id: 's-quick-1',
+      batchId: 'b-quick-off',
+    });
+    const qcBatches = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const rBatches = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={qcBatches}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+            <Route path="/batches/:batchId/submissions/:submissionId" element={<div>grade-page</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    await screen.findByText('阅卷台');
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'paper.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    const quickDialog = await screen.findByRole('dialog');
+    const quickSolveCb = within(quickDialog).getByRole('checkbox', {
+      name: '弹窗先独立求解定锚（Solve-Before-Grade）',
+    });
+    expect(quickSolveCb).toHaveAttribute('data-state', 'checked');
+    fireEvent.click(quickSolveCb);
+    expect(quickSolveCb).toHaveAttribute('data-state', 'unchecked');
+    fireEvent.click(within(quickDialog).getByRole('button', { name: /立即整卷批改/ }));
+    await waitFor(() => {
+      expect(mockApi.createBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          solveBeforeGrade: false,
+        }),
+      );
+    });
+    await screen.findByText('grade-page');
+    rBatches.unmount();
   });
 });

@@ -1191,8 +1191,12 @@ function QuestionResultCard({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={busy}
-                title="以本题人工改判结果为标尺，重新校准本批次同题其余答卷"
+                disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+                title={
+                  scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
+                    ? '请先保存当前未提交的改分或评语后再发起校准'
+                    : '以本题人工改判结果为标尺，重新校准本批次同题其余答卷'
+                }
                 onClick={() => onOpenCalibrate(item)}
               >
                 <Scale className="h-3.5 w-3.5" />
@@ -1322,6 +1326,8 @@ export function SubmissionGradePage() {
   const [calibrateItem, setCalibrateItem] = useState<ResultItem | null>(null);
   const [calibrateInstructions, setCalibrateInstructions] = useState('');
   const [calibrateIncludeOverridden, setCalibrateIncludeOverridden] = useState(false);
+  const activeSubmissionIdRef = useRef<string | undefined>(submissionId);
+  activeSubmissionIdRef.current = submissionId;
 
   useEffect(() => {
     setCalibrateItem(null);
@@ -1857,27 +1863,33 @@ export function SubmissionGradePage() {
   });
 
   const calibrateQuestionMutation = useMutation({
-    mutationFn: () => {
-      if (!batch || !calibrateItem) throw new Error('缺少校准目标');
-      return api.calibrateBatchQuestion(batch.id, {
-        questionNo: calibrateItem.questionNo,
-        exampleResultIds: [calibrateItem.id],
-        ...(calibrateInstructions.trim() ? { instructions: calibrateInstructions.trim() } : {}),
-        includeAlreadyOverridden: calibrateIncludeOverridden,
-      });
-    },
-    onSuccess: (res) => {
-      const qNo = calibrateItem?.questionNo ?? '';
-      setCalibrateItem(null);
-      setCalibrateInstructions('');
-      setCalibrateIncludeOverridden(false);
-      void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
-      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
+    mutationFn: (vars: {
+      targetBatchId: string;
+      targetSubmissionId: string | undefined;
+      questionNo: string;
+      exampleResultId: string;
+      instructions?: string;
+      includeAlreadyOverridden: boolean;
+    }) =>
+      api.calibrateBatchQuestion(vars.targetBatchId, {
+        questionNo: vars.questionNo,
+        exampleResultIds: [vars.exampleResultId],
+        ...(vars.instructions ? { instructions: vars.instructions } : {}),
+        includeAlreadyOverridden: vars.includeAlreadyOverridden,
+      }),
+    onSuccess: (res, vars) => {
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        setCalibrateItem(null);
+        setCalibrateInstructions('');
+        setCalibrateIncludeOverridden(false);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       if (res.queued === 0) {
-        push(`第 ${qNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
+        push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {
-        push(`已用当前判例向全班其余 ${res.queued} 份第 ${qNo} 题发起尺度校准`, 'success');
+        push(`已用当前判例向全班其余 ${res.queued} 份第 ${vars.questionNo} 题发起尺度校准`, 'success');
       }
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -2643,7 +2655,17 @@ export function SubmissionGradePage() {
             <Button
               variant="brand"
               loading={calibrateQuestionMutation.isPending}
-              onClick={() => calibrateQuestionMutation.mutate()}
+              onClick={() => {
+                if (!batch || !calibrateItem) return;
+                calibrateQuestionMutation.mutate({
+                  targetBatchId: batch.id,
+                  targetSubmissionId: submissionId,
+                  questionNo: calibrateItem.questionNo,
+                  exampleResultId: calibrateItem.id,
+                  instructions: calibrateInstructions.trim() || undefined,
+                  includeAlreadyOverridden: calibrateIncludeOverridden,
+                });
+              }}
             >
               确认校准全班本题
             </Button>

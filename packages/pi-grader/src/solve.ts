@@ -42,9 +42,28 @@ const solvedQuestionSchema = z.object({
   rubric: z.array(solvedRubricItemSchema).max(30).optional().default([]),
 });
 
-const solvedWindowSchema = z.object({
-  questions: z.array(solvedQuestionSchema).max(500),
-});
+const solvedWindowSchema = z
+  .object({
+    questions: z.array(solvedQuestionSchema).max(500),
+  })
+  .superRefine((data, ctx) => {
+    data.questions.forEach((q, idx) => {
+      const validRubric = q.rubric.filter((r) => stripNul(r.step).trim().length > 0);
+      if (validRubric.length === 0) return;
+      const sum =
+        Math.round(
+          validRubric.reduce((acc, r) => acc + Math.round(r.points * 100) / 100, 0) * 100,
+        ) / 100;
+      const max = Math.round(q.maxScore * 100) / 100;
+      if (Math.abs(sum - max) > 0.01) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['questions', idx, 'rubric'],
+          message: `第 ${q.no} 题采分点分值合计(${sum})与本题满分(${max})不一致，请调整各采分点 points 使其之和严格等于 maxScore 后重新提交`,
+        });
+      }
+    });
+  });
 
 export interface ComposeSolveAnchorPromptInput {
   templateBody?: string;
@@ -107,13 +126,46 @@ function normalizeSolvedQuestion(raw: z.output<typeof solvedQuestionSchema>): Dr
   });
 }
 
-function draftQuestionRichness(q: DraftStandardQuestion): number {
-  return (
-    q.rubric.length * 100 +
-    (q.answerLatex ? 50 : 0) +
-    Math.min(q.stemLatex.length, 400) +
-    Math.min(q.analysisLatex.length, 400)
-  );
+function rubricPointsMatchMax(q: DraftStandardQuestion): boolean {
+  if (!q.rubric.length) return false;
+  const sum = Math.round(q.rubric.reduce((acc, r) => acc + r.points, 0) * 100) / 100;
+  return Math.abs(sum - q.maxScore) <= 0.01;
+}
+
+/** 跨窗同题按字段归并：绝不让后窗空字段抹掉首窗已求出的答案、题干、解析或合法采分点 */
+function mergeSolvedQuestions(
+  existing: DraftStandardQuestion,
+  incoming: DraftStandardQuestion,
+): DraftStandardQuestion {
+  const existingValidRubric = rubricPointsMatchMax(existing);
+  const incomingValidRubric = rubricPointsMatchMax(incoming);
+  let chosenMaxScore = existing.maxScore;
+  let chosenRubric = existing.rubric;
+  if (incomingValidRubric && (!existingValidRubric || incoming.rubric.length > existing.rubric.length)) {
+    chosenMaxScore = incoming.maxScore;
+    chosenRubric = incoming.rubric;
+  } else if (!existingValidRubric && incoming.rubric.length > existing.rubric.length) {
+    chosenMaxScore = incoming.maxScore;
+    chosenRubric = incoming.rubric;
+  } else if (!existing.rubric.length && !incoming.rubric.length && incoming.maxScore > 0 && existing.maxScore === 0) {
+    chosenMaxScore = incoming.maxScore;
+  }
+
+  const pickRicherText = (a: string, b: string) => {
+    if (!a) return b;
+    if (!b) return a;
+    return b.length > a.length ? b : a;
+  };
+
+  return {
+    no: existing.no,
+    kind: existing.kind === 'written' && incoming.kind !== 'written' && !existing.rubric.length ? incoming.kind : existing.kind,
+    maxScore: chosenMaxScore,
+    stemLatex: pickRicherText(existing.stemLatex, incoming.stemLatex),
+    answerLatex: pickRicherText(existing.answerLatex, incoming.answerLatex),
+    analysisLatex: pickRicherText(existing.analysisLatex, incoming.analysisLatex),
+    rubric: chosenRubric,
+  };
 }
 
 export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
@@ -165,9 +217,7 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
       const normalized = normalizeSolvedQuestion(rawQ);
       const key = normalizeQuestionNo(normalized.no);
       const existing = merged.get(key);
-      if (!existing || draftQuestionRichness(normalized) > draftQuestionRichness(existing)) {
-        merged.set(key, normalized);
-      }
+      merged.set(key, existing ? mergeSolvedQuestions(existing, normalized) : normalized);
     }
   }
 

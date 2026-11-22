@@ -302,7 +302,7 @@ export function BatchesPage() {
           providerId: quickProviderId || null,
           ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
           highRes: quickHighRes,
-          ...(quickSolveBeforeGrade ? { solveBeforeGrade: true } : {}),
+          solveBeforeGrade: quickSolveBeforeGrade,
           referenceText: '',
           instructions: trimmedInstructions,
           referenceFiles: [],
@@ -334,6 +334,9 @@ export function BatchesPage() {
       setQuickOpen(false);
       setQuickFiles([]);
       setQuickInstructions('');
+      setQuickSolveOverride(null);
+      setQuickHighResOverride(null);
+      setQuickPromptOverride(null);
       setQuickCreatedBatchId(null);
       quickCreatedStrategyRef.current = null;
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
@@ -367,6 +370,7 @@ export function BatchesPage() {
       setPaperId('');
       setPromptTemplateOverride(null);
       setHighResOverride(null);
+      setSolveBeforeGradeOverride(null);
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
@@ -547,6 +551,7 @@ export function BatchesPage() {
               ) : (
                 <Badge tone="neutral">标准清晰度</Badge>
               )}
+              {quickSolveBeforeGrade && <Badge tone="info">先解后批定锚</Badge>}
             </div>
             <Button
               size="sm"
@@ -730,7 +735,10 @@ export function BatchesPage() {
                         <Badge tone="neutral">AI 自主求解批改</Badge>
                       )}
                       {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
-                      {batch.solveBeforeGrade && !batch.paperId && <Badge tone="info">先解后批定锚</Badge>}
+                      {batch.solveBeforeGrade &&
+                        !batch.paperId &&
+                        !batch.referenceText.trim() &&
+                        batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
                       {batch.published && <Badge tone="correct">已发布成绩</Badge>}
                     </div>
 
@@ -777,7 +785,14 @@ export function BatchesPage() {
       {/* 新建任务弹窗：同时支持 关联结构化试卷 / 临时参考答案附件或文本 / 空白自由批改 */}
       <ModalDialog
         open={createOpen}
-        onOpenChange={setCreateOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) {
+            setPromptTemplateOverride(null);
+            setHighResOverride(null);
+            setSolveBeforeGradeOverride(null);
+          }
+        }}
         title="新建阅卷任务"
         description="可选关联结构化试卷或临时上传参考答案；也可以全部留空，直接上传学生作业让模型自解并批改。"
         widthClass="max-w-2xl"
@@ -885,6 +900,11 @@ export function BatchesPage() {
               <span className="block text-[11px] text-[var(--ink-muted)]">
                 无关联试卷与参考答案时，首卷忽略学生笔迹独立求解生成共享标准与采分点，同批全班复用统一尺度
               </span>
+              {(Boolean(paperId) || Boolean(referenceText.trim()) || refFiles.length > 0) && (
+                <span className="mt-0.5 block text-[11px] text-[var(--verdict-review)]">
+                  当前已选择正式试卷或附加参考答案，此选项仅在无试卷且无参考答案时自动生效
+                </span>
+              )}
             </span>
           </label>
 
@@ -988,6 +1008,7 @@ export function BatchesPage() {
           if (!open && !quickGradeMutation.isPending) {
             setQuickFiles([]);
             setQuickInstructions('');
+            setQuickSolveOverride(null);
             setQuickCreatedBatchId(null);
             quickCreatedStrategyRef.current = null;
           }
@@ -1081,6 +1102,21 @@ export function BatchesPage() {
             </span>
           </label>
 
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="弹窗先独立求解定锚（Solve-Before-Grade）"
+              checked={quickSolveBeforeGrade}
+              onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
+              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                （先忽略学生笔迹独立求解建立标准答案与采分点，降低错解误导）
+              </span>
+            </span>
+          </label>
+
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
             <Input
@@ -1099,6 +1135,7 @@ export function BatchesPage() {
                 setQuickOpen(false);
                 setQuickFiles([]);
                 setQuickInstructions('');
+                setQuickSolveOverride(null);
                 setQuickCreatedBatchId(null);
                 quickCreatedStrategyRef.current = null;
               }}

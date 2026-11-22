@@ -5,6 +5,7 @@ import type { ProgressEvent } from '@hongbi/schema';
 import { channel } from './workflow.js';
 import type { Dispatcher, Events, Job, Workflow } from './workflow.js';
 const queueName = 'tiji-v3';
+const anchorQueueName = 'tiji-v3-anchor';
 const progressPrefix = (url: string) => 'tiji:v3:progress:' + options(url).db + ':';
 const options = (s: string) => {
   const u = new URL(s);
@@ -20,13 +21,14 @@ const options = (s: string) => {
 };
 export class BullDispatcher implements Dispatcher {
   private queue: Queue<Job>;
+  private anchorQueue: Queue<Job>;
   constructor(
     url: string,
     private readonly dedup = { keepLastIfActive: true },
   ) {
-    this.queue = new Queue(queueName, {
-      connection: { ...options(url), maxRetriesPerRequest: 1, commandTimeout: 5000 },
-    });
+    const connection = { ...options(url), maxRetriesPerRequest: 1, commandTimeout: 5000 };
+    this.queue = new Queue(queueName, { connection });
+    this.anchorQueue = new Queue(anchorQueueName, { connection });
   }
   async enqueue(job: Job) {
     const dedupId =
@@ -35,21 +37,37 @@ export class BullDispatcher implements Dispatcher {
         : job.type === 'solve_anchor' && job.token
           ? `${job.type}-${job.id}-${job.token}`
           : `${job.type}-${job.id}`;
-    await this.queue.add(job.type, job, {
+    const targetQueue = job.type === 'solve_anchor' ? this.anchorQueue : this.queue;
+    await targetQueue.add(job.type, job, {
       deduplication: { id: dedupId, ...this.dedup },
       removeOnComplete: true,
       removeOnFail: { count: 50 },
     });
   }
-  close() {
-    return this.queue.close();
+  async close() {
+    await Promise.all([this.queue.close(), this.anchorQueue.close()]);
   }
 }
 export function bullWorker(url: string, workflow: Workflow) {
-  return new Worker<Job>(queueName, (j) => workflow.run(j.data), {
-    connection: { ...options(url), maxRetriesPerRequest: null },
+  const connection = { ...options(url), maxRetriesPerRequest: null };
+  // 独立隔离 solve_anchor 消费通道，杜绝并发批改占满主队列槽位等待队尾定锚任务时形成自死锁
+  const mainWorker = new Worker<Job>(queueName, (j) => workflow.run(j.data), {
+    connection,
     concurrency: 3,
   });
+  const anchorWorker = new Worker<Job>(anchorQueueName, (j) => workflow.run(j.data), {
+    connection,
+    concurrency: 2,
+  });
+  return {
+    on(event: 'error', listener: (err: Error) => void) {
+      mainWorker.on(event, listener);
+      anchorWorker.on(event, listener);
+    },
+    async close() {
+      await Promise.all([mainWorker.close(), anchorWorker.close()]);
+    },
+  };
 }
 export class RedisEvents implements Events {
   private writer: Redis;

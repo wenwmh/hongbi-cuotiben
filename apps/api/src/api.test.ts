@@ -2807,3 +2807,125 @@ it('PR #3C: supports Solve-Before-Grade anchor CRUD/optimistic locking/delete gu
     ],
   });
 });
+
+it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive ops even after lease expiry, cleared event, Conflict 409 on promote, surrogate-safe truncation & publish-failure resilience', async () => {
+  const { request, db, storage, jobs, events } = f;
+  const at = new Date().toISOString();
+
+  // 1. 首次建草稿 expectedUpdatedAt: null 乐观锁保护 + 清空草稿发布 cleared 事件
+  const b1 = (await request('POST', '/batches', { title: '空草稿乐观锁', solveBeforeGrade: true })).json();
+  const seenEvents: Array<{ type: string; status?: string }> = [];
+  const unsub = await events.subscribe('batch-' + b1.id, (ev) => {
+    seenEvents.push(ev as { type: string; status?: string });
+  });
+  try {
+    const createOk = await request('PATCH', `/batches/${b1.id}/draft-standard`, {
+      expectedUpdatedAt: null,
+      questions: [{ no: '1', kind: 'fill', maxScore: 5, answerLatex: '2' }],
+    });
+    expect(createOk.statusCode).toBe(200);
+    // 另一标签页仍带 expectedUpdatedAt: null 再次保存必须返回 409
+    const createConflict = await request('PATCH', `/batches/${b1.id}/draft-standard`, {
+      expectedUpdatedAt: null,
+      questions: [{ no: '1', kind: 'fill', maxScore: 5, answerLatex: '999' }],
+    });
+    expect(createConflict.statusCode).toBe(409);
+    expect((await db.get('batches', b1.id))?.draftStandard?.questions[0].answerLatex).toBe('2');
+
+    // promote-paper (fromDraft: true) 无 done 答卷时返回 409（而非 500）
+    const promoteNoSub = await request('POST', `/batches/${b1.id}/promote-paper`, { fromDraft: true });
+    expect(promoteNoSub.statusCode).toBe(409);
+    expect(promoteNoSub.json().error).toContain('至少 1 份答卷');
+
+    // DELETE draft-standard 触发 batch_draft cleared 事件
+    expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(204);
+    expect(seenEvents).toContainEqual(expect.objectContaining({ type: 'batch_draft', status: 'cleared' }));
+
+    // promote-paper (fromDraft: true) 无草稿时同样返回 409
+    expect((await request('POST', `/batches/${b1.id}/promote-paper`, { fromDraft: true })).statusCode).toBe(409);
+  } finally {
+    unsub();
+  }
+
+  // 2. 即使 solving 租约已过期（5 分钟前），编辑/清空/删除批次/删除源答卷仍严格返 409（防止破坏进行中的任务）
+  const s1 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '源卷', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s1.id))!, status: 'done', pageCount: 1 });
+  const expiredAt = '2020-01-01T00:00:00.000Z';
+  await db.put('batches', {
+    ...(await db.get('batches', b1.id))!,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: s1.id,
+      solvingToken: 'tok-old',
+      solvingOwner: 'job',
+      solvingStartedAt: expiredAt,
+      generatedAt: null,
+      updatedAt: expiredAt,
+      error: null,
+      questions: [],
+    },
+  });
+  expect(
+    (await request('PATCH', `/batches/${b1.id}/draft-standard`, { questions: [{ no: '1', maxScore: 5 }] }))
+      .statusCode,
+  ).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/submissions/${s1.id}`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}`)).statusCode).toBe(409);
+
+  // 3. Redis Pub/Sub publish 抛错时，POST /solve-anchor 仍可正常入队并返回 202（不中断也不卡死）
+  const publishSpy = vi.spyOn(events, 'publish').mockRejectedValue(new Error('Pub/Sub timeout'));
+  try {
+    const jobsBefore = jobs.length;
+    const retrySolve = await request('POST', `/batches/${b1.id}/solve-anchor`, { submissionId: s1.id });
+    expect(retrySolve.statusCode).toBe(202);
+    expect(jobs.slice(jobsBefore).some((j) => j.type === 'solve_anchor' && j.id === b1.id)).toBe(true);
+  } finally {
+    publishSpy.mockRestore();
+  }
+
+  // 4. Few-Shot 校准截断跨越 UTF-16 非 BMP 数学符号（如 𝕏）边界时绝不产生孤立代理项
+  const s2 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '答卷2', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s2.id))!, status: 'done', pageCount: 1 });
+  storage.set(pageKey('submission', s1.id, 1, 'full'), Buffer.from('img'));
+  storage.set(pageKey('submission', s2.id, 1, 'full'), Buffer.from('img'));
+  const astralComment = 'A'.repeat(1999) + '𝕏ℝ' + 'B'.repeat(20);
+  const astralAns = 'X'.repeat(3999) + '𝕏' + 'Y'.repeat(10);
+  const q1 = await db.put('questionResults', {
+    id: 'qr-astral-1',
+    submissionId: s1.id,
+    orderIndex: 0,
+    questionNo: '15',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 4,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: astralAns,
+    studentSteps: ['S'.repeat(999) + 'ℝ'],
+    comment: astralComment,
+    teacherOverridden: true,
+    updatedAt: at,
+  });
+  const q2 = await db.put('questionResults', {
+    ...q1,
+    id: 'qr-astral-2',
+    submissionId: s2.id,
+    teacherOverridden: false,
+    studentAnswerLatex: 'x=1',
+    studentSteps: [],
+    comment: 'AI 原判',
+  });
+  const calAstral = await request('POST', `/batches/${b1.id}/calibrate-question`, {
+    questionNo: '15',
+    exampleResultIds: [q1.id],
+  });
+  expect(calAstral.statusCode).toBe(202);
+  const savedEx = (await db.get('questionResults', q2.id))!.regradeOptions!.calibrationExamples![0];
+  const hasLoneSurrogate = (s: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  expect(hasLoneSurrogate(savedEx.comment)).toBe(false);
+  expect(hasLoneSurrogate(savedEx.studentAnswerLatex)).toBe(false);
+  expect(hasLoneSurrogate(savedEx.studentSteps[0])).toBe(false);
+});

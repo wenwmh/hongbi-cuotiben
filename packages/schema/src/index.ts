@@ -363,15 +363,16 @@ export const draftStandard = z.strictObject({
   status: draftStandardStatus,
   sourceSubmissionId: optionalId,
   solvingToken: id.nullable().default(null),
+  solvingOwner: z.enum(['inline', 'job']).nullable().default(null),
   solvingStartedAt: date.nullable().default(null),
   generatedAt: date.nullable().default(null),
   updatedAt: date,
-  error: z.string().max(4000).nullable().default(null),
+  error: safeText(4000).nullable().default(null),
   questions: draftStandardQuestionsList.default([]),
 });
 export const draftStandardPatch = z.strictObject({
   questions: draftStandardQuestionsList.refine((arr) => arr.length >= 1, '草稿标准至少包含 1 道题目'),
-  expectedUpdatedAt: z.string().min(1).max(64).optional(),
+  expectedUpdatedAt: z.string().min(1).max(64).nullable().optional(),
 });
 export const solveAnchorInput = z.strictObject({
   submissionId: id.optional(),
@@ -772,7 +773,7 @@ export const progressEvent = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('batch_draft'),
     batchId: id,
-    status: draftStandardStatus,
+    status: z.enum(['solving', 'ready', 'failed', 'cleared']),
     progressText: z.string(),
   }),
 ]);

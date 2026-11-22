@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { pgFromEnv, migrate } from '@hongbi/db';
-import { hashPassword, LocalFsStorageAdapter, PyToolsClient, SecretBox } from '@hongbi/grading-core';
+import { hashPassword, LocalFsStorageAdapter, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { BullDispatcher, bullWorker, LocalEvents, modelFor, RedisEvents, Workflow } from '@hongbi/worker';
 import { buildApi } from './index.js';
 
@@ -478,6 +478,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       expect(pr3cBatchRes.json().solveBeforeGrade).toBe(true);
       const pr3cBatchId = pr3cBatchRes.json().id as string;
       const pr3cDraftEdit = await call('PATCH', `/batches/${pr3cBatchId}/draft-standard`, {
+        expectedUpdatedAt: null,
         questions: [
           {
             no: '18',
@@ -495,6 +496,15 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       });
       expect(pr3cDraftEdit.statusCode).toBe(200);
       const draftUpdatedAt = pr3cDraftEdit.json().draftStandard.updatedAt as string;
+      // 首次建草稿后再次传 expectedUpdatedAt: null 或过期版本号均返回 409
+      expect(
+        (
+          await call('PATCH', `/batches/${pr3cBatchId}/draft-standard`, {
+            expectedUpdatedAt: null,
+            questions: [{ no: '18', maxScore: 8 }],
+          })
+        ).statusCode,
+      ).toBe(409);
       expect(
         (
           await call('PATCH', `/batches/${pr3cBatchId}/draft-standard`, {
@@ -504,8 +514,234 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         ).statusCode,
       ).toBe(409);
       expect((await db.get('batches', pr3cBatchId))?.draftStandard?.updatedAt).toBe(draftUpdatedAt);
+
+      // PR #3C PG16 真实校准（含跨边界非 BMP 数学字符 𝕏 写入 jsonb）与 fromDraft 固化
+      const pr3cSub1 = (
+        await call('POST', `/batches/${pr3cBatchId}/submissions`, { label: 'PG校准生1', files: [pr3bFile] })
+      ).json();
+      const pr3cSub2 = (
+        await call('POST', `/batches/${pr3cBatchId}/submissions`, { label: 'PG校准生2', files: [pr3bFile] })
+      ).json();
+      await db.put('submissions', { ...(await db.get('submissions', pr3cSub1.id))!, status: 'done', pageCount: 1 });
+      await db.put('submissions', { ...(await db.get('submissions', pr3cSub2.id))!, status: 'done', pageCount: 1 });
+      await wf.deps.storage.put(pageKey('submission', pr3cSub1.id, 1, 'preview'), Buffer.from('jpg-prev'));
+      await wf.deps.storage.put(pageKey('submission', pr3cSub1.id, 1, 'full'), Buffer.from('jpg-full'));
+      const pgCalQ1 = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: pr3cSub1.id,
+        orderIndex: 0,
+        questionNo: '18',
+        page: 1,
+        pages: [1],
+        verdict: 'partial',
+        score: 6,
+        maxScore: 8,
+        status: 'ok',
+        studentAnswerLatex: 'X'.repeat(3999) + '𝕏',
+        studentSteps: ['S'.repeat(999) + 'ℝ'],
+        comment: 'C'.repeat(1999) + '𝕏',
+        teacherOverridden: true,
+        updatedAt: at,
+      });
+      const pgCalQ2 = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: pr3cSub2.id,
+        orderIndex: 0,
+        questionNo: '18',
+        page: 1,
+        pages: [1],
+        verdict: 'partial',
+        score: 3,
+        maxScore: 8,
+        status: 'ok',
+        studentAnswerLatex: '-2',
+        studentSteps: [],
+        comment: 'AI初判',
+        teacherOverridden: false,
+        updatedAt: at,
+      });
+      const pgCalRes = await call('POST', `/batches/${pr3cBatchId}/calibrate-question`, {
+        questionNo: '18',
+        exampleResultIds: [pgCalQ1.id],
+      });
+      expect(pgCalRes.statusCode).toBe(202);
+      expect((await db.get('questionResults', pgCalQ2.id))?.regradeOptions?.calibrationExamples).toHaveLength(1);
+
+      const pgPromoteDraft = await call('POST', `/batches/${pr3cBatchId}/promote-paper`, {
+        fromDraft: true,
+        title: 'PG16-草稿固化标准卷',
+        subject: '数学',
+      });
+      expect(pgPromoteDraft.statusCode).toBe(201);
+      expect(pgPromoteDraft.json().questionCount).toBe(1);
+      expect((await db.get('batches', pr3cBatchId))?.paperId).toBe(pgPromoteDraft.json().paper.id);
     } finally {
       await app.close();
+      await db.remove('users', owner);
+      await db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
+it.skipIf(!enabled)(
+  'PG16 + BullMQ PR #3C: isolated solve_anchor queue avoids concurrency-3 deadlock when 3 grade jobs arrive ahead of solve_anchor',
+  async () => {
+    const redis = new URL(process.env.TEST_REDIS_URL!);
+    redis.pathname = '/2';
+    await migrate(process.env.TEST_DATABASE_URL!);
+    const db = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
+    const dir = await mkdtemp(join(tmpdir(), 'tiji-v3-pr3c-queue-'));
+    const owner = randomUUID(),
+      at = new Date().toISOString();
+    const storage = new LocalFsStorageAdapter(dir);
+    const events = new RedisEvents(redis.toString());
+    const dispatcher = new BullDispatcher(redis.toString());
+    let solveCalls = 0;
+    let gradeCalls = 0;
+    const wf = new Workflow({
+      db,
+      events,
+      storage,
+      py: new PyToolsClient(process.env.TEST_PY_URL!),
+      resolveModel: async () => ({
+        provider: 'mock',
+        model: 'mock',
+        api: 'openai-completions',
+        baseUrl: 'https://test.invalid',
+        key: 'unused',
+        admin: false,
+        inputCost: 0,
+        outputCost: 0,
+        embeddingModel: null,
+      }),
+      client: () => async (req) => {
+        if (req.system.includes('独立求解原则')) {
+          solveCalls += 1;
+          await new Promise((r) => setTimeout(r, 150));
+          return {
+            questions: [
+              {
+                no: '1',
+                kind: 'written',
+                maxScore: 6,
+                stemLatex: '解方程 $x+2=5$',
+                answerLatex: '$x=3$',
+                analysisLatex: '移项得 $x=3$',
+                rubric: [
+                  { id: 'r-1', step: '移项', points: 2, rule: '' },
+                  { id: 'r-2', step: '结果', points: 4, rule: '' },
+                ],
+              },
+            ],
+          };
+        }
+        gradeCalls += 1;
+        expect(req.system).toContain('解方程 $x+2=5$');
+        return {
+          results: [
+            {
+              question_no: '1',
+              page: 1,
+              pages: [1],
+              verdict: 'correct',
+              score: 6,
+              max_score: 6,
+              student_answer_latex: '$x=3$',
+              student_steps: ['x=3'],
+              step_scores: [
+                { stepId: 'r-1', step: '移项', score: 2, maxScore: 2, note: '' },
+                { stepId: 'r-2', step: '结果', score: 4, maxScore: 4, note: '' },
+              ],
+              comment: '满分',
+            },
+          ],
+        };
+      },
+    });
+    const worker = bullWorker(redis.toString(), wf);
+    try {
+      await db.put('users', {
+        id: owner,
+        username: `u_${owner.slice(0, 8)}`,
+        passwordHash: await hashPassword('SecretPass123456'),
+        role: 'teacher',
+        prefs: {},
+        createdAt: at,
+      });
+      const pngBytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9WQAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const token = randomUUID();
+      const batchId = randomUUID();
+      const subIds = [randomUUID(), randomUUID(), randomUUID()];
+      for (const sid of subIds) {
+        await storage.put(`originals/submission/${sid}/0.png`, pngBytes);
+      }
+      await db.put('batches', {
+        id: batchId,
+        ownerId: owner,
+        title: '双队列无死锁测试',
+        solveBeforeGrade: true,
+        draftStandard: {
+          status: 'solving',
+          sourceSubmissionId: subIds[0],
+          solvingToken: token,
+          solvingOwner: 'job',
+          solvingStartedAt: at,
+          generatedAt: null,
+          updatedAt: at,
+          error: null,
+          questions: [],
+        },
+        createdAt: at,
+      });
+      for (let i = 0; i < subIds.length; i++) {
+        await db.put('submissions', {
+          id: subIds[i],
+          batchId,
+          label: `学生${i + 1}`,
+          sourceFiles: [
+            {
+              key: `originals/submission/${subIds[i]}/0.png`,
+              mime: 'image/png',
+              name: 's.png',
+              bytes: pngBytes.length,
+            },
+          ],
+          status: 'queued',
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
+      // 先将全部 3 份 grade_submission 入队占满主队列 concurrency: 3，再于队尾入队 solve_anchor
+      for (const sid of subIds) {
+        await dispatcher.enqueue({ type: 'grade_submission', id: sid });
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      await dispatcher.enqueue({
+        type: 'solve_anchor',
+        id: batchId,
+        submissionId: subIds[0],
+        token,
+      });
+
+      await vi.waitFor(
+        async () => {
+          const subs = await db.list('submissions', { batchId });
+          expect(subs.every((s) => s.status === 'done')).toBe(true);
+        },
+        { timeout: 15000 },
+      );
+      expect(solveCalls).toBe(1);
+      expect(gradeCalls).toBe(3);
+      expect((await db.get('batches', batchId))?.draftStandard?.status).toBe('ready');
+    } finally {
+      await worker.close();
+      await dispatcher.close();
+      events.close();
       await db.remove('users', owner);
       await db.close();
       await rm(dir, { recursive: true, force: true });

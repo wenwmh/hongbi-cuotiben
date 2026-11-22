@@ -108,6 +108,149 @@ export const AGENT_FINAL_DIRECTIVES = [
   '完成处理后，请务必调用 submit_result 工具提交最终结构化结果。',
 ].join('\n');
 
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const NON_PII_CJK_WORDS = new Set([
+  '答卷',
+  '试卷',
+  '作业',
+  '数学',
+  '物理',
+  '化学',
+  '英语',
+  '语文',
+  '生物',
+  '历史',
+  '地理',
+  '政治',
+  '高一',
+  '高二',
+  '高三',
+  '初一',
+  '初二',
+  '初三',
+  '期中',
+  '期末',
+  '月考',
+  '周测',
+  '模拟',
+  '未命名',
+  '扫描件',
+  '整卷',
+  '批改',
+  '练习',
+  '测验',
+  '测试',
+]);
+
+const NON_PII_ASCII_WORDS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'cot',
+  'sec',
+  'csc',
+  'arcsin',
+  'arccos',
+  'arctan',
+  'log',
+  'exp',
+  'lim',
+  'max',
+  'min',
+  'sup',
+  'inf',
+  'det',
+  'gcd',
+  'lcm',
+  'mod',
+  'frac',
+  'sqrt',
+  'sum',
+  'prod',
+  'int',
+  'vec',
+  'hat',
+  'bar',
+  'text',
+  'left',
+  'right',
+  'cdot',
+  'times',
+  'div',
+  'leq',
+  'geq',
+  'neq',
+  'approx',
+  'equiv',
+  'infty',
+  'alpha',
+  'beta',
+  'gamma',
+  'delta',
+  'theta',
+  'lambda',
+  'sigma',
+  'omega',
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'heic',
+  'heif',
+  'doc',
+  'docx',
+  'page',
+  'img',
+  'image',
+  'scan',
+  'file',
+  'exam',
+  'test',
+]);
+
+function isSafePiiToken(token: string, strictSegment: boolean): boolean {
+  const t = token.trim();
+  if (t.length < 2) return false;
+  if (/^\d{1,5}$/.test(t)) return false;
+  if (/^[a-zA-Z]{1,2}$/.test(t)) return false;
+  if (NON_PII_CJK_WORDS.has(t) || NON_PII_ASCII_WORDS.has(t.toLowerCase())) return false;
+  if (!strictSegment) return true;
+  if (/\p{Script=Han}{2,}/u.test(t)) return true;
+  if (/[a-zA-Z]{3,}/.test(t)) return true;
+  if (/\d{6,}/.test(t)) return true;
+  return false;
+}
+
+function extractCalibrationPiiTokens(examples: readonly CalibrationExample[]): string[] {
+  const tokens = new Set<string>();
+  for (const ex of examples) {
+    const rid = ex.sourceResultId?.trim();
+    if (rid && rid.length >= 2 && !/^\d{1,5}$/.test(rid)) {
+      tokens.add(rid);
+    }
+    const label = ex.studentLabel?.trim();
+    if (!label) continue;
+    if (isSafePiiToken(label, false)) tokens.add(label);
+    const noExt = label.replace(/\.(pdf|png|jpe?g|webp|heic|heif|docx?)$/iu, '').trim();
+    if (noExt && isSafePiiToken(noExt, false)) tokens.add(noExt);
+    for (const seg of noExt.split(/[\s·•\-_/\\()（）【】[\],，、:：;；]+/u)) {
+      if (isSafePiiToken(seg, true)) tokens.add(seg.trim());
+    }
+  }
+  return [...tokens].sort((a, b) => b.length - a.length);
+}
+
+function redactCalibrationPii(text: string, tokens: readonly string[]): string {
+  let out = text;
+  for (const token of tokens) {
+    out = out.replace(new RegExp(escapeRegexLiteral(token), 'giu'), '[已脱敏]');
+  }
+  return out;
+}
 export function finalizeAgentSystemPrompt(system: string): string {
   const trimmed = system.trimEnd();
   if (trimmed.endsWith(AGENT_FINAL_DIRECTIVES)) return trimmed;
@@ -176,20 +319,28 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     const contextPayload: Record<string, unknown> = {};
     if (hasStandards) contextPayload.standards = standards;
     if (hasCalibrationExamples) {
+      const piiTokens = extractCalibrationPiiTokens(calibrationExamples);
+      const redact = (s: string) => redactCalibrationPii(s, piiTokens);
       contextPayload.calibrationExamples = calibrationExamples.map((ex, idx) => ({
         exampleIndex: idx + 1,
         score: ex.score,
         maxScore: ex.maxScore,
         verdict: ex.verdict,
         ...(ex.errorTag ? { errorTag: ex.errorTag } : {}),
-        studentAnswerLatex: ex.studentAnswerLatex,
-        ...(ex.studentSteps.length ? { studentSteps: ex.studentSteps } : {}),
+        studentAnswerLatex: redact(ex.studentAnswerLatex),
+        ...(ex.studentSteps.length ? { studentSteps: ex.studentSteps.map(redact) } : {}),
         ...(ex.stepScoresOverridden
           ? { note: '教师直接手改总分，请以 score 与 comment 为准' }
           : ex.stepScores.length
-            ? { stepScores: ex.stepScores }
+            ? {
+                stepScores: ex.stepScores.map((s) => ({
+                  ...s,
+                  step: redact(s.step),
+                  note: redact(s.note),
+                })),
+              }
             : {}),
-        comment: ex.comment,
+        comment: redact(ex.comment),
       }));
     }
     if (hasReferenceText) contextPayload.referenceText = referenceText;
