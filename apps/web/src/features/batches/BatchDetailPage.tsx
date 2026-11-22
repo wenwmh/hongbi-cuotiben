@@ -27,7 +27,8 @@ import {
   BookOpenText,
   SlidersHorizontal,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import type { ErrorTag } from '@hongbi/schema';
+import { api, type ExportPdfMode } from '@/lib/api';
 import {
   buildPromptSelectOptions,
   DEFAULT_GRADE_PROMPT_ID,
@@ -44,7 +45,14 @@ import {
   stripExtension,
   validateUploadFile,
 } from '@/lib/files';
-import { formatDateTime, formatPercent, formatScore, SUBMISSION_STATUS_META, VERDICT_META } from '@/lib/format';
+import {
+  ERROR_TAG_META,
+  formatDateTime,
+  formatPercent,
+  formatScore,
+  SUBMISSION_STATUS_META,
+  VERDICT_META,
+} from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { MathText } from '@/components/MathText';
 import {
@@ -193,6 +201,7 @@ export function BatchDetailPage() {
   // 删除确认弹窗
   const [deleteSubTarget, setDeleteSubTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [reportDismissed, setReportDismissed] = useState(false);
 
@@ -880,12 +889,20 @@ export function BatchDetailPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const handleExport = async (kind: 'csv' | 'zip') => {
+  const handleExport = async (kind: 'csv' | 'zip', mode: ExportPdfMode = 'compact') => {
     if (!batch) return;
-    setExporting(kind);
+    const key = kind === 'csv' ? 'csv' : mode === 'detailed' ? 'zip-detailed' : 'zip';
+    setExporting(key);
     try {
-      await api.downloadBatchExport(batch.id, kind, batch.title);
-      push(kind === 'csv' ? '已开始下载成绩 CSV' : '已开始下载全班批注 ZIP', 'success');
+      await api.downloadBatchExport(batch.id, kind, batch.title, mode);
+      push(
+        kind === 'csv'
+          ? '已开始下载成绩 CSV'
+          : mode === 'detailed'
+            ? '已开始下载讲评批注卷 ZIP'
+            : '已开始下载全班批注 ZIP',
+        'success',
+      );
     } catch (err) {
       push((err as Error).message, 'error');
     } finally {
@@ -1012,7 +1029,7 @@ export function BatchDetailPage() {
             <Link2 className="h-3.5 w-3.5" />
             {batch.paper ? '切换关联试卷' : '关联结构化试卷'}
           </Button>
-          <DropdownMenu>
+          <DropdownMenu open={exportMenuOpen} onOpenChange={setExportMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button
                 size="sm"
@@ -1021,19 +1038,56 @@ export function BatchDetailPage() {
                 loading={Boolean(exporting)}
               >
                 <Download className="h-3.5 w-3.5" />
-                {exporting ? (exporting === 'csv' ? '导出 CSV…' : '打包 ZIP…') : '导出成绩与批注'}
+                {exporting
+                  ? exporting === 'csv'
+                    ? '导出 CSV…'
+                    : exporting === 'zip-detailed'
+                      ? '打包讲评 ZIP…'
+                      : '打包 ZIP…'
+                  : '导出成绩与批注'}
                 <ChevronDown className="h-3 w-3 opacity-70" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" className="min-w-[240px]">
               <DropdownMenuLabel>全班成绩与红笔卷导出</DropdownMenuLabel>
-              <DropdownMenuItem onSelect={() => void handleExport('csv')}>
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                导出成绩表 (.csv)
+              <DropdownMenuItem asChild>
+                <a
+                  href={api.batchExportUrl(batch.id, 'csv')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setExportMenuOpen(false);
+                    void handleExport('csv');
+                  }}
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                  导出成绩表 (.csv)
+                </a>
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void handleExport('zip')}>
-                <FolderArchive className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                打包全部红笔批注卷 (.zip)
+              <DropdownMenuItem asChild>
+                <a
+                  href={api.batchExportUrl(batch.id, 'zip', 'compact')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setExportMenuOpen(false);
+                    void handleExport('zip', 'compact');
+                  }}
+                >
+                  <FolderArchive className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                  打包全部红笔批注卷 (.zip)
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a
+                  href={api.batchExportUrl(batch.id, 'zip', 'detailed')}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setExportMenuOpen(false);
+                    void handleExport('zip', 'detailed');
+                  }}
+                >
+                  <FolderArchive className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  导出讲评批注卷 ZIP（附扣分理由）
+                </a>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1520,6 +1574,7 @@ export function BatchDetailPage() {
                       <th className="px-4 py-2.5">已批人数</th>
                       <th className="px-4 py-2.5">平均得分</th>
                       <th className="px-4 py-2.5">失分率</th>
+                      <th className="px-4 py-2.5">高频错因分布</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
@@ -1528,6 +1583,14 @@ export function BatchDetailPage() {
                       .map((row) => {
                         const rowKey = row.paperQuestionId ?? row.questionNo;
                         const expanded = expandedStatKey === rowKey;
+                        const sortedErrorTags = (
+                          Object.entries(row.errorTagCounts ?? {}) as Array<[ErrorTag, number]>
+                        )
+                          .filter(([tag, cnt]) => Boolean(ERROR_TAG_META[tag]) && typeof cnt === 'number' && cnt > 0)
+                          .sort((a, b) => b[1] - a[1]);
+                        const sortedStepStats = [...(row.stepStats ?? [])].sort(
+                          (a, b) => b.lossRate - a.lossRate,
+                        );
                         return (
                           <Fragment key={rowKey}>
                             <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
@@ -1562,7 +1625,7 @@ export function BatchDetailPage() {
                               </td>
                               <td className="px-4 py-2.5">
                                 <div className="flex items-center gap-2">
-                                  <div className="h-2 w-28 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                  <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                                     <div
                                       className="h-full rounded-full bg-[var(--verdict-wrong)]"
                                       style={{ width: `${Math.round(row.errorRate * 100)}%` }}
@@ -1573,10 +1636,65 @@ export function BatchDetailPage() {
                                   </span>
                                 </div>
                               </td>
+                              <td className="px-4 py-2.5">
+                                {sortedErrorTags.length > 0 ? (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {sortedErrorTags.map(([tag, cnt]) => {
+                                      const tm = ERROR_TAG_META[tag];
+                                      return (
+                                        <Badge key={tag} tone={tm.tone}>
+                                          {tm.label} ×{cnt}
+                                        </Badge>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <span className="text-[var(--ink-muted)]">—</span>
+                                )}
+                              </td>
                             </tr>
+                            {sortedStepStats.length > 0 && (
+                              <tr className="bg-[var(--bg-subtle)]/45">
+                                <td colSpan={6} className="px-5 py-2.5">
+                                  <div className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                                      第 {row.questionNo} 题高频失分采分点
+                                    </p>
+                                    <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                                      {sortedStepStats.map((st, idx) => (
+                                        <div
+                                          key={`${rowKey}-step-${idx}-${st.step}`}
+                                          className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5"
+                                        >
+                                          <div className="min-w-0 flex-1 text-[11px] text-[var(--ink-primary)]">
+                                            <MathText text={st.step} />
+                                          </div>
+                                          <div className="flex shrink-0 items-center gap-2 font-mono-data text-[11px]">
+                                            <span className="text-[var(--ink-secondary)]">
+                                              均分 {formatScore(st.avgScore)}/{formatScore(st.maxScore)}
+                                            </span>
+                                            <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                              <div
+                                                className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                                style={{
+                                                  width: `${Math.min(100, Math.max(0, Math.round(st.lossRate * 100)))}%`,
+                                                }}
+                                              />
+                                            </div>
+                                            <span className="w-16 text-right font-medium text-[var(--verdict-wrong)]">
+                                              失分 {formatPercent(st.lossRate)}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
                             {expanded && row.samples && row.samples.length > 0 && (
                               <tr className="bg-[var(--bg-canvas)]/70">
-                                <td colSpan={5} className="px-5 py-3">
+                                <td colSpan={6} className="px-5 py-3">
                                   <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                                     {row.samples.map((sp) => {
                                       const vm =

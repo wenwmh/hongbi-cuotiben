@@ -6,7 +6,7 @@ import type { PyToolsClient } from '@hongbi/grading-core';
 export interface ToolContext {
   /** Host resolves only pages belonging to the current document/window. */
   readPage(page: number, signal?: AbortSignal): Promise<Buffer>;
-  py: Pick<PyToolsClient, 'equivalence' | 'sympy'>;
+  py: Pick<PyToolsClient, 'equivalence' | 'sympy'> & Partial<Pick<PyToolsClient, 'stepChain'>>;
 }
 export type ToolResult =
   { type: 'image'; mimeType: 'image/jpeg'; data: string } | { type: 'text'; text: string };
@@ -14,6 +14,8 @@ export const descriptions = {
   crop_and_zoom:
     'Read a detail on a student page. bbox is [left,top,right,bottom] in 0–1000 page coordinates.',
   verify_math: 'Compare two mathematical expressions with SymPy.',
+  verify_step_chain:
+    'Verify an ordered chain of 2–20 student algebraic/equation derivation steps with SymPy. from_index/to_index are zero-based; first_error_index is the 1-based target step of the first non-equivalent transition.',
   run_python_math: 'Evaluate a restricted mathematical Python script in the SymPy sandbox.',
 };
 export async function executeTool(
@@ -52,6 +54,24 @@ export async function executeTool(
       type: 'text',
       text: JSON.stringify(await ctx.py.equivalence(toolInputs.verify_math.parse(args), signal)),
     };
+  if (name === 'verify_step_chain') {
+    const parsed = toolInputs.verify_step_chain.parse(args);
+    if (!ctx.py.stepChain) {
+      return {
+        type: 'text',
+        text: JSON.stringify({
+          all_equivalent: null,
+          first_error_index: null,
+          transitions: [],
+          error: 'stepChain tool is unavailable in this runtime',
+        }),
+      };
+    }
+    return {
+      type: 'text',
+      text: JSON.stringify(await ctx.py.stepChain(parsed, signal)),
+    };
+  }
   if (name === 'run_python_math')
     return {
       type: 'text',

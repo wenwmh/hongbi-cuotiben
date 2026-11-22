@@ -1,5 +1,13 @@
-import { normalizeQuestionNo, questionNo, verdict, z } from '@hongbi/schema';
-import type { PaperQuestion, QuestionResult } from '@hongbi/schema';
+import {
+  errorTag,
+  id,
+  normalizeQuestionNo,
+  questionNo,
+  STUDENT_STEPS_MAX_TOTAL_CHARS,
+  verdict,
+  z,
+} from '@hongbi/schema';
+import type { ErrorTag, PaperQuestion, QuestionResult, RubricItem, StepScoreItem } from '@hongbi/schema';
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { deadline } from './client.js';
 import type { AskModel, PageImage } from './client.js';
@@ -15,7 +23,9 @@ export interface EngineInput {
 }
 
 export interface GradingInput extends EngineInput {
-  questions?: Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'>[];
+  questions?: (Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'> & {
+    rubric?: PaperQuestion['rubric'];
+  })[];
   referenceText?: string;
   instructions?: string;
   highRes?: boolean;
@@ -51,22 +61,252 @@ export function windows<T>(pages: readonly T[], opts?: WindowOptions): T[][] {
   return result;
 }
 
-// 宽容 Schema：自动剥离模型顺手输出的多余字段；page 接受任意整数，在窗口校验处统一夹紧到合法范围
+const MAX_SCORE_LIMIT = 100000;
+const STUDENT_STEP_MAX_CHARS = 4000;
+const REGRADE_SINGLE_MAX_PAGES = 6;
+const REGRADE_SINGLE_MAX_BYTES = 20_000_000;
+const CROSS_WINDOW_REVIEW_NOTE = '跨页窗口检测到续页或判分分歧，请核对完整作答或一键重批';
+
+const stripNul = (s: string) => s.replace(/\u0000/g, '');
+const normalizeRubricStep = (step: string) =>
+  step.normalize('NFKC').replace(/\s+/gu, '').trim().toLowerCase();
+
+const aiStepScoreSchema = z.object({
+  stepId: id.optional(),
+  step: z.string().trim().min(1).max(400),
+  score: z.number().finite(),
+  maxScore: z.number().finite(),
+  note: z.string().max(1000).optional().default(''),
+});
+
+// 宽容 Schema：自动剥离模型顺手输出的多余字段；page/pages 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
   page: z.number().int().optional().default(1),
+  pages: z.array(z.number().int()).max(40).optional().default([]),
   anchor_y: z.number().min(0).max(1000).nullish(),
   verdict,
   score: z.number().finite().nullable(),
   max_score: z.number().finite(),
   needs_review: z.boolean().optional().default(false),
   student_answer_latex: z.string().max(100000).optional().default(''),
+  student_steps: z.array(z.string().max(100000)).max(60).optional().default([]),
+  step_scores: z.array(aiStepScoreSchema).max(30).optional().default([]),
+  error_tag: errorTag.nullish(),
   comment: z.string().max(12000).optional().default(''),
   wrong_excerpt_latex: z.string().max(100000).nullish(),
 });
 
-const gradesSchema = (minResults: number) =>
-  z.object({ results: z.array(rowSchema).min(minResults).max(500) });
+interface RubricMatchResult {
+  errors: string[];
+  stepScores: StepScoreItem[];
+}
+
+function matchStepScoresToRubric(
+  questionNoRaw: string,
+  stepScores: readonly StepScoreItem[],
+  rubric: readonly RubricItem[],
+): RubricMatchResult {
+  if (!rubric.length) return { errors: [], stepScores: [...stepScores] };
+  if (!stepScores.length) {
+    return {
+      errors: [
+        `第 ${questionNoRaw} 题存在标准采分点（共 ${rubric.length} 步），必须逐项提交 step_scores（未得分步骤请填 score: 0，不可省略）`,
+      ],
+      stepScores: [],
+    };
+  }
+  const byId = new Map(rubric.map((item) => [item.id, item]));
+  const byStep = new Map<string, RubricItem[]>();
+  for (const item of rubric) {
+    const key = normalizeRubricStep(item.step);
+    const list = byStep.get(key) ?? [];
+    list.push(item);
+    byStep.set(key, list);
+  }
+  const matchedRubricIds = new Set<string>();
+  const errors: string[] = [];
+  const normalizedScores: StepScoreItem[] = [];
+  for (const s of stepScores) {
+    let target: RubricItem | undefined;
+    if (s.stepId) {
+      target = byId.get(s.stepId);
+      if (!target) {
+        errors.push(
+          `第 ${questionNoRaw} 题采分点 stepId「${s.stepId}」（${s.step}）不在标准 rubric 中，禁止新增幽灵采分点`,
+        );
+        normalizedScores.push(s);
+        continue;
+      }
+      if (normalizeRubricStep(s.step) !== normalizeRubricStep(target.step)) {
+        errors.push(
+          `第 ${questionNoRaw} 题采分点 stepId「${target.id}」与步骤名称「${s.step}」冲突，标准名称应为「${target.step}」，请修正后重新提交`,
+        );
+      }
+      if (matchedRubricIds.has(target.id)) {
+        errors.push(`第 ${questionNoRaw} 题标准采分点「${target.id}: ${target.step}」重复提交`);
+        normalizedScores.push(s);
+        continue;
+      }
+    } else {
+      const candidates = byStep.get(normalizeRubricStep(s.step));
+      if (!candidates?.length) {
+        errors.push(
+          `第 ${questionNoRaw} 题步骤「${s.step}」未匹配到标准 rubric 的任何采分点，请按标准 stepId 与名称提交`,
+        );
+        normalizedScores.push(s);
+        continue;
+      }
+      if (candidates.length > 1) {
+        errors.push(
+          `第 ${questionNoRaw} 题标准 rubric 存在多个同名步骤「${s.step}」，请明确提交对应 stepId（${candidates.map((c) => c.id).join('、')}）后重新提交`,
+        );
+        normalizedScores.push(s);
+        continue;
+      }
+      target = candidates[0];
+      if (matchedRubricIds.has(target.id)) {
+        errors.push(`第 ${questionNoRaw} 题步骤「${s.step}」与标准采分点重复提交`);
+        normalizedScores.push(s);
+        continue;
+      }
+    }
+    matchedRubricIds.add(target.id);
+    // ID 优先校验名称；仅按文本唯一命中的行回填标准 stepId 与标准名称，避免班级统计分桶漂移
+    normalizedScores.push({ ...s, stepId: target.id, step: target.step });
+    if (Math.abs(s.maxScore - target.points) > 0.001) {
+      errors.push(
+        `第 ${questionNoRaw} 题采分点「${target.id}: ${target.step}」满分(${s.maxScore})与标准分值(${target.points})不一致，请修正 maxScore 为 ${target.points}`,
+      );
+    }
+  }
+  const missing = rubric.filter((item) => !matchedRubricIds.has(item.id));
+  if (missing.length > 0) {
+    errors.push(
+      `第 ${questionNoRaw} 题遗漏标准采分点：${missing.map((m) => `${m.id}(${m.step})`).join('、')}；未得分步骤须填写 score: 0，不可省略`,
+    );
+  }
+  return { errors, stepScores: normalizedScores };
+}
+
+const gradesSchema = (minResults: number, standards?: readonly Standard[]) =>
+  z
+    .object({ results: z.array(rowSchema).min(minResults).max(500) })
+    .superRefine((data, ctx) => {
+      data.results.forEach((r, idx) => {
+        // 1. 清洗并校验 student_steps（单条 <= 4000，逐题总字符 <= 24000）
+        let studentStepsChars = 0;
+        r.student_steps.forEach((rawStep, stepIdx) => {
+          const clean = stripNul(rawStep).trim();
+          if (clean.length > STUDENT_STEP_MAX_CHARS) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'student_steps', stepIdx],
+              message: `第 ${r.question_no} 题第 ${stepIdx + 1} 条学生步骤(${clean.length} 字)超过 ${STUDENT_STEP_MAX_CHARS} 字上限，请精简后重新提交`,
+            });
+          }
+          studentStepsChars += clean.length;
+        });
+        if (studentStepsChars > STUDENT_STEPS_MAX_TOTAL_CHARS) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['results', idx, 'student_steps'],
+            message: `第 ${r.question_no} 题学生步骤总字数(${studentStepsChars})超过 ${STUDENT_STEPS_MAX_TOTAL_CHARS} 字上限，请精简后重新提交`,
+          });
+        }
+
+        // 2. 清洗并校验 step_scores（去 NUL、非空步骤名、合法分数范围、唯一 stepId、总分一致）
+        const seenStepIds = new Set<string>();
+        let sum = 0;
+        const cleanedStepScores: StepScoreItem[] = [];
+        r.step_scores.forEach((s, stepIdx) => {
+          const cleanStep = stripNul(s.step).trim();
+          const cleanNote = stripNul(s.note ?? '').trim();
+          if (!cleanStep) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'step_scores', stepIdx, 'step'],
+              message: `第 ${r.question_no} 题第 ${stepIdx + 1} 个采分点名称为空，请填写有效步骤名后重新提交`,
+            });
+          } else if (cleanStep.length > 400) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'step_scores', stepIdx, 'step'],
+              message: `第 ${r.question_no} 题第 ${stepIdx + 1} 个采分点名称超过 400 字上限`,
+            });
+          }
+          if (cleanNote.length > 1000) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'step_scores', stepIdx, 'note'],
+              message: `第 ${r.question_no} 题第 ${stepIdx + 1} 个采分点备注超过 1000 字上限`,
+            });
+          }
+          if (
+            s.maxScore < 0 ||
+            s.maxScore > MAX_SCORE_LIMIT ||
+            s.score < 0 ||
+            s.score > s.maxScore ||
+            s.score > MAX_SCORE_LIMIT
+          ) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'step_scores', stepIdx],
+              message: `第 ${r.question_no} 题第 ${stepIdx + 1} 个采分点「${cleanStep || stepIdx + 1}」得分(${s.score})不在合法范围 [0, ${s.maxScore}]（且上限 ${MAX_SCORE_LIMIT}）内，请修正后重新提交`,
+            });
+          }
+          if (s.stepId) {
+            if (seenStepIds.has(s.stepId)) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['results', idx, 'step_scores', stepIdx, 'stepId'],
+                message: `第 ${r.question_no} 题采分点 stepId「${s.stepId}」重复，请去重后重新提交`,
+              });
+            } else {
+              seenStepIds.add(s.stepId);
+            }
+          }
+          sum += s.score;
+          cleanedStepScores.push({
+            ...(s.stepId ? { stepId: s.stepId } : {}),
+            step: cleanStep,
+            score: s.score,
+            maxScore: s.maxScore,
+            note: cleanNote,
+          });
+        });
+
+        if (r.step_scores.length > 0 && r.score !== null && Math.abs(sum - r.score) > 0.01) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['results', idx, 'step_scores'],
+            message: `第 ${r.question_no} 题过程分合计(${Number(sum.toFixed(2))})与总分(${r.score})不一致，请确保各步 score 之和等于本题 score 后重新提交`,
+          });
+        }
+
+        // 3. 标准题带有非空 rubric 时，严格校验采分点覆盖与步骤满分一致
+        const standard = matchStandard(r.question_no, standards);
+        if (standard?.rubric?.length) {
+          const isUnscoredReview =
+            r.score === null && r.verdict === 'review' && r.step_scores.length === 0;
+          if (!isUnscoredReview) {
+            const rubricMatch = matchStepScoresToRubric(
+              r.question_no,
+              cleanedStepScores,
+              standard.rubric,
+            );
+            r.step_scores = rubricMatch.stepScores;
+            for (const msg of rubricMatch.errors) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['results', idx, 'step_scores'],
+                message: msg,
+              });
+            }
+          }
+        }
+      });
+    });
 
 const stripQuestionDecor = (no: string) =>
   normalizeQuestionNo(no).replace(/^第|题$/g, '');
@@ -94,12 +334,13 @@ async function gradeWindow(
   scanning = false,
   expectedMaxScore?: number,
 ) {
-  const standards = input.questions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex }) => ({
+  const standards = input.questions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric }) => ({
     no,
     maxScore,
     stemLatex,
     answerLatex,
     analysisLatex,
+    ...(rubric?.length ? { rubric } : {}),
   }));
   const prompt = composeGradingPrompt({
     templateBody: input.promptBody,
@@ -128,7 +369,7 @@ async function gradeWindow(
   await input.progress?.(`正在批改${rangeLabel}`);
   let meta: QuestionResult['aiMeta'] = null;
   const allowEmpty = scanning || Boolean(standards?.length && !only);
-  const schema = gradesSchema(allowEmpty ? 0 : 1);
+  const schema = gradesSchema(allowEmpty ? 0 : 1, standards);
   const raw = await input.ask({
     system: prompt,
     pages,
@@ -148,14 +389,38 @@ async function gradeWindow(
   const rows = results.map((r) => {
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
+    const invalidExtraPages = r.pages.filter((p) => !allowedSet.has(p));
+    const hasInvalidExtraPages = invalidExtraPages.length > 0;
+    const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
+    const normalizedPages = [...new Set([safePage, ...validExtraPages])].sort((a, b) => a - b);
     const standard = matchStandard(r.question_no, standards);
     const badFreeScore =
-      !standard && (r.max_score < 0 || (r.score !== null && (r.score < 0 || r.score > r.max_score)));
+      !standard &&
+      (r.max_score < 0 ||
+        r.max_score > MAX_SCORE_LIMIT ||
+        (r.score !== null && (r.score < 0 || r.score > r.max_score || r.score > MAX_SCORE_LIMIT)));
 
-    const needsReview = r.needs_review || r.verdict === 'review' || r.score === null || !pageValid || badFreeScore;
+    const needsReview =
+      r.needs_review ||
+      r.verdict === 'review' ||
+      r.score === null ||
+      !pageValid ||
+      hasInvalidExtraPages ||
+      badFreeScore;
     const finalVerdict = badFreeScore ? ('review' as const) : r.verdict;
     const finalScore = badFreeScore ? null : r.score;
-    const finalMaxScore = badFreeScore ? Math.max(0, r.max_score) : r.max_score;
+    const finalMaxScore = badFreeScore
+      ? Math.min(MAX_SCORE_LIMIT, Math.max(0, r.max_score))
+      : r.max_score;
+    const finalErrorTag = finalVerdict === 'correct' ? null : (r.error_tag ?? null);
+    const studentSteps = r.student_steps.map((s) => stripNul(s).trim()).filter(Boolean);
+    const stepScores = r.step_scores.map((s) => ({
+      ...(s.stepId ? { stepId: s.stepId } : {}),
+      step: stripNul(s.step).trim(),
+      score: s.score,
+      maxScore: s.maxScore,
+      note: stripNul(s.note ?? '').trim(),
+    }));
 
     const rawExcerpt = r.wrong_excerpt_latex?.trim() || null;
     const excerpt =
@@ -168,26 +433,138 @@ async function gradeWindow(
       aiMeta: meta as QuestionResult['aiMeta'],
       questionNo: r.question_no,
       page: safePage,
-      anchorY: r.anchor_y ?? null,
+      pages: normalizedPages,
+      anchorY: pageValid ? (r.anchor_y ?? null) : null,
       verdict: finalVerdict,
       score: finalScore,
       maxScore: finalMaxScore,
       status: needsReview ? ('needs_review' as const) : ('ok' as const),
-      studentAnswerLatex: r.student_answer_latex,
+      studentAnswerLatex: stripNul(r.student_answer_latex),
+      studentSteps,
+      stepScores,
+      stepScoresOverridden: false,
+      errorTag: finalErrorTag,
       comment: [
-        r.comment,
+        stripNul(r.comment),
         !pageValid ? `模型标注页码(${r.page})超出范围，已暂定第 ${safePage} 页，请核对` : '',
+        hasInvalidExtraPages
+          ? `模型标注跨页页码(${[...new Set(invalidExtraPages)].join(',')})超出范围，已过滤，请核对`
+          : '',
         badFreeScore ? `模型得分(${r.score}/${r.max_score})异常，请人工核对` : '',
       ]
         .filter(Boolean)
         .join('\n'),
-      wrongExcerptLatex: excerpt,
+      wrongExcerptLatex: excerpt ? stripNul(excerpt) : null,
     };
   });
   return { rows, meta };
 }
 
-export type GradedQuestion = Awaited<ReturnType<typeof gradeWindow>>['rows'][number];
+export interface GradedQuestion {
+  aiMeta: QuestionResult['aiMeta'];
+  questionNo: string;
+  page: number;
+  pages?: number[];
+  anchorY: number | null;
+  verdict: QuestionResult['verdict'];
+  score: number | null;
+  maxScore: number;
+  status: 'ok' | 'needs_review';
+  studentAnswerLatex: string;
+  studentSteps?: string[];
+  stepScores?: StepScoreItem[];
+  stepScoresOverridden?: boolean;
+  errorTag?: ErrorTag | null;
+  comment: string;
+  wrongExcerptLatex: string | null;
+}
+
+function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {
+  if (a.length !== b.length) return true;
+  if (!a.length) return false;
+  const remaining = [...b];
+  for (const left of a) {
+    const index = remaining.findIndex((right) =>
+      left.stepId && right.stepId
+        ? left.stepId === right.stepId
+        : normalizeRubricStep(left.step) === normalizeRubricStep(right.step),
+    );
+    if (index < 0) return true;
+    const [right] = remaining.splice(index, 1);
+    if (
+      normalizeRubricStep(left.step) !== normalizeRubricStep(right.step) ||
+      Math.abs(left.score - right.score) > 0.001 ||
+      Math.abs(left.maxScore - right.maxScore) > 0.001
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuestion): GradedQuestion {
+  const existingPages = existing.pages?.length ? existing.pages : [existing.page];
+  const incomingPages = incoming.pages?.length ? incoming.pages : [incoming.page];
+  const existingPageSet = new Set(existingPages);
+  const addedPages = incomingPages.filter((p) => !existingPageSet.has(p));
+  const mergedPages = [...new Set([...existingPages, ...incomingPages])].sort((a, b) => a - b);
+  const hasDisagreement =
+    existing.score !== incoming.score ||
+    existing.verdict !== incoming.verdict ||
+    haveStepScoreDisagreement(existing.stepScores ?? [], incoming.stepScores ?? []);
+  const mergedMeta = mergeAiMetaCalls(existing.aiMeta, incoming.aiMeta);
+  const eitherNeedsReview = existing.status === 'needs_review' || incoming.status === 'needs_review';
+
+  const stepCompleteness = (row: GradedQuestion) =>
+    (row.studentSteps?.length ?? 0) + (row.stepScores?.length ?? 0);
+  const existingStepsCount = stepCompleteness(existing);
+  const incomingStepsCount = stepCompleteness(incoming);
+
+  if (addedPages.length === 0 && !hasDisagreement && !eitherNeedsReview) {
+    // 同页、同分、同判定也保留抄录与步骤证据更完整的一方，且无需多余降级复核
+    const preferred =
+      incomingPages.length > existingPages.length ||
+      (incomingPages.length === existingPages.length && incomingStepsCount > existingStepsCount)
+        ? incoming
+        : existing;
+    return {
+      ...preferred,
+      pages: mergedPages,
+      aiMeta: mergedMeta,
+    };
+  }
+
+  // 优先保留跨页证据与步骤更完整的窗口；仅在同等完整度时倾向带复核标记或较后窗口，绝不让单页残缺片段覆盖更完整解答
+  const pickIncoming =
+    incomingPages.length > existingPages.length ||
+    (incomingPages.length === existingPages.length &&
+      (incomingStepsCount > existingStepsCount ||
+        (incomingStepsCount === existingStepsCount &&
+          (incoming.status === 'needs_review' || existing.status !== 'needs_review'))));
+  const chosen = pickIncoming ? incoming : existing;
+  const chosenPages = chosen.pages?.length ? chosen.pages : [chosen.page];
+  const pageOverflow = mergedPages.length > 40;
+  const commentParts = [chosen.comment];
+  if (hasDisagreement || addedPages.length > 0) commentParts.push(CROSS_WINDOW_REVIEW_NOTE);
+  if (pageOverflow) {
+    commentParts.push(
+      `跨窗页码并集超过 40 页上限，已仅保留当前判分依据页并转人工复核；完整页码证据：${mergedPages.join(',')}`,
+    );
+  }
+  if (!hasDisagreement && addedPages.length === 0 && eitherNeedsReview) {
+    commentParts.push('不同批改窗口至少一方要求人工复核，请核对本题的判分与步骤依据');
+  }
+  const comment = [...new Set(commentParts.filter(Boolean))].join('\n');
+
+  return {
+    ...chosen,
+    // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，绝不让整卷写库失败
+    pages: pageOverflow ? chosenPages : mergedPages,
+    status: 'needs_review',
+    comment,
+    aiMeta: mergedMeta,
+  };
+}
 
 export async function gradeWindows(input: GradingInput) {
   const unique = new Map<string, GradedQuestion>();
@@ -199,10 +576,15 @@ export async function gradeWindows(input: GradingInput) {
     if (meta) windowMetas.push(meta);
     for (const r of rows) {
       const key = normalizeQuestionNo(r.questionNo);
-      if (!unique.has(key)) unique.set(key, r);
+      const existing = unique.get(key);
+      if (!existing) {
+        unique.set(key, r);
+      } else {
+        unique.set(key, mergeDuplicateQuestion(existing, r));
+      }
     }
   }
-  // 后续滑窗若只返回已被前窗占位的重叠题，将其窗口调用用量挂载到首题 aiMeta.extraCalls，确保整卷多窗口耗时/Token/费用零丢失
+  // 后续滑窗若只返回空结果或未挂入任何题目的调用，将其窗口调用用量挂载到首题 aiMeta.extraCalls，确保整卷多窗口耗时/Token/费用零丢失
   if (windowMetas.length > 0 && unique.size > 0) {
     const attachedObjects = new Set<NonNullable<QuestionResult['aiMeta']>>();
     const attachedIds = new Set<string>();
@@ -210,6 +592,7 @@ export async function gradeWindows(input: GradingInput) {
       if (row.aiMeta) {
         attachedObjects.add(row.aiMeta);
         if (row.aiMeta.callId) attachedIds.add(row.aiMeta.callId);
+        for (const ex of row.aiMeta.extraCalls ?? []) attachedIds.add(ex.callId);
       }
     }
     const orphanCalls = windowMetas
@@ -239,34 +622,59 @@ export async function gradeWindows(input: GradingInput) {
   return unique;
 }
 
-type Standard = Pick<PaperQuestion, 'no' | 'maxScore'>;
+type Standard = Pick<PaperQuestion, 'no' | 'maxScore'> & { rubric?: PaperQuestion['rubric'] };
 
 export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion {
+  let next = row;
   if (
     q &&
-    (row.maxScore !== q.maxScore || (row.score !== null && (row.score < 0 || row.score > q.maxScore)))
+    (next.maxScore !== q.maxScore ||
+      (next.score !== null && (next.score < 0 || next.score > q.maxScore)))
   ) {
-    const note = `AI 返回 ${row.score ?? '待核'}/${row.maxScore}，与标准满分 ${q.maxScore} 不符，请人工核对`;
-    return {
-      ...row,
+    const note = `AI 返回 ${next.score ?? '待核'}/${next.maxScore}，与标准满分 ${q.maxScore} 不符，请人工核对`;
+    next = {
+      ...next,
       maxScore: q.maxScore,
       score: null,
       verdict: 'review',
       status: 'needs_review',
-      comment: [row.comment, note].filter(Boolean).join('\n'),
+      comment: [next.comment, note].filter(Boolean).join('\n'),
     };
-  }
-  if (row.maxScore < 0 || (row.score !== null && (row.score < 0 || row.score > row.maxScore))) {
-    return {
-      ...row,
-      maxScore: Math.max(0, row.maxScore),
+  } else if (
+    next.maxScore < 0 ||
+    next.maxScore > MAX_SCORE_LIMIT ||
+    (next.score !== null &&
+      (next.score < 0 || next.score > next.maxScore || next.score > MAX_SCORE_LIMIT))
+  ) {
+    next = {
+      ...next,
+      maxScore: Math.min(MAX_SCORE_LIMIT, Math.max(0, next.maxScore)),
       score: null,
       verdict: 'review',
       status: 'needs_review',
-      comment: [row.comment, `得分(${row.score}/${row.maxScore})异常，请人工核对`].filter(Boolean).join('\n'),
+      comment: [next.comment, `得分(${next.score}/${next.maxScore})异常，请人工核对`]
+        .filter(Boolean)
+        .join('\n'),
     };
   }
-  return row;
+
+  if (q?.rubric?.length) {
+    const rubricMatch = matchStepScoresToRubric(next.questionNo, next.stepScores ?? [], q.rubric);
+    if (rubricMatch.errors.length > 0) {
+      const note = `过程采分点与最新标准 rubric 不一致（${rubricMatch.errors[0]}），已保留步骤证据，请人工核对`;
+      next = {
+        ...next,
+        status: 'needs_review',
+        comment: next.comment.includes(note)
+          ? next.comment
+          : [next.comment, note].filter(Boolean).join('\n'),
+      };
+    } else {
+      next = { ...next, stepScores: rubricMatch.stepScores };
+    }
+  }
+
+  return next;
 }
 
 function mergeAiMetaCalls(
@@ -301,20 +709,18 @@ function mergeAiMetaCalls(
 }
 
 export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: readonly Standard[] = []) {
-  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配；若两窗异名同题（如 "6" 与 "第6题"）被二次归并，合并保留其 aiMeta 用量不漏计
+  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配；若两窗异名同题（如 "6" 与 "第6题"）被二次归并，合并页码、校验续页/分歧并保留其 aiMeta 用量
   const normalizedMerged = new Map<string, GradedQuestion>();
   for (const [, row] of merged) {
     const std = matchStandard(row.questionNo, standards);
     const canonicalNo = std ? std.no : row.questionNo;
     const key = normalizeQuestionNo(canonicalNo);
     const existing = normalizedMerged.get(key);
+    const canonicalRow = std ? { ...row, questionNo: std.no } : row;
     if (!existing) {
-      normalizedMerged.set(key, std ? { ...row, questionNo: std.no } : row);
-    } else if (row.aiMeta) {
-      normalizedMerged.set(key, {
-        ...existing,
-        aiMeta: mergeAiMetaCalls(existing.aiMeta, row.aiMeta),
-      });
+      normalizedMerged.set(key, canonicalRow);
+    } else {
+      normalizedMerged.set(key, mergeDuplicateQuestion(existing, canonicalRow));
     }
   }
 
@@ -330,8 +736,13 @@ export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: 
       status: 'needs_review',
       comment: 'AI 漏判本题，请人工核对',
       page: 1,
+      pages: [],
       anchorY: null,
       studentAnswerLatex: '',
+      studentSteps: [],
+      stepScores: [],
+      stepScoresOverridden: false,
+      errorTag: null,
       wrongExcerptLatex: null,
       aiMeta: null,
     });
@@ -343,13 +754,51 @@ export async function gradeSubmission(input: GradingInput) {
   return reconcileGrades(await gradeWindows(input), input.questions);
 }
 
+export function isUnlocatedMissedResult(
+  row: Pick<
+    QuestionResult,
+    'aiMeta' | 'teacherOverridden' | 'anchorY' | 'score' | 'verdict' | 'pages' | 'comment'
+  >,
+): boolean {
+  if (row.pages.length === 0) return true;
+  return (
+    row.aiMeta === null &&
+    !row.teacherOverridden &&
+    row.anchorY === null &&
+    row.score === null &&
+    row.verdict === 'review' &&
+    row.pages.length === 1 &&
+    row.pages[0] === 1 &&
+    row.comment.includes('AI 漏判本题')
+  );
+}
+
+function attachWindowMetasToRow(
+  row: GradedQuestion,
+  windowMetas: readonly NonNullable<QuestionResult['aiMeta']>[],
+): GradedQuestion {
+  let acc = row.aiMeta;
+  for (const m of windowMetas) {
+    acc = mergeAiMetaCalls(acc, m);
+  }
+  return acc === row.aiMeta ? row : { ...row, aiMeta: acc };
+}
+
 export interface RegradeTarget {
   questionNo: string;
   page: number;
+  pages?: number[];
   pageKnown?: boolean;
   pageCount?: number;
   expectedMaxScore?: number;
   loadPages?: (pageNums: number[], signal?: AbortSignal) => Promise<PageImage[]>;
+}
+
+function assertRegradeChunkBytes(chunk: readonly PageImage[]) {
+  const approxRawBytes = chunk.reduce((sum, p) => sum + Math.ceil((p.data.length * 3) / 4), 0);
+  if (approxRawBytes > REGRADE_SINGLE_MAX_BYTES) {
+    throw new Error('单题重批单次加载原卷图片超出 20MB 安全上限，已转人工复核');
+  }
 }
 
 export async function regradeSingleQuestion(input: GradingInput, target: RegradeTarget) {
@@ -374,58 +823,116 @@ export async function regradeSingleQuestion(input: GradingInput, target: Regrade
       ? rows.find((r) => stripQuestionDecor(r.questionNo) === targetBare)
       : undefined);
 
-  if (target.pageKnown === false) {
-    if (target.loadPages) {
-      const allPageNums =
-        target.pageCount !== undefined
-          ? Array.from({ length: target.pageCount }, (_, i) => i + 1)
-          : input.pages.map((p) => p.page);
-      for (const pageNums of windows(allPageNums, { highRes: input.highRes })) {
-        const signal = deadline(input.signal);
-        signal.throwIfAborted();
-        const chunk = await target.loadPages(pageNums, signal);
-        if (!chunk.length) continue;
-        const { rows } = await gradeWindow(
-          input,
-          chunk,
-          signal,
-          target.questionNo,
-          true,
-          effectiveStandard?.maxScore,
-        );
-        const hit = pickTarget(rows);
-        if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
-      }
-      throw new Error('模型未在原卷中找到对应题号');
+  const loadChunk = async (pageNums: number[], signal: AbortSignal): Promise<PageImage[]> => {
+    if (target.loadPages && input.pages.length === 0) {
+      return target.loadPages(pageNums, signal);
     }
+    if (target.loadPages && target.pageKnown === false) {
+      return target.loadPages(pageNums, signal);
+    }
+    const numSet = new Set(pageNums);
+    return input.pages.filter((p) => numSet.has(p.page)).sort((a, b) => a.page - b.page);
+  };
 
-    for (const chunk of windows(input.pages, { highRes: input.highRes })) {
+  if (target.pageKnown === false) {
+    const allPageNums =
+      target.loadPages && target.pageCount !== undefined
+        ? Array.from({ length: target.pageCount }, (_, i) => i + 1)
+        : input.pages.map((p) => p.page);
+    const scanWindows = windows(allPageNums, { highRes: input.highRes });
+    const windowMetas: NonNullable<QuestionResult['aiMeta']>[] = [];
+    let bestHit: GradedQuestion | undefined;
+
+    for (let idx = 0; idx < scanWindows.length; idx++) {
+      const pageNums = scanWindows[idx];
       const signal = deadline(input.signal);
       signal.throwIfAborted();
-      const { rows } = await gradeWindow(input, chunk, signal, target.questionNo, true, effectiveStandard?.maxScore);
+      const chunk = await loadChunk(pageNums, signal);
+      if (!chunk.length) continue;
+      assertRegradeChunkBytes(chunk);
+      const { rows, meta } = await gradeWindow(
+        input,
+        chunk,
+        signal,
+        target.questionNo,
+        true,
+        effectiveStandard?.maxScore,
+      );
+      if (meta) windowMetas.push(meta);
       const hit = pickTarget(rows);
-      if (hit) return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
+      if (hit) {
+        const normalizedHit = { ...hit, questionNo: target.questionNo };
+        bestHit = bestHit ? mergeDuplicateQuestion(bestHit, normalizedHit) : normalizedHit;
+        const nextWindow = scanWindows[idx + 1];
+        if (!nextWindow) break;
+        const nextSet = new Set(nextWindow);
+        const currentLast = pageNums[pageNums.length - 1];
+        const hitPages = normalizedHit.pages?.length ? normalizedHit.pages : [normalizedHit.page];
+        // 若命中页触及当前窗右边界或与下一滑窗重叠，继续扫描相邻窗并归并，避免跨窗边界只拿到半份作答
+        const touchesNextBoundary = hitPages.some((p) => nextSet.has(p) || p >= currentLast);
+        if (!touchesNextBoundary) break;
+      } else if (bestHit) {
+        // 前窗触边后相邻窗未见续答，停止后续无关页扫描
+        break;
+      }
     }
-    throw new Error('模型未在原卷中找到对应题号');
+    if (!bestHit) throw new Error('模型未在原卷中找到对应题号');
+    return checkStandard(attachWindowMetasToRow(bestHit, windowMetas), effectiveStandard);
   }
 
-  const signal = deadline(input.signal);
-  signal.throwIfAborted();
-  let pages: PageImage[];
-  if (target.loadPages && input.pages.length === 0) {
-    const maxPage = target.pageCount ?? Math.max(target.page, 1);
-    const startPage = Math.max(1, target.page - 1);
-    const endPage = Math.min(maxPage, target.page + 1);
-    const pageNums: number[] = [];
-    for (let n = startPage; n <= endPage; n++) pageNums.push(n);
-    if (!pageNums.length) throw new Error('原卷页不存在');
-    pages = await target.loadPages(pageNums, signal);
-  } else {
-    pages = input.pages.filter((p) => Math.abs(p.page - target.page) <= 1);
+  // 已知跨页：仅针对每个已知页扩展局部邻页 [p-1, p, p+1]（绝不盲目展开遥远两页之间的全部无关页）
+  const maxPage =
+    target.pageCount ??
+    (input.pages.length ? Math.max(...input.pages.map((p) => p.page)) : undefined);
+  const clampPage = (p: number) =>
+    maxPage !== undefined ? Math.min(maxPage, Math.max(1, p)) : Math.max(1, p);
+  const knownPages = [target.page, ...(target.pages ?? [])].filter(
+    (p) => Number.isInteger(p) && p >= 1 && (maxPage === undefined || p <= maxPage),
+  );
+  const baseKnown = knownPages.length ? [...new Set(knownPages)] : [clampPage(target.page)];
+  const expandedSet = new Set<number>();
+  for (const p of baseKnown) {
+    for (const neighbor of [p - 1, p, p + 1]) {
+      if (neighbor >= 1 && (maxPage === undefined || neighbor <= maxPage)) {
+        expandedSet.add(neighbor);
+      }
+    }
   }
-  if (!pages.length) throw new Error('原卷页不存在');
-  const { rows } = await gradeWindow(input, pages, signal, target.questionNo, false, effectiveStandard?.maxScore);
-  const hit = pickTarget(rows);
-  if (!hit) throw new Error('模型重批未返回目标题号');
-  return checkStandard({ ...hit, questionNo: target.questionNo }, effectiveStandard);
+  const targetPageNums = [...expandedSet].sort((a, b) => a - b);
+  if (!targetPageNums.length) throw new Error('原卷页不存在');
+
+  const pageChunks =
+    targetPageNums.length > REGRADE_SINGLE_MAX_PAGES
+      ? windows(targetPageNums, { highRes: true })
+      : [targetPageNums];
+  const isMultiWindow = pageChunks.length > 1;
+  const windowMetas: NonNullable<QuestionResult['aiMeta']>[] = [];
+
+  let loadedAny = false;
+  let bestHit: GradedQuestion | undefined;
+  for (const pageNums of pageChunks) {
+    const signal = deadline(input.signal);
+    signal.throwIfAborted();
+    const chunk = await loadChunk(pageNums, signal);
+    if (!chunk.length) continue;
+    loadedAny = true;
+    assertRegradeChunkBytes(chunk);
+    const { rows, meta } = await gradeWindow(
+      input,
+      chunk,
+      signal,
+      target.questionNo,
+      isMultiWindow,
+      effectiveStandard?.maxScore,
+    );
+    if (meta) windowMetas.push(meta);
+    const hit = pickTarget(rows);
+    if (hit) {
+      const normalizedHit = { ...hit, questionNo: target.questionNo };
+      bestHit = bestHit ? mergeDuplicateQuestion(bestHit, normalizedHit) : normalizedHit;
+    }
+  }
+  if (!loadedAny) throw new Error('原卷页不存在');
+  if (!bestHit) throw new Error('模型重批未返回目标题号');
+  return checkStandard(attachWindowMetasToRow(bestHit, windowMetas), effectiveStandard);
 }

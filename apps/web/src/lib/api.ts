@@ -8,6 +8,7 @@ import type {
   CreateBatch,
   CreatePaper,
   CreateSubmission,
+  ErrorTag,
   LinkPaperResult,
   Mistake,
   MistakeIndexResult,
@@ -24,8 +25,10 @@ import type {
   QuestionResult,
   RegradeInput,
   ResultPatch,
+  RubricItem,
   SimilarItem,
   SortPagesOutput,
+  StepScoreItem,
   Submission,
   SubmissionDetail,
   Topic,
@@ -63,6 +66,7 @@ export type PromotePaperInput = z.input<typeof promotePaperInput>;
 export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
 export type {
   BatchPatch,
+  ErrorTag,
   PromptPreviewInput,
   PromptScope,
   PromptTemplateCloneInput,
@@ -70,7 +74,11 @@ export type {
   PromptTemplatePatch,
   PromptTemplateView,
   RegradeInput,
+  RubricItem,
+  StepScoreItem,
 };
+
+export type ExportPdfMode = 'compact' | 'detailed';
 
 export interface PromptPreviewResponse {
   resolvedName: string;
@@ -97,6 +105,14 @@ export interface BatchQuestionStatSample {
   comment: string;
 }
 
+export interface BatchQuestionStepStat {
+  step: string;
+  avgScore: number;
+  maxScore: number;
+  lossRate: number;
+  count: number;
+}
+
 export interface BatchQuestionStat {
   questionNo: string;
   paperQuestionId: string | null;
@@ -104,6 +120,8 @@ export interface BatchQuestionStat {
   averageScore: number | null;
   maxScore?: number | null;
   errorRate: number;
+  errorTagCounts?: Partial<Record<ErrorTag, number>>;
+  stepStats?: BatchQuestionStepStat[];
   samples?: BatchQuestionStatSample[];
 }
 
@@ -444,11 +462,23 @@ export const api = {
     requestJson<{ queued: number }>(`/batches/${encodeURIComponent(batchId)}/run`, { method: 'POST' }),
   getBatchStats: (batchId: string) =>
     requestJson<BatchQuestionStat[]>(`/batches/${encodeURIComponent(batchId)}/stats`),
-  downloadBatchExport: (batchId: string, format: 'csv' | 'zip', title?: string) =>
-    downloadEndpoint(
-      `/batches/${encodeURIComponent(batchId)}/export/${format}`,
-      `${title || batchId}-成绩.${format}`,
-    ),
+  batchExportUrl: (batchId: string, format: 'csv' | 'zip', mode: ExportPdfMode = 'compact') =>
+    `/api/v2/batches/${encodeURIComponent(batchId)}/export/${format}${
+      format === 'zip' && mode === 'detailed' ? '?mode=detailed' : ''
+    }`,
+  downloadBatchExport: (
+    batchId: string,
+    format: 'csv' | 'zip',
+    title?: string,
+    mode: ExportPdfMode = 'compact',
+  ) => {
+    const suffix = format === 'zip' && mode === 'detailed' ? '?mode=detailed' : '';
+    const nameSuffix = format === 'zip' && mode === 'detailed' ? '-讲评批注卷' : '-成绩';
+    return downloadEndpoint(
+      `/batches/${encodeURIComponent(batchId)}/export/${format}${suffix}`,
+      `${title || batchId}${nameSuffix}.${format}`,
+    );
+  },
 
   getSubmission: (id: string) => requestJson<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`),
   runSubmission: (id: string) =>
@@ -457,13 +487,23 @@ export const api = {
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   submissionPageUrl: (submissionId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
     `/api/v2/submissions/${encodeURIComponent(submissionId)}/pages/${pageNum}?resolution=${resolution}`,
-  downloadSubmissionPdf: (submissionId: string, label?: string) =>
+  submissionPdfUrl: (submissionId: string, mode: ExportPdfMode = 'compact') =>
+    `/api/v2/submissions/${encodeURIComponent(submissionId)}/export.pdf${
+      mode === 'detailed' ? '?mode=detailed' : ''
+    }`,
+  downloadSubmissionPdf: (submissionId: string, label?: string, mode: ExportPdfMode = 'compact') =>
     downloadEndpoint(
-      `/submissions/${encodeURIComponent(submissionId)}/export.pdf`,
-      `${label || submissionId}-批改原卷.pdf`,
+      `/submissions/${encodeURIComponent(submissionId)}/export.pdf${
+        mode === 'detailed' ? '?mode=detailed' : ''
+      }`,
+      `${label || submissionId}-${mode === 'detailed' ? '讲评批注原卷' : '批改原卷'}.pdf`,
     ),
-  fetchSubmissionPdfBlob: async (submissionId: string, signal?: AbortSignal): Promise<Blob> => {
-    const res = await fetch(`/api/v2/submissions/${encodeURIComponent(submissionId)}/export.pdf`, {
+  fetchSubmissionPdfBlob: async (
+    submissionId: string,
+    signal?: AbortSignal,
+    mode: ExportPdfMode = 'compact',
+  ): Promise<Blob> => {
+    const res = await fetch(api.submissionPdfUrl(submissionId, mode), {
       credentials: 'include',
       signal,
     });

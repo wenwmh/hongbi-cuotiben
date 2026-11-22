@@ -1,6 +1,6 @@
 import type { Repositories } from '@hongbi/db';
 import type { Dispatcher } from './workflow.js';
-import { now } from './results.js';
+import { nextUpdatedAt, now } from './results.js';
 export * from './workflow.js';
 export * from './runtime.js';
 export * from './transport.js';
@@ -24,7 +24,7 @@ export async function recoverQueuedJobs(db: Repositories, dispatcher: Dispatcher
         ...live,
         status: 'needs_review',
         regradeOptions: null,
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
       if (s) {
         const rows = await tx.list('questionResults', { submissionId: s.id, status: 'needs_review' });

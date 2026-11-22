@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import pg from 'pg';
 import { Conflict, MemoryRepositories, PgRepositories } from './index.js';
@@ -81,8 +82,14 @@ async function contract(db: Repositories) {
       sourceFiles: src,
       status: 'done',
       needsReviewCount: 1,
+      exportKey: 'exports/compact.pdf',
+      exportDetailedKey: 'exports/detailed.pdf',
       createdAt: at,
       updatedAt: at,
+    });
+    expect(await db.get('submissions', s.id)).toMatchObject({
+      exportKey: 'exports/compact.pdf',
+      exportDetailedKey: 'exports/detailed.pdf',
     });
     await db.put('submissions', { ...s, id: randomUUID(), status: 'queued', needsReviewCount: 0 });
     const qr = await db.put('questionResults', {
@@ -90,19 +97,49 @@ async function contract(db: Repositories) {
       submissionId: s.id,
       orderIndex: 0,
       questionNo: '1',
-      verdict: 'wrong',
-      score: 0,
+      page: 2,
+      pages: [2, 3],
+      verdict: 'partial',
+      score: 3,
       maxScore: 5,
       status: 'regrading',
+      studentSteps: ['2x + 3 = 7', '2x = 10'],
+      stepScores: [
+        { stepId: 'r-1', step: '列方程', score: 2, maxScore: 2, note: '列式正确' },
+        { stepId: 'r-2', step: '求解', score: 1, maxScore: 3, note: '移项变号错' },
+      ],
+      stepScoresOverridden: true,
+      errorTag: 'calculation',
       regradeOptions: { instructions: '核查第二步', promptTemplateId: null },
       updatedAt: at,
     });
-    expect((await db.get('questionResults', qr.id))?.regradeOptions).toEqual({
-      instructions: '核查第二步',
-      promptTemplateId: null,
+    expect(await db.get('questionResults', qr.id)).toMatchObject({
+      page: 2,
+      pages: [2, 3],
+      studentSteps: ['2x + 3 = 7', '2x = 10'],
+      stepScores: [
+        { stepId: 'r-1', step: '列方程', score: 2, maxScore: 2, note: '列式正确' },
+        { stepId: 'r-2', step: '求解', score: 1, maxScore: 3, note: '移项变号错' },
+      ],
+      stepScoresOverridden: true,
+      errorTag: 'calculation',
+      regradeOptions: {
+        instructions: '核查第二步',
+        promptTemplateId: null,
+      },
     });
-    await db.put('questionResults', { ...qr, status: 'ok', regradeOptions: null });
-    expect((await db.get('questionResults', qr.id))?.regradeOptions).toBeNull();
+    await db.put('questionResults', {
+      ...qr,
+      status: 'ok',
+      stepScoresOverridden: false,
+      errorTag: null,
+      regradeOptions: null,
+    });
+    expect(await db.get('questionResults', qr.id)).toMatchObject({
+      stepScoresOverridden: false,
+      errorTag: null,
+      regradeOptions: null,
+    });
     expect((await db.batchSummaries(owner))[0].counts).toEqual({
       total: 2,
       done: 1,
@@ -117,11 +154,19 @@ async function contract(db: Repositories) {
       orderIndex: 0,
       no: '1',
       stemLatex: 'algebra',
+      rubric: [
+        { id: 'r-1', step: '设未知数并列方程', points: 2, rule: '方程等价即可' },
+        { id: 'r-2', step: '解得正确结果', points: 3, rule: '' },
+      ],
       normalizedText: 'algebra geometry',
       embedding: v(1, 0),
       createdAt: at,
       updatedAt: at,
     });
+    expect((await db.get('paperQuestions', q.id))?.rubric).toEqual([
+      { id: 'r-1', step: '设未知数并列方程', points: 2, rule: '方程等价即可' },
+      { id: 'r-2', step: '解得正确结果', points: 3, rule: '' },
+    ]);
     const other = await db.put('paperQuestions', {
       ...q,
       id: randomUUID(),
@@ -249,6 +294,73 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         }
       } finally {
         await db.remove('users', uid);
+      }
+      // 验证 0005 迁移的 error_tag CHECK 约束在 PG16 下拦截非法值
+      const tagUid = randomUUID(),
+        tagAt = new Date().toISOString();
+      await db.put('users', {
+        id: tagUid,
+        username: 'pg_errtag_' + tagUid.slice(0, 8),
+        role: 'teacher',
+        passwordHash: 'h',
+        prefs: {},
+        createdAt: tagAt,
+      });
+      try {
+        const tb = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: tagUid,
+          title: 'tag-check',
+          createdAt: tagAt,
+        });
+        const ts = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: tb.id,
+          label: 's',
+          sourceFiles: [{ key: 'k', mime: 'image/png', name: 'f.png', bytes: 10 }],
+          createdAt: tagAt,
+          updatedAt: tagAt,
+        });
+        const tqr = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: ts.id,
+          orderIndex: 0,
+          questionNo: '1',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          errorTag: 'case_miss',
+          updatedAt: tagAt,
+        });
+        expect((await db.get('questionResults', tqr.id))?.errorTag).toBe('case_miss');
+        await expect(
+          pool.query('UPDATE question_results SET error_tag = $1 WHERE id = $2', ['invalid_tag', tqr.id]),
+        ).rejects.toThrow();
+
+        // 验证 0005 迁移的历史数据回填语句幂等且将空 pages=[] 回填为 [page]
+        const legacyQr = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: ts.id,
+          orderIndex: 1,
+          questionNo: '2',
+          page: 3,
+          pages: [],
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: tagAt,
+        });
+        expect((await db.get('questionResults', legacyQr.id))?.pages).toEqual([]);
+        const sql0005 = await readFile(
+          new URL('../migrations/0005_v3_pr3b_rubric_and_steps.sql', import.meta.url),
+          'utf8',
+        );
+        await pool.query(sql0005);
+        expect((await db.get('questionResults', legacyQr.id))?.pages).toEqual([3]);
+      } finally {
+        await db.remove('users', tagUid);
       }
       await contract(db);
     } finally {

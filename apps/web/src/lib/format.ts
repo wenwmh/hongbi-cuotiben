@@ -1,4 +1,4 @@
-import type { Paper, PaperQuestion, QuestionResult, Submission, User } from '@hongbi/schema';
+import type { ErrorTag, Paper, PaperQuestion, QuestionResult, Submission, User } from '@hongbi/schema';
 
 export function formatScore(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
@@ -82,6 +82,23 @@ export const QUESTION_KIND_LABEL: Record<PaperQuestion['kind'], string> = {
   fill: '填空题',
   written: '解答题',
 };
+
+export const ERROR_TAG_META: Record<
+  ErrorTag,
+  { label: string; tone: 'wrong' | 'review' | 'info' | 'neutral' }
+> = {
+  calculation: { label: '计算/符号笔误', tone: 'review' },
+  concept: { label: '公式/概念错误', tone: 'wrong' },
+  reading: { label: '审题/漏条件', tone: 'review' },
+  case_miss: { label: '分类讨论漏解', tone: 'review' },
+  strategy: { label: '思路/辅助线缺失', tone: 'info' },
+  blank: { label: '空白未作答', tone: 'wrong' },
+  other: { label: '其他错因', tone: 'neutral' },
+};
+
+export const ERROR_TAG_OPTIONS: Array<{ value: ErrorTag; label: string }> = (
+  Object.entries(ERROR_TAG_META) as Array<[ErrorTag, { label: string }]>
+).map(([value, meta]) => ({ value, label: meta.label }));
 
 export const ROLE_LABEL: Record<User['role'], string> = {
   admin: '管理员',

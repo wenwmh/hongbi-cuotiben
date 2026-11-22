@@ -1,4 +1,14 @@
-import { embedding, mathInput, mathOutput, page, scriptOutput, toolInputs, z } from '@hongbi/schema';
+import {
+  embedding,
+  mathInput,
+  mathOutput,
+  page,
+  scriptOutput,
+  stepChainInput,
+  stepChainOutput,
+  toolInputs,
+  z,
+} from '@hongbi/schema';
 import type { Box } from '@hongbi/schema';
 export const PDF_BYTES = 32_000_000;
 export const DOCUMENT_BYTES = 21_000_000;
@@ -61,6 +71,9 @@ export class PyToolsClient {
   }
   equivalence(input: z.infer<typeof mathInput>, signal?: AbortSignal) {
     return this.call('/math/verify', mathInput.parse(input), mathOutput, signal);
+  }
+  stepChain(input: z.infer<typeof stepChainInput>, signal?: AbortSignal) {
+    return this.call('/math/step-chain', stepChainInput.parse(input), stepChainOutput, signal);
   }
   sympy(script: string, signal?: AbortSignal) {
     return this.call('/math/script', toolInputs.run_python_math.parse({ script }), scriptOutput, signal);

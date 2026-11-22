@@ -1398,3 +1398,678 @@ it('PR #3A: provides readonly builtin templates, 3-layer anti-injection prompt a
   expect(lazyHit.page).toBe(2);
   expect(loadedWindows).toEqual([[1, 2, 3, 4]]);
 });
+
+it('PR #3B: validates step_scores sum for self-correction, normalizes cross-page spans, injects/extracts rubrics, and loads full cross-page range on regrade', async () => {
+  // 1. Prompt 注入 rubric 与先抄后评 / verify_step_chain / error_tag 引导
+  const rubric = [
+    { id: 'r-1', step: '列写微分方程', points: 3, rule: '等价形式给分' },
+    { id: 'r-2', step: '求导并求解极值', points: 3, rule: '' },
+  ];
+  const prompt = composeGradingPrompt({
+    standards: [{ no: '19', maxScore: 6, stemLatex: '求最值', answerLatex: '2', analysisLatex: '', rubric }],
+  });
+  expect(prompt).toContain('student_steps');
+  expect(prompt).toContain('verify_step_chain');
+  expect(prompt).toContain('step_scores');
+  expect(prompt).toContain('error_tag');
+  expect(prompt).toContain('列写微分方程');
+
+  const extractPrompt = composeExtractPrompt();
+  expect(extractPrompt).toContain('rubric');
+
+  // 2. step_scores 求和与总分不符时，validate 抛出明确中文错误供 Pi 当场自纠
+  await expect(
+    gradeSubmission({
+      pages: pages(2),
+      ask: async (req) => {
+        const badPayload = {
+          results: [
+            {
+              question_no: '19',
+              page: 1,
+              verdict: 'partial',
+              score: 5,
+              max_score: 6,
+              student_steps: ['f(x)=x^2', 'f\'(x)=2x'],
+              step_scores: [
+                { stepId: 'r-1', step: '列写方程', score: 2, maxScore: 3, note: '' },
+                { stepId: 'r-2', step: '求解', score: 2, maxScore: 3, note: '' },
+              ],
+              error_tag: 'calculation',
+            },
+          ],
+        };
+        return req.validate ? req.validate(badPayload) : badPayload;
+      },
+    }),
+  ).rejects.toThrow('过程分合计(4)与总分(5)不一致');
+
+  // 步骤分越界（score > maxScore）同样触发自纠错误
+  await expect(
+    gradeSubmission({
+      pages: pages(2),
+      ask: async (req) => {
+        const badStep = {
+          results: [
+            {
+              question_no: '19',
+              page: 1,
+              verdict: 'partial',
+              score: 4,
+              max_score: 6,
+              step_scores: [{ step: '步骤1', score: 4, maxScore: 3, note: '' }],
+            },
+          ],
+        };
+        return req.validate ? req.validate(badStep) : badStep;
+      },
+    }),
+  ).rejects.toThrow('不在合法范围 [0, 3]');
+
+  // 3. 跨页 pages 去重升序并包含 page；越界 pages 过滤并标 needs_review；correct 清空 errorTag；checkStandard 降级保留过程分与步骤
+  const graded = await gradeSubmission({
+    pages: pages(4),
+    questions: [
+      { no: '1', maxScore: 6, stemLatex: '题1', answerLatex: 'A', analysisLatex: '', rubric },
+      { no: '2', maxScore: 6, stemLatex: '题2', answerLatex: 'B', analysisLatex: '' },
+      { no: '3', maxScore: 6, stemLatex: '题3', answerLatex: 'C', analysisLatex: '' },
+    ],
+    ask: async (req) => {
+      expect(req.system).toContain('列写微分方程');
+      return {
+        results: [
+          {
+            question_no: '1',
+            page: 2,
+            pages: [3, 2, 1, 3],
+            verdict: 'correct',
+            score: 6,
+            max_score: 6,
+            student_steps: ['步骤A', '步骤B'],
+            step_scores: [
+              { stepId: 'r-1', step: '列写微分方程', score: 3, maxScore: 3, note: '' },
+              { stepId: 'r-2', step: '求导并求解极值', score: 3, maxScore: 3, note: '' },
+            ],
+            error_tag: 'calculation',
+            comment: '满分',
+          },
+          {
+            question_no: '2',
+            page: 2,
+            pages: [2, 99],
+            verdict: 'partial',
+            score: 3,
+            max_score: 6,
+            student_steps: ['2x=6', 'x=2'],
+            step_scores: [{ step: '求解', score: 3, maxScore: 6, note: '最后一步除错' }],
+            error_tag: 'calculation',
+            comment: '计算有误',
+          },
+          {
+            // max_score=8 与标准满分 6 冲突，触发 checkStandard 降级但保留 studentSteps/pages/stepScores
+            question_no: '3',
+            page: 3,
+            pages: [3, 4],
+            verdict: 'partial',
+            score: 4,
+            max_score: 8,
+            student_steps: ['步骤一', '步骤二'],
+            step_scores: [{ step: '核心步骤', score: 4, maxScore: 8, note: '半对' }],
+            error_tag: 'case_miss',
+            comment: '漏讨论',
+          },
+          {
+            question_no: '4',
+            page: 99,
+            pages: [99],
+            anchor_y: 640,
+            verdict: 'review',
+            score: null,
+            max_score: 5,
+            comment: '主页面无效',
+          },
+        ],
+      };
+    },
+  });
+  expect(graded[0]).toMatchObject({
+    questionNo: '1',
+    page: 2,
+    pages: [1, 2, 3],
+    status: 'ok',
+    errorTag: null,
+    studentSteps: ['步骤A', '步骤B'],
+    stepScoresOverridden: false,
+  });
+  expect(graded[1]).toMatchObject({
+    questionNo: '2',
+    page: 2,
+    pages: [2],
+    status: 'needs_review',
+    errorTag: 'calculation',
+    comment: expect.stringContaining('跨页页码(99)超出范围'),
+  });
+  expect(graded[2]).toMatchObject({
+    questionNo: '3',
+    status: 'needs_review',
+    score: null,
+    maxScore: 6,
+    pages: [3, 4],
+    studentSteps: ['步骤一', '步骤二'],
+    stepScores: [{ step: '核心步骤', score: 4, maxScore: 8, note: '半对' }],
+    errorTag: 'case_miss',
+  });
+  expect(graded[3]).toMatchObject({
+    questionNo: '4',
+    page: 1,
+    pages: [1],
+    anchorY: null,
+    status: 'needs_review',
+  });
+
+  // 4. extractPaper 先预留已有合法唯一 id（r-1），再为省略 id 的首项分配未冲突的 r-2
+  const extracted = await extractPaper({
+    pages: pages(1),
+    ask: async () => ({
+      questions: [
+        {
+          no: '19',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '解方程 $2x+1=5$',
+          rubric: [
+            { step: '移项得 2x=4', points: 3 },
+            { id: 'r-1', step: '系数化1得 x=2', points: 3, rule: '结果正确即可' },
+          ],
+        },
+      ],
+    }),
+  });
+  expect(extracted[0].rubric).toEqual([
+    { id: 'r-2', step: '移项得 2x=4', points: 3, rule: '' },
+    { id: 'r-1', step: '系数化1得 x=2', points: 3, rule: '结果正确即可' },
+  ]);
+
+  // 5. regradeSingleQuestion 已知跨页大题加载 [min(pages)-1 .. max(pages)+1] 并夹紧到 1..pageCount
+  const loadedRanges: number[][] = [];
+  const regraded = await regradeSingleQuestion(
+    {
+      pages: [],
+      ask: async (req) => ({
+        results: [
+          {
+            question_no: '19',
+            page: 3,
+            pages: [3, 4],
+            verdict: 'partial',
+            score: 4,
+            max_score: 6,
+            student_steps: ['步骤1', '步骤2'],
+            step_scores: [
+              { step: '列式', score: 4, maxScore: 4, note: '' },
+              { step: '求值', score: 0, maxScore: 2, note: '符号错' },
+            ],
+            error_tag: 'calculation',
+            comment: '跨页重批完成',
+          },
+        ],
+      }),
+    },
+    {
+      questionNo: '19',
+      page: 3,
+      pages: [3, 4],
+      pageKnown: true,
+      pageCount: 6,
+      expectedMaxScore: 6,
+      loadPages: async (pageNums) => {
+        loadedRanges.push(pageNums);
+        return pageNums.map((page) => ({ page, data: 'aW1n' }));
+      },
+    },
+  );
+  expect(loadedRanges).toEqual([[2, 3, 4, 5]]);
+  expect(regraded).toMatchObject({
+    questionNo: '19',
+    page: 3,
+    pages: [3, 4],
+    score: 4,
+    errorTag: 'calculation',
+    stepScoresOverridden: false,
+  });
+
+  // 6. 有标准 rubric 时 AI 漏步、改步满分、NUL 空步、超大 maxScore 均在 validate 阶段拦回自纠
+  await expect(
+    gradeSubmission({
+      pages: pages(2),
+      questions: [{ no: '19', maxScore: 6, stemLatex: '题19', answerLatex: '', analysisLatex: '', rubric }],
+      ask: async (req) => {
+        const missingStep = {
+          results: [
+            {
+              question_no: '19',
+              page: 1,
+              verdict: 'partial',
+              score: 3,
+              max_score: 6,
+              step_scores: [{ stepId: 'r-1', step: '列写微分方程', score: 3, maxScore: 3, note: '' }],
+            },
+          ],
+        };
+        return req.validate ? req.validate(missingStep) : missingStep;
+      },
+    }),
+  ).rejects.toThrow('遗漏标准采分点');
+
+  await expect(
+    gradeSubmission({
+      pages: pages(2),
+      ask: async (req) => {
+        const badNul = {
+          results: [
+            {
+              question_no: '19',
+              page: 1,
+              verdict: 'partial',
+              score: 1,
+              max_score: 5,
+              step_scores: [{ step: '\u0000  ', score: 1, maxScore: 200000, note: '' }],
+            },
+          ],
+        };
+        return req.validate ? req.validate(badNul) : badNul;
+      },
+    }),
+  ).rejects.toThrow('采分点名称为空');
+
+  // 7. 跨窗重复题：后窗带来新页或分歧时合并完整 pages 并标 needs_review（绝不丢续页也不双倍加分）
+  let winIdx = 0;
+  const crossWin = await gradeSubmission({
+    pages: pages(10),
+    ask: async () => {
+      winIdx++;
+      if (winIdx === 1) {
+        return {
+          results: [
+            {
+              question_no: '21',
+              page: 6,
+              pages: [6],
+              verdict: 'partial',
+              score: 3,
+              max_score: 10,
+              student_steps: ['前半段'],
+              comment: '仅见第6页开头',
+            },
+          ],
+        };
+      }
+      return {
+        results: [
+          {
+            question_no: '21',
+            page: 6,
+            pages: [6, 7],
+            verdict: 'correct',
+            score: 10,
+            max_score: 10,
+            student_steps: ['前半段', '第7页完整证明'],
+            comment: '完整证明正确',
+          },
+        ],
+      };
+    },
+  });
+  expect(crossWin).toHaveLength(1);
+  expect(crossWin[0]).toMatchObject({
+    questionNo: '21',
+    pages: [6, 7],
+    score: 10,
+    status: 'needs_review',
+    comment: expect.stringContaining('跨页窗口检测到续页或判分分歧'),
+  });
+
+  // 8. 遥远已知跨页 [2, 50]：仅扩展局部邻页 [1,2,3,49,50,51]，绝不展开中间 4..48 页
+  const farLoaded: number[][] = [];
+  await regradeSingleQuestion(
+    {
+      pages: [],
+      ask: async () => ({
+        results: [
+          {
+            question_no: '22',
+            page: 2,
+            pages: [2, 50],
+            verdict: 'partial',
+            score: 6,
+            max_score: 10,
+            comment: '遥远跨页核对',
+          },
+        ],
+      }),
+    },
+    {
+      questionNo: '22',
+      page: 2,
+      pages: [2, 50],
+      pageKnown: true,
+      pageCount: 60,
+      expectedMaxScore: 10,
+      loadPages: async (pageNums) => {
+        farLoaded.push(pageNums);
+        return pageNums.map((page) => ({ page, data: 'aW1n' }));
+      },
+    },
+  );
+  expect(farLoaded).toEqual([[1, 2, 3, 49, 50, 51]]);
+  expect(farLoaded.flat().some((p) => p >= 4 && p <= 48)).toBe(false);
+
+  // 9. 同满分采分点：ID 与名称交换必须在 validate 自纠；仅按文本命中则回填标准 ID 与名称
+  const equalRubric = [
+    { id: 'r-1', step: '步骤甲', points: 2, rule: '' },
+    { id: 'r-2', step: '步骤乙', points: 2, rule: '' },
+  ];
+  const standardEqual = [
+    { no: '30', maxScore: 4, stemLatex: '同分采分点', answerLatex: '', analysisLatex: '', rubric: equalRubric },
+  ];
+  await expect(
+    gradeSubmission({
+      pages: pages(1),
+      questions: standardEqual,
+      ask: async (req) =>
+        req.validate!({
+          results: [
+            {
+              question_no: '30',
+              page: 1,
+              verdict: 'correct',
+              score: 4,
+              max_score: 4,
+              step_scores: [
+                { stepId: 'r-1', step: '步骤乙', score: 2, maxScore: 2 },
+                { stepId: 'r-2', step: '步骤甲', score: 2, maxScore: 2 },
+              ],
+            },
+          ],
+        }),
+    }),
+  ).rejects.toThrow('与步骤名称');
+
+  const canonical = await gradeSubmission({
+    pages: pages(1),
+    questions: standardEqual,
+    ask: async () => ({
+      results: [
+        {
+          question_no: '30',
+          page: 1,
+          verdict: 'correct',
+          score: 4,
+          max_score: 4,
+          step_scores: [
+            { step: '步骤甲', score: 2, maxScore: 2 },
+            { step: '步骤乙', score: 2, maxScore: 2 },
+          ],
+        },
+      ],
+    }),
+  });
+  expect(canonical[0].stepScores).toEqual([
+    { stepId: 'r-1', step: '步骤甲', score: 2, maxScore: 2, note: '' },
+    { stepId: 'r-2', step: '步骤乙', score: 2, maxScore: 2, note: '' },
+  ]);
+
+  // 10. 总分与 verdict 相同也不能掩盖采分点分配分歧；任一窗口 needs_review 必须传播
+  let disagreementWindow = 0;
+  const disagreement = await gradeSubmission({
+    pages: pages(10),
+    ask: async () => {
+      disagreementWindow += 1;
+      const first = disagreementWindow === 1;
+      return {
+        results: [
+          {
+            question_no: '31',
+            page: 6,
+            pages: [6],
+            verdict: 'partial',
+            score: 2,
+            max_score: 4,
+            needs_review: !first,
+            step_scores: first
+              ? [
+                  { stepId: 'a', step: '甲', score: 2, maxScore: 2 },
+                  { stepId: 'b', step: '乙', score: 0, maxScore: 2 },
+                ]
+              : [
+                  { stepId: 'a', step: '甲', score: 0, maxScore: 2 },
+                  { stepId: 'b', step: '乙', score: 2, maxScore: 2 },
+                ],
+          },
+        ],
+      };
+    },
+  });
+  expect(disagreement[0]).toMatchObject({
+    questionNo: '31',
+    score: 2,
+    verdict: 'partial',
+    status: 'needs_review',
+    comment: expect.stringContaining('分歧'),
+  });
+
+  // 11. 跨窗优先保留更完整解答：首窗已得两页完整步骤，次窗单页残缺且 needs_review 时保留完整证据并传播待核
+  let asymmetricWin = 0;
+  const asymmetric = await gradeSubmission({
+    pages: pages(10),
+    ask: async () => {
+      asymmetricWin += 1;
+      if (asymmetricWin === 1) {
+        return {
+          results: [
+            {
+              question_no: '31b',
+              page: 5,
+              pages: [5, 6],
+              verdict: 'partial',
+              score: 4,
+              max_score: 6,
+              student_steps: ['步骤1', '步骤2', '步骤3'],
+              step_scores: [
+                { stepId: 'a', step: '列式', score: 2, maxScore: 2 },
+                { stepId: 'b', step: '求解', score: 2, maxScore: 4 },
+              ],
+              comment: '首窗看到两页完整解答',
+            },
+          ],
+        };
+      }
+      return {
+        results: [
+          {
+            question_no: '31b',
+            page: 6,
+            pages: [6],
+            verdict: 'review',
+            score: null,
+            max_score: 6,
+            needs_review: true,
+            student_steps: [],
+            step_scores: [],
+            comment: '重叠页仅见结尾',
+          },
+        ],
+      };
+    },
+  });
+  expect(asymmetric[0]).toMatchObject({
+    questionNo: '31b',
+    pages: [5, 6],
+    score: 4,
+    status: 'needs_review',
+    studentSteps: ['步骤1', '步骤2', '步骤3'],
+    stepScores: [
+      { stepId: 'a', step: '列式', score: 2, maxScore: 2, note: '' },
+      { stepId: 'b', step: '求解', score: 2, maxScore: 4, note: '' },
+    ],
+  });
+
+  // 12. 页码并集超过 40 时只保留可持久化的判分依据页，显式记录完整证据并待核，不让整卷写库失败
+  const overflow = await gradeSubmission({
+    pages: pages(82),
+    ask: async (req) => ({
+      results: [
+        {
+          question_no: '32',
+          page: req.pages[0].page,
+          pages: req.pages.map((p) => p.page),
+          verdict: 'partial',
+          score: 2,
+          max_score: 4,
+          comment: '跨窗长卷',
+        },
+      ],
+    }),
+  });
+  expect(overflow).toHaveLength(1);
+  expect(overflow[0].pages?.length).toBeLessThanOrEqual(40);
+  expect(overflow[0]).toMatchObject({
+    status: 'needs_review',
+    comment: expect.stringContaining('页码并集超过 40 页上限'),
+  });
+
+  // 13. 重名 Rubric 采分点禁止按数组顺序猜 ID：省略 stepId 必须在 validate 拦截
+  const dupNameRubric = [
+    { id: 'A', step: '计算', points: 1, rule: '先求斜率' },
+    { id: 'B', step: '计算', points: 1, rule: '再求截距' },
+  ];
+  await expect(
+    gradeSubmission({
+      pages: pages(1),
+      questions: [{ no: '33', maxScore: 2, stemLatex: '重名步骤', answerLatex: '', analysisLatex: '', rubric: dupNameRubric }],
+      ask: async (req) =>
+        req.validate!({
+          results: [
+            {
+              question_no: '33',
+              page: 1,
+              verdict: 'partial',
+              score: 1,
+              max_score: 2,
+              step_scores: [
+                { step: '计算', score: 1, maxScore: 1 },
+                { step: '计算', score: 0, maxScore: 1 },
+              ],
+            },
+          ],
+        }),
+    }),
+  ).rejects.toThrow('存在多个同名步骤');
+
+  // 14. 同页、同分、同判定也保留抄录步骤更完整的窗口且保持 ok 不误降级
+  let sameScoreWin = 0;
+  const sameScoreMerged = await gradeSubmission({
+    pages: pages(10),
+    ask: async () => {
+      sameScoreWin += 1;
+      return {
+        results: [
+          {
+            question_no: '34',
+            page: 6,
+            pages: [6],
+            verdict: 'partial',
+            score: 3,
+            max_score: 5,
+            student_steps: sameScoreWin === 1 ? ['步1'] : ['步1', '步2', '步3'],
+            comment: sameScoreWin === 1 ? '仅见1步' : '抄录3步',
+          },
+        ],
+      };
+    },
+  });
+  expect(sameScoreMerged[0]).toMatchObject({
+    questionNo: '34',
+    score: 3,
+    status: 'ok',
+    studentSteps: ['步1', '步2', '步3'],
+  });
+
+  // 15. 未定位漏题（pageKnown=false）在滑窗右边界命中（P4 in [1..4]）必须继续检查相邻窗 [4..7] 并归并 P5 续答（两分支统一 + 合并前序窗口 aiMeta）
+  for (const useLoader of [true, false]) {
+    const seenWinPages: number[][] = [];
+    let callSeq = 0;
+    const scanned = await regradeSingleQuestion(
+      {
+        pages: useLoader ? [] : pages(7),
+        highRes: true,
+        ask: async (req) => {
+          callSeq += 1;
+          seenWinPages.push(req.pages.map((p) => p.page));
+          req.onMeta?.({
+            model: 'm',
+            callId: `scan-${useLoader ? 'loader' : 'inline'}-${callSeq}`,
+            durationMs: 100,
+            inputTokens: 50,
+            outputTokens: 20,
+          });
+          if (req.pages.some((p) => p.page === 5)) {
+            return {
+              results: [
+                {
+                  question_no: '35',
+                  page: 4,
+                  pages: [4, 5],
+                  verdict: 'correct',
+                  score: 6,
+                  max_score: 6,
+                  student_steps: ['P4前半', 'P5续答'],
+                  comment: '完整解答',
+                },
+              ],
+            };
+          }
+          return {
+            results: [
+              {
+                question_no: '35',
+                page: 4,
+                pages: [4],
+                verdict: 'partial',
+                score: 2,
+                max_score: 6,
+                student_steps: ['P4前半'],
+                comment: '仅见P4前半',
+              },
+            ],
+          };
+        },
+      },
+      {
+        questionNo: '35',
+        page: 1,
+        pages: [],
+        pageKnown: false,
+        pageCount: 7,
+        expectedMaxScore: 6,
+        ...(useLoader
+          ? {
+              loadPages: async (pageNums) => pageNums.map((page) => ({ page, data: 'aW1n' })),
+            }
+          : {}),
+      },
+    );
+    expect(seenWinPages).toEqual([
+      [1, 2, 3, 4],
+      [4, 5, 6, 7],
+    ]);
+    expect(scanned).toMatchObject({
+      questionNo: '35',
+      pages: [4, 5],
+      score: 6,
+      status: 'needs_review',
+      studentSteps: ['P4前半', 'P5续答'],
+    });
+    expect(scanned.aiMeta?.extraCalls).toHaveLength(1);
+  }
+});

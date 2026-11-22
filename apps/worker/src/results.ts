@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { naturalQuestionCompare, normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
 import type { Batch, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
+export const nextUpdatedAt = (previousIso?: string | null) => {
+  const currentMs = Date.now();
+  const prevMs = previousIso ? Date.parse(previousIso) : Number.NaN;
+  const nextMs = Number.isFinite(prevMs) && currentMs <= prevMs ? prevMs + 1 : currentMs;
+  return new Date(nextMs).toISOString();
+};
 export const byOrder = <T extends { orderIndex: number }>(a: T, b: T) => a.orderIndex - b.orderIndex;
 export const questionMap = (qs: PaperQuestion[]) => new Map(qs.map((q) => [normalizeQuestionNo(q.no), q]));
 export async function syncMistake(
@@ -53,9 +59,14 @@ export async function recompute(db: Repositories, sub: Submission) {
     maxScore: rows.reduce((s, r) => s + r.maxScore, 0),
     needsReviewCount: rows.filter((r) => r.status === 'needs_review').length,
     exportKey: null,
+    exportDetailedKey: null,
     updatedAt: now(),
   });
-  return { submission, oldExportKey: sub.exportKey };
+  return {
+    submission,
+    oldExportKey: sub.exportKey,
+    oldExportDetailedKey: sub.exportDetailedKey,
+  };
 }
 export async function linkPaper(db: Repositories, batch: Batch, paperId: string) {
   return db.transaction(async (tx) => {
@@ -71,7 +82,7 @@ export async function linkPaper(db: Repositories, batch: Batch, paperId: string)
         const saved = await tx.put('questionResults', {
           ...row,
           paperQuestionId: q?.id ?? null,
-          updatedAt: now(),
+          updatedAt: nextUpdatedAt(row.updatedAt),
         });
         if (q) matched++;
         if (!q && row.paperQuestionId) {
@@ -152,10 +163,33 @@ export async function promoteBatchPaper(
 
       const paperTitle = title?.trim() || `${liveBatch.title} · 固化标准卷`;
       const ts = now();
+      const backfilledStepScoresByResultId = new Map<string, QuestionResult['stepScores']>();
       const questionsDraft = rows.map((r, idx) => {
         const stemLatex =
           (r.wrongExcerptLatex && r.wrongExcerptLatex.trim()) ||
           `第 ${r.questionNo} 题（从「${liveSub.label}」批改结果固化，可在试卷校对台补全原题干）`;
+        const allocatedIds =
+          !r.stepScoresOverridden && r.stepScores.length
+            ? allocateUniqueIds(r.stepScores.map((s) => s.stepId))
+            : [];
+        const promotedRubric =
+          !r.stepScoresOverridden && r.stepScores.length
+            ? r.stepScores.map((s, i) => ({
+                id: allocatedIds[i],
+                step: s.step,
+                points: s.maxScore,
+                rule: '',
+              }))
+            : [];
+        if (promotedRubric.length > 0) {
+          const nextStepScores = r.stepScores.map((s, i) => ({
+            ...s,
+            stepId: promotedRubric[i].id,
+          }));
+          if (nextStepScores.some((s, i) => s.stepId !== r.stepScores[i].stepId)) {
+            backfilledStepScoresByResultId.set(r.id, nextStepScores);
+          }
+        }
         return {
           id: randomUUID(),
           paperId,
@@ -172,6 +206,7 @@ export async function promoteBatchPaper(
           figureTikz: null,
           figureCaption: null,
           knowledgePoints: [] as string[],
+          rubric: promotedRubric,
           normalizedText: normalizeLatexForSearch(stemLatex),
           embedding: null,
           embeddingSpace: '',
@@ -207,10 +242,12 @@ export async function promoteBatchPaper(
         if (s.id !== liveSub.id) await tx.lock('submissions', s.id);
         for (const row of await tx.list('questionResults', { submissionId: s.id })) {
           const q = map.get(normalizeQuestionNo(row.questionNo));
+          const backfilledSteps = backfilledStepScoresByResultId.get(row.id);
           const savedRow = await tx.put('questionResults', {
             ...row,
+            ...(backfilledSteps ? { stepScores: backfilledSteps } : {}),
             paperQuestionId: q?.id ?? null,
-            updatedAt: now(),
+            updatedAt: nextUpdatedAt(row.updatedAt),
           });
           if (q) matched++;
           await syncMistake(tx, liveBatch.ownerId, savedRow, q);

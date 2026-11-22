@@ -5,8 +5,10 @@ import {
   createBatch,
   createPaper,
   entities,
+  errorTag,
   normalizeQuestionNo,
   paperPatch,
+  paperQuestion,
   prefs,
   prefsPatch,
   promptPreviewInput,
@@ -16,10 +18,16 @@ import {
   promptTemplateInput,
   promptTemplatePatch,
   promptTemplateView,
+  questionInput,
   questionResult,
   regradeInput,
   regradeOptions,
   resultPatch,
+  rubricItem,
+  stepChainInput,
+  stepChainOutput,
+  stepScoreItem,
+  submission,
   submissionStatus,
   resultStatus,
   paperStatus,
@@ -33,7 +41,12 @@ it('exposes the v3 entity, status and tool vocabulary', () => {
   expect(resultStatus.options).toHaveLength(3);
   expect(paperStatus.options).toHaveLength(4);
   expect(promptScope.options).toEqual(['grade', 'extract_paper']);
-  expect(Object.keys(toolInputs)).toEqual(['crop_and_zoom', 'verify_math', 'run_python_math']);
+  expect(Object.keys(toolInputs)).toEqual([
+    'crop_and_zoom',
+    'verify_math',
+    'verify_step_chain',
+    'run_python_math',
+  ]);
   expect(normalizeQuestionNo('１９ （１）')).toBe('19(1)');
   expect(
     batchSummary.shape.counts.parse({ total: 0, running: 0, done: 0, failed: 0, needsReview: 0 }).total,
@@ -177,4 +190,133 @@ it('validates PR #3A prompt templates, batch/paper extensions, prefs, and regrad
   expect(batchPatch.safeParse({ instructions: '批次\u0000说明' }).success).toBe(false);
   expect(paperPatch.safeParse({ title: '卷\u0000名' }).success).toBe(false);
   expect(paperPatch.safeParse({ subject: '数\u0000学' }).success).toBe(false);
+});
+
+it('validates PR #3B rubric, stepScores, errorTag, exportDetailedKey, and stepChain schemas', () => {
+  const now = '2026-04-01T00:00:00.000Z';
+  expect(errorTag.options).toEqual([
+    'calculation',
+    'concept',
+    'reading',
+    'case_miss',
+    'strategy',
+    'blank',
+    'other',
+  ]);
+  expect(rubricItem.parse({ id: 'r-1', step: '列方程', points: 3 })).toEqual({
+    id: 'r-1',
+    step: '列方程',
+    points: 3,
+    rule: '',
+  });
+  expect(rubricItem.safeParse({ id: 'r-1', step: '含\u0000字', points: 3 }).success).toBe(false);
+  expect(stepScoreItem.parse({ stepId: 'r-1', step: '列方程', score: 2, maxScore: 3 })).toEqual({
+    stepId: 'r-1',
+    step: '列方程',
+    score: 2,
+    maxScore: 3,
+    note: '',
+  });
+  expect(stepScoreItem.safeParse({ step: '列方程', score: 4, maxScore: 3 }).success).toBe(false);
+
+  expect(questionInput.parse({ no: '19', stemLatex: '解方程' }).rubric).toEqual([]);
+  expect(
+    paperQuestion.parse({
+      id: 'pq-1',
+      paperId: 'p-1',
+      ownerId: 'u-1',
+      orderIndex: 0,
+      no: '19',
+      stemLatex: '解方程',
+      createdAt: now,
+      updatedAt: now,
+    }).rubric,
+  ).toEqual([]);
+
+  const sub = submission.parse({
+    id: 's-1',
+    batchId: 'b-1',
+    label: '张三',
+    sourceFiles: [{ key: 'k', mime: 'image/png', name: 'a.png', bytes: 10 }],
+    createdAt: now,
+    updatedAt: now,
+  });
+  expect(sub.exportDetailedKey).toBeNull();
+
+  const qr = questionResult.parse({
+    id: 'qr-1',
+    submissionId: 's-1',
+    orderIndex: 0,
+    questionNo: '19',
+    verdict: 'partial',
+    score: 3,
+    maxScore: 6,
+    status: 'ok',
+    updatedAt: now,
+  });
+  expect(qr).toMatchObject({
+    pages: [],
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: null,
+  });
+
+  expect(
+    resultPatch.parse({
+      stepScores: [{ step: '步骤1', score: 2, maxScore: 3 }],
+      errorTag: 'calculation',
+      pages: [1, 2],
+      studentSteps: ['x=1'],
+    }),
+  ).toMatchObject({ errorTag: 'calculation', pages: [1, 2] });
+  expect(resultPatch.safeParse({ stepScores: [{ step: '步骤1', score: 5, maxScore: 3 }] }).success).toBe(
+    false,
+  );
+
+  expect(stepChainInput.safeParse({ steps: ['x=1'] }).success).toBe(false);
+  expect(stepChainInput.parse({ steps: ['2x+1=5', '2x=4', 'x=2'], domain: 'real' })).toEqual({
+    steps: ['2x+1=5', '2x=4', 'x=2'],
+    domain: 'real',
+  });
+  expect(
+    stepChainOutput.parse({
+      all_equivalent: false,
+      first_error_index: 2,
+      transitions: [
+        { from_index: 0, to_index: 1, equivalent: true },
+        { from_index: 1, to_index: 2, equivalent: false, counterexample: { x: 2 } },
+      ],
+    }),
+  ).toMatchObject({ all_equivalent: false, first_error_index: 2 });
+
+  // 唯一 ID、纯空白步骤与 studentSteps 24,000 字符总预算校验
+  expect(
+    questionInput.safeParse({
+      no: '21',
+      stemLatex: '证明',
+      rubric: [
+        { id: 'r-1', step: '步骤一', points: 2 },
+        { id: 'r-1', step: '步骤二', points: 3 },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(
+    resultPatch.safeParse({
+      stepScores: [
+        { stepId: 'r-1', step: '步骤一', score: 1, maxScore: 2 },
+        { stepId: 'r-1', step: '步骤二', score: 2, maxScore: 3 },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(
+    resultPatch.safeParse({
+      stepScores: [{ step: '   ', score: 0, maxScore: 2 }],
+    }).success,
+  ).toBe(false);
+  expect(
+    resultPatch.safeParse({
+      studentSteps: Array.from({ length: 7 }, () => 'a'.repeat(3500)),
+    }).success,
+  ).toBe(false);
 });
