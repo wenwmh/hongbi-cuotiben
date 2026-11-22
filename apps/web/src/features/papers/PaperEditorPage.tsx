@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { PaperDetail, PaperQuestion } from '@hongbi/schema';
+import type { PaperDetail, PaperQuestion, RubricItem } from '@hongbi/schema';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import {
   ArrowLeft,
@@ -24,8 +24,10 @@ import {
   ArrowDownAZ,
   X,
   ChevronDown,
+  ChevronRight,
   PanelLeft,
   BookOpenText,
+  ListChecks,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
@@ -69,6 +71,69 @@ interface PaperSplitDraft {
   answerLatex: string;
 }
 
+interface RubricDraft {
+  id: string;
+  step: string;
+  pointsText: string;
+  rule: string;
+}
+
+interface RubricAnalysis {
+  normalized: RubricItem[];
+  invalidRowIndices: Set<number>;
+  firstError: string | null;
+  sum: number;
+  activeCount: number;
+}
+
+/** 预览、合计与提交共用同一规范化结果：空行不计入合计，严格区分空分值与显式 0 分，统一按项保留两位小数 */
+function analyzeRubricDrafts(drafts: readonly RubricDraft[]): RubricAnalysis {
+  const usedIds = new Set<string>();
+  const normalized: RubricItem[] = [];
+  const invalidRowIndices = new Set<number>();
+  let firstError: string | null = null;
+  let activeCount = 0;
+
+  drafts.forEach((row, idx) => {
+    const step = row.step.trim();
+    const rule = row.rule.trim();
+    const rawPts = row.pointsText.trim();
+    if (!step && !rule) return;
+    activeCount += 1;
+    if (!step) {
+      invalidRowIndices.add(idx);
+      firstError ??= `第 ${idx + 1} 条采分点的步骤描述不能为空`;
+      return;
+    }
+    if (rawPts === '') {
+      invalidRowIndices.add(idx);
+      firstError ??= `采分点「${step}」的分值不能为空（不计分请明确填 0）`;
+      return;
+    }
+    const pts = Number(rawPts);
+    if (!Number.isFinite(pts) || pts < 0) {
+      invalidRowIndices.add(idx);
+      firstError ??= `采分点「${step}」的分值必须为非负数字`;
+      return;
+    }
+    let rid = /^[a-zA-Z0-9_-]{1,128}$/.test(row.id) ? row.id : `r-${normalized.length + 1}`;
+    let suffix = normalized.length + 1;
+    while (usedIds.has(rid)) {
+      rid = `r-${suffix++}`;
+    }
+    usedIds.add(rid);
+    normalized.push({
+      id: rid,
+      step,
+      points: Math.round(pts * 100) / 100,
+      rule,
+    });
+  });
+
+  const sum = Math.round(normalized.reduce((acc, item) => acc + item.points, 0) * 100) / 100;
+  return { normalized, invalidRowIndices, firstError, sum, activeCount };
+}
+
 function defaultPaperSplitDrafts(q: PaperQuestion): PaperSplitDraft[] {
   const base = q.no.replace(/[（(]\d+[)）]$/, '');
   const half1 = Math.floor((q.maxScore / 2) * 2) / 2 || 1;
@@ -96,7 +161,7 @@ function QuestionEditorPane({
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
   onDeleted: () => void;
-  onSelectQuestion: (qid: string) => void;
+  onSelectQuestion: (qid: string, rebuild?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -112,6 +177,17 @@ function QuestionEditorPane({
   const [figureTikz, setFigureTikz] = useState(question.figureTikz ?? '');
   const [figureCaption, setFigureCaption] = useState(question.figureCaption ?? '');
   const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
+  const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() =>
+    (question.rubric ?? []).map((item, idx) => ({
+      id: item.id || `r-${idx + 1}`,
+      step: item.step,
+      pointsText: String(item.points),
+      rule: item.rule ?? '',
+    })),
+  );
+  const [rubricOpen, setRubricOpen] = useState<boolean>(
+    () => question.kind === 'written' || (question.rubric ?? []).length > 0,
+  );
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitDrafts, setSplitDrafts] = useState<PaperSplitDraft[]>([]);
@@ -135,6 +211,10 @@ function QuestionEditorPane({
         .split(/[,，、\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const rubricAnalysis = analyzeRubricDrafts(rubricDrafts);
+      if (rubricAnalysis.firstError) {
+        throw new Error(rubricAnalysis.firstError);
+      }
       return api.updatePaperQuestion(question.id, {
         no: no.trim(),
         kind,
@@ -147,6 +227,7 @@ function QuestionEditorPane({
         figureTikz: figureTikz.trim() || null,
         figureCaption: figureCaption.trim() || null,
         knowledgePoints,
+        rubric: rubricAnalysis.normalized,
       });
     },
     onSuccess: () => {
@@ -184,8 +265,20 @@ function QuestionEditorPane({
     },
     onSuccess: (created) => {
       setSplitOpen(false);
+      // 同步将拆分结果写入缓存并触发编辑器重建，避免留在第一题直接保存时覆盖刚拆分的新题干/采分点
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) => {
+        if (!prev) return prev;
+        const idx = prev.questions.findIndex((q) => q.id === question.id);
+        if (idx < 0) return prev;
+        const nextQuestions = [
+          ...prev.questions.slice(0, idx),
+          ...created,
+          ...prev.questions.slice(idx + 1),
+        ].map((q, orderIndex) => ({ ...q, orderIndex }));
+        return { ...prev, questions: nextQuestions };
+      });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      if (created[0]) onSelectQuestion(created[0].id);
+      if (created[0]) onSelectQuestion(created[0].id, true);
       push(`已拆分为 ${created.length} 道小问`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -201,8 +294,18 @@ function QuestionEditorPane({
     },
     onSuccess: (merged) => {
       setMergeOpen(false);
+      const removedId = nextQuestion?.id;
+      // 后端合题沿用第一题 ID：立即合入响应并强制重建编辑器，防止不切题直接保存时用旧草稿删掉刚合入的第二题采分点
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) => {
+        if (!prev) return prev;
+        const nextQuestions = prev.questions
+          .filter((q) => q.id !== removedId)
+          .map((q) => (q.id === merged.id ? merged : q))
+          .map((q, orderIndex) => ({ ...q, orderIndex }));
+        return { ...prev, questions: nextQuestions };
+      });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      onSelectQuestion(merged.id);
+      onSelectQuestion(merged.id, true);
       push(`已合并为第 ${merged.no} 题`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -216,6 +319,31 @@ function QuestionEditorPane({
         .filter(Boolean),
     [optionsText],
   );
+
+  const parsedMaxScore = Number(maxScoreText);
+  const rubricAnalysis = useMemo(() => analyzeRubricDrafts(rubricDrafts), [rubricDrafts]);
+  const rubricSum = rubricAnalysis.sum;
+  const previewRubric = rubricAnalysis.normalized;
+  const rubricSumMismatch =
+    rubricAnalysis.normalized.length > 0 &&
+    Number.isFinite(parsedMaxScore) &&
+    Math.abs(rubricSum - parsedMaxScore) > 0.01;
+
+  const addRubricRow = () => {
+    if (saveMutation.isPending) return;
+    setRubricOpen(true);
+    setRubricDrafts((prev) => {
+      if (prev.length >= 30) return prev;
+      const used = new Set(prev.map((r) => r.id));
+      let n = prev.length + 1;
+      let candidate = `r-${n}`;
+      while (used.has(candidate)) {
+        n += 1;
+        candidate = `r-${n}`;
+      }
+      return [...prev, { id: candidate, step: '', pointsText: '2', rule: '' }];
+    });
+  };
 
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden xl:grid-cols-2">
@@ -279,7 +407,11 @@ function QuestionEditorPane({
             <Select
               aria-label="题型"
               value={kind}
-              onChange={(e) => setKind(e.target.value as PaperQuestion['kind'])}
+              onChange={(e) => {
+                const nextKind = e.target.value as PaperQuestion['kind'];
+                setKind(nextKind);
+                if (nextKind === 'written') setRubricOpen(true);
+              }}
               className="h-8 text-xs"
             >
               {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
@@ -353,6 +485,154 @@ function QuestionEditorPane({
             className="h-8 text-xs"
           />
         </div>
+
+        {/* 采分点（Rubric）编辑区：解答题默认展开，客观题可按需折叠/添加 */}
+        <section
+          aria-label="采分点编辑区"
+          className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 p-2.5 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-expanded={rubricOpen}
+              onClick={() => setRubricOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] cursor-pointer"
+            >
+              <ChevronRight
+                className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
+                  rubricOpen ? 'rotate-90' : ''
+                }`}
+              />
+              <ListChecks className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+              <span>采分点（Rubric）</span>
+              {rubricDrafts.length > 0 && <Badge tone="neutral">{rubricDrafts.length} 步</Badge>}
+            </button>
+            <div className="flex items-center gap-2">
+              <span
+                className={`font-mono-data text-[11px] ${
+                  rubricSumMismatch
+                    ? 'font-semibold text-[var(--verdict-review)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              >
+                采分点合计 {formatScore(rubricSum)} 分 / 本题满分{' '}
+                {formatScore(Number.isFinite(parsedMaxScore) ? parsedMaxScore : question.maxScore)} 分
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={rubricDrafts.length >= 30 || saveMutation.isPending}
+                onClick={addRubricRow}
+                className="h-6 px-2 text-[11px]"
+              >
+                <Plus className="h-3 w-3" />
+                添加采分点
+              </Button>
+            </div>
+          </div>
+
+          {rubricAnalysis.firstError && (
+            <div
+              role="alert"
+              className="flex items-center gap-1.5 rounded-md border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-wrong)]"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{rubricAnalysis.firstError}</span>
+            </div>
+          )}
+
+          {rubricSumMismatch && (
+            <div
+              role="status"
+              className="flex items-center gap-1.5 rounded-md border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-review)]"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                采分点合计（{formatScore(rubricSum)} 分）与本题满分（
+                {formatScore(parsedMaxScore)} 分）不一致，可核对分值，仍可直接保存。
+              </span>
+            </div>
+          )}
+
+          {rubricOpen && (
+            <div className="space-y-2 pt-0.5">
+              {rubricDrafts.length === 0 ? (
+                <p className="rounded border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--ink-muted)]">
+                  暂未设置采分点。点击「添加采分点」可拆解解答题步骤分，AI 阅卷将逐项输出过程分。
+                </p>
+              ) : (
+                rubricDrafts.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    className={`rounded-md border bg-[var(--bg-surface)] p-2 space-y-1.5 ${
+                      rubricAnalysis.invalidRowIndices.has(idx)
+                        ? 'border-[var(--verdict-wrong-border)]'
+                        : 'border-[var(--border-default)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-5 shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                        {idx + 1}.
+                      </span>
+                      <Input
+                        aria-label={`采分点 ${idx + 1} 步骤描述`}
+                        disabled={saveMutation.isPending}
+                        value={row.step}
+                        onChange={(e) =>
+                          setRubricDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, step: e.target.value } : x)),
+                          )
+                        }
+                        placeholder="步骤描述（支持 $LaTeX$，如：列出判别式 $\Delta \ge 0$）"
+                        className="h-7 flex-1 text-xs"
+                      />
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Input
+                          aria-label={`采分点 ${idx + 1} 分值`}
+                          disabled={saveMutation.isPending}
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={row.pointsText}
+                          onChange={(e) =>
+                            setRubricDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, pointsText: e.target.value } : x)),
+                            )
+                          }
+                          className="h-7 w-16 text-right font-mono-data text-xs"
+                        />
+                        <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={saveMutation.isPending}
+                        aria-label={`删除采分点 ${idx + 1}`}
+                        onClick={() => setRubricDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="pl-6">
+                      <Input
+                        aria-label={`采分点 ${idx + 1} 判分细则`}
+                        disabled={saveMutation.isPending}
+                        value={row.rule}
+                        onChange={(e) =>
+                          setRubricDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, rule: e.target.value } : x)),
+                          )
+                        }
+                        placeholder="判分细则（可选，如：等价变形即可给分，漏等号扣 1 分）"
+                        className="h-7 bg-[var(--bg-subtle)]/50 text-[11px]"
+                      />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </section>
 
         <details className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs">
           <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
@@ -428,6 +708,48 @@ function QuestionEditorPane({
             <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs space-y-1">
               <p className="font-semibold text-[var(--ink-secondary)]">解析</p>
               <MathText text={analysisLatex} />
+            </div>
+          )}
+
+          {previewRubric.length > 0 && (
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2">
+                <span className="font-semibold text-[var(--ink-primary)]">采分点明细（Rubric）</span>
+                <span
+                  className={`font-mono-data text-[11px] ${
+                    rubricSumMismatch ? 'text-[var(--verdict-review)] font-semibold' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  合计 {formatScore(rubricSum)} / {formatScore(Number.isFinite(parsedMaxScore) ? parsedMaxScore : question.maxScore)} 分
+                </span>
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/50 text-[11px] text-[var(--ink-secondary)]">
+                  <tr>
+                    <th className="px-3 py-1.5">步骤</th>
+                    <th className="px-3 py-1.5 w-16 text-right">分值</th>
+                    <th className="px-3 py-1.5">判分细则</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-default)]">
+                  {previewRubric.map((row, idx) => (
+                    <tr key={row.id}>
+                      <td className="px-3 py-2 text-[var(--ink-primary)]">
+                        <span className="mr-1.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                          {idx + 1}.
+                        </span>
+                        <MathText text={row.step} />
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-data font-medium text-[var(--ink-primary)] whitespace-nowrap">
+                        {formatScore(row.points)} 分
+                      </td>
+                      <td className="px-3 py-2 text-[var(--ink-secondary)]">
+                        {row.rule ? <MathText text={row.rule} /> : <span className="text-[var(--ink-muted)]">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </Card>
@@ -587,6 +909,7 @@ export function PaperEditorPage() {
   const [page, setPage] = useState(1);
   const [showSourceViewer, setShowSourceViewer] = useState(true);
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
+  const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
   const [copiedTex, setCopiedTex] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
@@ -1043,12 +1366,15 @@ export function PaperEditorPage() {
 
             {activeQ ? (
               <QuestionEditorPane
-                key={activeQ.id}
+                key={`${activeQ.id}:${editorRevision}`}
                 paperId={paper.id}
                 question={activeQ}
                 nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                 onDeleted={() => setSelectedQid(null)}
-                onSelectQuestion={(qid) => setSelectedQid(qid)}
+                onSelectQuestion={(qid, rebuild) => {
+                  setSelectedQid(qid);
+                  if (rebuild) setEditorRevision((v) => v + 1);
+                }}
               />
             ) : (
               <div className="flex flex-1 items-center justify-center p-6">

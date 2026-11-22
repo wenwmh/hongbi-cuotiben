@@ -369,6 +369,105 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       } finally {
         await db2.close();
       }
+
+      // PR #3B PG16 端到端回归：验证 0005 迁移字段读写、stepScores 汇总与手改覆盖、detailed PDF 独立缓存与 stats 聚合
+      const pr3bFile = {
+        mime: 'image/png' as const,
+        name: 'synthetic-3b.png',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9WQAAAAASUVORK5CYII=',
+      };
+      vi.spyOn(wf.deps.py, 'annotate').mockResolvedValue(Buffer.from('%PDF-pg-detailed'));
+      const pr3bPaper = await db.put('papers', {
+        id: randomUUID(),
+        ownerId: owner,
+        title: 'PR3B-PG16-试卷',
+        subject: '数学',
+        sourceFiles: [{ key: 'originals/paper/3b/0.png', mime: 'image/png', name: 'p.png', bytes: 8 }],
+        answerFiles: [],
+        status: 'done',
+        createdAt: at,
+        updatedAt: at,
+      });
+      const pr3bQRes = await call('POST', `/papers/${pr3bPaper.id}/questions`, {
+        no: '20',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '解方程 $2x+1=5$',
+        rubric: [
+          { id: 'r-1', step: '移项', points: 2, rule: '' },
+          { id: 'r-2', step: '求解', points: 4, rule: '' },
+        ],
+      });
+      expect(pr3bQRes.statusCode).toBe(201);
+      expect(pr3bQRes.json().rubric).toHaveLength(2);
+
+      const pr3bBatch = (await call('POST', '/batches', { title: 'PR3B-PG16-批次', paperId: pr3bPaper.id })).json();
+      const pr3bSub = (
+        await call('POST', `/batches/${pr3bBatch.id}/submissions`, { label: 'PG学生', files: [pr3bFile] })
+      ).json();
+      await db.put('submissions', { ...(await db.get('submissions', pr3bSub.id))!, status: 'done', pageCount: 1 });
+      const pr3bQr = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: pr3bSub.id,
+        paperQuestionId: pr3bQRes.json().id,
+        orderIndex: 0,
+        questionNo: '20',
+        page: 1,
+        pages: [1],
+        verdict: 'partial',
+        score: 2,
+        maxScore: 6,
+        status: 'ok',
+        studentSteps: ['2x+1=5', '2x=6', 'x=3'],
+        stepScores: [
+          { stepId: 'r-1', step: '移项', score: 2, maxScore: 2, note: '' },
+          { stepId: 'r-2', step: '求解', score: 0, maxScore: 4, note: '移项变号错' },
+        ],
+        stepScoresOverridden: false,
+        errorTag: 'calculation',
+        comment: '移项变号错误',
+        updatedAt: at,
+      });
+      const detailedPdfRes = await call('GET', `/submissions/${pr3bSub.id}/export.pdf?mode=detailed`);
+      expect(detailedPdfRes.statusCode).toBe(200);
+      expect(detailedPdfRes.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+      expect((await db.get('submissions', pr3bSub.id))?.exportDetailedKey).toContain('detailed-');
+      expect((await db.get('submissions', pr3bSub.id))?.exportKey).toBeNull();
+
+      // 人工总分覆盖前，统计精确聚合未覆盖的 stepStats 与 errorTagCounts
+      const pgStatsBeforeOverride = await call('GET', `/batches/${pr3bBatch.id}/stats`);
+      expect(pgStatsBeforeOverride.statusCode).toBe(200);
+      expect(pgStatsBeforeOverride.json()[0]).toMatchObject({
+        questionNo: '20',
+        errorTagCounts: { calculation: 1 },
+        stepStats: [
+          { step: '移项', avgScore: 2, maxScore: 2, lossRate: 0, count: 1 },
+          { step: '求解', avgScore: 0, maxScore: 4, lossRate: 1, count: 1 },
+        ],
+      });
+
+      const pgManualPatch = await call('PATCH', `/results/${pr3bQr.id}`, { score: 4 });
+      expect(pgManualPatch.statusCode).toBe(200);
+      expect(pgManualPatch.json().stepScoresOverridden).toBe(true);
+      expect((await db.get('submissions', pr3bSub.id))?.exportDetailedKey).toBeNull();
+
+      // 人工手改总分后，已过期被覆盖的 stepScores 不再污染班级采分点统计
+      const pgStatsAfterOverride = await call('GET', `/batches/${pr3bBatch.id}/stats`);
+      expect(pgStatsAfterOverride.statusCode).toBe(200);
+      expect(pgStatsAfterOverride.json()[0]).toMatchObject({
+        questionNo: '20',
+        averageScore: 4,
+        errorTagCounts: { calculation: 1 },
+        stepStats: [],
+      });
+
+      // PG 外键 ON DELETE SET NULL 不更新结果 updatedAt：Undo 摘要必须仍检出 paperQuestionId 变化并返回 409
+      const undoToken = String(pgManualPatch.headers['x-undo-token'] ?? '');
+      const deleteLinkedQuestion = await call('DELETE', `/paper-questions/${pr3bQRes.json().id}`);
+      expect(deleteLinkedQuestion.statusCode).toBe(204);
+      expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBeNull();
+      const staleUndo = await call('POST', `/results/${pr3bQr.id}/undo`, { token: undoToken });
+      expect(staleUndo.statusCode).toBe(409);
     } finally {
       await app.close();
       await db.remove('users', owner);

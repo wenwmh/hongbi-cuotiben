@@ -17,11 +17,13 @@ import unicodedata
 import xml.parsers.expat as expat
 import zipfile
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse, StreamingResponse
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 import pymupdf as pdf
 
 app = FastAPI(title='Hongbi lightweight tools')
@@ -31,8 +33,24 @@ log = logging.getLogger(__name__)
 # PyMuPDF does not support concurrent use from multiple threads in one process.
 pdf_lock = Lock()
 
+MATH_BODY_BYTES = 65_536
+MATH_IPC_BYTES = 96_000
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError):
+    # 对 /math/* 路由返回脱敏 422，绝不回显原始学生步骤或公式输入；
+    # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
+    if request.url.path.startswith('/math/'):
+        return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeError:
+        return JSONResponse({'detail': 'invalid request payload'}, status_code=422)
+
 
 class MathInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     student_latex: str = Field(min_length=1, max_length=1200)
     reference_latex: str = Field(min_length=1, max_length=1200)
     domain: Literal['real', 'complex'] = 'real'
@@ -40,15 +58,50 @@ class MathInput(BaseModel):
 
 
 class ScriptInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     script: str = Field(min_length=1, max_length=8000)
 
 
-def math_child(payload, fallback):
+_VAR_NAME_RE = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,23}\Z')
+
+
+class StepChainInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    steps: list[str] = Field(min_length=2, max_length=20)
+    domain: Literal['real', 'complex'] = 'real'
+    variables: list[str] = Field(default_factory=list, max_length=8)
+
+    @field_validator('steps')
+    @classmethod
+    def validate_steps(cls, value: list[str]) -> list[str]:
+        for step in value:
+            if not 1 <= len(step) <= 1200 or '\x00' in step:
+                raise ValueError('each step must be 1..1200 characters without NUL bytes')
+        return value
+
+    @field_validator('variables')
+    @classmethod
+    def validate_variables(cls, value: list[str]) -> list[str]:
+        for var in value:
+            if not _VAR_NAME_RE.fullmatch(var):
+                raise ValueError('invalid variable name')
+        return value
+
+
+def math_child(payload, fallback, timeout=3):
     try:
-        process = subprocess.run([sys.executable, '-I', str(Path(__file__).with_name('math_worker.py'))],
-                                 input=json.dumps(payload), text=True, capture_output=True, timeout=3,
-                                 env={'PATH': '/usr/bin:/bin'}, check=True)
-        result = json.loads(process.stdout)
+        raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        if len(raw) > MATH_IPC_BYTES:
+            return {**fallback, 'error': 'mathematical input exceeds byte budget'}
+        process = subprocess.run(
+            [sys.executable, '-I', str(Path(__file__).with_name('math_worker.py'))],
+            input=raw,
+            capture_output=True,
+            timeout=timeout,
+            env={'PATH': '/usr/bin:/bin'},
+            check=True,
+        )
+        result = json.loads(process.stdout.decode('utf-8'))
         if result.get('error'):
             log.info("Mathematical input rejected (input omitted)")
         return {**fallback, **result}
@@ -66,6 +119,71 @@ def equivalent(body: MathInput):
 @app.post('/math/sympy-check')
 def sympy_check(body: ScriptInput):
     return math_child(body.model_dump(), {'stdout': '', 'values': {}})
+
+
+@app.post('/math/step-chain')
+def step_chain(body: StepChainInput):
+    return math_child(
+        body.model_dump(),
+        {'all_equivalent': None, 'first_error_index': None, 'transitions': []},
+        timeout=4,
+    )
+
+
+class MathBodyBudget:
+    def __init__(self, inner_app):
+        self.app = inner_app
+        self.slots = asyncio.Semaphore(4)
+        self.admitted = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or not scope['path'].startswith('/math/'):
+            return await self.app(scope, receive, send)
+        headers = dict(scope['headers'])
+        length = headers.get(b'content-length')
+        async def reject(code, message):
+            await JSONResponse({'detail': message}, code)(scope, receive, send)
+        if length is not None and (not length.isdigit() or int(length) > MATH_BODY_BYTES):
+            return await reject(413, 'Math request exceeds byte budget')
+        if self.admitted >= 16:
+            return await reject(503, 'Math tools queue full; retry later')
+        self.admitted += 1
+        acquired = False
+        try:
+            try:
+                await asyncio.wait_for(self.slots.acquire(), timeout=10)
+                acquired = True
+            except TimeoutError:
+                return await reject(503, 'Math tools queue timed out; retry later')
+            data = bytearray()
+            try:
+                async with asyncio.timeout(10):
+                    while True:
+                        event = await receive()
+                        if event['type'] == 'http.disconnect':
+                            return
+                        body = event.get('body', b'')
+                        if len(data) + len(body) > MATH_BODY_BYTES:
+                            return await reject(413, 'Math request exceeds byte budget')
+                        data.extend(body)
+                        if not event.get('more_body'):
+                            break
+            except TimeoutError:
+                return await reject(408, 'Math request body timed out')
+            async def replay():
+                nonlocal data
+                if data is None:
+                    return await receive()
+                payload, data = bytes(data), None
+                return {'type': 'http.request', 'body': payload, 'more_body': False}
+            return await self.app(scope, replay, send)
+        finally:
+            if acquired:
+                self.slots.release()
+            self.admitted -= 1
+
+
+app.add_middleware(MathBodyBudget)
 
 
 DOCUMENT_BYTES = 21_000_000

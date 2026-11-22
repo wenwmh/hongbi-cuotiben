@@ -11,6 +11,7 @@ import {
   Workflow,
   indexEmbeddings,
   now,
+  promoteBatchPaper,
   recoverQueuedJobs,
 } from './index.js';
 import type { Job } from './index.js';
@@ -771,7 +772,7 @@ it('PR #3A fixes: explicit null promptTemplateId fallback, regradeOptions recove
     regradeOptions: null,
   });
 
-  // 5. pageKnown === false（aiMeta === null）时按 4 页滑窗惰性读取，第 1 窗命中即停，绝不读取第 5..10 页
+  // 5. pageKnown === false（历史 pages=[]）时按 4 页滑窗惰性读取，第 1 窗命中即停，绝不读取第 5..10 页
   readKeys.length = 0;
   wf.deps.storage.get = async (k, maxBytes, sig) => {
     readKeys.push(k);
@@ -800,6 +801,112 @@ it('PR #3A fixes: explicit null promptTemplateId fallback, regradeOptions recove
     expect(readKeys).not.toContain(pageKey('submission', 's-fix', p, 'full'));
     expect(readKeys).not.toContain(pageKey('submission', 's-fix', p, 'preview'));
   }
+
+  // AI 漏题（无论 reconcileGrades 产出的 pages:[] 还是 0005 回填的 pages:[1] 占位行）重批时必须走全卷滑窗扫描，能找到后页的题
+  let missedScanCall = 0;
+  const origAsk = ask;
+  const scanPages: number[][] = [];
+  const { db: dbScan, wf: wfScan, data: dataScan, at: atScan } = await fixture(async (req) => {
+    scanPages.push(req.pages.map((p) => p.page));
+    missedScanCall += 1;
+    if (req.pages.some((p) => p.page === 9)) {
+      return {
+        results: [
+          {
+            question_no: '2',
+            page: 9,
+            pages: [9],
+            verdict: 'correct',
+            score: 5,
+            max_score: 5,
+            student_answer_latex: 'x=9',
+            comment: '在第 9 页找到漏判题',
+          },
+        ],
+      };
+    }
+    return { results: [] };
+  });
+  void origAsk;
+  await dbScan.put('batches', { id: 'b-scan', ownerId: 'owner', title: '漏题扫描', createdAt: atScan });
+  await dbScan.put('submissions', {
+    id: 's-scan',
+    batchId: 'b-scan',
+    label: 'S',
+    sourceFiles: [file],
+    status: 'done',
+    pageCount: 10,
+    createdAt: atScan,
+    updatedAt: atScan,
+  });
+  for (let p = 1; p <= 10; p++) {
+    dataScan.set(pageKey('submission', 's-scan', p, 'full'), fullBuf);
+    dataScan.set(pageKey('submission', 's-scan', p, 'preview'), previewBuf);
+  }
+  await dbScan.put('questionResults', {
+    id: 'qr-missed-migrated',
+    submissionId: 's-scan',
+    orderIndex: 0,
+    questionNo: '2',
+    page: 1,
+    pages: [1],
+    anchorY: null,
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    teacherOverridden: false,
+    comment: 'AI 漏判本题，请人工核对',
+    aiMeta: null,
+    regradeOptions: null,
+    updatedAt: atScan,
+  });
+  await wfScan.run({ type: 'regrade_question', id: 'qr-missed-migrated' });
+  expect(missedScanCall).toBe(3);
+  expect(scanPages).toEqual([
+    [1, 2, 3, 4],
+    [4, 5, 6, 7],
+    [7, 8, 9, 10],
+  ]);
+  expect(await dbScan.get('questionResults', 'qr-missed-migrated')).toMatchObject({
+    page: 9,
+    pages: [9],
+    score: 5,
+    status: 'ok',
+  });
+
+  // 人工明确 pages:[2,50] 即使 aiMeta=null 也按已知跨页局部加载，不走首窗命中即停的全卷扫描
+  await db.remove('questionResults', 'qr-unknown-page');
+  await db.put('submissions', { ...(await db.get('submissions', 's-fix'))!, pageCount: 50 });
+  data.set(pageKey('submission', 's-fix', 49, 'full'), fullBuf);
+  data.set(pageKey('submission', 's-fix', 49, 'preview'), previewBuf);
+  data.set(pageKey('submission', 's-fix', 50, 'full'), fullBuf);
+  data.set(pageKey('submission', 's-fix', 50, 'preview'), previewBuf);
+  await db.put('questionResults', {
+    id: 'qr-manual-known-pages',
+    submissionId: 's-fix',
+    orderIndex: 2,
+    questionNo: '2',
+    page: 2,
+    pages: [2, 50],
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    aiMeta: null,
+    regradeOptions: null,
+    updatedAt: at,
+  });
+  readKeys.length = 0;
+  calls.length = 0;
+  await wf.run({ type: 'regrade_question', id: 'qr-manual-known-pages' });
+  expect(calls[0].pages.map((p) => p.page)).toEqual([1, 2, 3, 49, 50]);
+  expect(readKeys).toEqual([1, 2, 3, 49, 50].map((p) => pageKey('submission', 's-fix', p, 'full')));
+  for (let p = 4; p <= 48; p++) {
+    expect(readKeys).not.toContain(pageKey('submission', 's-fix', p, 'full'));
+  }
+
+  await db.put('submissions', { ...(await db.get('submissions', 's-fix'))!, pageCount: 10 });
 
   // 6. 参考材料预算：highRes=true 且参考总页数 <=4 时使用 full，超过 4 页自动降级 preview
   const refFile = { key: 'ref-pdf', name: 'ref.pdf', mime: 'application/pdf' as const, bytes: 100 };
@@ -840,4 +947,215 @@ it('PR #3A fixes: explicit null promptTemplateId fallback, regradeOptions recove
   await wf.run({ type: 'regrade_question', id: 'qr-null-override' });
   expect(calls[0].references).toHaveLength(5);
   expect(calls[0].references.every((r) => r.data === previewB64)).toBe(true);
+});
+
+it('PR #3B: persists steps/stepScores/pages/errorTag, regrades cross-page spans, promotes stepScores to paper rubric, and clears both PDF export caches', async () => {
+  const seenPages: number[][] = [];
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    seenPages.push(req.pages.map((p) => p.page));
+    return {
+      results: [
+        {
+          question_no: '19',
+          page: 3,
+          pages: [3, 4],
+          verdict: 'partial',
+          score: 4,
+          max_score: 6,
+          student_answer_latex: 'x=2',
+          student_steps: ['2x+1=5', '2x=4', 'x=2'],
+          step_scores: [
+            { stepId: 'r-1', step: '列式', score: 2, maxScore: 2, note: '正确' },
+            { stepId: 'r-2', step: '求解', score: 2, maxScore: 4, note: '漏检验增根' },
+          ],
+          error_tag: 'case_miss',
+          comment: '漏验增根',
+        },
+      ],
+    };
+  });
+  const { db, wf, data, at } = await fixture(ask);
+  const fullB64 = Buffer.from('full-img').toString('base64');
+  vi.spyOn(wf.deps.py, 'render').mockResolvedValue({
+    page_count: 6,
+    pages: Array.from({ length: 6 }, (_, i) => ({
+      page: i + 1,
+      width: 2400,
+      height: 3200,
+      rotation: 0,
+      matrix: [1, 0, 0, 1, 0, 0],
+      preview: fullB64,
+      full: fullB64,
+    })),
+  });
+
+  await db.put('batches', { id: 'b-3b', ownerId: 'owner', title: '过程分批次', createdAt: at });
+  await db.put('submissions', {
+    id: 's-3b',
+    batchId: 'b-3b',
+    label: '李四',
+    sourceFiles: [file],
+    exportKey: 'exports/s-3b/compact-old.pdf',
+    exportDetailedKey: 'exports/s-3b/detailed-old.pdf',
+    createdAt: at,
+    updatedAt: at,
+  });
+  data.set('exports/s-3b/compact-old.pdf', Buffer.from('%PDF-c'));
+  data.set('exports/s-3b/detailed-old.pdf', Buffer.from('%PDF-d'));
+
+  await wf.run({ type: 'grade_submission', id: 's-3b' });
+  expect(data.has('exports/s-3b/compact-old.pdf')).toBe(false);
+  expect(data.has('exports/s-3b/detailed-old.pdf')).toBe(false);
+  expect(await db.get('submissions', 's-3b')).toMatchObject({
+    exportKey: null,
+    exportDetailedKey: null,
+    totalScore: 4,
+    maxScore: 6,
+  });
+  const [res] = await db.list('questionResults', { submissionId: 's-3b' });
+  expect(res).toMatchObject({
+    questionNo: '19',
+    page: 3,
+    pages: [3, 4],
+    studentSteps: ['2x+1=5', '2x=4', 'x=2'],
+    stepScores: [
+      { stepId: 'r-1', step: '列式', score: 2, maxScore: 2, note: '正确' },
+      { stepId: 'r-2', step: '求解', score: 2, maxScore: 4, note: '漏检验增根' },
+    ],
+    stepScoresOverridden: false,
+    errorTag: 'case_miss',
+  });
+
+  // 跨页单题重批：row.pages = [3, 4] -> 加载 [2, 3, 4, 5]，并同时清理双 PDF 缓存
+  data.set('exports/s-3b/compact-2.pdf', Buffer.from('%PDF-c2'));
+  data.set('exports/s-3b/detailed-2.pdf', Buffer.from('%PDF-d2'));
+  await db.put('submissions', {
+    ...(await db.get('submissions', 's-3b'))!,
+    exportKey: 'exports/s-3b/compact-2.pdf',
+    exportDetailedKey: 'exports/s-3b/detailed-2.pdf',
+  });
+  await db.put('questionResults', {
+    ...res,
+    status: 'regrading',
+    stepScoresOverridden: true,
+    aiMeta: { model: 'm', durationMs: 10, inputTokens: 1, outputTokens: 1 },
+  });
+  seenPages.length = 0;
+  await wf.run({ type: 'regrade_question', id: res.id });
+  expect(seenPages).toEqual([[2, 3, 4, 5]]);
+  expect(data.has('exports/s-3b/compact-2.pdf')).toBe(false);
+  expect(data.has('exports/s-3b/detailed-2.pdf')).toBe(false);
+  expect((await db.get('questionResults', res.id))?.stepScoresOverridden).toBe(false);
+
+  // promoteBatchPaper 从 stepScores 反推固化标准卷 rubric（先预留原有合法唯一 ID 不被无 ID 项抢占，回填源题 stepId；人工覆盖题不反推）
+  const resReservedIds = await db.put('questionResults', {
+    id: 'qr-3b-reserve-id',
+    submissionId: 's-3b',
+    orderIndex: 2,
+    questionNo: '21',
+    page: 2,
+    pages: [2],
+    verdict: 'partial',
+    score: 3,
+    maxScore: 5,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [
+      { step: '无ID首步', score: 1, maxScore: 2, note: '' },
+      { stepId: 'r-1', step: '已有r-1次步', score: 2, maxScore: 3, note: '' },
+    ],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  expect(resReservedIds.id).toBe('qr-3b-reserve-id');
+  const resOverridden = await db.put('questionResults', {
+    id: 'qr-3b-overridden',
+    submissionId: 's-3b',
+    orderIndex: 1,
+    questionNo: '20',
+    page: 2,
+    pages: [2],
+    verdict: 'partial',
+    score: 5,
+    maxScore: 6,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [{ stepId: 'r-1', step: '已过期旧步骤', score: 1, maxScore: 6, note: '' }],
+    stepScoresOverridden: true,
+    errorTag: null,
+    comment: '人工覆盖总分',
+    updatedAt: at,
+  });
+  expect(resOverridden.stepScoresOverridden).toBe(true);
+  const batch = (await db.get('batches', 'b-3b'))!;
+  const promoted = await promoteBatchPaper(db, wf.deps.storage, batch, 's-3b', '固化过程卷');
+  const pqs = (await db.list('paperQuestions', { paperId: promoted.paper.id })).sort(
+    (a, b) => a.orderIndex - b.orderIndex,
+  );
+  expect(pqs[0].rubric).toEqual([
+    { id: 'r-1', step: '列式', points: 2, rule: '' },
+    { id: 'r-2', step: '求解', points: 4, rule: '' },
+  ]);
+  expect(pqs[1].rubric).toEqual([]);
+  expect(pqs[2].rubric).toEqual([
+    { id: 'r-2', step: '无ID首步', points: 2, rule: '' },
+    { id: 'r-1', step: '已有r-1次步', points: 3, rule: '' },
+  ]);
+  expect((await db.get('questionResults', 'qr-3b-reserve-id'))?.stepScores.map((s) => s.stepId)).toEqual([
+    'r-2',
+    'r-1',
+  ]);
+
+  // 即使降级到 preview 仍超单窗 20MB 硬限时，loadPages 提前中止并在 failRegrade 降级为 needs_review（绝不 OOM）
+  const hugePreview = Buffer.alloc(11_000_000, 1);
+  data.set(pageKey('submission', 's-3b', 2, 'full'), hugePreview);
+  data.set(pageKey('submission', 's-3b', 2, 'preview'), hugePreview);
+  data.set(pageKey('submission', 's-3b', 3, 'full'), hugePreview);
+  data.set(pageKey('submission', 's-3b', 3, 'preview'), hugePreview);
+  await db.put('questionResults', {
+    ...res,
+    status: 'regrading',
+    regradeOptions: { requestId: 'req-huge' },
+  });
+  await expect(wf.run({ type: 'regrade_question', id: res.id, requestId: 'req-huge' })).rejects.toThrow(
+    '20MB 安全上限',
+  );
+  expect((await db.get('questionResults', res.id))?.status).toBe('needs_review');
+  expect((await db.get('questionResults', res.id))?.regradeOptions).toBeNull();
+
+  // 固定同一毫秒时钟：recoverQueuedJobs 将非 done 答卷的 regrading 题目降级为 needs_review 时，updatedAt 严格递增绝不回拨
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-04-02T09:00:00.000Z'));
+  try {
+    const failedSub = await db.put('submissions', {
+      id: 's-recover-mono',
+      batchId: 'b-3b',
+      label: '恢复单调',
+      sourceFiles: [file],
+      status: 'failed',
+      createdAt: '2026-04-02T09:00:00.000Z',
+      updatedAt: '2026-04-02T09:00:00.000Z',
+    });
+    await db.put('questionResults', {
+      id: 'qr-recover-mono',
+      submissionId: failedSub.id,
+      orderIndex: 0,
+      questionNo: '1',
+      page: 1,
+      pages: [1],
+      verdict: 'review',
+      score: null,
+      maxScore: 5,
+      status: 'regrading',
+      updatedAt: '2026-04-02T09:00:00.001Z',
+    });
+    await recoverQueuedJobs(db, { enqueue: vi.fn(async () => {}) });
+    const recoveredRow = (await db.get('questionResults', 'qr-recover-mono'))!;
+    expect(recoveredRow.status).toBe('needs_review');
+    expect(recoveredRow.updatedAt).toBe('2026-04-02T09:00:00.002Z');
+  } finally {
+    vi.useRealTimers();
+  }
 });

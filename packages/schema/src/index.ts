@@ -1,6 +1,43 @@
 import { z } from 'zod';
 export { z };
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+export function allocateUniqueIds(
+  rawIds: readonly (string | undefined)[],
+  fallbackPrefix = 'r-',
+): string[] {
+  const result: Array<string | null> = Array(rawIds.length).fill(null);
+  const reserved = new Set<string>();
+  // 第一遍：先预留所有原有合法且首次出现的 ID，避免自动生成/去重后缀抢占后方已有 ID
+  for (let i = 0; i < rawIds.length; i++) {
+    const trimmed = rawIds[i]?.trim() ?? '';
+    if (trimmed && id.safeParse(trimmed).success && !reserved.has(trimmed)) {
+      reserved.add(trimmed);
+      result[i] = trimmed;
+    }
+  }
+  // 第二遍：仅为缺失、非法或与前方重复的项分配未占用的新 ID（严格控 128 字符内）
+  for (let i = 0; i < rawIds.length; i++) {
+    if (result[i] !== null) continue;
+    const trimmed = rawIds[i]?.trim() ?? '';
+    const validBase = trimmed && id.safeParse(trimmed).success ? trimmed : '';
+    let candidate: string;
+    if (validBase) {
+      let suffix = 2;
+      do {
+        const tag = `-${suffix++}`;
+        candidate = `${validBase.slice(0, 128 - tag.length)}${tag}`;
+      } while (reserved.has(candidate));
+    } else {
+      let seq = i + 1;
+      do {
+        candidate = `${fallbackPrefix}${seq++}`;
+      } while (reserved.has(candidate));
+    }
+    reserved.add(candidate);
+    result[i] = candidate;
+  }
+  return result as string[];
+}
 export const page = z.number().int().min(1).max(200);
 const coord = z.number().min(0).max(1000);
 export const bbox = z.tuple([coord, coord, coord, coord]).refine(([x, y, r, b]) => x < r && y < b);
@@ -167,6 +204,53 @@ export const paperStatus = z.enum(['queued', 'extracting', 'done', 'failed']);
 export const submissionStatus = z.enum(['queued', 'grading', 'done', 'failed']);
 export const resultStatus = z.enum(['ok', 'needs_review', 'regrading']);
 export const verdict = z.enum(['correct', 'partial', 'wrong', 'blank', 'review']);
+export const errorTag = z.enum(['calculation', 'concept', 'reading', 'case_miss', 'strategy', 'blank', 'other']);
+export const rubricItem = z.strictObject({
+  id,
+  step: safeTrimmed(1, 400),
+  points: score,
+  rule: safeText(1000).default(''),
+});
+export const rubricList = z
+  .array(rubricItem)
+  .max(30)
+  .refine((items) => {
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+    }
+    return true;
+  }, '采分点 ID 不可重复');
+export const stepScoreItem = z
+  .strictObject({
+    stepId: id.optional(),
+    step: safeTrimmed(1, 400),
+    score,
+    maxScore: score,
+    note: safeText(1000).default(''),
+  })
+  .refine((v) => v.score <= v.maxScore, '步骤得分不得大于步骤满分');
+export const stepScoresList = z
+  .array(stepScoreItem)
+  .max(30)
+  .refine((items) => {
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (!item.stepId) continue;
+      if (seen.has(item.stepId)) return false;
+      seen.add(item.stepId);
+    }
+    return true;
+  }, '步骤分 stepId 不可重复');
+export const STUDENT_STEPS_MAX_TOTAL_CHARS = 24_000;
+export const studentStepsList = z
+  .array(safeText(4000))
+  .max(60)
+  .refine(
+    (steps) => steps.reduce((sum, s) => sum + s.length, 0) <= STUDENT_STEPS_MAX_TOTAL_CHARS,
+    '学生步骤总字数不得超过 24000 字',
+  );
 export const paper = z.object({
   id,
   ownerId: id,
@@ -200,6 +284,7 @@ export const questionFields = z.object({
   figureTikz: latex.nullable(),
   figureCaption: latex.nullable(),
   knowledgePoints: z.array(title).max(100),
+  rubric: rubricList,
 });
 export const questionInput = questionFields.extend({
   kind: questionFields.shape.kind.default('written'),
@@ -211,6 +296,7 @@ export const questionInput = questionFields.extend({
   figureTikz: latex.nullable().default(null),
   figureCaption: latex.nullable().default(null),
   knowledgePoints: questionFields.shape.knowledgePoints.default([]),
+  rubric: rubricList.default([]),
 });
 export const paperQuestion = questionInput.extend({
   id,
@@ -333,6 +419,7 @@ export const submission = z.object({
   maxScore: z.number().nullable().default(null),
   needsReviewCount: count.default(0),
   exportKey: z.string().nullable().default(null),
+  exportDetailedKey: z.string().nullable().default(null),
   ...progress,
 });
 export const createSubmission = submission
@@ -366,12 +453,17 @@ export const questionResult = z.object({
   orderIndex: count,
   questionNo,
   page: page.default(1),
+  pages: z.array(page).max(40).default([]),
   anchorY: coord.nullable().default(null),
   verdict,
   score: score.nullable(),
   maxScore: score,
   status: resultStatus,
   studentAnswerLatex: empty,
+  studentSteps: studentStepsList.default([]),
+  stepScores: stepScoresList.default([]),
+  stepScoresOverridden: z.boolean().default(false),
+  errorTag: errorTag.nullable().default(null),
   comment: empty,
   wrongExcerptLatex: latex.nullable().default(null),
   teacherOverridden: z.boolean().default(false),
@@ -379,15 +471,30 @@ export const questionResult = z.object({
   regradeOptions: regradeOptions.nullable().optional(),
   updatedAt: date,
 });
+export const stepScoreUpdate = z
+  .strictObject({
+    stepId: id.optional(),
+    step: safeTrimmed(1, 400).optional(),
+    score,
+  })
+  .refine((v) => Boolean(v.stepId || v.step), '必须提供 stepId 或步骤名称');
 export const resultPatch = z
   .strictObject({
     score: score.optional(),
     verdict: verdict.optional(),
     comment: latex.optional(),
     status: resultStatus.exclude(['regrading']).optional(),
+    stepScores: stepScoresList.optional(),
+    stepScoreUpdate: stepScoreUpdate.optional(),
+    expectedUpdatedAt: z.string().min(1).max(64).optional(),
+    errorTag: errorTag.nullable().optional(),
+    pages: z.array(page).max(40).optional(),
+    studentSteps: studentStepsList.optional(),
   })
-  .refine((v) => Object.keys(v).length > 0);
+  .refine((v) => !(v.stepScores !== undefined && v.stepScoreUpdate !== undefined), '不可同时提交整组与单步步骤分')
+  .refine((v) => Object.keys(v).some((k) => k !== 'expectedUpdatedAt'), '请提供至少一项需要修改的字段');
 export type ResultPatch = z.input<typeof resultPatch>;
+export type StepScoreUpdate = z.output<typeof stepScoreUpdate>;
 export const createQuestionResult = z.strictObject({
   questionNo,
   page: page.default(1),
@@ -536,6 +643,9 @@ export const entities = {
 export type Entities = { [K in keyof typeof entities]: z.output<(typeof entities)[K]> };
 export type EntityInput<K extends keyof Entities> = z.input<(typeof entities)[K]>;
 export type Box = z.infer<typeof bbox>;
+export type ErrorTag = z.output<typeof errorTag>;
+export type RubricItem = z.output<typeof rubricItem>;
+export type StepScoreItem = z.output<typeof stepScoreItem>;
 export type PromptScope = z.output<typeof promptScope>;
 export type PromptTemplate = Entities['promptTemplates'];
 export type PromptTemplateView = z.output<typeof promptTemplateView>;
@@ -603,8 +713,32 @@ export const scriptOutput = z.object({
   values: z.record(z.string(), z.string()),
   error: z.string().optional(),
 });
+export const stepChainInput = z.strictObject({
+  steps: z.array(safeText(1200).min(1)).min(2).max(20),
+  domain: z.enum(['real', 'complex']).optional(),
+  variables: z
+    .array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,23}$/))
+    .max(8)
+    .optional(),
+});
+export const stepChainTransition = z.object({
+  from_index: z.number().int().nonnegative(),
+  to_index: z.number().int().positive(),
+  equivalent: z.boolean().nullable(),
+  counterexample: z.record(z.string(), z.number()).nullable().optional(),
+  error: z.string().nullable().optional(),
+});
+export const stepChainOutput = z.object({
+  all_equivalent: z.boolean().nullable(),
+  first_error_index: z.number().int().positive().nullable(),
+  transitions: z.array(stepChainTransition).default([]),
+  error: z.string().nullable().optional(),
+});
+export type StepChainInput = z.input<typeof stepChainInput>;
+export type StepChainOutput = z.output<typeof stepChainOutput>;
 export const toolInputs = {
   crop_and_zoom: z.strictObject({ page, bbox, scale: z.number().min(1).max(3).optional() }),
   verify_math: mathInput,
+  verify_step_chain: stepChainInput,
   run_python_math: z.strictObject({ script: z.string().min(1).max(8000) }),
 };

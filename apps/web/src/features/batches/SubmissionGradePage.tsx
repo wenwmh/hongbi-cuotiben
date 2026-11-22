@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { SubmissionDetail } from '@hongbi/schema';
+import type { ErrorTag, QuestionResult, RubricItem, StepScoreItem, SubmissionDetail } from '@hongbi/schema';
 import {
   ArrowLeft,
   Download,
@@ -27,8 +27,11 @@ import {
   Radio,
   Keyboard,
   SlidersHorizontal,
+  FileText,
+  ListChecks,
+  Tag,
 } from 'lucide-react';
-import { api, type RegradeInput } from '@/lib/api';
+import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
 import {
   buildPromptSelectOptions,
   DEFAULT_GRADE_PROMPT_ID,
@@ -36,6 +39,8 @@ import {
   resolvePromptTemplateName,
 } from '@/lib/prompts';
 import {
+  ERROR_TAG_META,
+  ERROR_TAG_OPTIONS,
   formatDuration,
   formatScore,
   formatUsd,
@@ -68,6 +73,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
@@ -78,12 +85,57 @@ type ResultItem = SubmissionDetail['results'][number];
 type ResultFilter = 'all' | 'needs_review' | 'wrong';
 
 const REGRADE_SYSTEM_DEFAULT_VALUE = '__system_default__';
+const ERROR_TAG_SELECT_OPTIONS = [{ value: '', label: '未标注' }, ...ERROR_TAG_OPTIONS];
 
 interface SplitPartDraft {
   questionNo: string;
   maxScore: string;
   score: string;
   comment: string;
+}
+
+interface RubricAllocationDraft {
+  key: string;
+  stepId: string;
+  step: string;
+  maxScore: number;
+  note: string;
+  value: string;
+}
+
+function buildStepKeys(steps: readonly StepScoreItem[]): string[] {
+  const seen = new Map<string, number>();
+  return steps.map((s) => {
+    const base = s.stepId ? `id:${s.stepId}` : `step:${s.step.trim()}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return count === 0 ? base : `${base}#${count}`;
+  });
+}
+
+const EMPTY_STRINGS: string[] = [];
+const EMPTY_STEP_SCORES: StepScoreItem[] = [];
+const EMPTY_RUBRIC: RubricItem[] = [];
+
+function mergeResultIntoSubmissionCache(
+  queryClient: ReturnType<typeof useQueryClient>,
+  submissionId: string,
+  updated: QuestionResult,
+) {
+  queryClient.setQueryData<SubmissionDetail>(['submission', submissionId], (prev) => {
+    if (!prev) return prev;
+    const nextResults = prev.results.map((r) =>
+      r.id === updated.id ? { ...updated, paperQuestion: r.paperQuestion } : r,
+    );
+    return {
+      ...prev,
+      totalScore: Math.round(nextResults.reduce((sum, r) => sum + (r.score ?? 0), 0) * 100) / 100,
+      maxScore: Math.round(nextResults.reduce((sum, r) => sum + r.maxScore, 0) * 100) / 100,
+      needsReviewCount: nextResults.filter((r) => r.status === 'needs_review').length,
+      updatedAt: updated.updatedAt,
+      results: nextResults,
+    };
+  });
 }
 
 function defaultSplitParts(item: ResultItem): SplitPartDraft[] {
@@ -101,9 +153,11 @@ function QuestionResultCard({
   item,
   nextItem,
   selected,
+  currentPage,
   regradingPending,
   submissionDone,
   onSelect,
+  onJumpPage,
   onAfterReview,
   onQuickRegrade,
   onOpenCustomRegrade,
@@ -114,9 +168,11 @@ function QuestionResultCard({
   item: ResultItem;
   nextItem: ResultItem | null;
   selected: boolean;
+  currentPage: number;
   regradingPending: boolean;
   submissionDone: boolean;
   onSelect: () => void;
+  onJumpPage: (page: number) => void;
   onAfterReview: (itemId: string) => void;
   onQuickRegrade: (item: ResultItem) => void;
   onOpenCustomRegrade: (item: ResultItem) => void;
@@ -127,11 +183,119 @@ function QuestionResultCard({
   const queryClient = useQueryClient();
   const { push } = useToast();
 
+  const distinctPages = useMemo(() => {
+    const raw = (item.pages ?? []).filter((p) => Number.isFinite(p) && p >= 1);
+    return raw.length > 0 ? [...new Set(raw)].sort((a, b) => a - b) : [item.page || 1];
+  }, [item.pages, item.page]);
+  const studentSteps = item.studentSteps ?? EMPTY_STRINGS;
+  const serverStepScores = item.stepScores ?? EMPTY_STEP_SCORES;
+  const paperRubric = item.paperQuestion?.rubric ?? EMPTY_RUBRIC;
+
   const [scoreInput, setScoreInput] = useState(item.score !== null ? String(item.score) : '');
   const [scoreDirty, setScoreDirty] = useState(false);
   const [commentInput, setCommentInput] = useState(item.comment);
   const [commentDirty, setCommentDirty] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [undoPending, setUndoPending] = useState(false);
+  const [rubricDrafts, setRubricDrafts] = useState<RubricAllocationDraft[] | null>(null);
+  const [rubricDraftSourceSig, setRubricDraftSourceSig] = useState<string | null>(null);
+  const [rubricDraftBaseUpdatedAt, setRubricDraftBaseUpdatedAt] = useState<string | null>(null);
+  const [stepConflictNotice, setStepConflictNotice] = useState<string | null>(null);
+
+  const paperRubricSig = useMemo(
+    () => JSON.stringify(paperRubric.map((r) => [r.id, r.step, r.points, r.rule])),
+    [paperRubric],
+  );
+
+  const serverStepKeys = useMemo(() => buildStepKeys(serverStepScores), [serverStepScores]);
+  const serverStepScoresSig = useMemo(() => JSON.stringify(serverStepScores), [serverStepScores]);
+  const stepStructureSig = useMemo(
+    () => JSON.stringify(serverStepScores.map((s, i) => [serverStepKeys[i], s.maxScore])),
+    [serverStepScores, serverStepKeys],
+  );
+  const prevStepStructureRef = useRef(stepStructureSig);
+  const latestServerStepsRef = useRef<StepScoreItem[]>(serverStepScores);
+  latestServerStepsRef.current = serverStepScores;
+  const latestUpdatedAtRef = useRef(item.updatedAt);
+  latestUpdatedAtRef.current = item.updatedAt;
+
+  const [stepInputs, setStepInputs] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    serverStepScores.forEach((s, i) => {
+      initial[serverStepKeys[i]] = String(s.score);
+    });
+    return initial;
+  });
+  const [stepDirty, setStepDirty] = useState<Record<string, boolean>>({});
+  const stepDirtyRef = useRef<Record<string, boolean>>(stepDirty);
+  stepDirtyRef.current = stepDirty;
+
+  useEffect(() => {
+    if (serverStepScores.length > 0 && rubricDrafts !== null) {
+      const hadTyped = rubricDrafts.some((d) => d.value.trim() !== '');
+      setRubricDrafts(null);
+      setRubricDraftSourceSig(null);
+      setRubricDraftBaseUpdatedAt(null);
+      if (hadTyped) {
+        setStepConflictNotice('后台刷新已返回步骤分，原题待分配草稿已收起，请核对最新得分。');
+      }
+    }
+  }, [serverStepScores.length, rubricDrafts]);
+
+  useEffect(() => {
+    if (rubricDrafts && rubricDraftSourceSig !== paperRubricSig) {
+      setRubricDrafts(null);
+      setRubricDraftSourceSig(null);
+      setRubricDraftBaseUpdatedAt(null);
+      setStepConflictNotice('原题采分点已在后台发生变化，旧待分配草稿已作废，请重新打开并分配。');
+    }
+  }, [paperRubricSig, rubricDrafts, rubricDraftSourceSig]);
+
+  useEffect(() => {
+    if (rubricDrafts && rubricDraftBaseUpdatedAt && item.updatedAt !== rubricDraftBaseUpdatedAt) {
+      setRubricDrafts(null);
+      setRubricDraftSourceSig(null);
+      setRubricDraftBaseUpdatedAt(null);
+      setStepConflictNotice('本题评分已在后台或其他页面被修改，旧待分配草稿已作废，请核对最新得分后重新打开。');
+    }
+  }, [item.updatedAt, rubricDrafts, rubricDraftBaseUpdatedAt]);
+
+  useEffect(() => {
+    const structureChanged = prevStepStructureRef.current !== stepStructureSig;
+    prevStepStructureRef.current = stepStructureSig;
+
+    const currentSteps = latestServerStepsRef.current;
+    const currentKeys = buildStepKeys(currentSteps);
+
+    if (structureChanged) {
+      const hadDirty = Object.keys(stepDirtyRef.current).length > 0;
+      const fresh: Record<string, string> = {};
+      currentSteps.forEach((s, i) => {
+        fresh[currentKeys[i]] = String(s.score);
+      });
+      setStepInputs(fresh);
+      if (hadDirty) {
+        setStepDirty({});
+        setStepConflictNotice('后台刷新更新了采分点结构，未提交的步骤分草稿已重置，请核对后重新输入。');
+      }
+      return;
+    }
+
+    setStepInputs((prev) => {
+      const next: Record<string, string> = {};
+      currentSteps.forEach((s, i) => {
+        const key = currentKeys[i];
+        next[key] = stepDirtyRef.current[key] && prev[key] !== undefined ? prev[key] : String(s.score);
+      });
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [stepStructureSig, serverStepScoresSig, item.updatedAt]);
 
   // 后台刷新只同步非编辑中字段，绝不打断或覆盖教师正在输入的分数与评语
   useEffect(() => {
@@ -140,55 +304,114 @@ function QuestionResultCard({
   }, [item.score, item.comment, item.updatedAt, scoreDirty, commentDirty]);
 
   const patchMutation = useMutation({
+    onMutate: async () => {
+      // 取消早于本次提交的在途详情 GET，防止迟到的旧快照回滚最新改动
+      await queryClient.cancelQueries({ queryKey: ['submission', item.submissionId] });
+    },
     mutationFn: async ({
       body,
     }: {
       body: Parameters<typeof api.patchResult>[1];
       allowUndo?: boolean;
       wasNeedsReview?: boolean;
-      label?: string;
+      label?: string | ((updated: QuestionResult) => string);
     }) => {
       const updated = await api.patchResult(item.id, body);
       const undoToken = api.getLastUndoToken(item.id);
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars) => {
+      const nextSteps = updated.stepScores ?? [];
+      latestServerStepsRef.current = nextSteps;
+      latestUpdatedAtRef.current = updated.updatedAt;
+      const nextKeys = buildStepKeys(nextSteps);
+      const nextInputs: Record<string, string> = {};
+      nextSteps.forEach((s, i) => {
+        nextInputs[nextKeys[i]] = String(s.score);
+      });
+      prevStepStructureRef.current = JSON.stringify(nextSteps.map((s, i) => [nextKeys[i], s.maxScore]));
+      // 同步合入详情缓存（保留 paperQuestion 并重算总分与待核数），连续修改多个采分点绝不使用旧快照
+      mergeResultIntoSubmissionCache(queryClient, item.submissionId, updated);
       setScoreDirty(false);
       setCommentDirty(false);
+      setStepDirty({});
+      setStepConflictNotice(null);
+      if (nextSteps.length > 0) {
+        setRubricDrafts(null);
+        setRubricDraftSourceSig(null);
+        setRubricDraftBaseUpdatedAt(null);
+        setStepInputs(nextInputs);
+      } else {
+        setStepInputs({});
+      }
       setScoreInput(updated.score !== null ? String(updated.score) : '');
       setCommentInput(updated.comment);
       void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const resolvedLabel = typeof vars.label === 'function' ? vars.label(updated) : vars.label;
       if (vars.allowUndo && undoToken) {
-        push(vars.label || `第 ${item.questionNo} 题已保存`, 'success', {
+        push(resolvedLabel || `第 ${item.questionNo} 题已保存`, 'success', {
           action: {
             label: '撤销',
             onClick: () => {
-              void api
-                .undoResult(item.id, undoToken)
-                .then(() => {
+              setUndoPending(true);
+              void queryClient
+                .cancelQueries({ queryKey: ['submission', item.submissionId] })
+                .then(() => api.undoResult(item.id, undoToken))
+                .then((restored) => {
+                  const restoredSteps = restored.stepScores ?? [];
+                  latestServerStepsRef.current = restoredSteps;
+                  latestUpdatedAtRef.current = restored.updatedAt;
+                  const restoredKeys = buildStepKeys(restoredSteps);
+                  const restoredInputs: Record<string, string> = {};
+                  restoredSteps.forEach((s, i) => {
+                    restoredInputs[restoredKeys[i]] = String(s.score);
+                  });
+                  prevStepStructureRef.current = JSON.stringify(
+                    restoredSteps.map((s, i) => [restoredKeys[i], s.maxScore]),
+                  );
+                  mergeResultIntoSubmissionCache(queryClient, item.submissionId, restored);
+                  setScoreDirty(false);
+                  setCommentDirty(false);
+                  setStepDirty({});
+                  setStepConflictNotice(null);
+                  if (restoredSteps.length > 0) {
+                    setRubricDrafts(null);
+                    setRubricDraftSourceSig(null);
+                    setRubricDraftBaseUpdatedAt(null);
+                  }
+                  setStepInputs(restoredInputs);
+                  setScoreInput(restored.score !== null ? String(restored.score) : '');
+                  setCommentInput(restored.comment);
                   void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
                   void queryClient.invalidateQueries({ queryKey: ['batches'] });
                   void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
                   push(`已精确撤销第 ${item.questionNo} 题改判并恢复原状态`, 'info');
                 })
-                .catch((e) => push((e as Error).message, 'error'));
+                .catch((e) => push((e as Error).message, 'error'))
+                .finally(() => setUndoPending(false));
             },
           },
         });
-      } else if (vars.label) {
-        push(vars.label, 'success');
+      } else if (resolvedLabel) {
+        push(resolvedLabel, 'success');
       }
       if (vars.wasNeedsReview && updated.status === 'ok') {
         onAfterReview(item.id);
       }
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      push((err as Error).message, 'error');
+      const status = (err as { status?: number }).status;
+      if (status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
+      }
+    },
   });
 
   const isRegrading = item.status === 'regrading' || regradingPending;
-  const busy = patchMutation.isPending || isRegrading || !submissionDone;
+  const busy = patchMutation.isPending || undoPending || isRegrading || !submissionDone;
   const vMeta = VERDICT_META[item.verdict];
   const sMeta = RESULT_STATUS_META[item.status];
 
@@ -202,7 +425,7 @@ function QuestionResultCard({
   };
 
   const commitScore = () => {
-    if (!scoreDirty || patchMutation.isPending) return;
+    if (!scoreDirty || busy) return;
     const raw = scoreInput.trim();
     if (!raw) {
       setScoreDirty(false);
@@ -228,9 +451,201 @@ function QuestionResultCard({
   };
 
   const commitComment = () => {
-    if (!commentDirty) return;
+    if (!commentDirty || busy) return;
     patchMutation.mutate({ body: { comment: commentInput } });
   };
+
+  const submitStepScoreByKey = (stepKey: string, nextScore: number) => {
+    if (busy) return;
+    const currentSteps = latestServerStepsRef.current;
+    const currentKeys = buildStepKeys(currentSteps);
+    const idx = currentKeys.indexOf(stepKey);
+    if (idx < 0) {
+      setStepConflictNotice('目标采分点已变更，请核对最新步骤后再提交。');
+      return;
+    }
+    const target = currentSteps[idx];
+    const rounded = Math.round(nextScore * 100) / 100;
+    if (!Number.isFinite(rounded) || rounded < 0 || rounded > target.maxScore) {
+      push(`步骤得分必须在 0 到 ${formatScore(target.maxScore)} 之间`, 'error');
+      return;
+    }
+    if (rounded === target.score && !item.stepScoresOverridden) {
+      setStepDirty((prev) => {
+        if (!prev[stepKey]) return prev;
+        const next = { ...prev };
+        delete next[stepKey];
+        return next;
+      });
+      return;
+    }
+    const normStep = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '').trim().toLowerCase();
+    const uniqueByName =
+      currentSteps.filter((s) => normStep(s.step) === normStep(target.step)).length === 1;
+
+    if (target.stepId || uniqueByName) {
+      // 原子单步更新：只提交目标采分点与新分值，服务端在数据库行锁内基于最新行更新，避免双标签页静默互相覆盖
+      patchMutation.mutate({
+        body: {
+          stepScoreUpdate: target.stepId
+            ? { stepId: target.stepId, score: rounded }
+            : { step: target.step, score: rounded },
+        },
+        allowUndo: true,
+        wasNeedsReview: item.status === 'needs_review',
+        label: (updated) =>
+          `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+      });
+      return;
+    }
+
+    const updatedSteps: StepScoreItem[] = currentSteps.map((s, i) =>
+      i === idx ? { ...s, score: rounded } : s,
+    );
+    const total = Math.round(updatedSteps.reduce((acc, s) => acc + s.score, 0) * 100) / 100;
+    if (total > item.maxScore) {
+      push(
+        `步骤得分合计（${formatScore(total)} 分）超过本题满分（${formatScore(item.maxScore)} 分）`,
+        'error',
+      );
+      return;
+    }
+    patchMutation.mutate({
+      body: { stepScores: updatedSteps, expectedUpdatedAt: latestUpdatedAtRef.current },
+      allowUndo: true,
+      wasNeedsReview: item.status === 'needs_review',
+      label: (updated) =>
+        `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+    });
+  };
+
+  const commitStepInputByKey = (stepKey: string) => {
+    if (!stepDirty[stepKey] || busy) return;
+    const currentSteps = latestServerStepsRef.current;
+    const currentKeys = buildStepKeys(currentSteps);
+    const idx = currentKeys.indexOf(stepKey);
+    if (idx < 0) return;
+    const target = currentSteps[idx];
+    const raw = (stepInputs[stepKey] ?? '').trim();
+    if (!raw) {
+      setStepDirty((prev) => {
+        const next = { ...prev };
+        delete next[stepKey];
+        return next;
+      });
+      setStepInputs((prev) => ({ ...prev, [stepKey]: String(target.score) }));
+      return;
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0 || num > target.maxScore) {
+      push(`步骤得分必须在 0 到 ${formatScore(target.maxScore)} 之间`, 'error');
+      return;
+    }
+    submitStepScoreByKey(stepKey, num);
+  };
+
+  const initFromPaperRubric = () => {
+    if (!paperRubric.length || busy) return;
+    const seeded: RubricAllocationDraft[] = paperRubric.map((r, idx) => ({
+      key: r.id || `rubric-${idx}`,
+      stepId: r.id,
+      step: r.step,
+      maxScore: r.points,
+      note: r.rule ?? '',
+      // 仅满分正确题默认预填满步骤分；其余判定明确置空为「待分配」，避免点击单步时把其余步骤悄悄按 0 分拉低原总分
+      value: item.verdict === 'correct' ? String(r.points) : '',
+    }));
+    setStepConflictNotice(null);
+    setRubricDraftSourceSig(paperRubricSig);
+    setRubricDraftBaseUpdatedAt(latestUpdatedAtRef.current);
+    setRubricDrafts(seeded);
+  };
+
+  const updateRubricDraftValue = (key: string, value: string) => {
+    setRubricDrafts((prev) => (prev ? prev.map((d) => (d.key === key ? { ...d, value } : d)) : prev));
+  };
+
+  const draftAllocationSummary = useMemo(() => {
+    if (!rubricDrafts) return null;
+    let assignedCount = 0;
+    let sum = 0;
+    let allValid = rubricDrafts.length > 0;
+    let invalidReason: string | null = null;
+    for (const d of rubricDrafts) {
+      const raw = d.value.trim();
+      if (raw === '') {
+        allValid = false;
+        continue;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0 || num > d.maxScore) {
+        allValid = false;
+        invalidReason ??= `步骤「${d.step}」得分须在 0 到 ${formatScore(d.maxScore)} 之间`;
+        continue;
+      }
+      assignedCount += 1;
+      sum += Math.round(num * 100) / 100;
+    }
+    const roundedSum = Math.round(sum * 100) / 100;
+    const paperMaxSum =
+      Math.round(rubricDrafts.reduce((acc, d) => acc + d.maxScore, 0) * 100) / 100;
+    const exceedsMax = roundedSum > item.maxScore;
+    if (exceedsMax) {
+      invalidReason ??= `拟保存合计（${formatScore(roundedSum)} 分）超过本题满分（${formatScore(item.maxScore)} 分）`;
+    }
+    return {
+      assignedCount,
+      totalCount: rubricDrafts.length,
+      sum: roundedSum,
+      paperMaxSum,
+      paperMaxMismatch: Math.abs(paperMaxSum - item.maxScore) > 0.01,
+      allValid: allValid && !exceedsMax,
+      exceedsMax,
+      invalidReason,
+    };
+  }, [rubricDrafts, item.maxScore]);
+
+  const commitRubricAllocation = () => {
+    if (!rubricDrafts || !draftAllocationSummary || busy) return;
+    if (rubricDraftSourceSig !== paperRubricSig) {
+      setStepConflictNotice('原题采分点已变化，请重新打开待分配草稿后再保存。');
+      return;
+    }
+    if (rubricDraftBaseUpdatedAt && item.updatedAt !== rubricDraftBaseUpdatedAt) {
+      setStepConflictNotice('本题评分已在后台或其他页面被修改，请核对最新得分后重新打开分配。');
+      return;
+    }
+    if (draftAllocationSummary.invalidReason) {
+      push(draftAllocationSummary.invalidReason, 'error');
+      return;
+    }
+    if (!draftAllocationSummary.allValid) {
+      push('请先完成全部采分点的得分分配后再保存（未得分步骤请明确填 0）', 'error');
+      return;
+    }
+    const stepScores: StepScoreItem[] = rubricDrafts.map((d) => ({
+      stepId: d.stepId,
+      step: d.step,
+      score: Math.round(Number(d.value.trim()) * 100) / 100,
+      maxScore: d.maxScore,
+      note: d.note,
+    }));
+    // 严格提交打开待分配面板时锁定的初始版本号，防止后台刷新悄悄用新版本号覆盖其他页面的改分
+    patchMutation.mutate({
+      body: { stepScores, expectedUpdatedAt: rubricDraftBaseUpdatedAt ?? latestUpdatedAtRef.current },
+      allowUndo: true,
+      wasNeedsReview: item.status === 'needs_review',
+      label: (updated) =>
+        `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+    });
+  };
+
+  const stepScoresSum = useMemo(
+    () => Math.round(serverStepScores.reduce((acc, s) => acc + s.score, 0) * 100) / 100,
+    [serverStepScores],
+  );
+  // 满分正确题隐藏错因编辑，与后端「verdict === 'correct' 强制清空 errorTag」保持严格一致
+  const showErrorTagSelector = item.verdict !== 'correct';
 
   return (
     <Card
@@ -249,7 +664,31 @@ function QuestionResultCard({
           <span className="font-mono-data text-sm font-bold text-[var(--ink-primary)]">
             第 {item.questionNo} 题
           </span>
-          <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">P{item.page}</span>
+          {distinctPages.length > 1 ? (
+            <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+              {distinctPages.map((p) => {
+                const activePage = selected && currentPage === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-label={`第 ${item.questionNo} 题跳转到第 ${p} 页`}
+                    aria-pressed={activePage}
+                    onClick={() => onJumpPage(p)}
+                    className={`rounded-full border px-1.5 py-0.5 font-mono-data text-[10px] font-medium leading-none transition-colors cursor-pointer ${
+                      activePage
+                        ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    P{p}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">P{item.page}</span>
+          )}
           <Badge tone={vMeta.tone}>
             {vMeta.symbol} {vMeta.label}
           </Badge>
@@ -323,6 +762,336 @@ function QuestionResultCard({
         <div className="rounded bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs">
           <span className="mr-1.5 text-[11px] font-medium text-[var(--ink-muted)]">学生作答：</span>
           <MathText text={item.studentAnswerLatex} />
+        </div>
+      )}
+
+      {/* 可折叠：AI 抄录手写步骤（studentSteps） */}
+      {studentSteps.length > 0 && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 text-xs"
+        >
+          <button
+            type="button"
+            aria-expanded={stepsOpen}
+            onClick={() => setStepsOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <FileText className="h-3 w-3 text-[var(--ink-muted)]" />
+              AI 抄录了 {studentSteps.length} 步手写过程
+            </span>
+            <ChevronRight
+              className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
+                stepsOpen ? 'rotate-90' : ''
+              }`}
+            />
+          </button>
+          {stepsOpen && (
+            <ol className="divide-y divide-[var(--border-default)]/70 border-t border-[var(--border-default)] px-2.5 py-1">
+              {studentSteps.map((step, idx) => (
+                <li key={idx} className="flex items-start gap-2 py-1.5 text-xs leading-relaxed">
+                  <span className="mt-0.5 w-5 shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                    {idx + 1}.
+                  </span>
+                  <div className="min-w-0 flex-1 text-[var(--ink-primary)]">
+                    <MathText text={step} />
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+
+      {/* 可交互：过程分采分点（stepScores）或原题采分点待分配草稿 */}
+      {stepConflictNotice && (
+        <div
+          role="status"
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center justify-between gap-2 rounded-md border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-review)]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            {stepConflictNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStepConflictNotice(null)}
+            className="shrink-0 text-[11px] underline cursor-pointer"
+          >
+            知道了
+          </button>
+        </div>
+      )}
+
+      {serverStepScores.length > 0 ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-2.5 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ListChecks className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+              <span className="text-[11px] font-semibold text-[var(--ink-primary)]">过程分采分点</span>
+              <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                合计 {formatScore(stepScoresSum)} / {formatScore(item.maxScore)} 分
+              </span>
+              {item.stepScoresOverridden && <Badge tone="neutral">已由人工总分覆盖</Badge>}
+            </div>
+          </div>
+          <ul className="divide-y divide-[var(--border-default)]/75">
+            {serverStepScores.map((st, idx) => {
+              const stepKey = serverStepKeys[idx];
+              return (
+                <li
+                  key={stepKey}
+                  className="flex flex-wrap items-start justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
+                      <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)] mt-0.5">
+                        {idx + 1}.
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <MathText text={st.step} />
+                      </div>
+                    </div>
+                    {st.note && (
+                      <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
+                        <MathText text={st.note} />
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 满分`}
+                      title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
+                      onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer ${
+                        st.score >= st.maxScore && !item.stepScoresOverridden
+                          ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+                          : 'border-[var(--verdict-correct-border)] bg-[var(--bg-surface)] text-[var(--verdict-correct)] hover:bg-[var(--verdict-correct-tint)]'
+                      }`}
+                    >
+                      满分
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 0分`}
+                      title={`给步骤 ${idx + 1} 0 分`}
+                      onClick={() => submitStepScoreByKey(stepKey, 0)}
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer ${
+                        st.score === 0 && !item.stepScoresOverridden
+                          ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                          : 'border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)]'
+                      }`}
+                    >
+                      0分
+                    </button>
+                    <Input
+                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 得分`}
+                      disabled={busy}
+                      value={stepInputs[stepKey] ?? String(st.score)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStepInputs((prev) => ({ ...prev, [stepKey]: val }));
+                        setStepDirty((prev) => ({ ...prev, [stepKey]: true }));
+                      }}
+                      onBlur={() => commitStepInputByKey(stepKey)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitStepInputByKey(stepKey);
+                        }
+                      }}
+                      className="h-6 w-12 px-1.5 text-right font-mono-data text-[11px] font-semibold"
+                    />
+                    <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                      /{formatScore(st.maxScore)}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : rubricDrafts && draftAllocationSummary ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-md border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/35 p-2.5 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ListChecks className="h-3.5 w-3.5 text-[var(--verdict-info)]" />
+              <span className="text-[11px] font-semibold text-[var(--ink-primary)]">按原题采分点分配</span>
+              <Badge tone="info">待分配（未保存）</Badge>
+              <span className="font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                当前总分 {item.score !== null ? formatScore(item.score) : '待核'} 分 · 拟保存{' '}
+                {formatScore(draftAllocationSummary.sum)} / {formatScore(item.maxScore)} 分（已填{' '}
+                {draftAllocationSummary.assignedCount}/{draftAllocationSummary.totalCount} 步）
+              </span>
+            </div>
+          </div>
+
+          {draftAllocationSummary.paperMaxMismatch && (
+            <div
+              role="status"
+              className="flex items-center gap-1.5 rounded border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2 py-1 text-[11px] text-[var(--verdict-review)]"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                原题采分点满分合计（{formatScore(draftAllocationSummary.paperMaxSum)} 分）与本题满分（
+                {formatScore(item.maxScore)} 分）不一致，请按实际分配，保存总分不可超过本题满分。
+              </span>
+            </div>
+          )}
+
+          {draftAllocationSummary.invalidReason && (
+            <p className="text-[11px] text-[var(--verdict-wrong)]">{draftAllocationSummary.invalidReason}</p>
+          )}
+
+          <ul className="divide-y divide-[var(--border-default)]/75">
+            {rubricDrafts.map((st, idx) => (
+              <li
+                key={st.key}
+                className="flex flex-wrap items-start justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
+                    <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)] mt-0.5">
+                      {idx + 1}.
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <MathText text={st.step} />
+                    </div>
+                  </div>
+                  {st.note && (
+                    <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
+                      <MathText text={st.note} />
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 满分`}
+                    onClick={() => updateRubricDraftValue(st.key, String(st.maxScore))}
+                    className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer ${
+                      st.value.trim() !== '' && Number(st.value) === st.maxScore
+                        ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+                        : 'border-[var(--verdict-correct-border)] bg-[var(--bg-surface)] text-[var(--verdict-correct)] hover:bg-[var(--verdict-correct-tint)]'
+                    }`}
+                  >
+                    满分
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 0分`}
+                    onClick={() => updateRubricDraftValue(st.key, '0')}
+                    className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer ${
+                      st.value.trim() === '0'
+                        ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                        : 'border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)]'
+                    }`}
+                  >
+                    0分
+                  </button>
+                  <Input
+                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 得分`}
+                    disabled={busy}
+                    placeholder="待填"
+                    value={st.value}
+                    onChange={(e) => updateRubricDraftValue(st.key, e.target.value)}
+                    className="h-6 w-12 px-1.5 text-right font-mono-data text-[11px] font-semibold"
+                  />
+                  <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                    /{formatScore(st.maxScore)}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border-default)]/70 pt-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setRubricDrafts(null);
+                setRubricDraftSourceSig(null);
+                setRubricDraftBaseUpdatedAt(null);
+              }}
+              className="h-6 px-2 text-[11px]"
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="brand"
+              disabled={busy || !draftAllocationSummary.allValid}
+              onClick={commitRubricAllocation}
+              className="h-6 px-2.5 text-[11px]"
+            >
+              保存步骤分
+            </Button>
+          </div>
+        </div>
+      ) : paperRubric.length > 0 ? (
+        <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={initFromPaperRubric}
+            className="h-6 px-2 text-[11px] text-[var(--verdict-info)]"
+          >
+            <ListChecks className="h-3 w-3" />
+            按原题采分点打分（{paperRubric.length} 步）
+          </Button>
+        </div>
+      ) : null}
+
+      {/* 结构化错因标签（Radix Select） */}
+      {showErrorTagSelector && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center justify-between gap-2 rounded bg-[var(--bg-subtle)]/60 px-2.5 py-1.5"
+        >
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]">
+            <Tag className="h-3 w-3 text-[var(--ink-muted)]" />
+            错因标签
+            {item.errorTag && ERROR_TAG_META[item.errorTag] && (
+              <Badge tone={ERROR_TAG_META[item.errorTag].tone}>
+                {ERROR_TAG_META[item.errorTag].label}
+              </Badge>
+            )}
+          </span>
+          <Select
+            aria-label="错因标签"
+            size="sm"
+            value={item.errorTag ?? ''}
+            options={ERROR_TAG_SELECT_OPTIONS}
+            disabled={busy}
+            onValueChange={(val) => {
+              const nextTag = (val || null) as ErrorTag | null;
+              if (nextTag === (item.errorTag ?? null)) return;
+              patchMutation.mutate({
+                body: { errorTag: nextTag },
+                allowUndo: true,
+                label: nextTag
+                  ? `第 ${item.questionNo} 题错因已标为「${ERROR_TAG_META[nextTag].label}」`
+                  : `已清除第 ${item.questionNo} 题错因标签`,
+              });
+            }}
+            className="h-7 w-40 text-xs"
+          />
         </div>
       )}
 
@@ -536,12 +1305,16 @@ export function SubmissionGradePage() {
   const [promoteTitle, setPromoteTitle] = useState('');
   const [promoteSubject, setPromoteSubject] = useState('数学');
 
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [pdfPreviewMode, setPdfPreviewMode] = useState<ExportPdfMode>('compact');
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const pdfUrlRef = useRef<string | null>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
   const pdfReqIdRef = useRef(0);
+  const submissionIdRef = useRef(submissionId);
+  submissionIdRef.current = submissionId;
   const mountedRef = useRef(true);
 
   const batchQuery = useQuery({
@@ -686,6 +1459,11 @@ export function SubmissionGradePage() {
     setPdfPreviewOpen(false);
   }, []);
 
+  // 切换答卷（路由仅变更 submissionId）时立即中止在途 PDF 请求、释放旧 Blob URL 并关闭抽屉，杜绝串显上一位学生的 PDF
+  useEffect(() => {
+    closePdfPreview();
+  }, [submissionId, closePdfPreview]);
+
   // 卸载时中止未完成请求并释放 PDF Blob URL
   useEffect(() => {
     mountedRef.current = true;
@@ -701,28 +1479,39 @@ export function SubmissionGradePage() {
     };
   }, []);
 
-  const openPdfPreview = async () => {
+  const openPdfPreview = async (mode: ExportPdfMode = 'compact') => {
     if (!submission) return;
+    const targetSubId = submission.id;
     pdfAbortRef.current?.abort();
     const controller = new AbortController();
     pdfAbortRef.current = controller;
     const reqId = ++pdfReqIdRef.current;
+    setPdfPreviewMode(mode);
     setPdfPreviewOpen(true);
     setPdfLoading(true);
     try {
-      const blob = await api.fetchSubmissionPdfBlob(submission.id, controller.signal);
-      // 响应返回时若已卸载、关闭或被更新请求取代，直接丢弃，绝不泄漏 Blob URL
-      if (!mountedRef.current || pdfReqIdRef.current !== reqId) return;
+      const blob = await api.fetchSubmissionPdfBlob(targetSubId, controller.signal, mode);
+      // 响应返回时若已卸载、切换答卷、关闭或被更新请求取代，直接丢弃，绝不泄漏或串显 Blob URL
+      if (!mountedRef.current || pdfReqIdRef.current !== reqId || submissionIdRef.current !== targetSubId) return;
       if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
       const url = URL.createObjectURL(blob);
       pdfUrlRef.current = url;
       setPdfPreviewUrl(url);
     } catch (err) {
-      if (controller.signal.aborted || !mountedRef.current || pdfReqIdRef.current !== reqId) return;
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        pdfReqIdRef.current !== reqId ||
+        submissionIdRef.current !== targetSubId
+      ) {
+        return;
+      }
       push((err as Error).message, 'error');
       setPdfPreviewOpen(false);
     } finally {
-      if (mountedRef.current && pdfReqIdRef.current === reqId) setPdfLoading(false);
+      if (mountedRef.current && pdfReqIdRef.current === reqId && submissionIdRef.current === targetSubId) {
+        setPdfLoading(false);
+      }
     }
   };
 
@@ -743,6 +1532,11 @@ export function SubmissionGradePage() {
   );
 
   const quickShortcutPatchMutation = useMutation({
+    onMutate: async () => {
+      if (submissionId) {
+        await queryClient.cancelQueries({ queryKey: ['submission', submissionId] });
+      }
+    },
     mutationFn: async ({
       resultId,
       body,
@@ -758,6 +1552,9 @@ export function SubmissionGradePage() {
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars) => {
+      if (submissionId) {
+        mergeResultIntoSubmissionCache(queryClient, submissionId, updated);
+      }
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
@@ -766,9 +1563,15 @@ export function SubmissionGradePage() {
           ? {
               label: '撤销',
               onClick: () => {
-                void api
-                  .undoResult(vars.resultId, undoToken)
-                  .then(() => {
+                void (submissionId
+                  ? queryClient.cancelQueries({ queryKey: ['submission', submissionId] })
+                  : Promise.resolve()
+                )
+                  .then(() => api.undoResult(vars.resultId, undoToken))
+                  .then((restored) => {
+                    if (submissionId) {
+                      mergeResultIntoSubmissionCache(queryClient, submissionId, restored);
+                    }
                     void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
                     void queryClient.invalidateQueries({ queryKey: ['batches'] });
                     void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
@@ -1198,7 +2001,7 @@ export function SubmissionGradePage() {
           )}
 
           {submission.status === 'done' && (
-            <DropdownMenu>
+            <DropdownMenu open={pdfMenuOpen} onOpenChange={setPdfMenuOpen}>
               <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="secondary">
                   <Download className="h-3.5 w-3.5" />
@@ -1206,20 +2009,47 @@ export function SubmissionGradePage() {
                   <ChevronDown className="h-3 w-3 opacity-70" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void openPdfPreview()}>
+              <DropdownMenuContent align="end" className="min-w-[240px]">
+                <DropdownMenuLabel>简洁版红笔批注</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={() => void openPdfPreview('compact')}>
                   <Eye className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                  在线预览红笔批注 PDF
+                  预览红笔批注 PDF（简洁版）
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void api
-                      .downloadSubmissionPdf(submission.id, submission.label)
-                      .catch((e) => push((e as Error).message, 'error'))
-                  }
-                >
-                  <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                  下载批注 PDF 到本地
+                <DropdownMenuItem asChild>
+                  <a
+                    href={api.submissionPdfUrl(submission.id, 'compact')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPdfMenuOpen(false);
+                      void api
+                        .downloadSubmissionPdf(submission.id, submission.label, 'compact')
+                        .catch((err) => push((err as Error).message, 'error'));
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                    下载红笔批注 PDF（简洁版）
+                  </a>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>讲评版（附扣分理由与错因）</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={() => void openPdfPreview('detailed')}>
+                  <Eye className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  预览讲评批注 PDF（附扣分理由）
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <a
+                    href={api.submissionPdfUrl(submission.id, 'detailed')}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPdfMenuOpen(false);
+                      void api
+                        .downloadSubmissionPdf(submission.id, submission.label, 'detailed')
+                        .catch((err) => push((err as Error).message, 'error'));
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    下载讲评批注 PDF（附扣分理由）
+                  </a>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1379,11 +2209,16 @@ export function SubmissionGradePage() {
                       item={item}
                       nextItem={canMergeNext}
                       selected={item.id === selectedResultId}
+                      currentPage={page}
                       regradingPending={Boolean(pendingRegradeIds[item.id])}
                       submissionDone={submission.status === 'done'}
                       onSelect={() => {
                         setSelectedResultId(item.id);
                         setPage(item.page || 1);
+                      }}
+                      onJumpPage={(targetPage) => {
+                        setSelectedResultId(item.id);
+                        setPage(targetPage);
                       }}
                       onAfterReview={advanceToNextReview}
                       onQuickRegrade={(target) => {
@@ -1790,7 +2625,7 @@ export function SubmissionGradePage() {
         }}
       >
         <SheetContent
-          title={`红笔批注 PDF 预览 · ${submission.label}`}
+          title={`${pdfPreviewMode === 'detailed' ? '讲评批注 PDF（附扣分理由）' : '红笔批注 PDF（简洁版）'}预览 · ${submission.label}`}
           description="实时核查页边得分标注与中文评语排版，确认无误可直接下载归档"
           widthClass="max-w-4xl"
           headerRight={
@@ -1799,7 +2634,7 @@ export function SubmissionGradePage() {
               variant="brand"
               onClick={() =>
                 void api
-                  .downloadSubmissionPdf(submission.id, submission.label)
+                  .downloadSubmissionPdf(submission.id, submission.label, pdfPreviewMode)
                   .catch((e) => push((e as Error).message, 'error'))
               }
             >

@@ -813,7 +813,9 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
                 ? `正在放大查看第 ${typeof pObj.page === 'number' ? pObj.page : '?'} 页细节（第 ${callNo} 次工具调用）`
                 : name === 'verify_math'
                   ? `正在用 SymPy 核验数学等价性（第 ${callNo} 次工具调用）`
-                  : `正在运行 SymPy 数值验算（第 ${callNo} 次工具调用）`;
+                  : name === 'verify_step_chain'
+                    ? `正在用 SymPy 逐步核验推导链（第 ${callNo} 次工具调用）`
+                    : `正在运行 SymPy 数值验算（第 ${callNo} 次工具调用）`;
             await req.onProgress?.(progressLabel);
             try {
               const sig = toolSignal ? AbortSignal.any([req.signal, toolSignal]) : req.signal;

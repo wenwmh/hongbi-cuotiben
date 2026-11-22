@@ -1,4 +1,4 @@
-import { normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
+import { allocateUniqueIds, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from './client.js';
 import { windows } from './grading.js';
@@ -7,10 +7,40 @@ import { composeExtractPrompt } from './prompts.js';
 
 export type ExtractedQuestion = z.output<typeof questionInput>;
 
-// 宽容解析：自动剥离模型附带的多余元信息字段，不因单题多吐字段作废整份试卷
-const extractedSchema = z.object({
-  questions: z.array(questionInput).min(1).max(500),
+const extractedRubricItem = z.object({
+  id: z.string().optional(),
+  step: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符'),
+  points: z.number().nonnegative().max(100000),
+  rule: z
+    .string()
+    .max(1000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .default(''),
 });
+
+const extractedQuestionSchema = questionInput.extend({
+  rubric: z.array(extractedRubricItem).max(30).default([]),
+});
+
+// 宽容解析：自动剥离模型附带的多余元信息字段，并对缺失/重复的 rubric.id 自动补齐，不因单题小瑕疵作废整份试卷
+const extractedSchema = z.object({
+  questions: z.array(extractedQuestionSchema).min(1).max(500),
+});
+
+function normalizeRubric(items: z.output<typeof extractedRubricItem>[]): ExtractedQuestion['rubric'] {
+  const allocated = allocateUniqueIds(items.map((item) => item.id));
+  return items.map((item, idx) => ({
+    id: allocated[idx],
+    step: item.step,
+    points: item.points,
+    rule: item.rule,
+  }));
+}
 
 export function prepareQuestion(q: ExtractedQuestion) {
   return {
@@ -40,7 +70,11 @@ export async function extractPaper(input: EngineInput) {
       signal,
       onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
     });
-    for (const q of extractedSchema.parse(raw).questions) {
+    for (const rawQ of extractedSchema.parse(raw).questions) {
+      const q = questionInput.parse({
+        ...rawQ,
+        rubric: normalizeRubric(rawQ.rubric),
+      });
       const key = normalizeQuestionNo(q.no);
       if (!rows.has(key)) rows.set(key, prepareQuestion(q));
     }

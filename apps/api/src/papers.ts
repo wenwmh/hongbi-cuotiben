@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
 import { isBuiltinPromptId, paperMarkdown, paperTex, prepareQuestion } from '@hongbi/pi-grader';
 import {
+  allocateUniqueIds,
   createPaper,
   id,
   mergePaperQuestionsInput,
@@ -340,6 +341,15 @@ export function paperRoutes(ctx: Context) {
           bad('合并后的题号与现有题目冲突');
         }
         const [first, ...rest] = picked;
+        const combinedRubric = picked.flatMap((q) => q.rubric);
+        if (combinedRubric.length > 30) {
+          bad(`合并后采分点总数（${combinedRubric.length}）超过上限 30 条，请先精简后再合并`);
+        }
+        const allocatedRubricIds = allocateUniqueIds(combinedRubric.map((item) => item.id));
+        const mergedRubric = combinedRubric.map((item, idx) => ({
+          ...item,
+          id: allocatedRubricIds[idx],
+        }));
         const merged = prepareQuestion(
           questionInput.parse({
             no: targetNo,
@@ -359,6 +369,7 @@ export function paperRoutes(ctx: Context) {
             figureTikz: picked.find((q) => q.figureTikz)?.figureTikz ?? null,
             figureCaption: picked.find((q) => q.figureCaption)?.figureCaption ?? null,
             knowledgePoints: [...new Set(picked.flatMap((q) => q.knowledgePoints))],
+            rubric: mergedRubric,
           }),
         );
         for (const r of rest) await tx.remove('paperQuestions', r.id);

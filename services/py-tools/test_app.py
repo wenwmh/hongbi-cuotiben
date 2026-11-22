@@ -266,3 +266,248 @@ def test_docx_extract_parses_paragraphs_and_rejects_dtd_including_utf16():
             '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE foo [<!ENTITY xxe "bad">]><root/>'.encode('utf-16'),
         )
     assert client.post('/docx/extract', json={'data': base64.b64encode(bad_utf16.getvalue()).decode()}).status_code == 422
+
+
+def test_step_chain_algebraic_simplification():
+    res = post('/math/step-chain', {
+        'steps': ['(x+1)^2 - 1', 'x^2 + 2x + 1 - 1', 'x^2 + 2x'],
+        'variables': ['x'],
+    })
+    assert res['all_equivalent'] is True
+    assert res['first_error_index'] is None
+    assert 'error' not in res
+    assert len(res['transitions']) == 2
+    for idx, tr in enumerate(res['transitions']):
+        assert tr == {'from_index': idx, 'to_index': idx + 1, 'equivalent': True}
+        assert 'counterexample' not in tr and 'error' not in tr
+
+
+def test_step_chain_equation_sign_error_and_subsequent_valid_step():
+    res = post('/math/step-chain', {
+        'steps': ['2x - 3 = 5', '2x = 2', 'x = 1'],
+        'variables': ['x'],
+    })
+    assert res['all_equivalent'] is False
+    assert res['first_error_index'] == 2
+    assert 'error' not in res
+    t0, t1 = res['transitions']
+    assert t0['from_index'] == 0 and t0['to_index'] == 1
+    assert t0['equivalent'] is False
+    assert 'counterexample' in t0 and t0['counterexample']['x'] in (1.0, 4.0)
+    assert 'error' not in t0
+    assert t1 == {'from_index': 1, 'to_index': 2, 'equivalent': True}
+
+
+def test_step_chain_lost_roots_and_extraneous_roots():
+    # 开方漏负根
+    sqrt_miss = post('/math/step-chain', {'steps': ['x^2 = 4', 'x = 2']})
+    assert sqrt_miss['all_equivalent'] is False
+    assert sqrt_miss['first_error_index'] == 2
+    assert sqrt_miss['transitions'][0]['equivalent'] is False
+    assert sqrt_miss['transitions'][0]['counterexample'] == {'x': -2.0}
+
+    # 同除可能为 0 的因式丢根
+    div_zero = post('/math/step-chain', {'steps': ['x*(x-1) = 0', 'x - 1 = 0']})
+    assert div_zero['all_equivalent'] is False
+    assert div_zero['first_error_index'] == 2
+    assert div_zero['transitions'][0]['equivalent'] is False
+    assert div_zero['transitions'][0]['counterexample'] == {'x': 0.0}
+
+    # 乘去分母引入增根
+    extraneous = post('/math/step-chain', {'steps': [r'\frac{x}{x-1} = \frac{1}{x-1}', 'x = 1']})
+    assert extraneous['all_equivalent'] is False
+    assert extraneous['first_error_index'] == 2
+    assert extraneous['transitions'][0]['equivalent'] is False
+    assert extraneous['transitions'][0]['counterexample'] == {'x': 1.0}
+
+    # 表达式化简丢失定义域约束
+    expr_dom = post('/math/step-chain', {'steps': [r'\frac{x^2 - 1}{x - 1}', 'x + 1']})
+    assert expr_dom['all_equivalent'] is False
+    assert expr_dom['first_error_index'] == 2
+    assert expr_dom['transitions'][0]['counterexample'] == {'x': 1.0}
+
+
+def test_step_chain_latex_fractions_radicals_and_multivariable():
+    frac = post('/math/step-chain', {'steps': [r'\frac{2x}{2} = 3', 'x = 3']})
+    assert frac['all_equivalent'] is True
+    assert frac['first_error_index'] is None
+
+    rad_ok = post('/math/step-chain', {'steps': [r'\sqrt{x+1} = 2', 'x + 1 = 4', 'x = 3']})
+    assert rad_ok['all_equivalent'] is True
+    assert rad_ok['first_error_index'] is None
+
+    rad_bad = post('/math/step-chain', {'steps': [r'\sqrt{x+1} = -2', 'x + 1 = 4', 'x = 3']})
+    assert rad_bad['all_equivalent'] is False
+    assert rad_bad['first_error_index'] == 2
+    assert rad_bad['transitions'][0]['counterexample'] == {'x': 3.0}
+    assert rad_bad['transitions'][1]['equivalent'] is True
+
+    mv_ok = post('/math/step-chain', {
+        'steps': ['2x + 3y = 6', '4x + 6y = 12', '6y = 12 - 4x'],
+        'variables': ['x', 'y'],
+    })
+    assert mv_ok['all_equivalent'] is True
+    assert mv_ok['first_error_index'] is None
+
+    mv_bad = post('/math/step-chain', {
+        'steps': ['2x + 3y = 6', '2x + 3y = 5'],
+        'variables': ['x', 'y'],
+    })
+    assert mv_bad['all_equivalent'] is False
+    assert mv_bad['first_error_index'] == 2
+    ce = mv_bad['transitions'][0]['counterexample']
+    assert abs((2 * ce['x'] + 3 * ce['y'] - 6) * (2 * ce['x'] + 3 * ce['y'] - 5)) < 1e-9
+    assert (2 * ce['x'] + 3 * ce['y'] - 6) != (2 * ce['x'] + 3 * ce['y'] - 5)
+
+
+def test_step_chain_unparseable_and_mixed_steps_fail_conservatively_without_stopping():
+    # 中间夹杂中文说明，保守返回 None 而不崩，并继续检查后续步骤
+    res = post('/math/step-chain', {
+        'steps': ['(x+1)^2 - 1', '由完全平方公式展开可得', 'x^2 + 2x + 1 - 1', 'x^2 + 2x'],
+    })
+    assert res['all_equivalent'] is None
+    assert res['first_error_index'] is None
+    assert len(res['transitions']) == 3
+    assert res['transitions'][0]['equivalent'] is None and res['transitions'][0]['error']
+    assert res['transitions'][1]['equivalent'] is None and res['transitions'][1]['error']
+    assert res['transitions'][2] == {'from_index': 2, 'to_index': 3, 'equivalent': True}
+
+    # 开头不可解析，但后面存在实质性错误步骤 -> 准确检出 first_error_index
+    res2 = post('/math/step-chain', {
+        'steps': ['解：移项得', '2x - 3 = 5', '2x = 2', 'x = 1'],
+    })
+    assert res2['all_equivalent'] is False
+    assert res2['first_error_index'] == 3
+    assert res2['transitions'][0]['equivalent'] is None and res2['transitions'][0]['error']
+    assert res2['transitions'][1]['equivalent'] is False
+    assert res2['transitions'][2]['equivalent'] is True
+
+    # 等式与表达式混合 / 不等式 / 正负号 均保守返回 None 不误报 False
+    mixed = post('/math/step-chain', {'steps': ['2x = 4', 'x + 1', '1 + x']})
+    assert mixed['all_equivalent'] is None
+    assert mixed['first_error_index'] is None
+    assert mixed['transitions'][0]['equivalent'] is None and mixed['transitions'][0]['error']
+    assert mixed['transitions'][1]['equivalent'] is True
+
+    ineq = post('/math/step-chain', {'steps': [r'2x \le 4', r'x \le 2']})
+    assert ineq['all_equivalent'] is None
+    assert ineq['first_error_index'] is None
+    assert ineq['transitions'][0]['equivalent'] is None and ineq['transitions'][0]['error']
+
+    pm = post('/math/step-chain', {'steps': ['x^2 = 4', r'x = \pm 2']})
+    assert pm['all_equivalent'] is None
+    assert pm['first_error_index'] is None
+    assert pm['transitions'][0]['equivalent'] is None and pm['transitions'][0]['error']
+
+
+def test_step_chain_complex_domain():
+    res = post('/math/step-chain', {'steps': ['x^2 = -1', 'x = I'], 'domain': 'complex'})
+    assert res['all_equivalent'] is False
+    assert res['first_error_index'] == 2
+    assert res['transitions'][0]['equivalent'] is False
+    assert 'counterexample' not in res['transitions'][0]
+
+    ok = post('/math/step-chain', {'steps': [r'\sqrt{-1}', 'I'], 'domain': 'complex'})
+    assert ok['all_equivalent'] is True
+    assert ok['first_error_index'] is None
+
+
+def test_step_chain_input_validation():
+    assert client.post('/math/step-chain', json={'steps': ['x = 1']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': []}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1'] * 21}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['', 'x = 1']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x' * 1201, 'x']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1\x00', 'x = 1']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1', 'x = 1'], 'variables': ['1x']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1', 'x = 1'], 'variables': ['x\n']}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1', 'x = 1'], 'variables': ['a' * 25]}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1', 'x = 1'], 'variables': [f'v{i}' for i in range(9)]}).status_code == 422
+    assert client.post('/math/step-chain', json={'steps': ['x = 1', 'x = 1'], 'domain': 'integer'}).status_code == 422
+
+    # 未知字段返回脱敏 422，且绝不回显原始学生步骤
+    secret_step = 'STUDENT_SECRET_STEP_999 = 1'
+    extra_res = client.post('/math/step-chain', json={'steps': [secret_step, 'x = 1'], 'extra': True})
+    assert extra_res.status_code == 422
+    assert secret_step not in extra_res.text
+    assert client.post('/math/verify', json={'student_latex': 'x', 'reference_latex': 'x', 'extra': 1}).status_code == 422
+    assert client.post('/math/script', json={'script': '1+1', 'extra': 1}).status_code == 422
+
+    # 超过 64 KiB 入站字节预算返回 413
+    oversized = '{"steps": ["' + ('x' * 70_000) + '", "x"]}'
+    big_res = client.post('/math/step-chain', content=oversized, headers={'content-type': 'application/json'})
+    assert big_res.status_code == 413
+
+
+def test_step_chain_subscript_and_declared_implicit_mul():
+    # Astra P1-4 实测例 1：LaTeX 与纯文本下标统一规范化
+    sub_res = post('/math/step-chain', {'steps': [r'x_{1} = 2', 'x_1 = 2']})
+    assert sub_res['all_equivalent'] is True
+    assert sub_res['first_error_index'] is None
+    assert sub_res['transitions'] == [{'from_index': 0, 'to_index': 1, 'equivalent': True}]
+
+    # Astra P1-4 实测例 2：显式声明 variables 时，xy = 1 与 x*y = 1 等价，不引入第三变量
+    mul_res = post('/math/step-chain', {'steps': ['xy = 1', 'x*y = 1'], 'variables': ['x', 'y']})
+    assert mul_res['all_equivalent'] is True
+    assert mul_res['first_error_index'] is None
+
+    # 显式声明的下标变量与另一变量组成隐式乘积：先精确命中声明名，再做唯一分词
+    sub_mul = post('/math/step-chain', {'steps': ['x_1y = 2', 'x_1*y = 2'], 'variables': ['x_1', 'y']})
+    assert sub_mul['all_equivalent'] is True
+    assert sub_mul['first_error_index'] is None
+
+    # 未声明 variables 时，x_1y 存在下标/隐式乘积歧义，保守返回 None 绝不构造伪反例误判 False
+    undeclared_sub_mul = post('/math/step-chain', {'steps': ['x_1y = 2', 'x_1*y = 2']})
+    assert undeclared_sub_mul['all_equivalent'] is None
+    assert undeclared_sub_mul['first_error_index'] is None
+    assert 'counterexample' not in undeclared_sub_mul['transitions'][0]
+
+    # LaTeX 分支同样保护已声明多字符变量（ab / v0 / x1 / ab_1 / ab_{1}），避免被拆成乘积构造伪反例
+    for steps, vars_ in [
+        (['ab = 1', r'\frac{ab}{1} = 1'], ['ab']),
+        ([r'\frac{v0}{2} = 1', 'v0 = 2'], ['v0']),
+        (['{x1} + 1 = 3', 'x1 = 2'], ['x1']),
+        ([r'\frac{ab_1}{2} = 1', 'ab_1 = 2'], ['ab_1']),
+        ([r'\frac{ab_{1}}{2} = 1', 'ab_1 = 2'], ['ab_1']),
+    ]:
+        r = post('/math/step-chain', {'steps': steps, 'variables': vars_})
+        assert r['all_equivalent'] is True, (steps, vars_, r)
+        assert r['first_error_index'] is None
+
+    # 同时声明 ab 与 a,b 时，LaTeX 连续写 ab 无法区分单变量与乘积，保守返回 None 且不构造反例
+    ambig_latex = post('/math/step-chain', {'steps': ['ab = 1', r'\frac{ab}{1} = 1'], 'variables': ['ab', 'a', 'b']})
+    assert ambig_latex['all_equivalent'] is None
+    assert ambig_latex['first_error_index'] is None
+    assert 'counterexample' not in ambig_latex['transitions'][0]
+
+    # 精确小数：AST 与 LaTeX 均不得经 IEEE-754 float 舍入误报等价；且舍入后不再成立的反例必须省略
+    dec_diff = post('/math/step-chain', {'steps': ['1/10', '0.10000000000000001']})
+    assert dec_diff['all_equivalent'] is False
+    assert dec_diff['first_error_index'] == 2
+    dec_eq_false = post('/math/step-chain', {'steps': ['x = 0.10000000000000001', '0 = 1']})
+    assert dec_eq_false['all_equivalent'] is False
+    assert dec_eq_false['first_error_index'] == 2
+    assert 'counterexample' not in dec_eq_false['transitions'][0]
+    dec_eq = post('/math/step-chain', {'steps': [r'\frac{3}{10}', r'\frac{0.1 + 0.2}{1}']})
+    assert dec_eq['all_equivalent'] is True
+    assert dec_eq['first_error_index'] is None
+
+    # 非 /math/* 路由收到孤立 UTF-16 代理项时返回 422 而非未捕获 UnicodeEncodeError 500
+    surrogate_res = client.post(
+        '/pdf/annotate',
+        content=b'{"data":"AA==","mime":"application/pdf","marks":[{"page":1,"text":"bad\\ud835"}]}',
+        headers={'content-type': 'application/json'},
+    )
+    assert surrogate_res.status_code == 422
+
+    # 歧义未声明多字符变量保守返回 None，绝不误判 False
+    ambig = post('/math/step-chain', {'steps': ['xz = 1', 'x*z = 1'], 'variables': ['x', 'y']})
+    assert ambig['all_equivalent'] is None
+    assert ambig['first_error_index'] is None
+
+    # 长 Unicode UTF-8 步骤链在 IPC 字节框架下完整读取不截断
+    long_cn = '解：由题意得' + ('计算步骤说明' * 180)
+    assert len(long_cn) <= 1200
+    unicode_res = post('/math/step-chain', {'steps': [long_cn] * 12 + ['2x = 4', 'x = 2']})
+    assert 'error' not in unicode_res
+    assert unicode_res['transitions'][-1]['equivalent'] is True

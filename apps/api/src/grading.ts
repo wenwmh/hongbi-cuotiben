@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
-import { isBuiltinPromptId } from '@hongbi/pi-grader';
+import { isBuiltinPromptId, isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
+  allocateUniqueIds,
   batchPatch,
   createBatch,
   createQuestionResult,
@@ -15,10 +16,11 @@ import {
   regradeInput,
   resultPatch,
   splitResultInput,
+  STUDENT_STEPS_MAX_TOTAL_CHARS,
   z,
 } from '@hongbi/schema';
-import type { Mistake, QuestionResult, Submission } from '@hongbi/schema';
-import { byOrder, linkPaper, now, promoteBatchPaper, recompute, syncMistake } from '@hongbi/worker';
+import type { ErrorTag, Mistake, QuestionResult, Submission } from '@hongbi/schema';
+import { byOrder, linkPaper, nextUpdatedAt, now, promoteBatchPaper, recompute, syncMistake } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState } from './context.js';
 import {
@@ -32,41 +34,86 @@ interface UndoSnapshot {
   ownerId: string;
   batchId: string;
   resultId: string;
-  expectedUpdatedAt: string;
-  expectedScore: number | null;
-  expectedVerdict: QuestionResult['verdict'];
-  expectedStatus: QuestionResult['status'];
-  expectedComment: string;
+  expectedResultDigest: string;
   expectedMistakeId: string | null;
-  expectedMistakeSnapshot: string | null;
+  expectedMistakeDigest: string | null;
   previousResult: QuestionResult;
   previousMistake: Mistake | null;
+  approxBytes: number;
   expiresAt: number;
 }
 
 const UNDO_TTL_MS = 15 * 60_000;
 const UNDO_MAX_ENTRIES = 1000;
+const UNDO_MAX_BYTES = 8 * 1024 * 1024;
+
+function sha256Json(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function resultVersionDigest(row: QuestionResult): string {
+  // 覆盖完整可恢复行（含 paperQuestionId、题号、满分、题序等外键与结构字段），
+  // 防止删除关联标准题后 Undo 将已失效的外键静默写回。
+  return sha256Json(row);
+}
+
+function normalizeResultPages(
+  anchorPage: number,
+  rawPages: readonly number[],
+  maxPageCount: number,
+  anchorY: number | null,
+): { page: number; pages: number[]; anchorY: number | null } {
+  if (maxPageCount > 0 && rawPages.some((p) => p < 1 || p > maxPageCount)) {
+    bad('页码超出原卷总页数');
+  }
+  const unique = [...new Set(rawPages)].sort((x, y) => x - y);
+  if (unique.length > 40) {
+    bad('跨页页码数量超出上限（40 页）');
+  }
+  if (unique.length === 0) {
+    return { page: anchorPage, pages: [anchorPage], anchorY };
+  }
+  if (unique.includes(anchorPage)) {
+    return { page: anchorPage, pages: unique, anchorY };
+  }
+  // 主锚点页变更时清空原页纵坐标，避免旧页 anchorY 漂移到新页
+  return { page: unique[0], pages: unique, anchorY: null };
+}
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
+  let undoTotalBytes = 0;
+  const deleteUndoKey = (key: string) => {
+    const existing = undoSnapshots.get(key);
+    if (!existing) return;
+    undoTotalBytes = Math.max(0, undoTotalBytes - existing.approxBytes);
+    undoSnapshots.delete(key);
+  };
   const invalidateUndoForResult = (resultId: string) => {
     for (const [k, v] of undoSnapshots) {
-      if (v.resultId === resultId) undoSnapshots.delete(k);
+      if (v.resultId === resultId) deleteUndoKey(k);
     }
   };
-  const saveUndoSnapshot = (snap: UndoSnapshot) => {
+  const saveUndoSnapshot = (snap: Omit<UndoSnapshot, 'approxBytes'>) => {
     const nowMs = Date.now();
     for (const [k, v] of undoSnapshots) {
-      if (v.expiresAt <= nowMs || v.resultId === snap.resultId) undoSnapshots.delete(k);
+      if (v.expiresAt <= nowMs || v.resultId === snap.resultId) deleteUndoKey(k);
     }
-    if (undoSnapshots.size >= UNDO_MAX_ENTRIES) {
+    const approxBytes =
+      Buffer.byteLength(JSON.stringify(snap.previousResult), 'utf8') +
+      (snap.previousMistake ? Buffer.byteLength(JSON.stringify(snap.previousMistake), 'utf8') : 0) +
+      512;
+    if (approxBytes > UNDO_MAX_BYTES) return;
+    while (undoSnapshots.size >= UNDO_MAX_ENTRIES || undoTotalBytes + approxBytes > UNDO_MAX_BYTES) {
       const oldest = undoSnapshots.keys().next().value;
-      if (oldest) undoSnapshots.delete(oldest);
+      if (!oldest) break;
+      deleteUndoKey(oldest);
     }
-    undoSnapshots.set(snap.token, snap);
+    undoSnapshots.set(snap.token, { ...snap, approxBytes });
+    undoTotalBytes += approxBytes;
   };
   async function readBatch(a: Actor, id: string) {
     const b = exists(await db.get('batches', id));
@@ -187,17 +234,37 @@ export function gradingRoutes(ctx: Context) {
   async function cleanup(s: Submission) {
     await removeFiles(storage, s.sourceFiles);
     if (s.exportKey) await storage.delete(s.exportKey);
+    if (s.exportDetailedKey) await storage.delete(s.exportDetailedKey);
     for (let page = 1; page <= s.pageCount; page++)
       for (const r of ['preview', 'full'] as const)
         await storage.delete(pageKey('submission', s.id, page, r));
   }
+  const deleteExportKeys = async (...keys: Array<string | null | undefined>) => {
+    for (const k of keys) {
+      if (k) await storage.delete(k).catch(() => {});
+    }
+  };
   app.delete(prefix + '/batches/:id', { schema: { params: one } }, async (req, reply) => {
-    const b = await readBatch(await teacher(req), req.params.id),
-      subs = await db.list('submissions', { batchId: b.id });
-    requireState(!subs.some((s) => s.status === 'grading'), '请等待批改完成');
-    await db.remove('batches', b.id);
-    await removeFiles(storage, b.referenceFiles);
-    for (const s of subs) await cleanup(s);
+    const a = await teacher(req);
+    const b = await readBatch(a, req.params.id);
+    // 在单一事务中锁批次及全部答卷，拿到最终 exportKey / exportDetailedKey 后再删除，防止并发 exportPdf 遗留孤儿 PDF
+    const deleted = await db.transaction(async (tx) => {
+      const liveBatch = exists(await tx.lock('batches', b.id));
+      own(a, liveBatch.ownerId);
+      const rawSubs = (await tx.list('submissions', { batchId: liveBatch.id })).sort((x, y) =>
+        x.id.localeCompare(y.id),
+      );
+      const lockedSubs: Submission[] = [];
+      for (const s of rawSubs) {
+        const liveSub = await tx.lock('submissions', s.id);
+        if (liveSub) lockedSubs.push(liveSub);
+      }
+      requireState(!lockedSubs.some((s) => s.status === 'grading'), '请等待批改完成');
+      await tx.remove('batches', liveBatch.id);
+      return { batch: liveBatch, subs: lockedSubs };
+    });
+    await removeFiles(storage, deleted.batch.referenceFiles);
+    for (const s of deleted.subs) await cleanup(s);
     return reply.code(204).send();
   });
   app.patch(prefix + '/batches/:id/publish', { schema: { params: one, body: publishPatch } }, async (req) => {
@@ -267,18 +334,23 @@ export function gradingRoutes(ctx: Context) {
         ...s,
         status: 'queued',
         exportKey: null,
+        exportDetailedKey: null,
         error: null,
         progressText: '',
         updatedAt: now(),
       });
-      return { submission, oldExportKey: s.exportKey };
+      return {
+        submission,
+        oldExportKey: s.exportKey,
+        oldExportDetailedKey: s.exportDetailedKey,
+      };
     });
     if (next) {
       try {
         await workflow.subEvent(next.submission);
         await enqueue({ type: 'grade_submission', id });
       } finally {
-        if (next.oldExportKey) await storage.delete(next.oldExportKey);
+        await deleteExportKeys(next.oldExportKey, next.oldExportDetailedKey);
       }
     }
     return next?.submission;
@@ -300,46 +372,66 @@ export function gradingRoutes(ctx: Context) {
     );
   });
   app.get(prefix + '/batches/:id/stats', { schema: { params: one } }, async (req) => {
-    const b = await readBatch(await teacher(req), req.params.id),
-      rows = new Map<
-        string,
-        {
-          questionNo: string;
-          paperQuestionId: string | null;
-          count: number;
-          scored: number;
-          sum: number;
-          maxSum: number;
-          wrong: number;
-          samples: Array<{
-            submissionId: string;
-            label: string;
-            score: number | null;
-            maxScore: number;
-            verdict: string;
-            studentAnswerLatex: string;
-            comment: string;
-          }>;
-        }
-      >();
+    const b = await readBatch(await teacher(req), req.params.id);
+    type BatchStatRow = {
+      questionNo: string;
+      paperQuestionId: string | null;
+      count: number;
+      scored: number;
+      sum: number;
+      maxSum: number;
+      wrong: number;
+      errorTagCounts: Partial<Record<ErrorTag, number>>;
+      stepBuckets: Map<string, { step: string; scoreSum: number; maxScoreSum: number; count: number }>;
+      samples: Array<{
+        submissionId: string;
+        label: string;
+        score: number | null;
+        maxScore: number;
+        verdict: string;
+        studentAnswerLatex: string;
+        comment: string;
+      }>;
+    };
+    const rows = new Map<string, BatchStatRow>();
     for (const s of await db.list('submissions', { batchId: b.id, status: 'done' }))
       for (const r of await db.list('questionResults', { submissionId: s.id })) {
-        const key = r.paperQuestionId ?? normalizeQuestionNo(r.questionNo),
-          v = rows.get(key) ?? {
-            questionNo: r.questionNo,
-            paperQuestionId: r.paperQuestionId,
-            count: 0,
-            scored: 0,
-            sum: 0,
-            maxSum: 0,
-            wrong: 0,
-            samples: [],
-          };
+        const key = r.paperQuestionId ?? normalizeQuestionNo(r.questionNo);
+        const v: BatchStatRow = rows.get(key) ?? {
+          questionNo: r.questionNo,
+          paperQuestionId: r.paperQuestionId,
+          count: 0,
+          scored: 0,
+          sum: 0,
+          maxSum: 0,
+          wrong: 0,
+          errorTagCounts: {},
+          stepBuckets: new Map(),
+          samples: [],
+        };
         v.count++;
         v.maxSum += r.maxScore;
         if (r.score !== null) {
           v.sum += r.score;
           v.scored++;
+          if (!r.stepScoresOverridden) {
+            for (const st of r.stepScores) {
+              const stepKey = st.stepId ? `id:${st.stepId}` : `step:${st.step.trim()}`;
+              const bucket = v.stepBuckets.get(stepKey) ?? {
+                step: st.step,
+                scoreSum: 0,
+                maxScoreSum: 0,
+                count: 0,
+              };
+              bucket.scoreSum += st.score;
+              bucket.maxScoreSum += st.maxScore;
+              bucket.count++;
+              v.stepBuckets.set(stepKey, bucket);
+            }
+          }
+        }
+        if (r.errorTag) {
+          v.errorTagCounts[r.errorTag] = (v.errorTagCounts[r.errorTag] ?? 0) + 1;
         }
         v.wrong += Number(['wrong', 'partial', 'blank'].includes(r.verdict));
         v.samples.push({
@@ -362,6 +454,17 @@ export function gradingRoutes(ctx: Context) {
         averageScore: v.scored ? v.sum / v.scored : null,
         maxScore: v.count ? v.maxSum / v.count : null,
         errorRate: v.wrong / v.count,
+        errorTagCounts: v.errorTagCounts,
+        stepStats: [...v.stepBuckets.values()].map((st) => ({
+          step: st.step,
+          avgScore: Number((st.scoreSum / st.count).toFixed(2)),
+          maxScore: Number((st.maxScoreSum / st.count).toFixed(2)),
+          lossRate:
+            st.maxScoreSum > 0
+              ? Number(Math.max(0, Math.min(1, 1 - st.scoreSum / st.maxScoreSum)).toFixed(3))
+              : 0,
+          count: st.count,
+        })),
         samples: v.samples.slice(0, 50),
       }));
   });
@@ -450,14 +553,19 @@ export function gradingRoutes(ctx: Context) {
   });
   app.get(
     prefix + '/batches/:id/export/:format',
-    { schema: { params: one.extend({ format: z.enum(['csv', 'zip']) }) } },
+    {
+      schema: {
+        params: one.extend({ format: z.enum(['csv', 'zip']) }),
+        querystring: z.object({ mode: z.enum(['compact', 'detailed']).default('compact') }),
+      },
+    },
     async (req, reply) => {
       const b = await readBatch(await teacher(req), req.params.id),
         f = req.params.format;
       return reply
         .header('Content-Disposition', `attachment; filename="grades.${f}"`)
         .type(f === 'csv' ? 'text/csv; charset=utf-8' : 'application/zip')
-        .send(await exportBatch(workflow, b, f));
+        .send(await exportBatch(workflow, b, f, req.query.mode));
     },
   );
   app.get(prefix + '/submissions/:id', { schema: { params: one } }, async (req) => {
@@ -480,10 +588,18 @@ export function gradingRoutes(ctx: Context) {
     return queueSub(sub.id, false);
   });
   app.delete(prefix + '/submissions/:id', { schema: { params: one } }, async (req, reply) => {
-    const { sub } = await readSub(await teacher(req), req.params.id);
-    requireState(sub.status !== 'grading', '请等待批改完成');
-    await db.remove('submissions', sub.id);
-    await cleanup(sub);
+    const a = await teacher(req);
+    const { sub } = await readSub(a, req.params.id);
+    // 事务内持锁获取最终 exportKey / exportDetailedKey 后删除，杜绝并发导出产生孤儿文件
+    const deletedSub = await db.transaction(async (tx) => {
+      const liveSub = exists(await tx.lock('submissions', sub.id));
+      const liveBatch = exists(await tx.get('batches', liveSub.batchId));
+      own(a, liveBatch.ownerId);
+      requireState(liveSub.status !== 'grading', '请等待批改完成');
+      await tx.remove('submissions', liveSub.id);
+      return liveSub;
+    });
+    await cleanup(deletedSub);
     return reply.code(204).send();
   });
   app.get(
@@ -502,13 +618,22 @@ export function gradingRoutes(ctx: Context) {
         .send(await storage.get(pageKey('submission', sub.id, req.params.page, req.query.resolution)));
     },
   );
-  app.get(prefix + '/submissions/:id/export.pdf', { schema: { params: one } }, async (req, reply) => {
-    const { sub } = await readSub(await teacher(req), req.params.id);
-    return reply
-      .header('Content-Disposition', 'attachment; filename="graded.pdf"')
-      .type('application/pdf')
-      .send(await exportPdf(workflow, sub.id));
-  });
+  app.get(
+    prefix + '/submissions/:id/export.pdf',
+    {
+      schema: {
+        params: one,
+        querystring: z.object({ mode: z.enum(['compact', 'detailed']).default('compact') }),
+      },
+    },
+    async (req, reply) => {
+      const { sub } = await readSub(await teacher(req), req.params.id);
+      return reply
+        .header('Content-Disposition', 'attachment; filename="graded.pdf"')
+        .type('application/pdf')
+        .send(await exportPdf(workflow, sub.id, req.query.mode));
+    },
+  );
   const params = z.object({ resultId: id });
   app.patch(prefix + '/results/:resultId', { schema: { params, body: resultPatch } }, async (req, reply) => {
     const a = await teacher(req),
@@ -524,17 +649,82 @@ export function gradingRoutes(ctx: Context) {
       const previousResult = structuredClone(live);
       const previousMistake = lockedPrevMistake ? structuredClone(lockedPrevMistake) : null;
       const v = req.body;
-      const score =
-        v.score ??
-        (v.verdict === 'correct'
-          ? live.maxScore
-          : v.verdict === 'blank' || v.verdict === 'wrong'
-            ? 0
-            : live.score);
-      if (score !== null && score > live.maxScore) bad('得分不得大于满分');
+      if (v.expectedUpdatedAt !== undefined) {
+        requireState(live.updatedAt === v.expectedUpdatedAt, '该题刚刚已在其他页面被修改，请刷新核对后再保存');
+      }
+      const hasFullStepScores = v.stepScores !== undefined;
+      const hasStepUpdate = v.stepScoreUpdate !== undefined;
+      const hasStepScores = hasFullStepScores || hasStepUpdate;
+      const hasScore = v.score !== undefined;
+
+      let nextStepScores = live.stepScores;
+      if (hasFullStepScores) {
+        nextStepScores = v.stepScores!;
+      } else if (hasStepUpdate) {
+        const upd = v.stepScoreUpdate!;
+        const normStep = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '').trim().toLowerCase();
+        let targetIdx = -1;
+        if (upd.stepId) {
+          targetIdx = live.stepScores.findIndex((s) => s.stepId === upd.stepId);
+          requireState(targetIdx >= 0, '目标采分点已变更或不存在，请刷新后再试');
+        } else {
+          const wanted = normStep(upd.step!);
+          const matches = live.stepScores
+            .map((s, idx) => (normStep(s.step) === wanted ? idx : -1))
+            .filter((idx) => idx >= 0);
+          requireState(matches.length > 0, '目标采分点已变更或不存在，请刷新后再试');
+          requireState(matches.length === 1, '存在同名采分点，请刷新后重试');
+          targetIdx = matches[0];
+        }
+        const targetStep = live.stepScores[targetIdx];
+        if (upd.score > targetStep.maxScore) bad('步骤得分不得大于步骤满分');
+        nextStepScores = live.stepScores.map((s, idx) =>
+          idx === targetIdx ? { ...s, score: upd.score } : s,
+        );
+      }
+      const stepSum = Math.round(nextStepScores.reduce((acc, s) => acc + s.score, 0) * 100) / 100;
+
+      let score: number | null;
+      let stepScoresOverridden: boolean;
+      if (hasStepScores && !hasScore) {
+        if (nextStepScores.length > 0) {
+          score = stepSum;
+          if (score > live.maxScore) bad('步骤得分合计不得大于本题满分');
+        } else {
+          score =
+            v.verdict === 'correct'
+              ? live.maxScore
+              : v.verdict === 'blank' || v.verdict === 'wrong'
+                ? 0
+                : live.score;
+        }
+        stepScoresOverridden = false;
+      } else if (hasScore && !hasStepScores) {
+        score = v.score!;
+        if (score > live.maxScore) bad('得分不得大于满分');
+        stepScoresOverridden = live.stepScores.length > 0;
+      } else if (hasScore && hasStepScores) {
+        score = v.score!;
+        if (score > live.maxScore) bad('得分不得大于满分');
+        stepScoresOverridden = nextStepScores.length > 0 && Math.abs(score - stepSum) > 0.01;
+      } else {
+        score =
+          v.verdict === 'correct'
+            ? live.maxScore
+            : v.verdict === 'blank' || v.verdict === 'wrong'
+              ? 0
+              : live.score;
+        if (score !== null && score > live.maxScore) bad('得分不得大于满分');
+        stepScoresOverridden =
+          score !== live.score && live.stepScores.length > 0
+            ? score === null || Math.abs(score - stepSum) > 0.01
+            : live.stepScoresOverridden;
+      }
+
+      const scoreChangedByInput = hasScore || (hasStepScores && nextStepScores.length > 0);
       const verdict =
         v.verdict ??
-        (v.score === undefined
+        (!scoreChangedByInput
           ? live.verdict
           : score === live.maxScore
             ? 'correct'
@@ -543,22 +733,46 @@ export function gradingRoutes(ctx: Context) {
               : 'partial');
       const status =
         v.status ??
-        (v.score === undefined && v.verdict === undefined
+        (!scoreChangedByInput && v.verdict === undefined
           ? live.status
           : verdict === 'review'
             ? 'needs_review'
             : 'ok');
       if (status === 'ok' && (score === null || verdict === 'review'))
         bad('请先给出有效得分与明确判定后再确认');
+
+      // 严格以最终 verdict 为准：正确题一律清空错因标签（即便是显式随请求传入）
+      const nextErrorTag =
+        verdict === 'correct' ? null : v.errorTag !== undefined ? v.errorTag : live.errorTag;
+
+      const pageNorm =
+        v.pages !== undefined
+          ? normalizeResultPages(live.page, v.pages, sub.pageCount, live.anchorY)
+          : {
+              page: live.page,
+              pages: live.pages,
+              anchorY: live.anchorY,
+            };
+
+      const nextStudentSteps = v.studentSteps !== undefined ? v.studentSteps : live.studentSteps;
+      const { stepScoreUpdate: _ignoredUpdate, expectedUpdatedAt: _ignoredVersion, ...patchFields } = v;
+
       const row = await tx.put('questionResults', {
         ...live,
-        ...v,
+        ...patchFields,
+        page: pageNorm.page,
+        pages: pageNorm.pages,
+        anchorY: pageNorm.anchorY,
+        studentSteps: nextStudentSteps,
+        stepScores: nextStepScores,
+        stepScoresOverridden,
+        errorTag: nextErrorTag,
         score,
         verdict,
         status,
         teacherOverridden: true,
         wrongExcerptLatex: verdict === 'correct' ? null : live.wrongExcerptLatex,
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
       await syncMistake(
         tx,
@@ -567,8 +781,8 @@ export function gradingRoutes(ctx: Context) {
         row.paperQuestionId ? await tx.get('paperQuestions', row.paperQuestionId) : undefined,
       );
       const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
-      const { oldExportKey } = await recompute(tx, sub);
-      return { row, oldExportKey, previousResult, previousMistake, afterMistake };
+      const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+      return { row, oldExportKey, oldExportDetailedKey, previousResult, previousMistake, afterMistake };
     });
     const undoToken = randomUUID();
     saveUndoSnapshot({
@@ -576,19 +790,15 @@ export function gradingRoutes(ctx: Context) {
       ownerId: a.id,
       batchId: b.id,
       resultId: saved.row.id,
-      expectedUpdatedAt: saved.row.updatedAt,
-      expectedScore: saved.row.score,
-      expectedVerdict: saved.row.verdict,
-      expectedStatus: saved.row.status,
-      expectedComment: saved.row.comment,
+      expectedResultDigest: resultVersionDigest(saved.row),
       expectedMistakeId: saved.afterMistake?.id ?? null,
-      expectedMistakeSnapshot: saved.afterMistake ? JSON.stringify(saved.afterMistake) : null,
+      expectedMistakeDigest: saved.afterMistake ? sha256Json(saved.afterMistake) : null,
       previousResult: saved.previousResult,
       previousMistake: saved.previousMistake,
       expiresAt: Date.now() + UNDO_TTL_MS,
     });
     await workflow.resultEvent(b.id, saved.row);
-    if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
+    await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
     return reply.header('X-Undo-Token', undoToken).send(saved.row);
   });
   app.post(
@@ -611,13 +821,9 @@ export function gradingRoutes(ctx: Context) {
         const sub = exists(await tx.lock('submissions', r.submissionId)),
           live = exists(await tx.lock('questionResults', r.id));
         requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中，暂不可撤销');
-        // 严格校验题目结果版本与关联错题状态，绝不覆盖后续改判或错题本订正
+        // 严格通过摘要校验题目结果版本与关联错题状态，绝不覆盖后续改判或错题本订正
         requireState(
-          live.updatedAt === snap.expectedUpdatedAt &&
-            live.score === snap.expectedScore &&
-            live.verdict === snap.expectedVerdict &&
-            live.status === snap.expectedStatus &&
-            live.comment === snap.expectedComment,
+          resultVersionDigest(live) === snap.expectedResultDigest,
           '该题之后已有新修改，不能撤销较早的操作',
         );
         const currentMistakes = await tx.list('mistakes', { questionResultId: live.id });
@@ -625,20 +831,19 @@ export function gradingRoutes(ctx: Context) {
           requireState(currentMistakes.length === 0, '关联错题之后已有新变化，不能撤销该次改判');
         } else {
           const lockedMistake = await tx.lock('mistakes', snap.expectedMistakeId);
-          // 完整序列化比对错题全部字段，即使时钟在同一毫秒内新增订正/变式/改状态也必然 409 拒绝覆盖
           requireState(
             Boolean(
               lockedMistake &&
                 currentMistakes.length === 1 &&
                 lockedMistake.id === snap.expectedMistakeId &&
-                JSON.stringify(lockedMistake) === snap.expectedMistakeSnapshot,
+                sha256Json(lockedMistake) === snap.expectedMistakeDigest,
             ),
             '关联错题之后已有新订正或编辑，不能撤销该次改判',
           );
         }
         const restoredRow = await tx.put('questionResults', {
           ...snap.previousResult,
-          updatedAt: now(),
+          updatedAt: nextUpdatedAt(live.updatedAt),
         });
         if (snap.previousMistake) {
           const pqExists = snap.previousMistake.paperQuestionId
@@ -655,12 +860,12 @@ export function gradingRoutes(ctx: Context) {
         } else {
           for (const cm of currentMistakes) await tx.remove('mistakes', cm.id);
         }
-        const { oldExportKey } = await recompute(tx, sub);
-        return { row: restoredRow, oldExportKey };
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { row: restoredRow, oldExportKey, oldExportDetailedKey };
       });
-      undoSnapshots.delete(req.body.token);
+      deleteUndoKey(req.body.token);
       await workflow.resultEvent(b.id, restored.row);
-      if (restored.oldExportKey) await storage.delete(restored.oldExportKey).catch(() => {});
+      await deleteExportKeys(restored.oldExportKey, restored.oldExportDetailedKey);
       return restored.row;
     },
   );
@@ -695,7 +900,7 @@ export function gradingRoutes(ctx: Context) {
         ...live,
         status: 'regrading',
         regradeOptions: nextRegradeOptions,
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
     });
     invalidateUndoForResult(r.id);
@@ -738,19 +943,28 @@ export function gradingRoutes(ctx: Context) {
                 : 'partial');
         const status = autoRegrade ? 'regrading' : verdict === 'review' ? 'needs_review' : 'ok';
         const autoRegradeRequestId = autoRegrade ? randomUUID() : undefined;
+        if (sub.pageCount > 0 && req.body.page > sub.pageCount) {
+          bad(`补录页码(${req.body.page})超出原卷总页数(${sub.pageCount})`);
+        }
+        const validatedPage = req.body.page;
         const row = await tx.put('questionResults', {
           id: randomUUID(),
           submissionId: sub.id,
           paperQuestionId: matchedQ?.id ?? null,
           orderIndex: rows.length,
           questionNo: req.body.questionNo,
-          page: Math.min(Math.max(1, sub.pageCount || 1), req.body.page),
+          page: validatedPage,
+          pages: [validatedPage],
           anchorY: req.body.anchorY ?? null,
           verdict,
           score,
           maxScore: req.body.maxScore,
           status,
           studentAnswerLatex: req.body.studentAnswerLatex ?? '',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
           comment: req.body.comment ?? (autoRegrade ? '教师补录漏题，等待 AI 定向批改' : ''),
           wrongExcerptLatex: null,
           teacherOverridden: !autoRegrade,
@@ -759,8 +973,8 @@ export function gradingRoutes(ctx: Context) {
           updatedAt: now(),
         });
         await syncMistake(tx, b.ownerId, row, matchedQ);
-        const { oldExportKey } = await recompute(tx, sub);
-        return { row, oldExportKey, requestId: autoRegradeRequestId };
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { row, oldExportKey, oldExportDetailedKey, requestId: autoRegradeRequestId };
       });
       await workflow.resultEvent(b.id, saved.row);
       try {
@@ -772,7 +986,7 @@ export function gradingRoutes(ctx: Context) {
           });
         }
       } finally {
-        if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
+        await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
       }
       return reply.code(201).send(saved.row);
     },
@@ -799,12 +1013,19 @@ export function gradingRoutes(ctx: Context) {
           if (otherNos.has(norm) || seen.has(norm)) bad(`拆出题号「${p.questionNo}」与现有题号重复`);
           seen.add(norm);
           if (p.score != null && p.score > p.maxScore) bad(`题号「${p.questionNo}」得分不得大于满分`);
+          if (p.page !== undefined && sub.pageCount > 0 && p.page > sub.pageCount) {
+            bad(`题号「${p.questionNo}」页码(${p.page})超出原卷总页数(${sub.pageCount})`);
+          }
         }
         const idx = all.findIndex((x) => x.id === live.id);
         const shift = req.body.parts.length - 1;
         // 先为原后续题目腾出 orderIndex 空间
         for (let i = all.length - 1; i > idx; i--) {
-          await tx.put('questionResults', { ...all[i], orderIndex: all[i].orderIndex + shift, updatedAt: now() });
+          await tx.put('questionResults', {
+            ...all[i],
+            orderIndex: all[i].orderIndex + shift,
+            updatedAt: nextUpdatedAt(all[i].updatedAt),
+          });
         }
         const createdRows = [];
         for (let i = 0; i < req.body.parts.length; i++) {
@@ -827,31 +1048,56 @@ export function gradingRoutes(ctx: Context) {
                     : 'partial');
           const status = autoRegrade ? 'regrading' : verdict === 'review' || score === null ? 'needs_review' : 'ok';
           const partRequestId = autoRegrade ? randomUUID() : undefined;
+          const sourceUnlocated = isUnlocatedMissedResult(live);
+          const inheritedNorm = sourceUnlocated
+            ? null
+            : normalizeResultPages(
+                live.page,
+                live.pages.length ? live.pages : [live.page],
+                sub.pageCount,
+                live.anchorY,
+              );
+          const partPage = part.page !== undefined ? part.page : (inheritedNorm?.page ?? live.page);
+          const partPages =
+            part.page !== undefined ? [part.page] : inheritedNorm ? inheritedNorm.pages : [];
+          const partAnchorY =
+            part.anchorY !== undefined
+              ? part.anchorY
+              : part.page !== undefined
+                ? part.page === live.page
+                  ? live.anchorY
+                  : null
+                : (inheritedNorm?.anchorY ?? null);
           const row = await tx.put('questionResults', {
             id: isFirst ? live.id : randomUUID(),
             submissionId: sub.id,
             paperQuestionId: matchedQ?.id ?? null,
             orderIndex: idx + i,
             questionNo: part.questionNo,
-            page: part.page ?? live.page,
-            anchorY: part.anchorY !== undefined ? part.anchorY : live.anchorY,
+            page: partPage,
+            pages: partPages,
+            anchorY: partAnchorY,
             verdict,
             score,
             maxScore: part.maxScore,
             status,
             studentAnswerLatex: part.studentAnswerLatex ?? (isFirst ? live.studentAnswerLatex : ''),
+            studentSteps: isFirst ? live.studentSteps : [],
+            stepScores: [],
+            stepScoresOverridden: false,
+            errorTag: isFirst && verdict !== 'correct' ? live.errorTag : null,
             comment: part.comment ?? (isFirst ? live.comment : ''),
             wrongExcerptLatex: isFirst ? live.wrongExcerptLatex : null,
             teacherOverridden: !autoRegrade,
             aiMeta: isFirst ? live.aiMeta : null,
             regradeOptions: partRequestId ? { requestId: partRequestId } : null,
-            updatedAt: now(),
+            updatedAt: isFirst ? nextUpdatedAt(live.updatedAt) : now(),
           });
           await syncMistake(tx, b.ownerId, row, matchedQ);
           createdRows.push(row);
         }
-        const { oldExportKey } = await recompute(tx, sub);
-        return { rows: createdRows, oldExportKey };
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { rows: createdRows, oldExportKey, oldExportDetailedKey };
       });
       invalidateUndoForResult(target.id);
       for (const r of saved.rows) await workflow.resultEvent(b.id, r);
@@ -871,12 +1117,12 @@ export function gradingRoutes(ctx: Context) {
                 .failRegrade(saved.rows[j].id, saved.rows[j].regradeOptions?.requestId ?? null)
                 .catch(() => {});
             }
-            if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
+            await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
             throw err;
           }
         }
       }
-      if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
+      await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
       return saved.rows;
     },
   );
@@ -915,6 +1161,37 @@ export function gradingRoutes(ctx: Context) {
           bad(`合并后的题号「${targetNo}」与现有题目冲突`);
         }
         const [first, ...rest] = picked;
+        const locatedSources = picked.filter((r) => !isUnlocatedMissedResult(r));
+        const mergedPageNorm =
+          locatedSources.length === 0
+            ? { page: first.page, pages: [] as number[], anchorY: null }
+            : normalizeResultPages(
+                locatedSources[0].page,
+                locatedSources.flatMap((r) => (r.pages.length ? r.pages : [r.page])),
+                sub.pageCount,
+                locatedSources[0].anchorY,
+              );
+        const mergedStudentSteps = picked.flatMap((r) => r.studentSteps);
+        if (mergedStudentSteps.length > 60) {
+          bad(`合并后学生手写步骤总数（${mergedStudentSteps.length}）超过上限 60 条，请先精简后再合并`);
+        }
+        const mergedStepsChars = mergedStudentSteps.reduce((sum, s) => sum + s.length, 0);
+        if (mergedStepsChars > STUDENT_STEPS_MAX_TOTAL_CHARS) {
+          bad(
+            `合并后学生手写步骤总字数（${mergedStepsChars}）超过上限 ${STUDENT_STEPS_MAX_TOTAL_CHARS} 字，请先精简后再合并`,
+          );
+        }
+        const mergedStepScores = picked.flatMap((r) => r.stepScores);
+        if (mergedStepScores.length > 30) {
+          bad(`合并后过程分采分点总数（${mergedStepScores.length}）超过上限 30 条，请先精简后再合并`);
+        }
+        const allocatedStepIds = allocateUniqueIds(mergedStepScores.map((step) => step.stepId));
+        const normalizedMergedStepScores = mergedStepScores.map((step, idx) => ({
+          ...step,
+          stepId: allocatedStepIds[idx],
+        }));
+        const mergedStepScoreSum =
+          Math.round(normalizedMergedStepScores.reduce((sum, s) => sum + s.score, 0) * 100) / 100;
         const maxScore = req.body.maxScore ?? picked.reduce((s, r) => s + r.maxScore, 0);
         const scoreSum = picked.every((r) => r.score !== null)
           ? Math.min(maxScore, picked.reduce((s, r) => s + (r.score ?? 0), 0))
@@ -928,7 +1205,7 @@ export function gradingRoutes(ctx: Context) {
                 ? 'wrong'
                 : 'partial';
         const status = verdict === 'review' ? 'needs_review' : 'ok';
-        // 清理多余题的自动错题并删除多余记录
+        // 清理多余题的自动错题并删除多余记录（仅在全部容量校验通过后才删除源题）
         for (const r of rest) {
           for (const m of await tx.list('mistakes', { questionResultId: r.id })) await tx.remove('mistakes', m.id);
           await tx.remove('questionResults', r.id);
@@ -939,6 +1216,9 @@ export function gradingRoutes(ctx: Context) {
           ...first,
           questionNo: targetNo,
           paperQuestionId: matchedQ?.id ?? first.paperQuestionId,
+          page: mergedPageNorm.page,
+          pages: mergedPageNorm.pages,
+          anchorY: mergedPageNorm.anchorY,
           maxScore,
           score: scoreSum,
           verdict,
@@ -947,26 +1227,37 @@ export function gradingRoutes(ctx: Context) {
             .map((r) => r.studentAnswerLatex)
             .filter(Boolean)
             .join('\n'),
+          studentSteps: mergedStudentSteps,
+          stepScores: normalizedMergedStepScores,
+          stepScoresOverridden:
+            normalizedMergedStepScores.length > 0 &&
+            (picked.some((r) => r.stepScoresOverridden) ||
+              picked.some((r) => r.stepScores.length === 0 && (r.score === null || r.score > 0 || r.maxScore > 0)) ||
+              scoreSum === null ||
+              Math.abs(scoreSum - mergedStepScoreSum) > 0.01),
+          errorTag: verdict === 'correct' ? null : (picked.find((r) => r.errorTag)?.errorTag ?? null),
           comment: picked
             .map((r) => r.comment)
             .filter(Boolean)
             .join('；'),
           wrongExcerptLatex: picked.map((r) => r.wrongExcerptLatex).filter(Boolean).join('\n') || null,
           teacherOverridden: true,
-          updatedAt: now(),
+          updatedAt: nextUpdatedAt(first.updatedAt),
         });
         await syncMistake(tx, b.ownerId, merged, matchedQ);
         // 重新紧凑编号 orderIndex
         const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
         for (const [idx, row] of remaining.entries()) {
-          if (row.orderIndex !== idx) await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: now() });
+          if (row.orderIndex !== idx) {
+            await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: nextUpdatedAt(row.updatedAt) });
+          }
         }
-        const { oldExportKey } = await recompute(tx, sub);
-        return { row: merged, oldExportKey };
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { row: merged, oldExportKey, oldExportDetailedKey };
       });
       for (const rid of uniqueIds) invalidateUndoForResult(rid);
       await workflow.resultEvent(b.id, saved.row);
-      if (saved.oldExportKey) await storage.delete(saved.oldExportKey).catch(() => {});
+      await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
       return saved.row;
     },
   );
@@ -982,13 +1273,15 @@ export function gradingRoutes(ctx: Context) {
       await tx.remove('questionResults', live.id);
       const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
       for (const [idx, row] of remaining.entries()) {
-        if (row.orderIndex !== idx) await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: now() });
+        if (row.orderIndex !== idx) {
+          await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: nextUpdatedAt(row.updatedAt) });
+        }
       }
-      const { oldExportKey } = await recompute(tx, sub);
-      return { oldExportKey };
+      const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+      return { oldExportKey, oldExportDetailedKey };
     });
     invalidateUndoForResult(target.id);
-    if (cleaned.oldExportKey) await storage.delete(cleaned.oldExportKey).catch(() => {});
+    await deleteExportKeys(cleaned.oldExportKey, cleaned.oldExportDetailedKey);
     return reply.code(204).send();
   });
 }

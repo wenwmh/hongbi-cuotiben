@@ -10,6 +10,7 @@ import {
   extractPaper,
   getBuiltinPromptTemplate,
   gradeWindows,
+  isUnlocatedMissedResult,
   modelClient,
   paperTex,
   reconcileGrades,
@@ -29,7 +30,7 @@ import type {
 } from '@hongbi/pi-grader';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type { Batch, Paper, ProgressEvent, PromptScope, QuestionResult, Submission } from '@hongbi/schema';
-import { byOrder, now, questionMap, recompute, syncMistake } from './results.js';
+import { byOrder, nextUpdatedAt, now, questionMap, recompute, syncMistake } from './results.js';
 import type { ModelPurpose } from './runtime.js';
 import { indexVector } from './vectors.js';
 
@@ -56,6 +57,7 @@ export const channel = (e: ProgressEvent) =>
 const REFERENCE_FULL_MAX_PAGES = 4;
 const REFERENCE_FULL_MAX_BYTES = 16_000_000;
 const REGRADE_WINDOW_FULL_BUDGET_BYTES = 16_000_000;
+const REGRADE_WINDOW_HARD_MAX_BYTES = 20_000_000;
 const REGRADE_TOTAL_FULL_BUDGET_BYTES = 48_000_000;
 
 function isMissingAssetError(err: unknown): boolean {
@@ -442,8 +444,9 @@ export class Workflow {
             submissionId: id,
             paperQuestionId: q?.id ?? null,
             orderIndex,
+            stepScoresOverridden: false,
             regradeOptions: null,
-            updatedAt: now(),
+            updatedAt: nextUpdatedAt(old?.updatedAt),
           });
           await syncMistake(tx, b.ownerId, result, q);
         }
@@ -461,6 +464,7 @@ export class Workflow {
     if (saved) {
       await this.subEvent(saved.submission);
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
+      if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
     }
   }
   private async regrade(job: Extract<Job, { type: 'regrade_question' }>) {
@@ -479,9 +483,12 @@ export class Workflow {
     const s = await db.get('submissions', row.submissionId),
       b = s && (await db.get('batches', s.batchId));
     if (!s || !b) return;
-    let saved: { result: QuestionResult; oldExportKey: string | null } | undefined;
+    let saved:
+      | { result: QuestionResult; oldExportKey: string | null; oldExportDetailedKey: string | null }
+      | undefined;
     try {
-      const pageKnown = row.aiMeta !== null;
+      // 页码定位与 AI 用量元数据分离：未定位漏题（pages=[] 或 0005 历史回填漏题占位行）走全卷滑窗扫描，其余已知定位走局部跨页重批
+      const pageKnown = !isUnlocatedMissedResult(row);
       // 以数据库持久化的当前轮次参数为权威；仅在未持久化 regradeOptions 时兼容直接传参的单测调用
       const effectiveInstructions =
         persistedOpts !== undefined ? persistedOpts.instructions : job.instructions;
@@ -521,6 +528,9 @@ export class Workflow {
               if (!isMissingAssetError(err)) throw err;
             }
           }
+          if (windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) {
+            throw new Error('单题重批单次加载原卷图片超出 20MB 安全上限，已转人工复核');
+          }
           windowBytes += buf.length;
           cumulativeBytes += buf.length;
           loaded.push({ page: n, data: buf.toString('base64') });
@@ -536,6 +546,7 @@ export class Workflow {
         {
           questionNo: row.questionNo,
           page: row.page,
+          pages: row.pages,
           pageKnown,
           pageCount: s.pageCount,
           expectedMaxScore: row.maxScore,
@@ -568,13 +579,14 @@ export class Workflow {
           ...checkStandard(graded, constraint),
           questionNo: live.questionNo,
           paperQuestionId: q?.id ?? null,
+          stepScoresOverridden: false,
           teacherOverridden: false,
           regradeOptions: null,
-          updatedAt: now(),
+          updatedAt: nextUpdatedAt(live.updatedAt),
         });
         await syncMistake(tx, b.ownerId, result, q);
-        const { oldExportKey } = await recompute(tx, sub);
-        return { result, oldExportKey };
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { result, oldExportKey, oldExportDetailedKey };
       });
     } catch (e) {
       await this.failRegrade(id, activeRequestId);
@@ -583,6 +595,7 @@ export class Workflow {
     if (saved) {
       await this.resultEvent(b.id, saved.result);
       if (saved.oldExportKey) await storage.delete(saved.oldExportKey);
+      if (saved.oldExportDetailedKey) await storage.delete(saved.oldExportDetailedKey);
     }
   }
   async failRegrade(id: string, expectedRequestId: string | null = null) {
@@ -600,14 +613,15 @@ export class Workflow {
         ...live,
         status: 'needs_review',
         regradeOptions: null,
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
-      const { oldExportKey } = await recompute(tx, s);
-      return { batchId: s.batchId, result, oldExportKey };
+      const { oldExportKey, oldExportDetailedKey } = await recompute(tx, s);
+      return { batchId: s.batchId, result, oldExportKey, oldExportDetailedKey };
     });
     if (saved) {
       await this.resultEvent(saved.batchId, saved.result);
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
+      if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
     }
   }
   private async extract(id: string) {

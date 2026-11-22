@@ -173,13 +173,13 @@ ALTER TABLE submissions
   - `stepScoreItem = z.strictObject({ stepId: id.optional(), step: safeText(400).min(1), score, maxScore: score, note: safeText(1000).default('') }).refine((v) => v.score <= v.maxScore, '步骤得分不得大于步骤满分')`
   - `paperQuestion` / `questionInput` / `questionFields` 扩展 `rubric: z.array(rubricItem).max(30).default([])`；
   - `questionResult` 扩展：
-    - `pages: z.array(page).max(40).default([])`（去重升序并始终包含 `page`）
-    - `studentSteps: z.array(safeLatex).max(60).default([])`
-    - `stepScores: z.array(stepScoreItem).max(30).default([])`
+    - `pages: z.array(page).max(40).default([])`（去重升序并始终包含 `page`；主锚点页变化时同步清空旧 `anchorY`）
+    - `studentSteps: z.array(safeText(4000)).max(60).default([])`（逐题合计不超过 24,000 字）
+    - `stepScores: z.array(stepScoreItem).max(30).default([])`（非空 `stepId` 唯一；Rubric `id` 亦全局唯一，步骤描述 trim 后非空）
     - `stepScoresOverridden: z.boolean().default(false)`
     - `errorTag: errorTag.nullable().default(null)`
   - `submission` 扩展 `exportDetailedKey: z.string().nullable().default(null)`；
-  - `resultPatch` 扩展可选 `stepScores`、`errorTag`、`pages`、`studentSteps`；
+  - `resultPatch` 扩展可选 `stepScores`、`stepScoreUpdate`（锁内单步原子更新）、`expectedUpdatedAt`（整组分配乐观锁版本校验）、`errorTag`、`pages`、`studentSteps`；
   - `stepChainInput` / `stepChainOutput` 及 `toolInputs.verify_step_chain` 注册至工具定义。
 
 ### 3.2 `verify_step_chain` 步骤链 SymPy 验算（`services/py-tools` + `grading-core` + `grading-mcp`）
@@ -189,7 +189,7 @@ ALTER TABLE submissions
   - 逐相邻步 `(steps[i], steps[i + 1])` 校验等价性：
     - 若两步均为普通表达式（不含 `=`），直接复用现有 `equivalence()` 严格定义域与等价性校验；
     - 若两步均为单等式 `L = R`（不含 `<=`/`>=`/`!=`），在同定义域约束下对比解集（单变量通过 `solveset` 与定义域交集判对称差，多变量检查是否存在非零常数倍数关系并执行反例采样）；若一方是等式另一方是普通表达式则返回 `equivalent: null` 不误报；
-  - 输出 `{ all_equivalent: boolean | null, first_error_index: number | null, transitions: [{ from_index, to_index, equivalent, counterexample?, error? }], error? }`（`first_error_index` 为首个不等价转移的 `to_index`，即 1-based 步骤下标）；
+  - 输出 `{ all_equivalent: boolean | null, first_error_index: number | null, transitions: [{ from_index, to_index, equivalent, counterexample?, error? }], error? }`（`from_index` / `to_index` 为数组零基下标；`first_error_index` 为首个错误**目标步骤的 1-based 下标**，即 `to_index + 1`）；
 - `services/py-tools/app.py` 暴露 `POST /math/step-chain`；
 - `packages/grading-core/src/py.ts` 新增 `PyToolsClient.stepChain()`；
 - `packages/grading-mcp/src/index.ts` 注册第 4 个无状态工具 `verify_step_chain`（自动接入 Pi Agent 与 MCP Server）。
@@ -203,7 +203,9 @@ ALTER TABLE submissions
   - 在 `submit_result` 的 Zod 校验阶段：若某题返回非空 `step_scores` 且 `score !== null`，每步满足 `0 <= s.score <= s.maxScore` 且 `|sum(step_scores.score) - score| <= 0.01`，否则抛出明确中文校验错误让模型当场自纠；
   - 进入后处理 `checkStandard` 时，若总分与标准满分冲突降级为 `needs_review`，`pages` 过滤夹紧至合法页并去重升序包含 `page`（若模型标注越界页则标 `needs_review`）；`verdict === 'correct'` 时清空 `errorTag = null`。
 - **跨页单题重批（`Workflow.regrade`）**：
-  - 已知页重批取 `row.pages`（含 `row.page`）最小/最大页区间 `[min - 1 .. max + 1]`（夹紧至 `1..pageCount`）加载高清单页，确保跨页大题重批不再丢半页。
+  - 已知页重批只围绕每个目标页扩展局部邻页 `[p - 1, p, p + 1]`（夹紧至 `1..pageCount`），不展开相距遥远页之间的整卷；超过 6 页时按高清滑窗分批，单次调用原图载荷硬限 20MB，即使降级 preview 后仍超限也必须中止并转 `needs_review`，绝不 OOM。
+  - 多窗出现同题时合并完整 `pages` 证据，不把两窗得分相加；后窗出现新续页或判分分歧时保留更完整结果并标 `needs_review`。
+- **AI 与标准 Rubric 的一致性**：有标准采分点时，模型必须逐项提交（未得分填 `score: 0`），覆盖、唯一性与每步满分均在 `submit_result` 校验阶段核对；后处理发现标准已变化则保留证据并标 `needs_review`。
 - **一键固化采分点（`promoteBatchPaper`）**：
   - 从已完成答卷固化为标准卷时，若源题带有 `stepScores`，自动反推生成标准卷 `paper_questions.rubric`（按 `{ id, step, points: s.maxScore, rule: '' }`）。
 - **双模式红笔批注 PDF 缓存（`exportKey` + `exportDetailedKey`）**：
@@ -216,7 +218,8 @@ ALTER TABLE submissions
 
 - `PATCH /paper-questions/:qid` & `POST /papers/:id/questions`：支持读写 `rubric`。
 - `PATCH /results/:resultId`（**守住「AI 严谨，人类极简」**）：
-  - 仅传 `stepScores`（未传 `score`）：校验每步 `0 <= s.score <= s.maxScore`，自动汇总 `score = round2(sum(stepScores))`（若超 `live.maxScore` 返回 400），置 `stepScoresOverridden = false` 并自动推导 `verdict` / `status`；
+  - 单步原子更新 `stepScoreUpdate: { stepId?, step?, score }`：在题目行锁内基于最新 `stepScores` 仅更新目标采分点并重算总分（双标签页修改不同采分点互不覆盖）；
+  - 仅传整组 `stepScores`（未传 `score`）：支持可选 `expectedUpdatedAt` 乐观锁（过期返回 409），校验每步 `0 <= s.score <= s.maxScore`，自动汇总 `score = round2(sum(stepScores))`（若超 `live.maxScore` 返回 400），置 `stepScoresOverridden = false` 并自动推导 `verdict` / `status`；
   - 直接手改 `score`（未传 `stepScores`）：**立即放行保存，绝不阻断老师**；若原题有 `stepScores.length > 0` 则自动置 `stepScoresOverridden = true`；
   - 同时传 `score` 与 `stepScores`：同样放行，按 `|score - sum| > 0.01` 自动设置 `stepScoresOverridden`；
   - 同步更新 `UndoSnapshot` 与 `POST /results/:resultId/undo`，精确比对并完整恢复 `stepScores`、`stepScoresOverridden`、`errorTag`、`pages`、`studentSteps`。
@@ -229,10 +232,19 @@ ALTER TABLE submissions
 - **双栏秒改核对台（`SubmissionGradePage.tsx`）**：
   - 跨页题显示可点击页码胶囊（如 `P3`、`P4`），点击直接让左侧 `PageViewer` 跳至对应页；
   - 可折叠「AI 抄录手写步骤（`studentSteps`）」区；
-  - 可交互「过程分采分点（`stepScores`）」得分条（单步快捷满分/0分或输入步骤分即刻保存并重算总分；若老师手改总分则显示温和「已由人工总分覆盖」徽标）；
-  - 轻量错因标签（Radix `Select`）；
-  - 导出 PDF 下拉菜单提供「红笔批注 PDF（简洁版）」与「讲评批注 PDF（附扣分理由）」。
+  - 可交互「过程分采分点（`stepScores`）」得分条（单步快捷满分/0分或输入步骤分即刻保存并重算总分；PATCH 响应立即合入详情缓存，迟到的后台 GET 不得回滚连点修改；若老师手改总分则显示温和「已由人工总分覆盖」徽标）；
+  - 原题有 Rubric 但当前无步骤分时，进入明确的「待分配」草稿模式：仅满分正确题可预填满分，其余题不擅自将未编辑步骤按 0 分提交；显示当前总分、拟保存总分与原题满分不一致提示，全部步骤明确分配后一次保存；
+  - 步骤草稿按稳定 `stepId`（或步骤文本）追踪，后台刷新改变结构时重置未提交草稿并提示冲突；
+  - 轻量错因标签（Radix `Select`，最终 `verdict === 'correct'` 时隐藏并由后端强制清空）；
+  - 导出 PDF 下拉菜单提供「红笔批注 PDF（简洁版）」与「讲评批注 PDF（附扣分理由）」；切换 `submissionId` 时中止在途预览、释放旧 Blob URL 并关闭抽屉。
 - **批次详情页（`BatchDetailPage.tsx`）**：全班共性题情统计区新增「高频错因标签分布」与解答题「高频失分采分点」展示；ZIP 导出菜单同步提供简洁版与讲评版。
+
+### 3.6 审查收口的安全与容量硬约束
+
+- `0005` 迁移必须幂等回填历史 `question_results.pages = [page]`；拆题不得写越界页（未显式指定页时继承源题跨页或保持未定位 `[]`），合题在删除源题前校验页数、步骤数、步骤分与总字符容量，超限明确 400，绝不静默截断，且保留源题人工覆盖标记与全未知空页语义。
+- 人工改判 Undo 快照以 SHA-256 摘要校验题目与错题版本，缓存同时受条数与 8MB 总字节约束；`stepScoresOverridden = true` 的结果不得反推固化标准卷 Rubric。
+- PDF 导出批注按 Unicode 码点安全截断（自动替换孤立 UTF-16 代理项并按码点切片防劈开代理对），严格区分「同版本并发导出」与「导出期间答卷已修改」（含缓存命中读取期间并发改分复核）：后者删除临时文件并返回 409，不返回旧 PDF；删除答卷/批次在事务锁内取得最终缓存键，提交后清理，发布异常亦清理临时孤儿文件。
+- `/math/*` 在 JSON 解析前执行 64KiB 请求体与并发/排队预算，拒绝未知字段，422 不回显学生原始公式；LaTeX 与 AST 双路径统一保护已声明多字符变量并从原始字面量构造精确 `Rational`；父子进程采用一致 UTF-8 字节帧，worker 维持 3s CPU、128MB 内存与 AST 白名单隔离。
 
 ---
 

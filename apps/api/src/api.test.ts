@@ -1773,3 +1773,796 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   // 顺便确认 admin request 仍可正常执行
   expect((await request('GET', '/health')).statusCode).toBe(200);
 });
+
+it('PR #3B: rubric CRUD, stepScores auto-sum vs non-blocking manual score override, undo fidelity, compact/detailed dual PDF caches, and stats aggregation', async () => {
+  const { db, request, at, storage, py } = f;
+
+  // 1. 试卷题目读写 rubric
+  const paper = (await request('POST', '/papers', { title: '函数压轴卷', sourceFiles: [file] })).json();
+  await db.put('papers', { ...paper, status: 'done' });
+  const createdQ = await request('POST', `/papers/${paper.id}/questions`, {
+    no: '19',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '求函数最值',
+    rubric: [
+      { id: 'r-1', step: '求导并令导数为零', points: 3, rule: '导数正确即可' },
+      { id: 'r-2', step: '列表判断单调性并得出最值', points: 3, rule: '' },
+    ],
+  });
+  expect(createdQ.statusCode).toBe(201);
+  expect(createdQ.json().rubric).toHaveLength(2);
+
+  const patchedQ = await request('PATCH', `/paper-questions/${createdQ.json().id}`, {
+    rubric: [
+      { id: 'r-1', step: '求导', points: 2, rule: '' },
+      { id: 'r-2', step: '求极值', points: 4, rule: '需交代定义域' },
+    ],
+  });
+  expect(patchedQ.statusCode).toBe(200);
+  expect(patchedQ.json().rubric[1]).toMatchObject({ id: 'r-2', points: 4, rule: '需交代定义域' });
+
+  // 非法 rubric（负分）被拦截
+  expect(
+    (
+      await request('PATCH', `/paper-questions/${createdQ.json().id}`, {
+        rubric: [{ id: 'r-1', step: '求导', points: -1, rule: '' }],
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  // 2. 准备批次与 2 份已完成答卷
+  const batch = (await request('POST', '/batches', { title: '过程分批改', paperId: paper.id })).json();
+  const sub1 = (await request('POST', `/batches/${batch.id}/submissions`, { label: '张三', files: [file] })).json();
+  const sub2 = (await request('POST', `/batches/${batch.id}/submissions`, { label: '李四', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', sub1.id))!, status: 'done', pageCount: 3 });
+  await db.put('submissions', { ...(await db.get('submissions', sub2.id))!, status: 'done', pageCount: 3 });
+
+  const r1 = await db.put('questionResults', {
+    id: 'qr-3b-1',
+    submissionId: sub1.id,
+    paperQuestionId: createdQ.json().id,
+    orderIndex: 0,
+    questionNo: '19',
+    page: 1,
+    pages: [1, 2],
+    verdict: 'partial',
+    score: 2,
+    maxScore: 6,
+    status: 'needs_review',
+    studentAnswerLatex: 'x=1',
+    studentSteps: ['f(x)=x^2-2x', "f'(x)=2x-2", 'x=2'],
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 2, maxScore: 2, note: '求导正确' },
+      { stepId: 'r-2', step: '求极值', score: 0, maxScore: 4, note: '解方程算错' },
+    ],
+    stepScoresOverridden: false,
+    errorTag: 'calculation',
+    comment: '第二步解方程出错。建议复算。',
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    id: 'qr-3b-2',
+    submissionId: sub2.id,
+    paperQuestionId: createdQ.json().id,
+    orderIndex: 0,
+    questionNo: '19',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 4,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: 'x=1',
+    studentSteps: ['f(x)=x^2-2x', "f'(x)=2x-2", 'x=1'],
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 2, maxScore: 2, note: '' },
+      { stepId: 'r-2', step: '求极值', score: 2, maxScore: 4, note: '漏交代定义域' },
+    ],
+    stepScoresOverridden: false,
+    errorTag: 'case_miss',
+    comment: '漏写定义域',
+    updatedAt: at,
+  });
+
+  // 3. 仅传 stepScores（未传 score）：自动汇总总分、置 stepScoresOverridden=false
+  const stepSumOver = await request('PATCH', `/results/${r1.id}`, {
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 3, maxScore: 3, note: '' },
+      { stepId: 'r-2', step: '求极值', score: 4, maxScore: 4, note: '' },
+    ],
+  });
+  expect(stepSumOver.statusCode).toBe(400);
+
+  const stepPatch = await request('PATCH', `/results/${r1.id}`, {
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 2, maxScore: 2, note: '正确' },
+      { stepId: 'r-2', step: '求极值', score: 3, maxScore: 4, note: '结论略简' },
+    ],
+  });
+  expect(stepPatch.statusCode).toBe(200);
+  expect(stepPatch.json()).toMatchObject({
+    score: 5,
+    verdict: 'partial',
+    status: 'ok',
+    stepScoresOverridden: false,
+    errorTag: 'calculation',
+  });
+  const undoTokenAfterStep = String(stepPatch.headers['x-undo-token'] ?? '');
+  expect(undoTokenAfterStep).toBeTruthy();
+
+  // 4. 直接手改 score（未传 stepScores）：绝不阻断，立即保存并置 stepScoresOverridden=true
+  const manualOverride = await request('PATCH', `/results/${r1.id}`, {
+    score: 4,
+    errorTag: 'concept',
+  });
+  expect(manualOverride.statusCode).toBe(200);
+  expect(manualOverride.json()).toMatchObject({
+    score: 4,
+    verdict: 'partial',
+    status: 'ok',
+    stepScoresOverridden: true,
+    errorTag: 'concept',
+  });
+  const undoTokenAfterManual = String(manualOverride.headers['x-undo-token'] ?? '');
+
+  // 旧 undoToken 在后续修改后必须被 409 拒绝
+  expect((await request('POST', `/results/${r1.id}/undo`, { token: undoTokenAfterStep })).statusCode).toBe(409);
+
+  // 最新 undoToken 完整恢复 stepScores、stepScoresOverridden、errorTag 等全部字段
+  const undone = await request('POST', `/results/${r1.id}/undo`, { token: undoTokenAfterManual });
+  expect(undone.statusCode).toBe(200);
+  expect(undone.json()).toMatchObject({
+    score: 5,
+    stepScoresOverridden: false,
+    errorTag: 'calculation',
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 2, maxScore: 2, note: '正确' },
+      { stepId: 'r-2', step: '求极值', score: 3, maxScore: 4, note: '结论略简' },
+    ],
+  });
+
+  // 同时传 score 与 stepScores：放行并按是否一致设 stepScoresOverridden；改满分且 verdict=correct 自动清空 errorTag
+  const bothPatch = await request('PATCH', `/results/${r1.id}`, {
+    score: 6,
+    stepScores: [
+      { stepId: 'r-1', step: '求导', score: 2, maxScore: 2, note: '' },
+      { stepId: 'r-2', step: '求极值', score: 3, maxScore: 4, note: '' },
+    ],
+  });
+  expect(bothPatch.statusCode).toBe(200);
+  expect(bothPatch.json()).toMatchObject({
+    score: 6,
+    verdict: 'correct',
+    stepScoresOverridden: true,
+    errorTag: null,
+  });
+
+  // 撤销回 5 分 partial，以便测试 detailed PDF 与 stats 聚合
+  const undoBoth = await request('POST', `/results/${r1.id}/undo`, {
+    token: String(bothPatch.headers['x-undo-token'] ?? ''),
+  });
+  expect(undoBoth.statusCode).toBe(200);
+
+  // 5. compact vs detailed 双模式 PDF 独立缓存不串线 + 改分同时清理双缓存
+  const annotateCalls: Array<{ marks: Array<{ text: string }> }> = [];
+  vi.spyOn(py, 'annotate').mockImplementation(async (_buf, _mime, marks) => {
+    annotateCalls.push({ marks: marks.map((m) => ({ text: m.text })) });
+    return Buffer.from(`%PDF-${annotateCalls.length}`);
+  });
+
+  const compact1 = await request('GET', `/submissions/${sub1.id}/export.pdf?mode=compact`);
+  expect(compact1.statusCode).toBe(200);
+  expect(annotateCalls).toHaveLength(1);
+  expect(annotateCalls[0].marks[0].text).toBe('△ 19：5/6');
+
+  const subAfterCompact = (await db.get('submissions', sub1.id))!;
+  expect(subAfterCompact.exportKey).toBeTruthy();
+  expect(subAfterCompact.exportDetailedKey).toBeNull();
+
+  // 第二次请求 compact 命中缓存，不再调 py.annotate
+  const compact2 = await request('GET', `/submissions/${sub1.id}/export.pdf`);
+  expect(compact2.statusCode).toBe(200);
+  expect(compact2.rawPayload).toEqual(compact1.rawPayload);
+  expect(annotateCalls).toHaveLength(1);
+
+  // 请求 detailed 独立生成并写入 exportDetailedKey（附错因标签与失分步骤理由，长度 <= 150）
+  const detailed1 = await request('GET', `/submissions/${sub1.id}/export.pdf?mode=detailed`);
+  expect(detailed1.statusCode).toBe(200);
+  expect(detailed1.rawPayload).not.toEqual(compact1.rawPayload);
+  expect(annotateCalls).toHaveLength(2);
+  expect(annotateCalls[1].marks[0].text).toContain('[计算错误]');
+  expect(annotateCalls[1].marks[0].text).toContain('求极值');
+  expect(annotateCalls[1].marks[0].text).toContain('结论略简');
+  expect(annotateCalls[1].marks[0].text.length).toBeLessThanOrEqual(150);
+
+  const subAfterDetailed = (await db.get('submissions', sub1.id))!;
+  const compactKey = subAfterDetailed.exportKey!;
+  const detailedKey = subAfterDetailed.exportDetailedKey!;
+  expect(compactKey).toBeTruthy();
+  expect(detailedKey).toContain('detailed-');
+  expect(storage.has(compactKey)).toBe(true);
+  expect(storage.has(detailedKey)).toBe(true);
+
+  // ZIP 导出支持 ?mode=detailed 并复用 detailed 缓存
+  const zipRes = await request('GET', `/batches/${batch.id}/export/zip?mode=detailed`);
+  expect(zipRes.statusCode).toBe(200);
+  // sub1 命中缓存，只对 sub2 调用一次 py.annotate
+  expect(annotateCalls).toHaveLength(3);
+  expect(annotateCalls[2].marks[0].text).toContain('[漏讨论/漏解]');
+
+  // 改分同时清理 compact 与 detailed 两个缓存键与存储文件
+  const editToClear = await request('PATCH', `/results/${r1.id}`, { comment: '更新评语清理双缓存' });
+  expect(editToClear.statusCode).toBe(200);
+  expect(await db.get('submissions', sub1.id)).toMatchObject({
+    exportKey: null,
+    exportDetailedKey: null,
+  });
+  expect(storage.has(compactKey)).toBe(false);
+  expect(storage.has(detailedKey)).toBe(false);
+
+  // 6. GET /batches/:id/stats 聚合 errorTagCounts 与 stepStats
+  const statsRes = await request('GET', `/batches/${batch.id}/stats`);
+  expect(statsRes.statusCode).toBe(200);
+  const stats = statsRes.json();
+  expect(stats).toHaveLength(1);
+  expect(stats[0]).toMatchObject({
+    questionNo: '19',
+    count: 2,
+    averageScore: 4.5,
+    maxScore: 6,
+    errorTagCounts: {
+      calculation: 1,
+      case_miss: 1,
+    },
+    stepStats: [
+      { step: '求导', avgScore: 2, maxScore: 2, lossRate: 0, count: 2 },
+      { step: '求极值', avgScore: 2.5, maxScore: 4, lossRate: 0.375, count: 2 },
+    ],
+  });
+
+  // 7. Review 回归：正确题强制清 errorTag（仅改标签 & 同时改满分+标签）、跨页移出主锚点清 anchorY、
+  //    拆题越界页 400、合题超限 400 不丢源题、exportPdf 导出期间并发改分返回 409 且不留孤儿文件
+  const fullWithTag = await request('PATCH', `/results/${r1.id}`, {
+    score: 6,
+    errorTag: 'calculation',
+  });
+  expect(fullWithTag.statusCode).toBe(200);
+  expect(fullWithTag.json()).toMatchObject({ verdict: 'correct', errorTag: null });
+  // 已经 correct 后单独传 errorTag 仍强制清空
+  const tagOnlyOnCorrect = await request('PATCH', `/results/${r1.id}`, {
+    errorTag: 'reading',
+  });
+  expect(tagOnlyOnCorrect.statusCode).toBe(200);
+  expect(tagOnlyOnCorrect.json()).toMatchObject({ verdict: 'correct', errorTag: null });
+
+  // 移动 pages 不包含旧 anchor page 时更新 page 并清空 anchorY
+  await db.put('submissions', { ...(await db.get('submissions', sub1.id))!, pageCount: 5 });
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', r1.id))!,
+    page: 1,
+    pages: [1],
+    anchorY: 420,
+  });
+  const movedPages = await request('PATCH', `/results/${r1.id}`, { pages: [2, 3] });
+  expect(movedPages.statusCode).toBe(200);
+  expect(movedPages.json()).toMatchObject({ page: 2, pages: [2, 3], anchorY: null });
+
+  // 拆题页码超出 sub.pageCount 返回 400
+  const badSplit = await request('POST', `/results/${r1.id}/split`, {
+    parts: [
+      { questionNo: '19(1)', maxScore: 3, page: 1 },
+      { questionNo: '19(2)', maxScore: 3, page: 9 },
+    ],
+  });
+  expect(badSplit.statusCode).toBe(400);
+
+  // 人工补录越界页同样明确 400，不夹紧页码后沿用错误 anchorY
+  const badManualAdd = await request('POST', `/submissions/${sub1.id}/results`, {
+    questionNo: '99',
+    maxScore: 2,
+    page: 9,
+    anchorY: 300,
+  });
+  expect(badManualAdd.statusCode).toBe(400);
+
+  // 合题超限（studentSteps > 60 条）明确返回 400 且绝不删除源题
+  const rExtra = await db.put('questionResults', {
+    id: 'qr-3b-overflow',
+    submissionId: sub1.id,
+    orderIndex: 1,
+    questionNo: '20',
+    page: 2,
+    pages: [2],
+    verdict: 'partial',
+    score: 2,
+    maxScore: 4,
+    status: 'ok',
+    studentSteps: Array.from({ length: 35 }, (_, i) => `step-b-${i}`),
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', r1.id))!,
+    studentSteps: Array.from({ length: 35 }, (_, i) => `step-a-${i}`),
+  });
+  const overflowMerge = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [r1.id, rExtra.id],
+  });
+  expect(overflowMerge.statusCode).toBe(400);
+  expect(await db.get('questionResults', r1.id)).toBeDefined();
+  expect(await db.get('questionResults', rExtra.id)).toBeDefined();
+
+  // 试卷合题采分点超 30 条返回 400 且保留源题
+  const qOver1 = await request('POST', `/papers/${paper.id}/questions`, {
+    no: '21',
+    kind: 'written',
+    maxScore: 20,
+    stemLatex: '大题1',
+    rubric: Array.from({ length: 20 }, (_, i) => ({ id: `a-${i}`, step: `步A${i}`, points: 1 })),
+  });
+  const qOver2 = await request('POST', `/papers/${paper.id}/questions`, {
+    no: '22',
+    kind: 'written',
+    maxScore: 20,
+    stemLatex: '大题2',
+    rubric: Array.from({ length: 15 }, (_, i) => ({ id: `b-${i}`, step: `步B${i}`, points: 1 })),
+  });
+  expect(qOver1.statusCode).toBe(201);
+  expect(qOver2.statusCode).toBe(201);
+  const paperMergeOverflow = await request('POST', `/papers/${paper.id}/questions/merge`, {
+    questionIds: [qOver1.json().id, qOver2.json().id],
+  });
+  expect(paperMergeOverflow.statusCode).toBe(400);
+  expect(await db.get('paperQuestions', qOver2.json().id)).toBeDefined();
+
+  // exportPdf 导出期间并发改分：必须返回 409 且清理临时 PDF 不留孤儿文件
+  const keysBeforeExport = new Set(storage.keys());
+  vi.spyOn(py, 'annotate').mockImplementationOnce(async () => {
+    // 模拟导出耗时期间教师改分
+    await request('PATCH', `/results/${rExtra.id}`, { score: 3 });
+    return Buffer.from('%PDF-stale-candidate');
+  });
+  const staleExport = await request('GET', `/submissions/${sub1.id}/export.pdf?mode=detailed`);
+  expect(staleExport.statusCode).toBe(409);
+  expect([...storage.keys()].filter((k) => !keysBeforeExport.has(k))).toEqual([]);
+
+  // 已成功命中缓存的读取在途时改分：旧文件读取成功也必须 409，不能返回改分前 PDF
+  const cachedExport = await request('GET', `/submissions/${sub1.id}/export.pdf?mode=compact`);
+  expect(cachedExport.statusCode).toBe(200);
+  const cachedKey = (await db.get('submissions', sub1.id))!.exportKey!;
+  const originalStorageGet = storage.get.bind(storage);
+  let notifyCacheRead!: () => void;
+  let releaseCacheRead!: () => void;
+  const cacheReadStarted = new Promise<void>((resolve) => {
+    notifyCacheRead = resolve;
+  });
+  const cacheReadGate = new Promise<void>((resolve) => {
+    releaseCacheRead = resolve;
+  });
+  storage.get = (async (key: string) => {
+    if (key === cachedKey) {
+      notifyCacheRead();
+      await cacheReadGate;
+    }
+    return originalStorageGet(key);
+  }) as unknown as typeof storage.get;
+  const staleCachedPromise = request('GET', `/submissions/${sub1.id}/export.pdf?mode=compact`);
+  await cacheReadStarted;
+  expect((await request('PATCH', `/results/${rExtra.id}`, { score: 4 })).statusCode).toBe(200);
+  releaseCacheRead();
+  const staleCachedExport = await staleCachedPromise;
+  expect(staleCachedExport.statusCode).toBe(409);
+  storage.get = originalStorageGet;
+
+  // 合题保留过程分：超 30 项拒绝且不删源题；未超限时保留明细、重整冲突 stepId 并计算覆盖标记
+  const sixteenA = Array.from({ length: 16 }, (_, i) => ({
+    stepId: `a-${i}`,
+    step: `甲${i}`,
+    score: 0,
+    maxScore: 0.25,
+    note: '',
+  }));
+  const sixteenB = Array.from({ length: 16 }, (_, i) => ({
+    stepId: `b-${i}`,
+    step: `乙${i}`,
+    score: 0,
+    maxScore: 0.25,
+    note: '',
+  }));
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', r1.id))!,
+    studentSteps: [],
+    stepScores: sixteenA,
+    score: 4,
+  });
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', rExtra.id))!,
+    studentSteps: [],
+    stepScores: sixteenB,
+    score: 4,
+  });
+  const stepOverflowMerge = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [r1.id, rExtra.id],
+  });
+  expect(stepOverflowMerge.statusCode).toBe(400);
+  expect(await db.get('questionResults', r1.id)).toBeDefined();
+  expect(await db.get('questionResults', rExtra.id)).toBeDefined();
+
+  const longStepId = 's'.repeat(128);
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', r1.id))!,
+    stepScores: [
+      { stepId: 'dup', step: '甲步', score: 1, maxScore: 2, note: '甲证据' },
+      { stepId: longStepId, step: '甲长步', score: 0, maxScore: 1, note: '' },
+    ],
+    stepScoresOverridden: false,
+    score: 1,
+  });
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', rExtra.id))!,
+    stepScores: [
+      { stepId: 'dup', step: '乙步', score: 1, maxScore: 2, note: '乙证据' },
+      { stepId: longStepId, step: '乙长步', score: 0, maxScore: 1, note: '' },
+    ],
+    stepScoresOverridden: false,
+    score: 1,
+  });
+  const preservedMerge = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [r1.id, rExtra.id],
+  });
+  expect(preservedMerge.statusCode).toBe(200);
+  const mergedStepScores = preservedMerge.json().stepScores as Array<{ stepId?: string; step: string }>;
+  expect(preservedMerge.json()).toMatchObject({
+    score: 2,
+    maxScore: 10,
+    stepScoresOverridden: false,
+  });
+  expect(mergedStepScores.map((s) => s.step)).toEqual(['甲步', '甲长步', '乙步', '乙长步']);
+  expect(mergedStepScores[0].stepId).toBe('dup');
+  expect(mergedStepScores[2].stepId).toBe('dup-2');
+  expect(mergedStepScores[1].stepId).toBe(longStepId);
+  expect(mergedStepScores[3].stepId).toMatch(/^s+-2$/);
+  expect(mergedStepScores[3].stepId!.length).toBeLessThanOrEqual(128);
+
+  // 8. 终审回归：
+  //    (a) 双标签页通过 stepScoreUpdate 修改不同采分点互不覆盖；整组 stepScores 带旧 expectedUpdatedAt 返回 409
+  const concurrentQr = await db.put('questionResults', {
+    id: 'qr-3b-concurrent-steps',
+    submissionId: sub1.id,
+    orderIndex: 2,
+    questionNo: '25',
+    page: 2,
+    pages: [2, 5],
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 4,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [
+      { stepId: 's-1', step: '第一步', score: 0, maxScore: 2, note: '' },
+      { stepId: 's-2', step: '第二步', score: 0, maxScore: 2, note: '' },
+    ],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  const tabA = await request('PATCH', `/results/${concurrentQr.id}`, {
+    stepScoreUpdate: { stepId: 's-1', score: 1 },
+  });
+  expect(tabA.statusCode).toBe(200);
+  const tabB = await request('PATCH', `/results/${concurrentQr.id}`, {
+    stepScoreUpdate: { stepId: 's-2', score: 1 },
+  });
+  expect(tabB.statusCode).toBe(200);
+  expect(tabB.json()).toMatchObject({
+    score: 2,
+    stepScoresOverridden: false,
+    stepScores: [
+      { stepId: 's-1', step: '第一步', score: 1, maxScore: 2, note: '' },
+      { stepId: 's-2', step: '第二步', score: 1, maxScore: 2, note: '' },
+    ],
+  });
+  const staleWholeAssign = await request('PATCH', `/results/${concurrentQr.id}`, {
+    expectedUpdatedAt: at,
+    stepScores: [
+      { stepId: 's-1', step: '第一步', score: 2, maxScore: 2, note: '' },
+      { stepId: 's-2', step: '第二步', score: 2, maxScore: 2, note: '' },
+    ],
+  });
+  expect(staleWholeAssign.statusCode).toBe(409);
+
+  //    (b) 讲评 PDF 按码点截断绝不劈开 UTF-16 补充平面代理对（如数学斜体 𝑥 U+1D465）
+  await db.put('questionResults', {
+    ...(await db.get('questionResults', concurrentQr.id))!,
+    comment: 'a'.repeat(134) + '𝑥'.repeat(20),
+    stepScoresOverridden: true,
+    errorTag: 'calculation',
+  });
+  let capturedDetailedText = '';
+  vi.spyOn(py, 'annotate').mockImplementationOnce(async (_buf, _mime, marks) => {
+    capturedDetailedText = marks.find((m) => m.text.includes('25'))?.text ?? '';
+    return Buffer.from('%PDF-surrogate-safe');
+  });
+  const surrogatePdf = await request('GET', `/submissions/${sub1.id}/export.pdf?mode=detailed`);
+  expect(surrogatePdf.statusCode).toBe(200);
+  expect(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(capturedDetailedText),
+  ).toBe(false);
+  expect([...capturedDetailedText].length).toBeLessThanOrEqual(150);
+
+  //    (c) 跨页拆题未传 part.page 时继承源题候选跨页 [2, 5]；全未知漏题合题保持 pages: []
+  const splitCross = await request('POST', `/results/${concurrentQr.id}/split`, {
+    parts: [
+      { questionNo: '25(1)', maxScore: 2 },
+      { questionNo: '25(2)', maxScore: 2 },
+    ],
+  });
+  expect(splitCross.statusCode).toBe(200);
+  expect(splitCross.json().map((row: { pages: number[] }) => row.pages)).toEqual([
+    [2, 5],
+    [2, 5],
+  ]);
+
+  const unlocA = await db.put('questionResults', {
+    id: 'qr-3b-unloc-a',
+    submissionId: sub1.id,
+    orderIndex: 10,
+    questionNo: '26',
+    page: 1,
+    pages: [],
+    verdict: 'review',
+    score: null,
+    maxScore: 3,
+    status: 'needs_review',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: 'AI 漏判本题，请人工核对',
+    aiMeta: null,
+    updatedAt: at,
+  });
+  const unlocB = await db.put('questionResults', {
+    id: 'qr-3b-unloc-b',
+    submissionId: sub1.id,
+    orderIndex: 11,
+    questionNo: '27',
+    page: 1,
+    pages: [],
+    verdict: 'review',
+    score: null,
+    maxScore: 3,
+    status: 'needs_review',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: 'AI 漏判本题，请人工核对',
+    aiMeta: null,
+    updatedAt: at,
+  });
+  const mergedUnloc = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [unlocA.id, unlocB.id],
+  });
+  expect(mergedUnloc.statusCode).toBe(200);
+  expect(mergedUnloc.json().pages).toEqual([]);
+
+  //    (d) 合题保持人工覆盖标记：即使两边凑巧总和相等，只要任一源题已人工覆盖或混入无步骤分的得分题，仍为 overridden=true
+  const ovA = await db.put('questionResults', {
+    id: 'qr-3b-ov-a',
+    submissionId: sub1.id,
+    orderIndex: 12,
+    questionNo: '28',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 1,
+    maxScore: 2,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [{ stepId: 'ov-1', step: '甲', score: 2, maxScore: 2, note: '' }],
+    stepScoresOverridden: true,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  const ovB = await db.put('questionResults', {
+    id: 'qr-3b-ov-b',
+    submissionId: sub1.id,
+    orderIndex: 13,
+    questionNo: '29',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 2,
+    maxScore: 2,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [{ stepId: 'ov-2', step: '乙', score: 1, maxScore: 2, note: '' }],
+    stepScoresOverridden: true,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  const mergedOv = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [ovA.id, ovB.id],
+  });
+  expect(mergedOv.statusCode).toBe(200);
+  expect(mergedOv.json()).toMatchObject({ score: 3, stepScoresOverridden: true });
+
+  //    (e) 混入无步骤分的得分题（Carbon P2-4）同样保持 stepScoresOverridden=true
+  const mixA = await db.put('questionResults', {
+    id: 'qr-3b-mix-a',
+    submissionId: sub1.id,
+    orderIndex: 14,
+    questionNo: '30',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 1,
+    maxScore: 3,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [{ stepId: 'mx-1', step: '列式', score: 3, maxScore: 3, note: '' }],
+    stepScoresOverridden: true,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  const mixB = await db.put('questionResults', {
+    id: 'qr-3b-mix-b',
+    submissionId: sub1.id,
+    orderIndex: 15,
+    questionNo: '31',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 2,
+    maxScore: 3,
+    status: 'ok',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: null,
+    comment: '',
+    updatedAt: at,
+  });
+  const mergedMix = await request('POST', `/submissions/${sub1.id}/results/merge`, {
+    resultIds: [mixA.id, mixB.id],
+  });
+  expect(mergedMix.statusCode).toBe(200);
+  expect(mergedMix.json()).toMatchObject({ score: 3, stepScoresOverridden: true });
+
+  //    (f) 固定同一毫秒时钟：单步改分后 updatedAt 必须严格递增，携带原版本号的整组 PATCH 返回 409 不回滚
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-04-02T08:00:00.000Z'));
+  try {
+    const fixedTs = new Date().toISOString();
+    const sameMsQr = await db.put('questionResults', {
+      id: 'qr-3b-same-ms',
+      submissionId: sub1.id,
+      orderIndex: 16,
+      questionNo: '32',
+      page: 1,
+      pages: [1],
+      verdict: 'partial',
+      score: 2,
+      maxScore: 4,
+      status: 'ok',
+      studentSteps: [],
+      stepScores: [
+        { stepId: 'k-1', step: '步一', score: 1, maxScore: 2, note: '' },
+        { stepId: 'k-2', step: '步二', score: 1, maxScore: 2, note: '' },
+      ],
+      stepScoresOverridden: false,
+      errorTag: null,
+      comment: '',
+      updatedAt: fixedTs,
+    });
+    const stepPatchSameMs = await request('PATCH', `/results/${sameMsQr.id}`, {
+      stepScoreUpdate: { stepId: 'k-1', score: 0 },
+    });
+    expect(stepPatchSameMs.statusCode).toBe(200);
+    expect(stepPatchSameMs.json().score).toBe(1);
+    expect(stepPatchSameMs.json().updatedAt).not.toBe(fixedTs);
+
+    const staleWholeSameMs = await request('PATCH', `/results/${sameMsQr.id}`, {
+      expectedUpdatedAt: fixedTs,
+      stepScores: [
+        { stepId: 'k-1', step: '步一', score: 1, maxScore: 2, note: '' },
+        { stepId: 'k-2', step: '步二', score: 1, maxScore: 2, note: '' },
+      ],
+    });
+    expect(staleWholeSameMs.statusCode).toBe(409);
+    expect((await db.get('questionResults', sameMsQr.id))?.score).toBe(1);
+
+    // 同一毫秒内删除前置题目触发 orderIndex 重排，绝不可把后方题目的版本号拨回 .000 放过过期草稿
+    const firstToDelete = await db.put('questionResults', {
+      id: 'qr-3b-del-head',
+      submissionId: sub1.id,
+      orderIndex: 17,
+      questionNo: '33',
+      page: 1,
+      pages: [1],
+      verdict: 'correct',
+      score: 2,
+      maxScore: 2,
+      status: 'ok',
+      studentSteps: [],
+      stepScores: [],
+      stepScoresOverridden: false,
+      errorTag: null,
+      comment: '',
+      updatedAt: fixedTs,
+    });
+    const secondReindexed = await db.put('questionResults', {
+      id: 'qr-3b-del-tail',
+      submissionId: sub1.id,
+      orderIndex: 18,
+      questionNo: '34',
+      page: 1,
+      pages: [1],
+      verdict: 'partial',
+      score: 2,
+      maxScore: 4,
+      status: 'ok',
+      studentSteps: [],
+      stepScores: [{ stepId: 'd-1', step: '唯一采分点', score: 2, maxScore: 4, note: '' }],
+      stepScoresOverridden: false,
+      errorTag: null,
+      comment: '',
+      updatedAt: fixedTs,
+    });
+    const toZero = await request('PATCH', `/results/${secondReindexed.id}`, {
+      stepScoreUpdate: { stepId: 'd-1', score: 0 },
+    });
+    expect(toZero.statusCode).toBe(200);
+    expect(toZero.json().score).toBe(0);
+    const verAfterZero = toZero.json().updatedAt as string;
+    expect(verAfterZero > fixedTs).toBe(true);
+
+    expect((await request('DELETE', `/results/${firstToDelete.id}`)).statusCode).toBe(204);
+    const verAfterDelete = (await db.get('questionResults', secondReindexed.id))!.updatedAt;
+    expect(verAfterDelete > verAfterZero).toBe(true);
+
+    const staleAfterDelete = await request('PATCH', `/results/${secondReindexed.id}`, {
+      expectedUpdatedAt: fixedTs,
+      stepScores: [{ stepId: 'd-1', step: '唯一采分点', score: 2, maxScore: 4, note: '' }],
+    });
+    expect(staleAfterDelete.statusCode).toBe(409);
+    expect((await db.get('questionResults', secondReindexed.id))?.score).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  //    (g) 试卷合卷两遍式 ID 分配：[a, a, a-2] 先预留原有合法唯一 ID，第二个 a 得 a-3 而不抢占后方 a-2
+  const pqId1 = await request('POST', `/papers/${paper.id}/questions`, {
+    no: '30',
+    kind: 'written',
+    maxScore: 2,
+    stemLatex: '合卷ID测试1',
+    rubric: [{ id: 'a', step: '步1', points: 2 }],
+  });
+  const pqId2 = await request('POST', `/papers/${paper.id}/questions`, {
+    no: '31',
+    kind: 'written',
+    maxScore: 4,
+    stemLatex: '合卷ID测试2',
+    rubric: [
+      { id: 'a', step: '步2', points: 2 },
+      { id: 'a-2', step: '步3', points: 2 },
+    ],
+  });
+  expect(pqId1.statusCode).toBe(201);
+  expect(pqId2.statusCode).toBe(201);
+  const mergedPaperIds = await request('POST', `/papers/${paper.id}/questions/merge`, {
+    questionIds: [pqId1.json().id, pqId2.json().id],
+  });
+  expect(mergedPaperIds.statusCode).toBe(200);
+  expect(mergedPaperIds.json().rubric.map((item: { id: string }) => item.id)).toEqual(['a', 'a-3', 'a-2']);
+});
