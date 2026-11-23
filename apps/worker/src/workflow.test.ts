@@ -1875,6 +1875,12 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
     });
   }
   expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('claude-alt');
+  // 异构模型密文损坏（box.open 抛错）时平滑回退到 batch.providerId（绝不中断整卷复核）
+  await dbRoute.put('providers', {
+    ...(await dbRoute.get('providers', 'p-alt'))!,
+    encryptedKey: 'corrupted-ciphertext',
+  });
+  expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('gpt-batch');
   await dbRoute.remove('providers', 'p-alt');
   expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('gpt-batch');
   await dbRoute.remove('providers', 'p-batch');
@@ -1921,7 +1927,7 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   });
   const recheckAsk: AskModel = vi.fn<AskModel>(async (req) => {
     recheckedModels.push('claude-recheck');
-    if (req.system.includes('仅复核第 20 题')) {
+    if (req.system.includes('"questionNo":"20"')) {
       throw new Error('模拟单题复核上游抖动');
     }
     req.onMeta?.({ model: 'claude-recheck', callId: 'call-rc-19', durationMs: 60, inputTokens: 120, outputTokens: 50, costUsd: 0.003 });
@@ -2060,4 +2066,60 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   });
   await wf3d.run({ type: 'regrade_question', id: r19.id, requestId: 'req-clear-rc' });
   expect((await fx.db.get('questionResults', r19.id))?.recheck).toBeNull();
+
+  // 4. 复审回归：复核期间同满分标准答案被改写 -> 落盘丢弃过期 recheck，但保留已发生的复核 aiMeta.extraCalls 计费；且 2 页 9MB+9MB 触发 16MB 降级 preview 保持两页完整，若连 preview 亦超 20MB 则放弃该题复核绝不拿残页判一致
+  const twoPageAsk: AskModel = vi.fn<AskModel>(async (req) => {
+    if (req.system.includes('第三方挑刺复核专家')) {
+      // 模拟复核期间教师把第 19 题标准答案改写（满分仍是 8）
+      if (req.system.includes('"questionNo":"19"')) {
+        const liveQ = (await fx2.db.get('paperQuestions', 'pq2-19'))!;
+        await fx2.db.put('paperQuestions', { ...liveQ, answerLatex: '$x=999$' });
+        req.onMeta?.({ model: 'rc-m', callId: 'call-rc-stale-billed', durationMs: 30, inputTokens: 90, outputTokens: 40, costUsd: 0.002 });
+        return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: '一致' };
+      }
+      // 第 20 题应收到完整的 2 页（第 2 页降级为 preview）
+      expect(req.pages.map((p) => p.page)).toEqual([1, 2]);
+      req.onMeta?.({ model: 'rc-m', callId: 'call-rc-20', durationMs: 25, inputTokens: 60, outputTokens: 20, costUsd: 0.001 });
+      return { agreed: true, verdict: 'correct', score: 6, max_score: 6, issues: [], comment: '两页完整复核一致' };
+    }
+    req.onMeta?.({ model: 'main-m', callId: 'call-main-2p', durationMs: 50, inputTokens: 100, outputTokens: 50, costUsd: 0.001 });
+    return {
+      results: [
+        { question_no: '19', page: 1, pages: [1], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: '2', comment: 'ok' },
+        { question_no: '20', page: 1, pages: [1, 2], verdict: 'correct', score: 6, max_score: 6, student_answer_latex: '6', comment: 'ok' },
+        { question_no: '21', page: 3, pages: [3, 4], verdict: 'correct', score: 6, max_score: 6, student_answer_latex: '7', comment: 'ok' },
+      ],
+    };
+  });
+  const fx2 = await fixture(twoPageAsk);
+  const big9MB = Buffer.alloc(9_000_000, 0x41).toString('base64');
+  const huge11MB = Buffer.alloc(11_000_000, 0x42).toString('base64');
+  const tiny1KB = Buffer.alloc(1024, 0x43).toString('base64');
+  vi.spyOn(fx2.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 4,
+    pages: [
+      { page: 1, width: 100, height: 100, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: big9MB, preview: tiny1KB },
+      { page: 2, width: 100, height: 100, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: big9MB, preview: tiny1KB },
+      { page: 3, width: 100, height: 100, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: huge11MB, preview: huge11MB },
+      { page: 4, width: 100, height: 100, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: huge11MB, preview: huge11MB },
+    ],
+  });
+  await fx2.db.put('papers', { id: 'p2-3d', ownerId: 'owner', title: 'P2', sourceFiles: [file], status: 'done', createdAt: fx2.at, updatedAt: fx2.at });
+  await fx2.db.put('paperQuestions', { id: 'pq2-19', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 0, no: '19', kind: 'written', maxScore: 8, stemLatex: 'T19', answerLatex: '$x=2$', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
+  await fx2.db.put('paperQuestions', { id: 'pq2-20', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 1, no: '20', kind: 'written', maxScore: 6, stemLatex: 'T20', answerLatex: '6', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
+  await fx2.db.put('paperQuestions', { id: 'pq2-21', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 2, no: '21', kind: 'written', maxScore: 6, stemLatex: 'T21', answerLatex: '7', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
+  await fx2.db.put('batches', { id: 'b2-3d', ownerId: 'owner', title: 'B2', paperId: 'p2-3d', recheckMode: 'smart', createdAt: fx2.at });
+  await fx2.db.put('submissions', { id: 's2-3d', batchId: 'b2-3d', label: 'S2', sourceFiles: [file], createdAt: fx2.at, updatedAt: fx2.at });
+  await fx2.wf.run({ type: 'grade_submission', id: 's2-3d' });
+  const rows2 = await fx2.db.list('questionResults', { submissionId: 's2-3d' });
+  const q19 = rows2.find((r) => r.questionNo === '19')!;
+  const q20 = rows2.find((r) => r.questionNo === '20')!;
+  const q21 = rows2.find((r) => r.questionNo === '21')!;
+  // 19 题标准答案中途被改写 -> 舍弃过期 recheck，但保留已发生的复核计费 extraCalls
+  expect(q19.recheck).toBeNull();
+  expect(q19.aiMeta?.extraCalls?.some((c) => c.callId === 'call-rc-stale-billed')).toBe(true);
+  // 20 题 9MB+9MB 触发 16MB 降级 preview -> 两页完整通过复核
+  expect(q20.recheck?.status).toBe('agreed');
+  // 21 题两页 preview 共 22MB > 20MB -> 跳过该题复核，绝不拿单页出具“复核一致”
+  expect(q21.recheck).toBeNull();
 });

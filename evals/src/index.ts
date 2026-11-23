@@ -68,6 +68,7 @@ export interface EvalMetrics {
   recheckTriggered: number;
   recheckDisagreed: number;
   recheckCaughtErrors: number;
+  recheckFlaggedMustReview: number;
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCostUsd: number;
@@ -89,6 +90,7 @@ export function evaluate(samples: Sample[]) {
     recheckTriggered = 0,
     recheckDisagreed = 0,
     recheckCaughtErrors = 0,
+    recheckFlaggedMustReview = 0,
     totalInputTokens = 0,
     totalOutputTokens = 0,
     totalCostUsd = 0,
@@ -141,12 +143,23 @@ export function evaluate(samples: Sample[]) {
           recheckTriggered++;
           if (!p.recheck.agreed) {
             recheckDisagreed++;
-            const primaryWrong =
-              q.must_review ||
-              p.score === null ||
-              p.verdict !== q.verdict_truth ||
-              Math.abs(p.score - q.earned_truth) >= 1e-6;
-            if (primaryWrong) recheckCaughtErrors++;
+            // 主审给出了非空确定判分但实际失准，且复核建议命中真值（或对必审题正确转 review）才计为“纠偏”
+            const primaryHadDefiniteGrade = p.score !== null && p.verdict !== 'review';
+            const primaryMissedTruth =
+              primaryHadDefiniteGrade &&
+              (p.verdict !== q.verdict_truth || Math.abs(p.score! - q.earned_truth) >= 1e-6);
+            const recheckMatchesTruth = q.must_review
+              ? p.recheck.verdict === 'review' && p.recheck.score === null
+              : p.recheck.score !== null &&
+                p.recheck.verdict === q.verdict_truth &&
+                Math.abs(p.recheck.score - q.earned_truth) < 1e-6;
+            if (primaryMissedTruth && recheckMatchesTruth) {
+              recheckCaughtErrors++;
+            }
+            // 主审未标待核但真值要求必审、经挑刺分歧成功拦下挂起待核
+            if (q.must_review && primaryHadDefiniteGrade) {
+              recheckFlaggedMustReview++;
+            }
           }
         }
       }
@@ -184,6 +197,7 @@ export function evaluate(samples: Sample[]) {
     recheckTriggered,
     recheckDisagreed,
     recheckCaughtErrors,
+    recheckFlaggedMustReview,
     totalInputTokens,
     totalOutputTokens,
     totalCostUsd: Number(totalCostUsd.toFixed(6)),
@@ -268,7 +282,7 @@ export function formatComparisonMarkdown(card: {
     `| 分数 MAE (scoreMae) | ${fmtNum(m.scoreMae)} | ${fmtDelta(d?.scoreMae)} |`,
     `| 必复核召回 (mustReviewRecall) | ${fmtPct(m.mustReviewRecall)} | ${fmtDelta(d?.mustReviewRecall, true)} |`,
     `| 过程链覆盖 (stepChainCoverage) | ${fmtPct(m.stepChainCoverage)} | ${fmtDelta(d?.stepChainCoverage, true)} |`,
-    `| 独立挑刺触发 / 分歧 / 纠偏 | ${m.recheckTriggered} / ${m.recheckDisagreed} / ${m.recheckCaughtErrors} | — |`,
+    `| 独立挑刺触发 / 分歧 / 纠偏 / 拦下必审 | ${m.recheckTriggered} / ${m.recheckDisagreed} / ${m.recheckCaughtErrors} / ${m.recheckFlaggedMustReview} | — |`,
     `| 总 Token (in / out) | ${m.totalInputTokens} / ${m.totalOutputTokens} | — |`,
     `| 总费用 (USD) / 均耗 (ms) | $${m.totalCostUsd.toFixed(4)} / ${m.avgDurationMs ?? '—'} ms | ${fmtDelta(d?.totalCostUsd)} |`,
   ];

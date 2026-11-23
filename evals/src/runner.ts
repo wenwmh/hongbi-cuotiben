@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   allocateUniqueIds,
   normalizeQuestionNo,
@@ -5,7 +6,7 @@ import {
   thinkingLevel,
   z,
 } from '@hongbi/schema';
-import type { DraftStandardQuestion, RecheckMode, RubricItem } from '@hongbi/schema';
+import type { DraftStandardQuestion, QuestionResult, RecheckMode, RubricItem } from '@hongbi/schema';
 import {
   getBuiltinPromptTemplate,
   gradeSubmission,
@@ -117,17 +118,52 @@ function mapTemplateKind(kind: ExamTemplate['questions'][number]['kind']): 'choi
   return 'written';
 }
 
+function appendExtraCalls(
+  base: QuestionResult['aiMeta'],
+  incoming: QuestionResult['aiMeta'],
+): QuestionResult['aiMeta'] {
+  if (!incoming) return base;
+  const toExtra = (m: NonNullable<QuestionResult['aiMeta']>) => [
+    {
+      callId: m.callId ?? randomUUID(),
+      durationMs: m.durationMs,
+      inputTokens: m.inputTokens,
+      outputTokens: m.outputTokens,
+      ...(m.costUsd !== undefined ? { costUsd: m.costUsd } : {}),
+    },
+    ...(m.extraCalls ?? []),
+  ];
+  if (!base) {
+    return {
+      ...incoming,
+      callId: incoming.callId ?? randomUUID(),
+    };
+  }
+  return {
+    ...base,
+    extraCalls: [...(base.extraCalls ?? []), ...toExtra(incoming)],
+  };
+}
+
 export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Promise<{
   predictions: GradedQuestion[];
   anchorQuestions?: DraftStandardQuestion[];
 }> {
-  const resolvedPromptBody =
-    input.promptBody?.trim() ||
-    (input.promptTemplateId ? getBuiltinPromptTemplate(input.promptTemplateId)?.body : undefined);
+  let resolvedPromptBody = input.promptBody?.trim() || undefined;
+  if (!resolvedPromptBody && input.promptTemplateId) {
+    const tpl = getBuiltinPromptTemplate(input.promptTemplateId);
+    if (!tpl || tpl.scope !== 'grade') {
+      throw new Error(`Invalid grade promptTemplateId: ${input.promptTemplateId}`);
+    }
+    resolvedPromptBody = tpl.body;
+  }
   const pages = input.highRes ? input.fullPages : input.previewPages;
   const tplQs = input.ignoreTemplate ? [] : (input.templateQuestions ?? []);
+  // ignoreTemplate=true 时同步屏蔽模板派生的参考图，保证无参考资料对照实验真实可信
+  const effectiveReferences = input.ignoreTemplate ? [] : (input.references ?? []);
 
   let anchorQuestions = input.cachedAnchor;
+  let solveMeta: QuestionResult['aiMeta'] = null;
   let activeStandards: RecheckStandard[] = tplQs.map((q) => ({
     no: q.no,
     kind: mapTemplateKind(q.kind),
@@ -149,6 +185,7 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
         tools: input.tools,
       });
       anchorQuestions = solved.questions;
+      solveMeta = solved.meta;
     }
     activeStandards = anchorQuestions.map((q) => ({
       ...q,
@@ -159,13 +196,18 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
   const graded = await gradeSubmission({
     ask: input.ask,
     pages,
-    references: input.references ?? [],
+    references: effectiveReferences,
     questions: activeStandards,
     promptBody: resolvedPromptBody,
     instructions: input.instructions,
     highRes: input.highRes,
     tools: input.tools,
   });
+
+  // 仅在首次执行定锚时将定锚调用用量归集到首道预测题，确保评测成本完整且不重复计量
+  if (solveMeta && graded.length > 0) {
+    graded[0].aiMeta = appendExtraCalls(graded[0].aiMeta, solveMeta);
+  }
 
   if (input.recheckMode === 'smart' && graded.length > 0) {
     const stdMap = new Map(activeStandards.map((q) => [normalizeQuestionNo(q.no), q]));
@@ -186,7 +228,7 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
           ask: recheckAsk,
           modelName: input.recheckModelName,
           pages: span,
-          references: input.references ?? [],
+          references: effectiveReferences,
           questionNo: row.questionNo,
           expectedMaxScore: row.maxScore,
           standard: stdMap.get(key) ?? null,
@@ -209,18 +251,7 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
         row.recheck = rc;
         if (rc.status === 'pending') row.status = 'needs_review';
         if (rc.aiMeta) {
-          const rcCall = {
-            callId:
-              rc.aiMeta.callId ??
-              `eval-rc-${key}-${rc.aiMeta.durationMs}-${rc.aiMeta.inputTokens}-${rc.aiMeta.outputTokens}`,
-            durationMs: rc.aiMeta.durationMs,
-            inputTokens: rc.aiMeta.inputTokens,
-            outputTokens: rc.aiMeta.outputTokens,
-            ...(rc.aiMeta.costUsd !== undefined ? { costUsd: rc.aiMeta.costUsd } : {}),
-          };
-          row.aiMeta = row.aiMeta
-            ? { ...row.aiMeta, extraCalls: [...(row.aiMeta.extraCalls ?? []), rcCall] }
-            : rc.aiMeta;
+          row.aiMeta = appendExtraCalls(row.aiMeta, rc.aiMeta);
         }
       } catch {
         // 单题复核容错隔离

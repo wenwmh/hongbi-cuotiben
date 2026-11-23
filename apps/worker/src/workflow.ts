@@ -861,7 +861,33 @@ export class Workflow {
         },
       });
       // PR #3D：智能独立挑刺复核（仅对 smart 模式下的高风险题，支持异构模型，单题异常容错隔离不影响主审落盘）
-      const recheckByNormNo = new Map<string, QuestionRecheck>();
+      const standardSignature = (
+        paperId: string | null,
+        std: RecheckStandard | null | undefined,
+      ) =>
+        JSON.stringify([
+          paperId ?? null,
+          std
+            ? {
+                no: normalizeQuestionNo(std.no),
+                kind: std.kind ?? null,
+                maxScore: Math.round(std.maxScore * 100),
+                stemLatex: std.stemLatex,
+                answerLatex: std.answerLatex,
+                analysisLatex: std.analysisLatex,
+                rubric: (std.rubric ?? []).map((r) => ({
+                  id: r.id,
+                  step: r.step,
+                  points: Math.round(r.points * 100),
+                  rule: r.rule,
+                })),
+              }
+            : null,
+        ]);
+      const recheckByNormNo = new Map<
+        string,
+        { recheck: QuestionRecheck; stdSig: string }
+      >();
       if (batch.recheckMode === 'smart' && merged.size > 0) {
         const prePaperStandards = batch.paperId
           ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
@@ -897,41 +923,54 @@ export class Workflow {
             const runOne = async (row: GradedQuestion) => {
               const key = normalizeQuestionNo(row.questionNo);
               const std = stdMap.get(key) ?? null;
+              const checkedStdSig = standardSignature(batch.paperId, std);
               const span = (row.pages && row.pages.length > 0 ? row.pages : [row.page]).filter(
                 (n) => Number.isInteger(n) && n >= 1 && n <= pages.length,
               );
               const pageNums = span.length > 0 ? [...new Set(span)].sort((a, b) => a - b) : [1];
               let windowBytes = 0;
+              let downgradedToPreview = false;
               const qPages: PageImage[] = [];
-              for (const n of pageNums) {
-                const preferFull = windowBytes < REGRADE_WINDOW_FULL_BUDGET_BYTES;
-                let buf: Buffer;
+              const readPreviewBuf = async (n: number): Promise<Buffer | null> => {
                 try {
-                  buf = await this.readSubmissionPageBuffer(
-                    id,
-                    n,
-                    12_000_000,
-                    undefined,
-                    preferFull ? 'full' : 'preview',
-                  );
+                  return await this.readSubmissionPageBuffer(id, n, 12_000_000, undefined, 'preview');
                 } catch {
                   const fallback = renderedPageMap.get(n);
-                  if (!fallback) continue;
-                  buf = Buffer.from(fallback, 'base64');
+                  return fallback ? Buffer.from(fallback, 'base64') : null;
                 }
-                if (preferFull && windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) {
+              };
+              for (const n of pageNums) {
+                let buf: Buffer | null = null;
+                if (!downgradedToPreview) {
                   try {
-                    buf = await this.readSubmissionPageBuffer(id, n, 12_000_000, undefined, 'preview');
+                    const fullBuf = await this.readSubmissionPageBuffer(
+                      id,
+                      n,
+                      12_000_000,
+                      undefined,
+                      'full',
+                    );
+                    if (windowBytes + fullBuf.length <= REGRADE_WINDOW_FULL_BUDGET_BYTES) {
+                      buf = fullBuf;
+                    } else {
+                      // 即将超过 16MB 高清预算，本页及后续页平滑降级为 preview
+                      downgradedToPreview = true;
+                      buf = await readPreviewBuf(n);
+                    }
                   } catch {
-                    const fallback = renderedPageMap.get(n);
-                    if (fallback) buf = Buffer.from(fallback, 'base64');
+                    buf = await readPreviewBuf(n);
                   }
+                } else {
+                  buf = await readPreviewBuf(n);
                 }
-                if (windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) continue;
+                // 任一目标页缺失或连 preview 也超出 20MB 硬上限时放弃该题复核，绝不拿残缺页出具复核结论
+                if (!buf || windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) {
+                  return;
+                }
                 windowBytes += buf.length;
                 qPages.push({ page: n, data: buf.toString('base64') });
               }
-              if (qPages.length === 0) return;
+              if (qPages.length !== pageNums.length) return;
               const rc = await recheckSingleQuestion({
                 ask: recheckAsk,
                 modelName: recheckModelCfg.model,
@@ -957,7 +996,7 @@ export class Workflow {
                 referenceText: input.referenceText,
                 tools: input.tools,
               });
-              recheckByNormNo.set(key, rc);
+              recheckByNormNo.set(key, { recheck: rc, stdSig: checkedStdSig });
             };
             // 有界并发 2：既缩短高风险题复核延迟，又防止同时打爆模型限流
             let cursor = 0;
@@ -996,6 +1035,9 @@ export class Workflow {
           : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
             ? b.draftStandard.questions
             : [];
+        const activeStdByNormNo = new Map<string, RecheckStandard>(
+          activeStandards.map((item) => [normalizeQuestionNo(item.no), item]),
+        );
         const rows = reconcileGrades(merged, activeStandards),
           map = questionMap(paperStandards);
         const previous = new Map(
@@ -1009,18 +1051,22 @@ export class Workflow {
             q = map.get(key),
             old = previous.get(key);
           previous.delete(key);
-          const candidateRecheck = b.recheckMode === 'smart' ? (recheckByNormNo.get(key) ?? null) : null;
-          // 若落盘前正式卷满分已变更导致与复核满分不一致，丢弃过期复核草稿避免错位
+          const recheckEntry = recheckByNormNo.get(key) ?? null;
+          const liveStdSig = standardSignature(b.paperId, activeStdByNormNo.get(key) ?? null);
+          // 仅当落盘时仍为 smart、标准签名完全一致且满分一致才采纳复核结论
           const validRecheck =
-            candidateRecheck &&
-            Math.round(candidateRecheck.maxScore * 100) === Math.round(row.maxScore * 100)
-              ? candidateRecheck
+            b.recheckMode === 'smart' &&
+            recheckEntry &&
+            recheckEntry.stdSig === liveStdSig &&
+            Math.round(recheckEntry.recheck.maxScore * 100) === Math.round(row.maxScore * 100)
+              ? recheckEntry.recheck
               : null;
           const nextStatus: QuestionResult['status'] =
             validRecheck && validRecheck.status === 'pending' ? 'needs_review' : row.status;
+          // 无论复核结论是否因标准中途变更被舍弃，已实际发生的上游复核调用用量均按 callId 去重记账
           let combinedMeta = row.aiMeta;
-          if (validRecheck?.aiMeta) {
-            const rcMeta = validRecheck.aiMeta;
+          if (recheckEntry?.recheck.aiMeta) {
+            const rcMeta = recheckEntry.recheck.aiMeta;
             const rcExtraCall = {
               callId:
                 rcMeta.callId ??

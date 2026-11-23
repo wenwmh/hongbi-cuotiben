@@ -428,7 +428,8 @@ ALTER TABLE batches
   - Layer 1 固化防注入红线与反向挑刺职责（独立核对原卷 2400px 高清图片与标准答案，重点排查盲从错误推导、漏看负号/涂改/定义域/漏解、算错步骤分之和、误杀等价正确解法、错套采分点），按需调用 `crop_and_zoom`、`verify_math`、`verify_step_chain`、`run_python_math`；
   - Layer 3 `【结构化上下文】` 以纯数据 JSON 封装权威标准（`standard`）、参考文本（`referenceText`）与主审初判草稿（`primaryGrade`，含 `verdict`、`score`、`maxScore`、`studentAnswerLatex`、`studentSteps`、`stepScores`、`comment`）。
 - **`recheckSingleQuestion(input)`**：
-  - `recheckOutputSchema` 强制校验 `score <= maxScore`、`step_scores` 每步在 `[0, maxScore]` 且非空时按百分之一分整数严格等于 `score`、存在标准 `rubric` 时步骤分与标准采分点严格对齐；
+  - `recheckOutputSchema` 强制校验 `(score === null) === (verdict === 'review')`、`correct` 严格等于 `maxScore`、`wrong`/`blank` 严格等于 `0`、`partial` 严格介于 `(0, maxScore)`、`score === null` 时 `step_scores` 为空、`step` 去 NUL 后非空、`step_scores` 每步在 `[0, maxScore]` 且非空时按百分之一分整数严格等于 `score`、存在标准 `rubric` 时按标准顺序与步骤名归一化；
+  - 题号严格放在 Layer 3 纯数据 JSON，不拼入 Layer 1 系统契约；对 `aiMeta`（含 `toolCalls[].summary`）做去 NUL 与码点安全截断，杜绝污染 `jsonb`；
   - **代码层确定性重算 `agreed`**：若主审与复核 `score`（百分之一分整数）不等或 `verdict` 不同或 `issues.length > 0`，强制 `agreed = false`（`status = 'pending'`），杜绝模型嘴上标 `agreed: true` 却偷偷改分；
   - 复核 `verdict === 'correct'` 时强制 `errorTag = null`。
 
@@ -436,24 +437,24 @@ ALTER TABLE batches
 
 - **`modelFor(..., purpose = 'recheck')`（`apps/worker/src/runtime.ts`）**：
   - 优先解析 `owner.prefs.recheckProviderId`（支持独立异构视觉/推理模型打破单一模型同源盲点）；
-  - 若未配置或指向已删除/不可用接口，平滑回退至批次主审模型（`batch.providerId ?? owner.prefs.providerId`），绝不因可选复核模型失效而打挂整卷批改。
+  - 若未配置、指向已删除/不可用接口或凭据解密异常，平滑回退至批次主审模型（`batch.providerId ?? owner.prefs.providerId`），绝不因可选复核模型失效而打挂整卷批改。
 - **整卷批改后置复核（`apps/worker/src/workflow.ts`）**：
-  - 当 `batch.recheckMode === 'smart'` 时，在 `Workflow.grade()` 完成主审与 `reconcileGrades` 后、事务落盘前，以有界并发度 2 对入选高风险题执行独立挑刺（优先读取本题 `pages` 跨页 2400px `full` 原图并遵守单窗 16MB/20MB 预算与 `full → preview` 降级）；
-  - 单题复核异常局部容错隔离（不影响主审结果落盘）；
+  - 当 `batch.recheckMode === 'smart'` 时，在 `Workflow.grade()` 完成主审与 `reconcileGrades` 后、事务落盘前，以有界并发度 2 对入选高风险题执行独立挑刺（优先读取本题 `pages` 跨页 2400px `full` 原图，即将超 16MB 高清预算时降级 `preview`；任一目标页缺失或连 `preview` 也超 20MB 硬上限则放弃该题复核，绝不拿残缺页出具复核结论）；
+  - 单题复核异常局部容错隔离（不影响主审结果落盘）；落盘事务内校验标准完整签名（`paperId`/题号/题型/满分/题干/答案/解析/`rubric`）未变更才采纳复核结论；
   - 复核存在分歧（`recheck.status === 'pending'`）时自动将本题 `status` 提升为 `'needs_review'` 并计入答卷 `needsReviewCount`；
-  - 复核 `aiMeta` 归并入主审题目的 `aiMeta.extraCalls`（唯一 `callId` 去重计费）；
-  - 单题重批（`Workflow.regrade()`）写回新结果时自动清空旧 `recheck = null`，避免过期挑刺意见误挂在新判分上。
+  - 无论复核结论是否因标准变更被舍弃，已发生的复核 `aiMeta` 均归并入 `aiMeta.extraCalls`（唯一 `callId` 去重计费）；
+  - 单题重批（`Workflow.regrade()`）与合题（`POST /submissions/:id/results/merge`）均自动清空旧 `recheck = null`，避免过期挑刺意见误挂在新判分上。
 
 ### 5.4 REST API 契约（`apps/api`）
 
 - `PATCH /me/prefs`：支持 `recheckProviderId`（可置 `null` 清除，非空时校验可用性）与 `defaultRecheckMode`（`'off' | 'smart'`）；
 - `POST /batches` / `PATCH /batches/:id`：支持 `recheckMode`（建批未传时继承用户 `prefs.defaultRecheckMode ?? 'off'`）；
 - `POST /results/:resultId/resolve-recheck`（`{ choice: 'primary' | 'recheck', expectedUpdatedAt? }`）：
-  - 事务按全局锁序 `batches → submissions → questionResults` 加锁校验归属与状态（`regrading` 返 409；无 `recheck` 或 `recheck.status !== 'pending'` 返 409；`expectedUpdatedAt` 过期返 409）；
-  - `choice === 'primary'`：保留主审分值/判定/过程分/评语，标记 `recheck.status = 'adopted_primary'`、`resolvedAt = ts`、`status = 'ok'`、`teacherOverridden = true`；
-  - `choice === 'recheck'`：标记 `recheck.status = 'adopted_recheck'`、`resolvedAt = ts`；若 `recheck.score !== null` 则采纳 `recheck.score`、`recheck.verdict`、`recheck.errorTag`（`correct` 置 `null`）与 `recheck.comment`（若 `recheck.stepScores` 非空且按百分之一分整数严格等于 `recheck.score` 则采纳并置 `stepScoresOverridden = false`，否则保留旧 `stepScores` 并标记 `stepScoresOverridden = live.stepScores.length > 0`），置 `status = 'ok'`、`teacherOverridden = true`；若 `recheck.score === null` 则采纳 `verdict`/`comment` 并保持 `status = 'needs_review'`；
+  - 事务按全局锁序 `batches → submissions → questionResults → mistakes` 加锁校验归属与状态（`regrading` 返 409；无 `recheck` 或 `recheck.status !== 'pending'` 返 409；`expectedUpdatedAt` 过期返 409）；
+  - `choice === 'primary'`：若主审本身无有效分数或仍为 `review` 则返 400 拒绝并保留分歧；否则保留主审分值/判定/过程分/评语，标记 `recheck.status = 'adopted_primary'`、`resolvedAt = ts`、`status = 'ok'`、`teacherOverridden = true`；
+  - `choice === 'recheck'`：校验 `rc.maxScore` 与 `live.maxScore` 按百分之一分整数严格一致（否则返 409），标记 `recheck.status = 'adopted_recheck'`、`resolvedAt = ts`；若 `recheck.score !== null` 则采纳 `recheck.score`、`recheck.verdict`、`recheck.errorTag`（`correct` 置 `null`）与 `recheck.comment`（若 `recheck.stepScores` 非空、按百分之一分整数严格等于 `recheck.score` 且与最新 `paperQuestion.rubric` 完全兼容则采纳并置 `stepScoresOverridden = false`，否则保留旧 `stepScores` 并标记 `stepScoresOverridden = live.stepScores.length > 0`），置 `status = 'ok'`、`teacherOverridden = true`；若 `recheck.score === null` 则采纳 `verdict = 'review'`/`comment` 并保持 `status = 'needs_review'`；
   - 同步自动错题、重算答卷总分与 `needsReviewCount`、失效两份 PDF 导出缓存、写入版本化 Undo 快照并返回 `X-Undo-Token`、推送 SSE `result` 事件；
-- `PATCH /results/:resultId`：教师手动修改分数/判定/步骤分时自动清空过期 `pending` 态 `recheck`（Undo 快照完整包含 `recheck` 摘要与回滚）。
+- `PATCH /results/:resultId`：教师手动修改分数/判定/步骤分（含清空 `stepScores: []`）时自动清空 `pending` 态 `recheck`，若最终分值或判定偏离已结算 `agreed`/`adopted_*` 复核同样清空 `recheck`（Undo 快照完整包含 `recheck` 摘要与回滚）。
 
 ### 5.5 前端工作台（`apps/web`，零原生 `<select>` / `<input type="checkbox">`）
 
@@ -468,5 +469,5 @@ ALTER TABLE batches
 
 - 补齐四大模型协议与推理档位：`api: 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'` + `thinking: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'`；
 - `live` 评测配置支持 PR #3 全套开关：`highRes`（2400px + 4 页滑窗）、`promptTemplateId` / `promptBody` / `instructions`、`useRubric`（结构化采分点注入）、`solveBeforeGrade`（含 `ignoreTemplate` 同卷共享定锚实测）、`recheckMode: 'off' | 'smart'` 与可选异构 `recheckModel`；
-- 抽离可测核心流水线模块 `evals/src/runner.ts`，扩展 `evaluate()` 计分卡指标（兼容 `metrics_version: '3'`）：`exactScoreAccuracy`、`stepChainCoverage`、`recheckTriggered`、`recheckDisagreed`、`recheckCaughtErrors`、`totalInputTokens`、`totalOutputTokens`、`totalCostUsd`、`avgDurationMs`；
+- 抽离可测核心流水线模块 `evals/src/runner.ts`，扩展 `evaluate()` 计分卡指标（兼容 `metrics_version: '3'`）：`exactScoreAccuracy`、`stepChainCoverage`、`recheckTriggered`、`recheckDisagreed`、`recheckCaughtErrors`、`recheckFlaggedMustReview`、`totalInputTokens`（含首次定锚 `solveBeforeGrade` 用量）、`totalOutputTokens`、`totalCostUsd`、`avgDurationMs`；`ignoreTemplate: true` 同步屏蔽模板派生的参考图；
 - 新增 `compareScorecards(current, baseline)` 生成指标增量 `delta`、`improved[]`、`regressed[]` 与可读 Markdown 对比报告 `summary.md`。

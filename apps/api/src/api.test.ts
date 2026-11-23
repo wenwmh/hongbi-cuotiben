@@ -3146,4 +3146,106 @@ it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMo
   const manualOverride = await request('PATCH', `/results/${qr3.id}`, { score: 7 });
   expect(manualOverride.statusCode).toBe(200);
   expect(manualOverride.json().recheck).toBeNull();
+
+  // 5. PR #3D 复审回归：
+  // (a) 合题 POST /submissions/:id/results/merge 必须清空源小问残留 recheck，杜绝用小问旧复核覆盖合并后大题成绩
+  const m1 = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-merge-1',
+    orderIndex: 10,
+    questionNo: '25(1)',
+    maxScore: 6,
+    score: 6,
+    status: 'needs_review',
+    recheck: {
+      status: 'pending',
+      model: 'claude-sonnet-4-6',
+      agreed: false,
+      verdict: 'partial',
+      score: 4,
+      maxScore: 6,
+      stepScores: [],
+      errorTag: 'calculation',
+      issues: ['小问扣2分'],
+      comment: '小问建议4分',
+      checkedAt: at,
+    },
+    updatedAt: at,
+  });
+  const m2 = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-merge-2',
+    orderIndex: 11,
+    questionNo: '25(2)',
+    maxScore: 4,
+    score: 4,
+    status: 'ok',
+    recheck: null,
+    updatedAt: at,
+  });
+  const mergedRes = await request('POST', `/submissions/${sub.id}/results/merge`, {
+    resultIds: [m1.id, m2.id],
+    questionNo: '25',
+  });
+  expect(mergedRes.statusCode).toBe(200);
+  expect(mergedRes.json().maxScore).toBe(10);
+  expect(mergedRes.json().recheck).toBeNull();
+
+  // (b) resolve-recheck 严格校验 rc.maxScore === live.maxScore（409），且主审无有效分/为 review 时拒绝 choice='primary'（400）并保留 pending
+  const qrMismatchMax = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-max-mismatch',
+    questionNo: '26',
+    maxScore: 10,
+    score: 10,
+    recheck: { ...qr.recheck!, maxScore: 6, score: 4 },
+    updatedAt: at,
+  });
+  expect(
+    (await request('POST', `/results/${qrMismatchMax.id}/resolve-recheck`, { choice: 'recheck' }))
+      .statusCode,
+  ).toBe(409);
+
+  const qrNullPrimary = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-null-primary',
+    questionNo: '27',
+    score: null,
+    verdict: 'review',
+    status: 'needs_review',
+    updatedAt: at,
+  });
+  expect(
+    (await request('POST', `/results/${qrNullPrimary.id}/resolve-recheck`, { choice: 'primary' }))
+      .statusCode,
+  ).toBe(400);
+  expect((await db.get('questionResults', qrNullPrimary.id))?.recheck?.status).toBe('pending');
+
+  // (c) PATCH { stepScores: [] } 清空步骤分时必须清空 pending recheck 且 Undo 同步恢复；手动改分偏离 agreed 复核时同样清空旧徽标
+  const qrClearSteps = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-clear-steps',
+    questionNo: '28',
+    updatedAt: at,
+  });
+  const clearedStepsRes = await request('PATCH', `/results/${qrClearSteps.id}`, { stepScores: [] });
+  expect(clearedStepsRes.statusCode).toBe(200);
+  expect(clearedStepsRes.json().recheck).toBeNull();
+  const undoClearTok = String(clearedStepsRes.headers['x-undo-token'] ?? '');
+  const undoCleared = await request('POST', `/results/${qrClearSteps.id}/undo`, { token: undoClearTok });
+  expect(undoCleared.statusCode).toBe(200);
+  expect(undoCleared.json().stepScores).toHaveLength(2);
+  expect(undoCleared.json().recheck?.status).toBe('pending');
+
+  const qrAgreedEdit = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-agreed-edit',
+    questionNo: '29',
+    status: 'ok',
+    recheck: { ...qr.recheck!, status: 'agreed', agreed: true, verdict: 'correct', score: 8, issues: [] },
+    updatedAt: at,
+  });
+  const manualZero = await request('PATCH', `/results/${qrAgreedEdit.id}`, { score: 0, verdict: 'wrong' });
+  expect(manualZero.statusCode).toBe(200);
+  expect(manualZero.json().recheck).toBeNull();
 });

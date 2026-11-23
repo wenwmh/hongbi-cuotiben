@@ -201,7 +201,8 @@ if (config.mode === 'predictions') {
         if (page > 200) throw new Error('Too many pages');
       }
     }
-    const qs = templates.get(x.exam)?.questions ?? [];
+    const useTemplateAssets = !(config.mode === 'live' && config.ignoreTemplate);
+    const qs = useTemplateAssets ? (templates.get(x.exam)?.questions ?? []) : [];
     for (const id of new Set(qs.flatMap((q) => q.referenceAssets)))
       references.push({
         page: references.length + 1,

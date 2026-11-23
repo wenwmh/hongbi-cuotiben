@@ -839,11 +839,18 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
                 details: { tool: name },
               };
             } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              callsMeta.push({ tool: name, summary: `调用失败: ${msg.slice(0, 80)}`, durationMs: Date.now() - t0 });
+              const rawMsg = err instanceof Error ? err.message : String(err);
+              const cleanMsg = rawMsg
+                .replace(/\u0000/g, '')
+                .replace(
+                  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+                  '\uFFFD',
+                );
+              const shortMsg = [...cleanMsg].slice(0, 80).join('');
+              callsMeta.push({ tool: name, summary: `调用失败: ${shortMsg}`, durationMs: Date.now() - t0 });
               return {
-                content: [{ type: 'text', text: `工具 ${name} 调用失败（${msg}），请检查参数后重试或继续批改。` }],
-                details: { error: msg },
+                content: [{ type: 'text', text: `工具 ${name} 调用失败（${cleanMsg}），请检查参数后重试或继续批改。` }],
+                details: { error: cleanMsg },
               };
             }
           },

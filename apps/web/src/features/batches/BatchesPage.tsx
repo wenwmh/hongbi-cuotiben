@@ -1039,7 +1039,17 @@ export function BatchesPage() {
           </div>
 
           <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setCreateOpen(false);
+                setPromptTemplateOverride(null);
+                setHighResOverride(null);
+                setSolveBeforeGradeOverride(null);
+                setRecheckModeOverride(null);
+              }}
+            >
               取消
             </Button>
             <Button type="submit" variant="primary" loading={createMutation.isPending}>

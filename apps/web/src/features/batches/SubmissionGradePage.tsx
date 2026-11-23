@@ -432,6 +432,9 @@ function QuestionResultCard({
       const undoToken = api.getLastUndoToken(vars.targetResultId);
       return { updated, undoToken };
     },
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
+    },
     onSuccess: ({ updated, undoToken }, vars) => {
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
@@ -447,6 +450,9 @@ function QuestionResultCard({
       setCommentDirty(false);
       setStepDirty({});
       setStepConflictNotice(null);
+      setRubricDrafts(null);
+      setRubricDraftSourceSig(null);
+      setRubricDraftBaseUpdatedAt(null);
       setStepInputs(nextInputs);
       setScoreInput(updated.score !== null ? String(updated.score) : '');
       setCommentInput(updated.comment);
@@ -455,7 +461,9 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       const toastLabel =
         vars.choice === 'recheck'
-          ? `第 ${vars.questionNo} 题已采纳挑刺复核建议（${formatScore(updated.score)} 分）`
+          ? updated.score !== null
+            ? `第 ${vars.questionNo} 题已采纳挑刺复核建议（${formatScore(updated.score)} 分）`
+            : `第 ${vars.questionNo} 题已采纳挑刺复核建议（转人工判分）`
           : `第 ${vars.questionNo} 题已采纳主审原判`;
       if (undoToken) {
         push(toastLabel, 'success', {
@@ -482,6 +490,10 @@ function QuestionResultCard({
                   setScoreDirty(false);
                   setCommentDirty(false);
                   setStepDirty({});
+                  setStepConflictNotice(null);
+                  setRubricDrafts(null);
+                  setRubricDraftSourceSig(null);
+                  setRubricDraftBaseUpdatedAt(null);
                   setStepInputs(restoredInputs);
                   setScoreInput(restored.score !== null ? String(restored.score) : '');
                   setCommentInput(restored.comment);
@@ -517,6 +529,8 @@ function QuestionResultCard({
     undoPending ||
     isRegrading ||
     !submissionDone;
+  const hasUnsavedEdits =
+    scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
   const vMeta = VERDICT_META[item.verdict];
   const sMeta = RESULT_STATUS_META[item.status];
 
@@ -1289,39 +1303,41 @@ function QuestionResultCard({
             </div>
           )}
           <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
-              title={
-                scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
-                  ? '请先保存当前未提交的手动修改'
-                  : '保留主审原判并关闭分歧'
-              }
-              loading={
-                resolveRecheckMutation.isPending &&
-                resolveRecheckMutation.variables?.choice === 'primary'
-              }
-              onClick={() =>
-                resolveRecheckMutation.mutate({
-                  targetResultId: item.id,
-                  targetSubmissionId: item.submissionId,
-                  questionNo: item.questionNo,
-                  choice: 'primary',
-                  expectedUpdatedAt: latestUpdatedAtRef.current,
-                  wasNeedsReview: item.status === 'needs_review',
-                })
-              }
-            >
-              采纳主审（{item.score !== null ? `${formatScore(item.score)} 分` : '保留原判'}）
-            </Button>
+            {item.score !== null && item.verdict !== 'review' && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || hasUnsavedEdits}
+                title={
+                  hasUnsavedEdits
+                    ? '请先保存或取消当前未提交的手动修改与采分点草稿'
+                    : '保留主审原判并关闭分歧'
+                }
+                loading={
+                  resolveRecheckMutation.isPending &&
+                  resolveRecheckMutation.variables?.choice === 'primary'
+                }
+                onClick={() =>
+                  resolveRecheckMutation.mutate({
+                    targetResultId: item.id,
+                    targetSubmissionId: item.submissionId,
+                    questionNo: item.questionNo,
+                    choice: 'primary',
+                    expectedUpdatedAt: latestUpdatedAtRef.current,
+                    wasNeedsReview: item.status === 'needs_review',
+                  })
+                }
+              >
+                采纳主审（{formatScore(item.score)} 分）
+              </Button>
+            )}
             <Button
               size="sm"
               variant="brand"
-              disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+              disabled={busy || hasUnsavedEdits}
               title={
-                scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
-                  ? '请先保存当前未提交的手动修改'
+                hasUnsavedEdits
+                  ? '请先保存或取消当前未提交的手动修改与采分点草稿'
                   : '采纳挑刺复核建议并更新得分与评语'
               }
               loading={
@@ -1416,10 +1432,10 @@ function QuestionResultCard({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+                disabled={busy || hasUnsavedEdits}
                 title={
-                  scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
-                    ? '请先保存当前未提交的改分或评语后再发起校准'
+                  hasUnsavedEdits
+                    ? '请先保存或取消当前未提交的改分、评语或采分点草稿后再发起校准'
                     : '以本题人工改判结果为标尺，重新校准本批次同题其余答卷'
                 }
                 onClick={() => onOpenCalibrate(item)}

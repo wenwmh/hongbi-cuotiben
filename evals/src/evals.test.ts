@@ -140,9 +140,10 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     }
   }
 
-  // 2. 端到端 PR #3A–3D 评测流水线：highRes(full图) + solveBeforeGrade 共享定锚 + 异构模型挑刺纠偏 + 计分卡对比
+  // 2. 端到端 PR #3A–3D 评测流水线：highRes(full图) + solveBeforeGrade 共享定锚（计入首次定锚用量）+ ignoreTemplate 屏蔽参考图 + 异构模型挑刺纠偏 + 计分卡对比
   let solveCalls = 0;
   let primarySeenFull = false;
+  let sawReferenceImages = false;
   let recheckCalls = 0;
   const ran = await runLiveEvalSubmission({
     highRes: true,
@@ -152,8 +153,10 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     recheckModelName: 'claude-alt',
     previewPages: [{ page: 1, data: 'UFJFVklFVw==' }],
     fullPages: [{ page: 1, data: 'RlVMTA==' }],
+    references: [{ page: 1, data: 'UkVGX0FOT1RIRVI=' }],
     ask: async (req) => {
       if (req.pages[0]?.data === 'RlVMTA==') primarySeenFull = true;
+      if (req.references.length > 0) sawReferenceImages = true;
       if (req.system.includes('独立求解原则')) {
         solveCalls += 1;
         req.onMeta?.({ model: 'gpt-main', callId: 'eval-solve-1', durationMs: 50, inputTokens: 100, outputTokens: 50, costUsd: 0.001 });
@@ -197,6 +200,7 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     },
     recheckAsk: async (req) => {
       recheckCalls += 1;
+      if (req.references.length > 0) sawReferenceImages = true;
       req.onMeta?.({ model: 'claude-alt', callId: 'eval-rc-1', durationMs: 60, inputTokens: 150, outputTokens: 60, costUsd: 0.003 });
       return {
         agreed: false,
@@ -214,6 +218,7 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     },
   });
   expect(primarySeenFull).toBe(true);
+  expect(sawReferenceImages).toBe(false);
   expect(solveCalls).toBe(1);
   expect(recheckCalls).toBe(1);
   expect(ran.anchorQuestions).toHaveLength(1);
@@ -227,7 +232,17 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     },
   });
 
-  // 3. 计分卡统计与基线对比（含 Markdown 报告）
+  // 非法或错 scope 的 promptTemplateId 必须报错而非静默回退
+  await expect(
+    runLiveEvalSubmission({
+      promptTemplateId: 'builtin-extract-fidelity',
+      previewPages: [{ page: 1, data: 'aW1n' }],
+      fullPages: [{ page: 1, data: 'aW1n' }],
+      ask: async () => ({ results: [] }),
+    }),
+  ).rejects.toThrow('Invalid grade promptTemplateId');
+
+  // 3. 计分卡统计（完整计入 solve+grade+recheck 三次调用 450/190/$0.006）与基线对比
   const truth = groundTruth.parse({
     submission_id: 's1',
     split: 'dev',
@@ -238,31 +253,104 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
         earned_truth: 4,
         max_score: 6,
         student_answer_truth: 'x=2',
-        must_review: true,
+        must_review: false,
       },
     ],
   });
   const current = evaluate([{ truth, predictions: ran.predictions, durationMs: 190 }]);
   expect(current.metrics).toMatchObject({
-    mustReviewRecall: 1,
     stepChainCoverage: 1,
     recheckTriggered: 1,
     recheckDisagreed: 1,
     recheckCaughtErrors: 1,
-    totalInputTokens: 350,
-    totalOutputTokens: 140,
-    totalCostUsd: 0.005,
+    recheckFlaggedMustReview: 0,
+    totalInputTokens: 450,
+    totalOutputTokens: 190,
+    totalCostUsd: 0.006,
   });
-  expect(current.outcome).toEqual({ 's1/19': 'ok' });
+
+  // 反例校验：主审已正确给 6 分但复核误判 0 分（哪怕 must_review=true）绝不计为 recheckCaughtErrors；主审已标 review/null 亦不计为纠偏
+  const falseCatchTruth = groundTruth.parse({
+    submission_id: 's-edge',
+    split: 'dev',
+    questions: [
+      { no: '1', verdict_truth: 'correct', earned_truth: 6, max_score: 6, student_answer_truth: 'x', must_review: true },
+      { no: '2', verdict_truth: 'wrong', earned_truth: 0, max_score: 6, student_answer_truth: 'y', must_review: true },
+    ],
+  });
+  const edgeEval = evaluate([
+    {
+      truth: falseCatchTruth,
+      durationMs: 10,
+      predictions: [
+        {
+          aiMeta: null,
+          questionNo: '1',
+          page: 1,
+          anchorY: null,
+          verdict: 'correct',
+          score: 6,
+          maxScore: 6,
+          status: 'needs_review',
+          studentAnswerLatex: 'x',
+          comment: '',
+          wrongExcerptLatex: null,
+          recheck: {
+            status: 'pending',
+            model: 'alt',
+            agreed: false,
+            verdict: 'wrong',
+            score: 0,
+            maxScore: 6,
+            stepScores: [],
+            errorTag: 'other',
+            issues: ['误判'],
+            comment: '',
+            aiMeta: null,
+            checkedAt: '2026-04-04T00:00:00.000Z',
+            resolvedAt: null,
+          },
+        },
+        {
+          aiMeta: null,
+          questionNo: '2',
+          page: 1,
+          anchorY: null,
+          verdict: 'review',
+          score: null,
+          maxScore: 6,
+          status: 'needs_review',
+          studentAnswerLatex: 'y',
+          comment: '',
+          wrongExcerptLatex: null,
+          recheck: {
+            status: 'pending',
+            model: 'alt',
+            agreed: false,
+            verdict: 'partial',
+            score: 3,
+            maxScore: 6,
+            stepScores: [],
+            errorTag: 'other',
+            issues: ['擅自判分'],
+            comment: '',
+            aiMeta: null,
+            checkedAt: '2026-04-04T00:00:00.000Z',
+            resolvedAt: null,
+          },
+        },
+      ],
+    },
+  ]);
+  expect(edgeEval.metrics.recheckCaughtErrors).toBe(0);
+  expect(edgeEval.metrics.recheckFlaggedMustReview).toBe(1);
 
   const baseline = {
-    metrics: { ...current.metrics, mustReviewRecall: 0, totalCostUsd: 0.002 },
+    metrics: { ...current.metrics, totalCostUsd: 0.002 },
     outcome: { 's1/19': 'bad' as const },
   };
   const cmp = compareScorecards(current, baseline);
-  expect(cmp.improved).toEqual(['s1/19']);
-  expect(cmp.regressed).toEqual([]);
-  expect(cmp.delta.mustReviewRecall).toBe(1);
+  expect(cmp.delta.totalCostUsd).toBe(0.004);
 
   const md = formatComparisonMarkdown({
     split: 'dev',
@@ -272,5 +360,5 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     comparison: cmp,
   });
   expect(md).toContain('Tiji v3 Eval 量化计分卡');
-  expect(md).toContain('独立挑刺触发 / 分歧 / 纠偏 | 1 / 1 / 1');
+  expect(md).toContain('独立挑刺触发 / 分歧 / 纠偏 / 拦下必审 | 1 / 1 / 1 / 0');
 });

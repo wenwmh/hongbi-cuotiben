@@ -646,6 +646,39 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         status: 'needs_review',
         recheck: { status: 'pending' },
       });
+
+      // 真实 PG16 jsonb 验证：带 NUL 与半代理对的复核 aiMeta.toolCalls 经 recheckSingleQuestion 清洗后可安全落盘
+      const { recheckSingleQuestion } = await import('@hongbi/pi-grader');
+      const cleanedPgRc = await recheckSingleQuestion({
+        ask: async (req) => {
+          req.onMeta?.({
+            model: 'alt\u0000pg',
+            callId: 'pg-rc-nul',
+            durationMs: 20,
+            inputTokens: 10,
+            outputTokens: 5,
+            toolCalls: [{ tool: 'verify_math', summary: 'fail\u0000\uD835tail', durationMs: 4 }],
+          });
+          return { agreed: true, verdict: 'correct', score: 10, max_score: 10, issues: [], comment: 'ok' };
+        },
+        pages: [{ page: 1, data: 'aW1n' }],
+        questionNo: '22',
+        expectedMaxScore: 10,
+        primary: {
+          questionNo: '22',
+          verdict: 'correct',
+          score: 10,
+          maxScore: 10,
+          status: 'ok',
+          studentAnswerLatex: 'x=5',
+          comment: 'ok',
+        },
+      });
+      await db.put('questionResults', {
+        ...(await db.get('questionResults', pr3dQr.id))!,
+        recheck: cleanedPgRc,
+      });
+      expect((await db.get('questionResults', pr3dQr.id))?.recheck?.model).toBe('altpg');
     } finally {
       await app.close();
       await db.remove('users', owner);

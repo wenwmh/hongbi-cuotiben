@@ -384,4 +384,82 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
       expect(mockApi.undoResult).toHaveBeenCalledWith('qr-pending', 'undo-recheck-tok');
     });
   });
+
+  it('PR #3D 复审回归：存在未保存采分点分配草稿 rubricDrafts 时禁用裁定按钮，且新建弹窗点取消重置 recheckMode 覆盖值', async () => {
+    // 1. 打开「按原题采分点打分」生成 rubricDrafts 草稿后，两枚裁定按钮必须禁用直至取消草稿
+    mockApi.getSubmission.mockResolvedValue({
+      ...sampleSubmission,
+      results: [
+        {
+          ...sampleSubmission.results[1],
+          stepScores: [],
+          paperQuestion: {
+            id: 'pq-19',
+            paperId: 'p-1',
+            ownerId: 'u-teacher',
+            orderIndex: 0,
+            no: '19',
+            kind: 'written',
+            maxScore: 8,
+            stemLatex: '解方程',
+            optionsJson: [],
+            answerLatex: 'x=2',
+            analysisLatex: '',
+            figureSvg: null,
+            figureTikz: null,
+            figureCaption: null,
+            knowledgePoints: [],
+            rubric: [
+              { id: 'r-1', step: '移项', points: 3, rule: '' },
+              { id: 'r-2', step: '求解', points: 5, rule: '' },
+            ],
+            normalizedText: '',
+            embedding: null,
+            embeddingSpace: '',
+            createdAt: '2026-04-04T00:00:00.000Z',
+            updatedAt: '2026-04-04T00:00:00.000Z',
+          },
+        },
+      ],
+    });
+    const rSub = renderAt('/batches/b-3d/submissions/s-3d');
+    const adoptRecheckBtn = await screen.findByRole('button', { name: /采纳复核（5 分）/ });
+    const adoptPrimaryBtn = screen.getByRole('button', { name: /采纳主审（8 分）/ });
+    expect(adoptRecheckBtn).not.toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /按原题采分点打分/ }));
+    expect(adoptRecheckBtn).toBeDisabled();
+    expect(adoptPrimaryBtn).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(adoptRecheckBtn).not.toBeDisabled();
+    expect(adoptPrimaryBtn).not.toBeDisabled();
+    rSub.unmount();
+
+    // 2. BatchesPage 新建弹窗：默认 smart -> 取消勾选 -> 点底部「取消」-> 重开后必须恢复为默认 smart
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={qc}>
+          <Routes>
+            <Route path="/batches" element={<BatchesPage />} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const dialog1 = await screen.findByRole('dialog');
+    const cb1 = within(dialog1).getByRole('checkbox', {
+      name: '开启智能挑刺复核（Adversarial Re-Check）',
+    });
+    expect(cb1).toHaveAttribute('data-state', 'checked');
+    fireEvent.click(cb1);
+    expect(cb1).toHaveAttribute('data-state', 'unchecked');
+    fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    const dialog2 = await screen.findByRole('dialog');
+    const cb2 = within(dialog2).getByRole('checkbox', {
+      name: '开启智能挑刺复核（Adversarial Re-Check）',
+    });
+    expect(cb2).toHaveAttribute('data-state', 'checked');
+  });
 });
