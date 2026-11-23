@@ -493,6 +493,7 @@ export interface GradedQuestion {
   recheck?: QuestionRecheck | null;
   /** 非持久化内部标记：主审曾报告越界/溢出被截断页码，复核阶段须据此跳过防残页误判 */
   hasIncompletePages?: boolean;
+  pageOverflowed?: boolean;
   droppedPages?: number[];
 }
 
@@ -537,11 +538,13 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   const existingStepsCount = stepCompleteness(existing);
   const incomingStepsCount = stepCompleteness(incoming);
 
+  const stickyOverflow = Boolean(existing.pageOverflowed || incoming.pageOverflowed);
   const mergedSet = new Set(mergedPages);
   const remainingDropped = [
     ...new Set([...(existing.droppedPages ?? []), ...(incoming.droppedPages ?? [])]),
   ].filter((p) => !mergedSet.has(p));
   const mergedIncomplete =
+    stickyOverflow ||
     remainingDropped.length > 0 ||
     (Boolean(existing.hasIncompletePages) && !existing.droppedPages?.length) ||
     (Boolean(incoming.hasIncompletePages) && !incoming.droppedPages?.length);
@@ -558,6 +561,7 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
       pages: mergedPages,
       aiMeta: mergedMeta,
       hasIncompletePages: mergedIncomplete || undefined,
+      pageOverflowed: stickyOverflow || undefined,
       droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
     };
   }
@@ -572,6 +576,15 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   const chosen = pickIncoming ? incoming : existing;
   const chosenPages = chosen.pages?.length ? chosen.pages : [chosen.page];
   const pageOverflow = mergedPages.length > 40;
+  const finalPages = pageOverflow ? chosenPages : mergedPages;
+  const finalPageSet = new Set(finalPages);
+  const finalDropped = [
+    ...new Set([
+      ...remainingDropped,
+      ...(pageOverflow ? mergedPages.filter((p) => !finalPageSet.has(p)) : []),
+    ]),
+  ].filter((p) => !finalPageSet.has(p));
+  const finalOverflowed = stickyOverflow || pageOverflow;
   const commentParts = [chosen.comment];
   if (hasDisagreement || addedPages.length > 0) commentParts.push(CROSS_WINDOW_REVIEW_NOTE);
   if (pageOverflow) {
@@ -586,13 +599,14 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
 
   return {
     ...chosen,
-    // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，绝不让整卷写库失败
-    pages: pageOverflow ? chosenPages : mergedPages,
+    // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，并持久化 pageOverflowed + 全部被截断页码防止后续窗口误清除
+    pages: finalPages,
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
-    hasIncompletePages: pageOverflow || mergedIncomplete || undefined,
-    droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
+    hasIncompletePages: finalOverflowed || finalDropped.length > 0 || mergedIncomplete || undefined,
+    pageOverflowed: finalOverflowed || undefined,
+    droppedPages: finalDropped.length > 0 ? finalDropped : undefined,
   };
 }
 

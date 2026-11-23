@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   errorTag,
   id,
@@ -144,11 +145,22 @@ const rawRecheckOutputSchema = z.object({
   comment: z.string().max(4000).optional().default(''),
 });
 
+const sanitizeCallId = (raw: string): string => {
+  const clean = stripNul(raw).replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  );
+  const cps = [...clean];
+  if (cps.length <= 200) return clean;
+  const digest = createHash('sha256').update(clean).digest('hex').slice(0, 32);
+  return `${cps.slice(0, 160).join('')}-${digest}`;
+};
+
 function sanitizeRecheckAiMeta(raw: QuestionResult['aiMeta']): QuestionResult['aiMeta'] {
   if (!raw) return null;
   return {
     ...raw,
-    ...(raw.callId !== undefined ? { callId: safeTruncateCodePoints(raw.callId, 200) } : {}),
+    ...(raw.callId !== undefined ? { callId: sanitizeCallId(raw.callId) } : {}),
     model: safeTruncateCodePoints(raw.model, 200),
     ...(raw.toolCalls
       ? {
@@ -163,7 +175,7 @@ function sanitizeRecheckAiMeta(raw: QuestionResult['aiMeta']): QuestionResult['a
       ? {
           extraCalls: raw.extraCalls.map((ex) => ({
             ...ex,
-            callId: safeTruncateCodePoints(ex.callId, 200),
+            callId: sanitizeCallId(ex.callId),
           })),
         }
       : {}),

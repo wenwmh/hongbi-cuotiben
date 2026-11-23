@@ -3308,21 +3308,23 @@ it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMo
   expect(adoptRenamed.statusCode).toBe(200);
   expect(adoptRenamed.json().stepScoresOverridden).toBe(true);
 
-  // 清空正式卷 rubric 后同样不采纳带旧 stepId 的步骤分
+  // 清空正式卷 rubric 且主审 live.stepScores 为空时，拒绝旧 stepId 步骤分仍须返回 stepScoresOverridden=true
   await db.put('paperQuestions', { ...pqRub, rubric: [] });
   const qrClearedRub = await db.put('questionResults', {
     ...qrRenamedStep,
     id: 'qr-cleared-rub',
     questionNo: '31',
+    stepScores: [],
     updatedAt: at,
   });
   const adoptClearedRub = await request('POST', `/results/${qrClearedRub.id}/resolve-recheck`, { choice: 'recheck' });
   expect(adoptClearedRub.statusCode).toBe(200);
   expect(adoptClearedRub.json().stepScoresOverridden).toBe(true);
 
-  // 历史矛盾 pending（wrong / 2分 与 correct / null）在裁定入口被拒（409）且保留 pending
+  // 历史矛盾 pending（wrong / 2分、wrong / 0.004 亚分值绕过、correct / null）在裁定入口被拒（409）且保留 pending
   for (const [qid, badRc] of [
     ['qr-legacy-wrong-2', { ...qr.recheck!, verdict: 'wrong' as const, score: 2, maxScore: 8, stepScores: [] }],
+    ['qr-legacy-wrong-subcent', { ...qr.recheck!, verdict: 'wrong' as const, score: 0.004, maxScore: 8, stepScores: [] }],
     ['qr-legacy-correct-null', { ...qr.recheck!, verdict: 'correct' as const, score: null, maxScore: 8, stepScores: [] }],
   ] as Array<[string, NonNullable<typeof qr.recheck>]>) {
     await db.put('questionResults', { ...qr, id: qid, questionNo: qid, recheck: badRc, updatedAt: at });

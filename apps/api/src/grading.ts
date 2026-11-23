@@ -1320,12 +1320,15 @@ export function gradingRoutes(ctx: Context) {
           if (rcScore !== null) {
             const rcScoreCents = Math.round(rcScore * 100);
             if (rc!.verdict === 'correct') {
-              requireState(rcScoreCents === liveMaxCents, '复核结果判定与分值矛盾，请直接手动核对打分');
+              requireState(
+                Math.abs(rcScore - live.maxScore) < 1e-9,
+                '复核结果判定与分值矛盾，请直接手动核对打分',
+              );
             } else if (rc!.verdict === 'wrong' || rc!.verdict === 'blank') {
-              requireState(rcScoreCents === 0, '复核结果判定与分值矛盾，请直接手动核对打分');
+              requireState(rcScore === 0, '复核结果判定与分值矛盾，请直接手动核对打分');
             } else if (rc!.verdict === 'partial') {
               requireState(
-                liveMaxCents > 0 && rcScoreCents > 0 && rcScoreCents < liveMaxCents,
+                live.maxScore > 0 && rcScore > 0 && rcScore < live.maxScore,
                 '复核结果判定与分值矛盾，请直接手动核对打分',
               );
             }
@@ -1373,7 +1376,9 @@ export function gradingRoutes(ctx: Context) {
               status: 'ok',
               teacherOverridden: true,
               stepScores: adoptSteps ? rc!.stepScores : live.stepScores,
-              stepScoresOverridden: adoptSteps ? false : live.stepScores.length > 0,
+              stepScoresOverridden: adoptSteps
+                ? false
+                : live.stepScores.length > 0 || rc!.stepScores.length > 0,
               errorTag: rc!.verdict === 'correct' ? null : rc!.errorTag,
               comment: rc!.comment.trim() ? rc!.comment : live.comment,
               wrongExcerptLatex: rc!.verdict === 'correct' ? null : live.wrongExcerptLatex,

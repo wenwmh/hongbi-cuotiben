@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories, SearchTable } from '@hongbi/db';
 import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey } from '@hongbi/grading-core';
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
@@ -81,6 +81,18 @@ const SOLVE_WAIT_TIMEOUT_MS = 6 * 60_000;
 const SOLVE_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const sanitizeStoredError = (text: string) => text.replace(/\u0000/g, '').slice(0, 4000);
+const normalizeCallId = (raw: string): string => {
+  const clean = raw
+    .replace(/\u0000/g, '')
+    .replace(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+      '\uFFFD',
+    );
+  const cps = [...clean];
+  if (cps.length <= 200) return clean;
+  const digest = createHash('sha256').update(clean).digest('hex').slice(0, 32);
+  return `${cps.slice(0, 160).join('')}-${digest}`;
+};
 
 export function needsSolveBeforeGrade(b: Batch): boolean {
   return (
@@ -1085,13 +1097,13 @@ export class Workflow {
           const allRecheckMetas = recheckMetasByNormNo.get(key) ?? (recheckEntry?.recheck.aiMeta ? [recheckEntry.recheck.aiMeta] : []);
           if (allRecheckMetas.length > 0) {
             const seenExtraIds = new Set<string>([
-              ...(combinedMeta?.callId ? [combinedMeta.callId] : []),
-              ...(combinedMeta?.extraCalls ?? []).map((ex) => ex.callId),
+              ...(combinedMeta?.callId ? [normalizeCallId(combinedMeta.callId)] : []),
+              ...(combinedMeta?.extraCalls ?? []).map((ex) => normalizeCallId(ex.callId)),
             ]);
             const extraToAdd: NonNullable<NonNullable<QuestionResult['aiMeta']>['extraCalls']> = [];
             for (const rcMeta of allRecheckMetas) {
               const primaryCallId =
-                (rcMeta.callId ? sanitizeStoredError(rcMeta.callId).slice(0, 200) : '') ||
+                (rcMeta.callId ? normalizeCallId(rcMeta.callId) : '') ||
                 `recheck-${id}-${key}-${rcMeta.durationMs}-${rcMeta.inputTokens}-${rcMeta.outputTokens}`;
               if (!seenExtraIds.has(primaryCallId)) {
                 seenExtraIds.add(primaryCallId);
@@ -1104,7 +1116,7 @@ export class Workflow {
                 });
               }
               for (const nested of rcMeta.extraCalls ?? []) {
-                const nestedId = sanitizeStoredError(nested.callId).slice(0, 200);
+                const nestedId = normalizeCallId(nested.callId);
                 if (!nestedId || seenExtraIds.has(nestedId)) continue;
                 seenExtraIds.add(nestedId);
                 extraToAdd.push({ ...nested, callId: nestedId });

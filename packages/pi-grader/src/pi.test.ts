@@ -2781,4 +2781,45 @@ it('PR #3D: smart-filters adversarial recheck targets, enforces self-correction 
     ['r-1', '移项'],
     ['r-2', '求解并检验'],
   ]);
+
+  // 7. 跨窗页码溢出（>40页）后即使后续窗口补回最初越界页，被截断的中间页仍保留 pageOverflowed / hasIncompletePages=true
+  let overflowWin = 0;
+  const overflowMerged = await gradeWindows({
+    pages: pages(45),
+    ask: async (req) => {
+      overflowWin += 1;
+      const winPages = req.pages.map((p) => p.page);
+      if (winPages[0] === 1) {
+        return {
+          results: [
+            { question_no: '99', page: 1, pages: winPages, verdict: 'partial', score: 3, max_score: 6, comment: 'w1' },
+          ],
+        };
+      }
+      if (winPages.includes(42)) {
+        return {
+          results: [
+            { question_no: '99', page: 42, pages: [42], verdict: 'partial', score: 3, max_score: 6, comment: 'w-42' },
+          ],
+        };
+      }
+      return {
+        results: [
+          {
+            question_no: '99',
+            page: winPages[0],
+            pages: [...winPages, ...(winPages.includes(41) ? [42] : [])],
+            verdict: 'partial',
+            score: 3,
+            max_score: 6,
+            comment: `w-${overflowWin}`,
+          },
+        ],
+      };
+    },
+  });
+  const q99 = overflowMerged.get('99')!;
+  expect(q99.pages!.length).toBeLessThanOrEqual(40);
+  expect(q99.hasIncompletePages).toBe(true);
+  expect(q99.pageOverflowed).toBe(true);
 });

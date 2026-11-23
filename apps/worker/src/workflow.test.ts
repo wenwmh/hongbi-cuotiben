@@ -2134,14 +2134,17 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
         return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: 'ok' };
       }
       if (req.system.includes('"questionNo":"2"')) {
+        const longPrefix = 'rc-long-prefix-' + 'a'.repeat(210);
         req.onMeta?.({
           model: 'rc-m',
-          callId: 'rc-q2-main',
+          callId: longPrefix + '-1',
           durationMs: 20,
           inputTokens: 50,
           outputTokens: 20,
           costUsd: 0.001,
-          extraCalls: [{ callId: 'rc-q2-nested', durationMs: 15, inputTokens: 30, outputTokens: 10, costUsd: 0.0005 }],
+          extraCalls: [
+            { callId: longPrefix + '-2', durationMs: 15, inputTokens: 30, outputTokens: 10, costUsd: 0.0005 },
+          ],
         });
         return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: 'ok' };
       }
@@ -2170,9 +2173,9 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   expect(eq1.recheck).toBeNull();
   expect(eq1.status).toBe('needs_review');
   expect(eq2.recheck?.status).toBe('agreed');
-  expect(eq2.aiMeta?.extraCalls?.map((c) => c.callId)).toEqual(
-    expect.arrayContaining(['rc-q2-main', 'rc-q2-nested']),
-  );
+  // 两条超过 200 字符且仅末尾不同的长 callId 经防碰撞哈希归一化后均完整保留不互撞去重
+  expect(eq2.aiMeta?.extraCalls).toHaveLength(2);
+  expect(new Set(eq2.aiMeta?.extraCalls?.map((c) => c.callId)).size).toBe(2);
   expect(eq3.recheck).toBeNull();
   expect(eq3.aiMeta?.extraCalls?.map((c) => c.callId)).toEqual(
     expect.arrayContaining(['rc-q3-failed-billed']),
