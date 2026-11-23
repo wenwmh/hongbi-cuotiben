@@ -575,6 +575,77 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       expect(pgPromoteDraft.statusCode).toBe(201);
       expect(pgPromoteDraft.json().questionCount).toBe(1);
       expect((await db.get('batches', pr3cBatchId))?.paperId).toBe(pgPromoteDraft.json().paper.id);
+
+      // PR #3D PG16 端到端回归：0007 迁移字段（recheck_mode / question_results.recheck）、真实 modelFor 校验、resolve-recheck 与 Undo 持久化
+      expect(
+        (await call('PATCH', '/me/prefs', { recheckProviderId: 'missing-provider' })).statusCode,
+      ).toBe(409);
+      const pr3dBatchRes = await call('POST', '/batches', {
+        title: 'PR3D-PG16-挑刺批次',
+        recheckMode: 'smart',
+      });
+      expect(pr3dBatchRes.statusCode).toBe(201);
+      expect(pr3dBatchRes.json().recheckMode).toBe('smart');
+      const pr3dSub = (
+        await call('POST', `/batches/${pr3dBatchRes.json().id}/submissions`, {
+          label: 'PG挑刺生',
+          files: [pr3bFile],
+        })
+      ).json();
+      await db.put('submissions', {
+        ...(await db.get('submissions', pr3dSub.id))!,
+        status: 'done',
+        pageCount: 1,
+        needsReviewCount: 1,
+      });
+      const pr3dQr = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: pr3dSub.id,
+        orderIndex: 0,
+        questionNo: '22',
+        page: 1,
+        pages: [1],
+        verdict: 'correct',
+        score: 10,
+        maxScore: 10,
+        status: 'needs_review',
+        studentAnswerLatex: 'x=5',
+        comment: '主审 10 分',
+        recheck: {
+          status: 'pending',
+          model: 'claude-alt',
+          agreed: false,
+          verdict: 'partial',
+          score: 7,
+          maxScore: 10,
+          stepScores: [],
+          errorTag: 'case_miss',
+          issues: ['漏讨论边界情况'],
+          comment: '复核建议 7 分',
+          checkedAt: at,
+        },
+        updatedAt: at,
+      });
+      const pgResolve = await call('POST', `/results/${pr3dQr.id}/resolve-recheck`, {
+        choice: 'recheck',
+        expectedUpdatedAt: pr3dQr.updatedAt,
+      });
+      expect(pgResolve.statusCode).toBe(200);
+      expect(pgResolve.json()).toMatchObject({
+        score: 7,
+        verdict: 'partial',
+        status: 'ok',
+        recheck: { status: 'adopted_recheck' },
+      });
+      const pgUndo = await call('POST', `/results/${pr3dQr.id}/undo`, {
+        token: String(pgResolve.headers['x-undo-token'] ?? ''),
+      });
+      expect(pgUndo.statusCode).toBe(200);
+      expect(pgUndo.json()).toMatchObject({
+        score: 10,
+        status: 'needs_review',
+        recheck: { status: 'pending' },
+      });
     } finally {
       await app.close();
       await db.remove('users', owner);

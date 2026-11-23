@@ -62,6 +62,7 @@ async function contract(db: Repositories) {
       promptTemplateId: tpl.id,
       highRes: true,
       solveBeforeGrade: true,
+      recheckMode: 'smart',
       draftStandard: {
         status: 'ready',
         sourceSubmissionId: null,
@@ -84,6 +85,7 @@ async function contract(db: Repositories) {
     expect(b.promptTemplateId).toBe(tpl.id);
     expect(b.highRes).toBe(true);
     expect(b.solveBeforeGrade).toBe(true);
+    expect(b.recheckMode).toBe('smart');
     expect(b.draftStandard?.questions).toHaveLength(1);
     expect((await db.get('batches', b.id))?.draftStandard?.questions[0].rubric[0].id).toBe('r-1');
     const bBuiltin = await db.put('batches', {
@@ -95,6 +97,7 @@ async function contract(db: Repositories) {
     });
     expect(bBuiltin.promptTemplateId).toBe('builtin-grade-strict');
     expect(bBuiltin.highRes).toBe(false);
+    expect(bBuiltin.recheckMode).toBe('off');
     await db.remove('batches', bBuiltin.id);
     const s = await db.put('submissions', {
       id: randomUUID(),
@@ -132,6 +135,22 @@ async function contract(db: Repositories) {
       stepScoresOverridden: true,
       errorTag: 'calculation',
       regradeOptions: { instructions: '核查第二步', promptTemplateId: null },
+      recheck: {
+        status: 'pending',
+        model: 'alt-model',
+        agreed: false,
+        verdict: 'partial',
+        score: 2,
+        maxScore: 5,
+        stepScores: [
+          { stepId: 'r-1', step: '列方程', score: 2, maxScore: 2, note: '' },
+          { stepId: 'r-2', step: '求解', score: 0, maxScore: 3, note: '移项错误' },
+        ],
+        errorTag: 'calculation',
+        issues: ['第二步移项变号错误应扣满 3 分'],
+        comment: '独立复核建议 2 分',
+        checkedAt: at,
+      },
       updatedAt: at,
     });
     expect(await db.get('questionResults', qr.id)).toMatchObject({
@@ -148,6 +167,13 @@ async function contract(db: Repositories) {
         instructions: '核查第二步',
         promptTemplateId: null,
       },
+      recheck: {
+        status: 'pending',
+        model: 'alt-model',
+        agreed: false,
+        score: 2,
+        issues: ['第二步移项变号错误应扣满 3 分'],
+      },
     });
     await db.put('questionResults', {
       ...qr,
@@ -155,11 +181,13 @@ async function contract(db: Repositories) {
       stepScoresOverridden: false,
       errorTag: null,
       regradeOptions: null,
+      recheck: null,
     });
     expect(await db.get('questionResults', qr.id)).toMatchObject({
       stepScoresOverridden: false,
       errorTag: null,
       regradeOptions: null,
+      recheck: null,
     });
     expect((await db.batchSummaries(owner))[0].counts).toEqual({
       total: 2,

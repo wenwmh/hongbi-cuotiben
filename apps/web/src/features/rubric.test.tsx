@@ -259,6 +259,7 @@ function makeSubmissionDetail(overrides?: Partial<QuestionResult>): SubmissionDe
     wrongExcerptLatex: null,
     teacherOverridden: false,
     aiMeta: null,
+    recheck: null,
     updatedAt: '2026-04-01T00:00:00.000Z',
     paperQuestion: samplePaperDetail.questions[0],
     ...overrides,
@@ -286,6 +287,7 @@ function makeSubmissionDetail(overrides?: Partial<QuestionResult>): SubmissionDe
     wrongExcerptLatex: null,
     teacherOverridden: false,
     aiMeta: null,
+    recheck: null,
     updatedAt: '2026-04-01T00:00:00.000Z',
     paperQuestion: samplePaperDetail.questions[0],
   };

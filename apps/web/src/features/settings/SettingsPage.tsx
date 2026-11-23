@@ -713,9 +713,10 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 可给高难整卷批改配强视觉推理模型，给试卷提取或排页序/讲评/变式题配更快更便宜的模型；留空自动沿用主阅卷接口
               </p>
             </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Field label="整卷阅卷默认模型">
                 <Select
+                  aria-label="整卷阅卷默认模型"
                   value={me?.prefs.providerId ?? ''}
                   onChange={(e) => updatePrefsMutation.mutate({ providerId: e.target.value || null })}
                   disabled={updatePrefsMutation.isPending}
@@ -728,8 +729,24 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                   ))}
                 </Select>
               </Field>
+              <Field label="独立挑刺复核模型（可选异构）">
+                <Select
+                  aria-label="独立挑刺复核模型"
+                  value={me?.prefs.recheckProviderId ?? ''}
+                  onChange={(e) => updatePrefsMutation.mutate({ recheckProviderId: e.target.value || null })}
+                  disabled={updatePrefsMutation.isPending}
+                >
+                  <option value="">沿用主阅卷模型（反向找茬人设）</option>
+                  {usableProviders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}（{p.model}）
+                    </option>
+                  ))}
+                </Select>
+              </Field>
               <Field label="试卷提取默认模型">
                 <Select
+                  aria-label="试卷提取默认模型"
                   value={me?.prefs.paperProviderId ?? ''}
                   onChange={(e) => updatePrefsMutation.mutate({ paperProviderId: e.target.value || null })}
                   disabled={updatePrefsMutation.isPending}
@@ -744,6 +761,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               </Field>
               <Field label="辅助工具模型（排页序/讲评/变式）">
                 <Select
+                  aria-label="辅助工具模型"
                   value={me?.prefs.helperProviderId ?? ''}
                   onChange={(e) => updatePrefsMutation.mutate({ helperProviderId: e.target.value || null })}
                   disabled={updatePrefsMutation.isPending}
@@ -870,6 +888,25 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     <span className="block font-medium">默认启用独立求解定锚（Solve-Before-Grade）</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
                       无关联试卷与参考答案时，首卷自动独立求解生成批次共享标准与采分点，全班复用统一尺度
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+                <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+                  <Checkbox
+                    aria-label="默认开启智能挑刺复核"
+                    checked={me?.prefs.defaultRecheckMode === 'smart'}
+                    disabled={updatePrefsMutation.isPending}
+                    onCheckedChange={(v) =>
+                      updatePrefsMutation.mutate({ defaultRecheckMode: v ? 'smart' : 'off' })
+                    }
+                    className="mt-0.5"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block font-medium">默认开启智能挑刺复核（Adversarial Re-Check）</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">
+                      自动对解答题、≥6 分高分题与主审存疑题发起干净上下文独立挑刺（可选上方异构复核模型）
                     </span>
                   </span>
                 </label>

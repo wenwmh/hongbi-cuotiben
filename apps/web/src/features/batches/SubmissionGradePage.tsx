@@ -32,6 +32,8 @@ import {
   ListChecks,
   Tag,
   Scale,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
 import {
@@ -414,8 +416,107 @@ function QuestionResultCard({
     },
   });
 
+  const resolveRecheckMutation = useMutation({
+    mutationFn: async (vars: {
+      targetResultId: string;
+      targetSubmissionId: string;
+      questionNo: string;
+      choice: 'primary' | 'recheck';
+      expectedUpdatedAt: string;
+      wasNeedsReview: boolean;
+    }) => {
+      const updated = await api.resolveRecheck(vars.targetResultId, {
+        choice: vars.choice,
+        expectedUpdatedAt: vars.expectedUpdatedAt,
+      });
+      const undoToken = api.getLastUndoToken(vars.targetResultId);
+      return { updated, undoToken };
+    },
+    onSuccess: ({ updated, undoToken }, vars) => {
+      const nextSteps = updated.stepScores ?? [];
+      latestServerStepsRef.current = nextSteps;
+      latestUpdatedAtRef.current = updated.updatedAt;
+      const nextKeys = buildStepKeys(nextSteps);
+      const nextInputs: Record<string, string> = {};
+      nextSteps.forEach((s, i) => {
+        nextInputs[nextKeys[i]] = String(s.score);
+      });
+      prevStepStructureRef.current = JSON.stringify(nextSteps.map((s, i) => [nextKeys[i], s.maxScore]));
+      mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, updated);
+      setScoreDirty(false);
+      setCommentDirty(false);
+      setStepDirty({});
+      setStepConflictNotice(null);
+      setStepInputs(nextInputs);
+      setScoreInput(updated.score !== null ? String(updated.score) : '');
+      setCommentInput(updated.comment);
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const toastLabel =
+        vars.choice === 'recheck'
+          ? `第 ${vars.questionNo} 题已采纳挑刺复核建议（${formatScore(updated.score)} 分）`
+          : `第 ${vars.questionNo} 题已采纳主审原判`;
+      if (undoToken) {
+        push(toastLabel, 'success', {
+          action: {
+            label: '撤销',
+            onClick: () => {
+              setUndoPending(true);
+              void queryClient
+                .cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] })
+                .then(() => api.undoResult(vars.targetResultId, undoToken))
+                .then((restored) => {
+                  const restoredSteps = restored.stepScores ?? [];
+                  latestServerStepsRef.current = restoredSteps;
+                  latestUpdatedAtRef.current = restored.updatedAt;
+                  const restoredKeys = buildStepKeys(restoredSteps);
+                  const restoredInputs: Record<string, string> = {};
+                  restoredSteps.forEach((s, i) => {
+                    restoredInputs[restoredKeys[i]] = String(s.score);
+                  });
+                  prevStepStructureRef.current = JSON.stringify(
+                    restoredSteps.map((s, i) => [restoredKeys[i], s.maxScore]),
+                  );
+                  mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, restored);
+                  setScoreDirty(false);
+                  setCommentDirty(false);
+                  setStepDirty({});
+                  setStepInputs(restoredInputs);
+                  setScoreInput(restored.score !== null ? String(restored.score) : '');
+                  setCommentInput(restored.comment);
+                  void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
+                  void queryClient.invalidateQueries({ queryKey: ['batches'] });
+                  void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+                  push(`已撤销第 ${vars.questionNo} 题复核裁定并恢复分歧状态`, 'info');
+                })
+                .catch((e) => push((e as Error).message, 'error'))
+                .finally(() => setUndoPending(false));
+            },
+          },
+        });
+      } else {
+        push(toastLabel, 'success');
+      }
+      if (vars.wasNeedsReview && updated.status === 'ok') {
+        onAfterReview(vars.targetResultId);
+      }
+    },
+    onError: (err, vars) => {
+      push((err as Error).message, 'error');
+      if ((err as { status?: number }).status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
+      }
+    },
+  });
+
   const isRegrading = item.status === 'regrading' || regradingPending;
-  const busy = patchMutation.isPending || undoPending || isRegrading || !submissionDone;
+  const busy =
+    patchMutation.isPending ||
+    resolveRecheckMutation.isPending ||
+    undoPending ||
+    isRegrading ||
+    !submissionDone;
   const vMeta = VERDICT_META[item.verdict];
   const sMeta = RESULT_STATUS_META[item.status];
 
@@ -702,6 +803,24 @@ function QuestionResultCard({
             </Badge>
           )}
           {item.teacherOverridden && <Badge tone="neutral">已人工改判</Badge>}
+          {item.recheck?.status === 'agreed' && (
+            <span title={`独立挑刺复核模型（${item.recheck.model}）核验一致`}>
+              <Badge tone="correct">
+                <ShieldCheck className="h-3 w-3" />
+                复核一致
+              </Badge>
+            </span>
+          )}
+          {item.recheck?.status === 'pending' && (
+            <span title={`独立挑刺复核模型（${item.recheck.model}）发现分歧，待裁定`}>
+              <Badge tone="review">
+                <ShieldAlert className="h-3 w-3" />
+                复核分歧
+              </Badge>
+            </span>
+          )}
+          {item.recheck?.status === 'adopted_primary' && <Badge tone="neutral">已采纳主审</Badge>}
+          {item.recheck?.status === 'adopted_recheck' && <Badge tone="info">已采纳复核</Badge>}
         </div>
 
         {/* 1 键秒改按钮组 */}
@@ -1119,6 +1238,111 @@ function QuestionResultCard({
         <div className="rounded bg-[var(--brand-tint)]/55 px-2.5 py-1.5 text-xs">
           <span className="mr-1.5 text-[11px] font-medium text-[var(--brand)]">错题摘录：</span>
           <MathText text={item.wrongExcerptLatex} />
+        </div>
+      )}
+
+      {/* PR #3D：独立挑刺复核分歧对比面板（支持 1 键采纳主审 / 采纳复核 + 撤销） */}
+      {item.recheck?.status === 'pending' && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="rounded-lg border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/55 p-3 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--ink-primary)]">
+              <ShieldAlert className="h-3.5 w-3.5 text-[var(--verdict-review)]" />
+              <span>独立挑刺复核存在分歧</span>
+              <span className="font-mono-data text-[11px] font-normal text-[var(--ink-muted)]">
+                · {item.recheck.model}
+              </span>
+            </div>
+            <Badge tone={VERDICT_META[item.recheck.verdict].tone}>
+              建议 {VERDICT_META[item.recheck.verdict].label} ·{' '}
+              {item.recheck.score !== null
+                ? `${formatScore(item.recheck.score)} / ${formatScore(item.recheck.maxScore)} 分`
+                : '待人工判分'}
+            </Badge>
+          </div>
+          {item.recheck.issues.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--ink-primary)]">
+              {item.recheck.issues.map((issue, idx) => (
+                <li key={idx}>
+                  <MathText text={issue} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {item.recheck.comment && (
+            <p className="text-[11px] text-[var(--ink-secondary)]">
+              <MathText text={item.recheck.comment} />
+            </p>
+          )}
+          {item.recheck.stepScores.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {item.recheck.stepScores.map((st, idx) => (
+                <span
+                  key={st.stepId ?? `${st.step}-${idx}`}
+                  className="rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-data text-[var(--ink-secondary)]"
+                >
+                  {st.step}：{formatScore(st.score)}/{formatScore(st.maxScore)}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+              title={
+                scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
+                  ? '请先保存当前未提交的手动修改'
+                  : '保留主审原判并关闭分歧'
+              }
+              loading={
+                resolveRecheckMutation.isPending &&
+                resolveRecheckMutation.variables?.choice === 'primary'
+              }
+              onClick={() =>
+                resolveRecheckMutation.mutate({
+                  targetResultId: item.id,
+                  targetSubmissionId: item.submissionId,
+                  questionNo: item.questionNo,
+                  choice: 'primary',
+                  expectedUpdatedAt: latestUpdatedAtRef.current,
+                  wasNeedsReview: item.status === 'needs_review',
+                })
+              }
+            >
+              采纳主审（{item.score !== null ? `${formatScore(item.score)} 分` : '保留原判'}）
+            </Button>
+            <Button
+              size="sm"
+              variant="brand"
+              disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+              title={
+                scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
+                  ? '请先保存当前未提交的手动修改'
+                  : '采纳挑刺复核建议并更新得分与评语'
+              }
+              loading={
+                resolveRecheckMutation.isPending &&
+                resolveRecheckMutation.variables?.choice === 'recheck'
+              }
+              onClick={() =>
+                resolveRecheckMutation.mutate({
+                  targetResultId: item.id,
+                  targetSubmissionId: item.submissionId,
+                  questionNo: item.questionNo,
+                  choice: 'recheck',
+                  expectedUpdatedAt: latestUpdatedAtRef.current,
+                  wasNeedsReview: item.status === 'needs_review',
+                })
+              }
+            >
+              采纳复核（
+              {item.recheck.score !== null ? `${formatScore(item.recheck.score)} 分` : '转人工判分'}）
+            </Button>
+          </div>
         </div>
       )}
 

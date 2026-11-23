@@ -13,9 +13,11 @@ import {
   isUnlocatedMissedResult,
   modelClient,
   paperTex,
+  recheckSingleQuestion,
   reconcileGrades,
   regradeSingleQuestion,
   rerankCandidates,
+  selectRecheckCandidates,
   solveBeforeGrade,
   sortExamPages,
   summarizeBatch,
@@ -23,9 +25,11 @@ import {
 import type {
   AskModel,
   BatchSummaryInput,
+  GradedQuestion,
   GradingInput,
   ModelConfig,
   PageImage,
+  RecheckStandard,
   RerankCandidate,
   SortPageItem,
 } from '@hongbi/pi-grader';
@@ -37,6 +41,7 @@ import type {
   Paper,
   ProgressEvent,
   PromptScope,
+  QuestionRecheck,
   QuestionResult,
   Submission,
 } from '@hongbi/schema';
@@ -855,6 +860,129 @@ export class Workflow {
           await this.submissionState(id, { progressText });
         },
       });
+      // PR #3D：智能独立挑刺复核（仅对 smart 模式下的高风险题，支持异构模型，单题异常容错隔离不影响主审落盘）
+      const recheckByNormNo = new Map<string, QuestionRecheck>();
+      if (batch.recheckMode === 'smart' && merged.size > 0) {
+        const prePaperStandards = batch.paperId
+          ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
+          : [];
+        const preStandards: RecheckStandard[] = batch.paperId
+          ? prePaperStandards
+          : batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0
+            ? batch.draftStandard.questions
+            : [];
+        const preRows = reconcileGrades(merged, preStandards);
+        const stdMap = new Map<string, RecheckStandard>(
+          preStandards.map((q) => [normalizeQuestionNo(q.no), q]),
+        );
+        const targets = selectRecheckCandidates(
+          preRows.filter(
+            (r) => !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false }),
+          ),
+          stdMap,
+        );
+        if (targets.length > 0) {
+          let recheckModelCfg: ModelConfig | undefined;
+          try {
+            recheckModelCfg =
+              (await this.deps.resolveModel(batch.ownerId, batch.providerId, 'recheck')) ??
+              (await this.model(batch.ownerId, batch.providerId, 'grade'));
+          } catch {
+            recheckModelCfg = undefined;
+          }
+          if (recheckModelCfg) {
+            const recheckAsk = this.client(recheckModelCfg);
+            const renderedPageMap = new Map(pages.map((p) => [p.page, p.data]));
+            let completed = 0;
+            const runOne = async (row: GradedQuestion) => {
+              const key = normalizeQuestionNo(row.questionNo);
+              const std = stdMap.get(key) ?? null;
+              const span = (row.pages && row.pages.length > 0 ? row.pages : [row.page]).filter(
+                (n) => Number.isInteger(n) && n >= 1 && n <= pages.length,
+              );
+              const pageNums = span.length > 0 ? [...new Set(span)].sort((a, b) => a - b) : [1];
+              let windowBytes = 0;
+              const qPages: PageImage[] = [];
+              for (const n of pageNums) {
+                const preferFull = windowBytes < REGRADE_WINDOW_FULL_BUDGET_BYTES;
+                let buf: Buffer;
+                try {
+                  buf = await this.readSubmissionPageBuffer(
+                    id,
+                    n,
+                    12_000_000,
+                    undefined,
+                    preferFull ? 'full' : 'preview',
+                  );
+                } catch {
+                  const fallback = renderedPageMap.get(n);
+                  if (!fallback) continue;
+                  buf = Buffer.from(fallback, 'base64');
+                }
+                if (preferFull && windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) {
+                  try {
+                    buf = await this.readSubmissionPageBuffer(id, n, 12_000_000, undefined, 'preview');
+                  } catch {
+                    const fallback = renderedPageMap.get(n);
+                    if (fallback) buf = Buffer.from(fallback, 'base64');
+                  }
+                }
+                if (windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) continue;
+                windowBytes += buf.length;
+                qPages.push({ page: n, data: buf.toString('base64') });
+              }
+              if (qPages.length === 0) return;
+              const rc = await recheckSingleQuestion({
+                ask: recheckAsk,
+                modelName: recheckModelCfg.model,
+                pages: qPages,
+                references: input.references,
+                questionNo: row.questionNo,
+                expectedMaxScore: row.maxScore,
+                standard: std,
+                primary: {
+                  questionNo: row.questionNo,
+                  verdict: row.verdict,
+                  score: row.score,
+                  maxScore: row.maxScore,
+                  status: row.status,
+                  studentAnswerLatex: row.studentAnswerLatex,
+                  studentSteps: row.studentSteps,
+                  stepScores: row.stepScores,
+                  errorTag: row.errorTag,
+                  comment: row.comment,
+                },
+                templateBody: input.promptBody,
+                instructions: input.instructions,
+                referenceText: input.referenceText,
+                tools: input.tools,
+              });
+              recheckByNormNo.set(key, rc);
+            };
+            // 有界并发 2：既缩短高风险题复核延迟，又防止同时打爆模型限流
+            let cursor = 0;
+            const workerCount = Math.min(2, targets.length);
+            await Promise.all(
+              Array.from({ length: workerCount }, async () => {
+                while (cursor < targets.length) {
+                  const idx = cursor++;
+                  const target = targets[idx].row;
+                  await this.submissionState(id, {
+                    progressText: `正在独立挑刺复核第 ${target.questionNo} 题（${completed + 1}/${targets.length}）`,
+                  });
+                  try {
+                    await runOne(target);
+                  } catch {
+                    // 单题挑刺异常容错隔离，绝不阻断主审结果落盘
+                  } finally {
+                    completed += 1;
+                  }
+                }
+              }),
+            );
+          }
+        }
+      }
       saved = await db.transaction(async (tx) => {
         const b = await tx.lock('batches', sub.batchId),
           s = await tx.lock('submissions', id);
@@ -881,8 +1009,39 @@ export class Workflow {
             q = map.get(key),
             old = previous.get(key);
           previous.delete(key);
+          const candidateRecheck = b.recheckMode === 'smart' ? (recheckByNormNo.get(key) ?? null) : null;
+          // 若落盘前正式卷满分已变更导致与复核满分不一致，丢弃过期复核草稿避免错位
+          const validRecheck =
+            candidateRecheck &&
+            Math.round(candidateRecheck.maxScore * 100) === Math.round(row.maxScore * 100)
+              ? candidateRecheck
+              : null;
+          const nextStatus: QuestionResult['status'] =
+            validRecheck && validRecheck.status === 'pending' ? 'needs_review' : row.status;
+          let combinedMeta = row.aiMeta;
+          if (validRecheck?.aiMeta) {
+            const rcMeta = validRecheck.aiMeta;
+            const rcExtraCall = {
+              callId:
+                rcMeta.callId ??
+                `recheck-${id}-${key}-${rcMeta.durationMs}-${rcMeta.inputTokens}-${rcMeta.outputTokens}`,
+              durationMs: rcMeta.durationMs,
+              inputTokens: rcMeta.inputTokens,
+              outputTokens: rcMeta.outputTokens,
+              ...(rcMeta.costUsd !== undefined ? { costUsd: rcMeta.costUsd } : {}),
+            };
+            combinedMeta = combinedMeta
+              ? {
+                  ...combinedMeta,
+                  extraCalls: [...(combinedMeta.extraCalls ?? []), rcExtraCall],
+                }
+              : rcMeta;
+          }
           const result = await tx.put('questionResults', {
             ...row,
+            status: nextStatus,
+            aiMeta: combinedMeta,
+            recheck: validRecheck,
             id: old?.id ?? randomUUID(),
             submissionId: id,
             paperQuestionId: q?.id ?? null,
@@ -1036,6 +1195,7 @@ export class Workflow {
           stepScoresOverridden: false,
           teacherOverridden: false,
           regradeOptions: null,
+          recheck: null,
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
         await syncMistake(tx, b.ownerId, result, q);

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { Conflict, MemoryRepositories } from '@hongbi/db';
-import { PyToolsClient, pageKey } from '@hongbi/grading-core';
+import { PyToolsClient, SecretBox, pageKey } from '@hongbi/grading-core';
 import { DEFAULT_EXTRACT_PROMPT_ID, DEFAULT_GRADE_PROMPT_ID, getBuiltinPromptTemplate } from '@hongbi/pi-grader';
 import type { AskModel } from '@hongbi/pi-grader';
 import {
@@ -10,6 +10,7 @@ import {
   LocalEvents,
   Workflow,
   indexEmbeddings,
+  modelFor,
   now,
   promoteBatchPaper,
   recoverQueuedJobs,
@@ -1837,4 +1838,226 @@ it('PR #3C round-2 fixes: timer heartbeat keeps waiter alive past 3x timeout, su
   await fxMem.wf.run({ type: 'solve_anchor', id: 'b-mem-down', submissionId: 's-mem-0', token: 'tok-mem' });
   expect(memSolvePages).toBeGreaterThanOrEqual(17);
   expect((await fxMem.db.get('batches', 'b-mem-down'))?.draftStandard?.status).toBe('ready');
+});
+
+it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs smart adversarial recheck with fault isolation & escalates disagreements, and clears recheck on regrade', async () => {
+  // 1. modelFor(..., 'recheck') 优先级：有效 recheckProviderId > batch.providerId > owner.prefs.providerId，失效时平滑回退
+  const dbRoute = new MemoryRepositories();
+  const box = new SecretBox('bb'.repeat(32));
+  const t0 = new Date().toISOString();
+  await dbRoute.put('users', {
+    id: 'u-r',
+    username: 'u_r',
+    role: 'teacher',
+    passwordHash: 'h',
+    prefs: { providerId: 'p-default', recheckProviderId: 'p-alt' },
+    createdAt: t0,
+  });
+  for (const [pid, model] of [
+    ['p-default', 'gpt-default'],
+    ['p-batch', 'gpt-batch'],
+    ['p-alt', 'claude-alt'],
+  ] as const) {
+    await dbRoute.put('providers', {
+      id: pid,
+      ownerId: 'u-r',
+      name: pid,
+      api: 'openai-completions',
+      baseUrl: 'https://test.invalid/v1',
+      model,
+      thinking: 'off',
+      embeddingModel: null,
+      shared: false,
+      inputCost: 1,
+      outputCost: 2,
+      encryptedKey: box.seal('k-' + pid, pid),
+      createdAt: t0,
+    });
+  }
+  expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('claude-alt');
+  await dbRoute.remove('providers', 'p-alt');
+  expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('gpt-batch');
+  await dbRoute.remove('providers', 'p-batch');
+  expect((await modelFor(dbRoute, box, 'u-r', 'p-batch', 'recheck'))?.model).toBe('gpt-default');
+
+  // 2. Workflow.grade() smart 挑刺复核：跳过低分选择题 1、对 8 分解答题 19 调异构模型挑刺发现分歧并自动升 needs_review，同时对 6 分题 20 模拟挑刺异常验证容错隔离
+  const recheckedModels: string[] = [];
+  const primaryAsk: AskModel = vi.fn<AskModel>(async (req) => {
+    if (req.system.includes('第三方挑刺复核专家')) {
+      throw new Error('should use heterogeneous recheck client');
+    }
+    req.onMeta?.({ model: 'gpt-primary', callId: 'call-primary-1', durationMs: 100, inputTokens: 200, outputTokens: 80, costUsd: 0.002 });
+    return {
+      results: [
+        { question_no: '1', page: 1, pages: [1], verdict: 'correct', score: 3, max_score: 3, student_answer_latex: 'A', comment: '选对' },
+        {
+          question_no: '19',
+          page: 1,
+          pages: [1],
+          verdict: 'correct',
+          score: 8,
+          max_score: 8,
+          student_answer_latex: 'x=2',
+          student_steps: ['2x=4', 'x=2'],
+          step_scores: [
+            { stepId: 'r-1', step: '移项', score: 3, maxScore: 3, note: '' },
+            { stepId: 'r-2', step: '求解', score: 5, maxScore: 5, note: '' },
+          ],
+          comment: '主审误判满分',
+        },
+        {
+          question_no: '20',
+          page: 1,
+          pages: [1],
+          verdict: 'partial',
+          score: 4,
+          max_score: 6,
+          student_answer_latex: 'y=1',
+          student_steps: ['y=1'],
+          comment: '主审给 4 分',
+        },
+      ],
+    };
+  });
+  const recheckAsk: AskModel = vi.fn<AskModel>(async (req) => {
+    recheckedModels.push('claude-recheck');
+    if (req.system.includes('仅复核第 20 题')) {
+      throw new Error('模拟单题复核上游抖动');
+    }
+    req.onMeta?.({ model: 'claude-recheck', callId: 'call-rc-19', durationMs: 60, inputTokens: 120, outputTokens: 50, costUsd: 0.003 });
+    return {
+      agreed: false,
+      verdict: 'partial',
+      score: 5,
+      max_score: 8,
+      step_scores: [
+        { stepId: 'r-1', step: '移项', score: 3, maxScore: 3, note: '' },
+        { stepId: 'r-2', step: '求解', score: 2, maxScore: 5, note: '漏讨论增根' },
+      ],
+      error_tag: 'case_miss',
+      issues: ['主审漏看漏讨论增根，应扣 3 分'],
+      comment: '挑刺复核建议 5 分',
+    };
+  });
+
+  const fx = await fixture(primaryAsk);
+  const wf3d = new Workflow({
+    ...fx.wf.deps,
+    resolveModel: async (_owner, _id, purpose) => ({
+      provider: purpose === 'recheck' ? 'p-alt' : 'p-main',
+      model: purpose === 'recheck' ? 'claude-recheck' : 'gpt-primary',
+      api: 'openai-completions',
+      baseUrl: 'https://test.invalid',
+      key: 'unused',
+      admin: false,
+      inputCost: 1,
+      outputCost: 2,
+      embeddingModel: null,
+    }),
+    client: (cfg) => (cfg.model === 'claude-recheck' ? recheckAsk : primaryAsk),
+  });
+  await fx.db.put('papers', {
+    id: 'p-3d',
+    ownerId: 'owner',
+    title: 'PR3D试卷',
+    sourceFiles: [file],
+    status: 'done',
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.db.put('paperQuestions', {
+    id: 'pq-1',
+    paperId: 'p-3d',
+    ownerId: 'owner',
+    orderIndex: 0,
+    no: '1',
+    kind: 'choice',
+    maxScore: 3,
+    stemLatex: '选择题',
+    answerLatex: 'A',
+    rubric: [],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.db.put('paperQuestions', {
+    id: 'pq-19',
+    paperId: 'p-3d',
+    ownerId: 'owner',
+    orderIndex: 1,
+    no: '19',
+    kind: 'written',
+    maxScore: 8,
+    stemLatex: '解分式方程',
+    answerLatex: '$x=2$',
+    rubric: [
+      { id: 'r-1', step: '移项', points: 3, rule: '' },
+      { id: 'r-2', step: '求解', points: 5, rule: '' },
+    ],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.db.put('paperQuestions', {
+    id: 'pq-20',
+    paperId: 'p-3d',
+    ownerId: 'owner',
+    orderIndex: 2,
+    no: '20',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '求值',
+    answerLatex: '$y=2$',
+    rubric: [],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.db.put('batches', {
+    id: 'b-3d',
+    ownerId: 'owner',
+    title: 'PR3D挑刺批次',
+    paperId: 'p-3d',
+    recheckMode: 'smart',
+    createdAt: fx.at,
+  });
+  await fx.db.put('submissions', {
+    id: 's-3d',
+    batchId: 'b-3d',
+    label: '学生A',
+    sourceFiles: [file],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+
+  await wf3d.run({ type: 'grade_submission', id: 's-3d' });
+  const doneSub = (await fx.db.get('submissions', 's-3d'))!;
+  expect(doneSub.status).toBe('done');
+  expect(doneSub.needsReviewCount).toBe(1);
+  expect(recheckedModels).toHaveLength(2);
+
+  const rows = await fx.db.list('questionResults', { submissionId: 's-3d' });
+  const r1 = rows.find((r) => r.questionNo === '1')!;
+  const r19 = rows.find((r) => r.questionNo === '19')!;
+  const r20 = rows.find((r) => r.questionNo === '20')!;
+  expect(r1.recheck).toBeNull();
+  expect(r1.status).toBe('ok');
+  expect(r19.status).toBe('needs_review');
+  expect(r19.recheck).toMatchObject({
+    status: 'pending',
+    agreed: false,
+    model: 'claude-recheck',
+    score: 5,
+    issues: ['主审漏看漏讨论增根，应扣 3 分'],
+  });
+  expect(r19.aiMeta?.extraCalls?.some((c) => c.callId === 'call-rc-19')).toBe(true);
+  expect(r20.status).toBe('ok');
+  expect(r20.score).toBe(4);
+  expect(r20.recheck).toBeNull();
+
+  // 3. 单题重批（Workflow.regrade）写回新结果时自动清空过期 recheck
+  await fx.db.put('questionResults', {
+    ...r19,
+    status: 'regrading',
+    regradeOptions: { requestId: 'req-clear-rc' },
+  });
+  await wf3d.run({ type: 'regrade_question', id: r19.id, requestId: 'req-clear-rc' });
+  expect((await fx.db.get('questionResults', r19.id))?.recheck).toBeNull();
 });

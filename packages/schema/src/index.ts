@@ -94,29 +94,37 @@ export const promptPreviewInput = z.strictObject({
   body: safeText(16000).optional(),
   instructions: safeLatex.optional(),
 });
+export const recheckMode = z.enum(['off', 'smart']);
+export const recheckResolution = z.enum(['pending', 'agreed', 'adopted_primary', 'adopted_recheck']);
+export type RecheckMode = z.output<typeof recheckMode>;
+export type RecheckResolution = z.output<typeof recheckResolution>;
 export const prefs = z.object({
   locale: z.string().min(1).max(16).default('zh-CN'),
   providerId: id.optional(),
   paperProviderId: id.optional(),
   helperProviderId: id.optional(),
+  recheckProviderId: id.optional(),
   embeddingMode: embeddingMode.default('auto'),
   embeddingProviderId: id.optional(),
   defaultGradePromptId: id.optional(),
   defaultExtractPromptId: id.optional(),
   defaultHighRes: z.boolean().default(false),
   defaultSolveBeforeGrade: z.boolean().default(false),
+  defaultRecheckMode: recheckMode.default('off'),
 });
 export const prefsPatch = z.strictObject({
   locale: prefs.shape.locale.unwrap().optional(),
   providerId: id.nullable().optional(),
   paperProviderId: id.nullable().optional(),
   helperProviderId: id.nullable().optional(),
+  recheckProviderId: id.nullable().optional(),
   embeddingMode: embeddingMode.optional(),
   embeddingProviderId: id.nullable().optional(),
   defaultGradePromptId: id.nullable().optional(),
   defaultExtractPromptId: id.nullable().optional(),
   defaultHighRes: z.boolean().optional(),
   defaultSolveBeforeGrade: z.boolean().optional(),
+  defaultRecheckMode: recheckMode.optional(),
 });
 export const passwordPatch = z.strictObject({
   oldPassword: z.string().min(1).max(256),
@@ -417,6 +425,7 @@ export const batch = z.object({
   promptTemplateId: optionalId,
   highRes: z.boolean().default(false),
   solveBeforeGrade: z.boolean().default(false),
+  recheckMode: recheckMode.default('off'),
   draftStandard: draftStandard.nullable().default(null),
   referenceText: empty,
   referenceFiles: optionalSources,
@@ -447,6 +456,7 @@ export const createBatch = batch
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
+    recheckMode: recheckMode.optional(),
     referenceFiles: z.array(uploadFile).max(40).default([]),
   })
   .strict();
@@ -462,6 +472,7 @@ export const batchPatch = z
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
+    recheckMode: recheckMode.optional(),
     instructions: safeLatex.optional(),
   })
   .refine((v) => Object.keys(v).length > 0);
@@ -523,6 +534,27 @@ export const aiMeta = z.object({
   toolCalls: z.array(z.object({ tool: z.string(), summary: z.string(), durationMs: count })).optional(),
   extraCalls: z.array(aiCallUsage).optional(),
 });
+export const questionRecheck = z.strictObject({
+  status: recheckResolution,
+  model: safeText(200),
+  agreed: z.boolean(),
+  verdict,
+  score: score.nullable(),
+  maxScore: score,
+  stepScores: stepScoresList.default([]),
+  errorTag: errorTag.nullable().default(null),
+  issues: z.array(safeText(500)).max(10).default([]),
+  comment: safeText(4000).default(''),
+  aiMeta: aiMeta.nullable().default(null),
+  checkedAt: date,
+  resolvedAt: date.nullable().default(null),
+});
+export const resolveRecheckInput = z.strictObject({
+  choice: z.enum(['primary', 'recheck']),
+  expectedUpdatedAt: z.string().min(1).max(64).optional(),
+});
+export type QuestionRecheck = z.output<typeof questionRecheck>;
+export type ResolveRecheckInput = z.input<typeof resolveRecheckInput>;
 export const questionResult = z.object({
   id,
   submissionId: id,
@@ -546,6 +578,7 @@ export const questionResult = z.object({
   teacherOverridden: z.boolean().default(false),
   aiMeta: aiMeta.nullable().default(null),
   regradeOptions: regradeOptions.nullable().optional(),
+  recheck: questionRecheck.nullable().default(null),
   updatedAt: date,
 });
 export const stepScoreUpdate = z

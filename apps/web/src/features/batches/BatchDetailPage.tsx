@@ -193,6 +193,7 @@ export function BatchDetailPage() {
   const [strategyTemplateId, setStrategyTemplateId] = useState('');
   const [strategyHighRes, setStrategyHighRes] = useState(false);
   const [strategySolveBeforeGrade, setStrategySolveBeforeGrade] = useState(false);
+  const [strategyRecheckMode, setStrategyRecheckMode] = useState<'off' | 'smart'>('off');
   const [strategyInstructions, setStrategyInstructions] = useState('');
 
   // PR #3C: 批次共享草稿标准编辑器（Solve-Before-Grade）与同题少样本尺度校准弹窗
@@ -230,6 +231,7 @@ export function BatchDetailPage() {
     setStrategyTemplateId('');
     setStrategyHighRes(false);
     setStrategySolveBeforeGrade(false);
+    setStrategyRecheckMode('off');
     setStrategyInstructions('');
     setDraftEditorOpen(false);
     setDraftEditorBaseUpdatedAt(null);
@@ -912,6 +914,7 @@ export function BatchDetailPage() {
       promptTemplateId: string | null;
       highRes: boolean;
       solveBeforeGrade?: boolean;
+      recheckMode?: 'off' | 'smart';
       instructions: string;
     }) =>
       api.updateBatch(payload.targetBatchId, {
@@ -920,6 +923,7 @@ export function BatchDetailPage() {
         ...(payload.solveBeforeGrade !== undefined
           ? { solveBeforeGrade: payload.solveBeforeGrade }
           : {}),
+        ...(payload.recheckMode !== undefined ? { recheckMode: payload.recheckMode } : {}),
         instructions: payload.instructions,
       }),
     onSuccess: (_saved, vars) => {
@@ -1226,6 +1230,7 @@ export function BatchDetailPage() {
                 !batch.paper &&
                 !batch.referenceText.trim() &&
                 batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
+              {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
             </div>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
               {batch.paper ? (
@@ -1263,6 +1268,7 @@ export function BatchDetailPage() {
               setStrategyTemplateId(batch.promptTemplateId ?? DEFAULT_GRADE_PROMPT_ID);
               setStrategyHighRes(Boolean(batch.highRes));
               setStrategySolveBeforeGrade(Boolean(batch.solveBeforeGrade));
+              setStrategyRecheckMode(batch.recheckMode === 'smart' ? 'smart' : 'off');
               setStrategyInstructions(batch.instructions ?? '');
               setStrategyOpen(true);
             }}
@@ -2376,11 +2382,13 @@ export function BatchDetailPage() {
               onClick={() => {
                 if (!strategyBatchId) return;
                 const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
+                const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
                 updateStrategyMutation.mutate({
                   targetBatchId: strategyBatchId,
                   promptTemplateId: strategyTemplateId || null,
                   highRes: strategyHighRes,
                   ...(solveChanged ? { solveBeforeGrade: strategySolveBeforeGrade } : {}),
+                  ...(recheckChanged ? { recheckMode: strategyRecheckMode } : {}),
                   instructions: strategyInstructions.trim(),
                 });
               }}
@@ -2442,6 +2450,21 @@ export function BatchDetailPage() {
                   当前批次已关联正式试卷或附带参考答案，本开关仅在无卷无参考答案时自动触发
                 </span>
               )}
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="开启智能挑刺复核（Adversarial Re-Check）"
+              checked={strategyRecheckMode === 'smart'}
+              onCheckedChange={(v) => setStrategyRecheckMode(v ? 'smart' : 'off')}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+              <span className="block text-[11px] text-[var(--ink-muted)]">
+                整卷批改完成后，自动对解答题、≥6 分高分题与存疑题发起干净上下文独立挑刺
+              </span>
             </span>
           </label>
 

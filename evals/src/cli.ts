@@ -4,12 +4,26 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from '@hongbi/schema';
+import type { DraftStandardQuestion } from '@hongbi/schema';
 import { PyToolsClient } from '@hongbi/grading-core';
-import { gradeSubmission, modelClient } from '@hongbi/pi-grader';
+import { modelClient } from '@hongbi/pi-grader';
 import type { PageImage } from '@hongbi/pi-grader';
 import { runV1, v1Endpoint } from './v1.js';
-import { manifest, groundTruth, split, evaluate, prediction, template } from './index.js';
+import {
+  buildEvalProfileSummary,
+  compareScorecards,
+  evalProfileSchema,
+  evaluate,
+  formatComparisonMarkdown,
+  groundTruth,
+  manifest,
+  prediction,
+  runLiveEvalSubmission,
+  split,
+  template,
+} from './index.js';
 import type { Truth, Sample } from './index.js';
+
 const { values: o } = parseArgs({
   options: {
     suite: { type: 'string', default: 'dev' },
@@ -28,30 +42,7 @@ if (!o.config)
     'Usage: pnpm eval --suite dev --config profile.json [--baseline eval-runs/.../scorecard.json]',
   );
 const json = async (path: string) => JSON.parse(await readFile(path, 'utf8')) as unknown;
-const config = z
-  .discriminatedUnion('mode', [
-    z.object({
-      mode: z.literal('predictions'),
-      path: z.string(),
-      assetRoot: z.string().optional(),
-      pyUrl: z.url().optional(),
-      usdToCny: z.number().positive().optional(),
-    }),
-    z.object({
-      mode: z.enum(['live', 'v1-baseline-v0']),
-      synthetic: z.boolean().default(false),
-      fixture: z.string().optional(),
-      pyUrl: z.url(),
-      baseUrl: z.url(),
-      model: z.string().min(1),
-      api: z.enum(['openai-completions', 'anthropic-messages']).default('openai-completions'),
-      apiKeyEnv: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
-      inputCost: z.number().nonnegative(),
-      outputCost: z.number().nonnegative(),
-      usdToCny: z.number().positive().optional(),
-    }),
-  ])
-  .parse(await json(o.config));
+const config = evalProfileSchema.parse(await json(o.config));
 const root = await realpath(o.data);
 const repo = await realpath(fileURLToPath(new URL('../..', import.meta.url)));
 async function local(path: string) {
@@ -176,16 +167,38 @@ if (config.mode === 'predictions') {
   const key = process.env[config.apiKeyEnv];
   if (!fixture && !key) throw new Error('Missing configured model credential');
   const model = { ...config, key: key ?? '', admin: config.synthetic, provider: 'eval' };
+
+  let recheckAsk = undefined;
+  let recheckModelName = config.model;
+  if (config.mode === 'live' && config.recheckMode === 'smart' && config.recheckModel) {
+    const rcKey = process.env[config.recheckModel.apiKeyEnv];
+    if (!rcKey) throw new Error(`Missing configured recheck model credential (${config.recheckModel.apiKeyEnv})`);
+    recheckAsk = modelClient({
+      ...config.recheckModel,
+      key: rcKey,
+      admin: config.synthetic,
+      provider: 'eval-recheck',
+    });
+    recheckModelName = config.recheckModel.model;
+  }
+
+  // PR #3C：同场考试多份答卷在 solveBeforeGrade 下共享一次定锚标准，贴合生产批次共享定锚行为
+  const examAnchorCache = new Map<string, DraftStandardQuestion[]>();
+  const primaryAsk = config.mode === 'live' ? modelClient(model) : undefined;
+
   for (const x of scopes) {
     const start = Date.now(),
-      pages: PageImage[] = [],
-      full: Buffer[] = [],
+      previewPages: PageImage[] = [],
+      fullPages: PageImage[] = [],
+      fullBuffers: Buffer[] = [],
       references: PageImage[] = [];
     for (const file of await inputs(x.dir)) {
       for (const img of (await py!.render(await asset(file.file), file.mime)).pages) {
-        pages.push({ page: pages.length + 1, data: img.preview });
-        full.push(Buffer.from(img.full, 'base64'));
-        if (pages.length > 200) throw new Error('Too many pages');
+        const page = previewPages.length + 1;
+        previewPages.push({ page, data: img.preview });
+        fullPages.push({ page, data: img.full || img.preview });
+        fullBuffers.push(Buffer.from(img.full || img.preview, 'base64'));
+        if (page > 200) throw new Error('Too many pages');
       }
     }
     const qs = templates.get(x.exam)?.questions ?? [];
@@ -194,26 +207,41 @@ if (config.mode === 'predictions') {
         page: references.length + 1,
         data: (await asset(join(root, 'exams', x.exam, 'reference', id + '.jpg'))).toString('base64'),
       });
-    const results =
-      config.mode === 'live'
-        ? await gradeSubmission({
-            ask: modelClient(model),
-            pages,
-            references,
-            questions: qs.map((q) => ({
-              no: q.no,
-              maxScore: q.maxScore,
-              stemLatex: q.stem,
-              answerLatex: q.referenceAnswer ?? '',
-              analysisLatex: q.rubric.map((r) => r.description).join('；'),
-            })),
-            tools: { py: py!, readPage: async (n) => full[n - 1] },
-          })
-        : await runV1(
-            qs,
-            pages.map((p) => ({ ...p, mimeType: 'image/jpeg' })),
-            fixture ? async (name) => fixture[x.truth.submission_id]?.[name]?.data : v1Endpoint(model),
-          );
+    let results;
+    if (config.mode === 'live') {
+      const ran = await runLiveEvalSubmission({
+        ask: primaryAsk!,
+        recheckAsk,
+        recheckModelName,
+        previewPages,
+        fullPages,
+        references,
+        templateQuestions: qs,
+        cachedAnchor: examAnchorCache.get(x.exam),
+        highRes: config.highRes,
+        promptTemplateId: config.promptTemplateId,
+        promptBody: config.promptBody,
+        instructions: config.instructions,
+        useRubric: config.useRubric,
+        solveBeforeGrade: config.solveBeforeGrade,
+        ignoreTemplate: config.ignoreTemplate,
+        recheckMode: config.recheckMode,
+        tools: { py: py!, readPage: async (n: number) => fullBuffers[n - 1] },
+      });
+      if (ran.anchorQuestions) examAnchorCache.set(x.exam, ran.anchorQuestions);
+      results = ran.predictions;
+    } else {
+      if (config.api !== 'openai-completions' && config.api !== 'anthropic-messages') {
+        throw new Error('v1-baseline-v0 only supports openai-completions and anthropic-messages');
+      }
+      results = await runV1(
+        qs,
+        previewPages.map((p) => ({ ...p, mimeType: 'image/jpeg' })),
+        fixture
+          ? async (name) => fixture[x.truth.submission_id]?.[name]?.data
+          : v1Endpoint({ ...model, api: config.api }),
+      );
+    }
     samples.push({ truth: x.truth, predictions: results, durationMs: Date.now() - start });
   }
 }
@@ -223,30 +251,34 @@ const output = join(
 );
 await mkdir(output, { recursive: true, mode: 0o700 });
 const identity = { dataset_fingerprint, split: suite, metrics_version: '3' },
+  profile = buildEvalProfileSummary(config),
   result = evaluate(samples);
 let regressed: string[] = [];
+let comparison: ReturnType<typeof compareScorecards> | null = null;
 if (o.baseline) {
   const b = z
     .object({
       dataset_fingerprint: z.literal(dataset_fingerprint),
       split: z.literal(suite),
       metrics_version: z.literal('3'),
+      metrics: z.record(z.string(), z.unknown()).optional(),
       outcome: z.record(z.string(), z.enum(['ok', 'bad'])),
     })
     .parse(await json(o.baseline));
-  if (
-    Object.keys(result.outcome).length !== Object.keys(b.outcome).length ||
-    Object.keys(result.outcome).some((k) => !Object.hasOwn(b.outcome, k))
-  )
-    throw new Error('Baseline question keys differ');
-  regressed = Object.keys(result.outcome).filter((k) => b.outcome[k] === 'ok' && result.outcome[k] === 'bad');
+  comparison = compareScorecards(result, {
+    metrics: b.metrics as Partial<typeof result.metrics> | undefined,
+    outcome: b.outcome,
+  });
+  regressed = comparison.regressed;
 }
-const card = { ...identity, ...result, regressed };
+const card = { ...identity, profile, ...result, regressed, ...(comparison ? { comparison } : {}) };
 await writeFile(join(output, 'scorecard.json'), JSON.stringify(card, null, 2), { mode: 0o600 });
+await writeFile(join(output, 'summary.md'), formatComparisonMarkdown(card), { mode: 0o600 });
 await writeFile(
   join(output, 'predictions.json'),
   JSON.stringify({
     ...identity,
+    profile,
     predictions: samples.map((s) => ({
       submission_id: s.truth.submission_id,
       predictions: s.predictions,
@@ -256,6 +288,7 @@ await writeFile(
   { mode: 0o600 },
 );
 console.log('Scorecard:', join(output, 'scorecard.json'));
+console.log('Summary:  ', join(output, 'summary.md'));
 if (
   o['strict-gate'] &&
   (regressed.length ||

@@ -11,6 +11,7 @@ import type {
   CalibrationExample,
   ErrorTag,
   PaperQuestion,
+  QuestionRecheck,
   QuestionResult,
   RubricItem,
   StepScoreItem,
@@ -486,6 +487,7 @@ export interface GradedQuestion {
   errorTag?: ErrorTag | null;
   comment: string;
   wrongExcerptLatex: string | null;
+  recheck?: QuestionRecheck | null;
 }
 
 function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {

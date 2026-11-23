@@ -2954,3 +2954,196 @@ it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive
     overriddenTargetCount: 2,
   });
 });
+
+it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMode inheritance, POST /results/:id/resolve-recheck (both choices + optimistic lock + Undo + stepScoresOverridden), and manual PATCH clearing pending recheck', async () => {
+  const { request, db, storage } = f;
+  const at = new Date().toISOString();
+
+  // 1. 配置异构复核模型 recheckProviderId 与默认智能挑刺模式 defaultRecheckMode
+  const altProvider = (
+    await request('POST', '/providers', {
+      name: '异构复核模型',
+      api: 'anthropic-messages',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'claude-sonnet-4-6',
+      apiKey: 'sk-recheck-test',
+    })
+  ).json();
+  const prefsRes = await request('PATCH', '/me/prefs', {
+    recheckProviderId: altProvider.id,
+    defaultRecheckMode: 'smart',
+  });
+  expect(prefsRes.statusCode).toBe(200);
+  expect(prefsRes.json().prefs).toMatchObject({
+    recheckProviderId: altProvider.id,
+    defaultRecheckMode: 'smart',
+  });
+  // 无效 providerId 拒绝（resolveModel 返回 undefined 时返回 409）
+  vi.spyOn(f.wf.deps, 'resolveModel').mockResolvedValueOnce(undefined);
+  expect(
+    (await request('PATCH', '/me/prefs', { recheckProviderId: 'missing-provider' })).statusCode,
+  ).toBe(409);
+
+  // 2. 建批继承 defaultRecheckMode='smart'，显式传 'off' 覆盖，PATCH 切换
+  const bSmart = (await request('POST', '/batches', { title: '继承挑刺批次' })).json();
+  expect(bSmart.recheckMode).toBe('smart');
+  const bOff = (
+    await request('POST', '/batches', { title: '显式关闭挑刺', recheckMode: 'off' })
+  ).json();
+  expect(bOff.recheckMode).toBe('off');
+  expect((await request('PATCH', `/batches/${bOff.id}`, { recheckMode: 'smart' })).json().recheckMode).toBe(
+    'smart',
+  );
+
+  // 清除 recheckProviderId 为 null
+  expect(
+    (await request('PATCH', '/me/prefs', { recheckProviderId: null })).json().prefs.recheckProviderId,
+  ).toBeUndefined();
+
+  // 3. POST /results/:id/resolve-recheck：一键采纳复核（含步骤分、总分、错题同步、PDF 缓存失效与 Undo 回滚）
+  const sub = (
+    await request('POST', `/batches/${bSmart.id}/submissions`, { label: '张三', files: [file] })
+  ).json();
+  storage.set('exports/stale-compact.pdf', Buffer.from('%PDF-old'));
+  await db.put('submissions', {
+    ...(await db.get('submissions', sub.id))!,
+    status: 'done',
+    pageCount: 1,
+    totalScore: 8,
+    maxScore: 8,
+    needsReviewCount: 1,
+    exportKey: 'exports/stale-compact.pdf',
+  });
+  const qr = await db.put('questionResults', {
+    id: 'qr-3d-1',
+    submissionId: sub.id,
+    orderIndex: 0,
+    questionNo: '19',
+    page: 1,
+    pages: [1],
+    verdict: 'correct',
+    score: 8,
+    maxScore: 8,
+    status: 'needs_review',
+    studentAnswerLatex: 'x=2',
+    studentSteps: ['2x=4', 'x=2'],
+    stepScores: [
+      { stepId: 'r-1', step: '移项', score: 3, maxScore: 3, note: '' },
+      { stepId: 'r-2', step: '求解', score: 5, maxScore: 5, note: '' },
+    ],
+    comment: '主审给满分',
+    recheck: {
+      status: 'pending',
+      model: 'claude-sonnet-4-6',
+      agreed: false,
+      verdict: 'partial',
+      score: 5,
+      maxScore: 8,
+      stepScores: [
+        { stepId: 'r-1', step: '移项', score: 3, maxScore: 3, note: '' },
+        { stepId: 'r-2', step: '求解', score: 2, maxScore: 5, note: '漏检验' },
+      ],
+      errorTag: 'case_miss',
+      issues: ['主审漏看漏检验'],
+      comment: '建议扣 3 分',
+      checkedAt: at,
+    },
+    updatedAt: at,
+  });
+
+  // 过期 expectedUpdatedAt 返 409
+  expect(
+    (
+      await request('POST', `/results/${qr.id}/resolve-recheck`, {
+        choice: 'recheck',
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      })
+    ).statusCode,
+  ).toBe(409);
+
+  // 采纳复核：分数变 5、verdict=partial、采纳步骤分、生成自动错题、清空旧 PDF 缓存、支持 Undo
+  const adoptRecheck = await request('POST', `/results/${qr.id}/resolve-recheck`, {
+    choice: 'recheck',
+    expectedUpdatedAt: qr.updatedAt,
+  });
+  expect(adoptRecheck.statusCode).toBe(200);
+  expect(adoptRecheck.json()).toMatchObject({
+    score: 5,
+    verdict: 'partial',
+    status: 'ok',
+    teacherOverridden: true,
+    stepScoresOverridden: false,
+    errorTag: 'case_miss',
+    comment: '建议扣 3 分',
+    recheck: { status: 'adopted_recheck' },
+  });
+  expect((await db.get('submissions', sub.id))?.totalScore).toBe(5);
+  expect((await db.get('submissions', sub.id))?.needsReviewCount).toBe(0);
+  expect((await db.get('submissions', sub.id))?.exportKey).toBeNull();
+  expect(await db.list('mistakes', { questionResultId: qr.id })).toHaveLength(1);
+  // 重复裁定已处理分歧返 409
+  expect(
+    (await request('POST', `/results/${qr.id}/resolve-recheck`, { choice: 'primary' })).statusCode,
+  ).toBe(409);
+
+  // Undo 精确恢复 pending 分歧状态、满分 8 与清理错题
+  const undoToken = String(adoptRecheck.headers['x-undo-token'] ?? '');
+  expect(undoToken).toBeTruthy();
+  const undone = await request('POST', `/results/${qr.id}/undo`, { token: undoToken });
+  expect(undone.statusCode).toBe(200);
+  expect(undone.json()).toMatchObject({
+    score: 8,
+    verdict: 'correct',
+    status: 'needs_review',
+    recheck: { status: 'pending' },
+  });
+  expect(await db.list('mistakes', { questionResultId: qr.id })).toHaveLength(0);
+
+  // 采纳主审：保留 8 分并置 ok / teacherOverridden / adopted_primary
+  const adoptPrimary = await request('POST', `/results/${qr.id}/resolve-recheck`, {
+    choice: 'primary',
+    expectedUpdatedAt: undone.json().updatedAt,
+  });
+  expect(adoptPrimary.statusCode).toBe(200);
+  expect(adoptPrimary.json()).toMatchObject({
+    score: 8,
+    verdict: 'correct',
+    status: 'ok',
+    teacherOverridden: true,
+    recheck: { status: 'adopted_primary' },
+  });
+
+  // 4. 复核未给 stepScores 时采纳复核应标记 stepScoresOverridden=true，且手动 PATCH 改分自动清空 pending recheck
+  const qr2 = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-3d-2',
+    questionNo: '20',
+    recheck: {
+      status: 'pending',
+      model: 'claude-sonnet-4-6',
+      agreed: false,
+      verdict: 'partial',
+      score: 6,
+      maxScore: 8,
+      stepScores: [],
+      errorTag: 'calculation',
+      issues: ['计算扣 2 分'],
+      comment: '建议 6 分',
+      checkedAt: at,
+    },
+    updatedAt: at,
+  });
+  const adoptNoSteps = await request('POST', `/results/${qr2.id}/resolve-recheck`, { choice: 'recheck' });
+  expect(adoptNoSteps.statusCode).toBe(200);
+  expect(adoptNoSteps.json().stepScoresOverridden).toBe(true);
+
+  const qr3 = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-3d-3',
+    questionNo: '21',
+    updatedAt: at,
+  });
+  const manualOverride = await request('PATCH', `/results/${qr3.id}`, { score: 7 });
+  expect(manualOverride.statusCode).toBe(200);
+  expect(manualOverride.json().recheck).toBeNull();
+});
