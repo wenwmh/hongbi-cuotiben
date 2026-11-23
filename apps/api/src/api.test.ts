@@ -2566,3 +2566,391 @@ it('PR #3B: rubric CRUD, stepScores auto-sum vs non-blocking manual score overri
   expect(mergedPaperIds.statusCode).toBe(200);
   expect(mergedPaperIds.json().rubric.map((item: { id: string }) => item.id)).toEqual(['a', 'a-3', 'a-2']);
 });
+
+it('PR #3C: supports Solve-Before-Grade anchor CRUD/optimistic locking/delete guards, fromDraft promote, and few-shot question calibration with compensation', async () => {
+  const { request, db, storage, jobs } = f;
+  const at = new Date().toISOString();
+
+  // 1. 用户偏好 defaultSolveBeforeGrade 继承与显式覆盖
+  expect((await request('PATCH', '/me/prefs', { defaultSolveBeforeGrade: true })).statusCode).toBe(200);
+  const inheritedBatch = (await request('POST', '/batches', { title: '继承定锚批次' })).json();
+  expect(inheritedBatch.solveBeforeGrade).toBe(true);
+  const explicitOff = (
+    await request('POST', '/batches', { title: '显式关闭定锚', solveBeforeGrade: false })
+  ).json();
+  expect(explicitOff.solveBeforeGrade).toBe(false);
+  expect(
+    (await request('PATCH', `/batches/${explicitOff.id}`, { solveBeforeGrade: true })).json()
+      .solveBeforeGrade,
+  ).toBe(true);
+
+  // 2. 无答卷时触发 solve-anchor 返回 400
+  expect((await request('POST', `/batches/${inheritedBatch.id}/solve-anchor`)).statusCode).toBe(400);
+
+  // 上传 3 份答卷并置为 done（带已渲染页图用于后续固化）
+  const subs = [];
+  for (const label of ['张三', '李四', '王五']) {
+    const s = (
+      await request('POST', `/batches/${inheritedBatch.id}/submissions`, { label, files: [file] })
+    ).json();
+    await db.put('submissions', { ...(await db.get('submissions', s.id))!, status: 'done', pageCount: 1 });
+    storage.set(pageKey('submission', s.id, 1, 'preview'), Buffer.from('prev-jpg'));
+    storage.set(pageKey('submission', s.id, 1, 'full'), Buffer.from('full-jpg'));
+    subs.push(s);
+  }
+
+  // 3. 手动触发 solve-anchor -> 202 入队 solve_anchor；求解中重复触发 / 编辑草稿 / 删源答卷 / 删批次均返回 409
+  const jobsBeforeAnchor = jobs.length;
+  const anchorRes = await request('POST', `/batches/${inheritedBatch.id}/solve-anchor`, {
+    submissionId: subs[0].id,
+  });
+  expect(anchorRes.statusCode).toBe(202);
+  expect(anchorRes.json().draftStandard?.status).toBe('solving');
+  const anchorJob = jobs.slice(jobsBeforeAnchor).find((j) => j.type === 'solve_anchor');
+  expect(anchorJob).toMatchObject({
+    type: 'solve_anchor',
+    id: inheritedBatch.id,
+    submissionId: subs[0].id,
+  });
+
+  expect((await request('POST', `/batches/${inheritedBatch.id}/solve-anchor`)).statusCode).toBe(409);
+  expect(
+    (
+      await request('PATCH', `/batches/${inheritedBatch.id}/draft-standard`, {
+        questions: [{ no: '1', maxScore: 5 }],
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect((await request('DELETE', `/batches/${inheritedBatch.id}/draft-standard`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/submissions/${subs[0].id}`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/batches/${inheritedBatch.id}`)).statusCode).toBe(409);
+
+  // 模拟定锚完成（置 ready）后可编辑草稿标准，并校验 expectedUpdatedAt 乐观锁
+  const readyAt = '2026-04-03T10:00:00.000Z';
+  await db.put('batches', {
+    ...(await db.get('batches', inheritedBatch.id))!,
+    draftStandard: {
+      status: 'ready',
+      sourceSubmissionId: subs[0].id,
+      solvingToken: null,
+      solvingStartedAt: null,
+      generatedAt: readyAt,
+      updatedAt: readyAt,
+      error: null,
+      questions: [
+        {
+          no: '19',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '解方程 $2x+1=5$',
+          answerLatex: '$x=2$',
+          analysisLatex: '移项得 $2x=4$',
+          rubric: [{ id: 'r-1', step: '移项', points: 6, rule: '' }],
+        },
+      ],
+    },
+  });
+
+  const editDraftOk = await request('PATCH', `/batches/${inheritedBatch.id}/draft-standard`, {
+    expectedUpdatedAt: readyAt,
+    questions: [
+      {
+        no: '19',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '解方程 $2x+1=5$',
+        answerLatex: '$x=2$',
+        analysisLatex: '先移项再除 2',
+        rubric: [
+          { id: 'r-1', step: '移项', points: 2, rule: '' },
+          { id: 'r-2', step: '求解', points: 4, rule: '' },
+        ],
+      },
+    ],
+  });
+  expect(editDraftOk.statusCode).toBe(200);
+  expect(editDraftOk.json().draftStandard?.questions[0].rubric).toHaveLength(2);
+  // 过期 expectedUpdatedAt 返回 409
+  expect(
+    (
+      await request('PATCH', `/batches/${inheritedBatch.id}/draft-standard`, {
+        expectedUpdatedAt: readyAt,
+        questions: [{ no: '19', maxScore: 6 }],
+      })
+    ).statusCode,
+  ).toBe(409);
+
+  // 4. Few-Shot 同题尺度校准：
+  //    写入 3 份答卷的第 19 题（初始全部未人工改判）-> 0 判例返回 400
+  const rA = await db.put('questionResults', {
+    id: 'qr-3c-a',
+    submissionId: subs[0].id,
+    orderIndex: 0,
+    questionNo: '19',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 2,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: 'x=2',
+    studentSteps: ['2x=4', 'x=2'],
+    stepScores: [
+      { stepId: 'r-1', step: '移项', score: 2, maxScore: 2, note: '' },
+      { stepId: 'r-2', step: '求解', score: 0, maxScore: 4, note: '' },
+    ],
+    comment: 'AI 原判',
+    teacherOverridden: false,
+    updatedAt: at,
+  });
+  const rB = await db.put('questionResults', {
+    ...rA,
+    id: 'qr-3c-b',
+    submissionId: subs[1].id,
+  });
+  const rC = await db.put('questionResults', {
+    ...rA,
+    id: 'qr-3c-c',
+    submissionId: subs[2].id,
+  });
+
+  expect(
+    (await request('POST', `/batches/${inheritedBatch.id}/calibrate-question`, { questionNo: '19' }))
+      .statusCode,
+  ).toBe(400);
+
+  // 教师人工改判 rA 为 5 分（成为合法校准判例），同时手动改判 rC 为 4 分（验证默认不覆盖其他人工改判）
+  expect(
+    (await request('PATCH', `/results/${rA.id}`, { score: 5, comment: '过程略简仅扣 1 分' })).statusCode,
+  ).toBe(200);
+  expect(
+    (await request('PATCH', `/results/${rC.id}`, { score: 4, comment: '教师已单独复核' })).statusCode,
+  ).toBe(200);
+
+  // stats 暴露 overriddenCount / calibratableCount 及带 resultId 的 samples
+  const stats3c = (await request('GET', `/batches/${inheritedBatch.id}/stats`)).json();
+  expect(stats3c[0]).toMatchObject({
+    questionNo: '19',
+    overriddenCount: 2,
+    calibratableCount: 1,
+  });
+  expect(stats3c[0].samples[0].resultId).toBeTruthy();
+
+  // 非人工改判题（rB）不可作为 exampleResultIds -> 400
+  expect(
+    (
+      await request('POST', `/batches/${inheritedBatch.id}/calibrate-question`, {
+        questionNo: '19',
+        exampleResultIds: [rB.id],
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  // 发起校准（显式选 rA，默认 includeAlreadyOverridden=false）：仅重批 rB，保留 rA 与 rC，并持久化 calibrationExamples
+  const jobsBeforeCal = jobs.length;
+  const calRes = await request('POST', `/batches/${inheritedBatch.id}/calibrate-question`, {
+    questionNo: '19',
+    exampleResultIds: [rA.id],
+    instructions: '按此松紧尺度核对',
+  });
+  expect(calRes.statusCode).toBe(202);
+  expect(calRes.json()).toMatchObject({
+    queued: 1,
+    exampleCount: 1,
+    skippedOverridden: 1,
+    skippedRegrading: 0,
+    targetResultIds: [rB.id],
+    exampleResultIds: [rA.id],
+  });
+  const liveRb = (await db.get('questionResults', rB.id))!;
+  expect(liveRb.status).toBe('regrading');
+  expect(liveRb.regradeOptions?.instructions).toBe('按此松紧尺度核对');
+  expect(liveRb.regradeOptions?.calibrationExamples).toHaveLength(1);
+  expect(liveRb.regradeOptions?.calibrationExamples?.[0]).toMatchObject({
+    sourceResultId: rA.id,
+    score: 5,
+    comment: '过程略简仅扣 1 分',
+  });
+  expect(jobs.slice(jobsBeforeCal)).toContainEqual({
+    type: 'regrade_question',
+    id: rB.id,
+    requestId: liveRb.regradeOptions?.requestId,
+  });
+  // rA 与 rC 均未被置为 regrading
+  expect((await db.get('questionResults', rA.id))?.status).toBe('ok');
+  expect((await db.get('questionResults', rC.id))?.status).toBe('ok');
+
+  // 此时其余题已在 regrading 或 overridden -> 再发校准返回 200 queued: 0
+  const calNoop = await request('POST', `/batches/${inheritedBatch.id}/calibrate-question`, {
+    questionNo: '19',
+    exampleResultIds: [rA.id],
+  });
+  expect(calNoop.statusCode).toBe(200);
+  expect(calNoop.json()).toMatchObject({ queued: 0, skippedOverridden: 1, skippedRegrading: 1 });
+
+  // 5. 从草稿标准一键固化为正式试卷（fromDraft: true）
+  const promotedRes = await request('POST', `/batches/${inheritedBatch.id}/promote-paper`, {
+    fromDraft: true,
+    title: 'PR3C-草稿固化正式卷',
+    subject: '数学',
+  });
+  expect(promotedRes.statusCode).toBe(201);
+  expect(promotedRes.json().questionCount).toBe(1);
+  const paperDetailRes = await request('GET', `/papers/${promotedRes.json().paper.id}`);
+  expect(paperDetailRes.json().questions[0]).toMatchObject({
+    no: '19',
+    answerLatex: '$x=2$',
+    analysisLatex: '先移项再除 2',
+    rubric: [
+      { id: 'r-1', step: '移项', points: 2, rule: '' },
+      { id: 'r-2', step: '求解', points: 4, rule: '' },
+    ],
+  });
+});
+
+it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive ops even after lease expiry, cleared event, Conflict 409 on promote, surrogate-safe truncation & publish-failure resilience', async () => {
+  const { request, db, storage, jobs, events } = f;
+  const at = new Date().toISOString();
+
+  // 1. 首次建草稿 expectedUpdatedAt: null 乐观锁保护 + 清空草稿发布 cleared 事件
+  const b1 = (await request('POST', '/batches', { title: '空草稿乐观锁', solveBeforeGrade: true })).json();
+  const seenEvents: Array<{ type: string; status?: string }> = [];
+  const unsub = await events.subscribe('batch-' + b1.id, (ev) => {
+    seenEvents.push(ev as { type: string; status?: string });
+  });
+  try {
+    const createOk = await request('PATCH', `/batches/${b1.id}/draft-standard`, {
+      expectedUpdatedAt: null,
+      questions: [{ no: '1', kind: 'fill', maxScore: 5, answerLatex: '2' }],
+    });
+    expect(createOk.statusCode).toBe(200);
+    // 另一标签页仍带 expectedUpdatedAt: null 再次保存必须返回 409
+    const createConflict = await request('PATCH', `/batches/${b1.id}/draft-standard`, {
+      expectedUpdatedAt: null,
+      questions: [{ no: '1', kind: 'fill', maxScore: 5, answerLatex: '999' }],
+    });
+    expect(createConflict.statusCode).toBe(409);
+    expect((await db.get('batches', b1.id))?.draftStandard?.questions[0].answerLatex).toBe('2');
+
+    // promote-paper (fromDraft: true) 无 done 答卷时返回 409（而非 500）
+    const promoteNoSub = await request('POST', `/batches/${b1.id}/promote-paper`, { fromDraft: true });
+    expect(promoteNoSub.statusCode).toBe(409);
+    expect(promoteNoSub.json().error).toContain('至少 1 份答卷');
+
+    // DELETE draft-standard 触发 batch_draft cleared 事件
+    expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(204);
+    expect(seenEvents).toContainEqual(expect.objectContaining({ type: 'batch_draft', status: 'cleared' }));
+
+    // promote-paper (fromDraft: true) 无草稿时同样返回 409
+    expect((await request('POST', `/batches/${b1.id}/promote-paper`, { fromDraft: true })).statusCode).toBe(409);
+  } finally {
+    unsub();
+  }
+
+  // 2. 即使 solving 租约已过期（5 分钟前），编辑/清空/删除批次/删除源答卷仍严格返 409（防止破坏进行中的任务）
+  const s1 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '源卷', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s1.id))!, status: 'done', pageCount: 1 });
+  const expiredAt = '2020-01-01T00:00:00.000Z';
+  await db.put('batches', {
+    ...(await db.get('batches', b1.id))!,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: s1.id,
+      solvingToken: 'tok-old',
+      solvingOwner: 'job',
+      solvingStartedAt: expiredAt,
+      generatedAt: null,
+      updatedAt: expiredAt,
+      error: null,
+      questions: [],
+    },
+  });
+  expect(
+    (await request('PATCH', `/batches/${b1.id}/draft-standard`, { questions: [{ no: '1', maxScore: 5 }] }))
+      .statusCode,
+  ).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/submissions/${s1.id}`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}`)).statusCode).toBe(409);
+
+  // 3. Redis Pub/Sub publish 抛错时，POST /solve-anchor 仍可正常入队并返回 202（不中断也不卡死）
+  const publishSpy = vi.spyOn(events, 'publish').mockRejectedValue(new Error('Pub/Sub timeout'));
+  try {
+    const jobsBefore = jobs.length;
+    const retrySolve = await request('POST', `/batches/${b1.id}/solve-anchor`, { submissionId: s1.id });
+    expect(retrySolve.statusCode).toBe(202);
+    expect(jobs.slice(jobsBefore).some((j) => j.type === 'solve_anchor' && j.id === b1.id)).toBe(true);
+  } finally {
+    publishSpy.mockRestore();
+  }
+
+  // 4. Few-Shot 校准截断跨越 UTF-16 非 BMP 数学符号（如 𝕏）边界时绝不产生孤立代理项
+  const s2 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '答卷2', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s2.id))!, status: 'done', pageCount: 1 });
+  storage.set(pageKey('submission', s1.id, 1, 'full'), Buffer.from('img'));
+  storage.set(pageKey('submission', s2.id, 1, 'full'), Buffer.from('img'));
+  const astralComment = 'A'.repeat(1999) + '𝕏ℝ' + 'B'.repeat(20);
+  const astralAns = 'X'.repeat(3999) + '𝕏' + 'Y'.repeat(10);
+  const q1 = await db.put('questionResults', {
+    id: 'qr-astral-1',
+    submissionId: s1.id,
+    orderIndex: 0,
+    questionNo: '15',
+    page: 1,
+    pages: [1],
+    verdict: 'partial',
+    score: 4,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: astralAns,
+    studentSteps: ['S'.repeat(999) + 'ℝ'],
+    comment: astralComment,
+    teacherOverridden: true,
+    updatedAt: at,
+  });
+  const q2 = await db.put('questionResults', {
+    ...q1,
+    id: 'qr-astral-2',
+    submissionId: s2.id,
+    teacherOverridden: false,
+    studentAnswerLatex: 'x=1',
+    studentSteps: [],
+    comment: 'AI 原判',
+  });
+  const calAstral = await request('POST', `/batches/${b1.id}/calibrate-question`, {
+    questionNo: '15',
+    exampleResultIds: [q1.id],
+  });
+  expect(calAstral.statusCode).toBe(202);
+  const savedEx = (await db.get('questionResults', q2.id))!.regradeOptions!.calibrationExamples![0];
+  const hasLoneSurrogate = (s: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  expect(hasLoneSurrogate(savedEx.comment)).toBe(false);
+  expect(hasLoneSurrogate(savedEx.studentAnswerLatex)).toBe(false);
+  expect(hasLoneSurrogate(savedEx.studentSteps[0])).toBe(false);
+
+  // 5. GET /batches/:id/stats 区分可作判例数 overriddenCount 与勾选覆盖时会被重批的全部人工成绩数 overriddenTargetCount（含 needs_review）
+  const s3 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '答卷3', files: [file] })).json();
+  await db.put('submissions', { ...(await db.get('submissions', s3.id))!, status: 'done', pageCount: 1 });
+  await db.put('questionResults', {
+    id: 'qr-overridden-review',
+    submissionId: s3.id,
+    orderIndex: 0,
+    questionNo: '15',
+    page: 1,
+    pages: [1],
+    verdict: 'review',
+    score: 3,
+    maxScore: 6,
+    status: 'needs_review',
+    comment: '人工改分但仍待复核',
+    teacherOverridden: true,
+    updatedAt: at,
+  });
+  const statsDist = (await request('GET', `/batches/${b1.id}/stats`)).json();
+  const q15Stat = statsDist.find((x: { questionNo: string }) => x.questionNo === '15');
+  expect(q15Stat).toMatchObject({
+    overriddenCount: 1,
+    overriddenTargetCount: 2,
+  });
+});

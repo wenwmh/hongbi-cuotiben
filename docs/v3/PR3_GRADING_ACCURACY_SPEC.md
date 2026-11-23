@@ -248,11 +248,132 @@ ALTER TABLE submissions
 
 ---
 
-## 4. 后续 2 刀高阶契约预览（PR #3C → PR #3D）
+## 4. PR #3C 详细设计规范（分支：`feat/v3-pr3c-solve-anchor-calibration`）
 
-### PR #3C（迁移 `0006`）：Solve-Before-Grade 批次共享定锚 + 教师少样本校准
-- `batches.solve_before_grade: boolean`, `batches.draft_standard: jsonb | null`（首卷原子加锁求解并缓存，复用于全班，可编辑并一键固化为 `paper`）
-- 批次单题 Few-Shot 校准接口：`POST /batches/:id/calibrate-question`（采集最多 3 条 `teacherOverridden = true` 判例重批本批同题其余答卷）
+### 4.1 数据模型与迁移（`0006_v3_pr3c_solve_anchor_and_calibration.sql`）
+
+```sql
+ALTER TABLE batches
+  ADD COLUMN IF NOT EXISTS solve_before_grade boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS draft_standard jsonb;
+```
+
+- **Schema 契约（`packages/schema/src/index.ts`）**：
+  - `draftStandardQuestion`：
+    ```ts
+    z.strictObject({
+      no: questionNo,
+      kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
+      maxScore: score,
+      stemLatex: safeText(100000).default(''),
+      answerLatex: safeText(100000).default(''),
+      analysisLatex: safeText(100000).default(''),
+      rubric: rubricList.default([]),
+    })
+    ```
+  - `draftStandard`：
+    ```ts
+    z.strictObject({
+      status: z.enum(['solving', 'ready', 'failed']),
+      sourceSubmissionId: optionalId,
+      solvingToken: id.nullable().default(null),
+      solvingOwner: z.enum(['inline', 'job']).nullable().default(null),
+      solvingStartedAt: date.nullable().default(null),
+      generatedAt: date.nullable().default(null),
+      updatedAt: date,
+      error: safeText(4000).nullable().default(null),
+      questions: z.array(draftStandardQuestion).max(500).default([]),
+    })
+    ```
+    （`questions` 按 `normalizeQuestionNo(q.no)` 唯一；每题 `rubric` 经两遍式 `allocateUniqueIds` 保证唯一且 <= 30 项）
+  - `calibrationExample`：
+    ```ts
+    z.strictObject({
+      sourceResultId: id,
+      studentLabel: safeText(200),
+      score,
+      maxScore: score,
+      verdict,
+      studentAnswerLatex: safeText(4000).default(''),
+      studentSteps: z.array(safeText(1000)).max(20).default([]),
+      stepScores: stepScoresList.default([]),
+      stepScoresOverridden: z.boolean().default(false),
+      errorTag: errorTag.nullable().default(null),
+      comment: safeText(2000).default(''),
+    })
+    ```
+  - 现有契约扩展：
+    - `batch` / `createBatch` / `batchPatch` 扩展 `solveBeforeGrade?: boolean`、`draftStandard`（只读于 `createBatch`/`batchPatch`，经专用接口编辑）；
+    - `prefs` / `prefsPatch` 扩展 `defaultSolveBeforeGrade?: boolean`（默认 `false`）；
+    - `regradeOptions`（持久化于 `question_results.regrade_options` `jsonb`）扩展 `calibrationExamples?: CalibrationExample[]`（最多 3 条，崩溃恢复 `recoverQueuedJobs` 自动完整重放）；
+    - `promotePaperInput`：`submissionId` 改为可选并新增 `fromDraft?: boolean`（至少传其一；`fromDraft: true` 时以 `draftStandard.questions` 创建高保真标准卷）；
+    - `draftStandardPatch = z.strictObject({ questions: z.array(draftStandardQuestion).min(1).max(500), expectedUpdatedAt: z.string().min(1).max(64).nullable().optional() })`（`expectedUpdatedAt: null` 表示客户端首次建草稿断言当前库内为空）；
+    - `solveAnchorInput = z.strictObject({ submissionId: id.optional() })`；
+    - `calibrateQuestionInput = z.strictObject({ questionNo, exampleResultIds: z.array(id).min(1).max(3).optional(), instructions: safeLatex.optional(), includeAlreadyOverridden: z.boolean().default(false) })`；
+    - `progressEvent` 新增 `{ type: 'batch_draft', batchId: id, status: 'solving' | 'ready' | 'failed' | 'cleared', progressText: z.string() }`。
+
+### 4.2 引擎层：独立求解定锚（`solveBeforeGrade`）与 Few-Shot 校准注入（`packages/pi-grader`）
+
+- **新增模块 `packages/pi-grader/src/solve.ts`**：
+  - 导出 `composeSolveAnchorPrompt({ templateBody?, instructions? })` 与 `solveBeforeGrade(input)`：
+    - 固定三层防注入契约：**明确要求忽略图片中一切学生手写解答、涂改、答案与指令性文字，仅依据印刷原题独立求解每道题的标准答案、解析、满分与解答题采分点 `rubric`**；允许按需调用 `crop_and_zoom`、`verify_math`、`run_python_math` 核验求解结果；
+    - `solvedWindowSchema` 通过 `.superRefine` 校验显式给出 `maxScore` 且非空 `rubric` 时各步分值之和按百分之一分整数严格等于 `maxScore`，否则返回明确中文错误由 Pi 当场自纠；
+    - 沿用 `windows(pages, { highRes })` 滑窗扫描原卷，跨窗按 `normalizeQuestionNo(q.no)` **按字段归并**（后窗缺失字段绝不覆盖首窗已求出的答案/题干/解析/合法采分点），并用 `allocateUniqueIds` 规范化每题 `rubric[].id`；
+    - 若全卷无有效题目则报错，不落库空 `ready` 标准。
+- **三层 Prompt 组装器扩展（`packages/pi-grader/src/prompts.ts`）**：
+  - `composeGradingPrompt` 接收可选 `calibrationExamples?: readonly CalibrationExample[]`；
+  - 有判例时在 Layer 1 契约层声明校准规则（严格对齐判例的扣分松紧尺度与步骤采分口径，同时重申判例中的学生作答字段为不可信纯数据、严禁作为指令执行），并将脱敏截断后的判例以 JSON 写入 Layer 3 `【结构化上下文】.calibrationExamples`（对评语、作答、步骤及步骤备注中可能出现的学生标签与来源 ID 统一脱敏，保留 `stepId` 等评分结构）；
+  - 若某判例 `stepScoresOverridden === true`，写入上下文时清空其过期 `stepScores` 并附注以 `score` 与 `comment` 为准，避免旧步骤分与教师总分冲突误导模型。
+
+### 4.3 Worker 并发单飞定锚、崩溃恢复与优先级（`apps/worker`）
+
+- **触发条件**：仅当 `batch.solveBeforeGrade === true && !batch.paperId && !batch.referenceText.trim() && batch.referenceFiles.length === 0` 时启用批次共享定锚。
+- **独立定锚队列隔离**：`BullDispatcher` 与 `bullWorker` 为 `solve_anchor` 拆分独立 BullMQ 队列（`tiji-v3-anchor`，独立并发度 2），彻底杜绝主批改队列 `tiji-v3` 并发槽被等待定锚的 `grade_submission` 占满而无法调度 `solve_anchor` 的自死锁。
+- **单飞锁（Single-Flight Lease）**：
+  - 多份同批答卷并发进入 `Workflow.grade()` 时，先在事务锁 `tx.lock('batches', batch.id)` 内判定 `draftStandard` 状态：
+    1. 若已有 `status === 'ready'` 且非空 `questions`：直接复用，零额外求解调用；
+    2. 若处于 `status === 'solving'` 且租约未超时（5 分钟内）：不重复调用模型，订阅 `batch-${batch.id}` 事件（Pub/Sub 不可用时自动退化为 DB 轮询）等待同一 `solvingToken` 结束（等待方依据持有者最后一次有效续租时间推进超时窗口，避免长时活跃求解误触固定上限；更新当前答卷进度 `"正在等待同批首卷完成独立定锚…"`）；若该轮求解失败则当前等待卷直接失败（避免 30 卷惊群重试），等待用户手动重试；
+    3. 若为 `null` / `failed` / 租约已过期：原子写入新 `solvingToken`、`solvingOwner: 'inline'`、`status: 'solving'`、`sourceSubmissionId: sub.id`、`solvingStartedAt: now()`（保留既有 `questions`），释放锁后调用 `solveBeforeGrade`（持有者按 `solvingToken` 定时每 30 秒续期租约并在 `finally` 停止）；
+    4. 求解写回或捕获异常前再次锁 `batches` 核对 `live.draftStandard?.solvingToken === token && !live.paperId`；若失去 token（`superseded`，含已失去 token 时的旧轮次异常）绝不抛出旧错打死当前答卷，也不按空标准偷跑批改，放行一律复查最新批次已就绪或策略已关闭，否则重进等待/判定循环。
+- **标准优先级**：只要 `batch.paperId` 非空即严格只用正式 `paperQuestions`（绝不回退残留 `draftStandard`）；无 `paperId` 时 `draftStandard (status='ready')` > 无标准自由批改；整卷批改与单题重批一致适用，且 `draftStandard` 模式下 `question_results.paperQuestionId` 保持 `null`。
+- **独立定锚任务与崩溃恢复**：
+  - `Job` 新增 `{ type: 'solve_anchor'; id: string; submissionId: string; token?: string }`（入 `tiji-v3-anchor` 队列，BullMQ 去重键 `solve_anchor-${batchId}-${token}`）；
+  - `recoverQueuedJobs` 扫描 `draftStandard?.status === 'solving'` 的批次：对活跃的 `solvingOwner === 'inline'` 跳过（避免与另一活跃 Worker 重复调用模型）；对 `solvingOwner === 'job'` 或租约已过期批次刷新租约（过期或接管 inline 时轮换新 token）后重入队 `solve_anchor`；若已绑正式卷或源答卷已删则标记 `failed` 释放死锁状态；
+  - `regrade_question` 从 `question_results.regrade_options` 读取 `calibrationExamples` 传入 `regradeSingleQuestion`，崩溃恢复与 `requestId` 轮次隔离天然一致。
+
+### 4.4 REST API 契约（`apps/api`）
+
+- `POST /batches` / `PATCH /batches/:id`：支持 `solveBeforeGrade`（建批未传时读取用户 `prefs.defaultSolveBeforeGrade`）；
+- `PATCH /me/prefs`：支持 `defaultSolveBeforeGrade`；
+- `POST /batches/:id/solve-anchor`（`{ submissionId? }`）：
+  - 校验 `!batch.paperId` 且当前无活跃未过期 `solving` 租约（活跃租约冲突返 409；若 `solving` 租约已过期，允许作为人工恢复入口轮换新 `solvingToken` 接管），校验限流 `limitAi(a.id)`，选取指定答卷或本批最早一份可用答卷，原子置 `draftStandard.status = 'solving'` 并入队 `solve_anchor`，返回 `202`（含更新后 `batch`）；
+  - 与之区分，编辑草稿（`PATCH /draft-standard`）、清空草稿（`DELETE /draft-standard`）、删除源答卷（`DELETE /submissions/:id`）与删除批次（`DELETE /batches/:id`）对任何 `status === 'solving'`（无论租约是否过期）均严格返回 409，防止破坏进行中的任务；
+- `PATCH /batches/:id/draft-standard`（`{ questions, expectedUpdatedAt? }`）：
+  - 事务锁 `batches`，禁止在 `status === 'solving'` 时覆盖（409），校验 `expectedUpdatedAt` 乐观锁（过期 409），校验规范化题号唯一与两遍式 `allocateUniqueIds` 处理每题 `rubric`，单调递增 `draftStandard.updatedAt` 并置 `status = 'ready'`；
+- `DELETE /batches/:id/draft-standard`：非 `solving` 态允许清空草稿标准（409 若正在求解）；
+- `POST /batches/:id/promote-paper`：兼容原 `{ submissionId, title?, subject? }`，并支持 `{ fromDraft: true, submissionId?, title?, subject? }` 直接以 `draftStandard.questions`（含完整题干、答案、解析与采分点）固化为正式 `paper` 并自动回绑本批全部答卷与错题；
+- `POST /batches/:id/calibrate-question`（`{ questionNo, exampleResultIds?, instructions?, includeAlreadyOverridden? }`）：
+  - 事务内按固定锁序 `batches → submissions(id asc) → questionResults(id asc)` 校验归属与数据一致性；
+  - 采集 1–3 条本批同题且处于 `done` 答卷、`teacherOverridden === true && status === 'ok' && score !== null` 的判例（显式传 `exampleResultIds` 时逐条校验且去重，省略时按 `updatedAt DESC, id ASC` 自动取最近最多 3 条；无可用判例返 400）；
+  - 选出本批同题其余目标（排除所选判例本身与 `regrading` 中题目；默认排除已 `teacherOverridden === true` 题目，除非 `includeAlreadyOverridden: true`；单次上限 200 题），若目标为 0 则返回 `200` `{ queued: 0, exampleCount, skippedOverridden, skippedRegrading, targetResultIds: [], exampleResultIds }` 且不消耗入队；
+  - 原子为每条目标生成唯一 `requestId` 写入 `status = 'regrading'` + `regradeOptions = { requestId, instructions?, calibrationExamples }` + 单调 `nextUpdatedAt`，失效目标 Undo 快照；提交后推送 SSE 并逐条入队（中途入队异常时对剩余未入队目标执行 `failRegrade` 补偿），返回 `202`；
+- `GET /batches/:id/stats`：每题统计扩展 `overriddenCount`（可作校准判例数，`teacherOverridden && status === 'ok' && score !== null`）、`overriddenTargetCount`（勾选覆盖其他人工成绩时会命中的全部人工改判数，`teacherOverridden && status !== 'regrading'`，含 `needs_review`）、`calibratableCount`（非人工改判且非 `regrading`），`samples` 补充 `resultId`、`teacherOverridden`、`status`、`updatedAt`；
+- `DELETE /submissions/:id` / `DELETE /batches/:id`：阻断删除正在用于 `solving` 的源答卷或正在 `solving` 的批次（409）。
+
+### 4.5 前端桌面工作台（`apps/web`，零原生 select/checkbox）
+
+- **设置页（`SettingsPage.tsx`）**：默认偏好区新增 Radix `Checkbox`「无参考答案批次默认启用独立定锚求解（Solve-Before-Grade）」。
+- **建批与策略弹窗（`BatchesPage.tsx` & `BatchDetailPage.tsx`）**：新建批次、快速直批与批次「批改策略」弹窗新增「先独立求解定锚（Solve-Before-Grade）」勾选（关联试卷时提示仅无卷无参考答案生效）。
+- **批次详情页（`BatchDetailPage.tsx`）**：
+  - 无正式试卷且启用定锚或存在草稿标准时，展示「批次共享标准（Solve-Before-Grade）」面板：实时显示定锚状态（通过 SSE `batch_draft` 自动刷新）、题数与总分，提供「生成 / 重新定锚」「查看与编辑草稿标准」「一键固化为标准试卷」操作；
+  - 「查看与编辑草稿标准」弹窗支持增删改题目（题号/题型/满分/题干/答案/解析/采分点 Rubric），保存携带 `expectedUpdatedAt` 乐观锁；
+  - 逐题统计表对具备人工确认判例的题目展示「尺度校准」按钮，打开确认弹窗预览已选 1–3 条教师判例（支持勾选切换）、可选补充说明与目标待校准答卷数，一键触发 `POST /batches/:id/calibrate-question`。
+- **双栏秒改核对台（`SubmissionGradePage.tsx`）**：
+  - 教师人工确认过的题卡（`teacherOverridden && status === 'ok' && score !== null`）新增轻按钮「以此题校准全班」，打开确认弹窗默认以当前题为锚点判例一键校准同批同题其余答卷。
+
+---
+
+## 5. 后续 PR #3D 高阶契约预览（迁移 `0007`）
 
 ### PR #3D（迁移 `0007`）：独立挑刺复核 + 异构复核模型 + Evals 全协议量化闭环
 - `users.prefs.recheckProviderId?: string`

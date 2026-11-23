@@ -837,22 +837,43 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 disabled={updatePrefsMutation.isPending}
               />
             </Field>
-            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
-              <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                <Checkbox
-                  aria-label="默认开启 2400px 高清原图直批"
-                  checked={Boolean(me?.prefs.defaultHighRes)}
-                  disabled={updatePrefsMutation.isPending}
-                  onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
-                  className="mt-0.5"
-                />
-                <span className="space-y-0.5">
-                  <span className="block font-medium">默认开启 2400px 高清原图直批</span>
-                  <span className="block text-[11px] text-[var(--ink-muted)]">
-                    复杂读图与大考卷推荐，每窗 4 页更精细
+            <div className="space-y-2">
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+                <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+                  <Checkbox
+                    aria-label="默认开启 2400px 高清原图直批"
+                    checked={Boolean(me?.prefs.defaultHighRes)}
+                    disabled={updatePrefsMutation.isPending}
+                    onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
+                    className="mt-0.5"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block font-medium">默认开启 2400px 高清原图直批</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">
+                      复杂读图与大考卷推荐，每窗 4 页更精细
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+              </div>
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+                <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+                  <Checkbox
+                    aria-label="默认启用无参考答案先解后批定锚"
+                    checked={Boolean(me?.prefs.defaultSolveBeforeGrade)}
+                    disabled={updatePrefsMutation.isPending}
+                    onCheckedChange={(v) =>
+                      updatePrefsMutation.mutate({ defaultSolveBeforeGrade: Boolean(v) })
+                    }
+                    className="mt-0.5"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block font-medium">默认启用独立求解定锚（Solve-Before-Grade）</span>
+                    <span className="block text-[11px] text-[var(--ink-muted)]">
+                      无关联试卷与参考答案时，首卷自动独立求解生成批次共享标准与采分点，全班复用统一尺度
+                    </span>
+                  </span>
+                </label>
+              </div>
             </div>
           </div>
           {promptTemplatesQuery.isError && (

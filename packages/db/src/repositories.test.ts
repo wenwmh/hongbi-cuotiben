@@ -61,10 +61,31 @@ async function contract(db: Repositories) {
       paperId: p.id,
       promptTemplateId: tpl.id,
       highRes: true,
+      solveBeforeGrade: true,
+      draftStandard: {
+        status: 'ready',
+        sourceSubmissionId: null,
+        generatedAt: at,
+        updatedAt: at,
+        questions: [
+          {
+            no: '1',
+            kind: 'written',
+            maxScore: 5,
+            stemLatex: '解方程 $2x=4$',
+            answerLatex: '$x=2$',
+            analysisLatex: '两边同除 2',
+            rubric: [{ id: 'r-1', step: '求解', points: 5, rule: '' }],
+          },
+        ],
+      },
       createdAt: at,
     });
     expect(b.promptTemplateId).toBe(tpl.id);
     expect(b.highRes).toBe(true);
+    expect(b.solveBeforeGrade).toBe(true);
+    expect(b.draftStandard?.questions).toHaveLength(1);
+    expect((await db.get('batches', b.id))?.draftStandard?.questions[0].rubric[0].id).toBe('r-1');
     const bBuiltin = await db.put('batches', {
       id: randomUUID(),
       ownerId: owner,

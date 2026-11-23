@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
+import { normalizeQuestionNo } from '@hongbi/schema';
 import type { ErrorTag, QuestionResult, RubricItem, StepScoreItem, SubmissionDetail } from '@hongbi/schema';
 import {
   ArrowLeft,
@@ -30,6 +31,7 @@ import {
   FileText,
   ListChecks,
   Tag,
+  Scale,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
 import {
@@ -161,6 +163,7 @@ function QuestionResultCard({
   onAfterReview,
   onQuickRegrade,
   onOpenCustomRegrade,
+  onOpenCalibrate,
   onRequestSplit,
   onRequestMergeWithNext,
   onRequestDelete,
@@ -176,6 +179,7 @@ function QuestionResultCard({
   onAfterReview: (itemId: string) => void;
   onQuickRegrade: (item: ResultItem) => void;
   onOpenCustomRegrade: (item: ResultItem) => void;
+  onOpenCalibrate?: (item: ResultItem) => void;
   onRequestSplit: (item: ResultItem) => void;
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
   onRequestDelete: (item: ResultItem) => void;
@@ -1184,6 +1188,22 @@ function QuestionResultCard({
                 合下题
               </Button>
             )}
+            {item.teacherOverridden && item.status === 'ok' && item.score !== null && onOpenCalibrate && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || scoreDirty || commentDirty || Object.keys(stepDirty).length > 0}
+                title={
+                  scoreDirty || commentDirty || Object.keys(stepDirty).length > 0
+                    ? '请先保存当前未提交的改分或评语后再发起校准'
+                    : '以本题人工改判结果为标尺，重新校准本批次同题其余答卷'
+                }
+                onClick={() => onOpenCalibrate(item)}
+              >
+                <Scale className="h-3.5 w-3.5" />
+                以此题校准全班
+              </Button>
+            )}
             <div className="inline-flex items-center">
               <Button
                 size="sm"
@@ -1304,6 +1324,17 @@ export function SubmissionGradePage() {
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [promoteTitle, setPromoteTitle] = useState('');
   const [promoteSubject, setPromoteSubject] = useState('数学');
+  const [calibrateItem, setCalibrateItem] = useState<ResultItem | null>(null);
+  const [calibrateInstructions, setCalibrateInstructions] = useState('');
+  const [calibrateIncludeOverridden, setCalibrateIncludeOverridden] = useState(false);
+  const activeSubmissionIdRef = useRef<string | undefined>(submissionId);
+  activeSubmissionIdRef.current = submissionId;
+
+  useEffect(() => {
+    setCalibrateItem(null);
+    setCalibrateInstructions('');
+    setCalibrateIncludeOverridden(false);
+  }, [submissionId]);
 
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -1321,6 +1352,12 @@ export function SubmissionGradePage() {
     queryKey: ['batch', batchId],
     queryFn: () => api.getBatch(batchId!),
     enabled: Boolean(batchId),
+  });
+
+  const batchStatsQuery = useQuery({
+    queryKey: ['batch', batchId, 'stats'],
+    queryFn: () => api.getBatchStats(batchId!),
+    enabled: Boolean(batchId && calibrateItem),
   });
 
   const subQuery = useQuery({
@@ -1602,6 +1639,7 @@ export function SubmissionGradePage() {
         addOpen ||
         deleteTarget ||
         promoteOpen ||
+        calibrateItem ||
         document.querySelector('[role="dialog"]')
       ) {
         return;
@@ -1665,6 +1703,7 @@ export function SubmissionGradePage() {
     addOpen,
     deleteTarget,
     promoteOpen,
+    calibrateItem,
     subIdx,
     siblingSubs,
     batchId,
@@ -1826,6 +1865,39 @@ export function SubmissionGradePage() {
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push(`已固化为标准试卷（共 ${res.questionCount} 题）并关联本批答卷`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const calibrateQuestionMutation = useMutation({
+    mutationFn: (vars: {
+      targetBatchId: string;
+      targetSubmissionId: string | undefined;
+      questionNo: string;
+      exampleResultId: string;
+      instructions?: string;
+      includeAlreadyOverridden: boolean;
+    }) =>
+      api.calibrateBatchQuestion(vars.targetBatchId, {
+        questionNo: vars.questionNo,
+        exampleResultIds: [vars.exampleResultId],
+        ...(vars.instructions ? { instructions: vars.instructions } : {}),
+        includeAlreadyOverridden: vars.includeAlreadyOverridden,
+      }),
+    onSuccess: (res, vars) => {
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        setCalibrateItem(null);
+        setCalibrateInstructions('');
+        setCalibrateIncludeOverridden(false);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      if (res.queued === 0) {
+        push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
+      } else {
+        push(`已用当前判例向全班其余 ${res.queued} 份第 ${vars.questionNo} 题发起尺度校准`, 'success');
+      }
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -2233,6 +2305,11 @@ export function SubmissionGradePage() {
                           submissionLabel: submission.label,
                         });
                       }}
+                      onOpenCalibrate={(target) => {
+                        setCalibrateItem(target);
+                        setCalibrateInstructions('');
+                        setCalibrateIncludeOverridden(false);
+                      }}
                       onRequestSplit={(target) => {
                         setSplitTarget(target);
                         setSplitParts(defaultSplitParts(target));
@@ -2569,6 +2646,105 @@ export function SubmissionGradePage() {
             <span>补录后立即触发单题 AI 定向批改（不锁整卷）</span>
           </label>
         </div>
+      </ModalDialog>
+
+      {/* PR #3C：以此题人工判例校准全班同题 */}
+      <ModalDialog
+        open={Boolean(calibrateItem)}
+        onOpenChange={(v) => !v && setCalibrateItem(null)}
+        title={`以第 ${calibrateItem?.questionNo ?? ''} 题判例校准全班`}
+        description={
+          calibrateIncludeOverridden
+            ? '将以你刚刚确认的本题判分为标尺，对本批次其余答卷的同一题号发起对齐重批（将同时重批覆盖其他已人工改判成绩，当前锚点判例本身除外）。'
+            : '将以你刚刚确认的本题判分为标尺，对本批次其余未人工改判答卷的同一题号发起对齐重批（不覆盖已人工确认答卷）。'
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCalibrateItem(null)}>
+              取消
+            </Button>
+            <Button
+              variant="brand"
+              loading={calibrateQuestionMutation.isPending}
+              onClick={() => {
+                if (!batch || !calibrateItem) return;
+                calibrateQuestionMutation.mutate({
+                  targetBatchId: batch.id,
+                  targetSubmissionId: submissionId,
+                  questionNo: calibrateItem.questionNo,
+                  exampleResultId: calibrateItem.id,
+                  instructions: calibrateInstructions.trim() || undefined,
+                  includeAlreadyOverridden: calibrateIncludeOverridden,
+                });
+              }}
+            >
+              确认校准全班本题
+            </Button>
+          </>
+        }
+      >
+        {calibrateItem && (
+          <div className="space-y-3">
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--ink-primary)]">
+                  锚点判例：{submission.label} · 第 {calibrateItem.questionNo} 题
+                </span>
+                <span className="font-mono-data font-semibold text-[var(--brand)]">
+                  {formatScore(calibrateItem.score)} / {formatScore(calibrateItem.maxScore)} 分
+                </span>
+              </div>
+              {calibrateItem.comment && (
+                <p className="text-[11px] text-[var(--ink-secondary)]">{calibrateItem.comment}</p>
+              )}
+            </div>
+            {(() => {
+              const rows = (batchStatsQuery.data ?? []).filter(
+                (r) =>
+                  normalizeQuestionNo(r.questionNo) ===
+                  normalizeQuestionNo(calibrateItem.questionNo),
+              );
+              if (rows.length === 0) return null;
+              const nonOverridden = rows.reduce((acc, r) => acc + (r.calibratableCount ?? 0), 0);
+              const overriddenTargets = rows.reduce(
+                (acc, r) => acc + (r.overriddenTargetCount ?? r.overriddenCount ?? 0),
+                0,
+              );
+              const otherOverridden = Math.max(0, overriddenTargets - 1);
+              const totalTargets = calibrateIncludeOverridden
+                ? nonOverridden + otherOverridden
+                : nonOverridden;
+              return (
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  当前预计重批其余答卷：约 <strong className="text-[var(--ink-primary)]">{totalTargets}</strong> 份
+                  {calibrateIncludeOverridden && otherOverridden > 0
+                    ? `（含 ${otherOverridden} 份其他已人工改判成绩将被重批覆盖；当前锚点判例本身不会被覆盖）`
+                    : calibrateIncludeOverridden
+                      ? '（当前锚点判例本身不会被覆盖）'
+                      : '（当前锚点判例及其他人工改判答卷不会被覆盖）'}
+                  。
+                </p>
+              );
+            })()}
+            <label className="flex items-center gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+              <Checkbox
+                aria-label="同时重批其他已人工改判的答卷"
+                checked={calibrateIncludeOverridden}
+                onCheckedChange={(v) => setCalibrateIncludeOverridden(Boolean(v))}
+              />
+              <span>同时重批除本题外的其他已人工改判答卷</span>
+            </label>
+            <Field label="补充校准说明（可选）">
+              <Textarea
+                rows={2}
+                value={calibrateInstructions}
+                onChange={(e) => setCalibrateInstructions(e.target.value)}
+                placeholder="例如：严格按此题对符号错误的扣分尺度执行"
+                className="text-xs"
+              />
+            </Field>
+          </div>
+        )}
       </ModalDialog>
 
       {/* 删除幽灵题确认（Radix AlertDialog，默认焦点在取消） */}

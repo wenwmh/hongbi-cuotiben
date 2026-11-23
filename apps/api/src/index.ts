@@ -192,6 +192,9 @@ export async function buildApi(opts: ApiOptions) {
           ...(req.body.locale !== undefined ? { locale: req.body.locale } : {}),
           ...(req.body.embeddingMode !== undefined ? { embeddingMode: req.body.embeddingMode } : {}),
           ...(req.body.defaultHighRes !== undefined ? { defaultHighRes: req.body.defaultHighRes } : {}),
+          ...(req.body.defaultSolveBeforeGrade !== undefined
+            ? { defaultSolveBeforeGrade: req.body.defaultSolveBeforeGrade }
+            : {}),
         };
         for (const key of [
           'providerId',
@@ -458,6 +461,8 @@ export async function buildApi(opts: ApiOptions) {
         if (job.type === 'extract_paper')
           await workflow.paperState(job.id, { status: 'failed', error: '队列不可用，请重试' });
         if (job.type === 'regrade_question') await workflow.failRegrade(job.id, job.requestId ?? null);
+        if (job.type === 'solve_anchor')
+          await workflow.failSolveAnchor(job.id, job.token ?? null, '队列不可用，请重试');
         throw new HttpError(503, '队列不可用，请重试');
       }
     },

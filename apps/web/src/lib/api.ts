@@ -4,10 +4,15 @@ import type {
   BatchDetail,
   BatchPatch,
   BatchSummary,
+  CalibrateQuestionInput,
+  CalibrationExample,
   ClassRoom,
   CreateBatch,
   CreatePaper,
   CreateSubmission,
+  DraftStandard,
+  DraftStandardPatch,
+  DraftStandardQuestion,
   ErrorTag,
   LinkPaperResult,
   Mistake,
@@ -27,6 +32,7 @@ import type {
   ResultPatch,
   RubricItem,
   SimilarItem,
+  SolveAnchorInput,
   SortPagesOutput,
   StepScoreItem,
   Submission,
@@ -66,6 +72,11 @@ export type PromotePaperInput = z.input<typeof promotePaperInput>;
 export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
 export type {
   BatchPatch,
+  CalibrateQuestionInput,
+  CalibrationExample,
+  DraftStandard,
+  DraftStandardPatch,
+  DraftStandardQuestion,
   ErrorTag,
   PromptPreviewInput,
   PromptScope,
@@ -75,8 +86,18 @@ export type {
   PromptTemplateView,
   RegradeInput,
   RubricItem,
+  SolveAnchorInput,
   StepScoreItem,
 };
+
+export interface CalibrateQuestionResponse {
+  queued: number;
+  exampleCount: number;
+  skippedOverridden: number;
+  skippedRegrading: number;
+  targetResultIds: string[];
+  exampleResultIds: string[];
+}
 
 export type ExportPdfMode = 'compact' | 'detailed';
 
@@ -96,11 +117,15 @@ export interface UserWithStats extends User {
 }
 
 export interface BatchQuestionStatSample {
+  resultId?: string;
   submissionId: string;
   label: string;
   score: number | null;
   maxScore: number;
   verdict: string;
+  status?: string;
+  teacherOverridden?: boolean;
+  updatedAt?: string;
   studentAnswerLatex: string;
   comment: string;
 }
@@ -121,6 +146,9 @@ export interface BatchQuestionStat {
   maxScore?: number | null;
   errorRate: number;
   errorTagCounts?: Partial<Record<ErrorTag, number>>;
+  overriddenCount?: number;
+  overriddenTargetCount?: number;
+  calibratableCount?: number;
   stepStats?: BatchQuestionStepStat[];
   samples?: BatchQuestionStatSample[];
 }
@@ -449,6 +477,25 @@ export const api = {
   promoteBatchPaper: (batchId: string, body: PromotePaperInput) =>
     requestJson<{ paper: Paper; questionCount: number; batch: Batch; matched: number }>(
       `/batches/${encodeURIComponent(batchId)}/promote-paper`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  solveBatchAnchor: (batchId: string, body?: SolveAnchorInput) =>
+    requestJson<Batch>(`/batches/${encodeURIComponent(batchId)}/solve-anchor`, {
+      method: 'POST',
+      ...(body && Object.keys(body).length > 0 ? { body: JSON.stringify(body) } : {}),
+    }),
+  updateBatchDraftStandard: (batchId: string, body: DraftStandardPatch) =>
+    requestJson<Batch>(`/batches/${encodeURIComponent(batchId)}/draft-standard`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteBatchDraftStandard: (batchId: string) =>
+    requestJson<void>(`/batches/${encodeURIComponent(batchId)}/draft-standard`, {
+      method: 'DELETE',
+    }),
+  calibrateBatchQuestion: (batchId: string, body: CalibrateQuestionInput) =>
+    requestJson<CalibrateQuestionResponse>(
+      `/batches/${encodeURIComponent(batchId)}/calibrate-question`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
   generateBatchSummary: (batchId: string) =>
