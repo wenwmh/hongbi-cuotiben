@@ -373,10 +373,100 @@ ALTER TABLE batches
 
 ---
 
-## 5. 后续 PR #3D 高阶契约预览（迁移 `0007`）
+## 5. PR #3D 详细设计规范（分支：`feat/v3-pr3d-adversarial-recheck-evals`）
 
-### PR #3D（迁移 `0007`）：独立挑刺复核 + 异构复核模型 + Evals 全协议量化闭环
-- `users.prefs.recheckProviderId?: string`
-- `batches.recheck_mode: 'off' | 'smart'`（默认对解答题 / `maxScore >= 6` / 主审 `needs_review` 触发干净上下文独立挑刺）
-- `question_results.recheck: jsonb | null` + `POST /results/:id/resolve-recheck`（一键采纳主审或挑刺）
-- `evals/src/cli.ts` 补齐四协议与 PR #3 全参数对比计分卡
+> 本节为 PR #3D（**独立挑刺复核 + 异构复核模型 + Evals 全协议与 PR #3 参数对比量化闭环**）的唯一事实源。
+
+### 5.1 数据层与迁移 `0007`（`packages/db` + `packages/schema`）
+
+1. **迁移 `packages/db/migrations/0007_v3_pr3d_adversarial_recheck.sql`**（并登记至 `packages/db/src/migrate.ts` `V3_MIGRATIONS`）：
+   ```sql
+   ALTER TABLE batches
+     ADD COLUMN IF NOT EXISTS recheck_mode text NOT NULL DEFAULT 'off'
+       CHECK (recheck_mode IN ('off', 'smart'));
+
+   ALTER TABLE question_results
+     ADD COLUMN IF NOT EXISTS recheck jsonb;
+   ```
+2. **Schema 契约（`packages/schema/src/index.ts`）**：
+   - `recheckMode = z.enum(['off', 'smart'])`；
+   - `recheckResolution = z.enum(['pending', 'agreed', 'adopted_primary', 'adopted_recheck'])`；
+   - `questionRecheck`：
+     ```ts
+     z.strictObject({
+       status: recheckResolution,
+       model: safeText(200),
+       agreed: z.boolean(),
+       verdict,
+       score: score.nullable(),
+       maxScore: score,
+       stepScores: stepScoresList.default([]),
+       errorTag: errorTag.nullable().default(null),
+       issues: z.array(safeText(500)).max(10).default([]),
+       comment: safeText(4000).default(''),
+       aiMeta: aiMeta.nullable().default(null),
+       checkedAt: date,
+       resolvedAt: date.nullable().default(null),
+     })
+     ```
+   - `resolveRecheckInput = z.strictObject({ choice: z.enum(['primary', 'recheck']), expectedUpdatedAt: z.string().min(1).max(64).optional() })`；
+   - 现有契约扩展：
+     - `users.prefs` / `prefsPatch` 扩展 `recheckProviderId?: string`（`prefsPatch` 允许 `null` 清除，保存前同 `paperProviderId`/`helperProviderId` 校验归属与可用性）与 `defaultRecheckMode?: 'off' | 'smart'`（默认 `'off'`）；
+     - `batch` / `createBatch` / `batchPatch` 扩展 `recheckMode`（建批未传时继承用户 `prefs.defaultRecheckMode ?? 'off'`）；
+     - `questionResult` 扩展 `recheck: questionRecheck.nullable().default(null)`。
+
+### 5.2 独立挑刺复核引擎（`packages/pi-grader/src/recheck.ts`）
+
+- **`shouldAdversarialRecheck(row, standard?)`**：
+  - 仅在 `recheckMode === 'smart'` 时触发，满足以下任一条件即入选复核：
+    1. 主审已标记 `row.status === 'needs_review'`；
+    2. 高分题 `row.maxScore >= 6`；
+    3. 解答题或过程分题（`standard?.kind === 'written'`、`(standard?.rubric.length ?? 0) > 0`、`row.studentSteps.length > 0` 或 `row.stepScores.length > 0`）。
+  - 单份答卷复核上限 `MAX_RECHECK_PER_SUBMISSION = 12`（按 `needs_review` 优先、满分降序、题序升序选取），避免超大题量长尾阻塞整卷交付。
+- **`composeRecheckPrompt(input)`（干净独立上下文 + 反向找茬人设 + 纯数据防注入围栏）**：
+  - 不继承主审对话历史，新建干净 Pi Session；
+  - Layer 1 固化防注入红线与反向挑刺职责（独立核对原卷 2400px 高清图片与标准答案，重点排查盲从错误推导、漏看负号/涂改/定义域/漏解、算错步骤分之和、误杀等价正确解法、错套采分点），按需调用 `crop_and_zoom`、`verify_math`、`verify_step_chain`、`run_python_math`；
+  - Layer 3 `【结构化上下文】` 以纯数据 JSON 封装权威标准（`standard`）、参考文本（`referenceText`）与主审初判草稿（`primaryGrade`，含 `verdict`、`score`、`maxScore`、`studentAnswerLatex`、`studentSteps`、`stepScores`、`comment`）。
+- **`recheckSingleQuestion(input)`**：
+  - `recheckOutputSchema` 强制校验 `score <= maxScore`、`step_scores` 每步在 `[0, maxScore]` 且非空时按百分之一分整数严格等于 `score`、存在标准 `rubric` 时步骤分与标准采分点严格对齐；
+  - **代码层确定性重算 `agreed`**：若主审与复核 `score`（百分之一分整数）不等或 `verdict` 不同或 `issues.length > 0`，强制 `agreed = false`（`status = 'pending'`），杜绝模型嘴上标 `agreed: true` 却偷偷改分；
+  - 复核 `verdict === 'correct'` 时强制 `errorTag = null`。
+
+### 5.3 异构复核模型路由与 Worker 集成（`apps/worker`）
+
+- **`modelFor(..., purpose = 'recheck')`（`apps/worker/src/runtime.ts`）**：
+  - 优先解析 `owner.prefs.recheckProviderId`（支持独立异构视觉/推理模型打破单一模型同源盲点）；
+  - 若未配置或指向已删除/不可用接口，平滑回退至批次主审模型（`batch.providerId ?? owner.prefs.providerId`），绝不因可选复核模型失效而打挂整卷批改。
+- **整卷批改后置复核（`apps/worker/src/workflow.ts`）**：
+  - 当 `batch.recheckMode === 'smart'` 时，在 `Workflow.grade()` 完成主审与 `reconcileGrades` 后、事务落盘前，以有界并发度 2 对入选高风险题执行独立挑刺（优先读取本题 `pages` 跨页 2400px `full` 原图并遵守单窗 16MB/20MB 预算与 `full → preview` 降级）；
+  - 单题复核异常局部容错隔离（不影响主审结果落盘）；
+  - 复核存在分歧（`recheck.status === 'pending'`）时自动将本题 `status` 提升为 `'needs_review'` 并计入答卷 `needsReviewCount`；
+  - 复核 `aiMeta` 归并入主审题目的 `aiMeta.extraCalls`（唯一 `callId` 去重计费）；
+  - 单题重批（`Workflow.regrade()`）写回新结果时自动清空旧 `recheck = null`，避免过期挑刺意见误挂在新判分上。
+
+### 5.4 REST API 契约（`apps/api`）
+
+- `PATCH /me/prefs`：支持 `recheckProviderId`（可置 `null` 清除，非空时校验可用性）与 `defaultRecheckMode`（`'off' | 'smart'`）；
+- `POST /batches` / `PATCH /batches/:id`：支持 `recheckMode`（建批未传时继承用户 `prefs.defaultRecheckMode ?? 'off'`）；
+- `POST /results/:resultId/resolve-recheck`（`{ choice: 'primary' | 'recheck', expectedUpdatedAt? }`）：
+  - 事务按全局锁序 `batches → submissions → questionResults` 加锁校验归属与状态（`regrading` 返 409；无 `recheck` 或 `recheck.status !== 'pending'` 返 409；`expectedUpdatedAt` 过期返 409）；
+  - `choice === 'primary'`：保留主审分值/判定/过程分/评语，标记 `recheck.status = 'adopted_primary'`、`resolvedAt = ts`、`status = 'ok'`、`teacherOverridden = true`；
+  - `choice === 'recheck'`：标记 `recheck.status = 'adopted_recheck'`、`resolvedAt = ts`；若 `recheck.score !== null` 则采纳 `recheck.score`、`recheck.verdict`、`recheck.errorTag`（`correct` 置 `null`）与 `recheck.comment`（若 `recheck.stepScores` 非空且按百分之一分整数严格等于 `recheck.score` 则采纳并置 `stepScoresOverridden = false`，否则保留旧 `stepScores` 并标记 `stepScoresOverridden = live.stepScores.length > 0`），置 `status = 'ok'`、`teacherOverridden = true`；若 `recheck.score === null` 则采纳 `verdict`/`comment` 并保持 `status = 'needs_review'`；
+  - 同步自动错题、重算答卷总分与 `needsReviewCount`、失效两份 PDF 导出缓存、写入版本化 Undo 快照并返回 `X-Undo-Token`、推送 SSE `result` 事件；
+- `PATCH /results/:resultId`：教师手动修改分数/判定/步骤分时自动清空过期 `pending` 态 `recheck`（Undo 快照完整包含 `recheck` 摘要与回滚）。
+
+### 5.5 前端工作台（`apps/web`，零原生 `<select>` / `<input type="checkbox">`）
+
+- **设置页（`SettingsPage.tsx`）**：分场景模型路由新增 Radix `Select`「独立挑刺复核模型（可选异构）」；默认偏好区新增 Radix `Checkbox`「默认开启智能挑刺复核（Adversarial Re-Check）」。
+- **建批 / 快速直批 / 批次策略弹窗（`BatchesPage.tsx` & `BatchDetailPage.tsx`）**：新增「智能挑刺复核」Radix `Checkbox`（显式提交 `'smart' | 'off'`、关闭/提交重置 override），批次卡片与详情页头部展示「智能挑刺复核」徽标。
+- **双栏秒改核对台（`SubmissionGradePage.tsx`）**：
+  - `recheck.status === 'agreed'`：展示轻量绿色徽标「复核一致」；
+  - `recheck.status === 'pending'`：展示醒目分歧对比卡（复核模型、建议判定与分数、逐条 `issues[]`、复核评语与建议采分点），提供一键「采纳主审」「采纳复核」按钮（本地存在未保存修改时禁用防误覆盖，支持乐观锁与一键撤销）；
+  - `recheck.status === 'adopted_primary' | 'adopted_recheck'`：展示已处理状态徽标。
+
+### 5.6 `evals/` 全协议与 PR #3 全参数对比量化闭环（`evals/src/`）
+
+- 补齐四大模型协议与推理档位：`api: 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai'` + `thinking: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'`；
+- `live` 评测配置支持 PR #3 全套开关：`highRes`（2400px + 4 页滑窗）、`promptTemplateId` / `promptBody` / `instructions`、`useRubric`（结构化采分点注入）、`solveBeforeGrade`（含 `ignoreTemplate` 同卷共享定锚实测）、`recheckMode: 'off' | 'smart'` 与可选异构 `recheckModel`；
+- 抽离可测核心流水线模块 `evals/src/runner.ts`，扩展 `evaluate()` 计分卡指标（兼容 `metrics_version: '3'`）：`exactScoreAccuracy`、`stepChainCoverage`、`recheckTriggered`、`recheckDisagreed`、`recheckCaughtErrors`、`totalInputTokens`、`totalOutputTokens`、`totalCostUsd`、`avgDurationMs`；
+- 新增 `compareScorecards(current, baseline)` 生成指标增量 `delta`、`improved[]`、`regressed[]` 与可读 Markdown 对比报告 `summary.md`。
