@@ -16,6 +16,7 @@ import {
   promotePaperInput,
   publishPatch,
   regradeInput,
+  resolveRecheckInput,
   resultPatch,
   solveAnchorInput,
   splitResultInput,
@@ -152,7 +153,7 @@ export function gradingRoutes(ctx: Context) {
   app.post(prefix + '/batches', { schema: { body: createBatch } }, async (req, reply) => {
     const a = await teacher(req),
       bid = randomUUID(),
-      { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade } = req.body;
+      { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode } = req.body;
     if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
     if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
     if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
@@ -188,6 +189,10 @@ export function gradingRoutes(ctx: Context) {
               solveBeforeGrade !== undefined
                 ? solveBeforeGrade
                 : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
+            const resolvedRecheckMode =
+              recheckMode !== undefined
+                ? recheckMode
+                : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
             return tx.put('batches', {
               ...req.body,
               id: bid,
@@ -195,6 +200,7 @@ export function gradingRoutes(ctx: Context) {
               promptTemplateId,
               highRes: resolvedHighRes,
               solveBeforeGrade: resolvedSolveBeforeGrade,
+              recheckMode: resolvedRecheckMode,
               referenceFiles: files,
               createdAt: now(),
             });
@@ -213,6 +219,10 @@ export function gradingRoutes(ctx: Context) {
                 solveBeforeGrade !== undefined
                   ? solveBeforeGrade
                   : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
+              const resolvedRecheckMode =
+                recheckMode !== undefined
+                  ? recheckMode
+                  : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
               return tx.put('batches', {
                 ...req.body,
                 id: bid,
@@ -220,6 +230,7 @@ export function gradingRoutes(ctx: Context) {
                 promptTemplateId: resolvedPromptTemplateId,
                 highRes: resolvedHighRes,
                 solveBeforeGrade: resolvedSolveBeforeGrade,
+                recheckMode: resolvedRecheckMode,
                 referenceFiles: files,
                 createdAt: now(),
               });
@@ -253,6 +264,7 @@ export function gradingRoutes(ctx: Context) {
         ...(req.body.solveBeforeGrade !== undefined
           ? { solveBeforeGrade: req.body.solveBeforeGrade }
           : {}),
+        ...(req.body.recheckMode !== undefined ? { recheckMode: req.body.recheckMode } : {}),
         ...(req.body.instructions !== undefined ? { instructions: req.body.instructions } : {}),
       });
     });
@@ -1120,6 +1132,17 @@ export function gradingRoutes(ctx: Context) {
       const nextStudentSteps = v.studentSteps !== undefined ? v.studentSteps : live.studentSteps;
       const { stepScoreUpdate: _ignoredUpdate, expectedUpdatedAt: _ignoredVersion, ...patchFields } = v;
 
+      // 手动修改分数、步骤分（含清空为 []）、判定或状态时清理过期复核状态：
+      // pending 态直接清空；已结算态（agreed / adopted_*）若最终分值或判定偏离原值同样清空，避免挂出矛盾徽标（Undo 可无损恢复）
+      const gradeMutated = hasScore || hasStepScores || v.verdict !== undefined || v.status !== undefined;
+      const outcomeDiverged = score !== live.score || verdict !== live.verdict;
+      const nextRecheck =
+        live.recheck &&
+        ((live.recheck.status === 'pending' && gradeMutated) ||
+          (live.recheck.status !== 'pending' && outcomeDiverged))
+          ? null
+          : live.recheck;
+
       const row = await tx.put('questionResults', {
         ...live,
         ...patchFields,
@@ -1133,6 +1156,7 @@ export function gradingRoutes(ctx: Context) {
         score,
         verdict,
         status,
+        recheck: nextRecheck,
         teacherOverridden: true,
         wrongExcerptLatex: verdict === 'correct' ? null : live.wrongExcerptLatex,
         updatedAt: nextUpdatedAt(live.updatedAt),
@@ -1230,6 +1254,175 @@ export function gradingRoutes(ctx: Context) {
       await workflow.resultEvent(b.id, restored.row);
       await deleteExportKeys(restored.oldExportKey, restored.oldExportDetailedKey);
       return restored.row;
+    },
+  );
+  app.post(
+    prefix + '/results/:resultId/resolve-recheck',
+    { schema: { params, body: resolveRecheckInput } },
+    async (req, reply) => {
+      const a = await teacher(req),
+        r = exists(await db.get('questionResults', req.params.resultId)),
+        { b } = await readSub(a, r.submissionId);
+      const saved = await db.transaction(async (tx) => {
+        // 全局锁序：batches → submissions → questionResults
+        const liveBatch = exists(await tx.lock('batches', b.id));
+        own(a, liveBatch.ownerId);
+        const sub = exists(await tx.lock('submissions', r.submissionId)),
+          live = exists(await tx.lock('questionResults', r.id));
+        requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+        if (req.body.expectedUpdatedAt !== undefined) {
+          requireState(
+            live.updatedAt === req.body.expectedUpdatedAt,
+            '该题刚刚已被修改，请刷新核对后再处理复核分歧',
+          );
+        }
+        const rc = live.recheck;
+        requireState(Boolean(rc && rc.status === 'pending'), '该题当前没有待处理的挑刺复核分歧');
+
+        const previousResult: QuestionResult = structuredClone(live);
+        // 严格加锁关联错题行再拍快照，防止 PG READ COMMITTED 下并发错题订正被 Undo 覆盖
+        const rawMistakes = (await tx.list('mistakes', { questionResultId: live.id })).sort((x, y) =>
+          x.id.localeCompare(y.id),
+        );
+        let existingMistake: Mistake | null = null;
+        for (const em of rawMistakes) {
+          const lockedM = await tx.lock('mistakes', em.id);
+          if (lockedM && !existingMistake) existingMistake = lockedM;
+        }
+        const previousMistake: Mistake | null = existingMistake ? structuredClone(existingMistake) : null;
+        const ts = nextUpdatedAt(live.updatedAt);
+        const pq = live.paperQuestionId ? await tx.get('paperQuestions', live.paperQuestionId) : undefined;
+
+        let nextRowInput: QuestionResult;
+        if (req.body.choice === 'primary') {
+          if (live.score === null || live.verdict === 'review') {
+            bad('主审尚未给出有效得分与明确判定，无法直接采纳主审，请手动输入得分或采纳复核');
+          }
+          nextRowInput = {
+            ...live,
+            status: 'ok',
+            teacherOverridden: true,
+            recheck: { ...rc!, status: 'adopted_primary', resolvedAt: ts },
+            updatedAt: ts,
+          };
+        } else {
+          const liveMaxCents = Math.round(live.maxScore * 100);
+          requireState(
+            Math.round(rc!.maxScore * 100) === liveMaxCents,
+            '本题满分已变更，旧复核建议已失效，请重新批改或手动核对',
+          );
+          const rcScore = rc!.score;
+          // 裁定入口同样校验已持久化复核记录的 verdict/score 数学自洽，防止历史或异常 pending 绕过校验写入矛盾成绩
+          requireState(
+            (rcScore === null) === (rc!.verdict === 'review'),
+            '复核结果判定与分值矛盾，请直接手动核对打分',
+          );
+          if (rcScore !== null) {
+            const rcScoreCents = Math.round(rcScore * 100);
+            if (rc!.verdict === 'correct') {
+              requireState(
+                Math.abs(rcScore - live.maxScore) < 1e-9,
+                '复核结果判定与分值矛盾，请直接手动核对打分',
+              );
+            } else if (rc!.verdict === 'wrong' || rc!.verdict === 'blank') {
+              requireState(rcScore === 0, '复核结果判定与分值矛盾，请直接手动核对打分');
+            } else if (rc!.verdict === 'partial') {
+              requireState(
+                live.maxScore > 0 && rcScore > 0 && rcScore < live.maxScore,
+                '复核结果判定与分值矛盾，请直接手动核对打分',
+              );
+            }
+            const rcStepSumCents = rc!.stepScores.reduce(
+              (acc, s) => acc + Math.round(s.score * 100),
+              0,
+            );
+            const draftQ =
+              !pq && !liveBatch.paperId && liveBatch.draftStandard?.status === 'ready'
+                ? liveBatch.draftStandard.questions.find(
+                    (dq) => normalizeQuestionNo(dq.no) === normalizeQuestionNo(live.questionNo),
+                  )
+                : undefined;
+            const authoritativeRubric = pq ? pq.rubric : draftQ?.rubric;
+            let rubricCompatible = true;
+            if (rc!.stepScores.length > 0 && authoritativeRubric !== undefined) {
+              if (authoritativeRubric.length === 0) {
+                // 原题/草稿 rubric 已被清空时，不再采纳带旧 stepId 的过时采分点
+                rubricCompatible = !rc!.stepScores.some((s) => Boolean(s.stepId));
+              } else {
+                const rubById = new Map(authoritativeRubric.map((r) => [r.id, r]));
+                const seenIds = new Set<string>();
+                rubricCompatible =
+                  rc!.stepScores.length === authoritativeRubric.length &&
+                  rc!.stepScores.every((s) => {
+                    if (!s.stepId || seenIds.has(s.stepId)) return false;
+                    const target = rubById.get(s.stepId);
+                    if (!target) return false;
+                    seenIds.add(s.stepId);
+                    return (
+                      Math.round(s.maxScore * 100) === Math.round(target.points * 100) &&
+                      s.step.trim() === target.step.trim()
+                    );
+                  });
+              }
+            }
+            const adoptSteps =
+              rubricCompatible &&
+              rc!.stepScores.length > 0 &&
+              rcStepSumCents === rcScoreCents;
+            nextRowInput = {
+              ...live,
+              score: rcScore,
+              verdict: rc!.verdict,
+              status: 'ok',
+              teacherOverridden: true,
+              stepScores: adoptSteps ? rc!.stepScores : live.stepScores,
+              stepScoresOverridden: adoptSteps
+                ? false
+                : live.stepScores.length > 0 || rc!.stepScores.length > 0,
+              errorTag: rc!.verdict === 'correct' ? null : rc!.errorTag,
+              comment: rc!.comment.trim() ? rc!.comment : live.comment,
+              wrongExcerptLatex: rc!.verdict === 'correct' ? null : live.wrongExcerptLatex,
+              recheck: { ...rc!, status: 'adopted_recheck', resolvedAt: ts },
+              updatedAt: ts,
+            };
+          } else {
+            nextRowInput = {
+              ...live,
+              score: null,
+              verdict: 'review',
+              status: 'needs_review',
+              teacherOverridden: false,
+              stepScoresOverridden: live.stepScores.length > 0,
+              errorTag: rc!.errorTag,
+              comment: rc!.comment.trim() ? rc!.comment : live.comment,
+              recheck: { ...rc!, status: 'adopted_recheck', resolvedAt: ts },
+              updatedAt: ts,
+            };
+          }
+        }
+
+        const row = await tx.put('questionResults', nextRowInput);
+        await syncMistake(tx, liveBatch.ownerId, row, pq);
+        const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return { row, oldExportKey, oldExportDetailedKey, previousResult, previousMistake, afterMistake };
+      });
+      const undoToken = randomUUID();
+      saveUndoSnapshot({
+        token: undoToken,
+        ownerId: a.id,
+        batchId: b.id,
+        resultId: saved.row.id,
+        expectedResultDigest: resultVersionDigest(saved.row),
+        expectedMistakeId: saved.afterMistake?.id ?? null,
+        expectedMistakeDigest: saved.afterMistake ? sha256Json(saved.afterMistake) : null,
+        previousResult: saved.previousResult,
+        previousMistake: saved.previousMistake,
+        expiresAt: Date.now() + UNDO_TTL_MS,
+      });
+      await workflow.resultEvent(b.id, saved.row);
+      await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
+      return reply.header('X-Undo-Token', undoToken).send(saved.row);
     },
   );
   app.post(prefix + '/results/:resultId/regrade', { schema: { params } }, async (req, reply) => {
@@ -1604,6 +1797,7 @@ export function gradingRoutes(ctx: Context) {
             .filter(Boolean)
             .join('；'),
           wrongExcerptLatex: picked.map((r) => r.wrongExcerptLatex).filter(Boolean).join('\n') || null,
+          recheck: null,
           teacherOverridden: true,
           updatedAt: nextUpdatedAt(first.updatedAt),
         });

@@ -575,6 +575,174 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       expect(pgPromoteDraft.statusCode).toBe(201);
       expect(pgPromoteDraft.json().questionCount).toBe(1);
       expect((await db.get('batches', pr3cBatchId))?.paperId).toBe(pgPromoteDraft.json().paper.id);
+
+      // PR #3D PG16 端到端回归：0007 迁移字段（recheck_mode / question_results.recheck）、真实 modelFor 校验、resolve-recheck 与 Undo 持久化
+      expect(
+        (await call('PATCH', '/me/prefs', { recheckProviderId: 'missing-provider' })).statusCode,
+      ).toBe(409);
+      const pr3dBatchRes = await call('POST', '/batches', {
+        title: 'PR3D-PG16-挑刺批次',
+        recheckMode: 'smart',
+      });
+      expect(pr3dBatchRes.statusCode).toBe(201);
+      expect(pr3dBatchRes.json().recheckMode).toBe('smart');
+      const pr3dSub = (
+        await call('POST', `/batches/${pr3dBatchRes.json().id}/submissions`, {
+          label: 'PG挑刺生',
+          files: [pr3bFile],
+        })
+      ).json();
+      await db.put('submissions', {
+        ...(await db.get('submissions', pr3dSub.id))!,
+        status: 'done',
+        pageCount: 1,
+        needsReviewCount: 1,
+      });
+      const pr3dQr = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: pr3dSub.id,
+        orderIndex: 0,
+        questionNo: '22',
+        page: 1,
+        pages: [1],
+        verdict: 'correct',
+        score: 10,
+        maxScore: 10,
+        status: 'needs_review',
+        studentAnswerLatex: 'x=5',
+        comment: '主审 10 分',
+        recheck: {
+          status: 'pending',
+          model: 'claude-alt',
+          agreed: false,
+          verdict: 'partial',
+          score: 7,
+          maxScore: 10,
+          stepScores: [],
+          errorTag: 'case_miss',
+          issues: ['漏讨论边界情况'],
+          comment: '复核建议 7 分',
+          checkedAt: at,
+        },
+        updatedAt: at,
+      });
+      const pgResolve = await call('POST', `/results/${pr3dQr.id}/resolve-recheck`, {
+        choice: 'recheck',
+        expectedUpdatedAt: pr3dQr.updatedAt,
+      });
+      expect(pgResolve.statusCode).toBe(200);
+      expect(pgResolve.json()).toMatchObject({
+        score: 7,
+        verdict: 'partial',
+        status: 'ok',
+        recheck: { status: 'adopted_recheck' },
+      });
+      const pgUndo = await call('POST', `/results/${pr3dQr.id}/undo`, {
+        token: String(pgResolve.headers['x-undo-token'] ?? ''),
+      });
+      expect(pgUndo.statusCode).toBe(200);
+      expect(pgUndo.json()).toMatchObject({
+        score: 10,
+        status: 'needs_review',
+        recheck: { status: 'pending' },
+      });
+
+      // 真实 PG16 jsonb 验证：通用 modelClient 源头清洗含 NUL 的 model 名，以及复核 aiMeta.toolCalls 清洗后均可安全落盘 PG16
+      const { modelClient, recheckSingleQuestion } = await import('@hongbi/pi-grader');
+      const nulServer = createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        const base = { id: 'cmpl-nul', object: 'chat.completion.chunk', created: 1, model: 'gpt\u0000pg' };
+        res.write(
+          `data: ${JSON.stringify({
+            ...base,
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_sub_nul',
+                      type: 'function',
+                      function: {
+                        name: 'submit_result',
+                        arguments: JSON.stringify({
+                          agreed: true,
+                          verdict: 'correct',
+                          score: 10,
+                          max_score: 10,
+                          issues: [],
+                          comment: 'ok',
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            ...base,
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+            usage: { prompt_tokens: 12, completion_tokens: 8 },
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+      });
+      await new Promise<void>((resolve) => nulServer.listen(0, '127.0.0.1', () => resolve()));
+      const nulAddr = nulServer.address() as { port: number };
+      let clientMeta: { model?: string } | null = null;
+      try {
+        const askClient = modelClient({
+          provider: 'p-nul',
+          model: 'gpt\u0000\uD835pg',
+          api: 'openai-completions',
+          baseUrl: `http://127.0.0.1:${nulAddr.port}/v1`,
+          key: 'sk-test',
+          admin: true,
+          inputCost: 1,
+          outputCost: 2,
+          embeddingModel: null,
+        });
+        const cleanedPgRc = await recheckSingleQuestion({
+          ask: async (req) =>
+            askClient({
+              ...req,
+              onMeta: (m) => {
+                clientMeta = m;
+                req.onMeta?.(m);
+              },
+            }),
+          pages: [{ page: 1, data: 'aW1n' }],
+          questionNo: '22',
+          expectedMaxScore: 10,
+          primary: {
+            questionNo: '22',
+            verdict: 'correct',
+            score: 10,
+            maxScore: 10,
+            status: 'ok',
+            studentAnswerLatex: 'x=5',
+            comment: 'ok',
+          },
+        });
+        expect((clientMeta as { model?: string } | null)?.model).not.toContain('\u0000');
+        await db.put('questionResults', {
+          ...(await db.get('questionResults', pr3dQr.id))!,
+          aiMeta: cleanedPgRc.aiMeta,
+          recheck: cleanedPgRc,
+        });
+        const persistedPg = await db.get('questionResults', pr3dQr.id);
+        expect(persistedPg?.aiMeta?.model).toBe('gpt\uFFFDpg');
+        expect(persistedPg?.recheck?.model).toBe('gpt\uFFFDpg');
+      } finally {
+        nulServer.closeAllConnections();
+        await new Promise<void>((resolve) => nulServer.close(() => resolve()));
+      }
     } finally {
       await app.close();
       await db.remove('users', owner);

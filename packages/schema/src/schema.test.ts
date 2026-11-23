@@ -28,6 +28,9 @@ import {
   questionInput,
   questionResult,
   regradeInput,
+  questionRecheck,
+  recheckMode,
+  resolveRecheckInput,
   regradeOptions,
   resultPatch,
   rubricItem,
@@ -462,4 +465,53 @@ it('validates PR #3C Solve-Before-Grade draftStandard, calibrationExamples, prom
     status: 'cleared',
     progressText: '已清空',
   });
+});
+
+it('validates PR #3D adversarial recheck schemas, prefs recheckProviderId/defaultRecheckMode, batch recheckMode, and resolveRecheckInput', () => {
+  const now = '2026-04-04T00:00:00.000Z';
+  expect(prefs.parse({}).defaultRecheckMode).toBe('off');
+  expect(prefsPatch.parse({ recheckProviderId: 'prov-alt', defaultRecheckMode: 'smart' })).toEqual({
+    recheckProviderId: 'prov-alt',
+    defaultRecheckMode: 'smart',
+  });
+  expect(prefsPatch.parse({ recheckProviderId: null })).toEqual({ recheckProviderId: null });
+  expect(recheckMode.parse('smart')).toBe('smart');
+  expect(createBatch.parse({ title: 'T', recheckMode: 'smart' }).recheckMode).toBe('smart');
+  expect(batchPatch.parse({ recheckMode: 'off' })).toEqual({ recheckMode: 'off' });
+
+  const rc = questionRecheck.parse({
+    status: 'pending',
+    model: 'claude-sonnet-4-6',
+    agreed: false,
+    verdict: 'partial',
+    score: 4,
+    maxScore: 6,
+    stepScores: [
+      { stepId: 'r-1', step: '移项', score: 2, maxScore: 2, note: '' },
+      { stepId: 'r-2', step: '求解', score: 2, maxScore: 4, note: '漏讨论负根' },
+    ],
+    errorTag: 'case_miss',
+    issues: ['主审漏看漏解 x=-2'],
+    comment: '建议改为 4 分',
+    checkedAt: now,
+  });
+  expect(rc.resolvedAt).toBeNull();
+  // NUL 拒绝
+  expect(
+    questionRecheck.safeParse({
+      status: 'pending',
+      model: 'm',
+      agreed: false,
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 6,
+      issues: ['bad\u0000issue'],
+      checkedAt: now,
+    }).success,
+  ).toBe(false);
+  expect(resolveRecheckInput.parse({ choice: 'recheck', expectedUpdatedAt: now })).toEqual({
+    choice: 'recheck',
+    expectedUpdatedAt: now,
+  });
+  expect(resolveRecheckInput.safeParse({ choice: 'invalid' }).success).toBe(false);
 });

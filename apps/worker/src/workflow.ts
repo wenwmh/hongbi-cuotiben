@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories, SearchTable } from '@hongbi/db';
 import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey } from '@hongbi/grading-core';
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
@@ -13,9 +13,11 @@ import {
   isUnlocatedMissedResult,
   modelClient,
   paperTex,
+  recheckSingleQuestion,
   reconcileGrades,
   regradeSingleQuestion,
   rerankCandidates,
+  selectRecheckCandidates,
   solveBeforeGrade,
   sortExamPages,
   summarizeBatch,
@@ -23,9 +25,11 @@ import {
 import type {
   AskModel,
   BatchSummaryInput,
+  GradedQuestion,
   GradingInput,
   ModelConfig,
   PageImage,
+  RecheckStandard,
   RerankCandidate,
   SortPageItem,
 } from '@hongbi/pi-grader';
@@ -37,6 +41,7 @@ import type {
   Paper,
   ProgressEvent,
   PromptScope,
+  QuestionRecheck,
   QuestionResult,
   Submission,
 } from '@hongbi/schema';
@@ -76,6 +81,18 @@ const SOLVE_WAIT_TIMEOUT_MS = 6 * 60_000;
 const SOLVE_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const sanitizeStoredError = (text: string) => text.replace(/\u0000/g, '').slice(0, 4000);
+const normalizeCallId = (raw: string): string => {
+  const clean = raw
+    .replace(/\u0000/g, '')
+    .replace(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+      '\uFFFD',
+    );
+  const cps = [...clean];
+  if (cps.length <= 200) return clean;
+  const digest = createHash('sha256').update(clean).digest('hex').slice(0, 32);
+  return `${cps.slice(0, 160).join('')}-${digest}`;
+};
 
 export function needsSolveBeforeGrade(b: Batch): boolean {
   return (
@@ -855,6 +872,185 @@ export class Workflow {
           await this.submissionState(id, { progressText });
         },
       });
+      // PR #3D：智能独立挑刺复核（仅对 smart 模式下的高风险题，支持异构模型，单题异常容错隔离不影响主审落盘）
+      const standardSignature = (
+        paperId: string | null,
+        std: RecheckStandard | null | undefined,
+      ) =>
+        JSON.stringify([
+          paperId ?? null,
+          std
+            ? {
+                no: normalizeQuestionNo(std.no),
+                kind: std.kind ?? null,
+                maxScore: Math.round(std.maxScore * 100),
+                stemLatex: std.stemLatex,
+                answerLatex: std.answerLatex,
+                analysisLatex: std.analysisLatex,
+                rubric: (std.rubric ?? []).map((r) => ({
+                  id: r.id,
+                  step: r.step,
+                  points: Math.round(r.points * 100),
+                  rule: r.rule,
+                })),
+              }
+            : null,
+        ]);
+      const recheckByNormNo = new Map<
+        string,
+        { recheck: QuestionRecheck; stdSig: string }
+      >();
+      // 独立收集每次实际触发的上游复核 aiMeta（含 extraCalls 以及 onMeta 后复核抛错的场景），绝不漏记用量
+      const recheckMetasByNormNo = new Map<string, NonNullable<QuestionResult['aiMeta']>[]>();
+      const pushRecheckMeta = (key: string, meta: NonNullable<QuestionResult['aiMeta']>) => {
+        const list = recheckMetasByNormNo.get(key) ?? [];
+        list.push(meta);
+        recheckMetasByNormNo.set(key, list);
+      };
+      if (batch.recheckMode === 'smart' && merged.size > 0) {
+        const prePaperStandards = batch.paperId
+          ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
+          : [];
+        const preStandards: RecheckStandard[] = batch.paperId
+          ? prePaperStandards
+          : batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0
+            ? batch.draftStandard.questions
+            : [];
+        const preRows = reconcileGrades(merged, preStandards);
+        const stdMap = new Map<string, RecheckStandard>(
+          preStandards.map((q) => [normalizeQuestionNo(q.no), q]),
+        );
+        const targets = selectRecheckCandidates(
+          preRows.filter(
+            (r) =>
+              !r.hasIncompletePages &&
+              !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false }),
+          ),
+          stdMap,
+        );
+        if (targets.length > 0) {
+          let recheckModelCfg: ModelConfig | undefined;
+          try {
+            recheckModelCfg =
+              (await this.deps.resolveModel(batch.ownerId, batch.providerId, 'recheck')) ??
+              (await this.model(batch.ownerId, batch.providerId, 'grade'));
+          } catch {
+            recheckModelCfg = undefined;
+          }
+          if (recheckModelCfg) {
+            const baseRecheckAsk = this.client(recheckModelCfg);
+            const renderedPageMap = new Map(pages.map((p) => [p.page, p.data]));
+            let completed = 0;
+            const runOne = async (row: GradedQuestion) => {
+              const key = normalizeQuestionNo(row.questionNo);
+              const std = stdMap.get(key) ?? null;
+              const checkedStdSig = standardSignature(batch.paperId, std);
+              const span = (row.pages && row.pages.length > 0 ? row.pages : [row.page]).filter(
+                (n) => Number.isInteger(n) && n >= 1 && n <= pages.length,
+              );
+              const pageNums = span.length > 0 ? [...new Set(span)].sort((a, b) => a - b) : [1];
+              let windowBytes = 0;
+              let downgradedToPreview = false;
+              const qPages: PageImage[] = [];
+              const readPreviewBuf = async (n: number): Promise<Buffer | null> => {
+                try {
+                  return await this.readSubmissionPageBuffer(id, n, 12_000_000, undefined, 'preview');
+                } catch {
+                  const fallback = renderedPageMap.get(n);
+                  return fallback ? Buffer.from(fallback, 'base64') : null;
+                }
+              };
+              for (const n of pageNums) {
+                let buf: Buffer | null = null;
+                if (!downgradedToPreview) {
+                  try {
+                    const fullBuf = await this.readSubmissionPageBuffer(
+                      id,
+                      n,
+                      12_000_000,
+                      undefined,
+                      'full',
+                    );
+                    if (windowBytes + fullBuf.length <= REGRADE_WINDOW_FULL_BUDGET_BYTES) {
+                      buf = fullBuf;
+                    } else {
+                      // 即将超过 16MB 高清预算，本页及后续页平滑降级为 preview
+                      downgradedToPreview = true;
+                      buf = await readPreviewBuf(n);
+                    }
+                  } catch {
+                    buf = await readPreviewBuf(n);
+                  }
+                } else {
+                  buf = await readPreviewBuf(n);
+                }
+                // 任一目标页缺失或连 preview 也超出 20MB 硬上限时放弃该题复核，绝不拿残缺页出具复核结论
+                if (!buf || windowBytes + buf.length > REGRADE_WINDOW_HARD_MAX_BYTES) {
+                  return;
+                }
+                windowBytes += buf.length;
+                qPages.push({ page: n, data: buf.toString('base64') });
+              }
+              if (qPages.length !== pageNums.length) return;
+              const trackedAsk: AskModel = async (req) =>
+                baseRecheckAsk({
+                  ...req,
+                  onMeta: (m) => {
+                    if (m) pushRecheckMeta(key, m);
+                    req.onMeta?.(m);
+                  },
+                });
+              const rc = await recheckSingleQuestion({
+                ask: trackedAsk,
+                modelName: recheckModelCfg.model,
+                pages: qPages,
+                references: input.references,
+                questionNo: row.questionNo,
+                expectedMaxScore: row.maxScore,
+                standard: std,
+                primary: {
+                  questionNo: row.questionNo,
+                  verdict: row.verdict,
+                  score: row.score,
+                  maxScore: row.maxScore,
+                  status: row.status,
+                  studentAnswerLatex: row.studentAnswerLatex,
+                  studentSteps: row.studentSteps,
+                  stepScores: row.stepScores,
+                  errorTag: row.errorTag,
+                  comment: row.comment,
+                },
+                templateBody: input.promptBody,
+                instructions: input.instructions,
+                referenceText: input.referenceText,
+                tools: input.tools,
+              });
+              recheckByNormNo.set(key, { recheck: rc, stdSig: checkedStdSig });
+            };
+            // 有界并发 2：既缩短高风险题复核延迟，又防止同时打爆模型限流
+            let cursor = 0;
+            const workerCount = Math.min(2, targets.length);
+            await Promise.all(
+              Array.from({ length: workerCount }, async () => {
+                while (cursor < targets.length) {
+                  const idx = cursor++;
+                  const target = targets[idx].row;
+                  await this.submissionState(id, {
+                    progressText: `正在独立挑刺复核第 ${target.questionNo} 题（${completed + 1}/${targets.length}）`,
+                  });
+                  try {
+                    await runOne(target);
+                  } catch {
+                    // 单题挑刺异常容错隔离，绝不阻断主审结果落盘
+                  } finally {
+                    completed += 1;
+                  }
+                }
+              }),
+            );
+          }
+        }
+      }
       saved = await db.transaction(async (tx) => {
         const b = await tx.lock('batches', sub.batchId),
           s = await tx.lock('submissions', id);
@@ -868,6 +1064,9 @@ export class Workflow {
           : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
             ? b.draftStandard.questions
             : [];
+        const activeStdByNormNo = new Map<string, RecheckStandard>(
+          activeStandards.map((item) => [normalizeQuestionNo(item.no), item]),
+        );
         const rows = reconcileGrades(merged, activeStandards),
           map = questionMap(paperStandards);
         const previous = new Map(
@@ -881,8 +1080,67 @@ export class Workflow {
             q = map.get(key),
             old = previous.get(key);
           previous.delete(key);
+          const recheckEntry = recheckByNormNo.get(key) ?? null;
+          const liveStdSig = standardSignature(b.paperId, activeStdByNormNo.get(key) ?? null);
+          // 仅当落盘时仍为 smart、标准签名完全一致且满分一致才采纳复核结论
+          const validRecheck =
+            b.recheckMode === 'smart' &&
+            recheckEntry &&
+            recheckEntry.stdSig === liveStdSig &&
+            Math.round(recheckEntry.recheck.maxScore * 100) === Math.round(row.maxScore * 100)
+              ? recheckEntry.recheck
+              : null;
+          const nextStatus: QuestionResult['status'] =
+            validRecheck && validRecheck.status === 'pending' ? 'needs_review' : row.status;
+          // 无论复核结论是否因标准变更或中途抛错被舍弃，已实际发生的全部复核调用及其 extraCalls 均按 callId 去重记账
+          let combinedMeta = row.aiMeta;
+          const allRecheckMetas = recheckMetasByNormNo.get(key) ?? (recheckEntry?.recheck.aiMeta ? [recheckEntry.recheck.aiMeta] : []);
+          if (allRecheckMetas.length > 0) {
+            const seenExtraIds = new Set<string>([
+              ...(combinedMeta?.callId ? [normalizeCallId(combinedMeta.callId)] : []),
+              ...(combinedMeta?.extraCalls ?? []).map((ex) => normalizeCallId(ex.callId)),
+            ]);
+            const extraToAdd: NonNullable<NonNullable<QuestionResult['aiMeta']>['extraCalls']> = [];
+            for (const rcMeta of allRecheckMetas) {
+              const primaryCallId =
+                (rcMeta.callId ? normalizeCallId(rcMeta.callId) : '') ||
+                `recheck-${id}-${key}-${rcMeta.durationMs}-${rcMeta.inputTokens}-${rcMeta.outputTokens}`;
+              if (!seenExtraIds.has(primaryCallId)) {
+                seenExtraIds.add(primaryCallId);
+                extraToAdd.push({
+                  callId: primaryCallId,
+                  durationMs: rcMeta.durationMs,
+                  inputTokens: rcMeta.inputTokens,
+                  outputTokens: rcMeta.outputTokens,
+                  ...(rcMeta.costUsd !== undefined ? { costUsd: rcMeta.costUsd } : {}),
+                });
+              }
+              for (const nested of rcMeta.extraCalls ?? []) {
+                const nestedId = normalizeCallId(nested.callId);
+                if (!nestedId || seenExtraIds.has(nestedId)) continue;
+                seenExtraIds.add(nestedId);
+                extraToAdd.push({ ...nested, callId: nestedId });
+              }
+            }
+            if (extraToAdd.length > 0) {
+              combinedMeta = combinedMeta
+                ? {
+                    ...combinedMeta,
+                    extraCalls: [...(combinedMeta.extraCalls ?? []), ...extraToAdd],
+                  }
+                : {
+                    ...allRecheckMetas[0],
+                    model: sanitizeStoredError(allRecheckMetas[0].model).slice(0, 200),
+                    callId: extraToAdd[0].callId,
+                    extraCalls: extraToAdd.slice(1),
+                  };
+            }
+          }
           const result = await tx.put('questionResults', {
             ...row,
+            status: nextStatus,
+            aiMeta: combinedMeta,
+            recheck: validRecheck,
             id: old?.id ?? randomUUID(),
             submissionId: id,
             paperQuestionId: q?.id ?? null,
@@ -1036,6 +1294,7 @@ export class Workflow {
           stepScoresOverridden: false,
           teacherOverridden: false,
           regradeOptions: null,
+          recheck: null,
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
         await syncMistake(tx, b.ownerId, result, q);

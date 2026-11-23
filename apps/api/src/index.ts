@@ -165,6 +165,7 @@ export async function buildApi(opts: ApiOptions) {
       req.body.providerId,
       req.body.paperProviderId,
       req.body.helperProviderId,
+      req.body.recheckProviderId,
       req.body.embeddingProviderId,
     ]) {
       if (pid) await model(a, pid);
@@ -195,11 +196,15 @@ export async function buildApi(opts: ApiOptions) {
           ...(req.body.defaultSolveBeforeGrade !== undefined
             ? { defaultSolveBeforeGrade: req.body.defaultSolveBeforeGrade }
             : {}),
+          ...(req.body.defaultRecheckMode !== undefined
+            ? { defaultRecheckMode: req.body.defaultRecheckMode }
+            : {}),
         };
         for (const key of [
           'providerId',
           'paperProviderId',
           'helperProviderId',
+          'recheckProviderId',
           'embeddingProviderId',
           'defaultGradePromptId',
           'defaultExtractPromptId',

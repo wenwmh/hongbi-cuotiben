@@ -28,7 +28,9 @@ import type {
   PromptTemplateView,
   Provider,
   QuestionResult,
+  RecheckMode,
   RegradeInput,
+  ResolveRecheckInput,
   ResultPatch,
   RubricItem,
   SimilarItem,
@@ -580,6 +582,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
+  resolveRecheck: (resultId: string, body: ResolveRecheckInput) => {
+    lastUndoTokens.delete(resultId);
+    return requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}/resolve-recheck`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      onResponse: (res) => {
+        const token = res.headers.get('x-undo-token');
+        if (token) lastUndoTokens.set(resultId, token);
+      },
+    });
+  },
   regradeResult: (resultId: string, input?: RegradeInput) => {
     const hasBody = Boolean(
       input && (input.instructions !== undefined || input.promptTemplateId !== undefined),

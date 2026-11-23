@@ -11,6 +11,7 @@ import type {
   CalibrationExample,
   ErrorTag,
   PaperQuestion,
+  QuestionRecheck,
   QuestionResult,
   RubricItem,
   StepScoreItem,
@@ -399,7 +400,9 @@ async function gradeWindow(
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
     const invalidExtraPages = r.pages.filter((p) => !allowedSet.has(p));
+    const droppedPages = [...new Set([...(pageValid ? [] : [r.page]), ...invalidExtraPages])];
     const hasInvalidExtraPages = invalidExtraPages.length > 0;
+    const hasIncompletePages = droppedPages.length > 0;
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
     const normalizedPages = [...new Set([safePage, ...validExtraPages])].sort((a, b) => a - b);
     const standard = matchStandard(r.question_no, standards);
@@ -464,6 +467,7 @@ async function gradeWindow(
         .filter(Boolean)
         .join('\n'),
       wrongExcerptLatex: excerpt ? stripNul(excerpt) : null,
+      ...(hasIncompletePages ? { hasIncompletePages: true, droppedPages } : {}),
     };
   });
   return { rows, meta };
@@ -486,6 +490,11 @@ export interface GradedQuestion {
   errorTag?: ErrorTag | null;
   comment: string;
   wrongExcerptLatex: string | null;
+  recheck?: QuestionRecheck | null;
+  /** 非持久化内部标记：主审曾报告越界/溢出被截断页码，复核阶段须据此跳过防残页误判 */
+  hasIncompletePages?: boolean;
+  pageOverflowed?: boolean;
+  droppedPages?: number[];
 }
 
 function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {
@@ -529,6 +538,17 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   const existingStepsCount = stepCompleteness(existing);
   const incomingStepsCount = stepCompleteness(incoming);
 
+  const stickyOverflow = Boolean(existing.pageOverflowed || incoming.pageOverflowed);
+  const mergedSet = new Set(mergedPages);
+  const remainingDropped = [
+    ...new Set([...(existing.droppedPages ?? []), ...(incoming.droppedPages ?? [])]),
+  ].filter((p) => !mergedSet.has(p));
+  const mergedIncomplete =
+    stickyOverflow ||
+    remainingDropped.length > 0 ||
+    (Boolean(existing.hasIncompletePages) && !existing.droppedPages?.length) ||
+    (Boolean(incoming.hasIncompletePages) && !incoming.droppedPages?.length);
+
   if (addedPages.length === 0 && !hasDisagreement && !eitherNeedsReview) {
     // 同页、同分、同判定也保留抄录与步骤证据更完整的一方，且无需多余降级复核
     const preferred =
@@ -540,6 +560,9 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
       ...preferred,
       pages: mergedPages,
       aiMeta: mergedMeta,
+      hasIncompletePages: mergedIncomplete || undefined,
+      pageOverflowed: stickyOverflow || undefined,
+      droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
     };
   }
 
@@ -553,6 +576,15 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   const chosen = pickIncoming ? incoming : existing;
   const chosenPages = chosen.pages?.length ? chosen.pages : [chosen.page];
   const pageOverflow = mergedPages.length > 40;
+  const finalPages = pageOverflow ? chosenPages : mergedPages;
+  const finalPageSet = new Set(finalPages);
+  const finalDropped = [
+    ...new Set([
+      ...remainingDropped,
+      ...(pageOverflow ? mergedPages.filter((p) => !finalPageSet.has(p)) : []),
+    ]),
+  ].filter((p) => !finalPageSet.has(p));
+  const finalOverflowed = stickyOverflow || pageOverflow;
   const commentParts = [chosen.comment];
   if (hasDisagreement || addedPages.length > 0) commentParts.push(CROSS_WINDOW_REVIEW_NOTE);
   if (pageOverflow) {
@@ -567,11 +599,14 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
 
   return {
     ...chosen,
-    // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，绝不让整卷写库失败
-    pages: pageOverflow ? chosenPages : mergedPages,
+    // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，并持久化 pageOverflowed + 全部被截断页码防止后续窗口误清除
+    pages: finalPages,
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
+    hasIncompletePages: finalOverflowed || finalDropped.length > 0 || mergedIncomplete || undefined,
+    pageOverflowed: finalOverflowed || undefined,
+    droppedPages: finalDropped.length > 0 ? finalDropped : undefined,
   };
 }
 

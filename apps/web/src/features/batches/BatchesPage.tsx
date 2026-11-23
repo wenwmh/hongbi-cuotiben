@@ -76,6 +76,7 @@ export function BatchesPage() {
   const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
   const [quickHighResOverride, setQuickHighResOverride] = useState<boolean | null>(null);
   const [quickSolveOverride, setQuickSolveOverride] = useState<boolean | null>(null);
+  const [quickRecheckOverride, setQuickRecheckOverride] = useState<'off' | 'smart' | null>(null);
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
@@ -83,6 +84,7 @@ export function BatchesPage() {
     promptTemplateId: string | null | undefined;
     highRes: boolean;
     solveBeforeGrade: boolean;
+    recheckMode: 'off' | 'smart';
     instructions: string;
   } | null>(null);
 
@@ -94,6 +96,7 @@ export function BatchesPage() {
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
   const [highResOverride, setHighResOverride] = useState<boolean | null>(null);
   const [solveBeforeGradeOverride, setSolveBeforeGradeOverride] = useState<boolean | null>(null);
+  const [recheckModeOverride, setRecheckModeOverride] = useState<'off' | 'smart' | null>(null);
   const [referenceText, setReferenceText] = useState('');
   const [instructions, setInstructions] = useState('');
   const [refFiles, setRefFiles] = useState<File[]>([]);
@@ -121,12 +124,16 @@ export function BatchesPage() {
   );
   const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
   const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
+  const defaultRecheckMode: 'off' | 'smart' =
+    me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off';
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
   const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
+  const recheckMode = recheckModeOverride ?? defaultRecheckMode;
   const quickPromptTemplateId = quickPromptOverride ?? effectiveDefaultGradeId;
   const quickHighRes = quickHighResOverride ?? defaultHighRes;
   const quickSolveBeforeGrade = quickSolveOverride ?? defaultSolveBeforeGrade;
+  const quickRecheckMode = quickRecheckOverride ?? defaultRecheckMode;
   const createPromptOptions = useMemo(
     () =>
       buildPromptSelectOptions(
@@ -265,24 +272,29 @@ export function BatchesPage() {
             existing.solveBeforeGrade !== undefined
               ? Boolean(existing.solveBeforeGrade)
               : Boolean(prev?.solveBeforeGrade);
+          const prevRecheck: 'off' | 'smart' =
+            existing.recheckMode ?? prev?.recheckMode ?? 'off';
           const prevInstructions =
             existing.instructions !== undefined ? existing.instructions : (prev?.instructions ?? '');
           const templateChanged =
             desiredTemplateId !== undefined && desiredTemplateId !== (prevTemplateId ?? null);
           const highResChanged = quickHighRes !== prevHighRes;
           const solveChanged = quickSolveBeforeGrade !== prevSolve;
+          const recheckChanged = quickRecheckMode !== prevRecheck;
           const instructionsChanged = trimmedInstructions !== prevInstructions;
-          if (templateChanged || highResChanged || solveChanged || instructionsChanged) {
+          if (templateChanged || highResChanged || solveChanged || recheckChanged || instructionsChanged) {
             await api.updateBatch(existing.id, {
               ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
               highRes: quickHighRes,
               ...(solveChanged ? { solveBeforeGrade: quickSolveBeforeGrade } : {}),
+              ...(recheckChanged ? { recheckMode: quickRecheckMode } : {}),
               instructions: trimmedInstructions,
             });
             quickCreatedStrategyRef.current = {
               promptTemplateId: desiredTemplateId !== undefined ? desiredTemplateId : prevTemplateId,
               highRes: quickHighRes,
               solveBeforeGrade: quickSolveBeforeGrade,
+              recheckMode: quickRecheckMode,
               instructions: trimmedInstructions,
             };
           }
@@ -303,6 +315,7 @@ export function BatchesPage() {
           ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
           highRes: quickHighRes,
           solveBeforeGrade: quickSolveBeforeGrade,
+          recheckMode: quickRecheckMode,
           referenceText: '',
           instructions: trimmedInstructions,
           referenceFiles: [],
@@ -317,6 +330,7 @@ export function BatchesPage() {
             createdBatch.solveBeforeGrade !== undefined
               ? Boolean(createdBatch.solveBeforeGrade)
               : quickSolveBeforeGrade,
+          recheckMode: createdBatch.recheckMode ?? quickRecheckMode,
           instructions:
             createdBatch.instructions !== undefined ? createdBatch.instructions : trimmedInstructions,
         };
@@ -335,6 +349,7 @@ export function BatchesPage() {
       setQuickFiles([]);
       setQuickInstructions('');
       setQuickSolveOverride(null);
+      setQuickRecheckOverride(null);
       setQuickHighResOverride(null);
       setQuickPromptOverride(null);
       setQuickCreatedBatchId(null);
@@ -357,6 +372,7 @@ export function BatchesPage() {
         ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
         highRes,
         solveBeforeGrade,
+        recheckMode,
         referenceText: referenceText.trim(),
         instructions: instructions.trim(),
         referenceFiles: uploadedRefs,
@@ -371,6 +387,7 @@ export function BatchesPage() {
       setPromptTemplateOverride(null);
       setHighResOverride(null);
       setSolveBeforeGradeOverride(null);
+      setRecheckModeOverride(null);
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
@@ -552,6 +569,7 @@ export function BatchesPage() {
                 <Badge tone="neutral">标准清晰度</Badge>
               )}
               {quickSolveBeforeGrade && <Badge tone="info">先解后批定锚</Badge>}
+              {quickRecheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
             </div>
             <Button
               size="sm"
@@ -609,6 +627,20 @@ export function BatchesPage() {
                   <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
                   <span className="block text-[11px] text-[var(--ink-muted)]">
                     批改前先忽略学生笔迹独立求解建立标准答案与采分点，降低学生错解误导
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
+                <Checkbox
+                  aria-label="快速直批智能挑刺复核"
+                  checked={quickRecheckMode === 'smart'}
+                  onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+                  <span className="block text-[11px] text-[var(--ink-muted)]">
+                    解答题、≥6 分高分题与存疑题自动独立复核找茬，有分歧直接提示教师一键裁定
                   </span>
                 </span>
               </label>
@@ -739,6 +771,7 @@ export function BatchesPage() {
                         !batch.paperId &&
                         !batch.referenceText.trim() &&
                         batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
+                      {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
                       {batch.published && <Badge tone="correct">已发布成绩</Badge>}
                     </div>
 
@@ -791,6 +824,7 @@ export function BatchesPage() {
             setPromptTemplateOverride(null);
             setHighResOverride(null);
             setSolveBeforeGradeOverride(null);
+            setRecheckModeOverride(null);
           }
         }}
         title="新建阅卷任务"
@@ -908,6 +942,21 @@ export function BatchesPage() {
             </span>
           </label>
 
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="开启智能挑刺复核（Adversarial Re-Check）"
+              checked={recheckMode === 'smart'}
+              onCheckedChange={(v) => setRecheckModeOverride(v ? 'smart' : 'off')}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+              <span className="block text-[11px] text-[var(--ink-muted)]">
+                主审完成后对解答题、≥6 分高分题与存疑题独立发起干净上下文反向挑刺（支持在设置页配置异构复核模型）
+              </span>
+            </span>
+          </label>
+
           <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[var(--ink-primary)]">
@@ -990,7 +1039,17 @@ export function BatchesPage() {
           </div>
 
           <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setCreateOpen(false);
+                setPromptTemplateOverride(null);
+                setHighResOverride(null);
+                setSolveBeforeGradeOverride(null);
+                setRecheckModeOverride(null);
+              }}
+            >
               取消
             </Button>
             <Button type="submit" variant="primary" loading={createMutation.isPending}>
@@ -1009,6 +1068,7 @@ export function BatchesPage() {
             setQuickFiles([]);
             setQuickInstructions('');
             setQuickSolveOverride(null);
+            setQuickRecheckOverride(null);
             setQuickCreatedBatchId(null);
             quickCreatedStrategyRef.current = null;
           }
@@ -1117,6 +1177,21 @@ export function BatchesPage() {
             </span>
           </label>
 
+          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+            <Checkbox
+              aria-label="弹窗智能挑刺复核（Adversarial Re-Check）"
+              checked={quickRecheckMode === 'smart'}
+              onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">智能挑刺复核（Adversarial Re-Check）</span>
+              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                （解答题与高分/存疑题自动独立找茬，有分歧标出供一键裁定）
+              </span>
+            </span>
+          </label>
+
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
             <Input
@@ -1136,6 +1211,7 @@ export function BatchesPage() {
                 setQuickFiles([]);
                 setQuickInstructions('');
                 setQuickSolveOverride(null);
+                setQuickRecheckOverride(null);
                 setQuickCreatedBatchId(null);
                 quickCreatedStrategyRef.current = null;
               }}

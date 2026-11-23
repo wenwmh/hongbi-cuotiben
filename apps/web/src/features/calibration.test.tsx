@@ -68,6 +68,7 @@ const sampleTeacher: User = {
     embeddingMode: 'auto',
     defaultHighRes: false,
     defaultSolveBeforeGrade: true,
+    defaultRecheckMode: 'off',
   },
   disabled: false,
   createdAt: '2026-04-03T00:00:00.000Z',
@@ -83,6 +84,7 @@ const sampleBatch: BatchDetail = {
   promptTemplateId: 'builtin-grade-strict',
   highRes: false,
   solveBeforeGrade: true,
+  recheckMode: 'off',
   draftStandard: {
     status: 'ready',
     sourceSubmissionId: 's-1',
@@ -220,6 +222,7 @@ const sampleSubDetail: SubmissionDetail = {
       wrongExcerptLatex: null,
       teacherOverridden: true,
       aiMeta: null,
+      recheck: null,
       updatedAt: '2026-04-03T01:05:00.000Z',
       paperQuestion: null,
     },
