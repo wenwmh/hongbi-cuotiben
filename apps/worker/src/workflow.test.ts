@@ -2122,4 +2122,59 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   expect(q20.recheck?.status).toBe('agreed');
   // 21 题两页 preview 共 22MB > 20MB -> 跳过该题复核，绝不拿单页出具“复核一致”
   expect(q21.recheck).toBeNull();
+
+  // 5. 最终复审回归：
+  // (a) 1 页原卷主审报告 pages:[1,2]（含越界页）-> 保留不完整页标记并跳过复核，绝不拿单页出具「复核一致」；
+  // (b) 复核返回 nested extraCalls 与 onMeta 后复核抛错，全部实际发生的用量均按 callId 记账不漏单
+  const billedRecheckCalls: string[] = [];
+  const edgeAsk: AskModel = vi.fn<AskModel>(async (req) => {
+    if (req.system.includes('第三方挑刺复核专家')) {
+      if (req.system.includes('"questionNo":"1"')) {
+        billedRecheckCalls.push('q1-should-not-run');
+        return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: 'ok' };
+      }
+      if (req.system.includes('"questionNo":"2"')) {
+        req.onMeta?.({
+          model: 'rc-m',
+          callId: 'rc-q2-main',
+          durationMs: 20,
+          inputTokens: 50,
+          outputTokens: 20,
+          costUsd: 0.001,
+          extraCalls: [{ callId: 'rc-q2-nested', durationMs: 15, inputTokens: 30, outputTokens: 10, costUsd: 0.0005 }],
+        });
+        return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: 'ok' };
+      }
+      // 第 3 题：先通过 onMeta 报告真实用量，再因输出非法抛错 -> 仍须把此次已消耗用量记入 extraCalls
+      req.onMeta?.({ model: 'rc-m', callId: 'rc-q3-failed-billed', durationMs: 40, inputTokens: 70, outputTokens: 25, costUsd: 0.002 });
+      throw new Error('复核模型输出格式校验失败');
+    }
+    req.onMeta?.({ model: 'main-m', callId: 'main-edge-1', durationMs: 50, inputTokens: 100, outputTokens: 40, costUsd: 0.001 });
+    return {
+      results: [
+        { question_no: '1', page: 1, pages: [1, 2], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: 'a', comment: '含越界页2' },
+        { question_no: '2', page: 1, pages: [1], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: 'b', comment: 'ok' },
+        { question_no: '3', page: 1, pages: [1], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: 'c', comment: 'ok' },
+      ],
+    };
+  });
+  const fxEdge = await fixture(edgeAsk);
+  await fxEdge.db.put('batches', { id: 'b-edge-3d', ownerId: 'owner', title: '边界复核', recheckMode: 'smart', createdAt: fxEdge.at });
+  await fxEdge.db.put('submissions', { id: 's-edge-3d', batchId: 'b-edge-3d', label: 'S', sourceFiles: [file], createdAt: fxEdge.at, updatedAt: fxEdge.at });
+  await fxEdge.wf.run({ type: 'grade_submission', id: 's-edge-3d' });
+  expect(billedRecheckCalls).toEqual([]);
+  const edgeRows = await fxEdge.db.list('questionResults', { submissionId: 's-edge-3d' });
+  const eq1 = edgeRows.find((r) => r.questionNo === '1')!;
+  const eq2 = edgeRows.find((r) => r.questionNo === '2')!;
+  const eq3 = edgeRows.find((r) => r.questionNo === '3')!;
+  expect(eq1.recheck).toBeNull();
+  expect(eq1.status).toBe('needs_review');
+  expect(eq2.recheck?.status).toBe('agreed');
+  expect(eq2.aiMeta?.extraCalls?.map((c) => c.callId)).toEqual(
+    expect.arrayContaining(['rc-q2-main', 'rc-q2-nested']),
+  );
+  expect(eq3.recheck).toBeNull();
+  expect(eq3.aiMeta?.extraCalls?.map((c) => c.callId)).toEqual(
+    expect.arrayContaining(['rc-q3-failed-billed']),
+  );
 });

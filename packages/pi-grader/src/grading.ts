@@ -400,7 +400,9 @@ async function gradeWindow(
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
     const invalidExtraPages = r.pages.filter((p) => !allowedSet.has(p));
+    const droppedPages = [...new Set([...(pageValid ? [] : [r.page]), ...invalidExtraPages])];
     const hasInvalidExtraPages = invalidExtraPages.length > 0;
+    const hasIncompletePages = droppedPages.length > 0;
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
     const normalizedPages = [...new Set([safePage, ...validExtraPages])].sort((a, b) => a - b);
     const standard = matchStandard(r.question_no, standards);
@@ -465,6 +467,7 @@ async function gradeWindow(
         .filter(Boolean)
         .join('\n'),
       wrongExcerptLatex: excerpt ? stripNul(excerpt) : null,
+      ...(hasIncompletePages ? { hasIncompletePages: true, droppedPages } : {}),
     };
   });
   return { rows, meta };
@@ -488,6 +491,9 @@ export interface GradedQuestion {
   comment: string;
   wrongExcerptLatex: string | null;
   recheck?: QuestionRecheck | null;
+  /** 非持久化内部标记：主审曾报告越界/溢出被截断页码，复核阶段须据此跳过防残页误判 */
+  hasIncompletePages?: boolean;
+  droppedPages?: number[];
 }
 
 function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {
@@ -531,6 +537,15 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   const existingStepsCount = stepCompleteness(existing);
   const incomingStepsCount = stepCompleteness(incoming);
 
+  const mergedSet = new Set(mergedPages);
+  const remainingDropped = [
+    ...new Set([...(existing.droppedPages ?? []), ...(incoming.droppedPages ?? [])]),
+  ].filter((p) => !mergedSet.has(p));
+  const mergedIncomplete =
+    remainingDropped.length > 0 ||
+    (Boolean(existing.hasIncompletePages) && !existing.droppedPages?.length) ||
+    (Boolean(incoming.hasIncompletePages) && !incoming.droppedPages?.length);
+
   if (addedPages.length === 0 && !hasDisagreement && !eitherNeedsReview) {
     // 同页、同分、同判定也保留抄录与步骤证据更完整的一方，且无需多余降级复核
     const preferred =
@@ -542,6 +557,8 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
       ...preferred,
       pages: mergedPages,
       aiMeta: mergedMeta,
+      hasIncompletePages: mergedIncomplete || undefined,
+      droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
     };
   }
 
@@ -574,6 +591,8 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
+    hasIncompletePages: pageOverflow || mergedIncomplete || undefined,
+    droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
   };
 }
 

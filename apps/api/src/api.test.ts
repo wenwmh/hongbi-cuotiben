@@ -3248,4 +3248,87 @@ it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMo
   const manualZero = await request('PATCH', `/results/${qrAgreedEdit.id}`, { score: 0, verdict: 'wrong' });
   expect(manualZero.statusCode).toBe(200);
   expect(manualZero.json().recheck).toBeNull();
+
+  // (d) 采分点同 ID 同分值但步骤名称已改，或正式卷 rubric 已被清空 -> 裁定不得采纳旧步骤（stepScoresOverridden=true）；且历史矛盾 pending（wrong/2分、correct/null）返 409 保留 pending
+  const paperRubric = await db.put('papers', {
+    id: 'p-rub-compat',
+    ownerId: 'owner',
+    title: '采分点兼容测试卷',
+    sourceFiles: [{ key: 'k', mime: 'image/png', name: 'a.png', bytes: 8 }],
+    status: 'done',
+    createdAt: at,
+    updatedAt: at,
+  });
+  const pqRub = await db.put('paperQuestions', {
+    id: 'pq-rub-compat',
+    paperId: paperRubric.id,
+    ownerId: 'owner',
+    orderIndex: 0,
+    no: '30',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '题30',
+    rubric: [
+      { id: 'r-1', step: '检验答案', points: 2, rule: '' },
+      { id: 'r-2', step: '最终结论', points: 4, rule: '' },
+    ],
+    createdAt: at,
+    updatedAt: at,
+  });
+  const qrRenamedStep = await db.put('questionResults', {
+    ...qr,
+    id: 'qr-renamed-step',
+    paperQuestionId: pqRub.id,
+    questionNo: '30',
+    maxScore: 6,
+    score: 6,
+    stepScores: [
+      { stepId: 'r-1', step: '列方程', score: 2, maxScore: 2, note: '' },
+      { stepId: 'r-2', step: '最终结论', score: 4, maxScore: 4, note: '' },
+    ],
+    recheck: {
+      status: 'pending',
+      model: 'alt',
+      agreed: false,
+      verdict: 'partial',
+      score: 4,
+      maxScore: 6,
+      stepScores: [
+        { stepId: 'r-1', step: '列方程', score: 2, maxScore: 2, note: '' },
+        { stepId: 'r-2', step: '最终结论', score: 2, maxScore: 4, note: '' },
+      ],
+      errorTag: 'other',
+      issues: ['扣2分'],
+      comment: '建议4分',
+      checkedAt: at,
+    },
+    updatedAt: at,
+  });
+  const adoptRenamed = await request('POST', `/results/${qrRenamedStep.id}/resolve-recheck`, { choice: 'recheck' });
+  expect(adoptRenamed.statusCode).toBe(200);
+  expect(adoptRenamed.json().stepScoresOverridden).toBe(true);
+
+  // 清空正式卷 rubric 后同样不采纳带旧 stepId 的步骤分
+  await db.put('paperQuestions', { ...pqRub, rubric: [] });
+  const qrClearedRub = await db.put('questionResults', {
+    ...qrRenamedStep,
+    id: 'qr-cleared-rub',
+    questionNo: '31',
+    updatedAt: at,
+  });
+  const adoptClearedRub = await request('POST', `/results/${qrClearedRub.id}/resolve-recheck`, { choice: 'recheck' });
+  expect(adoptClearedRub.statusCode).toBe(200);
+  expect(adoptClearedRub.json().stepScoresOverridden).toBe(true);
+
+  // 历史矛盾 pending（wrong / 2分 与 correct / null）在裁定入口被拒（409）且保留 pending
+  for (const [qid, badRc] of [
+    ['qr-legacy-wrong-2', { ...qr.recheck!, verdict: 'wrong' as const, score: 2, maxScore: 8, stepScores: [] }],
+    ['qr-legacy-correct-null', { ...qr.recheck!, verdict: 'correct' as const, score: null, maxScore: 8, stepScores: [] }],
+  ] as Array<[string, NonNullable<typeof qr.recheck>]>) {
+    await db.put('questionResults', { ...qr, id: qid, questionNo: qid, recheck: badRc, updatedAt: at });
+    expect(
+      (await request('POST', `/results/${qid}/resolve-recheck`, { choice: 'recheck' })).statusCode,
+    ).toBe(409);
+    expect((await db.get('questionResults', qid))?.recheck?.status).toBe('pending');
+  }
 });

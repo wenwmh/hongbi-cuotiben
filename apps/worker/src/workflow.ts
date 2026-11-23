@@ -888,6 +888,13 @@ export class Workflow {
         string,
         { recheck: QuestionRecheck; stdSig: string }
       >();
+      // 独立收集每次实际触发的上游复核 aiMeta（含 extraCalls 以及 onMeta 后复核抛错的场景），绝不漏记用量
+      const recheckMetasByNormNo = new Map<string, NonNullable<QuestionResult['aiMeta']>[]>();
+      const pushRecheckMeta = (key: string, meta: NonNullable<QuestionResult['aiMeta']>) => {
+        const list = recheckMetasByNormNo.get(key) ?? [];
+        list.push(meta);
+        recheckMetasByNormNo.set(key, list);
+      };
       if (batch.recheckMode === 'smart' && merged.size > 0) {
         const prePaperStandards = batch.paperId
           ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
@@ -903,7 +910,9 @@ export class Workflow {
         );
         const targets = selectRecheckCandidates(
           preRows.filter(
-            (r) => !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false }),
+            (r) =>
+              !r.hasIncompletePages &&
+              !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false }),
           ),
           stdMap,
         );
@@ -917,7 +926,7 @@ export class Workflow {
             recheckModelCfg = undefined;
           }
           if (recheckModelCfg) {
-            const recheckAsk = this.client(recheckModelCfg);
+            const baseRecheckAsk = this.client(recheckModelCfg);
             const renderedPageMap = new Map(pages.map((p) => [p.page, p.data]));
             let completed = 0;
             const runOne = async (row: GradedQuestion) => {
@@ -971,8 +980,16 @@ export class Workflow {
                 qPages.push({ page: n, data: buf.toString('base64') });
               }
               if (qPages.length !== pageNums.length) return;
+              const trackedAsk: AskModel = async (req) =>
+                baseRecheckAsk({
+                  ...req,
+                  onMeta: (m) => {
+                    if (m) pushRecheckMeta(key, m);
+                    req.onMeta?.(m);
+                  },
+                });
               const rc = await recheckSingleQuestion({
-                ask: recheckAsk,
+                ask: trackedAsk,
                 modelName: recheckModelCfg.model,
                 pages: qPages,
                 references: input.references,
@@ -1063,25 +1080,49 @@ export class Workflow {
               : null;
           const nextStatus: QuestionResult['status'] =
             validRecheck && validRecheck.status === 'pending' ? 'needs_review' : row.status;
-          // 无论复核结论是否因标准中途变更被舍弃，已实际发生的上游复核调用用量均按 callId 去重记账
+          // 无论复核结论是否因标准变更或中途抛错被舍弃，已实际发生的全部复核调用及其 extraCalls 均按 callId 去重记账
           let combinedMeta = row.aiMeta;
-          if (recheckEntry?.recheck.aiMeta) {
-            const rcMeta = recheckEntry.recheck.aiMeta;
-            const rcExtraCall = {
-              callId:
-                rcMeta.callId ??
-                `recheck-${id}-${key}-${rcMeta.durationMs}-${rcMeta.inputTokens}-${rcMeta.outputTokens}`,
-              durationMs: rcMeta.durationMs,
-              inputTokens: rcMeta.inputTokens,
-              outputTokens: rcMeta.outputTokens,
-              ...(rcMeta.costUsd !== undefined ? { costUsd: rcMeta.costUsd } : {}),
-            };
-            combinedMeta = combinedMeta
-              ? {
-                  ...combinedMeta,
-                  extraCalls: [...(combinedMeta.extraCalls ?? []), rcExtraCall],
-                }
-              : rcMeta;
+          const allRecheckMetas = recheckMetasByNormNo.get(key) ?? (recheckEntry?.recheck.aiMeta ? [recheckEntry.recheck.aiMeta] : []);
+          if (allRecheckMetas.length > 0) {
+            const seenExtraIds = new Set<string>([
+              ...(combinedMeta?.callId ? [combinedMeta.callId] : []),
+              ...(combinedMeta?.extraCalls ?? []).map((ex) => ex.callId),
+            ]);
+            const extraToAdd: NonNullable<NonNullable<QuestionResult['aiMeta']>['extraCalls']> = [];
+            for (const rcMeta of allRecheckMetas) {
+              const primaryCallId =
+                (rcMeta.callId ? sanitizeStoredError(rcMeta.callId).slice(0, 200) : '') ||
+                `recheck-${id}-${key}-${rcMeta.durationMs}-${rcMeta.inputTokens}-${rcMeta.outputTokens}`;
+              if (!seenExtraIds.has(primaryCallId)) {
+                seenExtraIds.add(primaryCallId);
+                extraToAdd.push({
+                  callId: primaryCallId,
+                  durationMs: rcMeta.durationMs,
+                  inputTokens: rcMeta.inputTokens,
+                  outputTokens: rcMeta.outputTokens,
+                  ...(rcMeta.costUsd !== undefined ? { costUsd: rcMeta.costUsd } : {}),
+                });
+              }
+              for (const nested of rcMeta.extraCalls ?? []) {
+                const nestedId = sanitizeStoredError(nested.callId).slice(0, 200);
+                if (!nestedId || seenExtraIds.has(nestedId)) continue;
+                seenExtraIds.add(nestedId);
+                extraToAdd.push({ ...nested, callId: nestedId });
+              }
+            }
+            if (extraToAdd.length > 0) {
+              combinedMeta = combinedMeta
+                ? {
+                    ...combinedMeta,
+                    extraCalls: [...(combinedMeta.extraCalls ?? []), ...extraToAdd],
+                  }
+                : {
+                    ...allRecheckMetas[0],
+                    model: sanitizeStoredError(allRecheckMetas[0].model).slice(0, 200),
+                    callId: extraToAdd[0].callId,
+                    extraCalls: extraToAdd.slice(1),
+                  };
+            }
           }
           const result = await tx.put('questionResults', {
             ...row,

@@ -232,10 +232,19 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     },
   });
 
-  // 非法或错 scope 的 promptTemplateId 必须报错而非静默回退
+  // 非法或错 scope 的 promptTemplateId 即使同时传入 promptBody 也必须严格报错
   await expect(
     runLiveEvalSubmission({
       promptTemplateId: 'builtin-extract-fidelity',
+      previewPages: [{ page: 1, data: 'aW1n' }],
+      fullPages: [{ page: 1, data: 'aW1n' }],
+      ask: async () => ({ results: [] }),
+    }),
+  ).rejects.toThrow('Invalid grade promptTemplateId');
+  await expect(
+    runLiveEvalSubmission({
+      promptBody: '自定义正文',
+      promptTemplateId: 'non-existent-template',
       previewPages: [{ page: 1, data: 'aW1n' }],
       fullPages: [{ page: 1, data: 'aW1n' }],
       ask: async () => ({ results: [] }),
@@ -269,13 +278,16 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     totalCostUsd: 0.006,
   });
 
-  // 反例校验：主审已正确给 6 分但复核误判 0 分（哪怕 must_review=true）绝不计为 recheckCaughtErrors；主审已标 review/null 亦不计为纠偏
+  // 反例校验：
+  // 1) 主审原为 ok 正确给 6 分但复核误判 0 分（must_review=true）-> 绝不计为 recheckCaughtErrors，计入 recheckFlaggedMustReview=1；
+  // 2) 主审原已标 needs_review（即使给了数值分 6 或 null）-> 复核分歧绝不重复计入 recheckFlaggedMustReview 或 recheckCaughtErrors
   const falseCatchTruth = groundTruth.parse({
     submission_id: 's-edge',
     split: 'dev',
     questions: [
       { no: '1', verdict_truth: 'correct', earned_truth: 6, max_score: 6, student_answer_truth: 'x', must_review: true },
       { no: '2', verdict_truth: 'wrong', earned_truth: 0, max_score: 6, student_answer_truth: 'y', must_review: true },
+      { no: '3', verdict_truth: 'correct', earned_truth: 6, max_score: 6, student_answer_truth: 'z', must_review: true },
     ],
   });
   const edgeEval = evaluate([
@@ -292,6 +304,7 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
           score: 6,
           maxScore: 6,
           status: 'needs_review',
+          primaryStatus: 'ok',
           studentAnswerLatex: 'x',
           comment: '',
           wrongExcerptLatex: null,
@@ -320,6 +333,7 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
           score: null,
           maxScore: 6,
           status: 'needs_review',
+          primaryStatus: 'needs_review',
           studentAnswerLatex: 'y',
           comment: '',
           wrongExcerptLatex: null,
@@ -333,6 +347,35 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
             stepScores: [],
             errorTag: 'other',
             issues: ['擅自判分'],
+            comment: '',
+            aiMeta: null,
+            checkedAt: '2026-04-04T00:00:00.000Z',
+            resolvedAt: null,
+          },
+        },
+        {
+          aiMeta: null,
+          questionNo: '3',
+          page: 1,
+          anchorY: null,
+          verdict: 'correct',
+          score: 6,
+          maxScore: 6,
+          status: 'needs_review',
+          primaryStatus: 'needs_review',
+          studentAnswerLatex: 'z',
+          comment: '',
+          wrongExcerptLatex: null,
+          recheck: {
+            status: 'pending',
+            model: 'alt',
+            agreed: false,
+            verdict: 'wrong',
+            score: 0,
+            maxScore: 6,
+            stepScores: [],
+            errorTag: 'other',
+            issues: ['主审本已标待核'],
             comment: '',
             aiMeta: null,
             checkedAt: '2026-04-04T00:00:00.000Z',

@@ -23,7 +23,7 @@ import type {
   PageImage,
   RecheckStandard,
 } from '@hongbi/pi-grader';
-import type { ExamTemplate } from './index.js';
+import type { EvalPrediction, ExamTemplate } from './index.js';
 
 export const evalModelApi = z.enum([
   'openai-completions',
@@ -146,17 +146,18 @@ function appendExtraCalls(
 }
 
 export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Promise<{
-  predictions: GradedQuestion[];
+  predictions: EvalPrediction[];
   anchorQuestions?: DraftStandardQuestion[];
 }> {
-  let resolvedPromptBody = input.promptBody?.trim() || undefined;
-  if (!resolvedPromptBody && input.promptTemplateId) {
+  let builtinBody: string | undefined;
+  if (input.promptTemplateId !== undefined) {
     const tpl = getBuiltinPromptTemplate(input.promptTemplateId);
     if (!tpl || tpl.scope !== 'grade') {
       throw new Error(`Invalid grade promptTemplateId: ${input.promptTemplateId}`);
     }
-    resolvedPromptBody = tpl.body;
+    builtinBody = tpl.body;
   }
+  const resolvedPromptBody = input.promptBody?.trim() || builtinBody;
   const pages = input.highRes ? input.fullPages : input.previewPages;
   const tplQs = input.ignoreTemplate ? [] : (input.templateQuestions ?? []);
   // ignoreTemplate=true 时同步屏蔽模板派生的参考图，保证无参考资料对照实验真实可信
@@ -193,7 +194,7 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
     }));
   }
 
-  const graded = await gradeSubmission({
+  const graded: EvalPrediction[] = await gradeSubmission({
     ask: input.ask,
     pages,
     references: effectiveReferences,
@@ -212,7 +213,11 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
   if (input.recheckMode === 'smart' && graded.length > 0) {
     const stdMap = new Map(activeStandards.map((q) => [normalizeQuestionNo(q.no), q]));
     const targets = selectRecheckCandidates(
-      graded.filter((r) => !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false })),
+      graded.filter(
+        (r) =>
+          !r.hasIncompletePages &&
+          !isUnlocatedMissedResult({ ...r, pages: r.pages ?? [], teacherOverridden: false }),
+      ),
       stdMap,
     );
     const fullByPage = new Map(input.fullPages.map((p) => [p.page, p]));
@@ -223,9 +228,17 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
         .map((n) => fullByPage.get(n))
         .filter((p): p is PageImage => Boolean(p));
       if (!span.length) continue;
+      const trackedRecheckAsk: AskModel = async (req) =>
+        recheckAsk({
+          ...req,
+          onMeta: (m) => {
+            if (m) row.aiMeta = appendExtraCalls(row.aiMeta, m);
+            req.onMeta?.(m);
+          },
+        });
       try {
         const rc = await recheckSingleQuestion({
-          ask: recheckAsk,
+          ask: trackedRecheckAsk,
           modelName: input.recheckModelName,
           pages: span,
           references: effectiveReferences,
@@ -248,13 +261,11 @@ export async function runLiveEvalSubmission(input: EvalLiveSubmissionInput): Pro
           instructions: input.instructions,
           tools: input.tools,
         });
+        row.primaryStatus = row.status;
         row.recheck = rc;
         if (rc.status === 'pending') row.status = 'needs_review';
-        if (rc.aiMeta) {
-          row.aiMeta = appendExtraCalls(row.aiMeta, rc.aiMeta);
-        }
       } catch {
-        // 单题复核容错隔离
+        // 单题复核容错隔离（onMeta 已提前计入 row.aiMeta.extraCalls）
       }
     }
   }

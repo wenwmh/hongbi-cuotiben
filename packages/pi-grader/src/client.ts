@@ -935,9 +935,19 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
       req.signal.throwIfAborted();
 
       if (sawUsage) {
+        const cleanModel = [
+          ...c.model
+            .replace(/\u0000/g, '')
+            .replace(
+              /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+              '\uFFFD',
+            ),
+        ]
+          .slice(0, 200)
+          .join('');
         req.onMeta?.({
           callId: randomUUID(),
-          model: c.model,
+          model: cleanModel,
           durationMs: Date.now() - started,
           inputTokens,
           outputTokens,

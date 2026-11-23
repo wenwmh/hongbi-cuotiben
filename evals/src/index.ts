@@ -48,10 +48,14 @@ export const prediction = questionResult
     wrongExcerptLatex: true,
     recheck: true,
   })
-  .extend({ status: z.enum(['ok', 'needs_review']) });
+  .extend({
+    status: z.enum(['ok', 'needs_review']),
+    primaryStatus: z.enum(['ok', 'needs_review']).optional(),
+  });
+export type EvalPrediction = GradedQuestion & { primaryStatus?: 'ok' | 'needs_review' };
 export interface Sample {
   truth: Truth;
-  predictions: GradedQuestion[];
+  predictions: EvalPrediction[];
   durationMs: number;
 }
 export interface EvalMetrics {
@@ -99,7 +103,7 @@ export function evaluate(samples: Sample[]) {
   const outcome: Record<string, 'ok' | 'bad'> = {};
   for (const s of samples) {
     totalDurationMs += s.durationMs;
-    const rows = new Map<string, GradedQuestion>(),
+    const rows = new Map<string, EvalPrediction>(),
       expected = new Set(s.truth.questions.map((q) => normalizeQuestionNo(q.no)));
     for (const p of s.predictions) {
       const key = normalizeQuestionNo(p.questionNo);
@@ -156,8 +160,10 @@ export function evaluate(samples: Sample[]) {
             if (primaryMissedTruth && recheckMatchesTruth) {
               recheckCaughtErrors++;
             }
-            // 主审未标待核但真值要求必审、经挑刺分歧成功拦下挂起待核
-            if (q.must_review && primaryHadDefiniteGrade) {
+            // 仅在主审原为 ok（复核前未被挂起待核）且真值要求必审、经挑刺分歧成功新拦下时计入 recheckFlaggedMustReview
+            const primaryWasOkBeforeRecheck =
+              p.primaryStatus !== undefined ? p.primaryStatus === 'ok' : p.status === 'ok';
+            if (q.must_review && primaryHadDefiniteGrade && primaryWasOkBeforeRecheck) {
               recheckFlaggedMustReview++;
             }
           }

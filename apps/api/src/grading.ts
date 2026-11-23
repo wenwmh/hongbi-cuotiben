@@ -1306,38 +1306,66 @@ export function gradingRoutes(ctx: Context) {
             updatedAt: ts,
           };
         } else {
+          const liveMaxCents = Math.round(live.maxScore * 100);
           requireState(
-            Math.round(rc!.maxScore * 100) === Math.round(live.maxScore * 100),
+            Math.round(rc!.maxScore * 100) === liveMaxCents,
             '本题满分已变更，旧复核建议已失效，请重新批改或手动核对',
           );
           const rcScore = rc!.score;
+          // 裁定入口同样校验已持久化复核记录的 verdict/score 数学自洽，防止历史或异常 pending 绕过校验写入矛盾成绩
+          requireState(
+            (rcScore === null) === (rc!.verdict === 'review'),
+            '复核结果判定与分值矛盾，请直接手动核对打分',
+          );
           if (rcScore !== null) {
-            requireState(
-              rc!.verdict !== 'review',
-              '复核结果判定与分值矛盾，请直接手动核对打分',
-            );
+            const rcScoreCents = Math.round(rcScore * 100);
+            if (rc!.verdict === 'correct') {
+              requireState(rcScoreCents === liveMaxCents, '复核结果判定与分值矛盾，请直接手动核对打分');
+            } else if (rc!.verdict === 'wrong' || rc!.verdict === 'blank') {
+              requireState(rcScoreCents === 0, '复核结果判定与分值矛盾，请直接手动核对打分');
+            } else if (rc!.verdict === 'partial') {
+              requireState(
+                liveMaxCents > 0 && rcScoreCents > 0 && rcScoreCents < liveMaxCents,
+                '复核结果判定与分值矛盾，请直接手动核对打分',
+              );
+            }
             const rcStepSumCents = rc!.stepScores.reduce(
               (acc, s) => acc + Math.round(s.score * 100),
               0,
             );
+            const draftQ =
+              !pq && !liveBatch.paperId && liveBatch.draftStandard?.status === 'ready'
+                ? liveBatch.draftStandard.questions.find(
+                    (dq) => normalizeQuestionNo(dq.no) === normalizeQuestionNo(live.questionNo),
+                  )
+                : undefined;
+            const authoritativeRubric = pq ? pq.rubric : draftQ?.rubric;
             let rubricCompatible = true;
-            if (pq && pq.rubric.length > 0 && rc!.stepScores.length > 0) {
-              const pqById = new Map(pq.rubric.map((r) => [r.id, r]));
-              const seenIds = new Set<string>();
-              rubricCompatible =
-                rc!.stepScores.length === pq.rubric.length &&
-                rc!.stepScores.every((s) => {
-                  if (!s.stepId || seenIds.has(s.stepId)) return false;
-                  const target = pqById.get(s.stepId);
-                  if (!target) return false;
-                  seenIds.add(s.stepId);
-                  return Math.round(s.maxScore * 100) === Math.round(target.points * 100);
-                });
+            if (rc!.stepScores.length > 0 && authoritativeRubric !== undefined) {
+              if (authoritativeRubric.length === 0) {
+                // 原题/草稿 rubric 已被清空时，不再采纳带旧 stepId 的过时采分点
+                rubricCompatible = !rc!.stepScores.some((s) => Boolean(s.stepId));
+              } else {
+                const rubById = new Map(authoritativeRubric.map((r) => [r.id, r]));
+                const seenIds = new Set<string>();
+                rubricCompatible =
+                  rc!.stepScores.length === authoritativeRubric.length &&
+                  rc!.stepScores.every((s) => {
+                    if (!s.stepId || seenIds.has(s.stepId)) return false;
+                    const target = rubById.get(s.stepId);
+                    if (!target) return false;
+                    seenIds.add(s.stepId);
+                    return (
+                      Math.round(s.maxScore * 100) === Math.round(target.points * 100) &&
+                      s.step.trim() === target.step.trim()
+                    );
+                  });
+              }
             }
             const adoptSteps =
               rubricCompatible &&
               rc!.stepScores.length > 0 &&
-              rcStepSumCents === Math.round(rcScore * 100);
+              rcStepSumCents === rcScoreCents;
             nextRowInput = {
               ...live,
               score: rcScore,
