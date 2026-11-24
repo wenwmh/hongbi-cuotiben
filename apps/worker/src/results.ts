@@ -43,7 +43,7 @@ export async function syncMistake(
     stemLatex: stem,
     studentWrongLatex: result.studentAnswerLatex,
     analysisLatex: original?.analysisLatex || result.comment,
-    figureSvg: original?.figureSvg ?? null,
+    figureSvg: original?.figureSvg ?? previous?.figureSvg ?? null,
     normalizedText,
     embedding: previous?.normalizedText === normalizedText ? previous.embedding : null,
     embeddingSpace: previous?.normalizedText === normalizedText ? previous.embeddingSpace : '',

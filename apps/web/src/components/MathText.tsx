@@ -55,6 +55,50 @@ export function parseMathSegments(input: string): Segment[] {
   return out;
 }
 
+function parseBareLatex(input: string): Segment[] | null {
+  const value = input.trim();
+  if (
+    value.length > MAX_TOTAL_CHARS ||
+    !(/\\[a-zA-Z]+/.test(value) || (/^[\x20-\x7e]+$/.test(value) && /[_^=]/.test(value)))
+  ) {
+    return null;
+  }
+
+  const segments: Segment[] = [];
+  const tokens = /\\(?:begin|end)\{[^{}]+\}|\\text\{[^{}\\]*\}|\\(?:[a-zA-Z]+|[^a-zA-Z])|[{}]/g;
+  let cursor = 0;
+  let groupDepth = 0;
+  let environmentDepth = 0;
+  const addMath = (end: number) => {
+    const tex = value.slice(cursor, end).trim();
+    if (tex) segments.push({ type: 'inline', value: tex });
+  };
+
+  for (const match of value.matchAll(tokens)) {
+    const token = match[0];
+    if (token === '{') groupDepth++;
+    else if (token === '}') groupDepth--;
+    else if (token.startsWith('\\begin{')) environmentDepth++;
+    else if (token.startsWith('\\end{')) environmentDepth--;
+    else if (groupDepth === 0 && environmentDepth === 0 && token.startsWith('\\text{')) {
+      const index = match.index ?? 0;
+      addMath(index);
+      segments.push({ type: 'text', value: token.slice(6, -1) });
+      cursor = index + token.length;
+      if (segments.length > MAX_FORMULAS_PER_BLOCK) return null;
+    }
+  }
+  addMath(value.length);
+  if (
+    groupDepth === 0 &&
+    environmentDepth === 0 &&
+    segments.every((segment) => segment.type === 'text' || renderKatexSafe(segment.value, false))
+  ) {
+    return segments;
+  }
+  return renderKatexSafe(value, false) ? [{ type: 'inline', value }] : null;
+}
+
 function renderKatexSafe(tex: string, displayMode: boolean): string | null {
   if (!tex || tex.length > MAX_SINGLE_FORMULA_CHARS) return null;
   const key = (displayMode ? 'B:' : 'I:') + tex;
@@ -89,12 +133,21 @@ export function MathText({
   text,
   className,
   emptyFallback = '—',
+  allowBareLatex = false,
 }: {
   text: string | null | undefined;
   className?: string;
   emptyFallback?: string;
+  allowBareLatex?: boolean;
 }) {
-  const segments = useMemo(() => parseMathSegments(text ?? ''), [text]);
+  const segments = useMemo(() => {
+    const input = text ?? '';
+    const parsed = parseMathSegments(input);
+    if (allowBareLatex && parsed.length === 1 && parsed[0].type === 'text') {
+      return parseBareLatex(input) ?? parsed;
+    }
+    return parsed;
+  }, [allowBareLatex, text]);
 
   if (!text || !text.trim()) {
     return <span className={cn('text-[var(--ink-muted)]', className)}>{emptyFallback}</span>;

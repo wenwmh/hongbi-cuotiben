@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
@@ -1514,6 +1514,7 @@ function QuestionResultCard({
 
 export function SubmissionGradePage() {
   const { batchId, submissionId } = useParams<{ batchId: string; submissionId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -1613,6 +1614,32 @@ export function SubmissionGradePage() {
   const batch = batchQuery.data;
   const submission = subQuery.data;
   const results = submission?.results ?? [];
+
+  const targetResultIdParam = searchParams.get('resultId');
+  const targetPageParam = searchParams.get('page');
+  const appliedDeepLinkRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!submissionId || (!targetResultIdParam && !targetPageParam)) return;
+    const key = `${submissionId}:${targetResultIdParam ?? ''}:${targetPageParam ?? ''}`;
+    if (appliedDeepLinkRef.current === key) return;
+    if (targetResultIdParam) {
+      const target = results.find((r) => r.id === targetResultIdParam);
+      if (!target) return;
+      appliedDeepLinkRef.current = key;
+      setFilter('all');
+      setSelectedResultId(target.id);
+      if (target.page >= 1) setPage(target.page);
+      window.setTimeout(() => {
+        cardRefs.current.get(target.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 60);
+      return;
+    }
+    const parsedPage = Number(targetPageParam);
+    if (Number.isInteger(parsedPage) && parsedPage >= 1 && submission) {
+      appliedDeepLinkRef.current = key;
+      setPage(Math.min(parsedPage, Math.max(1, submission.pageCount)));
+    }
+  }, [submissionId, targetResultIdParam, targetPageParam, results, submission]);
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -1705,11 +1732,14 @@ export function SubmissionGradePage() {
       return;
     }
     if (selectedResultId && filteredResults.some((r) => r.id === selectedResultId)) return;
+    const deepLinked = targetResultIdParam
+      ? filteredResults.find((r) => r.id === targetResultIdParam)
+      : undefined;
     const firstReview = filteredResults.find((r) => r.status === 'needs_review');
-    const initial = firstReview ?? filteredResults[0];
+    const initial = deepLinked ?? firstReview ?? filteredResults[0];
     setSelectedResultId(initial.id);
     setPage(initial.page || 1);
-  }, [filteredResults, selectedResultId]);
+  }, [filteredResults, selectedResultId, targetResultIdParam]);
 
   // 键盘切题或改判自动跳题时，确保当前选题平滑滚入可见区域，不改屏外题
   useEffect(() => {

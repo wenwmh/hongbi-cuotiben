@@ -729,13 +729,46 @@ export const mistake = mistakeFields.extend({
   createdAt: date,
   updatedAt: date,
 });
+export const mistakeSource = z.object({
+  batchId: id.nullable().default(null),
+  batchTitle: z.string().default(''),
+  submissionId: id.nullable().default(null),
+  submissionLabel: z.string().default(''),
+  questionNo: z.string().default(''),
+  page: z.number().int().min(1).nullable().default(null),
+});
+export const mistakeView = mistake.extend({
+  source: mistakeSource.nullable().optional(),
+});
+export const mistakeHintTurn = z.strictObject({
+  role: z.enum(['student', 'tutor']),
+  text: safeText(4000).min(1),
+});
+export const mistakeHintInput = z.strictObject({
+  level: z.number().int().min(1).max(3).default(1),
+  previousHints: z.array(safeText(4000)).max(8).default([]),
+  studentAttempt: safeText(4000).optional(),
+  studentImages: z.array(z.string().min(16).max(6_000_000)).max(3).default([]),
+  history: z.array(mistakeHintTurn).max(16).default([]),
+});
+export const mistakeHintResult = z.object({
+  hint: z.string().min(1),
+  level: z.number().int().min(1).max(3),
+  aiGenerated: z.boolean(),
+  stepStatus: z.enum(['guidance', 'on_track', 'needs_fix', 'solved']).default('guidance'),
+  nextPrompt: z.string().default(''),
+});
 export const mistakeBulkPatch = z.strictObject({
   ids: z.array(id).min(1).max(200),
   action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
   topicId: id.optional(),
 });
-export const mistakeIndexResult = z.object({ mistake, candidates: z.array(paperQuestion) });
+export const mistakeIndexResult = z.object({ mistake: mistakeView, candidates: z.array(paperQuestion) });
 export const linkPaperResult = z.object({ batch, matched: count });
+export type MistakeSource = z.output<typeof mistakeSource>;
+export type MistakeView = z.output<typeof mistakeView>;
+export type MistakeHintInput = z.input<typeof mistakeHintInput>;
+export type MistakeHintResult = z.output<typeof mistakeHintResult>;
 export type MistakeIndexResult = z.output<typeof mistakeIndexResult>;
 export type LinkPaperResult = z.output<typeof linkPaperResult>;
 export const entities = {

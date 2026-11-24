@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Mistake, PaperQuestion, Topic } from '@hongbi/schema';
+import type { MistakeView, PaperQuestion, Topic } from '@hongbi/schema';
 import {
   BookmarkCheck,
   FolderPlus,
@@ -22,6 +23,9 @@ import {
   Download,
   CheckCheck,
   ChevronDown,
+  ExternalLink,
+  Image as ImageIcon,
+  Maximize2,
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -51,6 +55,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { useToast } from '@/app/providers';
+import { exportWorksheetPdf } from './exportWorksheetPdf';
+import {
+  MAX_HINT_IMAGES,
+  MistakeHintChatModal,
+  normalizeImageToJpeg,
+  type HintImageAttachment,
+  type HintTurn,
+} from './MistakeHintChatModal';
 
 function downloadTextFile(filename: string, content: string) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -66,7 +78,7 @@ function downloadTextFile(filename: string, content: string) {
   }, 1500);
 }
 
-function buildWorksheetMarkdown(items: Mistake[], includeAnswers: boolean): string {
+function buildWorksheetMarkdown(items: MistakeView[], includeAnswers: boolean): string {
   const lines = [
     `# 错题巩固练习卷（共 ${items.length} 题）`,
     '',
@@ -86,9 +98,9 @@ function buildWorksheetMarkdown(items: Mistake[], includeAnswers: boolean): stri
   return lines.join('\n');
 }
 
-function buildWorksheetTex(items: Mistake[], includeAnswers: boolean): string {
+function buildWorksheetTex(items: MistakeView[], includeAnswers: boolean): string {
   const body = items
-    .map((m, i) => {
+    .map((m) => {
       const blocks = [`\\item \\textbf{${m.title.replace(/([#$%&_{}])/g, '\\$1')}}\\\\[4pt]`, m.stemLatex];
       if (includeAnswers) {
         if (m.studentWrongLatex) blocks.push(`\\\\[4pt]\\textit{原错解：} ${m.studentWrongLatex}`);
@@ -101,6 +113,7 @@ function buildWorksheetTex(items: Mistake[], includeAnswers: boolean): string {
     .join('\n\n');
   return [
     '\\documentclass[11pt]{article}',
+    '\\usepackage[UTF8]{ctex}',
     '\\usepackage{amsmath,amssymb,geometry}',
     '\\geometry{a4paper,margin=2cm}',
     '\\begin{document}',
@@ -120,10 +133,10 @@ function MistakeDetailPane({
   onUpdated,
   onRequestDelete,
 }: {
-  mistake: Mistake;
+  mistake: MistakeView;
   topics: Topic[];
-  onUpdated: (updated: Mistake) => void;
-  onRequestDelete: (m: Mistake) => void;
+  onUpdated: (updated: MistakeView) => void;
+  onRequestDelete: (m: MistakeView) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -136,7 +149,10 @@ function MistakeDetailPane({
   const [editWrong, setEditWrong] = useState(mistake.studentWrongLatex);
   const [editAnalysis, setEditAnalysis] = useState(mistake.analysisLatex);
 
-  const [hintText, setHintText] = useState<string | null>(null);
+  const [hintChatOpen, setHintChatOpen] = useState(false);
+  const [hintTurns, setHintTurns] = useState<HintTurn[]>([]);
+  const [hintInput, setHintInput] = useState('');
+  const [hintImages, setHintImages] = useState<HintImageAttachment[]>([]);
   const [candidates, setCandidates] = useState<PaperQuestion[] | null>(null);
   const [correctionAnswer, setCorrectionAnswer] = useState('');
   const [correctionNote, setCorrectionNote] = useState('');
@@ -200,12 +216,149 @@ function MistakeDetailPane({
   });
 
   const hintMutation = useMutation({
-    mutationFn: () => api.getMistakeHint(mistake.id),
-    onSuccess: (res) => {
-      if (activeIdRef.current === mistake.id) setHintText(res.hint);
+    mutationFn: (vars: {
+      level: 1 | 2 | 3;
+      previousHints: string[];
+      studentAttempt?: string;
+      studentImages?: string[];
+      rollbackImages?: HintImageAttachment[];
+      history: { role: 'student' | 'tutor'; text: string }[];
+    }) =>
+      api.getMistakeHint(mistake.id, {
+        level: vars.level,
+        previousHints: vars.previousHints,
+        studentAttempt: vars.studentAttempt,
+        studentImages: vars.studentImages,
+        history: vars.history,
+      }),
+    onSuccess: (res, vars) => {
+      if (activeIdRef.current !== mistake.id) return;
+      setHintTurns((prev) => [
+        ...prev,
+        {
+          id: `tutor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'tutor',
+          text: res.hint,
+          level: res.level,
+          aiGenerated: res.aiGenerated,
+          stepStatus: res.stepStatus,
+          nextPrompt: res.nextPrompt,
+          fromAttempt: Boolean(vars.studentAttempt || vars.studentImages?.length),
+        },
+      ]);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err, vars) => {
+      const hadAttempt = Boolean(vars.studentAttempt || vars.studentImages?.length);
+      if (hadAttempt && activeIdRef.current === mistake.id) {
+        setHintTurns((prev) => {
+          const last = prev.at(-1);
+          if (last?.role === 'student') return prev.slice(0, -1);
+          return prev;
+        });
+        if (vars.studentAttempt) setHintInput(vars.studentAttempt);
+        if (vars.rollbackImages?.length) setHintImages(vars.rollbackImages);
+      }
+      push((err as Error).message, 'error');
+    },
   });
+
+  const guidanceCount = hintTurns.filter((t) => t.role === 'tutor' && !t.fromAttempt).length;
+  const latestTutorTurn = [...hintTurns].reverse().find((t) => t.role === 'tutor');
+  const isSolvedInHint = latestTutorTurn?.stepStatus === 'solved';
+
+  const serializeHistory = (turns: HintTurn[]) =>
+    turns
+      .map((t) => {
+        if (t.role === 'student') {
+          const imgPrefix = t.images?.length ? `[附草稿图片 ${t.images.length} 张]` : '';
+          const text = [imgPrefix, t.text.trim()].filter(Boolean).join(' ').slice(0, 4000);
+          return { role: 'student' as const, text: text || '[草稿图片]' };
+        }
+        return { role: 'tutor' as const, text: t.text.slice(0, 4000) };
+      })
+      .slice(-16);
+
+  const requestNextHint = () => {
+    if (hintMutation.isPending) return;
+    const nextLevel = Math.min(3, guidanceCount + 1) as 1 | 2 | 3;
+    const previousHints = hintTurns
+      .filter((t) => t.role === 'tutor')
+      .map((t) => t.text.slice(0, 4000))
+      .slice(-8);
+    hintMutation.mutate({ level: nextLevel, previousHints, history: serializeHistory(hintTurns) });
+  };
+
+  const handleAddHintImageFiles = async (files: File[]) => {
+    const remaining = MAX_HINT_IMAGES - hintImages.length;
+    if (remaining <= 0) {
+      push(`单次最多附 ${MAX_HINT_IMAGES} 张草稿图片`, 'info');
+      return;
+    }
+    const imageFiles = files.filter((f) => f.type.startsWith('image/')).slice(0, remaining);
+    if (imageFiles.length === 0) {
+      push('仅支持上传图片格式（JPG / PNG / WebP 等）', 'error');
+      return;
+    }
+    try {
+      const converted = await Promise.all(imageFiles.map((f) => normalizeImageToJpeg(f)));
+      setHintImages((prev) => [...prev, ...converted].slice(0, MAX_HINT_IMAGES));
+    } catch (err) {
+      push((err as Error).message, 'error');
+    }
+  };
+
+  const submitHintAttempt = () => {
+    const attempt = hintInput.trim().slice(0, 4000);
+    const attached = hintImages;
+    if ((!attempt && attached.length === 0) || hintMutation.isPending) return;
+    const history = serializeHistory(hintTurns);
+    const previousHints = hintTurns
+      .filter((t) => t.role === 'tutor')
+      .map((t) => t.text.slice(0, 4000))
+      .slice(-8);
+    const currentLevel = Math.max(1, Math.min(3, guidanceCount || 1)) as 1 | 2 | 3;
+    setHintInput('');
+    setHintImages([]);
+    setHintTurns((prev) => [
+      ...prev,
+      {
+        id: `student-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'student',
+        text: attempt,
+        images: attached.length ? attached : undefined,
+      },
+    ]);
+    hintMutation.mutate({
+      level: currentLevel,
+      previousHints,
+      studentAttempt: attempt || undefined,
+      studentImages: attached.length ? attached.map((img) => img.base64) : undefined,
+      rollbackImages: attached,
+      history,
+    });
+  };
+
+  const openHintChat = () => {
+    setHintChatOpen(true);
+    if (hintTurns.length === 0 && !hintMutation.isPending) {
+      requestNextHint();
+    }
+  };
+
+  const applyHintStepsToCorrection = () => {
+    const steps = hintTurns
+      .filter((t) => t.role === 'student')
+      .map((t) => t.text.trim())
+      .filter(Boolean)
+      .join('\n');
+    if (steps) {
+      setCorrectionAnswer((prev) => (prev.trim() ? `${prev.trim()}\n${steps}` : steps));
+      push('已将你的推导步骤填入订正框', 'success');
+    } else {
+      push('本轮以图片作答，请在下方订正框补充最终结论或要点', 'info');
+    }
+    setHintChatOpen(false);
+  };
 
   const similarMutation = useMutation({
     mutationFn: () => api.generateSimilarPractice(mistake.id),
@@ -262,7 +415,7 @@ function MistakeDetailPane({
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <Card className="p-5 space-y-3.5">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             {editing ? (
               <Input
@@ -290,6 +443,31 @@ function MistakeDetailPane({
               <Badge tone={mistake.mastered ? 'correct' : 'review'}>
                 {mistake.mastered ? '已掌握' : '待攻克'}
               </Badge>
+              {mistake.figureSvg && (
+                <Badge tone="info">
+                  <ImageIcon className="mr-0.5 inline h-2.5 w-2.5" />
+                  含配图
+                </Badge>
+              )}
+              {mistake.source?.batchId && mistake.source?.submissionId && (
+                <Link
+                  to={`/batches/${encodeURIComponent(mistake.source.batchId)}/submissions/${encodeURIComponent(mistake.source.submissionId)}${
+                    mistake.questionResultId
+                      ? `?resultId=${encodeURIComponent(mistake.questionResultId)}${mistake.source.page ? `&page=${mistake.source.page}` : ''}`
+                      : mistake.source.page
+                        ? `?page=${mistake.source.page}`
+                        : ''
+                  }`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-sans font-medium text-[var(--verdict-info)] hover:border-[var(--verdict-info-border)] hover:bg-[var(--verdict-info-tint)]/60 transition-colors"
+                  title={`跳回原批改答卷：${mistake.source.batchTitle} · ${mistake.source.submissionLabel}${mistake.source.page ? `（第 ${mistake.source.page} 页）` : ''}`}
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>
+                    查看原答卷 · {mistake.source.batchTitle}
+                    {mistake.source.page ? `（P${mistake.source.page}）` : ''}
+                  </span>
+                </Link>
+              )}
             </div>
           </div>
 
@@ -395,7 +573,7 @@ function MistakeDetailPane({
         ) : (
           <div className="space-y-3">
             <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 text-sm leading-relaxed">
-              <MathText text={mistake.stemLatex} />
+              <MathText text={mistake.stemLatex} allowBareLatex />
               <div className="mt-2">
                 <SvgFigure svg={mistake.figureSvg} />
               </div>
@@ -404,14 +582,14 @@ function MistakeDetailPane({
             {mistake.studentWrongLatex && (
               <div className="rounded-lg border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/55 p-3 text-xs space-y-1">
                 <p className="font-semibold text-[var(--verdict-wrong)]">原卷错解</p>
-                <MathText text={mistake.studentWrongLatex} />
+                <MathText text={mistake.studentWrongLatex} allowBareLatex />
               </div>
             )}
 
             {mistake.analysisLatex && (
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-xs space-y-1">
                 <p className="font-semibold text-[var(--ink-secondary)]">解析与评语</p>
-                <MathText text={mistake.analysisLatex} />
+                <MathText text={mistake.analysisLatex} allowBareLatex />
               </div>
             )}
           </div>
@@ -431,11 +609,10 @@ function MistakeDetailPane({
           <Button
             size="sm"
             variant="secondary"
-            loading={hintMutation.isPending}
-            onClick={() => hintMutation.mutate()}
+            onClick={openHintChat}
           >
             <Lightbulb className="h-3.5 w-3.5 text-[var(--verdict-review)]" />
-            防泄题提示
+            {hintTurns.length === 0 ? '防泄题提示' : `继续互动提示（${hintTurns.length} 条）`}
           </Button>
           <Button
             size="sm"
@@ -477,7 +654,7 @@ function MistakeDetailPane({
                       <Badge tone="info">最相似 #{idx + 1}</Badge>
                     </div>
                     <div className="line-clamp-3 text-[var(--ink-primary)]">
-                      <MathText text={item.stemLatex} />
+                      <MathText text={item.stemLatex} allowBareLatex />
                     </div>
                   </div>
                   <Button
@@ -496,12 +673,49 @@ function MistakeDetailPane({
           </div>
         )}
 
-        {hintText && (
-          <div className="rounded-lg border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] p-3 text-xs space-y-1">
-            <p className="font-semibold text-[var(--verdict-review)]">防泄题启发提示</p>
-            <MathText text={hintText} />
+        {hintTurns.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-3.5 py-2.5 text-xs">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-[var(--verdict-review)]">防泄题互动辅导进行中</span>
+                <Badge tone="info">{hintTurns.length} 条对话</Badge>
+              </div>
+              {latestTutorTurn && (
+                <div className="line-clamp-1 text-[11px] text-[var(--ink-secondary)]">
+                  <MathText text={latestTutorTurn.text} allowBareLatex />
+                </div>
+              )}
+            </div>
+            <Button size="sm" variant="secondary" onClick={() => setHintChatOpen(true)}>
+              <Maximize2 className="h-3.5 w-3.5" />
+              全屏继续互动
+            </Button>
           </div>
         )}
+
+        <MistakeHintChatModal
+          open={hintChatOpen}
+          onClose={() => setHintChatOpen(false)}
+          mistake={mistake}
+          turns={hintTurns}
+          input={hintInput}
+          onInputChange={setHintInput}
+          images={hintImages}
+          onAddImageFiles={handleAddHintImageFiles}
+          onRemoveImage={(id) => setHintImages((prev) => prev.filter((img) => img.id !== id))}
+          pending={hintMutation.isPending}
+          guidanceCount={guidanceCount}
+          isSolved={isSolvedInHint}
+          latestNextPrompt={latestTutorTurn?.nextPrompt ?? ''}
+          onRequestHint={requestNextHint}
+          onSubmitAttempt={submitHintAttempt}
+          onReset={() => {
+            setHintTurns([]);
+            setHintInput('');
+            setHintImages([]);
+          }}
+          onApplyToCorrection={applyHintStepsToCorrection}
+        />
 
         {(mistake.similarItems?.length ?? 0) > 0 && (
           <div className="space-y-2.5">
@@ -518,7 +732,7 @@ function MistakeDetailPane({
                   <span className="font-mono-data">{formatDateTime(sim.createdAt)}</span>
                 </div>
                 <div className="text-sm text-[var(--ink-primary)]">
-                  <MathText text={sim.stemLatex} />
+                  <MathText text={sim.stemLatex} allowBareLatex />
                 </div>
                 {sim.answerLatex && (
                   <details className="rounded border border-[var(--border-default)] bg-white p-2">
@@ -528,12 +742,12 @@ function MistakeDetailPane({
                     <div className="mt-1.5 space-y-1">
                       <p>
                         <strong>答案：</strong>
-                        <MathText text={sim.answerLatex} />
+                        <MathText text={sim.answerLatex} allowBareLatex />
                       </p>
                       {sim.analysisLatex && (
                         <p>
                           <strong>解析：</strong>
-                          <MathText text={sim.analysisLatex} />
+                          <MathText text={sim.analysisLatex} allowBareLatex />
                         </p>
                       )}
                     </div>
@@ -565,7 +779,7 @@ function MistakeDetailPane({
                   <span className="font-mono-data">{formatDateTime(c.createdAt)}</span>
                 </div>
                 <div className="text-[var(--ink-primary)]">
-                  <MathText text={c.answer} />
+                  <MathText text={c.answer} allowBareLatex />
                 </div>
                 {c.note && <p className="text-[11px] text-[var(--ink-secondary)]">备注：{c.note}</p>}
               </li>
@@ -613,12 +827,14 @@ export function MistakesPage() {
   const [searchMode, setSearchMode] = useState<SearchMode>('keyword');
   const [queryInput, setQueryInput] = useState('');
   const [keywordFilter, setKeywordFilter] = useState('');
-  const [hybridResults, setHybridResults] = useState<Mistake[] | null>(null);
+  const [hybridResults, setHybridResults] = useState<MistakeView[] | null>(null);
   const [selectedMistakeId, setSelectedMistakeId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [printWithAnswers, setPrintWithAnswers] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const worksheetSheetRef = useRef<HTMLDivElement | null>(null);
   const [bulkTopicId, setBulkTopicId] = useState('');
 
   // 弹窗状态
@@ -634,7 +850,7 @@ export function MistakesPage() {
   const [renameTopicText, setRenameTopicText] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<
-    { kind: 'mistake'; item: Mistake } | { kind: 'topic'; item: Topic } | null
+    { kind: 'mistake'; item: MistakeView } | { kind: 'topic'; item: Topic } | null
   >(null);
 
   const topicsQuery = useQuery({ queryKey: ['topics'], queryFn: api.listTopics });
@@ -689,7 +905,7 @@ export function MistakesPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const list: Mistake[] = useMemo(() => {
+  const list: MistakeView[] = useMemo(() => {
     if (searchMode !== 'keyword') return hybridResults ?? [];
     return mistakesQuery.data ?? [];
   }, [searchMode, hybridResults, mistakesQuery.data]);
@@ -701,7 +917,7 @@ export function MistakesPage() {
   const isAwaitingSemanticQuery =
     searchMode !== 'keyword' && hybridResults === null && !hybridSearchMutation.isPending;
 
-  const renderedList: Mistake[] = useMemo(
+  const renderedList: MistakeView[] = useMemo(
     () => (isListLoading || isListError || isAwaitingSemanticQuery ? [] : list),
     [isListLoading, isListError, isAwaitingSemanticQuery, list],
   );
@@ -710,6 +926,17 @@ export function MistakesPage() {
     () => renderedList.filter((m) => checkedIds.has(m.id)).map((m) => m.id),
     [renderedList, checkedIds],
   );
+  const allVisibleChecked = renderedList.length > 0 && visibleCheckedIds.length === renderedList.length;
+  const toggleSelectAllVisible = (checked: boolean) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      for (const m of renderedList) {
+        if (checked) next.add(m.id);
+        else next.delete(m.id);
+      }
+      return next;
+    });
+  };
 
   // 当练习卷预览打开时标记 body 类名，配合 @media print 仅在练习卷打印时隐藏 #root，不影响普通页面打印
   useEffect(() => {
@@ -818,6 +1045,21 @@ export function MistakesPage() {
       hybridSearchMutation.mutate();
     } else {
       setKeywordFilter(queryInput.trim());
+    }
+  };
+
+  const handleExportPdf = async () => {
+    const el = worksheetSheetRef.current;
+    if (!el || exportingPdf || worksheetItems.length === 0) return;
+    setExportingPdf(true);
+    try {
+      const filename = printWithAnswers ? '错题巩固练习卷-含解析.pdf' : '错题巩固练习卷.pdf';
+      await exportWorksheetPdf(el, filename);
+      push(`已导出 ${filename}`, 'success');
+    } catch (err) {
+      push(`导出 PDF 失败：${(err as Error).message}`, 'error');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -982,6 +1224,29 @@ export function MistakesPage() {
           </div>
         </div>
 
+        {/* 列表全选条 */}
+        {renderedList.length > 0 && (
+          <div className="no-print flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/60 px-3 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <Checkbox
+                checked={allVisibleChecked}
+                aria-label="全选当前列表"
+                onCheckedChange={(v) => toggleSelectAllVisible(Boolean(v))}
+              />
+              <span>全选（{renderedList.length}）</span>
+            </label>
+            {visibleCheckedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => toggleSelectAllVisible(false)}
+                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                清空已选（{visibleCheckedIds.length}）
+              </button>
+            )}
+          </div>
+        )}
+
         {/* 错题列表（支持多选批量操作） */}
         <div className="print-flow flex-1 overflow-y-auto p-2 space-y-1">
           {isAwaitingSemanticQuery ? (
@@ -1010,6 +1275,9 @@ export function MistakesPage() {
             renderedList.map((m) => {
               const active = m.id === selected?.id;
               const checked = checkedIds.has(m.id);
+              const sourceLabel = m.source
+                ? [m.source.batchTitle, m.source.submissionLabel].filter(Boolean).join(' · ')
+                : '';
               return (
                 <div
                   key={m.id}
@@ -1038,13 +1306,27 @@ export function MistakesPage() {
                     <div className="flex items-center justify-between gap-1">
                       <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">{m.title}</p>
                       <div className="flex shrink-0 items-center gap-1">
+                        {m.figureSvg && (
+                          <Badge tone="info" className="px-1.5 py-0 text-[10px]">
+                            <ImageIcon className="mr-0.5 inline h-2.5 w-2.5" />
+                            含图
+                          </Badge>
+                        )}
                         {m.mastered && <Badge tone="correct">已掌握</Badge>}
                         {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
                       </div>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</p>
-                    <p className="mt-1 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                      {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
+                    <div className="mt-1 line-clamp-2 max-h-14 overflow-hidden text-[11px] leading-snug text-[var(--ink-muted)]">
+                      <MathText text={m.stemLatex} allowBareLatex />
+                    </div>
+                    {sourceLabel && (
+                      <p className="mt-1 truncate text-[10px] text-[var(--ink-secondary)]" title={sourceLabel}>
+                        来源：{sourceLabel}
+                        {m.source?.page ? ` · P${m.source.page}` : ''}
+                      </p>
+                    )}
+                    <p className="mt-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                      {formatDateTime(m.createdAt)} · {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
                       {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}
                     </p>
                   </div>
@@ -1150,7 +1432,7 @@ export function MistakesPage() {
               setHybridResults((prev) =>
                 prev ? prev.map((m) => (m.id === updated.id ? updated : m)) : prev,
               );
-              queryClient.setQueriesData<Mistake[]>({ queryKey: ['mistakes', 'list'] }, (rows) =>
+              queryClient.setQueriesData<MistakeView[]>({ queryKey: ['mistakes', 'list'] }, (rows) =>
                 rows ? rows.map((m) => (m.id === updated.id ? updated : m)) : rows,
               );
             }}
@@ -1183,7 +1465,7 @@ export function MistakesPage() {
                     <span>{m.title}</span>
                   </div>
                   <div className="text-sm leading-relaxed">
-                    <MathText text={m.stemLatex} />
+                    <MathText text={m.stemLatex} allowBareLatex />
                   </div>
                   <SvgFigure svg={m.figureSvg} />
                   {printWithAnswers ? (
@@ -1191,13 +1473,13 @@ export function MistakesPage() {
                       {m.studentWrongLatex && (
                         <div>
                           <span className="font-semibold text-[#C83E2B]">原错解：</span>
-                          <MathText text={m.studentWrongLatex} />
+                          <MathText text={m.studentWrongLatex} allowBareLatex />
                         </div>
                       )}
                       {m.analysisLatex && (
                         <div>
                           <span className="font-semibold text-[#1D7A4D]">解析复盘：</span>
-                          <MathText text={m.analysisLatex} />
+                          <MathText text={m.analysisLatex} allowBareLatex />
                         </div>
                       )}
                     </div>
@@ -1240,13 +1522,21 @@ export function MistakesPage() {
               </label>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="secondary">
+                  <Button size="sm" variant="secondary" loading={exportingPdf}>
                     <Download className="h-3.5 w-3.5" />
                     导出
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    disabled={exportingPdf || worksheetItems.length === 0}
+                    onSelect={() => {
+                      void handleExportPdf();
+                    }}
+                  >
+                    {exportingPdf ? '正在导出 PDF…' : '导出 PDF (.pdf)'}
+                  </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() =>
                       downloadTextFile('错题练习卷.tex', buildWorksheetTex(worksheetItems, printWithAnswers))
@@ -1270,8 +1560,11 @@ export function MistakesPage() {
             </div>
           }
         >
-          <div className="print-sheet mx-auto max-w-3xl bg-white p-8 space-y-6 text-[#18181B]">
-            <div className="border-b-2 border-[#18181B] pb-3">
+          <div
+            ref={worksheetSheetRef}
+            className="print-sheet mx-auto max-w-3xl bg-white p-8 space-y-6 text-[#18181B]"
+          >
+            <div data-worksheet-header className="border-b-2 border-[#18181B] pb-3">
               <h2 className="font-display text-xl font-bold">
                 错题巩固练习卷{printWithAnswers ? '（含解析复盘版）' : '（重做练习版）'}
               </h2>
@@ -1281,13 +1574,17 @@ export function MistakesPage() {
             </div>
             <ol className="space-y-6">
               {worksheetItems.map((m, idx) => (
-                <li key={m.id} className="print-item space-y-2 border-b border-[var(--border-default)] pb-5 last:border-b-0">
+                <li
+                  key={m.id}
+                  data-worksheet-item
+                  className="print-item space-y-2 border-b border-[var(--border-default)] pb-5 last:border-b-0"
+                >
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{m.title}</span>
                   </div>
                   <div className="text-sm leading-relaxed">
-                    <MathText text={m.stemLatex} />
+                    <MathText text={m.stemLatex} allowBareLatex />
                   </div>
                   <SvgFigure svg={m.figureSvg} />
                   {printWithAnswers ? (
@@ -1295,13 +1592,13 @@ export function MistakesPage() {
                       {m.studentWrongLatex && (
                         <div>
                           <span className="font-semibold text-[var(--verdict-wrong)]">原错解：</span>
-                          <MathText text={m.studentWrongLatex} />
+                          <MathText text={m.studentWrongLatex} allowBareLatex />
                         </div>
                       )}
                       {m.analysisLatex && (
                         <div>
                           <span className="font-semibold text-[var(--verdict-correct)]">解析复盘：</span>
-                          <MathText text={m.analysisLatex} />
+                          <MathText text={m.analysisLatex} allowBareLatex />
                         </div>
                       )}
                     </div>
