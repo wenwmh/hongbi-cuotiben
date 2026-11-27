@@ -35,7 +35,7 @@ import {
   Select,
   Spinner,
 } from '@/components/ui/primitives';
-import { Checkbox } from '@/components/ui/controls';
+import { Checkbox, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
@@ -882,7 +882,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <div className="space-y-2">
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
+                  <Switch
                     aria-label="默认开启 2400px 高清原图直批"
                     checked={Boolean(me?.prefs.defaultHighRes)}
                     disabled={updatePrefsMutation.isPending}
@@ -890,16 +890,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认开启 2400px 高清原图直批</span>
+                    <span className="block font-medium">默认使用 2400px 高清读图</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      复杂读图与大考卷推荐，每窗 4 页更精细
+                      复杂笔迹、几何图与大考卷更清晰，每窗读取 4 页
                     </span>
                   </span>
                 </label>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
+                  <Switch
                     aria-label="默认启用无参考答案先解后批定锚"
                     checked={Boolean(me?.prefs.defaultSolveBeforeGrade)}
                     disabled={updatePrefsMutation.isPending}
@@ -909,16 +909,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认启用独立求解定锚（Solve-Before-Grade）</span>
+                    <span className="block font-medium">默认先独立求解，再统一评分</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      无关联试卷与参考答案时，首卷自动独立求解生成批次共享标准与采分点，全班复用统一尺度
+                      无参考答案时自动生成共享标准与采分点（Solve-Before-Grade）
                     </span>
                   </span>
                 </label>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
+                  <Switch
                     aria-label="默认开启智能挑刺复核"
                     checked={me?.prefs.defaultRecheckMode === 'smart'}
                     disabled={updatePrefsMutation.isPending}
@@ -928,9 +928,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认开启智能挑刺复核（Adversarial Re-Check）</span>
+                    <span className="block font-medium">默认复核高分题与存疑题</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      自动对解答题、≥6 分高分题与主审存疑题发起干净上下文独立挑刺（可选上方异构复核模型）
+                      解答题、≥6 分题与存疑题独立找茬，可配置异构复核模型
                     </span>
                   </span>
                 </label>
@@ -1233,7 +1233,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                           embeddingModel: preset.embeddingHint ?? '',
                         }));
                       }}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                         active
                           ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
                           : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'

@@ -277,7 +277,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(screen.getByText('当前默认')).toBeInTheDocument();
 
     // 2. 勾选默认开启 2400px 高清原图直批
-    fireEvent.click(screen.getByRole('checkbox', { name: '默认开启 2400px 高清原图直批' }));
+    fireEvent.click(screen.getByRole('switch', { name: '默认开启 2400px 高清原图直批' }));
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
     });

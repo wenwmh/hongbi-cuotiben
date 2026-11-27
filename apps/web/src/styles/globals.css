@@ -171,7 +171,7 @@
 }
 
 .tiji-overlay-in[data-state='open'] {
-  animation: tiji-fade-in 160ms var(--ease-editorial);
+  animation: tiji-fade-in var(--duration-fast) var(--ease-editorial);
 }
 
 .tiji-overlay-in[data-state='closed'] {
@@ -179,7 +179,7 @@
 }
 
 .tiji-dialog-in[data-state='open'] {
-  animation: tiji-dialog-in 200ms var(--ease-editorial);
+  animation: tiji-dialog-in var(--duration-normal) var(--ease-editorial);
 }
 
 .tiji-dialog-in[data-state='closed'] {
@@ -187,7 +187,7 @@
 }
 
 .tiji-command-in[data-state='open'] {
-  animation: tiji-command-in 180ms var(--ease-editorial);
+  animation: tiji-command-in var(--duration-normal) var(--ease-editorial);
 }
 
 .tiji-command-in[data-state='closed'] {
@@ -195,7 +195,7 @@
 }
 
 .tiji-sheet-right[data-state='open'] {
-  animation: tiji-sheet-right-in 220ms var(--ease-editorial);
+  animation: tiji-sheet-right-in var(--duration-slow) var(--ease-editorial);
 }
 
 .tiji-sheet-right[data-state='closed'] {

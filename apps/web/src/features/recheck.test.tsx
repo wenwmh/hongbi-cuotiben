@@ -281,7 +281,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
   it('SettingsPage：支持配置异构复核模型与切换默认智能挑刺复核开关', async () => {
     renderAt('/settings');
-    const cb = await screen.findByRole('checkbox', { name: '默认开启智能挑刺复核' });
+    const cb = await screen.findByRole('switch', { name: '默认开启智能挑刺复核' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {

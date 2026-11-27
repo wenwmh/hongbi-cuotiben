@@ -21,7 +21,7 @@ export const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'no-print tiji-sheet-right fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none',
+        'no-print tiji-sheet-right fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-sheet)] focus:outline-none',
         widthClass,
         className,
       )}

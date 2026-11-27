@@ -265,7 +265,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
 
   it('SettingsPage：支持切换默认启用独立求解定锚（defaultSolveBeforeGrade）', async () => {
     renderAt('/settings');
-    const cb = await screen.findByRole('checkbox', { name: '默认启用无参考答案先解后批定锚' });
+    const cb = await screen.findByRole('switch', { name: '默认启用无参考答案先解后批定锚' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {

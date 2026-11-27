@@ -46,7 +46,7 @@ export function ConfirmDialog({
         <AlertDialogPrimitive.Overlay className="no-print tiji-overlay-in fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px]" />
         <AlertDialogPrimitive.Content
           className={cn(
-            'no-print tiji-dialog-in fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl focus:outline-none',
+            'no-print tiji-dialog-in fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-dialog)] focus:outline-none',
           )}
         >
           <div className="space-y-1.5 border-b border-[var(--border-default)] px-5 py-4">

@@ -189,7 +189,7 @@ export function PapersPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">

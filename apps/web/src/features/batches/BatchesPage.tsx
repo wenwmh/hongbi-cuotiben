@@ -459,11 +459,11 @@ export function BatchesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">阅卷台</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            上传整套答卷即刻自动直批，无需前置画框；可绑定结构化试卷、临时参考答案或自由批改
+            上传整套答卷即可批改，支持关联试卷、参考答案与自由批改
           </p>
         </div>
         <Button variant="primary" onClick={() => setCreateOpen(true)}>
@@ -526,7 +526,7 @@ export function BatchesPage() {
       {/* 任务卡片网格 */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
         {showSetupBanner && (
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
             <div className="flex min-w-0 items-center gap-2.5">
               <Sparkles className="h-4 w-4 shrink-0" />
               <span>尚未配置 AI 模型接口。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
@@ -585,10 +585,10 @@ export function BatchesPage() {
                 <p className="text-sm font-semibold text-[var(--ink-primary)]">
                   {quickDragOver
                     ? '松开以添加整卷文件'
-                    : '快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent'}
+                    : '快速整卷直批：拖入整套照片或 PDF，一次提交'}
                 </p>
                 <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  无需先建空批次——支持直接 Ctrl/⌘+V 贴图，多页自动合并为整卷并可智能排页序，提交后直达批改台
+                  支持 Ctrl/⌘+V 贴图、多页排序与智能排页；提交后直接进入批改台
                 </p>
               </div>
             </div>
@@ -880,7 +880,7 @@ export function BatchesPage() {
           else closeCreateDialog();
         }}
         title="新建阅卷任务"
-        description="可选关联结构化试卷或临时上传参考答案；也可以全部留空，直接上传学生作业让模型自解并批改。"
+        description="可关联试卷或参考答案；也可直接上传学生作业，由 AI 独立求解并批改。"
         widthClass="max-w-2xl"
         footer={
           <>
@@ -990,9 +990,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">2400px 高清原图直批</span>
+              <span className="font-medium">高清读图（2400px）</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                直接发送 2400px 高清原图并按每窗 4 页紧凑阅读，复杂几何图、小指数与大考卷推荐开启
+                每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
               </span>
             </span>
           </label>
@@ -1005,9 +1005,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">无参考答案时先独立求解定锚（Solve-Before-Grade）</span>
+              <span className="font-medium">无参考答案时，先独立求解再统一评分</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                无关联试卷与参考答案时，首卷忽略学生笔迹独立求解生成共享标准与采分点，同批全班复用统一尺度
+                首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
               </span>
               {(Boolean(paperId) || Boolean(referenceText.trim()) || refFiles.length > 0) && (
                 <span className="mt-0.5 block text-[11px] text-[var(--verdict-review)]">
@@ -1025,9 +1025,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+              <span className="font-medium">高分题与存疑题自动复核</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                主审完成后对解答题、≥6 分高分题与存疑题独立发起干净上下文反向挑刺（支持在设置页配置异构复核模型）
+                独立复核解答题、≥6 分题与存疑题；有分歧时提示教师裁定
               </span>
             </span>
           </label>
@@ -1224,9 +1224,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">2400px 高清原图直批</span>
+              <span className="font-medium">高清读图（2400px）</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （每窗 4 页更精细，复杂读图与大考卷推荐）
+                每窗 4 页，复杂笔迹与几何图更清晰
               </span>
             </span>
           </label>
@@ -1239,9 +1239,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
+              <span className="font-medium">先独立求解，再统一评分</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （先忽略学生笔迹独立求解建立标准答案与采分点，降低错解误导）
+                无参考答案时生成共享标准与采分点，减少学生错解误导
               </span>
             </span>
           </label>
@@ -1254,9 +1254,9 @@ export function BatchesPage() {
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">智能挑刺复核（Adversarial Re-Check）</span>
+              <span className="font-medium">高分题与存疑题自动复核</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （解答题与高分/存疑题自动独立找茬，有分歧标出供一键裁定）
+                独立找茬并标出分歧，供教师一键裁定
               </span>
             </span>
           </label>

@@ -195,7 +195,7 @@ export function AppShell() {
             onClick={() => setCommandPaletteOpen(true)}
             title="全局命令面板 (Ctrl/⌘ + K)"
             className={cn(
-              'flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
+              'flex min-h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >
@@ -223,7 +223,7 @@ export function AppShell() {
                   type="button"
                   onClick={() => setShortcutsHelpOpen(true)}
                   title="快捷键速查 (?)"
-                  className="rounded p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <Keyboard className="h-3.5 w-3.5" />
                 </button>
@@ -239,7 +239,7 @@ export function AppShell() {
             onClick={() => logoutMutation.mutate()}
             title="退出登录"
             className={cn(
-              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
+              'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >
