@@ -277,7 +277,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(screen.getByText('当前默认')).toBeInTheDocument();
 
     // 2. 勾选默认开启 2400px 高清原图直批
-    fireEvent.click(screen.getByRole('switch', { name: '默认开启 2400px 高清原图直批' }));
+    fireEvent.click(screen.getByRole('switch', { name: '默认使用 2400px 高清读图' }));
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
     });
@@ -392,7 +392,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     // 打开新建任务弹窗，验证预选默认模板与高清勾选，然后切换后提交
     fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
     const dialog = await screen.findByRole('dialog');
-    const highResCheckbox = within(dialog).getByRole('checkbox', { name: '2400px 高清原图直批' });
+    const highResCheckbox = within(dialog).getByRole('checkbox', { name: '高清读图（2400px）' });
     expect(highResCheckbox).toBeChecked();
 
     fireEvent.change(within(dialog).getByPlaceholderText(/八年级 3 班/), {
@@ -764,7 +764,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       within(dialogReopened).getByRole('combobox', { name: '弹窗批改口径模板' }),
       /常规作业版/,
     );
-    fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '弹窗 2400px 高清原图直批' }));
+    fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '高清读图（2400px）' }));
     expect(within(dialogReopened).getByText(/2400px 高清原图直批 · 每窗 4 页/)).toBeInTheDocument();
     fireEvent.change(instructionsInput2, { target: { value: '修改后的口径' } });
 

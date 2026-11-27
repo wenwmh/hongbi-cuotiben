@@ -31,7 +31,7 @@ import {
   Card,
   EmptyState,
   Field,
-  FormError,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -470,7 +470,7 @@ export function PapersPage() {
         description="支持空白试卷 PDF 或扫描图；可选一并上传参考答案。遇到几何/函数配图时，将生成完整干净的矢量图（SVG/TikZ）而非抠取扫描脏图。"
         widthClass="max-w-3xl"
         footer={
-          <>
+          <DialogActionBar error={createFormError}>
             <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
               取消
             </Button>
@@ -482,7 +482,7 @@ export function PapersPage() {
             >
               上传并开始提取 LaTeX
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
         <form
@@ -504,7 +504,6 @@ export function PapersPage() {
           }}
           className="space-y-4"
         >
-          <FormError>{createFormError}</FormError>
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
               <Field id="create-paper-title" label="试卷名称" required error={createTitleError}>

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { TooltipProvider } from '@/components/ui/controls';
@@ -29,6 +31,19 @@ describe('PageViewer 切页首帧状态', () => {
     const transformed = img.parentElement!;
     expect(transformed.style.transform).toContain('scale(1.18)');
     expect(transformed.style.transform).toContain('rotate(90deg)');
+    const stage = transformed.parentElement!;
+    expect(stage.className).toContain('cursor-grab');
+    stage.setPointerCapture = vi.fn();
+    const pointer = (type: string, clientX: number, clientY: number) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      fireEvent(stage, event);
+    };
+    pointer('pointerdown', 100, 100);
+    expect(stage.className).toContain('cursor-grabbing');
+    pointer('pointermove', 112, 118);
+    pointer('pointerup', 112, 118);
+    expect(transformed.style.transform).toContain('translate3d(12px, 18px');
 
     rerender(
       <TooltipProvider>
@@ -47,5 +62,13 @@ describe('PageViewer 切页首帧状态', () => {
       'translate3d(0px, 0px, 0) scale(1) rotate(0deg)',
     );
     expect(nextImg.parentElement!.style.transition).toBe('none');
+  });
+
+  it('复位必须发生在 layout 阶段；防止回退为绘制后的 passive effect', () => {
+    // RTL 的 rerender 会主动冲刷 passive effects，单靠最终 DOM 无法区分两种 effect。
+    // 因而额外固定这一时序契约；上面的行为用例同时覆盖缩放、旋转和非零拖动偏移。
+    const source = readFileSync(resolve(process.cwd(), 'src/components/PageViewer.tsx'), 'utf8');
+    expect(source).toMatch(/useLayoutEffect\(\(\) => \{[\s\S]*?setScale\(1\)/);
+    expect(source).not.toContain('useEffect(');
   });
 });

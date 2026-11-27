@@ -265,7 +265,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
 
   it('SettingsPage：支持切换默认启用独立求解定锚（defaultSolveBeforeGrade）', async () => {
     renderAt('/settings');
-    const cb = await screen.findByRole('switch', { name: '默认启用无参考答案先解后批定锚' });
+    const cb = await screen.findByRole('switch', { name: '默认先独立求解，再统一评分' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {
@@ -508,7 +508,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const quickDialog = await screen.findByRole('dialog');
     const quickSolveCb = within(quickDialog).getByRole('checkbox', {
-      name: '弹窗先独立求解定锚（Solve-Before-Grade）',
+      name: '先独立求解，再统一评分',
     });
     expect(quickSolveCb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(quickSolveCb);

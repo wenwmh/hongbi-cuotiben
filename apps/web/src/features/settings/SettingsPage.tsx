@@ -29,7 +29,7 @@ import {
   Card,
   EmptyState,
   Field,
-  FormError,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -883,14 +883,14 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
                   <Switch
-                    aria-label="默认开启 2400px 高清原图直批"
+                    aria-labelledby="prefs-high-res-label"
                     checked={Boolean(me?.prefs.defaultHighRes)}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认使用 2400px 高清读图</span>
+                    <span id="prefs-high-res-label" className="block font-medium">默认使用 2400px 高清读图</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
                       复杂笔迹、几何图与大考卷更清晰，每窗读取 4 页
                     </span>
@@ -900,7 +900,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
                   <Switch
-                    aria-label="默认启用无参考答案先解后批定锚"
+                    aria-labelledby="prefs-solve-label"
                     checked={Boolean(me?.prefs.defaultSolveBeforeGrade)}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) =>
@@ -909,7 +909,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认先独立求解，再统一评分</span>
+                    <span id="prefs-solve-label" className="block font-medium">默认先独立求解，再统一评分</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
                       无参考答案时自动生成共享标准与采分点（Solve-Before-Grade）
                     </span>
@@ -919,7 +919,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
                   <Switch
-                    aria-label="默认开启智能挑刺复核"
+                    aria-labelledby="prefs-recheck-label"
                     checked={me?.prefs.defaultRecheckMode === 'smart'}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) =>
@@ -928,7 +928,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认复核高分题与存疑题</span>
+                    <span id="prefs-recheck-label" className="block font-medium">默认复核高分题与存疑题</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
                       解答题、≥6 分题与存疑题独立找茬，可配置异构复核模型
                     </span>
@@ -1166,7 +1166,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
         description="支持主流服务商快捷预设与 OpenAI / Anthropic / Google 四大协议；即使不填 Embedding 模型也可使用内置本地语义检索。"
         widthClass="max-w-xl"
         footer={
-          <>
+          <DialogActionBar error={providerFormError}>
             <Button variant="secondary" disabled={saveProviderMutation.isPending} onClick={closeProviderDialog}>
               取消
             </Button>
@@ -1178,7 +1178,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             >
               {editingProvider ? '保存修改' : '新增接口'}
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
         <form
@@ -1207,7 +1207,6 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           }}
           className="space-y-3"
         >
-          <FormError>{providerFormError}</FormError>
           {!editingProvider && (
             <div className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3">
               <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
@@ -1232,6 +1231,10 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                           thinking: preset.thinking,
                           embeddingModel: preset.embeddingHint ?? '',
                         }));
+                        // 预设已补齐名称、URL 与主模型；清除这些字段的旧错误，保留 API Key 提示。
+                        clearProviderFieldError('name');
+                        clearProviderFieldError('baseUrl');
+                        clearProviderFieldError('model');
                       }}
                       className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                         active

@@ -243,7 +243,8 @@ describe('v3 极简工作台端到端交互测试', () => {
 
     fireEvent.change(screen.getByLabelText(/任务标题/), { target: { value: '八年级数学周测' } });
     fireEvent.click(submit);
-    expect(await within(dialog).findByText('服务端暂时不可用')).toBeInTheDocument();
+    const serverError = await within(dialog).findByText('服务端暂时不可用');
+    expect(serverError.closest('[data-slot="dialog-footer"]')).not.toBeNull();
     expect(screen.getByLabelText(/任务标题/)).toHaveValue('八年级数学周测');
     expect(screen.getByRole('dialog')).toBe(dialog);
   });
@@ -255,7 +256,12 @@ describe('v3 极简工作台端到端交互测试', () => {
     fireEvent.keyDown(exportButton, { key: 'Enter' });
     expect(await screen.findByRole('menu')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'c' });
-    expect(mockApi.patchResult).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.keyDown(window, { key: 'w' });
+    // onMutate 会异步 cancelQueries：必须等最终请求落定，不能只靠按 C 后的瞬时断言。
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(1));
+    expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'wrong', score: 0 });
   });
 
   it('双栏核对台：跨批次 URL 不匹配时明确阻断显示，不渲染错误上下文', async () => {
@@ -592,10 +598,17 @@ describe('v3 极简工作台端到端交互测试', () => {
     renderAt('/settings');
     expect(await screen.findByText('分场景默认 AI 模型路由')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'DeepSeek 官方' }));
+    const providerDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(providerDialog).getByRole('button', { name: '新增接口' }));
+    expect(await within(providerDialog).findByText('请填写主模型 ID')).toBeInTheDocument();
+    fireEvent.click(await within(providerDialog).findByRole('button', { name: 'DeepSeek 官方' }));
     expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
       'https://api.deepseek.com',
     );
+    expect(document.getElementById('provider-model')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(providerDialog).queryByText('请填写主模型 ID')).toBeNull();
+    expect(document.getElementById('provider-api-key')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(providerDialog).getByText('新建接口时 API Key 为必填项')).toBeInTheDocument();
   });
 
   it('双栏工作台防误操作：筛选后绝不隔题合并也不改判隐藏题、regrading 未完不显示已核清、同 callId 不重复计 Token', async () => {

@@ -317,6 +317,26 @@ export function FormError({ children }: { children?: React.ReactNode }) {
   );
 }
 
+/** 固定弹窗操作栏：服务端错误始终可见，字段错误仍留在各字段旁。 */
+export function DialogActionBar({
+  error,
+  children,
+}: {
+  error?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+      {error ? (
+        <div className="min-w-0 sm:mr-auto sm:max-w-md sm:flex-1">
+          <FormError>{error}</FormError>
+        </div>
+      ) : null}
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>
+    </div>
+  );
+}
+
 export function EmptyState({
   icon,
   title,

@@ -41,7 +41,7 @@ import {
   Card,
   EmptyState,
   Field,
-  FormError,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -883,7 +883,7 @@ export function BatchesPage() {
         description="可关联试卷或参考答案；也可直接上传学生作业，由 AI 独立求解并批改。"
         widthClass="max-w-2xl"
         footer={
-          <>
+          <DialogActionBar error={createFormError}>
             <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
               取消
             </Button>
@@ -895,7 +895,7 @@ export function BatchesPage() {
             >
               创建并进入阅卷
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
         <form
@@ -914,7 +914,6 @@ export function BatchesPage() {
           }}
           className="space-y-4"
         >
-          <FormError>{createFormError}</FormError>
           <Field id="create-batch-title" label="任务标题" required error={createTitleError}>
             <Input
               value={title}
@@ -984,13 +983,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="2400px 高清原图直批"
+              aria-labelledby="create-high-res-label"
               checked={highRes}
               onCheckedChange={(v) => setHighResOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">高清读图（2400px）</span>
+              <span id="create-high-res-label" className="font-medium">高清读图（2400px）</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
                 每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
               </span>
@@ -999,13 +998,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="先独立求解定锚（Solve-Before-Grade）"
+              aria-labelledby="create-solve-label"
               checked={solveBeforeGrade}
               onCheckedChange={(v) => setSolveBeforeGradeOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">无参考答案时，先独立求解再统一评分</span>
+              <span id="create-solve-label" className="font-medium">无参考答案时，先独立求解再统一评分</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
                 首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
               </span>
@@ -1019,13 +1018,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="开启智能挑刺复核（Adversarial Re-Check）"
+              aria-labelledby="create-recheck-label"
               checked={recheckMode === 'smart'}
               onCheckedChange={(v) => setRecheckModeOverride(v ? 'smart' : 'off')}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">高分题与存疑题自动复核</span>
+              <span id="create-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
                 独立复核解答题、≥6 分题与存疑题；有分歧时提示教师裁定
               </span>
@@ -1132,7 +1131,7 @@ export function BatchesPage() {
         }
         widthClass="max-w-3xl"
         footer={
-          <>
+          <DialogActionBar error={quickFormError}>
             <Button variant="secondary" disabled={quickGradeMutation.isPending} onClick={closeQuickDialog}>
               取消
             </Button>
@@ -1145,7 +1144,7 @@ export function BatchesPage() {
             >
               立即整卷批改（{quickFiles.length} 页）
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
         <form
@@ -1158,7 +1157,6 @@ export function BatchesPage() {
           }}
           className="space-y-4"
         >
-          <FormError>{quickFormError}</FormError>
           {quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}
@@ -1218,13 +1216,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗 2400px 高清原图直批"
+              aria-labelledby="quick-high-res-label"
               checked={quickHighRes}
               onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">高清读图（2400px）</span>
+              <span id="quick-high-res-label" className="font-medium">高清读图（2400px）</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
                 每窗 4 页，复杂笔迹与几何图更清晰
               </span>
@@ -1233,13 +1231,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗先独立求解定锚（Solve-Before-Grade）"
+              aria-labelledby="quick-solve-label"
               checked={quickSolveBeforeGrade}
               onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">先独立求解，再统一评分</span>
+              <span id="quick-solve-label" className="font-medium">先独立求解，再统一评分</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
                 无参考答案时生成共享标准与采分点，减少学生错解误导
               </span>
@@ -1248,13 +1246,13 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗智能挑刺复核（Adversarial Re-Check）"
+              aria-labelledby="quick-recheck-label"
               checked={quickRecheckMode === 'smart'}
               onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">高分题与存疑题自动复核</span>
+              <span id="quick-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
                 独立找茬并标出分歧，供教师一键裁定
               </span>
