@@ -41,6 +41,7 @@ import {
   Card,
   EmptyState,
   Field,
+  FormError,
   Input,
   ModalDialog,
   Select,
@@ -48,6 +49,8 @@ import {
 } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton } from '@/components/ui/controls';
+import { IconButton } from '@/components/ui/icon-button';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useToast } from '@/app/providers';
 
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
@@ -57,6 +60,7 @@ export function BatchesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
   const refFileInputRef = useRef<HTMLInputElement>(null);
   const quickInputRef = useRef<HTMLInputElement>(null);
 
@@ -64,6 +68,9 @@ export function BatchesPage() {
   const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createTitleError, setCreateTitleError] = useState<string>();
+  const [createFormError, setCreateFormError] = useState<string>();
+  const [quickFormError, setQuickFormError] = useState<string>();
 
   // 1 步快速整卷直批状态
   const [quickDragOver, setQuickDragOver] = useState(false);
@@ -112,6 +119,8 @@ export function BatchesPage() {
   });
 
   const me = meQuery.data;
+  const showSetupBanner =
+    Boolean(me) && !setupBannerDismissed && providersQuery.isSuccess && (providersQuery.data?.length ?? 0) === 0;
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -215,6 +224,7 @@ export function BatchesPage() {
     setQuickInstructions('');
     setQuickCreatedBatchId(null);
     quickCreatedStrategyRef.current = null;
+    setQuickFormError(undefined);
     setQuickOpen(true);
   };
 
@@ -357,7 +367,7 @@ export function BatchesPage() {
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setQuickFormError((err as Error).message),
   });
 
   const createMutation = useMutation({
@@ -394,8 +404,33 @@ export function BatchesPage() {
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCreateFormError((err as Error).message),
   });
+
+  const resetCreateOverrides = () => {
+    setPromptTemplateOverride(null);
+    setHighResOverride(null);
+    setSolveBeforeGradeOverride(null);
+    setRecheckModeOverride(null);
+  };
+  const closeCreateDialog = () => {
+    if (createMutation.isPending) return;
+    setCreateOpen(false);
+    resetCreateOverrides();
+    setCreateTitleError(undefined);
+    setCreateFormError(undefined);
+  };
+  const closeQuickDialog = () => {
+    if (quickGradeMutation.isPending) return;
+    setQuickOpen(false);
+    setQuickFiles([]);
+    setQuickInstructions('');
+    setQuickSolveOverride(null);
+    setQuickRecheckOverride(null);
+    setQuickCreatedBatchId(null);
+    setQuickFormError(undefined);
+    quickCreatedStrategyRef.current = null;
+  };
 
   const filtered = useMemo(() => {
     const list = batchesQuery.data ?? [];
@@ -490,6 +525,27 @@ export function BatchesPage() {
 
       {/* 任务卡片网格 */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
+        {showSetupBanner && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Sparkles className="h-4 w-4 shrink-0" />
+              <span>尚未配置 AI 模型接口。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
+                去配置模型
+              </Button>
+              <IconButton
+                aria-label="暂时关闭模型配置引导"
+                tooltip="暂时关闭"
+                onClick={dismissSetupBanner}
+                className="text-[var(--verdict-review)] hover:bg-black/5"
+              >
+                <X className="h-3.5 w-3.5" />
+              </IconButton>
+            </div>
+          </div>
+        )}
         {/* 1 步快速整卷批改直达条（drag depth 计数防子元素闪烁） */}
         <div
           onDragEnter={(e) => {
@@ -818,39 +874,58 @@ export function BatchesPage() {
       {/* 新建任务弹窗：同时支持 关联结构化试卷 / 临时参考答案附件或文本 / 空白自由批改 */}
       <ModalDialog
         open={createOpen}
+        preventClose={createMutation.isPending}
         onOpenChange={(open) => {
-          setCreateOpen(open);
-          if (!open) {
-            setPromptTemplateOverride(null);
-            setHighResOverride(null);
-            setSolveBeforeGradeOverride(null);
-            setRecheckModeOverride(null);
-          }
+          if (open) setCreateOpen(true);
+          else closeCreateDialog();
         }}
         title="新建阅卷任务"
         description="可选关联结构化试卷或临时上传参考答案；也可以全部留空，直接上传学生作业让模型自解并批改。"
         widthClass="max-w-2xl"
+        footer={
+          <>
+            <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="create-batch-form"
+              variant="primary"
+              loading={createMutation.isPending}
+            >
+              创建并进入阅卷
+            </Button>
+          </>
+        }
       >
         <form
+          id="create-batch-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (!title.trim()) {
-              push('请填写任务标题', 'error');
+              setCreateTitleError('请填写任务标题');
+              setCreateFormError(undefined);
+              window.setTimeout(() => document.getElementById('create-batch-title')?.focus(), 0);
               return;
             }
+            setCreateTitleError(undefined);
+            setCreateFormError(undefined);
             createMutation.mutate();
           }}
           className="space-y-4"
         >
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">任务标题 *</label>
+          <FormError>{createFormError}</FormError>
+          <Field id="create-batch-title" label="任务标题" required error={createTitleError}>
             <Input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (createTitleError) setCreateTitleError(undefined);
+              }}
               placeholder="例如：八年级 3 班数学期中测验"
               autoFocus
             />
-          </div>
+          </Field>
 
           <div className="grid grid-cols-2 gap-3">
             <Field label="归属班级（可选）">
@@ -1038,24 +1113,6 @@ export function BatchesPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setCreateOpen(false);
-                setPromptTemplateOverride(null);
-                setHighResOverride(null);
-                setSolveBeforeGradeOverride(null);
-                setRecheckModeOverride(null);
-              }}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="primary" loading={createMutation.isPending}>
-              创建并进入阅卷
-            </Button>
-          </div>
         </form>
       </ModalDialog>
 
@@ -1064,15 +1121,8 @@ export function BatchesPage() {
         open={quickOpen}
         preventClose={quickGradeMutation.isPending}
         onOpenChange={(open) => {
-          if (!open && !quickGradeMutation.isPending) {
-            setQuickFiles([]);
-            setQuickInstructions('');
-            setQuickSolveOverride(null);
-            setQuickRecheckOverride(null);
-            setQuickCreatedBatchId(null);
-            quickCreatedStrategyRef.current = null;
-          }
-          setQuickOpen(open);
+          if (open) setQuickOpen(true);
+          else closeQuickDialog();
         }}
         title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
         description={
@@ -1081,15 +1131,34 @@ export function BatchesPage() {
             : '全部页面将作为一个整体送入 Pi Agent（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
         }
         widthClass="max-w-3xl"
+        footer={
+          <>
+            <Button variant="secondary" disabled={quickGradeMutation.isPending} onClick={closeQuickDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="quick-grade-form"
+              variant="brand"
+              loading={quickGradeMutation.isPending}
+              disabled={quickFiles.length === 0}
+            >
+              立即整卷批改（{quickFiles.length} 页）
+            </Button>
+          </>
+        }
       >
         <form
+          id="quick-grade-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (!quickFiles.length) return;
+            setQuickFormError(undefined);
             quickGradeMutation.mutate();
           }}
           className="space-y-4"
         >
+          <FormError>{quickFormError}</FormError>
           {quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}
@@ -1201,27 +1270,6 @@ export function BatchesPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={quickGradeMutation.isPending}
-              onClick={() => {
-                setQuickOpen(false);
-                setQuickFiles([]);
-                setQuickInstructions('');
-                setQuickSolveOverride(null);
-                setQuickRecheckOverride(null);
-                setQuickCreatedBatchId(null);
-                quickCreatedStrategyRef.current = null;
-              }}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="brand" loading={quickGradeMutation.isPending}>
-              立即整卷批改（{quickFiles.length} 页）
-            </Button>
-          </div>
         </form>
       </ModalDialog>
     </div>

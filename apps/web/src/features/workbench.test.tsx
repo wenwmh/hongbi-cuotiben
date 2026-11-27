@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { RouterProvider, MemoryRouter } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
@@ -222,6 +222,40 @@ describe('v3 极简工作台端到端交互测试', () => {
     await waitFor(() => {
       expect(mockApi.regradeResult).toHaveBeenCalledWith('r1');
     });
+  });
+
+  it('新建任务：固定 Footer 提交、空标题聚焦行内错误，服务端失败保留弹窗与输入', async () => {
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    mockApi.createBatch.mockRejectedValue(new ApiError(500, '服务端暂时不可用'));
+    renderAt('/batches');
+
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: '创建并进入阅卷' });
+    expect(submit).toHaveAttribute('form', 'create-batch-form');
+    expect(dialog.querySelector('form#create-batch-form')).not.toBeNull();
+
+    fireEvent.click(submit);
+    expect(await within(dialog).findByText('请填写任务标题')).toBeInTheDocument();
+    expect(mockApi.createBatch).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('create-batch-title')));
+
+    fireEvent.change(screen.getByLabelText(/任务标题/), { target: { value: '八年级数学周测' } });
+    fireEvent.click(submit);
+    expect(await within(dialog).findByText('服务端暂时不可用')).toBeInTheDocument();
+    expect(screen.getByLabelText(/任务标题/)).toHaveValue('八年级数学周测');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+  });
+
+  it('阅卷快捷键在 Radix 菜单打开时绝不后台改分', async () => {
+    renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+    const exportButton = screen.getByRole('button', { name: /批注 PDF/ });
+    fireEvent.keyDown(exportButton, { key: 'Enter' });
+    expect(await screen.findByRole('menu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'c' });
+    expect(mockApi.patchResult).not.toHaveBeenCalled();
   });
 
   it('双栏核对台：跨批次 URL 不匹配时明确阻断显示，不渲染错误上下文', async () => {
