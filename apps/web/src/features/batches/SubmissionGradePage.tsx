@@ -54,6 +54,7 @@ import {
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { PageViewer } from '@/components/PageViewer';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -1870,9 +1871,6 @@ export function SubmissionGradePage() {
       // 跨批次不匹配或加载失败渲染错误页时彻底禁用全局快捷键，绝不可改判不可见答卷
       if (batchMismatch || subQuery.isError || !submission) return;
       if (
-        e.defaultPrevented ||
-        e.repeat ||
-        e.isComposing ||
         regradeTarget ||
         splitTarget ||
         mergeTarget ||
@@ -1880,14 +1878,10 @@ export function SubmissionGradePage() {
         deleteTarget ||
         promoteOpen ||
         calibrateItem ||
-        document.querySelector('[role="dialog"]')
+        shouldIgnoreGlobalShortcut(e)
       ) {
         return;
       }
-      const inInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement;
 
       if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && filteredResults.length) {
         e.preventDefault();
@@ -1904,7 +1898,7 @@ export function SubmissionGradePage() {
         return;
       }
 
-      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
@@ -1921,7 +1915,7 @@ export function SubmissionGradePage() {
       const selected = filteredResults.find((r) => r.id === selectedResultId);
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
-      if (lower === 'c' || lower === 'w') {
+      if ((lower === 'c' || lower === 'w') && !quickShortcutPatchMutation.isPending) {
         e.preventDefault();
         quickShortcutPatchMutation.mutate({
           resultId: selected.id,

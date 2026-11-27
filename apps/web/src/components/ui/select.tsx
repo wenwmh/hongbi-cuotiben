@@ -81,7 +81,7 @@ export function RadixSelect({
           position="popper"
           sideOffset={5}
           className={cn(
-            'tiji-pop-in z-[70] max-h-80 min-w-[var(--radix-select-trigger-width)] max-w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)]',
+            'tiji-pop-in z-[70] max-h-80 min-w-[var(--radix-select-trigger-width)] max-w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] [--tiji-pop-origin:var(--radix-select-content-transform-origin)]',
             contentClassName,
           )}
         >

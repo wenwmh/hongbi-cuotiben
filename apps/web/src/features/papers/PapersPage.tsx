@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -261,13 +261,14 @@ export function PapersPage() {
                 return (
                   <Card
                     key={p.id}
-                    onClick={() => navigate(`/papers/${p.id}`)}
-                    className="group flex cursor-pointer flex-col justify-between p-5 transition-all hover:border-[var(--border-strong)] hover:shadow-xs"
+                    className="group relative flex flex-col justify-between p-5 transition-[border-color,box-shadow] hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h2 className="font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                          {p.title}
+                          <Link to={`/papers/${p.id}`} className="after:absolute after:inset-0">
+                            {p.title}
+                          </Link>
                         </h2>
                         <Badge tone={meta.tone} pulse={meta.pulse}>
                           {meta.label}
@@ -290,8 +291,7 @@ export function PapersPage() {
                     </div>
 
                     <div
-                      className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
-                      onClick={(e) => e.stopPropagation()}
+                      className="relative z-10 mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
                     >
                       <span className="inline-flex items-center gap-1 font-mono-data">
                         <Clock className="h-3 w-3" />
@@ -325,6 +325,7 @@ export function PapersPage() {
                             size="sm"
                             variant="ghost"
                             className="text-[var(--verdict-wrong)]"
+                            aria-label={`删除试卷 ${p.title}`}
                             onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />

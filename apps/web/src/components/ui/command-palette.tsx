@@ -12,6 +12,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { hasBlockingShortcutOverlay, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 
 export function CommandPalette() {
   const navigate = useNavigate();
@@ -19,20 +20,15 @@ export function CommandPalette() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        // 已打开命令面板时允许关闭；其它模态/菜单上下文中不再叠开命令面板。
+        if (!commandPaletteOpen && hasBlockingShortcutOverlay()) return;
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
       }
-      if (
-        e.key === '?' &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !shouldIgnoreGlobalShortcut(e)) {
         e.preventDefault();
         setShortcutsHelpOpen(true);
       }

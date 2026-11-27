@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
   ZoomIn,
   ZoomOut,
@@ -46,8 +46,8 @@ export function PageViewer({
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [retrySeq, setRetrySeq] = useState(0);
 
-  // 切卷或切页时重置视图与重试状态
-  useEffect(() => {
+  // 切卷或切页必须在浏览器绘制前复位：不能让新页先沿用旧页的缩放、旋转和偏移闪现一帧。
+  useLayoutEffect(() => {
     setSmoothTransform(false);
     setScale(1);
     setRotation(0);
@@ -198,7 +198,7 @@ export function PageViewer({
       {/* 顶部细加载进度条：切页时不清空画面，保持平滑反馈 */}
       <div className="relative h-0.5 w-full bg-transparent">
         {imgStatus === 'loading' && (
-          <div className="h-full w-1/3 animate-pulse bg-[var(--brand)]" />
+          <div className="tiji-indeterminate h-full w-1/3 bg-[var(--brand)]" />
         )}
       </div>
 

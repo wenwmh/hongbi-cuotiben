@@ -247,7 +247,7 @@ export function FileThumbStrip({
         <div className="relative overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-2.5 py-1.5">
           {sortingAi && (
             <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--brand)]/25">
-              <div className="h-full w-1/3 animate-pulse bg-[var(--brand)]" />
+              <div className="tiji-indeterminate h-full w-1/3 bg-[var(--brand)]" />
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">

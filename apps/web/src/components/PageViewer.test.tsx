@@ -1,0 +1,51 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { TooltipProvider } from '@/components/ui/controls';
+import { PageViewer } from './PageViewer';
+
+function renderViewer() {
+  const onPageChange = vi.fn();
+  const view = render(
+    <TooltipProvider>
+      <PageViewer
+        documentKey="submission-1"
+        imageUrl="/page-1.png"
+        page={1}
+        totalPages={2}
+        onPageChange={onPageChange}
+      />
+    </TooltipProvider>,
+  );
+  return { ...view, onPageChange };
+}
+
+describe('PageViewer 切页首帧状态', () => {
+  it('新页面提交绘制前即重置缩放、旋转与偏移，不沿用上一页视图', () => {
+    const { rerender } = renderViewer();
+    const img = screen.getByAltText('原卷第 1 页');
+    fireEvent.load(img);
+    fireEvent.click(screen.getByRole('button', { name: '放大' }));
+    fireEvent.click(screen.getByRole('button', { name: '顺时针旋转 90°' }));
+    const transformed = img.parentElement!;
+    expect(transformed.style.transform).toContain('scale(1.18)');
+    expect(transformed.style.transform).toContain('rotate(90deg)');
+
+    rerender(
+      <TooltipProvider>
+        <PageViewer
+          documentKey="submission-1"
+          imageUrl="/page-2.png"
+          page={2}
+          totalPages={2}
+          onPageChange={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const nextImg = screen.getByAltText('原卷第 2 页');
+    expect(nextImg.parentElement!.style.transform).toBe(
+      'translate3d(0px, 0px, 0) scale(1) rotate(0deg)',
+    );
+    expect(nextImg.parentElement!.style.transition).toBe('none');
+  });
+});

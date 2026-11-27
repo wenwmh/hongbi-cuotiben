@@ -1013,14 +1013,13 @@ export function MistakesPage() {
               return (
                 <div
                   key={m.id}
-                  onClick={() => setSelectedMistakeId(m.id)}
-                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
                     active
                       ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
                       : 'border-transparent hover:bg-[var(--bg-subtle)]'
                   }`}
                 >
-                  <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
+                  <div className="pt-0.5">
                     <Checkbox
                       checked={checked}
                       aria-label={`选择错题 ${m.title}`}
@@ -1034,7 +1033,12 @@ export function MistakesPage() {
                       }
                     />
                   </div>
-                  <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelectedMistakeId(m.id)}
+                    className="min-w-0 flex-1 rounded-sm text-left cursor-pointer"
+                  >
                     <div className="flex items-center justify-between gap-1">
                       <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">{m.title}</p>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1047,7 +1051,7 @@ export function MistakesPage() {
                       {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
                       {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}
                     </p>
-                  </div>
+                  </button>
                 </div>
               );
             })
