@@ -286,7 +286,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'wrong', score: 0 });
   });
 
-  it('得分框内 Alt+↓ 切题后聚焦新题，随后 Enter 只保存新题分数', async () => {
+  it('双题键盘流：非输入态 Alt+↓ 保持盲改可用且首尾不留脏锁，下拉不误切题，得分框内禁 C/W 且 Alt+↓ 同步焦点保存新题', async () => {
     const second = {
       ...sampleSubmissionDetail.results[0],
       id: 'r2',
@@ -301,17 +301,54 @@ describe('v3 极简工作台端到端交互测试', () => {
       ...sampleSubmissionDetail,
       results: [sampleSubmissionDetail.results[0], second],
     });
-    mockApi.patchResult.mockResolvedValue({ ...second, score: 3 });
+    mockApi.patchResult
+      .mockResolvedValueOnce({ ...second, verdict: 'wrong', score: 0 })
+      .mockResolvedValueOnce({ ...second, verdict: 'partial', score: 3 });
+
     renderAt('/batches/b1/submissions/s1');
-    const scoreInput = await screen.findByLabelText('第 14 题得分');
-    fireEvent.keyDown(scoreInput, { key: 'ArrowDown', altKey: true });
+    const scoreInput14 = await screen.findByLabelText('第 14 题得分');
+    const scoreInput15 = screen.getByLabelText('第 15 题得分');
+
+    // (a) 首题边界（含得分框聚焦态按 Alt+↑）不残留脏锁；随后非输入态 Alt+↓ 切到第 15 题不抢焦点，W 盲改流正常工作
+    scoreInput14.focus();
+    fireEvent.keyDown(scoreInput14, { key: 'ArrowUp', altKey: true });
+    scoreInput14.blur();
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
     expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
-    const nextScoreInput = screen.getByLabelText('第 15 题得分');
-    await waitFor(() => expect(nextScoreInput).toHaveFocus());
-    fireEvent.change(nextScoreInput, { target: { value: '3' } });
-    fireEvent.keyDown(nextScoreInput, { key: 'Enter' });
-    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledWith('r2', { score: 3 }));
+    expect(scoreInput15).not.toHaveFocus();
+    fireEvent.keyDown(window, { key: 'w' });
+    await waitFor(() =>
+      expect(mockApi.patchResult).toHaveBeenCalledWith('r2', { verdict: 'wrong', score: 0 }),
+    );
     expect(mockApi.patchResult).toHaveBeenCalledTimes(1);
+
+    // 切回第 14 题：此前首题边界按 Alt+↑ 未残留脏锁，因此第 14 题得分框也不会被意外抢焦点
+    fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true });
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+    expect(scoreInput14).not.toHaveFocus();
+
+    // (c) 焦点在「错因标签」下拉触发器（role="combobox"）时按 Alt+↓ 交给下拉控件，不切到第 15 题
+    const errorTagSelect = screen.getAllByRole('combobox', { name: '错因标签' })[0];
+    errorTagSelect.focus();
+    fireEvent.keyDown(errorTagSelect, { key: 'ArrowDown', altKey: true });
+    expect(screen.getByAltText('原卷第 1 页')).toBeInTheDocument();
+    if (screen.queryByRole('listbox')) {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    }
+
+    // (b) 焦点在得分框内：单键 c/w 不触发改分；Alt+↓ 切到第 15 题并同步聚焦新题得分框，Enter 只保存 r2
+    scoreInput14.focus();
+    fireEvent.keyDown(scoreInput14, { key: 'c' });
+    fireEvent.keyDown(scoreInput14, { key: 'w' });
+    fireEvent.keyDown(scoreInput14, { key: 'ArrowDown', altKey: true });
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    await waitFor(() => expect(scoreInput15).toHaveFocus());
+    fireEvent.change(scoreInput15, { target: { value: '3' } });
+    fireEvent.keyDown(scoreInput15, { key: 'Enter' });
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledWith('r2', { score: 3 }));
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(2);
+    expect(mockApi.patchResult).not.toHaveBeenCalledWith('r1', expect.anything());
   });
 
   it('命令面板不会叠开在其它模态框上，且可用 Ctrl+K 自行关闭', async () => {

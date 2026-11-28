@@ -54,7 +54,11 @@ import {
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { isEditableShortcutTarget, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
+import {
+  isEditableShortcutTarget,
+  isTextEntryShortcutTarget,
+  shouldIgnoreGlobalShortcut,
+} from '@/lib/shortcuts';
 import { PageViewer } from '@/components/PageViewer';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -1754,6 +1758,7 @@ export function SubmissionGradePage() {
 
   // 切换答卷（路由仅变更 submissionId）时立即中止在途 PDF 请求、释放旧 Blob URL 并关闭抽屉，杜绝串显上一位学生的 PDF
   useEffect(() => {
+    keyboardFocusResultRef.current = null;
     closePdfPreview();
   }, [submissionId, closePdfPreview]);
 
@@ -1907,7 +1912,11 @@ export function SubmissionGradePage() {
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
-          keyboardFocusResultRef.current = next.id;
+          // 仅在文本输入态且真正切到另一题时，才把焦点同步到新题得分框：
+          // 非输入态盲改流（Alt+↓ 后直接按 C/W/[ ]）不被强行塞进输入框打断，
+          // 首题按 Alt+↑ 或末题按 Alt+↓ 也不残留脏焦点锁。
+          keyboardFocusResultRef.current =
+            next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
           setSelectedResultId(next.id);
           setPage(next.page || 1);
         }
