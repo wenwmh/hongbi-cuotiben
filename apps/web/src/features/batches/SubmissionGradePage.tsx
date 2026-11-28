@@ -886,6 +886,7 @@ function QuestionResultCard({
                 }
               }}
               aria-label={`第 ${item.questionNo} 题得分`}
+              data-score-input
               className="h-7 w-16 text-right font-mono-data text-xs font-semibold"
             />
             <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
@@ -1533,6 +1534,7 @@ export function SubmissionGradePage() {
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState<ResultFilter>('all');
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
+  const keyboardFocusResultRef = useRef<string | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
     resultId: string;
     questionNo: string;
@@ -1724,6 +1726,19 @@ export function SubmissionGradePage() {
     }
   }, [selectedResultId, prefersReducedMotion]);
 
+  // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
+  useEffect(() => {
+    const targetId = keyboardFocusResultRef.current;
+    if (!targetId) return;
+    if (!selectedResultId || targetId !== selectedResultId) {
+      if (selectedResultId) keyboardFocusResultRef.current = null;
+      return;
+    }
+    keyboardFocusResultRef.current = null;
+    const card = cardRefs.current.get(targetId);
+    card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus();
+  }, [selectedResultId]);
+
   const closePdfPreview = useCallback(() => {
     pdfReqIdRef.current += 1;
     pdfAbortRef.current?.abort();
@@ -1892,6 +1907,7 @@ export function SubmissionGradePage() {
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
+          keyboardFocusResultRef.current = next.id;
           setSelectedResultId(next.id);
           setPage(next.page || 1);
         }

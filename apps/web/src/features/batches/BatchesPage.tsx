@@ -68,6 +68,7 @@ export function BatchesPage() {
   const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const createBatchPendingRef = useRef(false);
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createFormError, setCreateFormError] = useState<string>();
   const [quickFormError, setQuickFormError] = useState<string>();
@@ -369,8 +370,10 @@ export function BatchesPage() {
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
     onError: (err) => setQuickFormError((err as Error).message),
+    onSettled: () => {
+      quickGradePendingRef.current = false;
+    },
   });
-  quickGradePendingRef.current = quickGradeMutation.isPending;
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -407,6 +410,9 @@ export function BatchesPage() {
       navigate(`/batches/${created.id}`);
     },
     onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => {
+      createBatchPendingRef.current = false;
+    },
   });
 
   const resetCreateOverrides = () => {
@@ -416,14 +422,14 @@ export function BatchesPage() {
     setRecheckModeOverride(null);
   };
   const closeCreateDialog = () => {
-    if (createMutation.isPending) return;
+    if (createBatchPendingRef.current) return;
     setCreateOpen(false);
     resetCreateOverrides();
     setCreateTitleError(undefined);
     setCreateFormError(undefined);
   };
   const closeQuickDialog = () => {
-    if (quickGradeMutation.isPending) return;
+    if (quickGradePendingRef.current) return;
     setQuickOpen(false);
     setQuickFiles([]);
     setQuickInstructions('');
@@ -904,7 +910,7 @@ export function BatchesPage() {
           id="create-batch-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (createMutation.isPending) return;
+            if (createBatchPendingRef.current) return;
             if (!title.trim()) {
               setCreateTitleError('请填写任务标题');
               setCreateFormError(undefined);
@@ -913,6 +919,7 @@ export function BatchesPage() {
             }
             setCreateTitleError(undefined);
             setCreateFormError(undefined);
+            createBatchPendingRef.current = true;
             createMutation.mutate();
           }}
           className="space-y-4"
@@ -1154,8 +1161,9 @@ export function BatchesPage() {
           id="quick-grade-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (quickGradeMutation.isPending || !quickFiles.length) return;
+            if (quickGradePendingRef.current || !quickFiles.length) return;
             setQuickFormError(undefined);
+            quickGradePendingRef.current = true;
             quickGradeMutation.mutate();
           }}
           className="space-y-4"

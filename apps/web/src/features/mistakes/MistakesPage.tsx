@@ -1044,7 +1044,7 @@ export function MistakesPage() {
                         e.stopPropagation();
                         setSelectedMistakeId(m.id);
                       }}
-                      className="min-w-0 flex-1 rounded-sm text-left cursor-pointer focus-visible:outline-none"
+                      className="min-w-0 flex-1 rounded-sm text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35"
                     >
                       <span className="flex items-center justify-between gap-1">
                         <span id={titleId} className="truncate text-xs font-semibold text-[var(--ink-primary)]">
@@ -1055,7 +1055,7 @@ export function MistakesPage() {
                           {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
                         </span>
                       </span>
-                      <span className="mt-1 line-clamp-2 block text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</span>
+                      <span className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</span>
                       <span className="mt-1 block font-mono-data text-[10px] text-[var(--ink-muted)]">
                         {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
                         {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}

@@ -143,11 +143,13 @@ export function PapersPage() {
       navigate(`/papers/${created.id}`);
     },
     onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => {
+      createPaperPendingRef.current = false;
+    },
   });
-  createPaperPendingRef.current = createMutation.isPending;
 
   const closeCreateDialog = () => {
-    if (createMutation.isPending) return;
+    if (createPaperPendingRef.current) return;
     setCreateOpen(false);
     setCreateTitleError(undefined);
     setCreateSourceError(undefined);
@@ -497,7 +499,7 @@ export function PapersPage() {
           id="create-paper-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (createMutation.isPending) return;
+            if (createPaperPendingRef.current) return;
             const titleError = title.trim() ? undefined : '请填写试卷名称';
             const sourceError = sourceFiles.length ? undefined : '请上传至少 1 份空白试卷 PDF 或图片';
             setCreateTitleError(titleError);
@@ -509,6 +511,8 @@ export function PapersPage() {
               }, 0);
               return;
             }
+            // 同步锁定：同一帧内的第二次 requestSubmit / paste 也不能穿透。
+            createPaperPendingRef.current = true;
             createMutation.mutate();
           }}
           className="space-y-4"

@@ -655,10 +655,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       },
     });
     const form = dialog.querySelector('form#create-paper-form')!;
+    // 不等待按钮重绘：同一帧连续两次 submit 必须被同步锁拦截。
     fireEvent.submit(form);
-    await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
-    expect(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' })).toBeDisabled();
-
     fireEvent.submit(form);
     const beforePasteHtml = dialog.innerHTML;
     const pasteFile = new File([new Uint8Array([137, 80, 78, 71])], 'page-2.png', { type: 'image/png' });
@@ -667,8 +665,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       value: { items: [{ kind: 'file', getAsFile: () => pasteFile }] },
     });
     window.dispatchEvent(pasteEvent);
-    expect(mockApi.createPaper).toHaveBeenCalledTimes(1);
     expect(dialog.innerHTML).toBe(beforePasteHtml);
+    await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' })).toBeDisabled();
     expect(within(dialog).queryByText(/已从剪贴板追加/)).toBeNull();
 
     rejectCreate(new Error('测试中止'));

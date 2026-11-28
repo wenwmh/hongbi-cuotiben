@@ -249,6 +249,28 @@ describe('v3 极简工作台端到端交互测试', () => {
     expect(screen.getByRole('dialog')).toBe(dialog);
   });
 
+  it('新建任务在同一帧连续 submit 也只创建一个批次', async () => {
+    let rejectCreate!: (reason?: unknown) => void;
+    mockApi.createBatch.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    renderAt('/batches');
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/任务标题/), { target: { value: '同帧防重复任务' } });
+    const form = dialog.querySelector('form#create-batch-form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    rejectCreate(new Error('测试中止'));
+    expect(await within(dialog).findByText('测试中止')).toBeInTheDocument();
+  });
+
   it('阅卷快捷键在 Radix 菜单打开时绝不后台改分', async () => {
     renderAt('/batches/b1/submissions/s1');
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
@@ -264,7 +286,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'wrong', score: 0 });
   });
 
-  it('得分输入框内 Alt+↓ 仍可切到下一题并联动原卷页码', async () => {
+  it('得分框内 Alt+↓ 切题后聚焦新题，随后 Enter 只保存新题分数', async () => {
     const second = {
       ...sampleSubmissionDetail.results[0],
       id: 'r2',
@@ -279,11 +301,17 @@ describe('v3 极简工作台端到端交互测试', () => {
       ...sampleSubmissionDetail,
       results: [sampleSubmissionDetail.results[0], second],
     });
+    mockApi.patchResult.mockResolvedValue({ ...second, score: 3 });
     renderAt('/batches/b1/submissions/s1');
     const scoreInput = await screen.findByLabelText('第 14 题得分');
     fireEvent.keyDown(scoreInput, { key: 'ArrowDown', altKey: true });
     expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
-    expect(screen.getByLabelText('第 15 题得分')).toBeInTheDocument();
+    const nextScoreInput = screen.getByLabelText('第 15 题得分');
+    await waitFor(() => expect(nextScoreInput).toHaveFocus());
+    fireEvent.change(nextScoreInput, { target: { value: '3' } });
+    fireEvent.keyDown(nextScoreInput, { key: 'Enter' });
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledWith('r2', { score: 3 }));
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(1);
   });
 
   it('命令面板不会叠开在其它模态框上，且可用 Ctrl+K 自行关闭', async () => {
@@ -405,7 +433,9 @@ describe('v3 极简工作台端到端交互测试', () => {
     const m1Button = within(items[0]).getByRole('button', { name: '二次根式易错题' });
     expect(m1Button).toHaveAttribute('aria-current', 'true');
     expect(m1Button).not.toHaveAttribute('aria-pressed');
+    expect(m1Button).toHaveClass('focus-visible:ring-2');
     expect(m1Button.querySelector('div, p')).toBeNull();
+    expect(m1Button.querySelector('.line-clamp-2')).not.toHaveClass('block');
     // 直接点击 li 的 padding/空白区域也应选中，而不是只有文字按钮可点。
     fireEvent.click(items[1]);
     expect(await screen.findByRole('heading', { name: '另一道错题' })).toBeInTheDocument();

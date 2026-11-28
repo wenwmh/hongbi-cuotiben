@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PromptScope, Provider, User } from '@hongbi/schema';
 import { newUser } from '@hongbi/schema';
@@ -205,6 +205,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   });
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
+  const saveProviderPendingRef = useRef(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -358,10 +359,13 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       push(editingProvider ? 'AI 接口配置已更新' : '已新增 AI 接口', 'success');
     },
     onError: (err) => setProviderFormError((err as Error).message),
+    onSettled: () => {
+      saveProviderPendingRef.current = false;
+    },
   });
 
   const closeProviderDialog = () => {
-    if (saveProviderMutation.isPending) return;
+    if (saveProviderPendingRef.current) return;
     setProviderModalOpen(false);
     setProviderFieldErrors({});
     setProviderFormError(undefined);
@@ -1185,7 +1189,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           id="provider-settings-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (saveProviderMutation.isPending) return;
+            if (saveProviderPendingRef.current) return;
             const errors: typeof providerFieldErrors = {};
             if (!form.name.trim()) errors.name = '请填写接口显示名称';
             if (!form.baseUrl.trim()) errors.baseUrl = '请填写 Base URL';
@@ -1204,6 +1208,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               window.setTimeout(() => document.getElementById(ids[firstField])?.focus(), 0);
               return;
             }
+            saveProviderPendingRef.current = true;
             saveProviderMutation.mutate();
           }}
           className="space-y-3"
