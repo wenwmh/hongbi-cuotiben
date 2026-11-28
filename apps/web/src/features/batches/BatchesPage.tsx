@@ -87,6 +87,7 @@ export function BatchesPage() {
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
+  const quickGradePendingRef = useRef(false);
   const quickCreatedStrategyRef = useRef<{
     promptTemplateId: string | null | undefined;
     highRes: boolean;
@@ -231,7 +232,7 @@ export function BatchesPage() {
   // 支持在阅卷台或快速直批弹窗中直接 Ctrl/⌘+V 粘贴截图作为试卷页
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (createOpen) return;
+      if (createOpen || quickGradePendingRef.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
@@ -369,6 +370,7 @@ export function BatchesPage() {
     },
     onError: (err) => setQuickFormError((err as Error).message),
   });
+  quickGradePendingRef.current = quickGradeMutation.isPending;
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -902,6 +904,7 @@ export function BatchesPage() {
           id="create-batch-form"
           onSubmit={(e) => {
             e.preventDefault();
+            if (createMutation.isPending) return;
             if (!title.trim()) {
               setCreateTitleError('请填写任务标题');
               setCreateFormError(undefined);
@@ -1151,7 +1154,7 @@ export function BatchesPage() {
           id="quick-grade-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!quickFiles.length) return;
+            if (quickGradeMutation.isPending || !quickFiles.length) return;
             setQuickFormError(undefined);
             quickGradeMutation.mutate();
           }}

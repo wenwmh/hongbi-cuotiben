@@ -42,7 +42,6 @@ describe('PageViewer 切页首帧状态', () => {
     pointer('pointerdown', 100, 100);
     expect(stage.className).toContain('cursor-grabbing');
     pointer('pointermove', 112, 118);
-    pointer('pointerup', 112, 118);
     expect(transformed.style.transform).toContain('translate3d(12px, 18px');
 
     rerender(
@@ -58,10 +57,15 @@ describe('PageViewer 切页首帧状态', () => {
     );
 
     const nextImg = screen.getByAltText('原卷第 2 页');
-    expect(nextImg.parentElement!.style.transform).toBe(
-      'translate3d(0px, 0px, 0) scale(1) rotate(0deg)',
-    );
+    const resetTransform = 'translate3d(0px, 0px, 0) scale(1) rotate(0deg)';
+    expect(nextImg.parentElement!.style.transform).toBe(resetTransform);
     expect(nextImg.parentElement!.style.transition).toBe('none');
+    expect(stage.className).not.toContain('cursor-grabbing');
+    // 模拟仍按住指针切页：旧 dragOrigin 已失效，后续移动不得把旧偏移写回新页。
+    pointer('pointermove', 120, 124);
+    expect(nextImg.parentElement!.style.transform).toBe(resetTransform);
+    const progress = document.querySelector('.tiji-indeterminate');
+    expect(progress?.parentElement?.className).toContain('overflow-hidden');
   });
 
   it('复位必须发生在 layout 阶段；防止回退为绘制后的 passive effect', () => {

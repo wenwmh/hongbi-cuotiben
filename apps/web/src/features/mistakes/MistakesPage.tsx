@@ -1007,54 +1007,64 @@ export function MistakesPage() {
           ) : renderedList.length === 0 ? (
             <p className="p-6 text-center text-xs text-[var(--ink-muted)]">暂无符合条件的错题。</p>
           ) : (
-            renderedList.map((m) => {
-              const active = m.id === selected?.id;
-              const checked = checkedIds.has(m.id);
-              return (
-                <div
-                  key={m.id}
-                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
-                    active
-                      ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
-                      : 'border-transparent hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  <div className="pt-0.5">
-                    <Checkbox
-                      checked={checked}
-                      aria-label={`选择错题 ${m.title}`}
-                      onCheckedChange={(v) =>
-                        setCheckedIds((prev) => {
-                          const next = new Set(prev);
-                          if (v) next.add(m.id);
-                          else next.delete(m.id);
-                          return next;
-                        })
-                      }
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    aria-pressed={active}
+            <ul aria-label="错题列表" className="space-y-1">
+              {renderedList.map((m) => {
+                const active = m.id === selected?.id;
+                const checked = checkedIds.has(m.id);
+                const titleId = `mistake-title-${m.id}`;
+                return (
+                  <li
+                    key={m.id}
                     onClick={() => setSelectedMistakeId(m.id)}
-                    className="min-w-0 flex-1 rounded-sm text-left cursor-pointer"
+                    className={`flex items-start gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors cursor-pointer focus-within:border-[var(--brand)] ${
+                      active
+                        ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
+                        : 'border-transparent hover:bg-[var(--bg-subtle)]'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">{m.title}</p>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {m.mastered && <Badge tone="correct">已掌握</Badge>}
-                        {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
-                      </div>
+                    <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
+                      <Checkbox
+                        checked={checked}
+                        aria-label={`选择错题 ${m.title}`}
+                        onCheckedChange={(v) =>
+                          setCheckedIds((prev) => {
+                            const next = new Set(prev);
+                            if (v) next.add(m.id);
+                            else next.delete(m.id);
+                            return next;
+                          })
+                        }
+                      />
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</p>
-                    <p className="mt-1 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                      {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
-                      {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}
-                    </p>
-                  </button>
-                </div>
-              );
-            })
+                    <button
+                      type="button"
+                      aria-current={active ? 'true' : undefined}
+                      aria-labelledby={titleId}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedMistakeId(m.id);
+                      }}
+                      className="min-w-0 flex-1 rounded-sm text-left cursor-pointer focus-visible:outline-none"
+                    >
+                      <span className="flex items-center justify-between gap-1">
+                        <span id={titleId} className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                          {m.title}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1">
+                          {m.mastered && <Badge tone="correct">已掌握</Badge>}
+                          {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
+                        </span>
+                      </span>
+                      <span className="mt-1 line-clamp-2 block text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</span>
+                      <span className="mt-1 block font-mono-data text-[10px] text-[var(--ink-muted)]">
+                        {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
+                        {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
 

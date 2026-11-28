@@ -206,7 +206,9 @@
   transform-origin: var(--tiji-pop-origin, center);
 }
 
-.tiji-pop-in[data-state='open'] {
+.tiji-pop-in[data-state='open'],
+.tiji-pop-in[data-state='delayed-open'],
+.tiji-pop-in[data-state='instant-open'] {
   animation: tiji-pop-in var(--duration-fast) var(--ease-editorial);
 }
 

@@ -5,10 +5,14 @@ import {
   shouldIgnoreGlobalShortcut,
 } from './shortcuts';
 
-function dispatchResult(target: Element, init: KeyboardEventInit = {}): boolean {
+function dispatchResult(
+  target: Element,
+  init: KeyboardEventInit = {},
+  options?: { allowTextEntry?: boolean },
+): boolean {
   let ignored = false;
   target.addEventListener('keydown', (event) => {
-    ignored = shouldIgnoreGlobalShortcut(event as KeyboardEvent);
+    ignored = shouldIgnoreGlobalShortcut(event as KeyboardEvent, options);
   });
   target.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, ...init }));
   return ignored;
@@ -34,6 +38,8 @@ describe('统一工作台快捷键上下文守卫', () => {
     expect(dispatchResult(document.querySelector('#nested')!)).toBe(true);
     expect(dispatchResult(document.querySelector('#select')!)).toBe(true);
     expect(dispatchResult(document.querySelector('#plain')!)).toBe(false);
+    expect(dispatchResult(document.querySelector('#text')!, { altKey: true }, { allowTextEntry: true })).toBe(false);
+    expect(dispatchResult(document.querySelector('#select')!, { altKey: true }, { allowTextEntry: true })).toBe(true);
   });
 
   it('Dialog、AlertDialog、Menu、Listbox 任一存在时阻止后台改分快捷键', () => {

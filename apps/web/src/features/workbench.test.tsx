@@ -264,6 +264,65 @@ describe('v3 极简工作台端到端交互测试', () => {
     expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'wrong', score: 0 });
   });
 
+  it('得分输入框内 Alt+↓ 仍可切到下一题并联动原卷页码', async () => {
+    const second = {
+      ...sampleSubmissionDetail.results[0],
+      id: 'r2',
+      questionNo: '15',
+      page: 2,
+      pages: [2],
+      status: 'ok' as const,
+      verdict: 'correct' as const,
+      score: 6,
+    };
+    mockApi.getSubmission.mockResolvedValue({
+      ...sampleSubmissionDetail,
+      results: [sampleSubmissionDetail.results[0], second],
+    });
+    renderAt('/batches/b1/submissions/s1');
+    const scoreInput = await screen.findByLabelText('第 14 题得分');
+    fireEvent.keyDown(scoreInput, { key: 'ArrowDown', altKey: true });
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    expect(screen.getByLabelText('第 15 题得分')).toBeInTheDocument();
+  });
+
+  it('命令面板不会叠开在其它模态框上，且可用 Ctrl+K 自行关闭', async () => {
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    renderAt('/batches');
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByPlaceholderText(/输入页面或命令/)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
+  });
+
+  it('手动折叠与展开侧边栏后焦点落到新按钮，折叠态保留快捷键入口', async () => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    try {
+      mockApi.listBatches.mockResolvedValue([]);
+      mockApi.listClasses.mockResolvedValue([]);
+      renderAt('/batches');
+      const collapse = await screen.findByRole('button', { name: '折叠侧边栏' });
+      fireEvent.click(collapse);
+      const expand = await screen.findByRole('button', { name: '展开侧边栏' });
+      await waitFor(() => expect(expand).toHaveFocus());
+      expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
+      fireEvent.click(expand);
+      const collapseAgain = await screen.findByRole('button', { name: '折叠侧边栏' });
+      await waitFor(() => expect(collapseAgain).toHaveFocus());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth });
+    }
+  });
+
   it('双栏核对台：跨批次 URL 不匹配时明确阻断显示，不渲染错误上下文', async () => {
     mockApi.getSubmission.mockResolvedValueOnce({
       ...sampleSubmissionDetail,
@@ -330,7 +389,8 @@ describe('v3 极简工作台端到端交互测试', () => {
       createdAt: '2026-04-01T00:00:00Z',
       updatedAt: '2026-04-01T00:00:00Z',
     };
-    mockApi.listMistakes.mockResolvedValue([m1]);
+    const m2 = { ...m1, id: 'm2', title: '另一道错题', stemLatex: '$x + 1$' };
+    mockApi.listMistakes.mockResolvedValue([m1, m2]);
     mockApi.updateMistake.mockResolvedValue({ ...m1, favorite: true });
     mockApi.indexMistake.mockResolvedValueOnce({
       mistake: m1,
@@ -338,6 +398,18 @@ describe('v3 极简工作台端到端交互测试', () => {
     });
 
     renderAt('/mistakes');
+    expect(await screen.findByRole('heading', { name: '二次根式易错题' })).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: '错题列表' });
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    const m1Button = within(items[0]).getByRole('button', { name: '二次根式易错题' });
+    expect(m1Button).toHaveAttribute('aria-current', 'true');
+    expect(m1Button).not.toHaveAttribute('aria-pressed');
+    expect(m1Button.querySelector('div, p')).toBeNull();
+    // 直接点击 li 的 padding/空白区域也应选中，而不是只有文字按钮可点。
+    fireEvent.click(items[1]);
+    expect(await screen.findByRole('heading', { name: '另一道错题' })).toBeInTheDocument();
+    fireEvent.click(m1Button);
     expect(await screen.findByRole('heading', { name: '二次根式易错题' })).toBeInTheDocument();
 
     // 进入编辑并修改标题，随后点“收藏”——编辑框草稿必须保留不被关闭

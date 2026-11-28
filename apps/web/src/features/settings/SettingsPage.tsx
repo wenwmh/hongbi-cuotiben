@@ -1185,6 +1185,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           id="provider-settings-form"
           onSubmit={(e) => {
             e.preventDefault();
+            if (saveProviderMutation.isPending) return;
             const errors: typeof providerFieldErrors = {};
             if (!form.name.trim()) errors.name = '请填写接口显示名称';
             if (!form.baseUrl.trim()) errors.baseUrl = '请填写 Base URL';

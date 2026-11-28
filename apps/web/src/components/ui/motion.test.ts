@@ -20,12 +20,14 @@ describe('弹层定位与动效契约', () => {
       ['tiji-command-in', 'tiji-command-out'],
       ['tiji-command-out', 'tiji-sheet-right-in'],
     ]) {
-      expect(keyframesBetween(start, end)).not.toContain('translate(');
+      expect(keyframesBetween(start, end)).not.toMatch(/translate(?:X|Y|3d)?\s*\(|translate\s*:/);
     }
   });
 
   it('菜单缩放使用各 Radix 组件提供的方向感知 transform-origin', () => {
     expect(css).toContain('transform-origin: var(--tiji-pop-origin, center)');
+    expect(css).toContain(".tiji-pop-in[data-state='delayed-open']");
+    expect(css).toContain(".tiji-pop-in[data-state='instant-open']");
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
   });
 });

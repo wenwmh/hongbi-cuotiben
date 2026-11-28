@@ -49,6 +49,8 @@ export function PageViewer({
   // 切卷或切页必须在浏览器绘制前复位：不能让新页先沿用旧页的缩放、旋转和偏移闪现一帧。
   useLayoutEffect(() => {
     setSmoothTransform(false);
+    setDragging(false);
+    dragOriginRef.current = null;
     setScale(1);
     setRotation(0);
     setOffset({ x: 0, y: 0 });
@@ -196,7 +198,7 @@ export function PageViewer({
       </div>
 
       {/* 顶部细加载进度条：切页时不清空画面，保持平滑反馈 */}
-      <div className="relative h-0.5 w-full bg-transparent">
+      <div className="relative h-0.5 w-full overflow-hidden bg-transparent">
         {imgStatus === 'loading' && (
           <div className="tiji-indeterminate h-full w-1/3 bg-[var(--brand)]" />
         )}

@@ -626,6 +626,98 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     });
   });
 
+  it('试卷上传 pending 期间拒绝重复 submit 与追加粘贴页面', async () => {
+    let rejectCreate!: (reason?: unknown) => void;
+    mockApi.createPaper.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/papers']}>
+        <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/2026 春八年级下/), {
+      target: { value: ' pending 防重复卷' },
+    });
+    const fileInput = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], 'page-1.png', { type: 'image/png' })],
+      },
+    });
+    const form = dialog.querySelector('form#create-paper-form')!;
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' })).toBeDisabled();
+
+    fireEvent.submit(form);
+    const beforePasteHtml = dialog.innerHTML;
+    const pasteFile = new File([new Uint8Array([137, 80, 78, 71])], 'page-2.png', { type: 'image/png' });
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: { items: [{ kind: 'file', getAsFile: () => pasteFile }] },
+    });
+    window.dispatchEvent(pasteEvent);
+    expect(mockApi.createPaper).toHaveBeenCalledTimes(1);
+    expect(dialog.innerHTML).toBe(beforePasteHtml);
+    expect(within(dialog).queryByText(/已从剪贴板追加/)).toBeNull();
+
+    rejectCreate(new Error('测试中止'));
+    expect(await within(dialog).findByText('测试中止')).toBeInTheDocument();
+  });
+
+  it('试卷卡片子操作不触发 stretched Link，且不重复提供同路径校对按钮', async () => {
+    const paper = {
+      id: 'p-card',
+      ownerId: 'u1',
+      title: '八年级数学卡片卷',
+      subject: '数学',
+      sourceFiles: [{ key: 'k', mime: 'application/pdf' as const, name: 'paper.pdf', bytes: 128 }],
+      answerFiles: [],
+      status: 'done' as const,
+      fullLatex: '',
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00Z',
+      updatedAt: '2026-04-02T00:00:00Z',
+    };
+    mockApi.listPapers.mockResolvedValue([paper]);
+    render(
+      <MemoryRouter initialEntries={['/papers']}>
+        <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+            <Route path="/papers/:paperId" element={<div>paper-editor</div>} />
+            <Route path="/batches" element={<div>batches-page</div>} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    const titleLink = await screen.findByRole('link', { name: paper.title });
+    expect(titleLink).toHaveClass('focus-visible:outline-none');
+    expect(screen.queryByRole('button', { name: '校对' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: `删除试卷 ${paper.title}` }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(screen.queryByText('paper-editor')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: /去阅卷/ }));
+    expect(await screen.findByText('batches-page')).toBeInTheDocument();
+    expect(screen.queryByText('paper-editor')).toBeNull();
+  });
+
   it('回归 1：删除自定义模板同时失效 [' + "'batch'" + '] 与 [' + "'paper'" + '] 单条详情缓存', async () => {
     mockApi.deletePromptTemplate.mockResolvedValueOnce(undefined);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -48,6 +48,7 @@ export function PapersPage() {
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
+  const createPaperPendingRef = useRef(false);
 
   const [tab, setTab] = useState<'papers' | 'search'>('papers');
   const [createOpen, setCreateOpen] = useState(false);
@@ -73,6 +74,7 @@ export function PapersPage() {
   useEffect(() => {
     if (!createOpen) return;
     const onPaste = (e: ClipboardEvent) => {
+      if (createPaperPendingRef.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
@@ -142,6 +144,7 @@ export function PapersPage() {
     },
     onError: (err) => setCreateFormError((err as Error).message),
   });
+  createPaperPendingRef.current = createMutation.isPending;
 
   const closeCreateDialog = () => {
     if (createMutation.isPending) return;
@@ -278,8 +281,11 @@ export function PapersPage() {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                          <Link to={`/papers/${p.id}`} className="after:absolute after:inset-0">
+                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                          <Link
+                            to={`/papers/${p.id}`}
+                            className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
+                          >
                             {p.title}
                           </Link>
                         </h2>
@@ -304,7 +310,7 @@ export function PapersPage() {
                     </div>
 
                     <div
-                      className="relative z-10 mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
+                      className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
                     >
                       <span className="inline-flex items-center gap-1 font-mono-data">
                         <Clock className="h-3 w-3" />
@@ -316,6 +322,7 @@ export function PapersPage() {
                             size="sm"
                             variant="ghost"
                             title="用此试卷发起阅卷"
+                            className="relative z-10"
                             onClick={() => navigate(`/batches?paperId=${p.id}`)}
                           >
                             <ClipboardCheck className="h-3.5 w-3.5" />
@@ -327,6 +334,7 @@ export function PapersPage() {
                             size="sm"
                             variant="ghost"
                             loading={retryMutation.isPending}
+                            className="relative z-10"
                             onClick={() => retryMutation.mutate(p.id)}
                           >
                             <RotateCw className="h-3.5 w-3.5" />
@@ -337,17 +345,17 @@ export function PapersPage() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="text-[var(--verdict-wrong)]"
+                            className="relative z-10 text-[var(--verdict-wrong)]"
                             aria-label={`删除试卷 ${p.title}`}
                             onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button size="sm" variant="secondary" onClick={() => navigate(`/papers/${p.id}`)}>
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
                           校对
                           <ArrowRight className="h-3 w-3" />
-                        </Button>
+                        </span>
                       </div>
                     </div>
                   </Card>
@@ -489,6 +497,7 @@ export function PapersPage() {
           id="create-paper-form"
           onSubmit={(e) => {
             e.preventDefault();
+            if (createMutation.isPending) return;
             const titleError = title.trim() ? undefined : '请填写试卷名称';
             const sourceError = sourceFiles.length ? undefined : '请上传至少 1 份空白试卷 PDF 或图片';
             setCreateTitleError(titleError);

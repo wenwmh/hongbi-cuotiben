@@ -93,6 +93,16 @@ export function AppShell() {
   });
 
   const user = meQuery.data;
+  const expandSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const collapseSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const collapseSidebar = () => {
+    setSidebarCollapsed(true);
+    window.setTimeout(() => expandSidebarButtonRef.current?.focus(), 0);
+  };
+  const expandSidebar = () => {
+    setSidebarCollapsed(false);
+    window.setTimeout(() => collapseSidebarButtonRef.current?.focus(), 0);
+  };
 
   return (
     <div className="print-flow flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -112,10 +122,11 @@ export function AppShell() {
           <div className="flex items-center gap-2.5 overflow-hidden">
             {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
               <IconButton
+                ref={expandSidebarButtonRef}
                 aria-label="展开侧边栏"
                 tooltip="展开侧边栏"
                 size="md"
-                onClick={() => setSidebarCollapsed(false)}
+                onClick={expandSidebar}
                 className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
               >
                 题
@@ -136,9 +147,10 @@ export function AppShell() {
           </div>
           {!effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport && (
             <IconButton
+              ref={collapseSidebarButtonRef}
               aria-label="折叠侧边栏"
               tooltip="折叠侧边栏"
-              onClick={() => setSidebarCollapsed(true)}
+              onClick={collapseSidebar}
             >
               <PanelLeftClose className="h-4 w-4" />
             </IconButton>
@@ -210,6 +222,18 @@ export function AppShell() {
             )}
           </button>
 
+          {effectiveCollapsed && (
+            <div className="flex justify-center">
+              <IconButton
+                aria-label="快捷键速查"
+                tooltip="快捷键速查 (?)"
+                onClick={() => setShortcutsHelpOpen(true)}
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+              </IconButton>
+            </div>
+          )}
+
           {!effectiveCollapsed && user && (
             <div className="flex items-center justify-between gap-2 px-1 pt-1">
               <div className="min-w-0">
@@ -221,6 +245,7 @@ export function AppShell() {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  aria-label="快捷键速查"
                   onClick={() => setShortcutsHelpOpen(true)}
                   title="快捷键速查 (?)"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"

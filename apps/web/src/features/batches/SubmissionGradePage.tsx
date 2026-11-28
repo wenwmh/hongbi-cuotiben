@@ -54,7 +54,7 @@ import {
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
+import { isEditableShortcutTarget, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { PageViewer } from '@/components/PageViewer';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -1878,7 +1878,7 @@ export function SubmissionGradePage() {
         deleteTarget ||
         promoteOpen ||
         calibrateItem ||
-        shouldIgnoreGlobalShortcut(e)
+        shouldIgnoreGlobalShortcut(e, { allowTextEntry: true })
       ) {
         return;
       }
@@ -1898,7 +1898,8 @@ export function SubmissionGradePage() {
         return;
       }
 
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Alt+↑/↓ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
+      if (isEditableShortcutTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
