@@ -14,7 +14,9 @@ import { ClassesPage } from '@/features/classes/ClassesPage';
 import { MistakesPage } from '@/features/mistakes/MistakesPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 
-function AuthGate({ requireAdmin = false }: { requireAdmin?: boolean }) {
+import { StudentAssignmentsPage } from '@/features/classes/StudentAssignmentsPage';
+
+function AuthGate({ requireAdmin = false, studentPage = false }: { requireAdmin?: boolean; studentPage?: boolean }) {
   const location = useLocation();
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -51,9 +53,8 @@ function AuthGate({ requireAdmin = false }: { requireAdmin?: boolean }) {
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
-  if (user.role === 'student') {
-    return <Navigate to="/login?reason=student-not-supported" replace />;
-  }
+  if (user.role === 'student' && !studentPage) return <Navigate to="/assignments" replace />;
+  if (user.role !== 'student' && studentPage) return <Navigate to="/classes" replace />;
 
   if (requireAdmin && user.role !== 'admin') {
     return <Navigate to="/batches" replace />;
@@ -70,7 +71,8 @@ function PublicLoginRoute() {
     staleTime: 60_000,
     retry: false,
   });
-  if (meQuery.data && meQuery.data.role !== 'student') {
+  if (meQuery.data?.role === 'student') return <Navigate to="/assignments" replace />;
+  if (meQuery.data) {
     const next = safeRedirectTarget(new URLSearchParams(location.search).get('next'), '/batches');
     return <Navigate to={next} replace />;
   }
@@ -79,6 +81,7 @@ function PublicLoginRoute() {
 
 export const routes = [
   { path: '/login', element: <PublicLoginRoute /> },
+  { element: <AuthGate studentPage />, children: [{ path: '/assignments', element: <StudentAssignmentsPage /> }] },
   {
     element: <AuthGate />,
     children: [

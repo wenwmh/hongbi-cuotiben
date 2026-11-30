@@ -14,6 +14,7 @@ const references: Record<string, Entity> = {
   submissionId: 'submissions',
   batchId: 'batches',
   classId: 'classes',
+  assignmentId: 'assignments',
   providerId: 'providers',
 };
 const unique: Partial<Record<Entity, string[][]>> = {
@@ -22,6 +23,8 @@ const unique: Partial<Record<Entity, string[][]>> = {
   submissions: [['batchId', 'requestId']],
   classes: [['code']],
   memberships: [['classId', 'studentId']],
+  assignments: [['classId', 'requestId']],
+  assignmentTurnIns: [['assignmentId', 'studentId']],
   paperQuestions: [['paperId', 'no']],
   questionResults: [['submissionId', 'questionNo']],
   mistakes: [['questionResultId']],

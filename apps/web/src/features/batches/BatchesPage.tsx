@@ -1,3 +1,4 @@
+import { newRequestId } from '@/lib/requestId';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -82,7 +83,7 @@ export function BatchesPage() {
   const quickUploadedFiles = useRef(new Map<string, File[]>());
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
-  const quickRequestIds = useRef({ batch: crypto.randomUUID(), submission: crypto.randomUUID() });
+  const quickRequestIds = useRef({ batch: newRequestId(), submission: newRequestId() });
   // Preserve the original create payload after a lost response; recover the batch before applying edits.
   const quickCreatePayload = useRef<Parameters<typeof api.createBatch>[0] | null>(null);
   const quickCreatedStrategyRef = useRef<{
@@ -94,9 +95,9 @@ export function BatchesPage() {
   } | null>(null);
 
   // 新建任务表单
-  const createRequestId = useRef(crypto.randomUUID());
+  const createRequestId = useRef(newRequestId());
   useEffect(() => {
-    if (createOpen) createRequestId.current = crypto.randomUUID();
+    if (createOpen) createRequestId.current = newRequestId();
   }, [createOpen]);
   const [title, setTitle] = useState('');
   const [classId, setClassId] = useState('');
@@ -228,7 +229,7 @@ export function BatchesPage() {
     setQuickTitle(`整卷批改 · ${stamp}`);
     setQuickInstructions('');
     setQuickCreatedBatchId(null);
-    quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+    quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
     quickCreatePayload.current = null;
     quickCreatedStrategyRef.current = null;
     quickUploadedFiles.current.clear();
@@ -271,7 +272,7 @@ export function BatchesPage() {
           if (err instanceof ApiError && err.status === 404) {
             batchId = null;
             setQuickCreatedBatchId(null);
-            quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+            quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
             quickCreatePayload.current = null;
             quickCreatedStrategyRef.current = null;
           } else {
@@ -338,7 +339,7 @@ export function BatchesPage() {
           }
           if (sub) {
             if (filesChanged || labelChanged) {
-              const sourceRevision = filesChanged ? crypto.randomUUID() : undefined;
+              const sourceRevision = filesChanged ? newRequestId() : undefined;
               if (sourceRevision) {
                 // Keep the confirmed files and the pending replacement until the next server read.
                 const confirmedRevision = sub.sourceRevision ?? quickRequestIds.current.submission;
@@ -415,7 +416,7 @@ export function BatchesPage() {
       setQuickHighResOverride(null);
       setQuickPromptOverride(null);
       setQuickCreatedBatchId(null);
-      quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+      quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
       quickCreatePayload.current = null;
       quickCreatedStrategyRef.current = null;
       quickUploadedFiles.current.clear();
@@ -460,7 +461,7 @@ export function BatchesPage() {
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
-      createRequestId.current = crypto.randomUUID();
+      createRequestId.current = newRequestId();
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
     },
@@ -1148,7 +1149,7 @@ export function BatchesPage() {
             setQuickSolveOverride(null);
             setQuickRecheckOverride(null);
             setQuickCreatedBatchId(null);
-            quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+            quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
             quickCreatePayload.current = null;
             quickCreatedStrategyRef.current = null;
             quickUploadedFiles.current.clear();
@@ -1311,7 +1312,7 @@ export function BatchesPage() {
                 setQuickSolveOverride(null);
                 setQuickRecheckOverride(null);
                 setQuickCreatedBatchId(null);
-                quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+                quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
                 quickCreatePayload.current = null;
                 quickCreatedStrategyRef.current = null;
                 quickUploadedFiles.current.clear();

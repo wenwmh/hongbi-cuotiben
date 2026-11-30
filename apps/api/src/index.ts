@@ -30,6 +30,7 @@ import type { Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
 import type { ApiOptions, Context } from './context.js';
+import { assignmentRoutes } from './assignments.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
@@ -534,15 +535,18 @@ export async function buildApi(opts: ApiOptions) {
             'studentId' in item
               ? await tx.get('users', item.studentId)
               : (await tx.list('users', { username: item.username }))[0];
-          if (!student && 'username' in item)
+          let initialPassword: string | undefined;
+          if (!student && 'username' in item) {
+            initialPassword = item.password ?? randomUUID();
             student = await tx.put('users', {
               id: randomUUID(),
               username: item.username,
               role: 'student',
-              passwordHash: await hashPassword(item.password ?? randomUUID()),
+              passwordHash: await hashPassword(initialPassword),
               prefs: {},
               createdAt: now(),
             });
+          }
           if (!student || student.role !== 'student') return bad('仅可添加学生账号');
           if (!(await tx.list('memberships', { classId: c.id, studentId: student.id })).length)
             await tx.put('memberships', {
@@ -551,12 +555,14 @@ export async function buildApi(opts: ApiOptions) {
               studentId: student.id,
               joinedAt: now(),
             });
-          added.push(user.parse(student));
+          const profile = user.parse(student);
+          added.push(initialPassword && !('password' in item) ? { ...profile, initialPassword } : profile);
         }
         return added;
       });
     },
   );
+  assignmentRoutes(ctx);
   promptRoutes(ctx);
   paperRoutes(ctx);
   gradingRoutes(ctx);

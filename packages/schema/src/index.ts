@@ -203,6 +203,26 @@ export const uploadFile = sourceAsset
   .strict();
 const sources = z.array(sourceAsset).min(1).max(40);
 const optionalSources = z.array(sourceAsset).max(40).default([]);
+const assignmentText = safeTrimmed(0, 20_000);
+export const assignment = z.object({
+  id, classId: id, requestId: z.uuid(), requestFingerprint: z.string(), title, instructions: assignmentText,
+  files: optionalSources, createdAt: date,
+});
+export const assignmentTurnIn = z.object({
+  id, assignmentId: id, studentId: id, requestId: z.uuid(), requestFingerprint: z.string(), answer: assignmentText,
+  files: optionalSources, submittedAt: date,
+});
+const uploadedFiles = z.array(uploadFile).max(40).default([]);
+export const publishAssignment = assignment.pick({ requestId: true, title: true, instructions: true })
+  .extend({ files: uploadedFiles }).strict();
+export const submitAssignment = assignmentTurnIn.pick({ requestId: true, answer: true })
+  .extend({ files: uploadedFiles, keepFiles: z.boolean().default(false), previousRequestId: z.uuid().nullable() }).strict()
+  .refine((v) => !v.keepFiles || v.files.length === 0, '保留原附件时不能同时替换附件');
+export type Assignment = z.output<typeof assignment>;
+export type AssignmentTurnIn = z.output<typeof assignmentTurnIn>;
+export type StudentAssignment = Assignment & { className: string; submission: AssignmentTurnIn | null };
+export type PublishAssignment = z.input<typeof publishAssignment>;
+export type SubmitAssignment = z.input<typeof submitAssignment>;
 const progress = {
   pageCount: count.max(200).default(0),
   progressText: z.string().default(''),
@@ -798,6 +818,8 @@ export const entities = {
   promptTemplates: promptTemplate,
   classes: classRoom,
   memberships: membership,
+  assignments: assignment,
+  assignmentTurnIns: assignmentTurnIn,
   papers: paper,
   paperQuestions: paperQuestion,
   batches: batch,

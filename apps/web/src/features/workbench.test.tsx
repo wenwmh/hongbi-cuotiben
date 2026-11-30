@@ -1,10 +1,10 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { RouterProvider, MemoryRouter } from 'react-router-dom';
+import { RouterProvider, MemoryRouter, useRoutes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
-import { createAppRouter } from '@/app/router';
+import { createAppRouter, routes } from '@/app/router';
 import { ApiError } from '@/lib/api';
 import { TooltipProvider } from '@/components/ui/controls';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
@@ -22,6 +22,8 @@ const mockApi = vi.hoisted(() => ({
   listProviders: vi.fn(),
   listPromptTemplates: vi.fn(),
   listClassStudents: vi.fn(),
+  listAssignments: vi.fn().mockResolvedValue([]),
+  myAssignments: vi.fn().mockResolvedValue([]),
   addClassStudents: vi.fn(),
   createSubmission: vi.fn(),
   runSubmission: vi.fn(),
@@ -178,14 +180,23 @@ describe('v3 极简工作台端到端交互测试', () => {
     mockApi.listTopics.mockResolvedValue([]);
   });
 
-  it('登录页阻止学生登录且密码错误 401 不触发“登录已失效”', async () => {
+  it('已登录学生从班级管理进入自己的作业页', async () => {
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, role: 'student' });
+    function Pages() { return useRoutes(routes); }
+    render(<AppProviders><MemoryRouter initialEntries={['/classes']}><Pages /></MemoryRouter></AppProviders>);
+    expect(await screen.findByRole('heading', { name: '我的作业' })).toBeInTheDocument();
+    expect(mockApi.listClasses).not.toHaveBeenCalled();
+    expect(mockApi.myAssignments).toHaveBeenCalledOnce();
+  });
+
+  it('登录页密码错误 401 不触发“登录已失效”', async () => {
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
     mockApi.login.mockRejectedValueOnce(new ApiError(401, '用户名或密码错误', true));
 
     renderAt('/login');
     fireEvent.change(await screen.findByLabelText('用户名'), { target: { value: 'teacher_li' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'wrong-pass-123' } });
-    fireEvent.click(screen.getByRole('button', { name: '进入阅卷工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
     expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
     expect(screen.queryByText(/登录已失效/)).toBeNull();

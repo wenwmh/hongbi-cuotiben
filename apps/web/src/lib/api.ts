@@ -7,6 +7,11 @@ import type {
   CalibrateQuestionInput,
   CalibrationExample,
   ClassRoom,
+  Assignment,
+  AssignmentTurnIn,
+  StudentAssignment,
+  PublishAssignment,
+  SubmitAssignment,
   CreateBatch,
   CreatePaper,
   CreateSubmission,
@@ -395,10 +400,19 @@ export const api = {
     classId: string,
     body: { students: Array<{ username: string; password?: string }> },
   ) =>
-    requestJson<User[]>(`/classes/${encodeURIComponent(classId)}/students`, {
+    requestJson<(User & { initialPassword?: string })[]>(`/classes/${encodeURIComponent(classId)}/students`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  listAssignments: (classId: string) =>
+    requestJson<Assignment[]>(`/classes/${encodeURIComponent(classId)}/assignments`),
+  publishAssignment: (classId: string, body: PublishAssignment) =>
+    requestJson<Assignment>(`/classes/${encodeURIComponent(classId)}/assignments`, { method: 'POST', body: JSON.stringify(body) }),
+  myAssignments: () => requestJson<StudentAssignment[]>('/me/assignments'),
+  listTurnIns: (id: string) => requestJson<AssignmentTurnIn[]>(`/assignments/${encodeURIComponent(id)}/turn-ins`),
+  submitAssignment: (id: string, body: SubmitAssignment) =>
+    requestJson<AssignmentTurnIn>(`/assignments/${encodeURIComponent(id)}/turn-ins`, { method: 'POST', body: JSON.stringify(body) }),
 
   // Papers (独立试卷 LaTeX 结构化提取 & 题库)
   listPapers: () => requestJson<Paper[]>('/papers'),

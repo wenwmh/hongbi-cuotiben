@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -16,6 +16,8 @@ import {
 import { Skeleton } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
 
+import { ClassAssignments } from './ClassAssignments';
+
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 
 export function ClassesPage() {
@@ -29,6 +31,8 @@ export function ClassesPage() {
 
   const [addStudentsOpen, setAddStudentsOpen] = useState(false);
   const [studentsText, setStudentsText] = useState('');
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [credentials, setCredentials] = useState<{ username: string; initialPassword: string }[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
 
   const parsedBatchStudents = useMemo(() => {
@@ -95,6 +99,7 @@ export function ClassesPage() {
       void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
       setAddStudentsOpen(false);
       setStudentsText('');
+      setCredentials(added.flatMap(({ username, initialPassword }) => initialPassword ? [{ username, initialPassword }] : []));
       push(`已向班级花名册录入 ${added.length} 名学生`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -217,11 +222,15 @@ export function ClassesPage() {
 
             <Card className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
-                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  学生花名册（{studentsQuery.isSuccess ? studentsQuery.data.length : '…'}）
+                <h3 className="text-sm font-semibold">
+                  <button type="button" aria-expanded={rosterOpen} aria-controls="class-roster"
+                    className="flex cursor-pointer items-center gap-2" onClick={() => setRosterOpen(!rosterOpen)}>
+                    {rosterOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    学生花名册（{studentsQuery.isSuccess ? studentsQuery.data.length : '…'}）
+                  </button>
                 </h3>
                 <div className="flex items-center gap-2">
-                  {(studentsQuery.data ?? []).length > 0 && (
+                  {rosterOpen && (studentsQuery.data ?? []).length > 0 && (
                     <div className="relative w-44">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
                       <Input
@@ -238,6 +247,7 @@ export function ClassesPage() {
                   </Button>
                 </div>
               </div>
+              <div id="class-roster" hidden={!rosterOpen}>
               {studentsQuery.isLoading ? (
                 <div className="space-y-2 p-5">
                   <Skeleton className="h-8 w-full" />
@@ -288,11 +298,22 @@ export function ClassesPage() {
                   </tbody>
                 </table>
               )}
+              </div>
             </Card>
+            <ClassAssignments key={activeClass.id} room={activeClass} />
           </div>
         )}
       </div>
 
+      <ModalDialog open={credentials.length > 0} onOpenChange={(open) => { if (!open) setCredentials([]); }}
+        title="新学生账号" description="请分别将用户名和初始密码交给对应学生。初始密码只在这里显示一次。">
+        <div className="max-h-72 space-y-2 overflow-auto text-xs">
+          {credentials.map((c) => <p key={c.username} className="flex flex-wrap justify-between gap-2 rounded bg-[var(--bg-subtle)] p-2 font-mono-data">
+            <strong>{c.username}</strong><code>{c.initialPassword}</code>
+          </p>)}
+        </div>
+        <Button className="mt-4" onClick={() => setCredentials([])}>完成</Button>
+      </ModalDialog>
       {/* 新建班级 */}
       <ModalDialog open={createOpen} onOpenChange={setCreateOpen} title="新建班级">
         <form
@@ -326,9 +347,10 @@ export function ClassesPage() {
       {/* 批量录入花名册学生 */}
       <ModalDialog
         open={addStudentsOpen}
+        preventClose={addStudentsMutation.isPending}
         onOpenChange={setAddStudentsOpen}
         title={`向「${activeClass?.name ?? ''}」录入学生`}
-        description="每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），不存在的账号会自动创建并加入班级。"
+        description="每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），新账号会生成独立初始密码。已有账号使用原密码，遗忘密码可联系管理员重置。"
       >
         <form
           onSubmit={(e) => {
@@ -369,7 +391,7 @@ export function ClassesPage() {
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setAddStudentsOpen(false)}>
+            <Button type="button" variant="secondary" disabled={addStudentsMutation.isPending} onClick={() => setAddStudentsOpen(false)}>
               取消
             </Button>
             <Button

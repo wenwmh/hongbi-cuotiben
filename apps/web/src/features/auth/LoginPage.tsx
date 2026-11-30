@@ -1,41 +1,25 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, User as UserIcon } from 'lucide-react';
 import { api, ApiError, safeRedirectTarget } from '@/lib/api';
 import { Button, Input } from '@/components/ui/primitives';
-import { useToast } from '@/app/providers';
 
 export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const queryClient = useQueryClient();
-  const { push } = useToast();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const meQuery = useQuery({
-    queryKey: ['me'],
-    queryFn: api.me,
-    staleTime: 60_000,
-    retry: false,
-  });
-
-  const isStudentNotice =
-    params.get('reason') === 'student-not-supported' || meQuery.data?.role === 'student';
-
   const loginMutation = useMutation({
     mutationFn: () => api.login({ username: username.trim(), password }),
     onSuccess: (user) => {
       queryClient.setQueryData(['me'], user);
-      if (user.role === 'student') {
-        setErrorMsg('当前工作台仅开放给教师与管理员使用，学生端暂未上线。');
-        return;
-      }
-      const next = safeRedirectTarget(params.get('next'), '/batches');
+      const next = user.role === 'student' ? '/assignments' : safeRedirectTarget(params.get('next'), '/batches');
       navigate(next, { replace: true });
     },
     onError: (err) => {
@@ -44,24 +28,6 @@ export function LoginPage() {
       } else {
         setErrorMsg((err as Error).message || '用户名或密码错误');
       }
-    },
-  });
-
-  const logoutMutation = useMutation({
-    mutationFn: api.logout,
-    onSuccess: () => {
-      queryClient.setQueryData(['me'], null);
-      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
-      setErrorMsg(null);
-      navigate('/login', { replace: true });
-    },
-    onError: (err) => {
-      if (err instanceof ApiError && err.status === 401) {
-        queryClient.setQueryData(['me'], null);
-        navigate('/login', { replace: true });
-        return;
-      }
-      push(`退出失败：${(err as Error).message}`, 'error');
     },
   });
 
@@ -119,28 +85,8 @@ export function LoginPage() {
 
         {/* 右侧登录表单 */}
         <div className="flex flex-col justify-center p-9">
-          <h2 className="font-display text-xl font-semibold text-[var(--ink-primary)]">教师 / 管理员登录</h2>
-          <p className="mt-1 text-xs text-[var(--ink-muted)]">使用您的机构账号登录桌面端工作台</p>
-
-          {isStudentNotice && (
-            <div className="mt-5 rounded-lg border border-[var(--verdict-review)]/30 bg-[var(--verdict-review-bg)] p-3.5 text-xs text-[var(--ink-primary)]">
-              <p className="font-semibold text-[var(--verdict-review)]">学生端暂未上线</p>
-              <p className="mt-1 text-[var(--ink-secondary)]">
-                当前版本仅面向教师与管理员开放阅卷工作台。请切换为教师账号登录。
-              </p>
-              {meQuery.data?.role === 'student' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="mt-2.5"
-                  loading={logoutMutation.isPending}
-                  onClick={() => logoutMutation.mutate()}
-                >
-                  退出当前学生账号
-                </Button>
-              )}
-            </div>
-          )}
+          <h2 className="font-display text-xl font-semibold text-[var(--ink-primary)]">账号登录</h2>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">教师登录后管理班级，学生登录后查看和提交作业。</p>
 
           {errorMsg && (
             <div
@@ -206,7 +152,7 @@ export function LoginPage() {
             </div>
 
             <Button type="submit" className="w-full" size="lg" loading={loginMutation.isPending}>
-              进入阅卷工作台
+              登录
             </Button>
           </form>
 

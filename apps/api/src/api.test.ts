@@ -304,6 +304,72 @@ it('deletes every rendered page after a missing model fails grading or extractio
   }
   expect(storage.size).toBe(0);
 });
+it('publishes to a class and collects one revisable answer per member with private attachments', async () => {
+  const { app, request, storage } = f;
+  const first = (await request('POST', '/classes', { name: '一班' })).json();
+  const second = (await request('POST', '/classes', { name: '二班' })).json();
+  const rosterPath = `/classes/${first.id}/students`;
+  const [alice, bob] = (await request('POST', rosterPath, {
+    students: [{ username: 'alice' }, { username: 'bob' }],
+  })).json();
+  const [carol] = (await request('POST', `/classes/${second.id}/students`, { username: 'carol' })).json();
+  expect(alice.initialPassword).toBeTruthy();
+  expect(alice.initialPassword).not.toBe(bob.initialPassword);
+  expect((await request('POST', rosterPath, { username: 'alice' })).json()[0]).not.toHaveProperty('initialPassword');
+  expect((await request('GET', rosterPath)).body).not.toContain(alice.initialPassword);
+
+  async function signIn(username: string, password: string) {
+    const origin = 'https://tiji.test';
+    const login = await app.inject({ method: 'POST', url: '/api/v2/auth/login', headers: { origin }, payload: { username, password } });
+    expect(login.statusCode).toBe(200);
+    const headers = { origin, cookie: 'hongbi_session=' + login.cookies[0].value };
+    return (method: 'POST' | 'GET', path: string, payload?: object) =>
+      app.inject({ method, url: '/api/v2' + path, headers, payload });
+  }
+  const asAlice = await signIn(alice.username, alice.initialPassword);
+  const asBob = await signIn(bob.username, bob.initialPassword);
+  const asCarol = await signIn(carol.username, carol.initialPassword);
+  const password = randomUUID();
+  await request('POST', '/admin/users', { username: 'other_teacher', role: 'teacher', password });
+  const asOtherTeacher = await signIn('other_teacher', password);
+
+  const listPath = `/classes/${first.id}/assignments`;
+  const body = { requestId: randomUUID(), title: '练习', instructions: '请完成第 1 题', files: [file] };
+  const created = (await request('POST', listPath, body)).json();
+  expect((await request('POST', listPath, body)).json().id).toBe(created.id);
+  expect((await request('POST', listPath, { ...body, instructions: '修改' })).statusCode).toBe(409);
+  expect(storage.size).toBe(1);
+  expect((await asAlice('GET', '/me/assignments')).json()).toMatchObject([{ id: created.id, submission: null }]);
+  expect((await asCarol('GET', '/me/assignments')).json()).toEqual([]);
+  const handout = `/assignments/${created.id}/files/${created.files[0].key.split('/').pop()}`;
+  expect((await asAlice('GET', handout)).body).toBe('%PDF-synthetic');
+  expect((await asCarol('GET', handout)).statusCode).toBe(403);
+  expect((await asOtherTeacher('GET', listPath)).statusCode).toBe(403);
+
+  const turnIns = `/assignments/${created.id}/turn-ins`;
+  const answer = { previousRequestId: null, requestId: randomUUID(), answer: '', files: [file] };
+  expect((await asAlice('POST', turnIns, { ...answer, files: [] })).statusCode).toBe(400);
+  expect((await asCarol('POST', turnIns, answer)).statusCode).toBe(403);
+  const saved = (await asAlice('POST', turnIns, answer)).json();
+  expect((await asAlice('POST', turnIns, answer)).json().id).toBe(saved.id);
+  expect((await asAlice('POST', turnIns, { ...answer, answer: '不同的答案' })).statusCode).toBe(409);
+  expect((await asAlice('POST', turnIns, { ...answer, requestId: randomUUID() })).statusCode).toBe(409);
+  const attachment = `/turn-ins/${saved.id}/files/${saved.files[0].key.split('/').pop()}`;
+  expect((await request('GET', attachment)).body).toBe('%PDF-synthetic');
+  expect((await asBob('GET', attachment)).statusCode).toBe(403);
+  expect((await asBob('GET', turnIns)).statusCode).toBe(403);
+  expect((await asBob('GET', '/me/assignments')).json()[0].submission).toBeNull();
+  expect((await asOtherTeacher('GET', attachment)).statusCode).toBe(403);
+  const revision = { requestId: randomUUID(), previousRequestId: answer.requestId, answer: '再交', keepFiles: true };
+  expect((await asAlice('POST', turnIns, revision)).json().files).toEqual(saved.files);
+  expect((await asAlice('POST', turnIns, {
+    ...revision, requestId: randomUUID(), previousRequestId: revision.requestId, keepFiles: false,
+  })).json().files).toEqual([]);
+  expect((await request('GET', turnIns)).json()).toMatchObject([{ studentId: alice.id, answer: '再交' }]);
+  expect((await request('GET', attachment)).statusCode).toBe(404);
+  expect(storage.size).toBe(1);
+});
+
 it('validates batch ownership, roster binding, PDF cache invalidation, and batch export', async () => {
   const { request, db, py, at } = f;
   const cls = (await request('POST', '/classes', { name: '示例班' })).json();

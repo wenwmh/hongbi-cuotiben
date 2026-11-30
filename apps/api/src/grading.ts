@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Repositories } from '@hongbi/db';
 import type { Batch, EntityInput } from '@hongbi/schema';
 import { naturalQuestionCompare, pageKey, removeSubmissionPages } from '@hongbi/grading-core';
@@ -39,7 +39,7 @@ import {
   syncMistake,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState } from './context.js';
+import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState, sha256Json } from './context.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
@@ -71,10 +71,6 @@ function safeTruncateCodePoints(text: string, maxChars: number): string {
   );
   const cps = [...clean];
   return cps.length <= maxChars ? clean : cps.slice(0, maxChars).join('');
-}
-
-function sha256Json(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 function resultVersionDigest(row: QuestionResult): string {

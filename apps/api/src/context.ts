@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import Fastify from 'fastify';
 import type { FastifyRequest } from 'fastify';
@@ -36,6 +37,9 @@ export function parseOptionalBody<T>(req: FastifyRequest, schema: z.ZodType<T>):
     return schema.parse({});
   }
   return schema.parse(req.body);
+}
+export function sha256Json(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 export const prefix = '/api/v2',
   one = z.object({ id });

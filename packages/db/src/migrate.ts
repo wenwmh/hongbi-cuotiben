@@ -14,6 +14,7 @@ const V3_MIGRATIONS = [
   '0008_upload_idempotency',
   '0009_mistake_figure_columns',
   '0010_submission_grading_runs',
+  '0011_class_assignments',
 ] as const;
 const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
 

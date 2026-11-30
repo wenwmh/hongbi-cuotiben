@@ -1,3 +1,4 @@
+import { newRequestId } from '@/lib/requestId';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -741,7 +742,7 @@ export function BatchDetailPage() {
           // previous request may already have succeeded. The API returns 409 in that case.
           let requestId = uploadRequests.current.get(row.localId);
           if (!requestId) {
-            requestId = crypto.randomUUID();
+            requestId = newRequestId();
             uploadRequests.current.set(row.localId, requestId);
           }
           await api.createSubmission(batchId, {
