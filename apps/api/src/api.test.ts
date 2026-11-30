@@ -132,7 +132,11 @@ it('applies revised quick-grade settings and files on retry without leaving old 
   const successfulRetry = await request('POST', runPath);
   expect(successfulRetry.statusCode).toBe(200);
   expect(successfulRetry.json()).toMatchObject({ id: original.id, status: 'queued', sourceFiles: saved?.sourceFiles });
-  expect(jobs).toEqual([{ type: 'grade_submission', id: original.id }]);
+  const runId = successfulRetry.json().gradingRunId;
+  expect(runId).toEqual(expect.any(String));
+  expect(jobs).toEqual([{ type: 'grade_submission', id: original.id, runId }]);
+  await wf.failInterruptedJob({ type: 'grade_submission', id: original.id }, 'late failure');
+  expect((await db.get('submissions', original.id))?.status).toBe('queued');
   expect((await request('POST', runPath, { files: [file] })).statusCode).toBe(409);
   expect([...storage.keys()]).toEqual([saved?.sourceFiles[0].key]);
 });
@@ -293,8 +297,9 @@ it('deletes every rendered page after a missing model fails grading or extractio
   ] as const) {
     await expect(wf.run({ type: job, id })).rejects.toThrow('模型接口');
     expect(await db.get(entity, id)).toMatchObject({ status: 'failed', pageCount: 2 });
+    const setId = type === 'submission' ? (await db.get('submissions', id))!.renderedPageSetId! : id;
     for (const n of [1, 2])
-      for (const r of ['preview', 'full'] as const) expect(storage.has(pageKey(type, id, n, r))).toBe(true);
+      for (const r of ['preview', 'full'] as const) expect(storage.has(pageKey(type, setId, n, r))).toBe(true);
     expect((await request('DELETE', '/' + entity + '/' + id)).statusCode).toBe(204);
   }
   expect(storage.size).toBe(0);
@@ -3435,7 +3440,7 @@ it('admits a 40-paper class upload without exhausting the individual AI action l
 });
 
 it('exports located marks while keeping unlocated missed questions off the first page', async () => {
-  const { request, db, at, py } = f;
+  const { request, db, at, py, storage } = f;
   const batchId = (await request('POST', '/batches', { title: '漏题批注' })).json().id;
   const sub = (await request('POST', `/batches/${batchId}/submissions`, { label: '卷', files: [file] })).json();
   await db.put('submissions', { ...sub, status: 'done', pageCount: 2 });
@@ -3445,8 +3450,34 @@ it('exports located marks while keeping unlocated missed questions off the first
     page: 1, pages: [], comment: 'AI 漏判本题，请人工核对' });
   await db.put('questionResults', { ...base, id: 'located', questionNo: '1', orderIndex: 0,
     page: 2, pages: [2], score: 5, verdict: 'correct', status: 'ok' });
+  const recorded = (await db.get('submissions', sub.id))!;
+  const legacy = `exports/${sub.id}/cached.pdf`;
+  storage.set(legacy, Buffer.from('%PDF-old-annotation'));
+  await db.put('submissions', { ...recorded, exportKey: legacy });
   const annotate = vi.spyOn(py, 'annotate').mockResolvedValue(Buffer.from('%PDF-fixture'));
-  expect((await request('GET', `/submissions/${sub.id}/export.pdf`)).statusCode).toBe(200);
+  for (let i = 0; i < 2; i++) {
+    const pdf = await request('GET', `/submissions/${sub.id}/export.pdf`);
+    expect(pdf.statusCode).toBe(200);
+    expect(pdf.rawPayload.toString()).toBe('%PDF-fixture');
+  }
+  expect(storage.has(legacy)).toBe(false);
+  expect(annotate).toHaveBeenCalledOnce();
   expect(annotate.mock.calls[0][2]).toEqual([{ page: 2, anchorY: undefined, text: '✓ 1：5/5' }]);
   expect(await db.get('questionResults', 'missed')).toMatchObject({ score: null, status: 'needs_review' });
+});
+
+it('preserves completed grades when the duplicate upload enqueue times out', async () => {
+  const { request, enqueue, wf, db } = f;
+  const b = (await request('POST', '/batches', { title: 'B' })).json();
+  const path = `/batches/${b.id}/submissions`;
+  const payload = { label: 'S', requestId: randomUUID(), files: [file] };
+  const created = (await request('POST', path, payload)).json();
+  enqueue.mockImplementationOnce(async () => {
+    await wf.submissionState(created.id, { status: 'done', totalScore: 5 });
+    throw new Error('queue ack timed out');
+  });
+  const replay = await request('POST', path, payload);
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json()).toMatchObject({ status: 'done', totalScore: 5 });
+  expect(await db.get('submissions', created.id)).toMatchObject({ status: 'done', totalScore: 5 });
 });

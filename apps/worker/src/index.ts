@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Repositories } from '@hongbi/db';
-import { isSolveLeaseActive } from './workflow.js';
+import { gradeSubmissionJob, isSolveLeaseActive } from './workflow.js';
 import type { Dispatcher } from './workflow.js';
 import { nextUpdatedAt, now } from './results.js';
 export * from './workflow.js';
@@ -80,7 +80,7 @@ export async function recoverQueuedJobs(db: Repositories, dispatcher: Dispatcher
     }
   }
   for (const s of await db.list('submissions', { status: 'queued' }))
-    await dispatcher.enqueue({ type: 'grade_submission', id: s.id });
+    await dispatcher.enqueue(gradeSubmissionJob(s));
   for (const p of await db.list('papers', { status: 'queued' }))
     await dispatcher.enqueue({ type: 'extract_paper', id: p.id });
   for (const r of await db.list('questionResults', { status: 'regrading' })) {

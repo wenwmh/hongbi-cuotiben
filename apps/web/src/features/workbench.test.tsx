@@ -467,14 +467,14 @@ describe('v3 极简工作台端到端交互测试', () => {
     // 第一次重试 getBatch 临时 500；第二次重试查到 failed 答卷但 runSubmission 报 404（绝不能误清空 batchId 重建空批！）；第三次恢复返回空列表提交成功
     mockApi.getBatch
       .mockRejectedValueOnce(new ApiError(500, '网络瞬断'))
-      .mockResolvedValueOnce({
+      .mockImplementationOnce(async () => ({
         ...sampleBatchDetail,
         id: 'b-quick-1',
         classId: null,
         submissions: [{
-          ...sampleBatchDetail.submissions[0], id: 's-gone', label: sampleBatchDetail.title, status: 'failed',
+          ...sampleBatchDetail.submissions[0], requestId: mockApi.createSubmission.mock.calls[0][1].requestId, id: 's-gone', label: sampleBatchDetail.title, status: 'failed',
         }],
-      })
+      }))
       .mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-quick-1', classId: null, submissions: [] });
     mockApi.runSubmission.mockRejectedValueOnce(new ApiError(404, '答卷已被删除'));
 

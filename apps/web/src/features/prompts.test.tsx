@@ -816,9 +816,18 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       submissions: [original],
     };
     mockApi.createBatch.mockResolvedValueOnce(batch);
-    mockApi.getBatch.mockResolvedValueOnce(batch);
+    const other = { ...original, id: 'another-submission', requestId: crypto.randomUUID() };
+    mockApi.getBatch.mockImplementation(async () => ({
+      ...batch,
+      submissions: [other, {
+        ...original,
+        requestId: mockApi.createSubmission.mock.calls[0][1].requestId,
+        sourceRevision: mockApi.runSubmission.mock.calls[0]?.[1]?.sourceRevision ?? null,
+        status: mockApi.runSubmission.mock.calls.length ? 'grading' : 'failed',
+      }],
+    }));
     mockApi.createSubmission.mockRejectedValueOnce(new Error('队列不可用，请重试'));
-    mockApi.runSubmission.mockResolvedValueOnce(original);
+    mockApi.runSubmission.mockRejectedValueOnce(new Error('换页已保存但响应丢失'));
 
     const { container } = renderQuickGrade();
     const first = new File(['first'], 'first.png', { type: 'image/png' });
@@ -833,9 +842,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     await screen.findByText('队列不可用，请重试');
     fireEvent.click(dialog.getAllByRole('button', { name: /移除/ })[1]);
     fireEvent.click(submit);
+    await screen.findByText('换页已保存但响应丢失');
+    fireEvent.click(submit);
     expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.runSubmission).toHaveBeenCalledTimes(1);
     expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
     expect(mockApi.runSubmission).toHaveBeenCalledWith(original.id, {
+      sourceRevision: expect.any(String),
       files: [{ name: 'first.png', mime: 'image/png', data: 'Zmlyc3Q=' }],
     });
   });

@@ -504,6 +504,9 @@ export const batchSummary = batch.extend({ counts: batchCounts });
 export const submission = z.object({
   id,
   processingToken: z.uuid().nullable().optional(),
+  gradingRunId: z.uuid().nullable().optional(),
+  renderedPageSetId: z.uuid().nullable().optional(),
+  sourceRevision: z.uuid().nullable().optional(),
   requestId: z.uuid().nullable().optional(),
   requestFingerprint: z.string().nullable().optional(),
   batchId: id,
@@ -522,7 +525,8 @@ export const createSubmission = submission
   .pick({ label: true, studentId: true })
   .extend({ requestId: z.uuid().optional(), files: z.array(uploadFile).min(1).max(40) })
   .strict();
-export const retrySubmissionInput = createSubmission.pick({ label: true, files: true }).partial();
+export const retrySubmissionInput = createSubmission.pick({ label: true, files: true }).partial()
+  .extend({ sourceRevision: z.uuid().optional() });
 export type RetrySubmissionInput = z.input<typeof retrySubmissionInput>;
 export type CreateSubmission = z.input<typeof createSubmission>;
 export type CreatePaper = z.input<typeof createPaper>;

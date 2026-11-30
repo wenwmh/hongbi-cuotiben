@@ -164,7 +164,7 @@ export async function promoteBatchPaper(
     // 2. 独立复制全部已渲染的高清与预览页图至 pages/paper/{paperId}/...；写入前即登记目标键，任一失败立即抛错并全量清理
     for (let p = 1; p <= preSub.pageCount; p++) {
       for (const res of ['preview', 'full'] as const) {
-        const srcKey = pageKey('submission', preSub.id, p, res);
+        const srcKey = pageKey('submission', preSub.renderedPageSetId ?? preSub.id, p, res);
         const dstKey = pageKey('paper', paperId, p, res);
         const buf = await storage.get(srcKey, 16_000_000);
         writtenKeys.push(dstKey);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories } from '@hongbi/db';
 import type { Batch, EntityInput } from '@hongbi/schema';
-import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
+import { naturalQuestionCompare, pageKey, removeSubmissionPages } from '@hongbi/grading-core';
 import { isBuiltinPromptId, isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
   allocateUniqueIds,
@@ -29,6 +29,7 @@ import {
 import type { CalibrationExample, ErrorTag, Mistake, QuestionResult, RetrySubmissionInput, Submission } from '@hongbi/schema';
 import {
   byOrder,
+  gradeSubmissionJob,
   isSolveLeaseActive,
   linkPaper,
   nextUpdatedAt,
@@ -306,9 +307,7 @@ export function gradingRoutes(ctx: Context) {
     await removeFiles(storage, s.sourceFiles);
     if (s.exportKey) await storage.delete(s.exportKey);
     if (s.exportDetailedKey) await storage.delete(s.exportDetailedKey);
-    for (let page = 1; page <= s.pageCount; page++)
-      for (const r of ['preview', 'full'] as const)
-        await storage.delete(pageKey('submission', s.id, page, r));
+    await removeSubmissionPages(storage, s);
   }
   const deleteExportKeys = async (...keys: Array<string | null | undefined>) => {
     for (const k of keys) {
@@ -372,8 +371,9 @@ export function gradingRoutes(ctx: Context) {
       };
       const previous = await findPrevious(db);
       if (previous) {
-        if (previous.status === 'queued') await enqueue({ type: 'grade_submission', id: previous.id });
-        return reply.code(200).send(previous);
+        if (previous.status !== 'queued') return reply.code(200).send(previous);
+        await enqueue(gradeSubmissionJob(previous));
+        return reply.code(200).send(exists(await db.get('submissions', previous.id)));
       }
       limitUpload(a.id);
       if (
@@ -406,7 +406,7 @@ export function gradingRoutes(ctx: Context) {
         });
       if (s.id !== sid) await removeFiles(storage, files);
       await workflow.subEvent(s);
-      if (s.status === 'queued') await enqueue({ type: 'grade_submission', id: s.id });
+      if (s.status === 'queued') await enqueue(gradeSubmissionJob(s));
       return reply.code(s.id === sid ? 201 : 200).send(s);
     },
   );
@@ -433,9 +433,10 @@ export function gradingRoutes(ctx: Context) {
       );
       const submission = await tx.put('submissions', {
         ...s,
-        ...(sourceFiles ? { sourceFiles } : {}),
+        ...(sourceFiles ? { sourceFiles, sourceRevision: changes?.sourceRevision ?? randomUUID() } : {}),
         ...(changes?.label !== undefined ? { label: changes.label } : {}),
         status: 'queued',
+        gradingRunId: randomUUID(),
         processingToken: null,
         exportKey: null,
         exportDetailedKey: null,
@@ -456,7 +457,7 @@ export function gradingRoutes(ctx: Context) {
     if (next) {
       try {
         await workflow.subEvent(next.submission);
-        await enqueue({ type: 'grade_submission', id });
+        await enqueue(gradeSubmissionJob(next.submission));
       } finally {
         await deleteExportKeys(next.oldExportKey, next.oldExportDetailedKey);
         await removeFiles(storage, next.oldSourceFiles);
@@ -1051,7 +1052,7 @@ export function gradingRoutes(ctx: Context) {
       exists(req.params.page <= sub.pageCount ? sub : undefined);
       return reply
         .type('image/jpeg')
-        .send(await storage.get(pageKey('submission', sub.id, req.params.page, req.query.resolution)));
+        .send(await storage.get(pageKey('submission', sub.renderedPageSetId ?? sub.id, req.params.page, req.query.resolution)));
     },
   );
   app.get(

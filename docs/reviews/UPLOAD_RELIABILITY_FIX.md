@@ -67,7 +67,7 @@ pnpm db:migrate
 pnpm build
 ```
 
-已有安装升级前保留数据库备份。0008、0009 必须在新 API/Worker 启用前执行。此包没有携带 .env、API 密钥、学生答卷、数据库或 node_modules。
+已有安装升级前保留数据库备份。新 API 和 Worker 启用前须执行至迁移 `0010_submission_grading_runs`。该迁移用于识别整卷重批轮次、已发布的页面图和换页上传版本。此包没有携带 .env、API 密钥、学生答卷、数据库或 node_modules。
 
 本机 Node 26 跑前端测试需要 `NODE_OPTIONS=--no-experimental-webstorage`，以避免 Node 的全局 Web Storage 和 jsdom 冲突。Node/TypeScript 测试使用现有锁定依赖，Python PDF 验证使用隔离的 Python 3.12 环境。
 

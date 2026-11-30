@@ -98,7 +98,8 @@ it('renders then grades, deduplicates retries and syncs only the automatic mista
   await wf.run({ type: 'grade_submission', id: 's' });
   await wf.run({ type: 'grade_submission', id: 's' });
   expect(ask).toHaveBeenCalledTimes(1);
-  expect(data.has(pageKey('submission', 's', 1, 'full'))).toBe(true);
+  const pageSet = (await db.get('submissions', 's'))!.renderedPageSetId!;
+  expect(data.has(pageKey('submission', pageSet, 1, 'full'))).toBe(true);
   const [r] = await db.list('questionResults');
   expect(await db.list('mistakes')).toMatchObject([{ questionResultId: r.id, stemLatex: 'x+1' }]);
   await db.put('mistakes', {
@@ -477,7 +478,8 @@ it('PR #3A: uses 2400px full images & 4-page windows for highRes batches, prefer
   expect(calls[0].system).toContain('本题请重点核查第二步移项符号');
 
   // 3. 当存储缺失 full 图时，单题重批优雅回退到 preview
-  for (let n = 1; n <= 6; n++) data.delete(pageKey('submission', 's-hires', n, 'full'));
+  const pageSet = (await db.get('submissions', 's-hires'))!.renderedPageSetId!;
+  for (let n = 1; n <= 6; n++) data.delete(pageKey('submission', pageSet, n, 'full'));
   await db.put('questionResults', { ...firstResult, status: 'regrading' });
   calls.length = 0;
   await wf.run({ type: 'regrade_question', id: firstResult.id });
@@ -1110,11 +1112,12 @@ it('PR #3B: persists steps/stepScores/pages/errorTag, regrades cross-page spans,
   ]);
 
   // 即使降级到 preview 仍超单窗 20MB 硬限时，loadPages 提前中止并在 failRegrade 降级为 needs_review（绝不 OOM）
+  const pageSet = (await db.get('submissions', 's-3b'))!.renderedPageSetId!;
   const hugePreview = Buffer.alloc(11_000_000, 1);
-  data.set(pageKey('submission', 's-3b', 2, 'full'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 2, 'preview'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 3, 'full'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 3, 'preview'), hugePreview);
+  data.set(pageKey('submission', pageSet, 2, 'full'), hugePreview);
+  data.set(pageKey('submission', pageSet, 2, 'preview'), hugePreview);
+  data.set(pageKey('submission', pageSet, 3, 'full'), hugePreview);
+  data.set(pageKey('submission', pageSet, 3, 'preview'), hugePreview);
   await db.put('questionResults', {
     ...res,
     status: 'regrading',
@@ -2242,4 +2245,30 @@ it('fences a superseded grading attempt so its late result or error cannot overw
   await first;
   expect(await db.get('submissions', 'fenced-s')).toMatchObject({ status: 'done', totalScore: 5 });
   expect((await db.list('questionResults', { submissionId: 'fenced-s' }))[0].studentAnswerLatex).toBe('new');
+});
+
+it('keeps the replacement page set readable after the old renderer fails on its second file', async () => {
+  const { wf, db, data, at } = await fixture(async () => ({
+    results: [{ question_no: '1', page: 1, score: 5, max_score: 5, verdict: 'correct', comment: 'ok' }],
+  }));
+  await db.put('batches', { id: 'b', title: 'B', ownerId: 'owner', createdAt: at });
+  await db.put('submissions', { id: 's', label: 'S', batchId: 'b', sourceFiles: [file, file], createdAt: at, updatedAt: at });
+  const render = vi.mocked(wf.deps.py.render);
+  const page = await render(Buffer.alloc(1), file.mime);
+  let rejectOld!: (reason: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => { rejectOld = reject; });
+  render.mockClear().mockResolvedValueOnce(page).mockReturnValueOnce(interrupted);
+  const job = { type: 'grade_submission' as const, id: 's' };
+  const first = wf.run(job);
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  const oldSet = (await db.get('submissions', 's'))!.processingToken!;
+  await wf.run(job);
+  rejectOld(new Error('old render failed'));
+  await first;
+  const sub = (await db.get('submissions', 's'))!;
+  expect(sub).toMatchObject({ status: 'done', pageCount: 2 });
+  for (const resolution of ['preview', 'full'] as const) {
+    expect(data.has(pageKey('submission', oldSet, 1, resolution))).toBe(false);
+    for (const n of [1, 2]) expect(data.has(pageKey('submission', sub.renderedPageSetId!, n, resolution))).toBe(true);
+  }
 });

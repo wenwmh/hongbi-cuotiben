@@ -13,6 +13,7 @@ const V3_MIGRATIONS = [
   '0007_v3_pr3d_adversarial_recheck',
   '0008_upload_idempotency',
   '0009_mistake_figure_columns',
+  '0010_submission_grading_runs',
 ] as const;
 const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
 

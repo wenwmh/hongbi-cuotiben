@@ -79,7 +79,7 @@ export function BatchesPage() {
   const [quickRecheckOverride, setQuickRecheckOverride] = useState<'off' | 'smart' | null>(null);
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   const quickSubmitInFlight = useRef(false);
-  const quickUploadedFiles = useRef<File[] | null>(null);
+  const quickUploadedFiles = useRef(new Map<string, File[]>());
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
   const quickRequestIds = useRef({ batch: crypto.randomUUID(), submission: crypto.randomUUID() });
@@ -231,7 +231,7 @@ export function BatchesPage() {
     quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
     quickCreatePayload.current = null;
     quickCreatedStrategyRef.current = null;
-    quickUploadedFiles.current = null;
+    quickUploadedFiles.current.clear();
     setQuickOpen(true);
     return valid.length;
   };
@@ -279,7 +279,7 @@ export function BatchesPage() {
           }
         }
         if (existing) {
-          const sub = existing.submissions[0];
+          const sub = existing.submissions.find((item) => item.requestId === quickRequestIds.current.submission);
           const prev = quickCreatedStrategyRef.current;
           const prevTemplateId =
             existing.promptTemplateId !== undefined ? existing.promptTemplateId : prev?.promptTemplateId;
@@ -304,7 +304,7 @@ export function BatchesPage() {
           const settingsChanged =
             titleChanged || providerChanged || templateChanged || highResChanged ||
             solveChanged || recheckChanged || instructionsChanged;
-          const uploadedFiles = quickUploadedFiles.current;
+          const uploadedFiles = quickUploadedFiles.current.get(sub?.sourceRevision ?? quickRequestIds.current.submission);
           const filesChanged =
             !uploadedFiles || uploadedFiles.length !== quickFiles.length ||
             quickFiles.some((file, index) => file !== uploadedFiles[index]);
@@ -338,10 +338,16 @@ export function BatchesPage() {
           }
           if (sub) {
             if (filesChanged || labelChanged) {
-              // A failed response may follow a saved replacement. Resend the current files on another retry.
-              if (filesChanged) quickUploadedFiles.current = null;
+              const sourceRevision = filesChanged ? crypto.randomUUID() : undefined;
+              if (sourceRevision) {
+                // Keep the confirmed files and the pending replacement until the next server read.
+                const confirmedRevision = sub.sourceRevision ?? quickRequestIds.current.submission;
+                quickUploadedFiles.current.clear();
+                if (uploadedFiles) quickUploadedFiles.current.set(confirmedRevision, uploadedFiles);
+                quickUploadedFiles.current.set(sourceRevision, quickFiles);
+              }
               await api.runSubmission(sub.id, {
-                ...(filesChanged ? { files: payloads } : {}),
+                ...(sourceRevision ? { files: payloads, sourceRevision } : {}),
                 ...(labelChanged ? { label: batchTitle } : {}),
               });
             } else {
@@ -390,7 +396,7 @@ export function BatchesPage() {
         };
       }
 
-      quickUploadedFiles.current = quickFiles;
+      quickUploadedFiles.current.set(quickRequestIds.current.submission, quickFiles);
       const sub = await api.createSubmission(batchId, {
         requestId: quickRequestIds.current.submission,
         label: batchTitle,
@@ -412,7 +418,7 @@ export function BatchesPage() {
       quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
       quickCreatePayload.current = null;
       quickCreatedStrategyRef.current = null;
-      quickUploadedFiles.current = null;
+      quickUploadedFiles.current.clear();
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
@@ -1145,7 +1151,7 @@ export function BatchesPage() {
             quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
             quickCreatePayload.current = null;
             quickCreatedStrategyRef.current = null;
-            quickUploadedFiles.current = null;
+            quickUploadedFiles.current.clear();
           }
           setQuickOpen(open);
         }}
@@ -1308,7 +1314,7 @@ export function BatchesPage() {
                 quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
                 quickCreatePayload.current = null;
                 quickCreatedStrategyRef.current = null;
-                quickUploadedFiles.current = null;
+                quickUploadedFiles.current.clear();
               }}
             >
               取消

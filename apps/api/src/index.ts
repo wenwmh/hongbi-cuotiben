@@ -466,8 +466,14 @@ export async function buildApi(opts: ApiOptions) {
       try {
         await dispatcher.enqueue(job);
       } catch {
-        if (job.type === 'grade_submission')
-          await workflow.submissionState(job.id, { status: 'failed', error: '队列不可用，请重试' });
+        if (job.type === 'grade_submission') {
+          const failed = await workflow.failGradeJob(job, '队列不可用，请重试', true);
+          if (!failed) {
+            const live = await db.get('submissions', job.id);
+            if (live && (live.gradingRunId ?? null) === (job.runId ?? null) &&
+                (live.status === 'grading' || live.status === 'done')) return;
+          }
+        }
         if (job.type === 'extract_paper')
           await workflow.paperState(job.id, { status: 'failed', error: '队列不可用，请重试' });
         if (job.type === 'regrade_question') await workflow.failRegrade(job.id, job.requestId ?? null);
