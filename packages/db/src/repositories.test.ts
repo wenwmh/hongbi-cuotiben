@@ -282,6 +282,8 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       try {
         await explainClient.query('BEGIN');
         await explainClient.query('SET LOCAL enable_seqscan = off');
+        // Prove the filter index is usable without tiny-table ORDER BY choosing the primary key.
+        await explainClient.query('SET LOCAL enable_indexscan = off');
         const batchPlan = (
           await explainClient.query<{ 'QUERY PLAN': string }>(
             'EXPLAIN (FORMAT TEXT) ' + captured[0].sql,

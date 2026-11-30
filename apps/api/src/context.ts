@@ -83,5 +83,6 @@ export interface Context {
   admin: (req: FastifyRequest) => Promise<Actor>;
   own: (a: Actor, owner: string) => void;
   limitAi: (uid: string) => void;
+  limitUpload: (uid: string) => void;
   enqueue: (job: Job) => Promise<void>;
 }

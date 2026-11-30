@@ -38,6 +38,7 @@ import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Badge,
   Button,
+  buttonVariants,
   Card,
   EmptyState,
   Field,
@@ -58,7 +59,6 @@ export function BatchesPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const refFileInputRef = useRef<HTMLInputElement>(null);
-  const quickInputRef = useRef<HTMLInputElement>(null);
 
   const [search, setSearch] = useState('');
   const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
@@ -78,8 +78,13 @@ export function BatchesPage() {
   const [quickSolveOverride, setQuickSolveOverride] = useState<boolean | null>(null);
   const [quickRecheckOverride, setQuickRecheckOverride] = useState<'off' | 'smart' | null>(null);
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
+  const quickSubmitInFlight = useRef(false);
+  const quickUploadedFiles = useRef<File[] | null>(null);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
+  const quickRequestIds = useRef({ batch: crypto.randomUUID(), submission: crypto.randomUUID() });
+  // Preserve the original create payload after a lost response; recover the batch before applying edits.
+  const quickCreatePayload = useRef<Parameters<typeof api.createBatch>[0] | null>(null);
   const quickCreatedStrategyRef = useRef<{
     promptTemplateId: string | null | undefined;
     highRes: boolean;
@@ -89,6 +94,10 @@ export function BatchesPage() {
   } | null>(null);
 
   // 新建任务表单
+  const createRequestId = useRef(crypto.randomUUID());
+  useEffect(() => {
+    if (createOpen) createRequestId.current = crypto.randomUUID();
+  }, [createOpen]);
   const [title, setTitle] = useState('');
   const [classId, setClassId] = useState('');
   const [paperId, setPaperId] = useState('');
@@ -198,7 +207,8 @@ export function BatchesPage() {
     return map;
   }, [papersQuery.data]);
 
-  const openQuickFiles = (raw: FileList | File[]) => {
+  const openQuickFiles = (raw: FileList | File[], append = false) => {
+    if (quickSubmitInFlight.current) return 0;
     const valid: File[] = [];
     const bad: string[] = [];
     for (const f of Array.from(raw)) {
@@ -206,32 +216,35 @@ export function BatchesPage() {
       if (check.ok) valid.push(f);
       else bad.push(check.error);
     }
-    if (bad.length) push(`已忽略 ${bad.length} 个不支持的文件：${bad[0]}`, 'error');
-    if (!valid.length) return;
+    if (bad.length) push(`已忽略 ${bad.length} 个文件：${bad[0]}`, 'error');
+    if (!valid.length) return 0;
+    if (append) {
+      setQuickFiles((prev) => [...prev, ...valid]);
+      return valid.length;
+    }
     const now = new Date();
     const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setQuickFiles(valid);
     setQuickTitle(`整卷批改 · ${stamp}`);
     setQuickInstructions('');
     setQuickCreatedBatchId(null);
+    quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+    quickCreatePayload.current = null;
     quickCreatedStrategyRef.current = null;
+    quickUploadedFiles.current = null;
     setQuickOpen(true);
+    return valid.length;
   };
 
   // 支持在阅卷台或快速直批弹窗中直接 Ctrl/⌘+V 粘贴截图作为试卷页
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (createOpen) return;
+      if (createOpen || quickSubmitInFlight.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
-      if (quickOpen) {
-        setQuickFiles((prev) => [...prev, ...imgs]);
-        push(`已从剪贴板追加 ${imgs.length} 页截图`, 'success');
-      } else {
-        openQuickFiles(imgs);
-        push(`已从剪贴板读取 ${imgs.length} 页截图`, 'success');
-      }
+      const accepted = openQuickFiles(imgs, quickOpen);
+      if (accepted) push(`已从剪贴板${quickOpen ? '追加' : '读取'} ${accepted} 页截图`, 'success');
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
@@ -240,7 +253,8 @@ export function BatchesPage() {
 
   const quickGradeMutation = useMutation({
     mutationFn: async () => {
-      const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}页）`;
+      const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}个文件）`;
+      const desiredProviderId = quickProviderId || null;
       const trimmedInstructions = quickInstructions.trim();
       const omitQuickPromptTemplate = gradeTemplatesQuery.isError && quickPromptOverride === null;
       const desiredTemplateId = omitQuickPromptTemplate ? undefined : quickPromptTemplateId || null;
@@ -257,12 +271,15 @@ export function BatchesPage() {
           if (err instanceof ApiError && err.status === 404) {
             batchId = null;
             setQuickCreatedBatchId(null);
+            quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+            quickCreatePayload.current = null;
             quickCreatedStrategyRef.current = null;
           } else {
             throw err;
           }
         }
         if (existing) {
+          const sub = existing.submissions[0];
           const prev = quickCreatedStrategyRef.current;
           const prevTemplateId =
             existing.promptTemplateId !== undefined ? existing.promptTemplateId : prev?.promptTemplateId;
@@ -282,8 +299,29 @@ export function BatchesPage() {
           const solveChanged = quickSolveBeforeGrade !== prevSolve;
           const recheckChanged = quickRecheckMode !== prevRecheck;
           const instructionsChanged = trimmedInstructions !== prevInstructions;
-          if (templateChanged || highResChanged || solveChanged || recheckChanged || instructionsChanged) {
+          const titleChanged = batchTitle !== existing.title;
+          const providerChanged = desiredProviderId !== existing.providerId;
+          const settingsChanged =
+            titleChanged || providerChanged || templateChanged || highResChanged ||
+            solveChanged || recheckChanged || instructionsChanged;
+          const uploadedFiles = quickUploadedFiles.current;
+          const filesChanged =
+            !uploadedFiles || uploadedFiles.length !== quickFiles.length ||
+            quickFiles.some((file, index) => file !== uploadedFiles[index]);
+          const labelChanged = Boolean(sub && sub.label !== batchTitle);
+          if (sub && sub.status !== 'failed') {
+            if (filesChanged || settingsChanged || labelChanged) {
+              throw new Error('原答卷已进入批改，请另建任务以使用修改后的整卷');
+            }
+            return { batchId: existing.id, submissionId: sub.id };
+          }
+          if (sub && filesChanged && sub.pageCount > 0) {
+            throw new Error('原答卷已生成批改数据，请另建任务以使用调整后的文件');
+          }
+          if (settingsChanged) {
             await api.updateBatch(existing.id, {
+              ...(titleChanged ? { title: batchTitle } : {}),
+              ...(providerChanged ? { providerId: desiredProviderId } : {}),
               ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
               highRes: quickHighRes,
               ...(solveChanged ? { solveBeforeGrade: quickSolveBeforeGrade } : {}),
@@ -298,20 +336,29 @@ export function BatchesPage() {
               instructions: trimmedInstructions,
             };
           }
-        }
-        if (existing && existing.submissions.length > 0) {
-          const sub = existing.submissions[0];
-          if (sub.status === 'failed') await api.runSubmission(sub.id);
-          return { batchId: existing.id, submissionId: sub.id };
+          if (sub) {
+            if (filesChanged || labelChanged) {
+              // A failed response may follow a saved replacement. Resend the current files on another retry.
+              if (filesChanged) quickUploadedFiles.current = null;
+              await api.runSubmission(sub.id, {
+                ...(filesChanged ? { files: payloads } : {}),
+                ...(labelChanged ? { label: batchTitle } : {}),
+              });
+            } else {
+              await api.runSubmission(sub.id);
+            }
+            return { batchId: existing.id, submissionId: sub.id };
+          }
         }
       }
 
       if (!batchId) {
-        const createdBatch = await api.createBatch({
+        quickCreatePayload.current ??= {
+          requestId: quickRequestIds.current.batch,
           title: batchTitle,
           classId: null,
           paperId: null,
-          providerId: quickProviderId || null,
+          providerId: desiredProviderId,
           ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
           highRes: quickHighRes,
           solveBeforeGrade: quickSolveBeforeGrade,
@@ -319,9 +366,16 @@ export function BatchesPage() {
           referenceText: '',
           instructions: trimmedInstructions,
           referenceFiles: [],
-        });
+        };
+        const createdBatch = await api.createBatch(quickCreatePayload.current);
         batchId = createdBatch.id;
         setQuickCreatedBatchId(batchId);
+        if (quickCreatePayload.current.title !== batchTitle || quickCreatePayload.current.providerId !== desiredProviderId ||
+            quickCreatePayload.current.instructions !== trimmedInstructions || quickCreatePayload.current.highRes !== quickHighRes ||
+            quickCreatePayload.current.solveBeforeGrade !== quickSolveBeforeGrade || quickCreatePayload.current.recheckMode !== quickRecheckMode ||
+            quickCreatePayload.current.promptTemplateId !== desiredTemplateId) {
+          throw new Error('已找回此前创建的任务，请再次提交以应用当前设置');
+        }
         quickCreatedStrategyRef.current = {
           promptTemplateId:
             createdBatch.promptTemplateId !== undefined ? createdBatch.promptTemplateId : desiredTemplateId,
@@ -336,7 +390,9 @@ export function BatchesPage() {
         };
       }
 
+      quickUploadedFiles.current = quickFiles;
       const sub = await api.createSubmission(batchId, {
+        requestId: quickRequestIds.current.submission,
         label: batchTitle,
         studentId: null,
         files: payloads,
@@ -353,11 +409,17 @@ export function BatchesPage() {
       setQuickHighResOverride(null);
       setQuickPromptOverride(null);
       setQuickCreatedBatchId(null);
+      quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+      quickCreatePayload.current = null;
       quickCreatedStrategyRef.current = null;
+      quickUploadedFiles.current = null;
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => {
+      quickSubmitInFlight.current = false;
+    },
   });
 
   const createMutation = useMutation({
@@ -365,6 +427,7 @@ export function BatchesPage() {
       const uploadedRefs = refFiles.length > 0 ? await prepareUploadPayloads(refFiles) : [];
       const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
       return api.createBatch({
+        requestId: createRequestId.current,
         title: title.trim(),
         classId: classId || null,
         paperId: paperId || null,
@@ -391,6 +454,7 @@ export function BatchesPage() {
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
+      createRequestId.current = crypto.randomUUID();
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
     },
@@ -536,10 +600,30 @@ export function BatchesPage() {
                 </p>
               </div>
             </div>
-            <Button variant="brand" size="sm" onClick={() => quickInputRef.current?.click()}>
-              <Upload className="h-3.5 w-3.5" />
-              选择整套试卷文件
-            </Button>
+            <label className="relative inline-flex">
+              {/* The native input receives the pointer or keyboard activation directly. */}
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
+                onChange={(e) => {
+                  if (e.currentTarget.files?.length) openQuickFiles(e.currentTarget.files);
+                  e.currentTarget.value = '';
+                }}
+              />
+              <span
+                className={buttonVariants({
+                  variant: 'brand',
+                  size: 'sm',
+                  className:
+                    'peer-hover:bg-[var(--brand-hover)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/40 peer-active:scale-[0.985]',
+                })}
+              >
+                <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+                选择整套试卷文件
+              </span>
+            </label>
           </div>
 
           {/* 轻量口径与高清直批状态条（不打断拖放直批，可按需一键切换） */}
@@ -646,18 +730,6 @@ export function BatchesPage() {
               </label>
             </div>
           )}
-
-          <input
-            ref={quickInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) openQuickFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
         </div>
 
         {batchesQuery.isLoading ? (
@@ -1070,7 +1142,10 @@ export function BatchesPage() {
             setQuickSolveOverride(null);
             setQuickRecheckOverride(null);
             setQuickCreatedBatchId(null);
+            quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+            quickCreatePayload.current = null;
             quickCreatedStrategyRef.current = null;
+            quickUploadedFiles.current = null;
           }
           setQuickOpen(open);
         }}
@@ -1085,7 +1160,8 @@ export function BatchesPage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!quickFiles.length) return;
+            if (!quickFiles.length || quickSubmitInFlight.current) return;
+            quickSubmitInFlight.current = true;
             quickGradeMutation.mutate();
           }}
           className="space-y-4"
@@ -1094,6 +1170,7 @@ export function BatchesPage() {
             <FileThumbStrip
               files={quickFiles}
               onMove={(idx, delta) => {
+                if (quickSubmitInFlight.current) return;
                 const target = idx + delta;
                 if (target < 0 || target >= quickFiles.length) return;
                 setQuickFiles((prev) => {
@@ -1102,10 +1179,14 @@ export function BatchesPage() {
                   return next;
                 });
               }}
-              onReorderFiles={(ordered) => setQuickFiles((prev) => mergeReorderedItems(prev, ordered))}
-              onRemove={(idx) =>
-                setQuickFiles((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))
-              }
+              onReorderFiles={(ordered) => {
+                if (!quickSubmitInFlight.current) setQuickFiles((prev) => mergeReorderedItems(prev, ordered));
+              }}
+              onRemove={(idx) => {
+                if (!quickSubmitInFlight.current) {
+                  setQuickFiles((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
+                }
+              }}
             />
           )}
 
@@ -1114,12 +1195,18 @@ export function BatchesPage() {
               <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">整卷名称</label>
               <Input
                 value={quickTitle}
+                disabled={quickGradeMutation.isPending}
                 onChange={(e) => setQuickTitle(e.target.value)}
                 placeholder="例如：八年级数学期中卷"
               />
             </div>
             <Field label="使用模型接口">
-              <Select aria-label="使用模型接口" value={quickProviderId} onChange={(e) => setQuickProviderId(e.target.value)}>
+              <Select
+                aria-label="使用模型接口"
+                value={quickProviderId}
+                disabled={quickGradeMutation.isPending}
+                onChange={(e) => setQuickProviderId(e.target.value)}
+              >
                 <option value="">跟随个人默认模型</option>
                 {usableProviders.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1133,6 +1220,7 @@ export function BatchesPage() {
               <Select
                 aria-label="弹窗批改口径模板"
                 value={quickPromptTemplateId}
+                disabled={quickGradeMutation.isPending}
                 options={quickPromptOptions}
                 onValueChange={(val) => setQuickPromptOverride(val)}
               />
@@ -1150,6 +1238,7 @@ export function BatchesPage() {
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
               aria-label="弹窗 2400px 高清原图直批"
+              disabled={quickGradeMutation.isPending}
               checked={quickHighRes}
               onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
               className="mt-0.5"
@@ -1165,6 +1254,7 @@ export function BatchesPage() {
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
               aria-label="弹窗先独立求解定锚（Solve-Before-Grade）"
+              disabled={quickGradeMutation.isPending}
               checked={quickSolveBeforeGrade}
               onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
               className="mt-0.5"
@@ -1180,6 +1270,7 @@ export function BatchesPage() {
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
               aria-label="弹窗智能挑刺复核（Adversarial Re-Check）"
+              disabled={quickGradeMutation.isPending}
               checked={quickRecheckMode === 'smart'}
               onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
               className="mt-0.5"
@@ -1196,6 +1287,7 @@ export function BatchesPage() {
             <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
             <Input
               value={quickInstructions}
+              disabled={quickGradeMutation.isPending}
               onChange={(e) => setQuickInstructions(e.target.value)}
               placeholder="例如：请重点检查几何证明过程，步骤完整才给满分"
             />
@@ -1213,7 +1305,10 @@ export function BatchesPage() {
                 setQuickSolveOverride(null);
                 setQuickRecheckOverride(null);
                 setQuickCreatedBatchId(null);
+                quickRequestIds.current = { batch: crypto.randomUUID(), submission: crypto.randomUUID() };
+                quickCreatePayload.current = null;
                 quickCreatedStrategyRef.current = null;
+                quickUploadedFiles.current = null;
               }}
             >
               取消

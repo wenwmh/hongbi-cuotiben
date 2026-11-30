@@ -167,6 +167,11 @@
   animation: tiji-fade-out 120ms var(--ease-editorial);
 }
 
+/* Keep the resting position and animation on the same transform property. */
+.tiji-dialog-in {
+  transform: translate(-50%, -50%);
+}
+
 .tiji-dialog-in[data-state='open'] {
   animation: tiji-dialog-in 200ms var(--ease-editorial);
 }

@@ -59,6 +59,12 @@ export function bullWorker(url: string, workflow: Workflow) {
     connection,
     concurrency: 2,
   });
+  for (const worker of [mainWorker, anchorWorker]) {
+    worker.on('failed', (job, error) => {
+      if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+      void workflow.failInterruptedJob(job.data, error.message).catch((err) => worker.emit('error', err));
+    });
+  }
   return {
     on(event: 'error', listener: (err: Error) => void) {
       mainWorker.on(event, listener);

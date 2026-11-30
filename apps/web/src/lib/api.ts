@@ -16,7 +16,10 @@ import type {
   ErrorTag,
   LinkPaperResult,
   Mistake,
+  MistakeHintInput,
+  MistakeHintResult,
   MistakeIndexResult,
+  MistakeView,
   Paper,
   PaperDetail,
   PaperQuestion,
@@ -32,6 +35,7 @@ import type {
   RegradeInput,
   ResolveRecheckInput,
   ResultPatch,
+  RetrySubmissionInput,
   RubricItem,
   SimilarItem,
   SolveAnchorInput,
@@ -530,8 +534,11 @@ export const api = {
   },
 
   getSubmission: (id: string) => requestJson<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`),
-  runSubmission: (id: string) =>
-    requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  runSubmission: (id: string, body?: RetrySubmissionInput) =>
+    requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }),
   deleteSubmission: (id: string) =>
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   submissionPageUrl: (submissionId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
@@ -634,7 +641,7 @@ export const api = {
     if (params.mastered !== undefined) sp.set('mastered', String(params.mastered));
     if (params.q) sp.set('q', params.q);
     const qs = sp.toString();
-    return requestJson<Mistake[]>(`/mistakes${qs ? `?${qs}` : ''}`);
+    return requestJson<MistakeView[]>(`/mistakes${qs ? `?${qs}` : ''}`);
   },
   searchMistakes: (body: {
     q: string;
@@ -644,7 +651,7 @@ export const api = {
     mastered?: boolean;
     limit?: number;
   }) =>
-    requestJson<Mistake[]>('/mistakes/search', {
+    requestJson<MistakeView[]>('/mistakes/search', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -654,9 +661,9 @@ export const api = {
       body: JSON.stringify(body),
     }),
   createMistake: (body: MistakePatchInput & { title: string; stemLatex: string }) =>
-    requestJson<Mistake>('/mistakes', { method: 'POST', body: JSON.stringify(body) }),
+    requestJson<MistakeView>('/mistakes', { method: 'POST', body: JSON.stringify(body) }),
   updateMistake: (id: string, body: MistakePatchInput) =>
-    requestJson<Mistake>(`/mistakes/${encodeURIComponent(id)}`, {
+    requestJson<MistakeView>(`/mistakes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
@@ -669,8 +676,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getMistakeHint: (id: string) =>
-    requestJson<{ hint: string }>(`/mistakes/${encodeURIComponent(id)}/hint`, { method: 'POST' }),
+  getMistakeHint: (id: string, input?: MistakeHintInput) =>
+    requestJson<MistakeHintResult>(`/mistakes/${encodeURIComponent(id)}/hint`, {
+      method: 'POST',
+      ...(input ? { body: JSON.stringify(input) } : {}),
+    }),
+  cropMistakeFigure: (
+    id: string,
+    input?: { bbox?: [number, number, number, number]; relocate?: boolean; removeRed?: boolean; whitenBg?: boolean },
+  ) =>
+    requestJson<MistakeView>(`/mistakes/${encodeURIComponent(id)}/figure/crop`, {
+      method: 'POST',
+      ...(input ? { body: JSON.stringify(input) } : {}),
+    }),
+  redrawMistakeFigureSvg: (id: string) =>
+    requestJson<MistakeView>(`/mistakes/${encodeURIComponent(id)}/figure/redraw-svg`, {
+      method: 'POST',
+    }),
   generateSimilarPractice: (id: string) =>
     requestJson<SimilarPracticeResponse>(`/mistakes/${encodeURIComponent(id)}/similar`, { method: 'POST' }),
 };

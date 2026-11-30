@@ -418,6 +418,8 @@ export type CalibrateQuestionInput = z.input<typeof calibrateQuestionInput>;
 export const batch = z.object({
   id,
   ownerId: id,
+  requestId: z.uuid().nullable().optional(),
+  requestFingerprint: z.string().nullable().optional(),
   title,
   classId: optionalId,
   paperId: optionalId,
@@ -453,6 +455,7 @@ export const createBatch = batch
     instructions: true,
   })
   .extend({
+    requestId: z.uuid().optional(),
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
@@ -469,6 +472,8 @@ export const paperPatch = z
   .refine((v) => Object.keys(v).length > 0);
 export const batchPatch = z
   .strictObject({
+    title: title.optional(),
+    providerId: id.nullable().optional(),
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
@@ -498,6 +503,9 @@ export const batchCounts = z.object({
 export const batchSummary = batch.extend({ counts: batchCounts });
 export const submission = z.object({
   id,
+  processingToken: z.uuid().nullable().optional(),
+  requestId: z.uuid().nullable().optional(),
+  requestFingerprint: z.string().nullable().optional(),
   batchId: id,
   studentId: optionalId,
   label: title,
@@ -512,8 +520,10 @@ export const submission = z.object({
 });
 export const createSubmission = submission
   .pick({ label: true, studentId: true })
-  .extend({ files: z.array(uploadFile).min(1).max(40) })
+  .extend({ requestId: z.uuid().optional(), files: z.array(uploadFile).min(1).max(40) })
   .strict();
+export const retrySubmissionInput = createSubmission.pick({ label: true, files: true }).partial();
+export type RetrySubmissionInput = z.input<typeof retrySubmissionInput>;
 export type CreateSubmission = z.input<typeof createSubmission>;
 export type CreatePaper = z.input<typeof createPaper>;
 export type CreateBatch = z.input<typeof createBatch>;
@@ -575,6 +585,7 @@ export const questionResult = z.object({
   errorTag: errorTag.nullable().default(null),
   comment: empty,
   wrongExcerptLatex: latex.nullable().default(null),
+  figureBbox: bbox.nullable().optional(),
   teacherOverridden: z.boolean().default(false),
   aiMeta: aiMeta.nullable().default(null),
   regradeOptions: regradeOptions.nullable().optional(),
@@ -701,12 +712,15 @@ export const similarItem = z.object({
   analysisLatex: empty,
 });
 export type SimilarItem = z.output<typeof similarItem>;
+export const mistakeFigureMode = z.enum(['auto', 'image', 'svg']);
+export type MistakeFigureMode = z.output<typeof mistakeFigureMode>;
 export const mistakeFields = z.object({
   title,
   stemLatex: latex,
   studentWrongLatex: latex,
   analysisLatex: latex,
   figureSvg: latex.nullable(),
+  figureMode: mistakeFigureMode,
   topicIds: z.array(id).max(200),
   favorite: z.boolean(),
   mastered: z.boolean(),
@@ -720,6 +734,8 @@ export const mistake = mistakeFields.extend({
   studentWrongLatex: empty,
   analysisLatex: empty,
   figureSvg: latex.nullable().default(null),
+  figureImageKey: z.string().nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
   topicIds: mistakeFields.shape.topicIds.default([]),
   favorite: z.boolean().default(false),
   mastered: z.boolean().default(false),
@@ -729,13 +745,46 @@ export const mistake = mistakeFields.extend({
   createdAt: date,
   updatedAt: date,
 });
+export const mistakeSource = z.object({
+  batchId: id.nullable().default(null),
+  batchTitle: z.string().default(''),
+  submissionId: id.nullable().default(null),
+  submissionLabel: z.string().default(''),
+  questionNo: z.string().default(''),
+  page: z.number().int().min(1).nullable().default(null),
+});
+export const mistakeView = mistake.extend({
+  source: mistakeSource.nullable().optional(),
+});
+export const mistakeHintTurn = z.strictObject({
+  role: z.enum(['student', 'tutor']),
+  text: safeText(4000).min(1),
+});
+export const mistakeHintInput = z.strictObject({
+  level: z.number().int().min(1).max(3).default(1),
+  previousHints: z.array(safeText(4000)).max(8).default([]),
+  studentAttempt: safeText(4000).optional(),
+  studentImages: z.array(z.string().min(16).max(6_000_000)).max(3).default([]),
+  history: z.array(mistakeHintTurn).max(16).default([]),
+});
+export const mistakeHintResult = z.object({
+  hint: z.string().min(1),
+  level: z.number().int().min(1).max(3),
+  aiGenerated: z.boolean(),
+  stepStatus: z.enum(['guidance', 'on_track', 'needs_fix', 'solved']).default('guidance'),
+  nextPrompt: z.string().default(''),
+});
 export const mistakeBulkPatch = z.strictObject({
   ids: z.array(id).min(1).max(200),
   action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
   topicId: id.optional(),
 });
-export const mistakeIndexResult = z.object({ mistake, candidates: z.array(paperQuestion) });
+export const mistakeIndexResult = z.object({ mistake: mistakeView, candidates: z.array(paperQuestion) });
 export const linkPaperResult = z.object({ batch, matched: count });
+export type MistakeSource = z.output<typeof mistakeSource>;
+export type MistakeView = z.output<typeof mistakeView>;
+export type MistakeHintInput = z.input<typeof mistakeHintInput>;
+export type MistakeHintResult = z.output<typeof mistakeHintResult>;
 export type MistakeIndexResult = z.output<typeof mistakeIndexResult>;
 export type LinkPaperResult = z.output<typeof linkPaperResult>;
 export const entities = {

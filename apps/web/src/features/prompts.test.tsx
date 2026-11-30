@@ -23,6 +23,7 @@ const mockApi = vi.hoisted(() => ({
   createBatch: vi.fn(),
   updateBatch: vi.fn(),
   createSubmission: vi.fn(),
+  runSubmission: vi.fn(),
   getBatch: vi.fn(),
   getBatchStats: vi.fn(),
   listClasses: vi.fn(),
@@ -219,6 +220,20 @@ async function selectRadixOption(trigger: HTMLElement, optionText: RegExp | stri
   fireEvent.click(trigger);
   const option = await screen.findByRole('option', { name: optionText });
   fireEvent.click(option);
+}
+
+function renderQuickGrade() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter initialEntries={['/batches']}>
+      <AppProviders client={client}>
+        <Routes>
+          <Route path="/batches" element={<BatchesPage />} />
+          <Route path="/batches/:batchId/submissions/:submissionId" element={<div>grade-page</div>} />
+        </Routes>
+      </AppProviders>
+    </MemoryRouter>,
+  );
 }
 
 describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
@@ -690,6 +705,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
   });
 
   it('回归 4：快速直批失败重试修改策略后会先调 updateBatch 再上传，关闭后清空 quickInstructions 且说明文案随高清开关切换', async () => {
+    mockApi.listProviders.mockResolvedValueOnce([
+      { id: 'new-model', ownerId: 'u1', name: '备用模型', model: 'alternate' },
+    ]);
     mockApi.createBatch.mockResolvedValueOnce({
       ...sampleBatchDetail,
       id: 'b-quick-retry',
@@ -720,17 +738,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       instructions: '修改后的口径',
     });
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
-      <MemoryRouter initialEntries={['/batches']}>
-        <AppProviders client={client}>
-          <Routes>
-            <Route path="/batches" element={<BatchesPage />} />
-            <Route path="/batches/:batchId/submissions/:submissionId" element={<div>grade-page</div>} />
-          </Routes>
-        </AppProviders>
-      </MemoryRouter>,
-    );
+    const { container } = renderQuickGrade();
     expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
@@ -754,10 +762,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(instructionsInput2.value).toBe('');
 
     // 第 1 次提交：建批成功但上传答卷失败
+    const titleInput = within(dialogReopened).getByPlaceholderText('例如：八年级数学期中卷');
+    fireEvent.change(titleInput, { target: { value: sampleBatchDetail.title } });
     fireEvent.change(instructionsInput2, { target: { value: '初次口径' } });
     fireEvent.click(within(dialogReopened).getByRole('button', { name: /立即整卷批改/ }));
     await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+    await screen.findByText('上传临时失败');
 
     // 修改策略（换模板、勾选高清、改补充口径）并验证高清文案切换
     await selectRadixOption(
@@ -767,20 +778,85 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '弹窗 2400px 高清原图直批' }));
     expect(within(dialogReopened).getByText(/2400px 高清原图直批 · 每窗 4 页/)).toBeInTheDocument();
     fireEvent.change(instructionsInput2, { target: { value: '修改后的口径' } });
+    fireEvent.change(titleInput, { target: { value: '更正卷名' } });
+    await selectRadixOption(within(dialogReopened).getByRole('combobox', { name: '使用模型接口' }), /备用模型/);
 
     // 第 2 次提交（重试）：先 updateBatch 再 createSubmission，不重复 createBatch
     fireEvent.click(within(dialogReopened).getByRole('button', { name: /立即整卷批改/ }));
     await waitFor(() => expect(mockApi.updateBatch).toHaveBeenCalledTimes(1));
     expect(mockApi.updateBatch).toHaveBeenCalledWith('b-quick-retry', {
+      title: '更正卷名',
+      providerId: 'new-model',
       promptTemplateId: 'builtin-grade-homework',
       highRes: true,
       instructions: '修改后的口径',
     });
     await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(2));
+    expect(mockApi.createSubmission).toHaveBeenLastCalledWith('b-quick-retry', expect.objectContaining({
+      label: '更正卷名',
+    }));
     expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
     expect(mockApi.updateBatch.mock.invocationCallOrder[0]).toBeLessThan(
       mockApi.createSubmission.mock.invocationCallOrder[1],
     );
+  });
+
+  it('整卷入队失败后删页重试，使用调整后的文件重跑原答卷', async () => {
+    const original = {
+      ...sampleBatchDetail.submissions[0],
+      label: sampleBatchDetail.title,
+      status: 'failed',
+      pageCount: 0,
+    };
+    const batch = {
+      ...sampleBatchDetail,
+      promptTemplateId: 'builtin-grade-strict',
+      highRes: false,
+      instructions: '',
+      submissions: [original],
+    };
+    mockApi.createBatch.mockResolvedValueOnce(batch);
+    mockApi.getBatch.mockResolvedValueOnce(batch);
+    mockApi.createSubmission.mockRejectedValueOnce(new Error('队列不可用，请重试'));
+    mockApi.runSubmission.mockResolvedValueOnce(original);
+
+    const { container } = renderQuickGrade();
+    const first = new File(['first'], 'first.png', { type: 'image/png' });
+    const second = new File(['second'], 'second.png', { type: 'image/png' });
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [first, second] } });
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByPlaceholderText('例如：八年级数学期中卷'), {
+      target: { value: sampleBatchDetail.title },
+    });
+    const submit = dialog.getByRole('button', { name: /立即整卷批改/ });
+    fireEvent.click(submit);
+    await screen.findByText('队列不可用，请重试');
+    fireEvent.click(dialog.getAllByRole('button', { name: /移除/ })[1]);
+    fireEvent.click(submit);
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
+    expect(mockApi.runSubmission).toHaveBeenCalledWith(original.id, {
+      files: [{ name: 'first.png', mime: 'image/png', data: 'Zmlyc3Q=' }],
+    });
+  });
+
+  it('整卷粘贴仅追加通过校验的文件并报告实际数量', async () => {
+    renderQuickGrade();
+    const empty = new File([], 'empty.png', { type: 'image/png' });
+    const valid = new File(['image'], 'valid.png', { type: 'image/png' });
+    const paste = (...files: File[]) => fireEvent.paste(window, {
+      clipboardData: { items: files.map((file) => ({ kind: 'file', getAsFile: () => file })) },
+    });
+    paste(empty);
+    expect(await screen.findByText(/文件「empty\.png」为空/)).toBeInTheDocument();
+    expect(screen.queryByText(/已从剪贴板读取/)).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    paste(valid);
+    const dialog = within(await screen.findByRole('dialog'));
+    paste(empty, new File(['second'], 'second.png', { type: 'image/png' }));
+    expect(await screen.findByText('已从剪贴板追加 1 页截图')).toBeInTheDocument();
+    expect(dialog.getByRole('heading', { name: /共 2 个文件/ })).toBeInTheDocument();
   });
 
   it('回归 5：编辑弹窗空正文不触发预览、未保存草稿关闭弹二次确认、Esc 关闭后焦点回到触发按钮', async () => {

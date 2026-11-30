@@ -187,7 +187,7 @@ app.add_middleware(MathBodyBudget)
 
 
 DOCUMENT_BYTES = 21_000_000
-PDF_BYTES = 32_000_000
+PDF_BYTES = 64_000_000
 RENDER_BYTES = 86_000_000
 
 

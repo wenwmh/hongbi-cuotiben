@@ -815,12 +815,13 @@ export class Workflow {
     }
     await this.executeSolveAnchor(batch.id, sub, activeToken);
   }
-  async submissionState(id: string, patch: Partial<Submission>) {
+  async submissionState(id: string, patch: Partial<Submission>, expectedToken?: string) {
     const safePatch =
       typeof patch.error === 'string' ? { ...patch, error: sanitizeStoredError(patch.error) } : patch;
     const saved = await this.deps.db.transaction(async (tx) => {
       const s = await tx.lock('submissions', id);
-      if (s) return tx.put('submissions', { ...s, ...safePatch, updatedAt: now() });
+      if (s && (expectedToken === undefined || s.processingToken === expectedToken))
+        return tx.put('submissions', { ...s, ...safePatch, updatedAt: now() });
     });
     if (saved) await this.subEvent(saved);
     return saved;
@@ -834,6 +835,43 @@ export class Workflow {
     });
     if (saved) await this.paperEvent(saved);
     return saved;
+  }
+  async failInterruptedJob(job: Job, reason: string) {
+    const error = sanitizeStoredError(`后台任务中断，请重试：${reason}`);
+    if (job.type === 'grade_submission') {
+      const saved = await this.deps.db.transaction(async (tx) => {
+        const sub = await tx.lock('submissions', job.id);
+        if (!sub || !['queued', 'grading'].includes(sub.status)) return;
+        return tx.put('submissions', { ...sub, status: 'failed', processingToken: null, error, progressText: '', updatedAt: now() });
+      });
+      if (saved) await this.subEvent(saved);
+    } else if (job.type === 'extract_paper') {
+      const saved = await this.deps.db.transaction(async (tx) => {
+        const paper = await tx.lock('papers', job.id);
+        if (!paper || !['queued', 'extracting'].includes(paper.status)) return;
+        return tx.put('papers', { ...paper, status: 'failed', error, progressText: '', updatedAt: now() });
+      });
+      if (saved) await this.paperEvent(saved);
+    } else if (job.type === 'solve_anchor') {
+      await this.failSolveAnchor(job.id, job.token ?? null, error);
+    } else if (job.type === 'regrade_question') {
+      const saved = await this.deps.db.transaction(async (tx) => {
+        const row = await tx.get('questionResults', job.id);
+        if (!row) return;
+        const sub = await tx.lock('submissions', row.submissionId);
+        const live = await tx.lock('questionResults', job.id);
+        if (!sub || live?.status !== 'regrading' ||
+            (live.regradeOptions?.requestId ?? null) !== (job.requestId ?? null)) return;
+        await tx.put('questionResults', { ...live, status: 'needs_review', regradeOptions: null,
+          comment: `${live.comment}\n${error}`.slice(-6000), updatedAt: nextUpdatedAt(live.updatedAt) });
+        return recompute(tx, sub);
+      });
+      if (saved) {
+        await this.subEvent(saved.submission);
+        if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
+        if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
+      }
+    }
   }
   async run(job: Job) {
     switch (job.type) {
@@ -855,21 +893,30 @@ export class Workflow {
     if (!sub || !['queued', 'grading'].includes(sub.status)) return;
     const initialBatch = await db.get('batches', sub.batchId);
     if (!initialBatch) return;
+    const processingToken = randomUUID();
+    const claimed = await db.transaction(async (tx) => {
+      const live = await tx.lock('submissions', id);
+      if (!live || !['queued', 'grading'].includes(live.status)) return false;
+      await tx.put('submissions', { ...live, processingToken, status: 'grading', error: null, updatedAt: now() });
+      return true;
+    });
+    if (!claimed) return;
+    const update = (patch: Partial<Submission>) => this.submissionState(id, patch, processingToken);
     let saved: Awaited<ReturnType<typeof recompute>> | undefined;
     try {
-      await this.submissionState(id, { status: 'grading', progressText: '正在渲染原卷', error: null });
+      await update({ status: 'grading', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(
         sub.sourceFiles,
         { type: 'submission', id },
         initialBatch.highRes ? 'full' : 'preview',
       );
-      await this.submissionState(id, { pageCount: pages.length });
+      await update({ pageCount: pages.length });
       const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages);
       const input = await this.gradingInput(sub, batch, pages);
       const merged = await gradeWindows({
         ...input,
         progress: async (progressText) => {
-          await this.submissionState(id, { progressText });
+          await update({ progressText });
         },
       });
       // PR #3D：智能独立挑刺复核（仅对 smart 模式下的高风险题，支持异构模型，单题异常容错隔离不影响主审落盘）
@@ -908,14 +955,7 @@ export class Workflow {
         recheckMetasByNormNo.set(key, list);
       };
       if (batch.recheckMode === 'smart' && merged.size > 0) {
-        const prePaperStandards = batch.paperId
-          ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
-          : [];
-        const preStandards: RecheckStandard[] = batch.paperId
-          ? prePaperStandards
-          : batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0
-            ? batch.draftStandard.questions
-            : [];
+        const preStandards = input.questions ?? [];
         const preRows = reconcileGrades(merged, preStandards);
         const stdMap = new Map<string, RecheckStandard>(
           preStandards.map((q) => [normalizeQuestionNo(q.no), q]),
@@ -1035,7 +1075,7 @@ export class Workflow {
                 while (cursor < targets.length) {
                   const idx = cursor++;
                   const target = targets[idx].row;
-                  await this.submissionState(id, {
+                  await update({
                     progressText: `正在独立挑刺复核第 ${target.questionNo} 题（${completed + 1}/${targets.length}）`,
                   });
                   try {
@@ -1052,9 +1092,11 @@ export class Workflow {
         }
       }
       saved = await db.transaction(async (tx) => {
-        const b = await tx.lock('batches', sub.batchId),
-          s = await tx.lock('submissions', id);
-        if (!b || s?.status !== 'grading') return;
+        const b = await tx.lock('batches', sub.batchId);
+        // Match the editor lock so a standard cannot change between validation and commit.
+        if (b?.paperId) await tx.lock('papers', b.paperId);
+        const s = await tx.lock('submissions', id);
+        if (!b || s?.status !== 'grading' || s.processingToken !== processingToken) return;
         // 严格贯彻标准优先级：只要已关联正式 paperId 即不再回退残留的 draftStandard
         const paperStandards = b.paperId
           ? (await tx.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
@@ -1064,6 +1106,12 @@ export class Workflow {
           : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
             ? b.draftStandard.questions
             : [];
+        const signatures = (paperId: string | null, standards: readonly RecheckStandard[]) =>
+          JSON.stringify(standards.map((std) => standardSignature(paperId, std)).sort());
+        if (batch.paperId !== b.paperId ||
+            signatures(batch.paperId, input.questions ?? []) !== signatures(b.paperId, activeStandards)) {
+          throw new Error('评分标准在批改期间发生变化，本次结果未采纳，请按最新标准重新批改');
+        }
         const activeStdByNormNo = new Map<string, RecheckStandard>(
           activeStandards.map((item) => [normalizeQuestionNo(item.no), item]),
         );
@@ -1159,8 +1207,8 @@ export class Workflow {
         return recompute(tx, { ...s, status: 'done', progressText: '批改完成', error: null });
       });
     } catch (e) {
-      await this.submissionState(id, { status: 'failed', progressText: '', error: message(e) });
-      throw e;
+      const failed = await update({ status: 'failed', progressText: '', error: message(e) });
+      if (failed) throw e;
     }
     if (saved) {
       await this.subEvent(saved.submission);

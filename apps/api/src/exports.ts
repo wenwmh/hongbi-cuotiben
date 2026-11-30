@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import { csv, PDF_BYTES, zip } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
 import { byOrder } from '@hongbi/worker';
@@ -105,7 +106,7 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     const input = await storage.get(file.key),
       pages = sub.sourceFiles.length === 1 ? sub.pageCount : await py.pageCount(input, file.mime);
     const marks = results
-      .filter((r) => r.page > offset && r.page <= offset + pages)
+      .filter((r) => !isUnlocatedMissedResult(r) && r.page > offset && r.page <= offset + pages)
       .map((r) => ({
         page: r.page - offset,
         anchorY: r.anchorY ?? undefined,

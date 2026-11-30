@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Repositories } from '@hongbi/db';
+import type { Batch, EntityInput } from '@hongbi/schema';
 import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
 import { isBuiltinPromptId, isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
@@ -18,12 +20,13 @@ import {
   regradeInput,
   resolveRecheckInput,
   resultPatch,
+  retrySubmissionInput,
   solveAnchorInput,
   splitResultInput,
   STUDENT_STEPS_MAX_TOTAL_CHARS,
   z,
 } from '@hongbi/schema';
-import type { CalibrationExample, ErrorTag, Mistake, QuestionResult, Submission } from '@hongbi/schema';
+import type { CalibrationExample, ErrorTag, Mistake, QuestionResult, RetrySubmissionInput, Submission } from '@hongbi/schema';
 import {
   byOrder,
   isSolveLeaseActive,
@@ -104,7 +107,7 @@ function normalizeResultPages(
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi } = ctx,
+  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
   let undoTotalBytes = 0;
@@ -154,6 +157,21 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       bid = randomUUID(),
       { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode } = req.body;
+    const { requestId } = req.body;
+    const requestFingerprint = requestId ? sha256Json(req.body) : null;
+    const findPrevious = async (tx: Repositories) => {
+      const previous = requestId ? (await tx.list('batches', { ownerId: a.id, requestId }))[0] : undefined;
+      if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起任务');
+      return previous;
+    };
+    const previous = await findPrevious(db);
+    if (previous) return reply.code(200).send(previous);
+    const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
+      await tx.lock('users', a.id);
+      return (await findPrevious(tx)) ?? tx.put('batches', {
+        ...value, requestId: requestId ?? null, requestFingerprint,
+      });
+    };
     if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
     if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
     if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
@@ -193,7 +211,7 @@ export function gradingRoutes(ctx: Context) {
               recheckMode !== undefined
                 ? recheckMode
                 : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
-            return tx.put('batches', {
+            return persistCreatedBatch(tx, {
               ...req.body,
               id: bid,
               ownerId: a.id,
@@ -223,7 +241,7 @@ export function gradingRoutes(ctx: Context) {
                 recheckMode !== undefined
                   ? recheckMode
                   : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
-              return tx.put('batches', {
+              return persistCreatedBatch(tx, {
                 ...req.body,
                 id: bid,
                 ownerId: a.id,
@@ -241,11 +259,15 @@ export function gradingRoutes(ctx: Context) {
       await removeFiles(storage, files);
       throw e;
     });
-    return reply.code(201).send(b);
+    if (b.id !== bid) await removeFiles(storage, files);
+    return reply.code(b.id === bid ? 201 : 200).send(b);
   });
   app.patch(prefix + '/batches/:id', { schema: { params: one, body: batchPatch } }, async (req) => {
     const a = await teacher(req);
     const b = await readBatch(a, req.params.id);
+    if (req.body.providerId && !(await workflow.deps.resolveModel(b.ownerId, req.body.providerId))) {
+      bad('不可用的模型接口');
+    }
     return db.transaction(async (tx) => {
       if (req.body.promptTemplateId && !isBuiltinPromptId(req.body.promptTemplateId)) {
         await tx.lock('promptTemplates', req.body.promptTemplateId);
@@ -257,6 +279,8 @@ export function gradingRoutes(ctx: Context) {
       }
       return tx.put('batches', {
         ...live,
+        ...(req.body.title !== undefined ? { title: req.body.title } : {}),
+        ...(req.body.providerId !== undefined ? { providerId: req.body.providerId } : {}),
         ...(req.body.promptTemplateId !== undefined
           ? { promptTemplateId: req.body.promptTemplateId }
           : {}),
@@ -339,8 +363,19 @@ export function gradingRoutes(ctx: Context) {
       const a = await teacher(req),
         b = await readBatch(a, req.params.id),
         sid = randomUUID(),
-        { label, studentId } = req.body;
-      limitAi(a.id);
+        { label, studentId, requestId } = req.body;
+      const requestFingerprint = requestId ? sha256Json(req.body) : null;
+      const findPrevious = async (tx: Repositories) => {
+        const previous = requestId ? (await tx.list('submissions', { batchId: b.id, requestId }))[0] : undefined;
+        if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起上传');
+        return previous;
+      };
+      const previous = await findPrevious(db);
+      if (previous) {
+        if (previous.status === 'queued') await enqueue({ type: 'grade_submission', id: previous.id });
+        return reply.code(200).send(previous);
+      }
+      limitUpload(a.id);
       if (
         studentId &&
         (!b.classId ||
@@ -351,36 +386,57 @@ export function gradingRoutes(ctx: Context) {
       const files = await saveUploads(storage, req.body.files, 'originals/submission/' + sid),
         at = now();
       const s = await db
-        .put('submissions', {
-          id: sid,
-          batchId: b.id,
-          label,
-          studentId,
-          sourceFiles: files,
-          createdAt: at,
-          updatedAt: at,
+        .transaction(async (tx) => {
+          exists(await tx.lock('batches', b.id));
+          return (await findPrevious(tx)) ?? tx.put('submissions', {
+            id: sid,
+            batchId: b.id,
+            label,
+            studentId,
+            requestId: requestId ?? null,
+            requestFingerprint,
+            sourceFiles: files,
+            createdAt: at,
+            updatedAt: at,
+          });
         })
         .catch(async (e) => {
           await removeFiles(storage, files);
           throw e;
         });
+      if (s.id !== sid) await removeFiles(storage, files);
       await workflow.subEvent(s);
-      await enqueue({ type: 'grade_submission', id: sid });
-      return reply.code(201).send(s);
+      if (s.status === 'queued') await enqueue({ type: 'grade_submission', id: s.id });
+      return reply.code(s.id === sid ? 201 : 200).send(s);
     },
   );
-  async function queueSub(id: string, failedOnly: boolean) {
+  async function queueSub(id: string, failedOnly: boolean, changes?: RetrySubmissionInput) {
+    const sourceFiles = changes?.files
+      ? await saveUploads(storage, changes.files, 'originals/submission/' + id)
+      : undefined;
     const next = await db.transaction(async (tx) => {
       const s = exists(await tx.lock('submissions', id));
       if (failedOnly && s.status !== 'failed') return;
       requireState(['done', 'failed'].includes(s.status), '答卷正在处理中');
+      if (sourceFiles || changes?.label !== undefined) {
+        requireState(s.status === 'failed', '只能修改提交失败的答卷');
+      }
+      if (sourceFiles) {
+        requireState(
+          s.pageCount === 0 && !(await tx.list('questionResults', { submissionId: id })).length,
+          '原答卷已生成批改数据，请另建任务以使用调整后的文件',
+        );
+      }
       requireState(
         !(await tx.list('questionResults', { submissionId: id, status: 'regrading' })).length,
         '请等待单题重批完成',
       );
       const submission = await tx.put('submissions', {
         ...s,
+        ...(sourceFiles ? { sourceFiles } : {}),
+        ...(changes?.label !== undefined ? { label: changes.label } : {}),
         status: 'queued',
+        processingToken: null,
         exportKey: null,
         exportDetailedKey: null,
         error: null,
@@ -389,9 +445,13 @@ export function gradingRoutes(ctx: Context) {
       });
       return {
         submission,
+        oldSourceFiles: sourceFiles ? s.sourceFiles : [],
         oldExportKey: s.exportKey,
         oldExportDetailedKey: s.exportDetailedKey,
       };
+    }).catch(async (error) => {
+      if (sourceFiles) await removeFiles(storage, sourceFiles);
+      throw error;
     });
     if (next) {
       try {
@@ -399,6 +459,7 @@ export function gradingRoutes(ctx: Context) {
         await enqueue({ type: 'grade_submission', id });
       } finally {
         await deleteExportKeys(next.oldExportKey, next.oldExportDetailedKey);
+        await removeFiles(storage, next.oldSourceFiles);
       }
     }
     return next?.submission;
@@ -953,7 +1014,7 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       { sub } = await readSub(a, req.params.id);
     limitAi(a.id);
-    return queueSub(sub.id, false);
+    return queueSub(sub.id, false, parseOptionalBody(req, retrySubmissionInput));
   });
   app.delete(prefix + '/submissions/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);

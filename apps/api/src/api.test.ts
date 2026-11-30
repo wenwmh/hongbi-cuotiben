@@ -42,13 +42,10 @@ async function fixture() {
     }),
     embed: async () => [1, ...Array(1535).fill(0)],
   });
+  const enqueue = vi.fn(async (job: Job) => { jobs.push(job); });
   const app = await buildApi({
     workflow: wf,
-    dispatcher: {
-      enqueue: async (j) => {
-        jobs.push(j);
-      },
-    },
+    dispatcher: { enqueue },
     box: new SecretBox('aa'.repeat(32)),
     origin: 'https://tiji.test',
   });
@@ -72,7 +69,7 @@ async function fixture() {
   const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://tiji.test' };
   const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
     app.inject({ method, url: '/api/v2' + path, headers, payload });
-  return { db, app, request, headers, jobs, wf, events, at, storage, py, pass };
+  return { db, app, request, headers, jobs, wf, events, at, storage, py, pass, enqueue };
 }
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -86,6 +83,60 @@ const file = {
   mime: 'application/pdf',
   data: Buffer.from('%PDF-synthetic').toString('base64'),
 };
+
+it('applies revised quick-grade settings and files on retry without leaving old or uncommitted files', async () => {
+  const { at, db, enqueue, jobs, request, storage, wf } = f;
+  const batchId = (await request('POST', '/batches', { title: '原卷' })).json().id;
+  const batchPath = `/batches/${batchId}`;
+  enqueue.mockRejectedValueOnce(new Error('queue unavailable'));
+  const uploaded = await request('POST', `${batchPath}/submissions`, {
+    label: '原卷',
+    files: [file, { ...file, name: 'remove.pdf' }],
+  });
+  expect(uploaded.statusCode).toBe(503);
+  const [original] = (await request('GET', batchPath)).json().submissions;
+  expect(original.status).toBe('failed');
+  const runPath = `/submissions/${original.id}/run`;
+
+  vi.spyOn(wf.deps, 'resolveModel').mockResolvedValueOnce(undefined);
+  expect((await request('PATCH', batchPath, { providerId: 'unavailable' })).statusCode).toBe(400);
+  await db.put('providers', {
+    id: 'alternate-model',
+    ownerId: 'owner',
+    name: '备用模型',
+    api: 'openai-completions',
+    baseUrl: 'https://test.invalid',
+    model: 'alternate',
+    embeddingModel: null,
+    shared: false,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: 'fixture',
+    createdAt: at,
+  });
+  const updated = await request('PATCH', batchPath, { title: '更正卷名', providerId: 'alternate-model' });
+  expect(updated.statusCode).toBe(200);
+  expect(updated.json()).toMatchObject({ title: '更正卷名', providerId: 'alternate-model' });
+
+  const badRetry = await request('POST', runPath, { files: [{ ...file, mime: 'image/png' }] });
+  expect(badRetry.statusCode).toBe(400);
+  expect(storage.size).toBe(2);
+
+  enqueue.mockRejectedValueOnce(new Error('queue still unavailable'));
+  const retry = await request('POST', runPath, { label: '更正卷名', files: [file] });
+  expect(retry.statusCode).toBe(503);
+  const saved = await db.get('submissions', original.id);
+  expect(saved).toMatchObject({ label: '更正卷名', status: 'failed', sourceFiles: [{ name: 'fixture.pdf' }] });
+  expect([...storage.keys()]).toEqual([saved?.sourceFiles[0].key]);
+
+  const successfulRetry = await request('POST', runPath);
+  expect(successfulRetry.statusCode).toBe(200);
+  expect(successfulRetry.json()).toMatchObject({ id: original.id, status: 'queued', sourceFiles: saved?.sourceFiles });
+  expect(jobs).toEqual([{ type: 'grade_submission', id: original.id }]);
+  expect((await request('POST', runPath, { files: [file] })).statusCode).toBe(409);
+  expect([...storage.keys()]).toEqual([saved?.sourceFiles[0].key]);
+});
+
 it('uploads once; handles late paper binding, human overrides, independent regrade and hybrid matching', async () => {
   const { db, request, at, jobs } = f;
   const bid = (await request('POST', '/batches', { title: '示例' })).json().id;
@@ -278,6 +329,7 @@ it('validates batch ownership, roster binding, PDF cache invalidation, and batch
     submissionId: added.id,
     questionNo: '1',
     page: 1,
+    pages: [1],
     orderIndex: 0,
     anchorY: 450,
     verdict: 'partial',
@@ -3333,4 +3385,68 @@ it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMo
     ).toBe(409);
     expect((await db.get('questionResults', qid))?.recheck?.status).toBe('pending');
   }
+});
+
+it('replays concurrent and lost-response creates without duplicates, rejects changed payloads, and permits deliberate retests', async () => {
+  const { db, request, storage, enqueue } = f;
+  const batchInput = { title: '幂等上传', requestId: randomUUID(), referenceFiles: [file] };
+  const batchResponses = await Promise.all([
+    request('POST', '/batches', batchInput), request('POST', '/batches', batchInput),
+  ]);
+  expect(batchResponses.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  const batchId = batchResponses[0].json().id;
+  expect(batchResponses[1].json().id).toBe(batchId);
+  expect(await db.list('batches')).toHaveLength(1);
+  expect(storage.size).toBe(1);
+  expect((await request('POST', '/batches', { ...batchInput, title: '不同内容' })).statusCode).toBe(409);
+
+  const path = `/batches/${batchId}/submissions`;
+  const body = { label: '同一操作', requestId: randomUUID(), files: [file] };
+  const responses = await Promise.all([request('POST', path, body), request('POST', path, body)]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  expect(responses[0].json().id).toBe(responses[1].json().id);
+  expect(await db.list('submissions')).toHaveLength(1);
+  expect(storage.size).toBe(2); // one reference and one submission, no losing-race uploads
+  expect((await request('POST', path, { ...body, label: '修改后' })).statusCode).toBe(409);
+  expect((await request('POST', path, { ...body, requestId: randomUUID() })).statusCode).toBe(201);
+  expect(await db.list('submissions')).toHaveLength(2);
+
+  enqueue.mockRejectedValueOnce(new Error('queue unavailable'));
+  const ambiguous = { ...body, requestId: randomUUID() };
+  expect((await request('POST', path, ambiguous)).statusCode).toBe(503);
+  const saved = (await db.list('submissions', { requestId: ambiguous.requestId }))[0];
+  const replayed = await request('POST', path, ambiguous);
+  expect(replayed.statusCode).toBe(200);
+  expect(replayed.json()).toMatchObject({ id: saved.id, status: 'failed' });
+  expect(await db.list('submissions')).toHaveLength(3);
+  expect((await request('POST', `/submissions/${saved.id}/run`)).statusCode).toBe(200);
+});
+
+it('admits a 40-paper class upload without exhausting the individual AI action limit', async () => {
+  const { request, db } = f;
+  const batchId = (await request('POST', '/batches', { title: '40份答卷' })).json().id;
+  for (let i = 0; i < 40; i++) {
+    const response = await request('POST', `/batches/${batchId}/submissions`, {
+      requestId: randomUUID(), label: `学生${i}`, files: [file],
+    });
+    expect(response.statusCode).toBe(201);
+  }
+  expect(await db.list('submissions', { batchId })).toHaveLength(40);
+});
+
+it('exports located marks while keeping unlocated missed questions off the first page', async () => {
+  const { request, db, at, py } = f;
+  const batchId = (await request('POST', '/batches', { title: '漏题批注' })).json().id;
+  const sub = (await request('POST', `/batches/${batchId}/submissions`, { label: '卷', files: [file] })).json();
+  await db.put('submissions', { ...sub, status: 'done', pageCount: 2 });
+  const base = { submissionId: sub.id, maxScore: 5, score: null, verdict: 'review' as const,
+    status: 'needs_review' as const, updatedAt: at };
+  await db.put('questionResults', { ...base, id: 'missed', questionNo: '2', orderIndex: 1,
+    page: 1, pages: [], comment: 'AI 漏判本题，请人工核对' });
+  await db.put('questionResults', { ...base, id: 'located', questionNo: '1', orderIndex: 0,
+    page: 2, pages: [2], score: 5, verdict: 'correct', status: 'ok' });
+  const annotate = vi.spyOn(py, 'annotate').mockResolvedValue(Buffer.from('%PDF-fixture'));
+  expect((await request('GET', `/submissions/${sub.id}/export.pdf`)).statusCode).toBe(200);
+  expect(annotate.mock.calls[0][2]).toEqual([{ page: 2, anchorY: undefined, text: '✓ 1：5/5' }]);
+  expect(await db.get('questionResults', 'missed')).toMatchObject({ score: null, status: 'needs_review' });
 });
