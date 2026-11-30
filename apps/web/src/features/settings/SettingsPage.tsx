@@ -39,6 +39,8 @@ import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
 
+const passwordRange = `${newUser.shape.password.minLength}–${newUser.shape.password.maxLength} 位`;
+
 interface ProviderPreset {
   id: string;
   label: string;
@@ -596,7 +598,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               e.preventDefault();
               const check = newUser.safeParse({ username: newUsername.trim().toLowerCase(), password: newPassword });
               if (!check.success) {
-                push('用户名需 3–64 位小写字母/数字/._-，密码需 12–256 位', 'error');
+                push(`用户名需 3–64 位小写字母/数字/._-，密码需 ${passwordRange}`, 'error');
                 return;
               }
               createUserMutation.mutate();
@@ -610,7 +612,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               <Input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} autoFocus />
             </div>
             <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（12–256 位）*</label>
+              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（{passwordRange}）*</label>
               <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
             </div>
             <Field label="账号角色">
@@ -641,7 +643,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             onSubmit={(e) => {
               e.preventDefault();
               if (!newUser.shape.password.safeParse(resetPasswordText).success) {
-                push('新密码长度必须为 12–256 位', 'error');
+                push(`新密码长度必须为 ${passwordRange}`, 'error');
                 return;
               }
               if (resetPasswordUserId) {
@@ -654,7 +656,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               type="password"
               value={resetPasswordText}
               onChange={(e) => setResetPasswordText(e.target.value)}
-              placeholder="请输入新密码（12–256 位）"
+              placeholder={`请输入新密码（${passwordRange}）`}
               autoFocus
             />
             <div className="flex justify-end gap-2">
@@ -1065,7 +1067,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">账户安全 · 修改登录密码</h2>
               <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                修改成功后当前浏览器保持登录，其他设备上的旧会话将立即失效（新密码至少 12 位）
+                修改成功后当前浏览器保持登录，其他设备上的旧会话将立即失效
               </p>
             </div>
           </div>
@@ -1076,8 +1078,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 push('请输入当前原密码', 'error');
                 return;
               }
-              if (nextSelfPassword.length < 12) {
-                push('新密码长度至少需要 12 位', 'error');
+              if (!newUser.shape.password.safeParse(nextSelfPassword).success) {
+                push(`新密码长度必须为 ${passwordRange}`, 'error');
                 return;
               }
               if (nextSelfPassword !== confirmSelfPassword) {
@@ -1097,13 +1099,13 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 placeholder="当前登录密码"
               />
             </Field>
-            <Field label="新密码（至少 12 位）" required>
+            <Field label={`新密码（${passwordRange}）`} required>
               <Input
                 type="password"
                 autoComplete="new-password"
                 value={nextSelfPassword}
                 onChange={(e) => setNextSelfPassword(e.target.value)}
-                placeholder="至少 12 位"
+                placeholder={passwordRange}
               />
             </Field>
             <Field

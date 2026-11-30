@@ -1,3 +1,4 @@
+import { watchSessionChanges } from '@/lib/sessionChanges';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
@@ -55,6 +56,7 @@ export function createAppQueryClient() {
 function AuthBridge({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
   const { push } = useToast();
   globalToastPush = push;
+  useEffect(watchSessionChanges, []);
   useEffect(() => {
     setUnauthorizedHandler(() => handleUnauthorized(queryClient, false));
     return () => setUnauthorizedHandler(null);

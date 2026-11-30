@@ -126,9 +126,10 @@ export const prefsPatch = z.strictObject({
   defaultSolveBeforeGrade: z.boolean().optional(),
   defaultRecheckMode: recheckMode.optional(),
 });
+const newPassword = z.string().min(8).max(256);
 export const passwordPatch = z.strictObject({
   oldPassword: z.string().min(1).max(256),
-  newPassword: z.string().min(12).max(256),
+  newPassword,
 });
 export const user = z.object({
   id,
@@ -143,7 +144,7 @@ export const user = z.object({
   createdAt: date,
 });
 export const login = z.strictObject({ username: user.shape.username, password: z.string().min(1).max(256) });
-export const newUser = login.extend({ password: z.string().min(12).max(256) });
+export const newUser = login.extend({ password: newPassword });
 export const account = user.extend({
   passwordHash: z.string(),
   authVersion: z.number().int().positive().default(1),

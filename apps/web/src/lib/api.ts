@@ -1,3 +1,4 @@
+import { announceSessionChange } from './sessionChanges';
 import type {
   Batch,
   BatchAiSummary,
@@ -307,14 +308,20 @@ export const api = {
 
   // Auth & Profile
   me: () => requestJson<User>('/me', { skipUnauthorizedRedirect: true }),
-  login: (body: { username: string; password: string }) =>
-    requestJson<User>('/auth/login', {
+  login: async (body: { username: string; password: string }) => {
+    const user = await requestJson<User>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
       skipUnauthorizedRedirect: true,
       isAuthAttempt: true,
-    }),
-  logout: () => requestJson<void>('/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true }),
+    });
+    announceSessionChange();
+    return user;
+  },
+  logout: async () => {
+    await requestJson<void>('/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true });
+    announceSessionChange();
+  },
   updatePrefs: (body: PrefsPatchInput) =>
     requestJson<User>('/me/prefs', { method: 'PATCH', body: JSON.stringify(body) }),
   updatePassword: (body: { oldPassword: string; newPassword: string }) =>

@@ -29,7 +29,7 @@ cp .env.example .env
 | `DATABASE_URL` | 非 Compose 部署可直接给完整连接串（Compose 使用 `PGHOST`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`） | `postgres://user:pass@127.0.0.1:5432/hongbi` |
 | `REDIS_URL` | Redis 连接地址（BullMQ 队列与 SSE 事件总线） | `redis://127.0.0.1:6379` |
 | `KEY_ENCRYPTION_KEY` | **64 位 hex（32 字节）**，用于 AES-256-GCM 加密模型 API Key | `openssl rand -hex 32` |
-| `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` | 首次启动自动创建管理员（密码需 12–256 位）；已有可用管理员时忽略 | `admin` / 强随机密码 |
+| `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` | 首次启动自动创建管理员（密码需 8–256 位）；已有可用管理员时忽略 | `admin` / 强随机密码 |
 | `STORAGE_ROOT` | 本地文件存储目录（未设置 `STORAGE_S3_BUCKET` 时生效） | `data/v3` |
 | `STORAGE_S3_BUCKET` 等 | 可选 S3 / MinIO / R2 对象存储配置（需配置同目录/同桶给 API 与 Worker） | 留空使用本地存储 |
 | `PUBLIC_ORIGIN` | 浏览器访问的精确 Origin（严格同源校验） | Compose：`http://localhost:8080`；生产：`https://your-domain` |
