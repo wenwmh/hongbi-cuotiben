@@ -2,13 +2,16 @@ import { newRequestId } from '@/lib/requestId';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import type { Assignment, ClassRoom } from '@hongbi/schema';
+import type { Assignment, AssignmentTurnIn, ClassRoom } from '@hongbi/schema';
 import { useToast } from '@/app/providers';
 import { Button, Card, Field, Input, ModalDialog, Textarea } from '@/components/ui/primitives';
 import { api, ApiError } from '@/lib/api';
 import { prepareUploadPayloads } from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
 import { AttachmentLinks, FilePicker } from './AssignmentFields';
+
+import { HomeworkReviewForm } from './HomeworkReviewForm';
+import { HomeworkFeedback, homeworkStatus } from './HomeworkFeedback';
 
 function PublishDialog({ room, close }: { room: ClassRoom; close: () => void }) {
   const client = useQueryClient();
@@ -53,6 +56,9 @@ function PublishDialog({ room, close }: { room: ClassRoom; close: () => void }) 
 }
 
 function CollectionDialog({ assignment, close }: { assignment: Assignment; close: () => void }) {
+  const client = useQueryClient();
+  const { push } = useToast();
+  const [editing, setEditing] = useState<{ username: string; result: AssignmentTurnIn } | null>(null);
   const roster = useQuery({
     queryKey: ['class', assignment.classId, 'students'],
     queryFn: () => api.listClassStudents(assignment.classId),
@@ -71,6 +77,22 @@ function CollectionDialog({ assignment, close }: { assignment: Assignment; close
     const result = byStudent.get(s.id);
     return result ? [{ username: s.username, result }] : [];
   });
+  if (editing) {
+    const current = byStudent.get(editing.result.studentId);
+    const next = received.find(({ result }) => result.id !== editing.result.id && homeworkStatus(result) !== '已发还');
+    return <ModalDialog open onClose={close} title={assignment.title} description="批改作业" widthClass="max-w-2xl">
+      <HomeworkReviewForm key={editing.result.requestId} username={editing.username} turnIn={editing.result}
+        next={Boolean(next)} stale={Boolean(current && (current.requestId !== editing.result.requestId || homeworkStatus(current) === '已发还'))}
+        back={() => { setEditing(null); void submissions.refetch(); }}
+        returned={(saved) => {
+          client.setQueryData<AssignmentTurnIn[]>(['assignment', assignment.id, 'turn-ins'],
+            (rows) => rows?.map((r) => r.id === saved.id ? saved : r));
+          void submissions.refetch();
+          push('已发还给 ' + editing.username, 'success');
+          setEditing(next ?? null);
+        }} />
+    </ModalDialog>;
+  }
   return (
     <ModalDialog open onClose={close} title={assignment.title} description="作业收交情况" widthClass="max-w-2xl">
       <div className="space-y-5">
@@ -86,16 +108,24 @@ function CollectionDialog({ assignment, close }: { assignment: Assignment; close
             <section className="space-y-2">
               <h4 className="text-sm font-semibold">已交（{received.length}）</h4>
               {received.map(({ username, result }) => (
-                <details key={result.id} className="rounded-md border px-3 py-2 text-sm">
-                  <summary className="cursor-pointer">
-                    <strong>{username}</strong>
-                    <span className="ml-3 text-xs text-[var(--ink-muted)]">{formatDateTime(result.submittedAt)}</span>
-                  </summary>
-                  <div className="mt-3 space-y-2">
-                    {result.answer && <p className="whitespace-pre-wrap break-words">{result.answer}</p>}
-                    <AttachmentLinks record={result} type="turn-ins" />
-                  </div>
-                </details>
+                <div key={result.id} className="relative rounded-md border px-3 py-2 text-sm">
+                  <details>
+                    <summary className="min-h-7 cursor-pointer pr-16 leading-7">
+                      <strong>{username}</strong>
+                      <span className="ml-3 text-xs text-[var(--ink-secondary)]">{homeworkStatus(result)}</span>
+                      <span className="ml-3 text-xs text-[var(--ink-muted)]">{formatDateTime(result.submittedAt)}</span>
+                    </summary>
+                    <div className="mt-3 space-y-2">
+                      {result.answer && <p className="whitespace-pre-wrap break-words">{result.answer}</p>}
+                      <AttachmentLinks record={result} type="turn-ins" />
+                      <HomeworkFeedback turnIn={result} />
+                    </div>
+                  </details>
+                  {homeworkStatus(result) !== '已发还' && (
+                    <Button size="sm" variant="secondary" className="absolute right-3 top-2"
+                      aria-label={`批改 ${username}`} onClick={() => setEditing({ username, result })}>批改</Button>
+                  )}
+                </div>
               ))}
             </section>
             <section className="space-y-2">

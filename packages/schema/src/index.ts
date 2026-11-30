@@ -207,11 +207,22 @@ const optionalSources = z.array(sourceAsset).max(40).default([]);
 const assignmentText = safeTrimmed(0, 20_000);
 export const assignment = z.object({
   id, classId: id, requestId: z.uuid(), requestFingerprint: z.string(), title, instructions: assignmentText,
-  files: optionalSources, createdAt: date,
+  files: optionalSources, createdAt: date, gradingBatchId: optionalId,
 });
+export const returnHomework = z.strictObject({
+  revisionId: z.uuid(), comment: safeTrimmed(0, 20000), score: score.nullable(), includeGrading: z.boolean(),
+  gradingUpdatedAt: date.optional(),
+}).refine((v) => v.comment.length > 0 || v.score !== null || v.includeGrading, '请填写评语或分数');
+const homeworkReview = z.object({
+  revisionId: z.uuid(), submittedAt: date, answer: assignmentText, files: optionalSources,
+  returnedAt: date, comment: assignmentText, score: z.number().nonnegative().nullable(),
+  questions: z.array(z.object({ no: questionNo, score: score.nullable(), maxScore: score, comment: safeLatex })),
+});
+export type ReturnHomework = z.input<typeof returnHomework>;
 export const assignmentTurnIn = z.object({
   id, assignmentId: id, studentId: id, requestId: z.uuid(), requestFingerprint: z.string(), answer: assignmentText,
-  files: optionalSources, submittedAt: date,
+  files: optionalSources, submittedAt: date, gradingSubmissionId: optionalId,
+  reviews: z.array(homeworkReview).default([]),
 });
 const uploadedFiles = z.array(uploadFile).max(40).default([]);
 export const publishAssignment = assignment.pick({ requestId: true, title: true, instructions: true })

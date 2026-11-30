@@ -10,6 +10,8 @@ import { prepareUploadPayloads } from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
 import { AttachmentLinks, FilePicker } from './AssignmentFields';
 
+import { HomeworkFeedback, homeworkStatus } from './HomeworkFeedback';
+
 function AnswerDialog({ assignment, close }: { assignment: StudentAssignment; close: () => void }) {
   const client = useQueryClient();
   const { push } = useToast();
@@ -66,7 +68,7 @@ export function StudentAssignmentsPage() {
   const navigate = useNavigate();
   const { push } = useToast();
   const me = useQuery({ queryKey: ['me'], queryFn: api.me });
-  const list = useQuery({ queryKey: ['my-assignments'], queryFn: api.myAssignments, refetchOnWindowFocus: true });
+  const list = useQuery({ queryKey: ['my-assignments'], queryFn: api.myAssignments, refetchOnWindowFocus: 'always', refetchInterval: 15000 });
   const [selected, setSelected] = useState<StudentAssignment | null>(null);
   function endSession() {
     client.setQueryData(['me'], null);
@@ -97,7 +99,7 @@ export function StudentAssignmentsPage() {
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0"><p className="text-xs text-[var(--ink-secondary)]">{a.className} · {formatDateTime(a.createdAt)}</p>
                   <h2 className="mt-1 break-words font-display text-lg font-semibold">{a.title}</h2></div>
-                <Badge tone={a.submission ? 'correct' : 'review'}>{a.submission ? '已交' : '待提交'}</Badge>
+                <Badge tone={a.submission ? 'correct' : 'review'}>{a.submission?.reviews.length ? homeworkStatus(a.submission) : a.submission ? '已交' : '待提交'}</Badge>
               </div>
               {a.instructions && <p className="whitespace-pre-wrap break-words text-sm">{a.instructions}</p>}
               <AttachmentLinks record={a} type="assignments" />
@@ -108,6 +110,7 @@ export function StudentAssignmentsPage() {
                   <AttachmentLinks record={a.submission} type="turn-ins" />
                 </div>
               </details>}
+              {a.submission && <HomeworkFeedback turnIn={a.submission} />}
               <Button size="sm" variant={a.submission ? 'secondary' : 'primary'} onClick={() => setSelected(a)}>
                 {a.submission ? '修改提交' : '提交作业'}
               </Button>

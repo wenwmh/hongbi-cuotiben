@@ -368,6 +368,39 @@ it('publishes to a class and collects one revisable answer per member with priva
   expect((await request('GET', turnIns)).json()).toMatchObject([{ studentId: alice.id, answer: '再交' }]);
   expect((await request('GET', attachment)).statusCode).toBe(404);
   expect(storage.size).toBe(1);
+
+  const gradedAnswer = (await asAlice('POST', turnIns, {
+    previousRequestId: (await request('GET', turnIns)).json()[0].requestId,
+    requestId: randomUUID(), answer: '附件版', files: [file],
+  })).json();
+  const version = { revisionId: gradedAnswer.requestId };
+  const reviewPath = `/turn-ins/${saved.id}/return`;
+  const wbPath = `/turn-ins/${saved.id}/workbench`;
+  const manual = { ...version, score: 0, comment: '请补充步骤', includeGrading: false };
+  expect((await asAlice('POST', reviewPath, manual)).statusCode).toBe(403);
+  expect((await asOtherTeacher('POST', wbPath, version)).statusCode).toBe(403);
+  expect((await asOtherTeacher('POST', reviewPath, manual)).statusCode).toBe(403);
+  const linked = (await request('POST', wbPath, version)).json();
+  expect((await request('POST', wbPath, version)).json()).toEqual(linked);
+  const wb = (await f.db.get('submissions', linked.submissionId))!;
+  expect(wb.studentId).toBe(alice.id);
+  expect(wb.sourceFiles[0].key).not.toBe(gradedAnswer.files[0].key);
+  expect((await request('POST', reviewPath, { ...manual, includeGrading: true })).statusCode).toBe(409);
+  await f.db.put('submissions', { ...wb, status: 'done', totalScore: 2, maxScore: 3 });
+  await f.db.put('questionResults', { id: randomUUID(), submissionId: wb.id, questionNo: '1', orderIndex: 0,
+    score: 2, maxScore: 3, verdict: 'partial', comment: '过程不完整', status: 'ok', updatedAt: f.at });
+  const returned = await request('POST', reviewPath, { ...manual, score: null, includeGrading: true, gradingUpdatedAt: wb.updatedAt });
+  expect(returned.json().reviews[0]).toMatchObject({ revisionId: gradedAnswer.requestId, score: 2,
+    questions: [{ no: '1', comment: '过程不完整' }] });
+  const after = (await asAlice('POST', turnIns, { requestId: randomUUID(), previousRequestId: gradedAnswer.requestId, answer: '订正' })).json();
+  expect(after.gradingSubmissionId).toBeNull();
+  expect(after.reviews).toHaveLength(1);
+  expect((await request('POST', reviewPath, manual)).statusCode).toBe(409);
+  const oldFile = `/turn-ins/${saved.id}/files/${gradedAnswer.files[0].key.split('/').pop()}`;
+  expect((await asAlice('GET', oldFile)).body).toBe('%PDF-synthetic');
+  expect((await asBob('GET', oldFile)).statusCode).toBe(403);
+  expect((await request('POST', reviewPath, { ...manual, revisionId: after.requestId })).json().reviews[1].score).toBe(0);
+  expect((await asAlice('GET', '/me/assignments')).json()[0].submission.reviews).toHaveLength(2);
 });
 
 it('validates batch ownership, roster binding, PDF cache invalidation, and batch export', async () => {

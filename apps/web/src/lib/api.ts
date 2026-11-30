@@ -12,6 +12,7 @@ import type {
   AssignmentTurnIn,
   StudentAssignment,
   PublishAssignment,
+  ReturnHomework,
   SubmitAssignment,
   CreateBatch,
   CreatePaper,
@@ -416,6 +417,12 @@ export const api = {
     requestJson<Assignment[]>(`/classes/${encodeURIComponent(classId)}/assignments`),
   publishAssignment: (classId: string, body: PublishAssignment) =>
     requestJson<Assignment>(`/classes/${encodeURIComponent(classId)}/assignments`, { method: 'POST', body: JSON.stringify(body) }),
+  returnHomework: (id: string, body: ReturnHomework) =>
+    requestJson<AssignmentTurnIn>(`/turn-ins/${encodeURIComponent(id)}/return`, { method: 'POST', body: JSON.stringify(body) }),
+  gradeHomeworkFiles: (id: string, revisionId: string) =>
+    requestJson<{ batchId: string; submissionId: string }>(`/turn-ins/${encodeURIComponent(id)}/workbench`, {
+      method: 'POST', body: JSON.stringify({ revisionId }),
+    }),
   myAssignments: () => requestJson<StudentAssignment[]>('/me/assignments'),
   listTurnIns: (id: string) => requestJson<AssignmentTurnIn[]>(`/assignments/${encodeURIComponent(id)}/turn-ins`),
   submitAssignment: (id: string, body: SubmitAssignment) =>

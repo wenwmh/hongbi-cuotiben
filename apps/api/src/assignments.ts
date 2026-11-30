@@ -93,7 +93,8 @@ export function assignmentRoutes({ app, workflow, auth, teacher, own, limitUploa
       const [member] = await tx.list('memberships', { classId: assignment.classId, studentId: actor.id });
       if (!member || !(await tx.lock('memberships', member.id))) return deny();
       const scope = { assignmentId: assignment.id, studentId: actor.id };
-      const [prev] = await tx.list('assignmentTurnIns', scope);
+      const [previous] = await tx.list('assignmentTurnIns', scope);
+      const prev = previous && exists(await tx.lock('assignmentTurnIns', previous.id));
       const requestFingerprint = sha256Json(req.body);
       if (prev?.requestId === requestId) {
         requireState(prev.requestFingerprint === requestFingerprint, '上次答案已提交，请关闭窗口再修改提交');
@@ -102,9 +103,13 @@ export function assignmentRoutes({ app, workflow, auth, teacher, own, limitUploa
       requireState((prev?.requestId ?? null) === previousRequestId, '答案已更新，请查看最新提交后再修改');
       const attachments = keepFiles ? prev?.files ?? [] : await save();
       if (!answer && !attachments.length) return bad('请填写答案或上传附件');
-      if (!keepFiles) superseded = prev?.files ?? [];
+      const reviews = prev?.reviews ?? [];
+      if (!keepFiles && prev) {
+        const retained = new Set(reviews.flatMap((review) => review.files.map((file) => file.key)));
+        superseded = prev.files.filter((file) => !retained.has(file.key));
+      }
       return tx.put('assignmentTurnIns', {
-        ...scope, id: prev?.id ?? randomUUID(), requestId, requestFingerprint, answer, files: attachments, submittedAt: now(),
+        ...scope, id: prev?.id ?? randomUUID(), requestId, requestFingerprint, answer, files: attachments, submittedAt: now(), reviews,
       });
     });
     await removeFiles(storage, superseded);
@@ -130,6 +135,6 @@ export function assignmentRoutes({ app, workflow, auth, teacher, own, limitUploa
     if (actor.role === 'student' && actor.id !== turnIn.studentId) return deny();
     const assignment = exists(await db.get('assignments', turnIn.assignmentId));
     await authorizeClass(actor, assignment.classId);
-    return download(reply, turnIn.files, req.params.fileId);
+    return download(reply, [...turnIn.files, ...turnIn.reviews.flatMap((r) => r.files)], req.params.fileId);
   });
 }

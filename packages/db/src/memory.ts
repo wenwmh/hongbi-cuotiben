@@ -15,6 +15,8 @@ const references: Record<string, Entity> = {
   batchId: 'batches',
   classId: 'classes',
   assignmentId: 'assignments',
+  gradingBatchId: 'batches',
+  gradingSubmissionId: 'submissions',
   providerId: 'providers',
 };
 const unique: Partial<Record<Entity, string[][]>> = {
@@ -95,7 +97,7 @@ export class MemoryRepositories implements Repositories {
         for (const [key, target] of Object.entries(references)) {
           if (k !== target || field(row, key) !== id) continue;
           const nullable =
-            ['questionResultId', 'paperQuestionId', 'providerId'].includes(key) ||
+            ['questionResultId', 'paperQuestionId', 'providerId', 'gradingSubmissionId', 'gradingBatchId'].includes(key) ||
             (table === 'batches' && ['classId', 'paperId'].includes(key)) ||
             (table === 'submissions' && key === 'studentId');
           if (nullable) rows.set(row.id, { ...row, [key]: null });

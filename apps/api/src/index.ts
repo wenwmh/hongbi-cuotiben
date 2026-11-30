@@ -30,6 +30,7 @@ import type { Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
 import type { ApiOptions, Context } from './context.js';
+import { homeworkReviewRoutes } from './homeworkReviews.js';
 import { assignmentRoutes } from './assignments.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
@@ -563,6 +564,7 @@ export async function buildApi(opts: ApiOptions) {
     },
   );
   assignmentRoutes(ctx);
+  homeworkReviewRoutes(ctx);
   promptRoutes(ctx);
   paperRoutes(ctx);
   gradingRoutes(ctx);
