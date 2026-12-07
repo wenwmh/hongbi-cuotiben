@@ -36,6 +36,28 @@ export interface Annotation {
   anchorY?: number;
   text: string;
 }
+export interface SummaryStep {
+  step: string;
+  score: number;
+  maxScore: number;
+  note?: string;
+}
+export interface SummaryItem {
+  questionNo: string;
+  page?: number;
+  verdict: 'correct' | 'partial' | 'wrong' | 'blank' | 'review';
+  scoreText: string;
+  errorTag?: string;
+  comment?: string;
+  lostSteps?: SummaryStep[];
+}
+export interface SummarySheet {
+  title: string;
+  subtitle?: string;
+  totalText: string;
+  statsText?: string;
+  items: SummaryItem[];
+}
 export class PyToolsClient {
   constructor(readonly url: string) {}
   async call<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
@@ -90,13 +112,25 @@ export class PyToolsClient {
     if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
     return this.call('/pdf/render', { data: input.toString('base64'), mime }, rendered, signal);
   }
-  async annotate(input: Buffer, mime: string, annotations: Annotation[], header?: string) {
+  async annotate(
+    input: Buffer,
+    mime: string,
+    annotations: Annotation[],
+    header?: string,
+    summarySheet?: SummarySheet,
+  ) {
     if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
     return Buffer.from(
       (
         await this.call(
           '/pdf/annotate',
-          { data: input.toString('base64'), mime, annotations, header },
+          {
+            data: input.toString('base64'),
+            mime,
+            annotations,
+            header,
+            ...(summarySheet ? { summarySheet } : {}),
+          },
           z.object({ pdf: bytes }),
         )
       ).pdf,
@@ -112,6 +146,19 @@ export class PyToolsClient {
           '/pdf/merge',
           { documents: documents.map((d) => d.toString('base64')) },
           z.object({ pdf: bytes }),
+        )
+      ).pdf,
+      'base64',
+    );
+  }
+  async textToPdf(title: string, body: string, subtitle?: string, signal?: AbortSignal) {
+    return Buffer.from(
+      (
+        await this.call(
+          '/pdf/from-text',
+          { title, body, ...(subtitle ? { subtitle } : {}) },
+          z.object({ pdf: bytes }),
+          signal,
         )
       ).pdf,
       'base64',
@@ -133,5 +180,33 @@ export class PyToolsClient {
       z.object({ text: z.string(), paragraphs: z.number().int().nonnegative() }),
       signal,
     );
+  }
+  async cropImage(
+    input: Buffer,
+    bbox: Box,
+    opts?: { removeRed?: boolean; whitenBg?: boolean },
+    signal?: AbortSignal,
+  ) {
+    if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
+    const res = await this.call(
+      '/image/crop',
+      {
+        data: input.toString('base64'),
+        bbox,
+        remove_red: Boolean(opts?.removeRed),
+        whiten_bg: Boolean(opts?.whitenBg),
+      },
+      z.object({
+        data: bytes,
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+      }),
+      signal,
+    );
+    return {
+      buffer: Buffer.from(res.data, 'base64'),
+      width: res.width,
+      height: res.height,
+    };
   }
 }

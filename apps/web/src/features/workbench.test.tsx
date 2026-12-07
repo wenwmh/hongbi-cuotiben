@@ -23,6 +23,11 @@ const mockApi = vi.hoisted(() => ({
   listPromptTemplates: vi.fn(),
   listClassStudents: vi.fn(),
   listAssignments: vi.fn().mockResolvedValue([]),
+  listTurnIns: vi.fn().mockResolvedValue([]),
+  updateAssignment: vi.fn(),
+  gradeAssignmentBatch: vi.fn(),
+  returnAssignmentBatch: vi.fn(),
+  getHomeworkHint: vi.fn(),
   myAssignments: vi.fn().mockResolvedValue([]),
   addClassStudents: vi.fn(),
   createSubmission: vi.fn(),
@@ -855,6 +860,330 @@ describe('v3 极简工作台端到端交互测试', () => {
     await waitFor(() =>
       expect(mockApi.addClassStudents).toHaveBeenCalledWith('c1', {
         students: [{ username: 'zhang_san' }, { username: 'li_si' }],
+      }),
+    );
+  });
+
+  it('快速直批因标题超长 400 被拒后缩短标题重试会发送新标题，且确认按钮按文件数显示', async () => {
+    mockApi.createBatch
+      .mockRejectedValueOnce(new ApiError(400, '标题不能超过 200 字'))
+      .mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-short', title: '缩短后的标题', classId: null });
+    mockApi.createSubmission.mockResolvedValueOnce({
+      ...sampleBatchDetail.submissions[0],
+      id: 's-short',
+      status: 'queued',
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <MemoryRouter initialEntries={['/batches']}>
+        <AppProviders client={client}>
+          <BatchesPage />
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], 'multi.pdf', { type: 'application/pdf' })] },
+    });
+
+    const titleInput = await screen.findByPlaceholderText('例如：八年级数学期中卷');
+    const submitBtn = screen.getByRole('button', { name: '立即整卷批改（1 个文件）' });
+    fireEvent.change(titleInput, { target: { value: '超'.repeat(210) } });
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+
+    fireEvent.change(titleInput, { target: { value: '缩短后的标题' } });
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(2));
+    expect(mockApi.createBatch.mock.calls[1][0].title).toBe('缩短后的标题');
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+  });
+
+  it('班级答卷入队失败后重试失败项，不会把同一 requestId 的已有答卷误判为重复冲突', async () => {
+    const classBatch = {
+      ...sampleBatchDetail,
+      id: 'b-class-retry',
+      classId: 'c1',
+      submissions: [] as typeof sampleBatchDetail.submissions,
+    };
+    let capturedReqId = '';
+    mockApi.getBatch.mockImplementation(async () => ({
+      ...classBatch,
+      submissions: capturedReqId
+        ? [
+            {
+              ...sampleBatchDetail.submissions[0],
+              id: 's-alice',
+              batchId: classBatch.id,
+              studentId: 'stu-alice',
+              label: 'alice',
+              requestId: capturedReqId,
+              status: 'failed',
+            },
+          ]
+        : [],
+    }));
+    mockApi.listClassStudents.mockResolvedValue([
+      { id: 'stu-alice', username: 'alice', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    mockApi.createSubmission
+      .mockImplementationOnce(async (_bid, payload) => {
+        capturedReqId = payload.requestId ?? '';
+        throw new ApiError(503, '队列不可用，请重试');
+      })
+      .mockResolvedValueOnce({
+        ...sampleBatchDetail.submissions[0],
+        id: 's-alice',
+        studentId: 'stu-alice',
+        label: 'alice',
+        status: 'queued',
+      });
+
+    const { container } = renderAt('/batches/b-class-retry');
+    expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+    await waitFor(() => expect(mockApi.listClassStudents).toHaveBeenCalledWith('c1'));
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File([new Uint8Array([0xff, 0xd8, 0xff])], 'alice.jpg', { type: 'image/jpeg' })] },
+    });
+
+    const confirmBtn = await screen.findByRole('button', { name: /确认上传并自动批改/ });
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.click(confirmBtn);
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
+
+    const retryBtn = await screen.findByRole('button', { name: /重试失败项/ });
+    fireEvent.click(retryBtn);
+    const retryConfirm = await screen.findByRole('button', { name: /确认上传并自动批改/ });
+    expect(retryConfirm).not.toBeDisabled();
+    expect(screen.queryByText('该学生重复或已有答卷')).toBeNull();
+    fireEvent.click(retryConfirm);
+    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(2));
+    expect(mockApi.createSubmission.mock.calls[1][1].requestId).toBe(capturedReqId);
+  });
+
+  it('学生端仅在老师开启且作业发还后显示 AI 思路提示，并支持防泄题订正对话与剩余额度展示', async () => {
+    const revId = '11111111-1111-4111-8111-111111111111';
+    mockApi.me.mockResolvedValue({
+      id: 'stu-1',
+      username: 'xiaoming',
+      role: 'student',
+      disabled: false,
+      prefs: { locale: 'zh-CN' },
+      createdAt: '2026-04-01T00:00:00Z',
+    });
+    mockApi.myAssignments.mockResolvedValue([
+      {
+        id: 'assign-open',
+        classId: 'c1',
+        className: '初二(3)班',
+        requestId: '22222222-2222-4222-8222-222222222222',
+        requestFingerprint: 'fp-1',
+        title: '第 3 周数学作业',
+        instructions: '写出完整过程',
+        files: [],
+        createdAt: '2026-04-01T00:00:00Z',
+        gradingBatchId: null,
+        allowStudentAiHint: true,
+        submission: {
+          id: 'turnin-1',
+          assignmentId: 'assign-open',
+          studentId: 'stu-1',
+          requestId: revId,
+          requestFingerprint: 'fp-sub-1',
+          answer: '算到 y=x+1+9/(x+1)',
+          files: [],
+          submittedAt: '2026-04-01T01:00:00Z',
+          gradingSubmissionId: null,
+          reviews: [
+            {
+              revisionId: revId,
+              submittedAt: '2026-04-01T01:00:00Z',
+              answer: '算到 y=x+1+9/(x+1)',
+              files: [],
+              returnedAt: '2026-04-01T02:00:00Z',
+              comment: '继续思考整除关系',
+              score: 1,
+              questions: [{ no: '2(3)', score: 1, maxScore: 5, comment: '未讨论 9 的正因数' }],
+            },
+          ],
+        },
+      },
+      {
+        id: 'assign-closed',
+        classId: 'c1',
+        className: '初二(3)班',
+        requestId: '33333333-3333-4333-8333-333333333333',
+        requestFingerprint: 'fp-2',
+        title: '闭卷随堂测',
+        instructions: '',
+        files: [],
+        createdAt: '2026-04-02T00:00:00Z',
+        gradingBatchId: null,
+        allowStudentAiHint: false,
+        submission: {
+          id: 'turnin-2',
+          assignmentId: 'assign-closed',
+          studentId: 'stu-1',
+          requestId: revId,
+          requestFingerprint: 'fp-sub-2',
+          answer: '12',
+          files: [],
+          submittedAt: '2026-04-02T01:00:00Z',
+          gradingSubmissionId: null,
+          reviews: [
+            {
+              revisionId: revId,
+              submittedAt: '2026-04-02T01:00:00Z',
+              answer: '12',
+              files: [],
+              returnedAt: '2026-04-02T02:00:00Z',
+              comment: '注意审题',
+              score: 0,
+              questions: [],
+            },
+          ],
+        },
+      },
+    ]);
+    mockApi.getHomeworkHint.mockResolvedValue({
+      hint: '想想看 9 的正因数有哪些，结合 x ≥ 1 排除不可能的情况。',
+      level: 1,
+      aiGenerated: true,
+      stepStatus: 'on_track',
+      nextPrompt: '写出 x+1 的所有可能取值。',
+      remainingQuota: 14,
+      dailyLimit: 15,
+    });
+
+    renderAt('/assignments');
+    expect(await screen.findByText('第 3 周数学作业')).toBeInTheDocument();
+    // Closed assignment must not expose AI hint button
+    expect(screen.queryByRole('button', { name: /AI 订正提示/ })).toBeNull();
+
+    const qHintBtn = await screen.findByRole('button', { name: '第 2(3) 题 AI 思路提示' });
+    fireEvent.click(qHintBtn);
+
+    expect(await screen.findByText('AI 防泄题订正引导')).toBeInTheDocument();
+    const attemptBox = screen.getByPlaceholderText(/写下你现在的变形步骤/);
+    fireEvent.change(attemptBox, { target: { value: '因为 x 是正整数，所以 x+1 >= 2' } });
+    fireEvent.click(screen.getByRole('button', { name: /检查思路/ }));
+
+    expect(await screen.findByText(/9 的正因数有哪些/)).toBeInTheDocument();
+    expect(screen.getByText('思路正确，继续推进')).toBeInTheDocument();
+    expect(screen.getByText('今日剩余 14 / 15 次')).toBeInTheDocument();
+    expect(mockApi.getHomeworkHint).toHaveBeenCalledWith(
+      'assign-open',
+      expect.objectContaining({
+        revisionId: revId,
+        questionNo: '2(3)',
+        level: 1,
+        studentAttempt: '因为 x 是正整数，所以 x+1 >= 2',
+      }),
+    );
+  });
+
+  it('教师端班级作业收交弹窗支持一键批量 AI 初批（含纯文字作答）与一键批量发还', async () => {
+    mockApi.me.mockResolvedValue(sampleTeacher);
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'c1', ownerId: 'u1', name: '初二(3)班', code: '260301', createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    mockApi.listClassStudents.mockResolvedValue([
+      { id: 'stu-1', username: 'xiaohong', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+      { id: 'stu-2', username: 'xiaogang', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
+    ]);
+    mockApi.listAssignments.mockResolvedValue([
+      {
+        id: 'assign-b',
+        classId: 'c1',
+        requestId: '44444444-4444-4444-8444-444444444444',
+        requestFingerprint: 'fp-b',
+        title: '分式化简练习',
+        instructions: '写出过程',
+        files: [],
+        createdAt: '2026-04-01T00:00:00Z',
+        gradingBatchId: 'batch-hw-1',
+        allowStudentAiHint: true,
+      },
+    ]);
+    mockApi.listTurnIns.mockResolvedValue([
+      {
+        id: 'ti-1',
+        assignmentId: 'assign-b',
+        studentId: 'stu-1',
+        requestId: '55555555-5555-4555-8555-555555555555',
+        requestFingerprint: 'fp-ti-1',
+        answer: '第1题：x=2',
+        files: [],
+        submittedAt: '2026-04-01T01:00:00Z',
+        gradingSubmissionId: null,
+        reviews: [],
+      },
+      {
+        id: 'ti-2',
+        assignmentId: 'assign-b',
+        studentId: 'stu-2',
+        requestId: '66666666-6666-4666-8666-666666666666',
+        requestFingerprint: 'fp-ti-2',
+        answer: '第1题：x=3',
+        files: [],
+        submittedAt: '2026-04-01T01:05:00Z',
+        gradingSubmissionId: 'sub-hw-2',
+        reviews: [],
+      },
+    ]);
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatchDetail,
+      id: 'batch-hw-1',
+      submissions: [
+        {
+          ...sampleBatchDetail.submissions[0],
+          id: 'sub-hw-2',
+          batchId: 'batch-hw-1',
+          studentId: 'stu-2',
+          label: 'xiaogang',
+          status: 'done',
+          totalScore: 8,
+          maxScore: 10,
+          needsReviewCount: 0,
+        },
+      ],
+    });
+    mockApi.gradeAssignmentBatch.mockResolvedValue({
+      batchId: 'batch-hw-1',
+      queuedCount: 1,
+      alreadyStartedCount: 1,
+      skippedCount: 0,
+      failed: [],
+    });
+    mockApi.returnAssignmentBatch.mockResolvedValue({
+      returnedCount: 1,
+      skippedPendingCount: 1,
+      skippedNeedsReviewCount: 0,
+      returnedIds: ['ti-2'],
+    });
+
+    renderAt('/classes');
+    expect(await screen.findByText('分式化简练习')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看收交' }));
+
+    const batchGradeBtn = await screen.findByRole('button', { name: /一键批量 AI 初批（1 份）/ });
+    const batchReturnBtn = await screen.findByRole('button', { name: /一键批量发还（1 份）/ });
+    expect(batchGradeBtn).not.toBeDisabled();
+    expect(batchReturnBtn).not.toBeDisabled();
+    expect(screen.getByText('AI 8/10')).toBeInTheDocument();
+    expect(screen.getAllByText('文字作答').length).toBe(2);
+
+    fireEvent.click(batchGradeBtn);
+    await waitFor(() => expect(mockApi.gradeAssignmentBatch).toHaveBeenCalledWith('assign-b'));
+    fireEvent.click(batchReturnBtn);
+    await waitFor(() =>
+      expect(mockApi.returnAssignmentBatch).toHaveBeenCalledWith('assign-b', {
+        comment: '',
+        includeNeedsReview: false,
       }),
     );
   });

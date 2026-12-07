@@ -374,7 +374,17 @@ export function BatchesPage() {
           instructions: trimmedInstructions,
           referenceFiles: [],
         };
-        const createdBatch = await api.createBatch(quickCreatePayload.current);
+        let createdBatch: Awaited<ReturnType<typeof api.createBatch>>;
+        try {
+          createdBatch = await api.createBatch(quickCreatePayload.current);
+        } catch (err) {
+          // Clear cached payload only on deterministic non-conflict client errors (e.g. overly long title)
+          // so the user can edit fields and retry without re-sending the rejected payload.
+          if (err instanceof ApiError && [400, 403, 404, 422].includes(err.status)) {
+            quickCreatePayload.current = null;
+          }
+          throw err;
+        }
         batchId = createdBatch.id;
         setQuickCreatedBatchId(batchId);
         if (quickCreatePayload.current.title !== batchTitle || quickCreatePayload.current.providerId !== desiredProviderId ||
@@ -404,6 +414,9 @@ export function BatchesPage() {
         studentId: null,
         files: payloads,
       });
+      if (sub.status === 'failed') {
+        await api.runSubmission(sub.id);
+      }
       return { batchId, submissionId: sub.id };
     },
     onSuccess: ({ batchId, submissionId }) => {
@@ -607,12 +620,13 @@ export function BatchesPage() {
                 </p>
               </div>
             </div>
-            <label className="relative inline-flex">
-              {/* The native input receives the pointer or keyboard activation directly. */}
+            <div className="relative inline-flex">
+              {/* Native file input directly receives pointer/keyboard activation without label double-trigger on WebKit. */}
               <input
                 type="file"
                 multiple
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                aria-label="选择整套试卷文件"
+                accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
                 className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
                 onChange={(e) => {
                   if (e.currentTarget.files?.length) openQuickFiles(e.currentTarget.files);
@@ -620,6 +634,7 @@ export function BatchesPage() {
                 }}
               />
               <span
+                aria-hidden="true"
                 className={buttonVariants({
                   variant: 'brand',
                   size: 'sm',
@@ -630,7 +645,7 @@ export function BatchesPage() {
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />
                 选择整套试卷文件
               </span>
-            </label>
+            </div>
           </div>
 
           {/* 轻量口径与高清直批状态条（不打断拖放直批，可按需一键切换） */}
@@ -1321,7 +1336,7 @@ export function BatchesPage() {
               取消
             </Button>
             <Button type="submit" variant="brand" loading={quickGradeMutation.isPending}>
-              立即整卷批改（{quickFiles.length} 页）
+              立即整卷批改（{quickFiles.length} 个文件）
             </Button>
           </div>
         </form>

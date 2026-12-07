@@ -538,3 +538,169 @@ def test_legal_scan_upload_can_export_pdf_more_than_32_decimal_mb():
         assert len(result) == 2
         assert 'Scan 1' in result[0].get_text()
         assert 'Scan 2' in result[1].get_text()
+
+
+def test_image_crop_supports_bbox_remove_red_whiten_bg_and_rejects_invalid_bbox():
+    img = Image.new('RGB', (200, 100), (242, 240, 238))
+    # Draw red mark and dark diagram line inside crop region [250, 200, 750, 800] -> x:[50..150], y:[20..80]
+    for x in range(60, 80):
+        for y in range(30, 50):
+            img.putpixel((x, y), (220, 20, 20))
+    for x in range(100, 120):
+        for y in range(40, 60):
+            img.putpixel((x, y), (15, 15, 15))
+    buf = BytesIO()
+    img.save(buf, 'PNG')
+    b64 = base64.b64encode(buf.getvalue()).decode()
+
+    res = post('/image/crop', {
+        'data': b64,
+        'bbox': [250, 200, 750, 800],
+        'remove_red': True,
+        'whiten_bg': True,
+    })
+    assert res['width'] == 100
+    assert res['height'] == 60
+    cropped = Image.open(BytesIO(base64.b64decode(res['data'])))
+    assert cropped.size == (100, 60)
+    # Red mark pixel at (70 - 50, 40 - 20) = (20, 20) should be neutralized near white
+    r, g, b = cropped.getpixel((20, 20))
+    assert r > 220 and g > 220 and b > 220
+    # Dark ink pixel at (110 - 50, 50 - 20) = (60, 30) should stay dark
+    dr, dg, db = cropped.getpixel((60, 30))
+    assert dr < 80 and dg < 80 and db < 80
+
+    bad = client.post('/image/crop', json={'data': b64, 'bbox': [500, 200, 200, 800]})
+    assert bad.status_code == 422
+
+
+def test_annotate_renders_opaque_pill_badges_and_appends_a4_summary_sheet():
+    # Dark wood-like background page to verify opaque white pills stay legible without changing page size
+    with pdf.open() as src:
+        p = src.new_page(width=420, height=595)
+        p.draw_rect(p.rect, color=None, fill=(0.25, 0.14, 0.08))
+        p.insert_text((30, 80), 'Exam body text', color=(0.95, 0.95, 0.95))
+        data = base64.b64encode(src.tobytes()).decode()
+
+    long_comment = (
+        '整理原方程并得到 y = x + 1 + 9/(x+1) 为整数，配方得到 (x+1)² - y - xy = -9，'
+        '等价于 (x+1)y = (x+1)² + 9，获整理方程的 1 分；后续需由 x+1 | 9 枚举正整数解。'
+    ) * 6
+
+    summary_items = [
+        {
+            'questionNo': '1',
+            'page': 1,
+            'verdict': 'correct',
+            'scoreText': '5/5',
+        },
+        {
+            'questionNo': '2(3)',
+            'page': 1,
+            'verdict': 'partial',
+            'scoreText': '1/5',
+            'errorTag': '思路受阻',
+            'lostSteps': [
+                {
+                    'step': '整除分类讨论',
+                    'score': 0,
+                    'maxScore': 4,
+                    'note': '未由 x+1 整除 9 推出 x+1 ∈ {1, 3, 9}',
+                }
+            ],
+            'comment': long_comment,
+        },
+        {
+            'questionNo': '3',
+            'verdict': 'review',
+            'scoreText': '待核/5',
+            'comment': 'AI 漏判本题，请人工核对',
+        },
+    ]
+    # Add enough items to force multi-page A4 pagination on the appended summary sheet
+    for idx in range(4, 18):
+        summary_items.append({
+            'questionNo': str(idx),
+            'page': 1,
+            'verdict': 'wrong',
+            'scoreText': '0/4',
+            'errorTag': '计算错误',
+            'comment': f'第 {idx} 题移项符号错误，导致结果 x = -3 与正确答案 x = 3 不符。' * 2,
+        })
+
+    res = post('/pdf/annotate', {
+        'data': data,
+        'mime': 'application/pdf',
+        'header': '总分：6/65',
+        'annotations': [
+            {'page': 1, 'anchorY': 400, 'text': '✓ 1：5/5'},
+            {'page': 1, 'anchorY': 405, 'text': '△ 2(3)：1/5'},
+        ],
+        'summarySheet': {
+            'title': '批改评语单',
+            'subtitle': '张三 · 期中数学卷',
+            'totalText': '总分：6/65',
+            'statsText': '共 17 题 · 全对 1 · 部分得分 1 · 错/未答 14 · 待复核 1',
+            'items': summary_items,
+        },
+    })
+
+    with pdf.open(stream=base64.b64decode(res['pdf']), filetype='pdf') as out:
+        # Page 0 preserves original custom exam dimensions exactly; summary pages are standard A4
+        assert len(out) >= 3
+        exam_page = out[0]
+        assert exam_page.rect.width == pytest.approx(420, abs=0.5)
+        assert exam_page.rect.height == pytest.approx(595, abs=0.5)
+        # Close anchorY badges should be separated vertically without overlapping
+        hit1 = exam_page.search_for('5/5')[0]
+        hit2 = exam_page.search_for('1/5')[0]
+        assert hit2.y0 >= hit1.y1
+        # Verify opaque white fill exists behind the badge on top of the dark background
+        pix = exam_page.get_pixmap(dpi=72)
+        white_pixels = sum(
+            r > 240 and g > 240 and b > 240
+            for r, g, b in zip(pix.samples[::3], pix.samples[1::3], pix.samples[2::3])
+        )
+        assert white_pixels > 400
+
+        # Summary pages are standard A4 white sheets with complete untruncated feedback and page footers
+        summary_text = ''
+        for sp_idx in range(1, len(out)):
+            sp = out[sp_idx]
+            assert sp.rect.width == pytest.approx(595.28, abs=1.0)
+            assert sp.rect.height == pytest.approx(841.89, abs=1.0)
+            txt = sp.get_text()
+            assert f'第 {sp_idx} / {len(out) - 1} 页' in txt
+            summary_text += txt
+        assert '批改评语单' in summary_text
+        assert '张三 · 期中数学卷' in summary_text
+        assert '思路受阻' in summary_text
+        assert 'y = x + 1 + 9/(x+1)' in summary_text
+        assert '未定位' in summary_text
+        assert '第 17 题' in summary_text
+
+
+def test_pdf_from_text_renders_clean_multipage_cjk_a4_pdf():
+    body = '\n'.join(
+        f'第 {i} 题：解方程 (x+1)² = 9，可得 x+1 = ±3，故 x = 2 或 x = -4。'
+        for i in range(1, 55)
+    )
+    res = post('/pdf/from-text', {
+        'title': '第 4 周数学作业：一元二次方程',
+        'subtitle': '学生：xiaohong',
+        'body': body,
+    })
+    with pdf.open(stream=base64.b64decode(res['pdf']), filetype='pdf') as doc:
+        assert len(doc) >= 2
+        full_text = ''
+        for idx, page in enumerate(doc, 1):
+            assert page.rect.width == pytest.approx(595.28, abs=1.0)
+            assert page.rect.height == pytest.approx(841.89, abs=1.0)
+            txt = page.get_text()
+            assert f'学生文字作答 · 第 {idx} / {len(doc)} 页' in txt
+            full_text += txt
+        assert '第 4 周数学作业' in full_text
+        assert '学生：xiaohong' in full_text
+        assert '第 54 题' in full_text
+    assert client.post('/pdf/from-text', json={'title': 'T', 'body': ''}).status_code == 422
+    assert client.post('/pdf/from-text', json={'title': 'T', 'body': 'ok', 'extra': 1}).status_code == 422

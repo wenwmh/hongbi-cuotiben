@@ -31,7 +31,11 @@ export async function syncMistake(
   const original =
     question ??
     (previous?.paperQuestionId ? await db.get('paperQuestions', previous.paperQuestionId) : undefined);
-  const stem = original?.stemLatex ?? result.wrongExcerptLatex ?? previous?.stemLatex ?? '';
+  const stem =
+    original?.stemLatex ?? (previous?.stemLatex || result.wrongExcerptLatex) ?? '';
+  const analysisLatex =
+    original?.analysisLatex || previous?.analysisLatex || result.comment;
+  const figureSvg = original ? original.figureSvg : (previous?.figureSvg ?? null);
   const normalizedText = normalizeLatexForSearch(stem, original?.knowledgePoints);
   return db.put('mistakes', {
     ...previous,
@@ -42,8 +46,8 @@ export async function syncMistake(
     title: previous?.title ?? '第 ' + result.questionNo + ' 题',
     stemLatex: stem,
     studentWrongLatex: result.studentAnswerLatex,
-    analysisLatex: original?.analysisLatex || result.comment,
-    figureSvg: original?.figureSvg ?? null,
+    analysisLatex,
+    figureSvg,
     normalizedText,
     embedding: previous?.normalizedText === normalizedText ? previous.embedding : null,
     embeddingSpace: previous?.normalizedText === normalizedText ? previous.embeddingSpace : '',

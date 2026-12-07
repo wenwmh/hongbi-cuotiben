@@ -16,6 +16,8 @@ const V3_MIGRATIONS = [
   '0010_submission_grading_runs',
   '0011_class_assignments',
   '0012_homework_reviews',
+  '0013_question_result_figure_bbox',
+  '0014_assignment_student_ai_hint',
 ] as const;
 const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
 

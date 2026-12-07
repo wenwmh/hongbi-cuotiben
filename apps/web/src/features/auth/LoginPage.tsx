@@ -18,6 +18,7 @@ export function LoginPage() {
   const loginMutation = useMutation({
     mutationFn: () => api.login({ username: username.trim(), password }),
     onSuccess: (user) => {
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
       queryClient.setQueryData(['me'], user);
       const next = user.role === 'student' ? '/assignments' : safeRedirectTarget(params.get('next'), '/batches');
       navigate(next, { replace: true });

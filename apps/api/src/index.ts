@@ -529,6 +529,29 @@ export async function buildApi(opts: ApiOptions) {
         c = exists(await db.get('classes', req.params.id));
       own(a, c.ownerId);
       const entries = 'students' in req.body ? req.body.students : [req.body];
+      // Pre-compute scrypt password hashes outside the DB transaction so large roster imports never hold PG locks.
+      const pendingPasswords = new Map<string, { initialPassword: string; explicit: boolean; passwordHash: string }>();
+      const toHash: Array<{ username: string; initialPassword: string; explicit: boolean }> = [];
+      for (const item of entries) {
+        if (!('username' in item) || pendingPasswords.has(item.username)) continue;
+        const existing = (await db.list('users', { username: item.username }))[0];
+        if (existing) continue;
+        const explicit = item.password !== undefined;
+        const initialPassword = item.password ?? randomUUID();
+        pendingPasswords.set(item.username, { initialPassword, explicit, passwordHash: '' });
+        toHash.push({ username: item.username, initialPassword, explicit });
+      }
+      for (let i = 0; i < toHash.length; i += 4) {
+        const slice = toHash.slice(i, i + 4);
+        const hashes = await Promise.all(slice.map((entry) => hashPassword(entry.initialPassword)));
+        slice.forEach((entry, idx) => {
+          pendingPasswords.set(entry.username, {
+            initialPassword: entry.initialPassword,
+            explicit: entry.explicit,
+            passwordHash: hashes[idx],
+          });
+        });
+      }
       return db.transaction(async (tx) => {
         const added = [];
         for (const item of entries) {
@@ -538,12 +561,15 @@ export async function buildApi(opts: ApiOptions) {
               : (await tx.list('users', { username: item.username }))[0];
           let initialPassword: string | undefined;
           if (!student && 'username' in item) {
-            initialPassword = item.password ?? randomUUID();
+            const prepared = pendingPasswords.get(item.username);
+            const rawPass = prepared ? prepared.initialPassword : (item.password ?? randomUUID());
+            const passwordHash = prepared?.passwordHash || (await hashPassword(rawPass));
+            if (!(prepared?.explicit ?? 'password' in item)) initialPassword = rawPass;
             student = await tx.put('users', {
               id: randomUUID(),
               username: item.username,
               role: 'student',
-              passwordHash: await hashPassword(initialPassword),
+              passwordHash,
               prefs: {},
               createdAt: now(),
             });
@@ -557,7 +583,7 @@ export async function buildApi(opts: ApiOptions) {
               joinedAt: now(),
             });
           const profile = user.parse(student);
-          added.push(initialPassword && !('password' in item) ? { ...profile, initialPassword } : profile);
+          added.push(initialPassword ? { ...profile, initialPassword } : profile);
         }
         return added;
       });

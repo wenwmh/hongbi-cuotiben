@@ -28,7 +28,7 @@ export function watchSessionChanges() {
   }
 
   function onStorage(event: StorageEvent) {
-    if (event.key === key) checkVersion();
+    if (event.key === null || event.key === key) checkVersion();
   }
 
   window.addEventListener('storage', onStorage);

@@ -9,11 +9,17 @@ import type {
   CalibrationExample,
   ClassRoom,
   Assignment,
+  PatchAssignment,
   AssignmentTurnIn,
   StudentAssignment,
   PublishAssignment,
   ReturnHomework,
+  ReturnHomeworkBatch,
+  ReturnHomeworkBatchResult,
   SubmitAssignment,
+  WorkbenchBatchResult,
+  HomeworkHintInput,
+  HomeworkHintResult,
   CreateBatch,
   CreatePaper,
   CreateSubmission,
@@ -417,11 +423,24 @@ export const api = {
     requestJson<Assignment[]>(`/classes/${encodeURIComponent(classId)}/assignments`),
   publishAssignment: (classId: string, body: PublishAssignment) =>
     requestJson<Assignment>(`/classes/${encodeURIComponent(classId)}/assignments`, { method: 'POST', body: JSON.stringify(body) }),
+  updateAssignment: (id: string, body: PatchAssignment) =>
+    requestJson<Assignment>(`/assignments/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  getHomeworkHint: (id: string, body: HomeworkHintInput) =>
+    requestJson<HomeworkHintResult>(`/assignments/${encodeURIComponent(id)}/hint`, { method: 'POST', body: JSON.stringify(body) }),
   returnHomework: (id: string, body: ReturnHomework) =>
     requestJson<AssignmentTurnIn>(`/turn-ins/${encodeURIComponent(id)}/return`, { method: 'POST', body: JSON.stringify(body) }),
   gradeHomeworkFiles: (id: string, revisionId: string) =>
     requestJson<{ batchId: string; submissionId: string }>(`/turn-ins/${encodeURIComponent(id)}/workbench`, {
       method: 'POST', body: JSON.stringify({ revisionId }),
+    }),
+  gradeAssignmentBatch: (assignmentId: string) =>
+    requestJson<WorkbenchBatchResult>(`/assignments/${encodeURIComponent(assignmentId)}/workbench-batch`, {
+      method: 'POST',
+    }),
+  returnAssignmentBatch: (assignmentId: string, body?: ReturnHomeworkBatch) =>
+    requestJson<ReturnHomeworkBatchResult>(`/assignments/${encodeURIComponent(assignmentId)}/return-batch`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
     }),
   myAssignments: () => requestJson<StudentAssignment[]>('/me/assignments'),
   listTurnIns: (id: string) => requestJson<AssignmentTurnIn[]>(`/assignments/${encodeURIComponent(id)}/turn-ins`),

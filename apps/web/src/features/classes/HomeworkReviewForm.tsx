@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { AssignmentTurnIn } from '@hongbi/schema';
 import { api } from '@/lib/api';
@@ -14,9 +14,10 @@ interface Props {
   stale: boolean;
   back: () => void;
   returned: (saved: AssignmentTurnIn) => void;
+  onGuardClose?: (prevent: boolean) => void;
 }
 
-export function HomeworkReviewForm({ turnIn, username, next, stale, back, returned }: Props) {
+export function HomeworkReviewForm({ turnIn, username, next, stale, back, returned, onGuardClose }: Props) {
   const [comment, setComment] = useState('');
   const [score, setScore] = useState('');
   const [include, setInclude] = useState(false);
@@ -32,11 +33,18 @@ export function HomeworkReviewForm({ turnIn, username, next, stale, back, return
   const send = useMutation({
     mutationFn: () => api.returnHomework(turnIn.id, {
       revisionId: turnIn.requestId, comment, score: score === '' ? null : Number(score),
-      includeGrading: include && canInclude, gradingUpdatedAt: include ? grading.data?.updatedAt : undefined,
+      includeGrading: include && canInclude,
+      gradingUpdatedAt: include && canInclude ? grading.data?.updatedAt : undefined,
     }),
     onSuccess: returned,
     onError: () => { if (subId) void grading.refetch(); },
   });
+  const shouldGuard =
+    send.isPending || start.isPending || (!stale && Boolean(comment.trim() || score !== '' || include));
+  useEffect(() => {
+    onGuardClose?.(shouldGuard);
+    return () => onGuardClose?.(false);
+  }, [onGuardClose, shouldGuard]);
   const error = send.error ?? start.error ?? grading.error;
   return <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); send.mutate(); }}>
     <div className="flex items-center justify-between gap-2">
@@ -45,14 +53,14 @@ export function HomeworkReviewForm({ turnIn, username, next, stale, back, return
     </div>
     {turnIn.answer && <p className="whitespace-pre-wrap break-words rounded-md bg-[var(--bg-subtle)] p-3 text-sm">{turnIn.answer}</p>}
     <AttachmentLinks type="turn-ins" record={turnIn} />
-    {turnIn.files.length > 0 && <div className="space-y-2 text-sm">
+    {(turnIn.files.length > 0 || Boolean(turnIn.answer.trim())) && <div className="space-y-2 text-sm">
       {subId && batchId
         ? <a className="text-[var(--brand)] underline" target="_blank" rel="noopener noreferrer"
             href={`/batches/${batchId}/submissions/${subId}`}>打开阅卷台 ↗</a>
         : <Button variant="secondary" size="sm" loading={start.isPending} disabled={stale || send.isPending}
-            onClick={() => start.mutate()}>用附件开始 AI 初批</Button>}
-      {grading.data?.status === 'failed' && <p>附件初批失败，可在阅卷台重试或直接填写评语。</p>}
-      {subId && !canInclude && grading.data && ['queued', 'grading'].includes(grading.data.status) && <p>附件正在批改…</p>}
+            onClick={() => start.mutate()}>{turnIn.files.length > 0 ? '开始 AI 初批' : '将文字作答送 AI 初批'}</Button>}
+      {grading.data?.status === 'failed' && <p>AI 初批失败，可在阅卷台重试或直接填写评语。</p>}
+      {subId && !canInclude && grading.data && ['queued', 'grading'].includes(grading.data.status) && <p>AI 正在批改…</p>}
       {canInclude && <label className="flex items-center gap-2">
         <input type="checkbox" checked={include} onChange={(e) => setInclude(e.target.checked)} />
         发还逐题反馈（共 {grading.data?.results.length} 题，合计 {grading.data?.totalScore ?? '—'} 分）

@@ -326,10 +326,30 @@ export function BatchDetailPage() {
     return { total, running, done, failed, needsReview };
   }, [submissions]);
 
+  const existingSubmissionsByStudent = useMemo(() => {
+    const map = new Map<string, (typeof submissions)[number][]>();
+    for (const s of submissions) {
+      if (!s.studentId) continue;
+      const list = map.get(s.studentId) ?? [];
+      list.push(s);
+      map.set(s.studentId, list);
+    }
+    return map;
+  }, [submissions]);
+
   const existingStudentIds = useMemo(
-    () => new Set(submissions.map((s) => s.studentId).filter((id): id is string => Boolean(id))),
-    [submissions],
+    () => new Set(existingSubmissionsByStudent.keys()),
+    [existingSubmissionsByStudent],
   );
+
+  const isExistingStudentConflict = (studentId: string, draftLocalId?: string) => {
+    if (!studentId) return false;
+    const existing = existingSubmissionsByStudent.get(studentId);
+    if (!existing?.length) return false;
+    const reqId = draftLocalId ? uploadRequests.current.get(draftLocalId) : undefined;
+    if (!reqId) return true;
+    return existing.some((s) => s.requestId !== reqId);
+  };
 
   // 构建草稿列表：每个文件携带稳定的 sourceId，班级模式严格校验组内全部文件指向同一学生
   const buildDraftsFromEntries = (
@@ -714,9 +734,11 @@ export function BatchDetailPage() {
       pendingDrafts.some(
         (d) =>
           (batch?.classId && !d.studentId && !d.confirmedUnbound) ||
-          (d.studentId && (duplicatePendingStudentIds.has(d.studentId) || existingStudentIds.has(d.studentId))),
+          (d.studentId &&
+            (duplicatePendingStudentIds.has(d.studentId) || isExistingStudentConflict(d.studentId, d.localId))),
       ),
-    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingStudentIds],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent],
   );
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
@@ -745,12 +767,15 @@ export function BatchDetailPage() {
             requestId = newRequestId();
             uploadRequests.current.set(row.localId, requestId);
           }
-          await api.createSubmission(batchId, {
+          const created = await api.createSubmission(batchId, {
             requestId,
             label: row.label.trim() || stripExtension(rowFiles[0].name),
             studentId: row.studentId || null,
             files: payloads,
           });
+          if (created.status === 'failed') {
+            await api.runSubmission(created.id);
+          }
           report.push({ label: row.label, ok: true, message: '已入队自动批改' });
         } catch (err) {
           failedThisRun.push(row);
@@ -2197,7 +2222,8 @@ export function BatchDetailPage() {
                 {pendingDrafts.map((row) => {
                   const isDup = Boolean(
                     row.studentId &&
-                      (duplicatePendingStudentIds.has(row.studentId) || existingStudentIds.has(row.studentId)),
+                      (duplicatePendingStudentIds.has(row.studentId) ||
+                        isExistingStudentConflict(row.studentId, row.localId)),
                   );
                   return (
                     <tr key={row.localId}>
@@ -2246,16 +2272,15 @@ export function BatchDetailPage() {
                             className={`h-7 text-xs ${isDup ? 'border-[var(--verdict-wrong)]' : ''}`}
                           >
                             <option value="">— 选择班级学生 —</option>
-                            {(rosterQuery.data ?? []).map((s) => (
-                              <option
-                                key={s.id}
-                                value={s.id}
-                                disabled={existingStudentIds.has(s.id)}
-                              >
-                                {s.username}
-                                {existingStudentIds.has(s.id) ? '（已有答卷）' : ''}
-                              </option>
-                            ))}
+                            {(rosterQuery.data ?? []).map((s) => {
+                              const conflict = isExistingStudentConflict(s.id, row.localId);
+                              return (
+                                <option key={s.id} value={s.id} disabled={conflict}>
+                                  {s.username}
+                                  {conflict ? '（已有答卷）' : ''}
+                                </option>
+                              );
+                            })}
                           </Select>
                         </td>
                       )}

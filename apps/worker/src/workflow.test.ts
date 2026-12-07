@@ -14,6 +14,7 @@ import {
   now,
   promoteBatchPaper,
   recoverQueuedJobs,
+  syncMistake,
 } from './index.js';
 import type { Job } from './index.js';
 const file = { key: 'original', name: 'fixture.png', mime: 'image/png' as const, bytes: 8 };
@@ -2271,4 +2272,48 @@ it('keeps the replacement page set readable after the old renderer fails on its 
     expect(data.has(pageKey('submission', oldSet, 1, resolution))).toBe(false);
     for (const n of [1, 2]) expect(data.has(pageKey('submission', sub.renderedPageSetId!, n, resolution))).toBe(true);
   }
+});
+
+it('syncMistake preserves manually edited stem, analysis, and figures when unlinked to a paper question', async () => {
+  const { db, at } = await fixture(async () => ({}));
+  await db.put('batches', { id: 'b-m', title: 'B', ownerId: 'owner', createdAt: at });
+  await db.put('submissions', { id: 's-m', label: 'S', batchId: 'b-m', sourceFiles: [file], createdAt: at, updatedAt: at });
+  const qr = await db.put('questionResults', {
+    id: 'qr-m',
+    submissionId: 's-m',
+    questionNo: '3',
+    orderIndex: 0,
+    score: 2,
+    maxScore: 5,
+    verdict: 'partial',
+    status: 'ok',
+    studentAnswerLatex: 'x=2',
+    comment: 'AI 新评语',
+    wrongExcerptLatex: '旧摘录',
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-m',
+    ownerId: 'owner',
+    questionResultId: qr.id,
+    title: '第 3 题',
+    stemLatex: '人工补全的清晰题干',
+    studentWrongLatex: 'x=1',
+    analysisLatex: '人工总结的解析',
+    figureSvg: '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>',
+    figureImageKey: 'mistakes/m-m/figure-1.jpg',
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  const saved = await syncMistake(db, 'owner', qr);
+  expect(saved).toMatchObject({
+    stemLatex: '人工补全的清晰题干',
+    studentWrongLatex: 'x=2',
+    analysisLatex: '人工总结的解析',
+    figureSvg: '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>',
+    figureImageKey: 'mistakes/m-m/figure-1.jpg',
+    figureMode: 'image',
+  });
 });

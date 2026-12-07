@@ -163,6 +163,7 @@ export function gradingRoutes(ctx: Context) {
     };
     const previous = await findPrevious(db);
     if (previous) return reply.code(200).send(previous);
+    limitUpload(a.id);
     const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
       await tx.lock('users', a.id);
       return (await findPrevious(tx)) ?? tx.put('batches', {
@@ -365,12 +366,23 @@ export function gradingRoutes(ctx: Context) {
         if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起上传');
         return previous;
       };
+      const replayExisting = async (existing: Submission) => {
+        if (existing.status === 'queued') {
+          await enqueue(gradeSubmissionJob(existing));
+          return exists(await db.get('submissions', existing.id));
+        }
+        if (
+          existing.status === 'failed' &&
+          existing.pageCount === 0 &&
+          !(await db.list('questionResults', { submissionId: existing.id })).length
+        ) {
+          const requeued = await queueSub(existing.id, true);
+          return requeued ?? exists(await db.get('submissions', existing.id));
+        }
+        return existing;
+      };
       const previous = await findPrevious(db);
-      if (previous) {
-        if (previous.status !== 'queued') return reply.code(200).send(previous);
-        await enqueue(gradeSubmissionJob(previous));
-        return reply.code(200).send(exists(await db.get('submissions', previous.id)));
-      }
+      if (previous) return reply.code(200).send(await replayExisting(previous));
       limitUpload(a.id);
       if (
         studentId &&
@@ -400,10 +412,13 @@ export function gradingRoutes(ctx: Context) {
           await removeFiles(storage, files);
           throw e;
         });
-      if (s.id !== sid) await removeFiles(storage, files);
+      if (s.id !== sid) {
+        await removeFiles(storage, files);
+        return reply.code(200).send(await replayExisting(s));
+      }
       await workflow.subEvent(s);
       if (s.status === 'queued') await enqueue(gradeSubmissionJob(s));
-      return reply.code(s.id === sid ? 201 : 200).send(s);
+      return reply.code(201).send(s);
     },
   );
   async function queueSub(id: string, failedOnly: boolean, changes?: RetrySubmissionInput) {

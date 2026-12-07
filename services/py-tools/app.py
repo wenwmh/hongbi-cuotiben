@@ -216,6 +216,7 @@ class PdfBodyBudget:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
             scope['path'].startswith('/pdf/')
+            or scope['path'].startswith('/image/')
             or scope['path'] == '/annotate'
             or scope['path'] == '/docx/extract'
         ):
@@ -354,9 +355,35 @@ class Mark(BaseModel):
     text: str = Field(min_length=1, max_length=150)
 
 
+class SummaryStep(BaseModel):
+    step: str = Field(min_length=1, max_length=200)
+    score: float = Field(ge=0, le=10000)
+    maxScore: float = Field(ge=0, le=10000)
+    note: str | None = Field(default=None, max_length=600)
+
+
+class SummaryItem(BaseModel):
+    questionNo: str = Field(min_length=1, max_length=60)
+    page: int | None = Field(default=None, ge=1, le=200)
+    verdict: Literal['correct', 'partial', 'wrong', 'blank', 'review'] = 'review'
+    scoreText: str = Field(min_length=1, max_length=40)
+    errorTag: str | None = Field(default=None, max_length=60)
+    comment: str | None = Field(default=None, max_length=2000)
+    lostSteps: list[SummaryStep] = Field(default_factory=list, max_length=30)
+
+
+class SummarySheet(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    subtitle: str | None = Field(default=None, max_length=160)
+    totalText: str = Field(min_length=1, max_length=80)
+    statsText: str | None = Field(default=None, max_length=160)
+    items: list[SummaryItem] = Field(default_factory=list, max_length=300)
+
+
 class Annotated(Document):
     header: str | None = Field(default=None, max_length=150)
     annotations: list[Mark] = Field(default_factory=list, max_length=1000)
+    summarySheet: SummarySheet | None = None
 
 
 def clean_pages(src, out):
@@ -412,6 +439,342 @@ def encode_pdf(doc):
         raise
 
 
+_COLOR_RED = (0.82, 0.08, 0.12)
+_COLOR_RED_BORDER = (0.94, 0.62, 0.62)
+_COLOR_RED_BG = (1.0, 0.96, 0.96)
+_COLOR_AMBER = (0.76, 0.28, 0.04)
+_COLOR_AMBER_BORDER = (0.95, 0.72, 0.45)
+_COLOR_AMBER_BG = (1.0, 0.97, 0.93)
+_COLOR_GREEN = (0.08, 0.48, 0.24)
+_COLOR_GREEN_BORDER = (0.56, 0.86, 0.68)
+_COLOR_GREEN_BG = (0.94, 0.99, 0.96)
+_COLOR_INK = (0.12, 0.15, 0.20)
+_COLOR_MUTED = (0.42, 0.46, 0.53)
+_COLOR_LINE = (0.87, 0.89, 0.92)
+_COLOR_CARD_BG = (0.988, 0.99, 0.994)
+
+_GLYPHS = {
+    '✓': [(0, -4, 3, 0), (3, 0, 10, -10)],
+    '×': [(0, -9, 9, 0), (0, 0, 9, -9)],
+    '△': [(0, 0, 5, -10), (5, -10, 10, 0), (10, 0, 0, 0)],
+}
+
+_VERDICT_SYMBOL = {
+    'correct': '✓',
+    'partial': '△',
+    'wrong': '×',
+    'blank': '×',
+    'review': '?',
+}
+
+
+def _badge_palette(symbol: str):
+    if symbol == '✓':
+        return _COLOR_GREEN, _COLOR_GREEN_BORDER, _COLOR_GREEN_BG
+    if symbol == '△':
+        return _COLOR_AMBER, _COLOR_AMBER_BORDER, _COLOR_AMBER_BG
+    return _COLOR_RED, _COLOR_RED_BORDER, _COLOR_RED_BG
+
+
+def _corner_radius(rect: pdf.Rect, px: float = 4.0) -> float:
+    short = min(rect.width, rect.height)
+    if short <= 0:
+        return 0.0
+    return min(0.45, px / short)
+
+
+def _format_num(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f'{value:g}'
+
+
+_NO_LINE_START = set('。，、；：！？）》】」』.,;:!?)]}')
+
+
+def _wrap_text(text: str, font: pdf.Font, fontsize: float, max_width: float) -> list[str]:
+    if not text:
+        return []
+    limit = max(fontsize, max_width)
+    out: list[str] = []
+    for raw_line in text.split('\n'):
+        line = raw_line.strip()
+        if not line:
+            if out and out[-1] != '':
+                out.append('')
+            continue
+        cur = ''
+        for ch in line:
+            cand = cur + ch
+            if cur and font.text_length(cand, fontsize=fontsize) > limit:
+                # Chinese kinsoku (避头点): keep a single trailing punctuation mark on the current line
+                if ch in _NO_LINE_START and font.text_length(cand, fontsize=fontsize) <= limit + fontsize * 0.85:
+                    cur = cand
+                    continue
+                # Prefer breaking at a trailing space when wrapping ASCII phrases
+                if ' ' in cur and ch.isascii() and ch != ' ':
+                    head, tail = cur.rsplit(' ', 1)
+                    if head and font.text_length(tail + ch, fontsize=fontsize) <= limit:
+                        out.append(head.rstrip())
+                        cur = tail + ch
+                        continue
+                out.append(cur.rstrip())
+                cur = '' if ch == ' ' else ch
+            else:
+                cur = cand
+        if cur:
+            out.append(cur.rstrip())
+    return out
+
+
+def _draw_text(page, pos: tuple[float, float], text: str, font: pdf.Font, fontsize: float, color):
+    if not text:
+        return
+    writer = pdf.TextWriter(page.rect)
+    writer.append(pos, text, font=font, fontsize=fontsize)
+    writer.write_text(page, color=color, overlay=True)
+
+
+def _draw_glyph(page, x: float, baseline_y: float, symbol: str, size: float, color):
+    lines = _GLYPHS.get(symbol, [])
+    for a, b, c, d in lines:
+        page.draw_line(
+            (x + a * size / 12, baseline_y + b * size / 12),
+            (x + c * size / 12, baseline_y + d * size / 12),
+            color=color,
+            width=max(0.7, size / 9),
+            overlay=True,
+        )
+    return bool(lines)
+
+
+def render_summary_sheet(doc, sheet: SummarySheet, font: pdf.Font):
+    a4_w, a4_h = 595.28, 841.89
+    m_x, m_top, m_bot = 36.0, 34.0, 38.0
+    content_w = a4_w - 2 * m_x
+    font_h = font.ascender - font.descender
+    summary_page_numbers: list[int] = []
+
+    def open_page(is_first: bool):
+        if len(doc) >= 200:
+            return None, m_top
+        p = doc.new_page(width=a4_w, height=a4_h)
+        summary_page_numbers.append(p.number)
+        # Top thin crimson accent bar
+        p.draw_rect(pdf.Rect(0, 0, a4_w, 4.0), color=None, fill=_COLOR_RED, overlay=True)
+        y = m_top
+        if is_first:
+            title_size = 15.0
+            total_size = 11.5
+            # Total score pill on top right
+            total_w = font.text_length(sheet.totalText, fontsize=total_size)
+            pill_pad_x, pill_pad_y = 10.0, 4.5
+            pill_w = min(content_w * 0.45, total_w + 2 * pill_pad_x)
+            pill_h = font_h * total_size + 2 * pill_pad_y
+            pill_x = a4_w - m_x - pill_w
+            pill_rect = pdf.Rect(pill_x, y - 2, pill_x + pill_w, y - 2 + pill_h)
+            p.draw_rect(pill_rect, color=_COLOR_RED_BORDER, fill=_COLOR_RED_BG, width=0.9, radius=0.25, overlay=True)
+            eff_total_size = min(total_size, (pill_w - 2 * pill_pad_x) / max(1.0, font.text_length(sheet.totalText, fontsize=1)))
+            _draw_text(
+                p,
+                (pill_x + (pill_w - font.text_length(sheet.totalText, fontsize=eff_total_size)) / 2,
+                 pill_rect.y0 + pill_pad_y + font.ascender * eff_total_size),
+                sheet.totalText,
+                font,
+                eff_total_size,
+                _COLOR_RED,
+            )
+
+            # Title on top left
+            title_max_w = max(80.0, pill_x - m_x - 12.0)
+            eff_title_size = min(title_size, title_max_w / max(1.0, font.text_length(sheet.title, fontsize=1)))
+            _draw_text(p, (m_x, y + font.ascender * eff_title_size), sheet.title, font, eff_title_size, _COLOR_INK)
+            y += font_h * eff_title_size + 4.0
+
+            if sheet.subtitle:
+                sub_size = 9.5
+                for line in _wrap_text(sheet.subtitle, font, sub_size, title_max_w)[:2]:
+                    _draw_text(p, (m_x, y + font.ascender * sub_size), line, font, sub_size, _COLOR_MUTED)
+                    y += font_h * sub_size + 2.0
+
+            y = max(y, pill_rect.y1 + 6.0)
+            if sheet.statsText:
+                stats_size = 9.0
+                for line in _wrap_text(sheet.statsText, font, stats_size, content_w)[:2]:
+                    _draw_text(p, (m_x, y + font.ascender * stats_size), line, font, stats_size, _COLOR_MUTED)
+                    y += font_h * stats_size + 2.0
+            y += 4.0
+            p.draw_line((m_x, y), (a4_w - m_x, y), color=_COLOR_LINE, width=0.8, overlay=True)
+            y += 12.0
+        else:
+            hdr_size = 9.5
+            cont_title = f'{sheet.title}（续）'
+            _draw_text(p, (m_x, y + font.ascender * hdr_size), cont_title, font, hdr_size, _COLOR_MUTED)
+            tw = font.text_length(sheet.totalText, fontsize=hdr_size)
+            _draw_text(p, (a4_w - m_x - tw, y + font.ascender * hdr_size), sheet.totalText, font, hdr_size, _COLOR_RED)
+            y += font_h * hdr_size + 6.0
+            p.draw_line((m_x, y), (a4_w - m_x, y), color=_COLOR_LINE, width=0.6, overlay=True)
+            y += 12.0
+        return p, y
+
+    page, cursor_y = open_page(True)
+    if page is None:
+        return
+
+    if not sheet.items:
+        _draw_text(page, (m_x, cursor_y + 12), '暂无题目批改记录。', font, 10.0, _COLOR_MUTED)
+    else:
+        body_size = 9.2
+        line_h = font_h * body_size + 3.6
+        card_pad_x = 12.0
+        card_pad_y = 8.0
+        header_size = 10.2
+        header_h = font_h * header_size + 4.0
+        tag_size = 8.2
+        inner_text_w = content_w - 2 * card_pad_x - 6.0
+
+        for item in sheet.items:
+            sym = _VERDICT_SYMBOL.get(item.verdict, '?')
+            fg, border, tint = _badge_palette(sym)
+
+            # Build wrapped body lines: list of (text, color)
+            body_lines: list[tuple[str, tuple[float, float, float]]] = []
+            for st in item.lostSteps:
+                score_part = f'{_format_num(st.score)}/{_format_num(st.maxScore)}分'
+                raw = f'• 扣分点｜{st.step}（{score_part}）'
+                if st.note:
+                    raw += f'：{st.note}'
+                for wl in _wrap_text(raw, font, body_size, inner_text_w):
+                    body_lines.append((wl, _COLOR_INK))
+            if item.comment:
+                prefix = '评语：' if item.lostSteps else ''
+                for wl in _wrap_text(prefix + item.comment, font, body_size, inner_text_w):
+                    body_lines.append((wl, _COLOR_MUTED if item.lostSteps else _COLOR_INK))
+
+            is_compact_correct = item.verdict == 'correct' and not body_lines and not item.errorTag
+
+            def draw_card_chunk(cur_page, y0: float, lines_chunk: list[tuple[str, tuple[float, float, float]]], continued: bool):
+                if is_compact_correct and not continued:
+                    ch = header_h + 10.0
+                    rect = pdf.Rect(m_x, y0, m_x + content_w, y0 + ch)
+                    cur_page.draw_rect(rect, color=_COLOR_LINE, fill=(1.0, 1.0, 1.0), width=0.6, radius=_corner_radius(rect, 4.0), overlay=True)
+                    cur_page.draw_rect(pdf.Rect(m_x + 1.5, y0 + 2.5, m_x + 4.5, y0 + ch - 2.5), color=None, fill=fg, radius=0.4, overlay=True)
+                    base_y = y0 + 5.0 + font.ascender * header_size
+                    gx = m_x + card_pad_x
+                    has_g = _draw_glyph(cur_page, gx, base_y, sym, header_size, fg)
+                    qx = gx + (13.0 * header_size / 12 if has_g else 0.0)
+                    q_label = item.questionNo if item.questionNo.startswith('第') else f'第 {item.questionNo} 题'
+                    if not has_g:
+                        q_label = f'{sym} {q_label}'
+                    _draw_text(cur_page, (qx, base_y), q_label, font, header_size, _COLOR_INK)
+                    meta_x = qx + font.text_length(q_label, fontsize=header_size) + 8.0
+                    meta_txt = f'第 {item.page} 页' if item.page else '未定位'
+                    _draw_text(cur_page, (meta_x, base_y), meta_txt, font, tag_size, _COLOR_MUTED)
+                    score_txt = f'{item.scoreText} 分'
+                    sw = font.text_length(score_txt, fontsize=header_size)
+                    _draw_text(cur_page, (m_x + content_w - card_pad_x - sw, base_y), score_txt, font, header_size, fg)
+                    return y0 + ch + 6.0
+
+                body_block_h = (len(lines_chunk) * line_h + (5.0 if lines_chunk else 0.0))
+                ch = card_pad_y * 2 + header_h + body_block_h
+                rect = pdf.Rect(m_x, y0, m_x + content_w, y0 + ch)
+                fill_bg = (1.0, 1.0, 1.0) if item.verdict == 'correct' else _COLOR_CARD_BG
+                cur_page.draw_rect(rect, color=_COLOR_LINE, fill=fill_bg, width=0.7, radius=_corner_radius(rect, 4.0), overlay=True)
+                cur_page.draw_rect(pdf.Rect(m_x + 1.5, y0 + 3.0, m_x + 4.5, y0 + ch - 3.0), color=None, fill=fg, radius=0.4, overlay=True)
+
+                # Header row inside card
+                hdr_base = y0 + card_pad_y + font.ascender * header_size
+                gx = m_x + card_pad_x
+                has_g = _draw_glyph(cur_page, gx, hdr_base, sym, header_size, fg)
+                qx = gx + (13.0 * header_size / 12 if has_g else 0.0)
+                q_label = item.questionNo if item.questionNo.startswith('第') else f'第 {item.questionNo} 题'
+                if continued:
+                    q_label += '（续）'
+                if not has_g:
+                    q_label = f'{sym} {q_label}'
+                _draw_text(cur_page, (qx, hdr_base), q_label, font, header_size, _COLOR_INK)
+                cx = qx + font.text_length(q_label, fontsize=header_size) + 8.0
+
+                # Page badge
+                page_txt = f'P{item.page}' if item.page else '未定位'
+                pw = font.text_length(page_txt, fontsize=tag_size) + 8.0
+                ph = font_h * tag_size + 4.0
+                py0 = y0 + card_pad_y + (header_h - ph) / 2 - 1.0
+                cur_page.draw_rect(pdf.Rect(cx, py0, cx + pw, py0 + ph), color=_COLOR_LINE, fill=(1.0, 1.0, 1.0), width=0.5, radius=0.25, overlay=True)
+                _draw_text(cur_page, (cx + 4.0, py0 + 2.0 + font.ascender * tag_size), page_txt, font, tag_size, _COLOR_MUTED)
+                cx += pw + 6.0
+
+                # Score on far right
+                score_txt = f'{item.scoreText} 分'
+                sw = font.text_length(score_txt, fontsize=header_size)
+                score_x = m_x + content_w - card_pad_x - sw
+                _draw_text(cur_page, (score_x, hdr_base), score_txt, font, header_size, fg)
+
+                # Error tag pill if space allows
+                if item.errorTag and not continued:
+                    tw = font.text_length(item.errorTag, fontsize=tag_size) + 10.0
+                    if cx + tw + 8.0 < score_x:
+                        cur_page.draw_rect(pdf.Rect(cx, py0, cx + tw, py0 + ph), color=border, fill=tint, width=0.6, radius=0.25, overlay=True)
+                        _draw_text(cur_page, (cx + 5.0, py0 + 2.0 + font.ascender * tag_size), item.errorTag, font, tag_size, fg)
+
+                # Body lines
+                if lines_chunk:
+                    ly = y0 + card_pad_y + header_h + 4.0
+                    for txt, col in lines_chunk:
+                        if txt:
+                            _draw_text(cur_page, (m_x + card_pad_x + 2.0, ly + font.ascender * body_size), txt, font, body_size, col)
+                        ly += line_h
+                return y0 + ch + 8.0
+
+            # Paginate card (and split ultra-long cards cleanly across pages if needed)
+            remaining = body_lines
+            continued = False
+            while True:
+                avail_h = (a4_h - m_bot) - cursor_y
+                if is_compact_correct and not continued:
+                    needed = header_h + 10.0
+                    if needed > avail_h and cursor_y > m_top + 60.0:
+                        page, cursor_y = open_page(False)
+                        if page is None:
+                            return
+                    cursor_y = draw_card_chunk(page, cursor_y, [], False)
+                    break
+
+                total_needed = card_pad_y * 2 + header_h + (len(remaining) * line_h + (5.0 if remaining else 0.0))
+                if total_needed <= avail_h:
+                    cursor_y = draw_card_chunk(page, cursor_y, remaining, continued)
+                    break
+
+                # Try moving whole card to a fresh page first if current page already has content
+                if cursor_y > m_top + 60.0:
+                    page, cursor_y = open_page(False)
+                    if page is None:
+                        return
+                    avail_h = (a4_h - m_bot) - cursor_y
+                    if total_needed <= avail_h:
+                        cursor_y = draw_card_chunk(page, cursor_y, remaining, continued)
+                        break
+
+                # Even on a fresh page, split remaining lines across pages
+                max_lines = max(1, int((avail_h - card_pad_y * 2 - header_h - 5.0) // line_h))
+                chunk = remaining[:max_lines]
+                remaining = remaining[max_lines:]
+                cursor_y = draw_card_chunk(page, cursor_y, chunk, continued)
+                continued = True
+                if not remaining:
+                    break
+                page, cursor_y = open_page(False)
+                if page is None:
+                    return
+
+    # Stamp clean page numbers at bottom of each summary page (re-fetch via doc[num] since new_page invalidates old Page handles)
+    total_sp = len(summary_page_numbers)
+    foot_size = 8.5
+    for idx, page_no in enumerate(summary_page_numbers, 1):
+        sp = doc[page_no]
+        foot = f'批改评语单 · 第 {idx} / {total_sp} 页'
+        fw = font.text_length(foot, fontsize=foot_size)
+        _draw_text(sp, ((a4_w - fw) / 2, a4_h - 18.0), foot, font, foot_size, _COLOR_MUTED)
+
+
 @app.post('/annotate')
 @app.post('/pdf/annotate')
 def annotate(body: Annotated):
@@ -419,39 +782,95 @@ def annotate(body: Annotated):
         with pdf_lock, open_document(body) as src, pdf.open() as doc:
             clean_pages(src, doc)
             font = pdf.Font('cjk')
-            red = (0.85, 0.04, 0.10)
-            glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
             marks = ([Mark(page=1, text=body.header)] if body.header else []) + body.annotations
-            margin_rows = {}
+            margin_rows: dict[int, int] = {}
+            occupied_right: dict[int, list[tuple[float, float]]] = {}
+            font_height = font.ascender - font.descender
+            pad_x_ratio, pad_y_ratio = 0.42, 0.25
+
             for i, mark in enumerate(marks):
-                p = doc[mark.page-1]
-                lines = glyphs.get(mark.text[0], [])
+                p = doc[mark.page - 1]
+                is_header = bool(body.header and i == 0)
+                sym = mark.text[0]
+                lines = _GLYPHS.get(sym, [])
                 text = mark.text[1:] if lines else mark.text
-                x, y = 12, 24
-                if mark.anchorY is not None:
-                    x, y = p.rect.width - 8, mark.anchorY * p.rect.height / 1000
-                elif not (body.header and i == 0):
-                    row = margin_rows.get(mark.page, 0)
-                    x, y = p.rect.width - 8, 42 + row * 18
-                    margin_rows[mark.page] = row + 1
-                if mark.bbox is not None:
+                fg_color, border_color, _ = _badge_palette(sym) if not is_header else (_COLOR_RED, _COLOR_RED_BORDER, _COLOR_RED_BG)
+
+                margin = min(8.0, p.rect.width / 12, p.rect.height / 12)
+                symbol_space = 13.0 if lines else 0.0
+                unit_text_w = font.text_length(text, fontsize=1) + symbol_space / 12
+                unit_box_w = unit_text_w + 2 * pad_x_ratio
+                unit_box_h = font_height + 2 * pad_y_ratio
+                base_size = 11.5 if is_header else 10.5
+                size = min(
+                    base_size,
+                    (p.rect.width - 2 * margin) / max(1.0, unit_box_w),
+                    (p.rect.height - 2 * margin) / max(1.0, unit_box_h),
+                )
+                pad_x = pad_x_ratio * size
+                pad_y = pad_y_ratio * size
+                box_w = unit_box_w * size
+                box_h = unit_box_h * size
+
+                if is_header:
+                    box_x, box_y = margin, margin
+                elif mark.bbox is not None:
                     x1, y1, x2, y2 = mark.bbox
                     if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
                         raise ValueError('invalid bbox')
-                    x, y = x2*p.rect.width/1000, y1*p.rect.height/1000
-                margin = min(8, p.rect.width/12, p.rect.height/12)
-                symbol_space = 13 if lines else 0
-                unit_width = font.text_length(text, fontsize=1) + symbol_space/12
-                font_height = font.ascender - font.descender
-                size = min(12, (p.rect.width-2*margin)/max(1,unit_width), (p.rect.height-2*margin)/font_height)
-                x = max(margin, min(x, p.rect.width-margin-unit_width*size))
-                y = max(margin+font.ascender*size, min(y, p.rect.height-margin+font.descender*size))
-                for a,b,c,d in lines:
-                    p.draw_line((x+a*size/12,y+b*size/12),(x+c*size/12,y+d*size/12),color=red,width=size/9,overlay=True)
+                    box_x = x2 * p.rect.width / 1000 - box_w
+                    box_y = y1 * p.rect.height / 1000
+                elif mark.anchorY is not None:
+                    box_x = p.rect.width - margin - box_w
+                    box_y = mark.anchorY * p.rect.height / 1000 - box_h / 2
+                else:
+                    row = margin_rows.get(mark.page, 0)
+                    top_offset = (box_h + 8.0) if (body.header and mark.page == 1) else 0.0
+                    box_x = p.rect.width - margin - box_w
+                    box_y = margin + top_offset + row * (box_h + 4.0)
+                    margin_rows[mark.page] = row + 1
+
+                box_x = max(margin, min(box_x, p.rect.width - margin - box_w))
+                box_y = max(margin, min(box_y, p.rect.height - margin - box_h))
+
+                # Avoid overlapping adjacent right-margin badges when anchorY values are close
+                if not is_header and mark.bbox is None:
+                    slots = occupied_right.setdefault(mark.page, [])
+                    for ey0, ey1 in slots:
+                        if box_y < ey1 + 2.5 and box_y + box_h > ey0 - 2.5:
+                            box_y = ey1 + 2.5
+                    box_y = max(margin, min(box_y, p.rect.height - margin - box_h))
+                    slots.append((box_y, box_y + box_h))
+                    slots.sort()
+
+                pill = pdf.Rect(box_x, box_y, box_x + box_w, box_y + box_h)
+                p.draw_rect(
+                    pill,
+                    color=border_color,
+                    fill=(1.0, 1.0, 1.0),
+                    width=max(0.55, size / 13),
+                    radius=0.25,
+                    overlay=True,
+                )
+
+                text_x = box_x + pad_x
+                baseline_y = box_y + pad_y + font.ascender * size
+                for a, b, c, d in lines:
+                    p.draw_line(
+                        (text_x + a * size / 12, baseline_y + b * size / 12),
+                        (text_x + c * size / 12, baseline_y + d * size / 12),
+                        color=fg_color,
+                        width=max(0.7, size / 9),
+                        overlay=True,
+                    )
                 if text:
                     writer = pdf.TextWriter(p.rect)
-                    writer.append((x+symbol_space*size/12,y), text, font=font, fontsize=size)
-                    writer.write_text(p, color=red, overlay=True)
+                    writer.append((text_x + symbol_space * size / 12, baseline_y), text, font=font, fontsize=size)
+                    writer.write_text(p, color=fg_color, overlay=True)
+
+            if body.summarySheet is not None:
+                render_summary_sheet(doc, body.summarySheet, font)
+
             doc.subset_fonts()
             return encode_pdf(doc)
     except Exception as e:
@@ -460,6 +879,80 @@ def annotate(body: Annotated):
 
 class Merge(BaseModel):
     documents: list[str] = Field(min_length=1, max_length=200)
+
+
+class TextPdfInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    title: str = Field(min_length=1, max_length=200)
+    subtitle: str | None = Field(default=None, max_length=200)
+    body: str = Field(min_length=1, max_length=24000)
+
+
+@app.post('/pdf/from-text')
+def pdf_from_text(body: TextPdfInput):
+    try:
+        with pdf_lock, pdf.open() as doc:
+            font = pdf.Font('cjk')
+            a4_w, a4_h = 595.28, 841.89
+            m_x, m_top, m_bot = 40.0, 40.0, 42.0
+            content_w = a4_w - 2 * m_x
+            font_h = font.ascender - font.descender
+            page_numbers: list[int] = []
+
+            def open_text_page(is_first: bool):
+                if len(doc) >= 40:
+                    return None, m_top
+                p = doc.new_page(width=a4_w, height=a4_h)
+                page_numbers.append(p.number)
+                y = m_top
+                if is_first:
+                    t_size = 14.5
+                    for line in _wrap_text(body.title, font, t_size, content_w)[:3]:
+                        _draw_text(p, (m_x, y + font.ascender * t_size), line, font, t_size, _COLOR_INK)
+                        y += font_h * t_size + 4.0
+                    if body.subtitle:
+                        s_size = 9.5
+                        for line in _wrap_text(body.subtitle, font, s_size, content_w)[:2]:
+                            _draw_text(p, (m_x, y + font.ascender * s_size), line, font, s_size, _COLOR_MUTED)
+                            y += font_h * s_size + 3.0
+                    y += 4.0
+                    p.draw_line((m_x, y), (a4_w - m_x, y), color=_COLOR_LINE, width=0.8, overlay=True)
+                    y += 14.0
+                else:
+                    h_size = 9.0
+                    _draw_text(p, (m_x, y + font.ascender * h_size), f'{body.title[:60]}（续）', font, h_size, _COLOR_MUTED)
+                    y += font_h * h_size + 6.0
+                    p.draw_line((m_x, y), (a4_w - m_x, y), color=_COLOR_LINE, width=0.6, overlay=True)
+                    y += 12.0
+                return p, y
+
+            page, cursor_y = open_text_page(True)
+            if page is None:
+                raise ValueError('cannot create page')
+
+            body_size = 11.0
+            line_h = font_h * body_size + 6.5
+            for line in _wrap_text(body.body, font, body_size, content_w):
+                if cursor_y + line_h > a4_h - m_bot:
+                    page, cursor_y = open_text_page(False)
+                    if page is None:
+                        break
+                if line:
+                    _draw_text(page, (m_x, cursor_y + font.ascender * body_size), line, font, body_size, _COLOR_INK)
+                cursor_y += line_h
+
+            total_pages = len(page_numbers)
+            foot_size = 8.5
+            for idx, pno in enumerate(page_numbers, 1):
+                sp = doc[pno]
+                foot = f'学生文字作答 · 第 {idx} / {total_pages} 页'
+                fw = font.text_length(foot, fontsize=foot_size)
+                _draw_text(sp, ((a4_w - fw) / 2, a4_h - 18.0), foot, font, foot_size, _COLOR_MUTED)
+
+            doc.subset_fonts()
+            return encode_pdf(doc)
+    except Exception as e:
+        raise HTTPException(422, 'cannot render text pdf') from e
 
 
 class MergeDocument(BaseModel):
@@ -485,6 +978,14 @@ class Enhancement(BaseModel):
     mode: Literal['remove_red', 'high_contrast', 'grayscale']
 
 
+class CropInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(max_length=20_000_000)
+    bbox: tuple[float, float, float, float]
+    remove_red: bool = False
+    whiten_bg: bool = False
+
+
 @app.post('/image/enhance')
 def enhance(body: Enhancement):
     try:
@@ -507,6 +1008,44 @@ def enhance(body: Enhancement):
             return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
     except Exception as e:
         raise HTTPException(422, 'cannot enhance image') from e
+
+
+@app.post('/image/crop')
+def crop_image(body: CropInput):
+    try:
+        x1, y1, x2, y2 = body.bbox
+        if not (
+            all(math.isfinite(v) for v in (x1, y1, x2, y2))
+            and 0 <= x1 < x2 <= 1000
+            and 0 <= y1 < y2 <= 1000
+        ):
+            raise ValueError('invalid bbox')
+        with Image.open(BytesIO(decode(body.data))) as src:
+            if src.width * src.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError('image too large')
+            img = ImageOps.exif_transpose(src).convert('RGB')
+        left = max(0, min(img.width - 1, math.floor(x1 * img.width / 1000)))
+        top = max(0, min(img.height - 1, math.floor(y1 * img.height / 1000)))
+        right = max(left + 1, min(img.width, math.ceil(x2 * img.width / 1000)))
+        bottom = max(top + 1, min(img.height, math.ceil(y2 * img.height / 1000)))
+        cropped = img.crop((left, top, right, bottom))
+        if body.remove_red:
+            from PIL import ImageChops
+            r, g, b = cropped.split()
+            high = ImageChops.subtract(r, ImageChops.lighter(g, b)).point(lambda x: 255 if x >= 45 else 0)
+            cropped.paste('white', mask=high)
+        if body.whiten_bg:
+            cropped = ImageOps.autocontrast(cropped, cutoff=(0.5, 4))
+            gray = ImageOps.grayscale(cropped)
+            bg_mask = gray.point(lambda x: 255 if x >= 230 else 0)
+            cropped.paste('white', mask=bg_mask)
+        if max(cropped.width, cropped.height) > 2000:
+            cropped.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+        out = BytesIO()
+        cropped.save(out, format='JPEG', quality=92)
+        return {'data': encode(out.getvalue()), 'width': cropped.width, 'height': cropped.height}
+    except Exception as e:
+        raise HTTPException(422, 'cannot crop image') from e
 
 
 EMBED_DIM = 1536

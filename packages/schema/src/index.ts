@@ -208,11 +208,40 @@ const assignmentText = safeTrimmed(0, 20_000);
 export const assignment = z.object({
   id, classId: id, requestId: z.uuid(), requestFingerprint: z.string(), title, instructions: assignmentText,
   files: optionalSources, createdAt: date, gradingBatchId: optionalId,
+  allowStudentAiHint: z.boolean().default(false),
+});
+export const patchAssignment = z.strictObject({
+  allowStudentAiHint: z.boolean(),
 });
 export const returnHomework = z.strictObject({
   revisionId: z.uuid(), comment: safeTrimmed(0, 20000), score: score.nullable(), includeGrading: z.boolean(),
   gradingUpdatedAt: date.optional(),
 }).refine((v) => v.comment.length > 0 || v.score !== null || v.includeGrading, '请填写评语或分数');
+export const returnHomeworkBatch = z.strictObject({
+  comment: safeTrimmed(0, 20000).default(''),
+  includeNeedsReview: z.boolean().default(false),
+});
+export const workbenchBatchResult = z.object({
+  batchId: optionalId,
+  queuedCount: count,
+  alreadyStartedCount: count,
+  skippedCount: count,
+  failed: z.array(z.object({
+    turnInId: id,
+    studentId: id,
+    username: z.string(),
+    reason: z.string(),
+  })),
+});
+export const returnHomeworkBatchResult = z.object({
+  returnedCount: count,
+  skippedPendingCount: count,
+  skippedNeedsReviewCount: count,
+  returnedIds: z.array(id),
+});
+export type ReturnHomeworkBatch = z.input<typeof returnHomeworkBatch>;
+export type WorkbenchBatchResult = z.output<typeof workbenchBatchResult>;
+export type ReturnHomeworkBatchResult = z.output<typeof returnHomeworkBatchResult>;
 const homeworkReview = z.object({
   revisionId: z.uuid(), submittedAt: date, answer: assignmentText, files: optionalSources,
   returnedAt: date, comment: assignmentText, score: z.number().nonnegative().nullable(),
@@ -226,11 +255,12 @@ export const assignmentTurnIn = z.object({
 });
 const uploadedFiles = z.array(uploadFile).max(40).default([]);
 export const publishAssignment = assignment.pick({ requestId: true, title: true, instructions: true })
-  .extend({ files: uploadedFiles }).strict();
+  .extend({ files: uploadedFiles, allowStudentAiHint: z.boolean().default(false) }).strict();
 export const submitAssignment = assignmentTurnIn.pick({ requestId: true, answer: true })
   .extend({ files: uploadedFiles, keepFiles: z.boolean().default(false), previousRequestId: z.uuid().nullable() }).strict()
   .refine((v) => !v.keepFiles || v.files.length === 0, '保留原附件时不能同时替换附件');
 export type Assignment = z.output<typeof assignment>;
+export type PatchAssignment = z.input<typeof patchAssignment>;
 export type AssignmentTurnIn = z.output<typeof assignmentTurnIn>;
 export type StudentAssignment = Assignment & { className: string; submission: AssignmentTurnIn | null };
 export type PublishAssignment = z.input<typeof publishAssignment>;
@@ -810,6 +840,14 @@ export const mistakeHintResult = z.object({
   stepStatus: z.enum(['guidance', 'on_track', 'needs_fix', 'solved']).default('guidance'),
   nextPrompt: z.string().default(''),
 });
+export const homeworkHintInput = mistakeHintInput.extend({
+  revisionId: z.uuid(),
+  questionNo: questionNo.optional(),
+});
+export const homeworkHintResult = mistakeHintResult.extend({
+  remainingQuota: count,
+  dailyLimit: count,
+});
 export const mistakeBulkPatch = z.strictObject({
   ids: z.array(id).min(1).max(200),
   action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
@@ -821,6 +859,8 @@ export type MistakeSource = z.output<typeof mistakeSource>;
 export type MistakeView = z.output<typeof mistakeView>;
 export type MistakeHintInput = z.input<typeof mistakeHintInput>;
 export type MistakeHintResult = z.output<typeof mistakeHintResult>;
+export type HomeworkHintInput = z.input<typeof homeworkHintInput>;
+export type HomeworkHintResult = z.output<typeof homeworkHintResult>;
 export type MistakeIndexResult = z.output<typeof mistakeIndexResult>;
 export type LinkPaperResult = z.output<typeof linkPaperResult>;
 export const entities = {

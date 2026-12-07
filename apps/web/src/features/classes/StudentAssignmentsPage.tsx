@@ -6,11 +6,13 @@ import type { StudentAssignment } from '@hongbi/schema';
 import { Badge, Button, Card, Field, ModalDialog, Textarea } from '@/components/ui/primitives';
 import { useToast } from '@/app/providers';
 import { api, ApiError } from '@/lib/api';
-import { prepareUploadPayloads } from '@/lib/files';
+import { prepareUploadPayloads, validateFileGroup } from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
 import { AttachmentLinks, FilePicker } from './AssignmentFields';
 
 import { HomeworkFeedback, homeworkStatus } from './HomeworkFeedback';
+import { HomeworkHintDialog } from './HomeworkHintDialog';
+import type { HintTarget } from './HomeworkHintDialog';
 
 function AnswerDialog({ assignment, close }: { assignment: StudentAssignment; close: () => void }) {
   const client = useQueryClient();
@@ -39,6 +41,7 @@ function AnswerDialog({ assignment, close }: { assignment: StudentAssignment; cl
       }
     },
   });
+  const filesInvalid = files.length > 0 && !validateFileGroup(files).ok;
   return (
     <ModalDialog open onClose={close} preventClose={save.isPending} title={prior ? '修改提交' : '提交作业'} description={assignment.title}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
@@ -51,12 +54,12 @@ function AnswerDialog({ assignment, close }: { assignment: StudentAssignment; cl
               checked={keepFiles} onChange={(e) => setKeepOriginal(e.target.checked)} />保留原附件（选择新文件会替换原附件）</label>
             <AttachmentLinks record={prior!} type="turn-ins" />
           </div>}
-          <FilePicker onChange={setFiles} />
+          <FilePicker files={files} onChange={setFiles} />
         </fieldset>
         {save.error && <p role="alert" className="text-sm text-[var(--verdict-wrong)]">{save.error.message}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={save.isPending} onClick={close}>取消</Button>
-          <Button type="submit" disabled={!answer.trim() && !keepFiles && !files.length} loading={save.isPending}>确认提交</Button>
+          <Button type="submit" disabled={filesInvalid || (!answer.trim() && !keepFiles && !files.length)} loading={save.isPending}>确认提交</Button>
         </div>
       </form>
     </ModalDialog>
@@ -70,6 +73,7 @@ export function StudentAssignmentsPage() {
   const me = useQuery({ queryKey: ['me'], queryFn: api.me });
   const list = useQuery({ queryKey: ['my-assignments'], queryFn: api.myAssignments, refetchOnWindowFocus: 'always', refetchInterval: 15000 });
   const [selected, setSelected] = useState<StudentAssignment | null>(null);
+  const [hintSession, setHintSession] = useState<{ assignment: StudentAssignment; target: HintTarget } | null>(null);
   function endSession() {
     client.setQueryData(['me'], null);
     client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
@@ -110,13 +114,25 @@ export function StudentAssignmentsPage() {
                   <AttachmentLinks record={a.submission} type="turn-ins" />
                 </div>
               </details>}
-              {a.submission && <HomeworkFeedback turnIn={a.submission} />}
+              {a.submission && (
+                <HomeworkFeedback
+                  turnIn={a.submission}
+                  onAskHint={a.allowStudentAiHint ? (target) => setHintSession({ assignment: a, target }) : undefined}
+                />
+              )}
               <Button size="sm" variant={a.submission ? 'secondary' : 'primary'} onClick={() => setSelected(a)}>
                 {a.submission ? '修改提交' : '提交作业'}
               </Button>
             </Card>
           ))}
       {selected && <AnswerDialog assignment={selected} close={() => setSelected(null)} />}
+      {hintSession && (
+        <HomeworkHintDialog
+          assignment={hintSession.assignment}
+          target={hintSession.target}
+          close={() => setHintSession(null)}
+        />
+      )}
     </main>
   );
 }
