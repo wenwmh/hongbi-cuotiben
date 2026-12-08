@@ -68,12 +68,22 @@ export interface ModelConfig {
 export interface PageImage {
   page: number;
   data: string;
+  /** 可选图片 MIME 类型（默认 image/jpeg，向后兼容） */
+  mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+  /** 可选单张图像语义标签（覆盖默认「学生原卷第 N 页 / 参考答案第 N 页」） */
+  label?: string;
 }
 
 export interface ModelRequest {
   system: string;
+  /** 可选用户消息正文（放在 user role，与 system 严格隔离，适合承载不可信用户输入） */
+  userPrompt?: string;
   pages: PageImage[];
   references: PageImage[];
+  /** 可选页面图像标签前缀（默认仍为「学生原卷第 N 页」，完全向后兼容） */
+  pageLabelPrefix?: string;
+  /** 可选参考图像标签前缀（默认仍为「参考答案第 N 页」，完全向后兼容） */
+  referenceLabelPrefix?: string;
   shape: unknown;
   signal: AbortSignal;
   tools?: ToolContext;
@@ -1134,6 +1144,8 @@ export function modelClient(
 
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: false },
+      // 所有入模图片均已由前端/服务端按分辨率与体积上限规范化，关闭 Pi 内置 Photon 二次缩放以免在无 WASM 环境静默丢图
+      images: { autoResize: false },
       // 禁用 AgentSession 层宽泛自动重试（其正则会重放超时、响应流中断及 HTTP 429/5xx），
       // 严格仅由底层 observedFetch 对可证明未发出的建连前错误做有限安全重试。
       retry: { enabled: false, maxRetries: 0 },
@@ -1190,17 +1202,38 @@ export function modelClient(
       const images: ImageContent[] = [];
       const lines: string[] = [];
       let imgIdx = 1;
+      let hasCustomLabels = Boolean(req.pageLabelPrefix || req.referenceLabelPrefix);
       for (const p of req.pages) {
-        lines.push(`图 ${imgIdx++}：学生原卷第 ${p.page} 页`);
-        images.push({ type: 'image', mimeType: 'image/jpeg', data: p.data });
+        if (p.label) hasCustomLabels = true;
+        const label = p.label
+          ? p.label
+          : req.pageLabelPrefix
+            ? `${req.pageLabelPrefix} ${p.page}`
+            : `学生原卷第 ${p.page} 页`;
+        lines.push(`图 ${imgIdx++}：${label}`);
+        images.push({ type: 'image', mimeType: p.mimeType ?? 'image/jpeg', data: p.data });
       }
       for (const p of req.references) {
-        lines.push(`图 ${imgIdx++}：参考答案第 ${p.page} 页`);
-        images.push({ type: 'image', mimeType: 'image/jpeg', data: p.data });
+        if (p.label) hasCustomLabels = true;
+        const label = p.label
+          ? p.label
+          : req.referenceLabelPrefix
+            ? `${req.referenceLabelPrefix} ${p.page}`
+            : `参考答案第 ${p.page} 页`;
+        lines.push(`图 ${imgIdx++}：${label}`);
+        images.push({ type: 'image', mimeType: p.mimeType ?? 'image/jpeg', data: p.data });
       }
-      const userText = lines.length
-        ? `请按顺序查看以下 ${lines.length} 张页面图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}`
+      const baseIntro = lines.length
+        ? hasCustomLabels
+          ? `请按顺序查看以下 ${lines.length} 张图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}`
+          : `请按顺序查看以下 ${lines.length} 张页面图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}`
         : '请执行任务并通过 submit_result 提交结果。';
+      const customUserPrompt = req.userPrompt?.trim();
+      const userText = customUserPrompt
+        ? lines.length
+          ? `${baseIntro}\n\n${customUserPrompt}`
+          : `${customUserPrompt}\n\n完成后请调用 submit_result 提交结果。`
+        : baseIntro;
 
       await session.prompt(userText, {
         images: images.length ? images : undefined,

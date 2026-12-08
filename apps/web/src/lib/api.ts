@@ -23,6 +23,8 @@ import type {
   ErrorTag,
   LinkPaperResult,
   Mistake,
+  MistakeHintInput,
+  MistakeHintResult,
   MistakeIndexResult,
   MistakeView,
   Paper,
@@ -748,8 +750,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getMistakeHint: (id: string) =>
-    requestJson<{ hint: string }>(`/mistakes/${encodeURIComponent(id)}/hint`, { method: 'POST' }),
+  getMistakeHint: (
+    id: string,
+    input?: MistakeHintInput,
+    options?: { signal?: AbortSignal },
+  ) =>
+    requestJson<MistakeHintResult>(`/mistakes/${encodeURIComponent(id)}/hint`, {
+      method: 'POST',
+      ...(input ? { body: JSON.stringify(input) } : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    }),
   generateSimilarPractice: (id: string) =>
     requestJson<SimilarPracticeResponse>(`/mistakes/${encodeURIComponent(id)}/similar`, { method: 'POST' }),
 };
