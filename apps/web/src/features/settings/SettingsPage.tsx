@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PromptScope, Provider, User } from '@hongbi/schema';
 import { newUser } from '@hongbi/schema';
@@ -29,12 +29,13 @@ import {
   Card,
   EmptyState,
   Field,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
   Spinner,
 } from '@/components/ui/primitives';
-import { Checkbox } from '@/components/ui/controls';
+import { Checkbox, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
@@ -204,11 +205,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   });
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
+  const saveProviderPendingRef = useRef(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [providerFieldErrors, setProviderFieldErrors] = useState<
+    Partial<Record<'name' | 'baseUrl' | 'model' | 'apiKey', string>>
+  >({});
+  const [providerFormError, setProviderFormError] = useState<string>();
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
@@ -287,6 +293,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     setSelectedPresetId(null);
     setNameManuallyEdited(false);
     setShowApiKey(false);
+    setProviderFieldErrors({});
+    setProviderFormError(undefined);
     setProviderModalOpen(true);
   };
 
@@ -307,6 +315,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       inputCost: String(p.inputCost),
       outputCost: String(p.outputCost),
     });
+    setProviderFieldErrors({});
+    setProviderFormError(undefined);
     setProviderModalOpen(true);
   };
 
@@ -348,8 +358,26 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       setProviderModalOpen(false);
       push(editingProvider ? 'AI 接口配置已更新' : '已新增 AI 接口', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setProviderFormError((err as Error).message),
+    onSettled: () => {
+      saveProviderPendingRef.current = false;
+    },
   });
+
+  const closeProviderDialog = () => {
+    if (saveProviderPendingRef.current) return;
+    setProviderModalOpen(false);
+    setProviderFieldErrors({});
+    setProviderFormError(undefined);
+  };
+  const clearProviderFieldError = (field: 'name' | 'baseUrl' | 'model' | 'apiKey') => {
+    setProviderFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) => api.deleteProvider(id),
@@ -858,25 +886,25 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <div className="space-y-2">
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
-                    aria-label="默认开启 2400px 高清原图直批"
+                  <Switch
+                    aria-labelledby="prefs-high-res-label"
                     checked={Boolean(me?.prefs.defaultHighRes)}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认开启 2400px 高清原图直批</span>
+                    <span id="prefs-high-res-label" className="block font-medium">默认使用 2400px 高清读图</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      复杂读图与大考卷推荐，每窗 4 页更精细
+                      复杂笔迹、几何图与大考卷更清晰，每窗读取 4 页
                     </span>
                   </span>
                 </label>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
-                    aria-label="默认启用无参考答案先解后批定锚"
+                  <Switch
+                    aria-labelledby="prefs-solve-label"
                     checked={Boolean(me?.prefs.defaultSolveBeforeGrade)}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) =>
@@ -885,17 +913,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认启用独立求解定锚（Solve-Before-Grade）</span>
+                    <span id="prefs-solve-label" className="block font-medium">默认先独立求解，再统一评分</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      无关联试卷与参考答案时，首卷自动独立求解生成批次共享标准与采分点，全班复用统一尺度
+                      无参考答案时自动生成共享标准与采分点（Solve-Before-Grade）
                     </span>
                   </span>
                 </label>
               </div>
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-                  <Checkbox
-                    aria-label="默认开启智能挑刺复核"
+                  <Switch
+                    aria-labelledby="prefs-recheck-label"
                     checked={me?.prefs.defaultRecheckMode === 'smart'}
                     disabled={updatePrefsMutation.isPending}
                     onCheckedChange={(v) =>
@@ -904,9 +932,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     className="mt-0.5"
                   />
                   <span className="space-y-0.5">
-                    <span className="block font-medium">默认开启智能挑刺复核（Adversarial Re-Check）</span>
+                    <span id="prefs-recheck-label" className="block font-medium">默认复核高分题与存疑题</span>
                     <span className="block text-[11px] text-[var(--ink-muted)]">
-                      自动对解答题、≥6 分高分题与主审存疑题发起干净上下文独立挑刺（可选上方异构复核模型）
+                      解答题、≥6 分题与存疑题独立找茬，可配置异构复核模型
                     </span>
                   </span>
                 </label>
@@ -1133,22 +1161,54 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
 
       <ModalDialog
         open={providerModalOpen}
-        onOpenChange={setProviderModalOpen}
+        preventClose={saveProviderMutation.isPending}
+        onOpenChange={(open) => {
+          if (open) setProviderModalOpen(true);
+          else closeProviderDialog();
+        }}
         title={editingProvider ? `编辑接口 · ${editingProvider.name}` : '新增 AI 模型接口'}
         description="支持主流服务商快捷预设与 OpenAI / Anthropic / Google 四大协议；即使不填 Embedding 模型也可使用内置本地语义检索。"
         widthClass="max-w-xl"
+        footer={
+          <DialogActionBar error={providerFormError}>
+            <Button variant="secondary" disabled={saveProviderMutation.isPending} onClick={closeProviderDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="provider-settings-form"
+              variant="primary"
+              loading={saveProviderMutation.isPending}
+            >
+              {editingProvider ? '保存修改' : '新增接口'}
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="provider-settings-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!form.name.trim() || !form.baseUrl.trim() || !form.model.trim()) {
-              push('请填写接口名称、Base URL 与主模型 ID', 'error');
+            if (saveProviderPendingRef.current) return;
+            const errors: typeof providerFieldErrors = {};
+            if (!form.name.trim()) errors.name = '请填写接口显示名称';
+            if (!form.baseUrl.trim()) errors.baseUrl = '请填写 Base URL';
+            if (!form.model.trim()) errors.model = '请填写主模型 ID';
+            if (!editingProvider && !form.apiKey.trim()) errors.apiKey = '新建接口时 API Key 为必填项';
+            setProviderFieldErrors(errors);
+            setProviderFormError(undefined);
+            const firstField = (['name', 'baseUrl', 'model', 'apiKey'] as const).find((field) => errors[field]);
+            if (firstField) {
+              const ids = {
+                name: 'provider-name',
+                baseUrl: 'provider-base-url',
+                model: 'provider-model',
+                apiKey: 'provider-api-key',
+              } as const;
+              window.setTimeout(() => document.getElementById(ids[firstField])?.focus(), 0);
               return;
             }
-            if (!editingProvider && !form.apiKey.trim()) {
-              push('新建接口时 API Key 为必填项', 'error');
-              return;
-            }
+            saveProviderPendingRef.current = true;
             saveProviderMutation.mutate();
           }}
           className="space-y-3"
@@ -1177,8 +1237,12 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                           thinking: preset.thinking,
                           embeddingModel: preset.embeddingHint ?? '',
                         }));
+                        // 预设已补齐名称、URL 与主模型；清除这些字段的旧错误，保留 API Key 提示。
+                        clearProviderFieldError('name');
+                        clearProviderFieldError('baseUrl');
+                        clearProviderFieldError('model');
                       }}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                         active
                           ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
                           : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
@@ -1193,17 +1257,17 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </div>
           )}
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">显示名称 *</label>
+            <Field id="provider-name" label="显示名称" required error={providerFieldErrors.name}>
               <Input
                 value={form.name}
                 onChange={(e) => {
                   setNameManuallyEdited(Boolean(e.target.value.trim()));
                   setForm({ ...form, name: e.target.value });
+                  clearProviderFieldError('name');
                 }}
                 placeholder="如：主阅卷模型"
               />
-            </div>
+            </Field>
             <Field label="协议类型">
               <Select
                 aria-label="协议类型"
@@ -1218,26 +1282,30 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </Field>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">Base URL *</label>
+          <Field id="provider-base-url" label="Base URL" required error={providerFieldErrors.baseUrl}>
             <Input
               value={form.baseUrl}
-              onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+              onChange={(e) => {
+                setForm({ ...form, baseUrl: e.target.value });
+                clearProviderFieldError('baseUrl');
+              }}
               placeholder="https://api.openai.com/v1"
               className="font-mono-data"
             />
-          </div>
+          </Field>
 
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">主模型 ID *</label>
+            <Field id="provider-model" label="主模型 ID" required error={providerFieldErrors.model}>
               <Input
                 value={form.model}
-                onChange={(e) => setForm({ ...form, model: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, model: e.target.value });
+                  clearProviderFieldError('model');
+                }}
                 placeholder="gpt-5 / claude-sonnet-4-6 / gemini-2.5-pro"
                 className="font-mono-data"
               />
-            </div>
+            </Field>
             <Field label="推理强度（Thinking / Effort）">
               <Select
                 aria-label="推理强度"
@@ -1265,16 +1333,21 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             />
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
-              API Key {editingProvider ? '（留空保留原密钥）' : '*'}
-            </label>
+          <Field
+            id="provider-api-key"
+            label={`API Key${editingProvider ? '（留空保留原密钥）' : ''}`}
+            required={!editingProvider}
+            error={providerFieldErrors.apiKey}
+          >
             <div className="relative">
               <Input
                 type={showApiKey ? 'text' : 'password'}
                 autoComplete="new-password"
                 value={form.apiKey}
-                onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+                onChange={(e) => {
+                  setForm({ ...form, apiKey: e.target.value });
+                  clearProviderFieldError('apiKey');
+                }}
                 placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
                 className="pr-9 font-mono-data"
               />
@@ -1287,7 +1360,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
               </button>
             </div>
-          </div>
+          </Field>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -1322,14 +1395,6 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             <span>允许同校其他教师共享此接口（他人仅可调用，无法查看密钥）</span>
           </label>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setProviderModalOpen(false)}>
-              取消
-            </Button>
-            <Button type="submit" variant="primary" loading={saveProviderMutation.isPending}>
-              {editingProvider ? '保存修改' : '新增接口'}
-            </Button>
-          </div>
         </form>
       </ModalDialog>
 

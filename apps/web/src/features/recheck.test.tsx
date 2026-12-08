@@ -281,7 +281,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
   it('SettingsPage：支持配置异构复核模型与切换默认智能挑刺复核开关', async () => {
     renderAt('/settings');
-    const cb = await screen.findByRole('checkbox', { name: '默认开启智能挑刺复核' });
+    const cb = await screen.findByRole('switch', { name: '默认复核高分题与存疑题' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {
@@ -316,7 +316,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const dialog = await screen.findByRole('dialog');
     const recheckCb = within(dialog).getByRole('checkbox', {
-      name: '弹窗智能挑刺复核（Adversarial Re-Check）',
+      name: '高分题与存疑题自动复核',
     });
     expect(recheckCb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(recheckCb);
@@ -448,7 +448,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
     const dialog1 = await screen.findByRole('dialog');
     const cb1 = within(dialog1).getByRole('checkbox', {
-      name: '开启智能挑刺复核（Adversarial Re-Check）',
+      name: '高分题与存疑题自动复核',
     });
     expect(cb1).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb1);
@@ -458,7 +458,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
     const dialog2 = await screen.findByRole('dialog');
     const cb2 = within(dialog2).getByRole('checkbox', {
-      name: '开启智能挑刺复核（Adversarial Re-Check）',
+      name: '高分题与存疑题自动复核',
     });
     expect(cb2).toHaveAttribute('data-state', 'checked');
   });

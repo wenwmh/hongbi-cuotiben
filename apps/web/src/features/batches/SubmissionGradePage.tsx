@@ -54,6 +54,11 @@ import {
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import {
+  isEditableShortcutTarget,
+  isTextEntryShortcutTarget,
+  shouldIgnoreGlobalShortcut,
+} from '@/lib/shortcuts';
 import { PageViewer } from '@/components/PageViewer';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -885,6 +890,7 @@ function QuestionResultCard({
                 }
               }}
               aria-label={`第 ${item.questionNo} 题得分`}
+              data-score-input
               className="h-7 w-16 text-right font-mono-data text-xs font-semibold"
             />
             <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
@@ -1532,6 +1538,7 @@ export function SubmissionGradePage() {
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState<ResultFilter>('all');
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
+  const keyboardFocusResultRef = useRef<string | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
     resultId: string;
     questionNo: string;
@@ -1723,6 +1730,19 @@ export function SubmissionGradePage() {
     }
   }, [selectedResultId, prefersReducedMotion]);
 
+  // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
+  useEffect(() => {
+    const targetId = keyboardFocusResultRef.current;
+    if (!targetId) return;
+    if (!selectedResultId || targetId !== selectedResultId) {
+      if (selectedResultId) keyboardFocusResultRef.current = null;
+      return;
+    }
+    keyboardFocusResultRef.current = null;
+    const card = cardRefs.current.get(targetId);
+    card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus();
+  }, [selectedResultId]);
+
   const closePdfPreview = useCallback(() => {
     pdfReqIdRef.current += 1;
     pdfAbortRef.current?.abort();
@@ -1738,6 +1758,7 @@ export function SubmissionGradePage() {
 
   // 切换答卷（路由仅变更 submissionId）时立即中止在途 PDF 请求、释放旧 Blob URL 并关闭抽屉，杜绝串显上一位学生的 PDF
   useEffect(() => {
+    keyboardFocusResultRef.current = null;
     closePdfPreview();
   }, [submissionId, closePdfPreview]);
 
@@ -1870,9 +1891,6 @@ export function SubmissionGradePage() {
       // 跨批次不匹配或加载失败渲染错误页时彻底禁用全局快捷键，绝不可改判不可见答卷
       if (batchMismatch || subQuery.isError || !submission) return;
       if (
-        e.defaultPrevented ||
-        e.repeat ||
-        e.isComposing ||
         regradeTarget ||
         splitTarget ||
         mergeTarget ||
@@ -1880,14 +1898,10 @@ export function SubmissionGradePage() {
         deleteTarget ||
         promoteOpen ||
         calibrateItem ||
-        document.querySelector('[role="dialog"]')
+        shouldIgnoreGlobalShortcut(e, { allowTextEntry: true })
       ) {
         return;
       }
-      const inInput =
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement;
 
       if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && filteredResults.length) {
         e.preventDefault();
@@ -1898,13 +1912,19 @@ export function SubmissionGradePage() {
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
+          // 仅在文本输入态且真正切到另一题时，才把焦点同步到新题得分框：
+          // 非输入态盲改流（Alt+↓ 后直接按 C/W/[ ]）不被强行塞进输入框打断，
+          // 首题按 Alt+↑ 或末题按 Alt+↓ 也不残留脏焦点锁。
+          keyboardFocusResultRef.current =
+            next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
           setSelectedResultId(next.id);
           setPage(next.page || 1);
         }
         return;
       }
 
-      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+      // Alt+↑/↓ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
+      if (isEditableShortcutTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
@@ -1921,7 +1941,7 @@ export function SubmissionGradePage() {
       const selected = filteredResults.find((r) => r.id === selectedResultId);
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
-      if (lower === 'c' || lower === 'w') {
+      if ((lower === 'c' || lower === 'w') && !quickShortcutPatchMutation.isPending) {
         e.preventDefault();
         quickShortcutPatchMutation.mutate({
           resultId: selected.id,

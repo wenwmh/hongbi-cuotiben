@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -31,6 +31,7 @@ import {
   Card,
   EmptyState,
   Field,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -47,9 +48,13 @@ export function PapersPage() {
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
+  const createPaperPendingRef = useRef(false);
 
   const [tab, setTab] = useState<'papers' | 'search'>('papers');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createTitleError, setCreateTitleError] = useState<string>();
+  const [createSourceError, setCreateSourceError] = useState<string>();
+  const [createFormError, setCreateFormError] = useState<string>();
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
@@ -69,10 +74,12 @@ export function PapersPage() {
   useEffect(() => {
     if (!createOpen) return;
     const onPaste = (e: ClipboardEvent) => {
+      if (createPaperPendingRef.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
       setSourceFiles((prev) => [...prev, ...imgs]);
+      setCreateSourceError(undefined);
       push(`已从剪贴板追加 ${imgs.length} 页试卷图`, 'success');
     };
     window.addEventListener('paste', onPaste);
@@ -135,8 +142,19 @@ export function PapersPage() {
       push(`已上传试卷「${created.title}」，正在后台提取高保真 LaTeX…`, 'success');
       navigate(`/papers/${created.id}`);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => {
+      createPaperPendingRef.current = false;
+    },
   });
+
+  const closeCreateDialog = () => {
+    if (createPaperPendingRef.current) return;
+    setCreateOpen(false);
+    setCreateTitleError(undefined);
+    setCreateSourceError(undefined);
+    setCreateFormError(undefined);
+  };
 
   const retryMutation = useMutation({
     mutationFn: (id: string) => api.runPaper(id),
@@ -176,7 +194,7 @@ export function PapersPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
@@ -261,13 +279,17 @@ export function PapersPage() {
                 return (
                   <Card
                     key={p.id}
-                    onClick={() => navigate(`/papers/${p.id}`)}
-                    className="group flex cursor-pointer flex-col justify-between p-5 transition-all hover:border-[var(--border-strong)] hover:shadow-xs"
+                    className="group relative flex flex-col justify-between p-5 transition-[border-color,box-shadow] hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                          {p.title}
+                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                          <Link
+                            to={`/papers/${p.id}`}
+                            className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
+                          >
+                            {p.title}
+                          </Link>
                         </h2>
                         <Badge tone={meta.tone} pulse={meta.pulse}>
                           {meta.label}
@@ -291,7 +313,6 @@ export function PapersPage() {
 
                     <div
                       className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
-                      onClick={(e) => e.stopPropagation()}
                     >
                       <span className="inline-flex items-center gap-1 font-mono-data">
                         <Clock className="h-3 w-3" />
@@ -303,6 +324,7 @@ export function PapersPage() {
                             size="sm"
                             variant="ghost"
                             title="用此试卷发起阅卷"
+                            className="relative z-10"
                             onClick={() => navigate(`/batches?paperId=${p.id}`)}
                           >
                             <ClipboardCheck className="h-3.5 w-3.5" />
@@ -314,6 +336,7 @@ export function PapersPage() {
                             size="sm"
                             variant="ghost"
                             loading={retryMutation.isPending}
+                            className="relative z-10"
                             onClick={() => retryMutation.mutate(p.id)}
                           >
                             <RotateCw className="h-3.5 w-3.5" />
@@ -324,16 +347,17 @@ export function PapersPage() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="text-[var(--verdict-wrong)]"
+                            className="relative z-10 text-[var(--verdict-wrong)]"
+                            aria-label={`删除试卷 ${p.title}`}
                             onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button size="sm" variant="secondary" onClick={() => navigate(`/papers/${p.id}`)}>
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
                           校对
                           <ArrowRight className="h-3 w-3" />
-                        </Button>
+                        </span>
                       </div>
                     </div>
                   </Card>
@@ -447,35 +471,65 @@ export function PapersPage() {
       {/* 上传新试卷提取弹窗 */}
       <ModalDialog
         open={createOpen}
-        onOpenChange={setCreateOpen}
+        preventClose={createMutation.isPending}
+        onOpenChange={(open) => {
+          if (open) setCreateOpen(true);
+          else closeCreateDialog();
+        }}
         title="上传试卷进行高保真 LaTeX 提取"
         description="支持空白试卷 PDF 或扫描图；可选一并上传参考答案。遇到几何/函数配图时，将生成完整干净的矢量图（SVG/TikZ）而非抠取扫描脏图。"
         widthClass="max-w-3xl"
+        footer={
+          <DialogActionBar error={createFormError}>
+            <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="create-paper-form"
+              variant="primary"
+              loading={createMutation.isPending}
+            >
+              上传并开始提取 LaTeX
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="create-paper-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!title.trim()) {
-              push('请填写试卷名称', 'error');
+            if (createPaperPendingRef.current) return;
+            const titleError = title.trim() ? undefined : '请填写试卷名称';
+            const sourceError = sourceFiles.length ? undefined : '请上传至少 1 份空白试卷 PDF 或图片';
+            setCreateTitleError(titleError);
+            setCreateSourceError(sourceError);
+            setCreateFormError(undefined);
+            if (titleError || sourceError) {
+              window.setTimeout(() => {
+                document.getElementById(titleError ? 'create-paper-title' : 'paper-source-picker')?.focus();
+              }, 0);
               return;
             }
-            if (!sourceFiles.length) {
-              push('请上传空白试卷原文件', 'error');
-              return;
-            }
+            // 同步锁定：同一帧内的第二次 requestSubmit / paste 也不能穿透。
+            createPaperPendingRef.current = true;
             createMutation.mutate();
           }}
           className="space-y-4"
         >
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
-              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">试卷名称 *</label>
-              <Input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="如：2026 春八年级下数学期中试卷"
-                autoFocus
-              />
+              <Field id="create-paper-title" label="试卷名称" required error={createTitleError}>
+                <Input
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (createTitleError) setCreateTitleError(undefined);
+                  }}
+                  placeholder="如：2026 春八年级下数学期中试卷"
+                  autoFocus
+                />
+              </Field>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">学科（可选）</label>
@@ -515,7 +569,10 @@ export function PapersPage() {
               e.preventDefault();
               setSourceDragOver(false);
               const list = Array.from(e.dataTransfer.files ?? []);
-              if (list.length) setSourceFiles((prev) => [...prev, ...list]);
+              if (list.length) {
+                setSourceFiles((prev) => [...prev, ...list]);
+                setCreateSourceError(undefined);
+              }
             }}
             className={`rounded-lg border border-dashed p-3.5 space-y-2 transition-colors ${
               sourceDragOver
@@ -527,7 +584,7 @@ export function PapersPage() {
               <span className="text-xs font-medium text-[var(--ink-primary)]">
                 原试卷 PDF / 图片 *（支持拖放或 Ctrl/⌘+V 贴图）
               </span>
-              <Button size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
+              <Button id="paper-source-picker" size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
                 <Upload className="h-3.5 w-3.5" />
                 选择原卷
               </Button>
@@ -539,7 +596,10 @@ export function PapersPage() {
                 className="hidden"
                 onChange={(e) => {
                   const list = Array.from(e.target.files ?? []);
-                  if (list.length) setSourceFiles((prev) => [...prev, ...list]);
+                  if (list.length) {
+                    setSourceFiles((prev) => [...prev, ...list]);
+                    setCreateSourceError(undefined);
+                  }
                   e.target.value = '';
                 }}
               />
@@ -559,6 +619,11 @@ export function PapersPage() {
                 onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
                 onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
               />
+            )}
+            {createSourceError && (
+              <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                {createSourceError}
+              </p>
             )}
           </div>
 
@@ -604,14 +669,6 @@ export function PapersPage() {
             )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
-              取消
-            </Button>
-            <Button type="submit" variant="primary" loading={createMutation.isPending}>
-              上传并开始提取 LaTeX
-            </Button>
-          </div>
         </form>
       </ModalDialog>
 

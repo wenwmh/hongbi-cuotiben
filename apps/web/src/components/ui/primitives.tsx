@@ -28,7 +28,7 @@ export function Spinner({ className }: { className?: string }) {
 }
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
+  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
   {
     variants: {
       variant: {
@@ -270,15 +270,18 @@ export function Field({
   hint,
   error,
   required,
+  id,
   children,
 }: {
   label: string;
   hint?: string;
   error?: string;
   required?: boolean;
+  id?: string;
   children: React.ReactNode;
 }) {
-  const controlId = React.useId();
+  const generatedId = React.useId();
+  const controlId = id ?? generatedId;
   const messageId = error || hint ? `${controlId}-desc` : undefined;
   return (
     <FieldContext.Provider value={{ controlId, describedBy: messageId, invalid: Boolean(error) }}>
@@ -299,6 +302,38 @@ export function Field({
         ) : null}
       </div>
     </FieldContext.Provider>
+  );
+}
+
+export function FormError({ children }: { children?: React.ReactNode }) {
+  if (!children) return null;
+  return (
+    <div
+      role="alert"
+      className="rounded-md border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
+    >
+      {children}
+    </div>
+  );
+}
+
+/** 固定弹窗操作栏：服务端错误始终可见，字段错误仍留在各字段旁。 */
+export function DialogActionBar({
+  error,
+  children,
+}: {
+  error?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+      {error ? (
+        <div className="min-w-0 sm:mr-auto sm:max-w-md sm:flex-1">
+          <FormError>{error}</FormError>
+        </div>
+      ) : null}
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>
+    </div>
   );
 }
 
@@ -377,7 +412,7 @@ export function ModalDialog({
             <DialogDescription className="sr-only">{title}</DialogDescription>
           )}
         </DialogHeader>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
         {footer && <DialogFooter>{footer}</DialogFooter>}
       </DialogContent>
     </Dialog>
@@ -407,7 +442,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const push = React.useCallback(
     (message: string, tone: 'info' | 'success' | 'error' = 'info', options?: ToastPushOptions) => {
       const payload = {
-        duration: options?.duration ?? (options?.action ? 3000 : 3200),
+        duration: options?.duration ?? (options?.action ? 6500 : tone === 'error' ? 6000 : 3500),
         action: options?.action
           ? {
               label: options.action.label,
@@ -427,6 +462,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <SonnerToaster
         position="bottom-right"
+        closeButton
+        visibleToasts={4}
+        gap={8}
+        offset={16}
         toastOptions={{
           classNames: {
             toast:

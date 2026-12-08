@@ -12,6 +12,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { hasBlockingShortcutOverlay, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 
 export function CommandPalette() {
   const navigate = useNavigate();
@@ -19,20 +20,15 @@ export function CommandPalette() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        // 已打开命令面板时允许关闭；其它模态/菜单上下文中不再叠开命令面板。
+        if (!commandPaletteOpen && hasBlockingShortcutOverlay()) return;
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
       }
-      if (
-        e.key === '?' &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !shouldIgnoreGlobalShortcut(e)) {
         e.preventDefault();
         setShortcutsHelpOpen(true);
       }
@@ -50,7 +46,7 @@ export function CommandPalette() {
     <DialogPrimitive.Root open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="tiji-overlay-in fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px]" />
-        <DialogPrimitive.Content className="tiji-command-in fixed left-1/2 top-[20%] z-50 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none">
+        <DialogPrimitive.Content className="tiji-command-in fixed left-1/2 top-[20%] z-50 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-dialog)] focus:outline-none">
           <DialogPrimitive.Title className="sr-only">全局命令面板</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">快速跳转工作台页面与常用操作</DialogPrimitive.Description>
           <Command label="全局命令面板" className="flex flex-col">
@@ -127,7 +123,7 @@ export function ShortcutsHelpDialog() {
     <DialogPrimitive.Root open={shortcutsHelpOpen} onOpenChange={setShortcutsHelpOpen}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="tiji-overlay-in fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px]" />
-        <DialogPrimitive.Content className="tiji-dialog-in fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-xl focus:outline-none">
+        <DialogPrimitive.Content className="tiji-dialog-in fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-dialog)] focus:outline-none">
           <DialogPrimitive.Title className="font-display text-base font-semibold text-[var(--ink-primary)]">
             工作台快捷键速查
           </DialogPrimitive.Title>

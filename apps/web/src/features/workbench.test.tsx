@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { RouterProvider, MemoryRouter } from 'react-router-dom';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
@@ -9,6 +9,8 @@ import { ApiError } from '@/lib/api';
 import { TooltipProvider } from '@/components/ui/controls';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { BatchesPage } from '@/features/batches/BatchesPage';
+import { BatchLayout } from '@/features/batches/BatchLayout';
+import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -224,6 +226,231 @@ describe('v3 极简工作台端到端交互测试', () => {
     });
   });
 
+  it('新建任务：固定 Footer 提交、空标题聚焦行内错误，服务端失败保留弹窗与输入', async () => {
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    mockApi.createBatch.mockRejectedValue(new ApiError(500, '服务端暂时不可用'));
+    renderAt('/batches');
+
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: '创建并进入阅卷' });
+    expect(submit).toHaveAttribute('form', 'create-batch-form');
+    expect(dialog.querySelector('form#create-batch-form')).not.toBeNull();
+
+    fireEvent.click(submit);
+    expect(await within(dialog).findByText('请填写任务标题')).toBeInTheDocument();
+    expect(mockApi.createBatch).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('create-batch-title')));
+
+    fireEvent.change(screen.getByLabelText(/任务标题/), { target: { value: '八年级数学周测' } });
+    fireEvent.click(submit);
+    const serverError = await within(dialog).findByText('服务端暂时不可用');
+    expect(serverError.closest('[data-slot="dialog-footer"]')).not.toBeNull();
+    expect(screen.getByLabelText(/任务标题/)).toHaveValue('八年级数学周测');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+  });
+
+  it('新建任务在同一帧连续 submit 也只创建一个批次', async () => {
+    let rejectCreate!: (reason?: unknown) => void;
+    mockApi.createBatch.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    renderAt('/batches');
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/任务标题/), { target: { value: '同帧防重复任务' } });
+    const form = dialog.querySelector('form#create-batch-form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledTimes(1));
+    rejectCreate(new Error('测试中止'));
+    expect(await within(dialog).findByText('测试中止')).toBeInTheDocument();
+  });
+
+  it('阅卷快捷键在 Radix 菜单打开时绝不后台改分', async () => {
+    renderAt('/batches/b1/submissions/s1');
+    expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+    const exportButton = screen.getByRole('button', { name: /批注 PDF/ });
+    fireEvent.keyDown(exportButton, { key: 'Enter' });
+    expect(await screen.findByRole('menu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'c' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.keyDown(window, { key: 'w' });
+    // onMutate 会异步 cancelQueries：必须等最终请求落定，不能只靠按 C 后的瞬时断言。
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(1));
+    expect(mockApi.patchResult).toHaveBeenCalledWith('r1', { verdict: 'wrong', score: 0 });
+  });
+
+  it('双题键盘流：首尾边界鼠标往返不留脏锁、真实焦点盲改 W/C/]/[ 可用、下拉隔离与得分框内 Alt+↓ 同步焦点保存新题', async () => {
+    const second = {
+      ...sampleSubmissionDetail.results[0],
+      id: 'r2',
+      questionNo: '15',
+      page: 2,
+      pages: [2],
+      status: 'ok' as const,
+      verdict: 'correct' as const,
+      score: 6,
+    };
+    const sub2Summary = {
+      ...sampleBatchDetail.submissions[0],
+      id: 's2',
+      label: '李四',
+      needsReviewCount: 0,
+    };
+    const sub1Detail = {
+      ...sampleSubmissionDetail,
+      results: [sampleSubmissionDetail.results[0], second],
+    };
+    const sub2Detail = {
+      ...sub2Summary,
+      results: [{ ...second, id: 'r-s2-1', submissionId: 's2', questionNo: '1', page: 1, pages: [1] }],
+    };
+    mockApi.getBatch.mockResolvedValue({
+      ...sampleBatchDetail,
+      submissions: [sampleBatchDetail.submissions[0], sub2Summary],
+    });
+    mockApi.getSubmission.mockImplementation(async (subId: string) =>
+      subId === 's2' ? sub2Detail : sub1Detail,
+    );
+    mockApi.patchResult
+      .mockResolvedValueOnce({ ...second, verdict: 'wrong', score: 0 })
+      .mockResolvedValueOnce({ ...second, verdict: 'correct', score: 6 })
+      .mockResolvedValueOnce({ ...second, verdict: 'partial', score: 3 });
+
+    const activeTarget = () => document.activeElement ?? document.body;
+
+    render(
+      <MemoryRouter initialEntries={['/batches/b1/submissions/s1']}>
+        <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <Routes>
+            <Route path="/batches/:batchId" element={<BatchLayout />}>
+              <Route path="submissions/:submissionId" element={<SubmissionGradePage />} />
+            </Route>
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    const scoreInput14 = await screen.findByLabelText('第 14 题得分');
+    const scoreInput15 = screen.getByLabelText('第 15 题得分');
+
+    // (a1) 首题边界（得分框按 Alt+↑）失焦后经鼠标切走再切回，绝不残留脏锁抢焦点
+    scoreInput14.focus();
+    fireEvent.keyDown(scoreInput14, { key: 'ArrowUp', altKey: true });
+    scoreInput14.blur();
+    fireEvent.click(screen.getByText('第 15 题'));
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('第 14 题'));
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+    expect(scoreInput14).not.toHaveFocus();
+
+    // (a2) 末题边界（得分框按 Alt+↓）失焦后经鼠标切走再切回，同样绝不残留脏锁抢焦点
+    fireEvent.click(screen.getByText('第 15 题'));
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    scoreInput15.focus();
+    fireEvent.keyDown(scoreInput15, { key: 'ArrowDown', altKey: true });
+    scoreInput15.blur();
+    fireEvent.click(screen.getByText('第 14 题'));
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('第 15 题'));
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    expect(scoreInput15).not.toHaveFocus();
+
+    // 回到首题非输入态，验证真实焦点下的 Alt+↓ + W / C / ] / [ 完整盲改流
+    fireEvent.click(screen.getByText('第 14 题'));
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+    fireEvent.keyDown(activeTarget(), { key: 'ArrowDown', altKey: true });
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    expect(scoreInput15).not.toHaveFocus();
+
+    fireEvent.keyDown(activeTarget(), { key: 'w' });
+    await waitFor(() =>
+      expect(mockApi.patchResult).toHaveBeenNthCalledWith(1, 'r2', { verdict: 'wrong', score: 0 }),
+    );
+    fireEvent.keyDown(activeTarget(), { key: 'c' });
+    await waitFor(() =>
+      expect(mockApi.patchResult).toHaveBeenNthCalledWith(2, 'r2', { verdict: 'correct', score: 6 }),
+    );
+
+    // 真实焦点下按 ] 切到下一份答卷（李四），再按 [ 切回张三
+    fireEvent.keyDown(activeTarget(), { key: ']' });
+    expect(await screen.findByText('李四')).toBeInTheDocument();
+    fireEvent.keyDown(activeTarget(), { key: '[' });
+    expect(await screen.findByText('张三')).toBeInTheDocument();
+    const scoreInput14Again = await screen.findByLabelText('第 14 题得分');
+    const scoreInput15Again = screen.getByLabelText('第 15 题得分');
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+
+    // (c) 焦点在「错因标签」下拉触发器（role="combobox"）时按 Alt+↓ 交给下拉控件，不切到第 15 题
+    const errorTagSelect = screen.getAllByRole('combobox', { name: '错因标签' })[0];
+    errorTagSelect.focus();
+    fireEvent.keyDown(errorTagSelect, { key: 'ArrowDown', altKey: true });
+    expect(screen.getByAltText('原卷第 1 页')).toBeInTheDocument();
+    if (screen.queryByRole('listbox')) {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+    }
+
+    // (b) 焦点在得分框内：单键 c/w 不触发改分；Alt+↓ 切到第 15 题并同步聚焦新题得分框，Enter 只保存 r2
+    scoreInput14Again.focus();
+    fireEvent.keyDown(scoreInput14Again, { key: 'c' });
+    fireEvent.keyDown(scoreInput14Again, { key: 'w' });
+    fireEvent.keyDown(scoreInput14Again, { key: 'ArrowDown', altKey: true });
+    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    await waitFor(() => expect(scoreInput15Again).toHaveFocus());
+    fireEvent.change(scoreInput15Again, { target: { value: '3' } });
+    fireEvent.keyDown(scoreInput15Again, { key: 'Enter' });
+    await waitFor(() =>
+      expect(mockApi.patchResult).toHaveBeenNthCalledWith(3, 'r2', { score: 3 }),
+    );
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(3);
+    expect(mockApi.patchResult).not.toHaveBeenCalledWith('r1', expect.anything());
+  });
+
+  it('命令面板不会叠开在其它模态框上，且可用 Ctrl+K 自行关闭', async () => {
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    renderAt('/batches');
+    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByPlaceholderText(/输入页面或命令/)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
+  });
+
+  it('手动折叠与展开侧边栏后焦点落到新按钮，折叠态保留快捷键入口', async () => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    try {
+      mockApi.listBatches.mockResolvedValue([]);
+      mockApi.listClasses.mockResolvedValue([]);
+      renderAt('/batches');
+      const collapse = await screen.findByRole('button', { name: '折叠侧边栏' });
+      fireEvent.click(collapse);
+      const expand = await screen.findByRole('button', { name: '展开侧边栏' });
+      await waitFor(() => expect(expand).toHaveFocus());
+      expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
+      fireEvent.click(expand);
+      const collapseAgain = await screen.findByRole('button', { name: '折叠侧边栏' });
+      await waitFor(() => expect(collapseAgain).toHaveFocus());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth });
+    }
+  });
+
   it('双栏核对台：跨批次 URL 不匹配时明确阻断显示，不渲染错误上下文', async () => {
     mockApi.getSubmission.mockResolvedValueOnce({
       ...sampleSubmissionDetail,
@@ -290,7 +517,8 @@ describe('v3 极简工作台端到端交互测试', () => {
       createdAt: '2026-04-01T00:00:00Z',
       updatedAt: '2026-04-01T00:00:00Z',
     };
-    mockApi.listMistakes.mockResolvedValue([m1]);
+    const m2 = { ...m1, id: 'm2', title: '另一道错题', stemLatex: '$x + 1$' };
+    mockApi.listMistakes.mockResolvedValue([m1, m2]);
     mockApi.updateMistake.mockResolvedValue({ ...m1, favorite: true });
     mockApi.indexMistake.mockResolvedValueOnce({
       mistake: m1,
@@ -298,6 +526,20 @@ describe('v3 极简工作台端到端交互测试', () => {
     });
 
     renderAt('/mistakes');
+    expect(await screen.findByRole('heading', { name: '二次根式易错题' })).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: '错题列表' });
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    const m1Button = within(items[0]).getByRole('button', { name: '二次根式易错题' });
+    expect(m1Button).toHaveAttribute('aria-current', 'true');
+    expect(m1Button).not.toHaveAttribute('aria-pressed');
+    expect(m1Button).toHaveClass('focus-visible:ring-2');
+    expect(m1Button.querySelector('div, p')).toBeNull();
+    expect(m1Button.querySelector('.line-clamp-2')).not.toHaveClass('block');
+    // 直接点击 li 的 padding/空白区域也应选中，而不是只有文字按钮可点。
+    fireEvent.click(items[1]);
+    expect(await screen.findByRole('heading', { name: '另一道错题' })).toBeInTheDocument();
+    fireEvent.click(m1Button);
     expect(await screen.findByRole('heading', { name: '二次根式易错题' })).toBeInTheDocument();
 
     // 进入编辑并修改标题，随后点“收藏”——编辑框草稿必须保留不被关闭
@@ -558,10 +800,17 @@ describe('v3 极简工作台端到端交互测试', () => {
     renderAt('/settings');
     expect(await screen.findByText('分场景默认 AI 模型路由')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'DeepSeek 官方' }));
+    const providerDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(providerDialog).getByRole('button', { name: '新增接口' }));
+    expect(await within(providerDialog).findByText('请填写主模型 ID')).toBeInTheDocument();
+    fireEvent.click(await within(providerDialog).findByRole('button', { name: 'DeepSeek 官方' }));
     expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
       'https://api.deepseek.com',
     );
+    expect(document.getElementById('provider-model')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(providerDialog).queryByText('请填写主模型 ID')).toBeNull();
+    expect(document.getElementById('provider-api-key')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(providerDialog).getByText('新建接口时 API Key 为必填项')).toBeInTheDocument();
   });
 
   it('双栏工作台防误操作：筛选后绝不隔题合并也不改判隐藏题、regrading 未完不显示已核清、同 callId 不重复计 Token', async () => {

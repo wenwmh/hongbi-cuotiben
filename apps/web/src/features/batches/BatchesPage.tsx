@@ -41,6 +41,7 @@ import {
   Card,
   EmptyState,
   Field,
+  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -48,6 +49,8 @@ import {
 } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton } from '@/components/ui/controls';
+import { IconButton } from '@/components/ui/icon-button';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useToast } from '@/app/providers';
 
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
@@ -57,6 +60,7 @@ export function BatchesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
   const refFileInputRef = useRef<HTMLInputElement>(null);
   const quickInputRef = useRef<HTMLInputElement>(null);
 
@@ -64,6 +68,10 @@ export function BatchesPage() {
   const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
+  const createBatchPendingRef = useRef(false);
+  const [createTitleError, setCreateTitleError] = useState<string>();
+  const [createFormError, setCreateFormError] = useState<string>();
+  const [quickFormError, setQuickFormError] = useState<string>();
 
   // 1 步快速整卷直批状态
   const [quickDragOver, setQuickDragOver] = useState(false);
@@ -80,6 +88,7 @@ export function BatchesPage() {
   const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
   /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
   const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
+  const quickGradePendingRef = useRef(false);
   const quickCreatedStrategyRef = useRef<{
     promptTemplateId: string | null | undefined;
     highRes: boolean;
@@ -112,6 +121,8 @@ export function BatchesPage() {
   });
 
   const me = meQuery.data;
+  const showSetupBanner =
+    Boolean(me) && !setupBannerDismissed && providersQuery.isSuccess && (providersQuery.data?.length ?? 0) === 0;
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -215,13 +226,14 @@ export function BatchesPage() {
     setQuickInstructions('');
     setQuickCreatedBatchId(null);
     quickCreatedStrategyRef.current = null;
+    setQuickFormError(undefined);
     setQuickOpen(true);
   };
 
   // 支持在阅卷台或快速直批弹窗中直接 Ctrl/⌘+V 粘贴截图作为试卷页
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (createOpen) return;
+      if (createOpen || quickGradePendingRef.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
@@ -357,7 +369,10 @@ export function BatchesPage() {
       push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setQuickFormError((err as Error).message),
+    onSettled: () => {
+      quickGradePendingRef.current = false;
+    },
   });
 
   const createMutation = useMutation({
@@ -394,8 +409,36 @@ export function BatchesPage() {
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => {
+      createBatchPendingRef.current = false;
+    },
   });
+
+  const resetCreateOverrides = () => {
+    setPromptTemplateOverride(null);
+    setHighResOverride(null);
+    setSolveBeforeGradeOverride(null);
+    setRecheckModeOverride(null);
+  };
+  const closeCreateDialog = () => {
+    if (createBatchPendingRef.current) return;
+    setCreateOpen(false);
+    resetCreateOverrides();
+    setCreateTitleError(undefined);
+    setCreateFormError(undefined);
+  };
+  const closeQuickDialog = () => {
+    if (quickGradePendingRef.current) return;
+    setQuickOpen(false);
+    setQuickFiles([]);
+    setQuickInstructions('');
+    setQuickSolveOverride(null);
+    setQuickRecheckOverride(null);
+    setQuickCreatedBatchId(null);
+    setQuickFormError(undefined);
+    quickCreatedStrategyRef.current = null;
+  };
 
   const filtered = useMemo(() => {
     const list = batchesQuery.data ?? [];
@@ -424,11 +467,11 @@ export function BatchesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">阅卷台</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            上传整套答卷即刻自动直批，无需前置画框；可绑定结构化试卷、临时参考答案或自由批改
+            上传整套答卷即可批改，支持关联试卷、参考答案与自由批改
           </p>
         </div>
         <Button variant="primary" onClick={() => setCreateOpen(true)}>
@@ -490,6 +533,27 @@ export function BatchesPage() {
 
       {/* 任务卡片网格 */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
+        {showSetupBanner && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Sparkles className="h-4 w-4 shrink-0" />
+              <span>尚未配置 AI 模型接口。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
+                去配置模型
+              </Button>
+              <IconButton
+                aria-label="暂时关闭模型配置引导"
+                tooltip="暂时关闭"
+                onClick={dismissSetupBanner}
+                className="text-[var(--verdict-review)] hover:bg-black/5"
+              >
+                <X className="h-3.5 w-3.5" />
+              </IconButton>
+            </div>
+          </div>
+        )}
         {/* 1 步快速整卷批改直达条（drag depth 计数防子元素闪烁） */}
         <div
           onDragEnter={(e) => {
@@ -529,10 +593,10 @@ export function BatchesPage() {
                 <p className="text-sm font-semibold text-[var(--ink-primary)]">
                   {quickDragOver
                     ? '松开以添加整卷文件'
-                    : '快速整卷直批：拖拽整套试卷照片 / PDF 到此，1 步合并送给 Agent'}
+                    : '快速整卷直批：拖入整套照片或 PDF，一次提交'}
                 </p>
                 <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  无需先建空批次——支持直接 Ctrl/⌘+V 贴图，多页自动合并为整卷并可智能排页序，提交后直达批改台
+                  支持 Ctrl/⌘+V 贴图、多页排序与智能排页；提交后直接进入批改台
                 </p>
               </div>
             </div>
@@ -818,39 +882,59 @@ export function BatchesPage() {
       {/* 新建任务弹窗：同时支持 关联结构化试卷 / 临时参考答案附件或文本 / 空白自由批改 */}
       <ModalDialog
         open={createOpen}
+        preventClose={createMutation.isPending}
         onOpenChange={(open) => {
-          setCreateOpen(open);
-          if (!open) {
-            setPromptTemplateOverride(null);
-            setHighResOverride(null);
-            setSolveBeforeGradeOverride(null);
-            setRecheckModeOverride(null);
-          }
+          if (open) setCreateOpen(true);
+          else closeCreateDialog();
         }}
         title="新建阅卷任务"
-        description="可选关联结构化试卷或临时上传参考答案；也可以全部留空，直接上传学生作业让模型自解并批改。"
+        description="可关联试卷或参考答案；也可直接上传学生作业，由 AI 独立求解并批改。"
         widthClass="max-w-2xl"
+        footer={
+          <DialogActionBar error={createFormError}>
+            <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="create-batch-form"
+              variant="primary"
+              loading={createMutation.isPending}
+            >
+              创建并进入阅卷
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="create-batch-form"
           onSubmit={(e) => {
             e.preventDefault();
+            if (createBatchPendingRef.current) return;
             if (!title.trim()) {
-              push('请填写任务标题', 'error');
+              setCreateTitleError('请填写任务标题');
+              setCreateFormError(undefined);
+              window.setTimeout(() => document.getElementById('create-batch-title')?.focus(), 0);
               return;
             }
+            setCreateTitleError(undefined);
+            setCreateFormError(undefined);
+            createBatchPendingRef.current = true;
             createMutation.mutate();
           }}
           className="space-y-4"
         >
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">任务标题 *</label>
+          <Field id="create-batch-title" label="任务标题" required error={createTitleError}>
             <Input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (createTitleError) setCreateTitleError(undefined);
+              }}
               placeholder="例如：八年级 3 班数学期中测验"
               autoFocus
             />
-          </div>
+          </Field>
 
           <div className="grid grid-cols-2 gap-3">
             <Field label="归属班级（可选）">
@@ -909,30 +993,30 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="2400px 高清原图直批"
+              aria-labelledby="create-high-res-label"
               checked={highRes}
               onCheckedChange={(v) => setHighResOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">2400px 高清原图直批</span>
+              <span id="create-high-res-label" className="font-medium">高清读图（2400px）</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                直接发送 2400px 高清原图并按每窗 4 页紧凑阅读，复杂几何图、小指数与大考卷推荐开启
+                每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
               </span>
             </span>
           </label>
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="先独立求解定锚（Solve-Before-Grade）"
+              aria-labelledby="create-solve-label"
               checked={solveBeforeGrade}
               onCheckedChange={(v) => setSolveBeforeGradeOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">无参考答案时先独立求解定锚（Solve-Before-Grade）</span>
+              <span id="create-solve-label" className="font-medium">无参考答案时，先独立求解再统一评分</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                无关联试卷与参考答案时，首卷忽略学生笔迹独立求解生成共享标准与采分点，同批全班复用统一尺度
+                首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
               </span>
               {(Boolean(paperId) || Boolean(referenceText.trim()) || refFiles.length > 0) && (
                 <span className="mt-0.5 block text-[11px] text-[var(--verdict-review)]">
@@ -944,15 +1028,15 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="开启智能挑刺复核（Adversarial Re-Check）"
+              aria-labelledby="create-recheck-label"
               checked={recheckMode === 'smart'}
               onCheckedChange={(v) => setRecheckModeOverride(v ? 'smart' : 'off')}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+              <span id="create-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                主审完成后对解答题、≥6 分高分题与存疑题独立发起干净上下文反向挑刺（支持在设置页配置异构复核模型）
+                独立复核解答题、≥6 分题与存疑题；有分歧时提示教师裁定
               </span>
             </span>
           </label>
@@ -1038,24 +1122,6 @@ export function BatchesPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                setCreateOpen(false);
-                setPromptTemplateOverride(null);
-                setHighResOverride(null);
-                setSolveBeforeGradeOverride(null);
-                setRecheckModeOverride(null);
-              }}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="primary" loading={createMutation.isPending}>
-              创建并进入阅卷
-            </Button>
-          </div>
         </form>
       </ModalDialog>
 
@@ -1064,15 +1130,8 @@ export function BatchesPage() {
         open={quickOpen}
         preventClose={quickGradeMutation.isPending}
         onOpenChange={(open) => {
-          if (!open && !quickGradeMutation.isPending) {
-            setQuickFiles([]);
-            setQuickInstructions('');
-            setQuickSolveOverride(null);
-            setQuickRecheckOverride(null);
-            setQuickCreatedBatchId(null);
-            quickCreatedStrategyRef.current = null;
-          }
-          setQuickOpen(open);
+          if (open) setQuickOpen(true);
+          else closeQuickDialog();
         }}
         title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
         description={
@@ -1081,11 +1140,30 @@ export function BatchesPage() {
             : '全部页面将作为一个整体送入 Pi Agent（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
         }
         widthClass="max-w-3xl"
+        footer={
+          <DialogActionBar error={quickFormError}>
+            <Button variant="secondary" disabled={quickGradeMutation.isPending} onClick={closeQuickDialog}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="quick-grade-form"
+              variant="brand"
+              loading={quickGradeMutation.isPending}
+              disabled={quickFiles.length === 0}
+            >
+              立即整卷批改（{quickFiles.length} 页）
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="quick-grade-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!quickFiles.length) return;
+            if (quickGradePendingRef.current || !quickFiles.length) return;
+            setQuickFormError(undefined);
+            quickGradePendingRef.current = true;
             quickGradeMutation.mutate();
           }}
           className="space-y-4"
@@ -1149,45 +1227,45 @@ export function BatchesPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗 2400px 高清原图直批"
+              aria-labelledby="quick-high-res-label"
               checked={quickHighRes}
               onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">2400px 高清原图直批</span>
+              <span id="quick-high-res-label" className="font-medium">高清读图（2400px）</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （每窗 4 页更精细，复杂读图与大考卷推荐）
+                每窗 4 页，复杂笔迹与几何图更清晰
               </span>
             </span>
           </label>
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗先独立求解定锚（Solve-Before-Grade）"
+              aria-labelledby="quick-solve-label"
               checked={quickSolveBeforeGrade}
               onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
+              <span id="quick-solve-label" className="font-medium">先独立求解，再统一评分</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （先忽略学生笔迹独立求解建立标准答案与采分点，降低错解误导）
+                无参考答案时生成共享标准与采分点，减少学生错解误导
               </span>
             </span>
           </label>
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="弹窗智能挑刺复核（Adversarial Re-Check）"
+              aria-labelledby="quick-recheck-label"
               checked={quickRecheckMode === 'smart'}
               onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">智能挑刺复核（Adversarial Re-Check）</span>
+              <span id="quick-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
               <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                （解答题与高分/存疑题自动独立找茬，有分歧标出供一键裁定）
+                独立找茬并标出分歧，供教师一键裁定
               </span>
             </span>
           </label>
@@ -1201,27 +1279,6 @@ export function BatchesPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={quickGradeMutation.isPending}
-              onClick={() => {
-                setQuickOpen(false);
-                setQuickFiles([]);
-                setQuickInstructions('');
-                setQuickSolveOverride(null);
-                setQuickRecheckOverride(null);
-                setQuickCreatedBatchId(null);
-                quickCreatedStrategyRef.current = null;
-              }}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="brand" loading={quickGradeMutation.isPending}>
-              立即整卷批改（{quickFiles.length} 页）
-            </Button>
-          </div>
         </form>
       </ModalDialog>
     </div>

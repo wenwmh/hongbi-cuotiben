@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -13,12 +13,10 @@ import {
   LogOut,
   Search,
   Keyboard,
-  Sparkles,
-  X,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { cn, Badge, Button } from '@/components/ui/primitives';
+import { cn, Badge } from '@/components/ui/primitives';
 import { IconButton } from '@/components/ui/icon-button';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
 import { useToast } from './providers';
@@ -43,8 +41,6 @@ export function AppShell() {
     setSidebarCollapsed,
     setCommandPaletteOpen,
     setShortcutsHelpOpen,
-    setupBannerDismissed,
-    dismissSetupBanner,
   } = useWorkbenchStore();
 
   const [isNarrowViewport, setIsNarrowViewport] = useState(
@@ -65,25 +61,17 @@ export function AppShell() {
     retry: false,
   });
 
-  const providersQuery = useQuery({
-    queryKey: ['providers'],
-    queryFn: api.listProviders,
-    enabled: Boolean(meQuery.data),
-    staleTime: 60_000,
-  });
-
-  const showSetupBanner =
-    Boolean(meQuery.data) &&
-    !setupBannerDismissed &&
-    !location.pathname.startsWith('/settings') &&
-    providersQuery.isSuccess &&
-    (providersQuery.data?.length ?? 0) === 0;
-
   // 双栏阅卷核对页或三栏试卷 LaTeX 校对页自动折叠导航栏
   const isFullscreenWorkbench =
     /^\/batches\/[^/]+\/submissions\/[^/]+$/.test(location.pathname) ||
     /^\/papers\/[^/]+$/.test(location.pathname);
-  const effectiveCollapsed = isFullscreenWorkbench || isNarrowViewport || sidebarCollapsed;
+  const autoCollapsed = isFullscreenWorkbench || isNarrowViewport;
+  const previousAutoCollapsed = useRef(autoCollapsed);
+  useEffect(() => {
+    previousAutoCollapsed.current = autoCollapsed;
+  }, [autoCollapsed]);
+  const animateSidebar = previousAutoCollapsed.current === autoCollapsed;
+  const effectiveCollapsed = autoCollapsed || sidebarCollapsed;
 
   const logoutMutation = useMutation({
     mutationFn: api.logout,
@@ -105,12 +93,23 @@ export function AppShell() {
   });
 
   const user = meQuery.data;
+  const expandSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const collapseSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const collapseSidebar = () => {
+    setSidebarCollapsed(true);
+    window.setTimeout(() => expandSidebarButtonRef.current?.focus(), 0);
+  };
+  const expandSidebar = () => {
+    setSidebarCollapsed(false);
+    window.setTimeout(() => collapseSidebarButtonRef.current?.focus(), 0);
+  };
 
   return (
     <div className="print-flow flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <aside
         className={cn(
-          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] transition-[width] duration-200 ease-[var(--ease-editorial)]',
+          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]',
+          animateSidebar && 'transition-[width] duration-200 ease-[var(--ease-editorial)]',
           effectiveCollapsed ? 'w-14' : 'w-[220px]',
         )}
       >
@@ -123,10 +122,11 @@ export function AppShell() {
           <div className="flex items-center gap-2.5 overflow-hidden">
             {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
               <IconButton
+                ref={expandSidebarButtonRef}
                 aria-label="展开侧边栏"
                 tooltip="展开侧边栏"
                 size="md"
-                onClick={() => setSidebarCollapsed(false)}
+                onClick={expandSidebar}
                 className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
               >
                 题
@@ -147,9 +147,10 @@ export function AppShell() {
           </div>
           {!effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport && (
             <IconButton
+              ref={collapseSidebarButtonRef}
               aria-label="折叠侧边栏"
               tooltip="折叠侧边栏"
-              onClick={() => setSidebarCollapsed(true)}
+              onClick={collapseSidebar}
             >
               <PanelLeftClose className="h-4 w-4" />
             </IconButton>
@@ -206,7 +207,7 @@ export function AppShell() {
             onClick={() => setCommandPaletteOpen(true)}
             title="全局命令面板 (Ctrl/⌘ + K)"
             className={cn(
-              'flex w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
+              'flex min-h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >
@@ -221,6 +222,18 @@ export function AppShell() {
             )}
           </button>
 
+          {effectiveCollapsed && (
+            <div className="flex justify-center">
+              <IconButton
+                aria-label="快捷键速查"
+                tooltip="快捷键速查 (?)"
+                onClick={() => setShortcutsHelpOpen(true)}
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+              </IconButton>
+            </div>
+          )}
+
           {!effectiveCollapsed && user && (
             <div className="flex items-center justify-between gap-2 px-1 pt-1">
               <div className="min-w-0">
@@ -232,9 +245,10 @@ export function AppShell() {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
+                  aria-label="快捷键速查"
                   onClick={() => setShortcutsHelpOpen(true)}
                   title="快捷键速查 (?)"
-                  className="rounded p-1 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <Keyboard className="h-3.5 w-3.5" />
                 </button>
@@ -250,7 +264,7 @@ export function AppShell() {
             onClick={() => logoutMutation.mutate()}
             title="退出登录"
             className={cn(
-              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
+              'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >
@@ -261,29 +275,6 @@ export function AppShell() {
       </aside>
 
       <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
-        {showSetupBanner && (
-          <div className="no-print flex shrink-0 items-center justify-between gap-3 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-5 py-2 text-xs text-[var(--verdict-review)]">
-            <div className="flex min-w-0 items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              <span className="line-clamp-2">
-                尚未配置 AI 模型接口：前往「模型与设置」选择内置主流服务商预设，填入 API Key 即可开始整卷直批。
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
-                去配置模型
-              </Button>
-              <IconButton
-                aria-label="暂时关闭引导"
-                tooltip="暂时关闭"
-                onClick={dismissSetupBanner}
-                className="text-[var(--verdict-review)] hover:bg-black/5"
-              >
-                <X className="h-3.5 w-3.5" />
-              </IconButton>
-            </div>
-          </div>
-        )}
         {/* 保持 Outlet 稳定挂载，避免同批切换答卷或详情↔批改台时销毁 BatchLayout 重连 SSE */}
         <div className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet />

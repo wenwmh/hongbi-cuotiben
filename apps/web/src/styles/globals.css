@@ -24,6 +24,12 @@
   * {
     border-color: var(--border-default);
   }
+
+  /* 原生链接与非组件按钮也必须有清晰可见的键盘焦点；组件自身的 ring 工具仍可覆盖。 */
+  :where(a, button, [role='button'], [tabindex]):focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
@@ -71,47 +77,52 @@
   }
 }
 
+/*
+ * 居中定位只由 Tailwind v4 的独立 translate 属性负责。
+ * 这里绝不能再写 transform: translate(...)，否则动画期间会与 translate 属性叠加，
+ * 造成弹窗首帧飞出屏幕、动画结束后才回正。
+ */
 @keyframes tiji-dialog-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -48%) scale(0.98);
+    transform: scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: scale(1);
   }
 }
 
 @keyframes tiji-dialog-out {
   from {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: scale(1);
   }
   to {
     opacity: 0;
-    transform: translate(-50%, -49%) scale(0.985);
+    transform: scale(0.99);
   }
 }
 
 @keyframes tiji-command-in {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(-6px) scale(0.985);
+    transform: scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: scale(1);
   }
 }
 
 @keyframes tiji-command-out {
   from {
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: scale(1);
   }
   to {
     opacity: 0;
-    transform: translateX(-50%) translateY(-4px) scale(0.985);
+    transform: scale(0.99);
   }
 }
 
@@ -160,7 +171,7 @@
 }
 
 .tiji-overlay-in[data-state='open'] {
-  animation: tiji-fade-in 160ms var(--ease-editorial);
+  animation: tiji-fade-in var(--duration-fast) var(--ease-editorial);
 }
 
 .tiji-overlay-in[data-state='closed'] {
@@ -168,7 +179,7 @@
 }
 
 .tiji-dialog-in[data-state='open'] {
-  animation: tiji-dialog-in 200ms var(--ease-editorial);
+  animation: tiji-dialog-in var(--duration-normal) var(--ease-editorial);
 }
 
 .tiji-dialog-in[data-state='closed'] {
@@ -176,7 +187,7 @@
 }
 
 .tiji-command-in[data-state='open'] {
-  animation: tiji-command-in 180ms var(--ease-editorial);
+  animation: tiji-command-in var(--duration-normal) var(--ease-editorial);
 }
 
 .tiji-command-in[data-state='closed'] {
@@ -184,19 +195,39 @@
 }
 
 .tiji-sheet-right[data-state='open'] {
-  animation: tiji-sheet-right-in 220ms var(--ease-editorial);
+  animation: tiji-sheet-right-in var(--duration-slow) var(--ease-editorial);
 }
 
 .tiji-sheet-right[data-state='closed'] {
   animation: tiji-sheet-right-out 170ms var(--ease-editorial);
 }
 
-.tiji-pop-in[data-state='open'] {
-  animation: tiji-pop-in 160ms var(--ease-editorial);
+.tiji-pop-in {
+  transform-origin: var(--tiji-pop-origin, center);
+}
+
+.tiji-pop-in[data-state='open'],
+.tiji-pop-in[data-state='delayed-open'],
+.tiji-pop-in[data-state='instant-open'] {
+  animation: tiji-pop-in var(--duration-fast) var(--ease-editorial);
 }
 
 .tiji-pop-in[data-state='closed'] {
   animation: tiji-pop-out 120ms var(--ease-editorial);
+}
+
+/* 不确定进度：持续横向移动，而非看似确定进度的静态脉冲。 */
+@keyframes tiji-indeterminate {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(310%);
+  }
+}
+
+.tiji-indeterminate {
+  animation: tiji-indeterminate 1.15s ease-in-out infinite;
 }
 
 /* 可拖拽分隔条手感与高亮 */
@@ -312,5 +343,10 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .tiji-indeterminate {
+    animation: none !important;
+    opacity: 0.7;
   }
 }
