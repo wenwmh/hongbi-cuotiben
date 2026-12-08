@@ -967,3 +967,78 @@ it.skipIf(!enabled)(
   },
   30000,
 );
+
+it.skipIf(!process.env.TEST_DATABASE_URL)('PG16 serializes concurrent request IDs across API instances', async () => {
+  const url = process.env.TEST_DATABASE_URL!;
+  await migrate(url);
+  const db = pgFromEnv({ DATABASE_URL: url });
+  const ownerId = `idempotency-${randomUUID()}`,
+    at = new Date().toISOString();
+  const storage = new Map<string, Buffer>();
+  const wf = new Workflow({
+    db,
+    py: new PyToolsClient('http://unused'),
+    events: new LocalEvents(),
+    storage: {
+      get: async (k) => storage.get(k)!,
+      put: async (k, v) => {
+        storage.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        storage.delete(k);
+      },
+    },
+    resolveModel: async () => undefined,
+  });
+  const opts = {
+    workflow: wf,
+    dispatcher: { enqueue: async () => {} },
+    box: new SecretBox('aa'.repeat(32)),
+    origin: 'https://tiji.test',
+  };
+  const app1 = await buildApi(opts),
+    app2 = await buildApi(opts);
+  const pass = randomUUID();
+  try {
+    await db.put('users', {
+      id: ownerId,
+      username: ownerId,
+      role: 'teacher',
+      prefs: {},
+      passwordHash: await hashPassword(pass),
+      createdAt: at,
+    });
+    const login = await app1.inject({
+      method: 'POST',
+      url: '/api/v2/auth/login',
+      headers: { origin: opts.origin },
+      payload: { username: ownerId, password: pass },
+    });
+    const headers = { origin: opts.origin, cookie: 'hongbi_session=' + login.cookies[0].value };
+    const create = (app: typeof app1, path: string, payload: object) =>
+      app.inject({ method: 'POST', url: '/api/v2' + path, headers, payload });
+    const batchBody = { title: '并发建批', requestId: randomUUID() };
+    const batches = await Promise.all([create(app1, '/batches', batchBody), create(app2, '/batches', batchBody)]);
+    expect(batches.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+    const batchId = batches[0].json().id;
+    expect(batches[1].json().id).toBe(batchId);
+    const input = {
+      requestId: randomUUID(),
+      label: '并发上传',
+      files: [{ name: 'test.pdf', mime: 'application/pdf', data: Buffer.from('%PDF-test').toString('base64') }],
+    };
+    const responses = await Promise.all([
+      create(app1, `/batches/${batchId}/submissions`, input),
+      create(app2, `/batches/${batchId}/submissions`, input),
+    ]);
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+    expect(responses[0].json().id).toBe(responses[1].json().id);
+    expect(await db.list('submissions', { batchId })).toHaveLength(1);
+    expect(storage.size).toBe(1);
+  } finally {
+    await app1.close();
+    await app2.close();
+    await db.remove('users', ownerId);
+    await db.close();
+  }
+});

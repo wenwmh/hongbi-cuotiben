@@ -31,12 +31,10 @@ export class BullDispatcher implements Dispatcher {
     this.anchorQueue = new Queue(anchorQueueName, { connection });
   }
   async enqueue(job: Job) {
-    const dedupId =
-      job.type === 'regrade_question' && job.requestId
-        ? `${job.type}-${job.id}-${job.requestId}`
-        : job.type === 'solve_anchor' && job.token
-          ? `${job.type}-${job.id}-${job.token}`
-          : `${job.type}-${job.id}`;
+    let dedupId = `${job.type}-${job.id}`;
+    if (job.type === 'grade_submission' && job.runId) dedupId += '-' + job.runId;
+    if (job.type === 'regrade_question' && job.requestId) dedupId += '-' + job.requestId;
+    if (job.type === 'solve_anchor' && job.token) dedupId += '-' + job.token;
     const targetQueue = job.type === 'solve_anchor' ? this.anchorQueue : this.queue;
     await targetQueue.add(job.type, job, {
       deduplication: { id: dedupId, ...this.dedup },
@@ -59,6 +57,12 @@ export function bullWorker(url: string, workflow: Workflow) {
     connection,
     concurrency: 2,
   });
+  for (const worker of [mainWorker, anchorWorker]) {
+    worker.on('failed', (job, error) => {
+      if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+      void workflow.failInterruptedJob(job.data, error.message).catch((err) => worker.emit('error', err));
+    });
+  }
   return {
     on(event: 'error', listener: (err: Error) => void) {
       mainWorker.on(event, listener);

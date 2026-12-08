@@ -368,7 +368,7 @@ export function FileThumbStrip({
                     className="truncate px-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]"
                     title={file.name}
                   >
-                    第{idx + 1}页
+                    {resolveAllowedMime(file) === 'application/pdf' ? `文件 ${idx + 1} · PDF` : `第${idx + 1}页`}
                   </span>
                   <IconButton
                     aria-label="往后移一页"

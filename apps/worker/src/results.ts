@@ -15,23 +15,51 @@ export const nextUpdatedAt = (previousIso?: string | null) => {
 };
 export const byOrder = <T extends { orderIndex: number }>(a: T, b: T) => a.orderIndex - b.orderIndex;
 export const questionMap = (qs: PaperQuestion[]) => new Map(qs.map((q) => [normalizeQuestionNo(q.no), q]));
+/**
+ * Delete retired mistake figure objects only after the DB transaction has committed,
+ * and only when no remaining mistake row or caller-retained snapshot still references the key.
+ */
+export async function cleanupRetiredMistakeFigureKeys(
+  db: Repositories,
+  storage: StorageAdapter,
+  candidateKeys: Iterable<string | null | undefined>,
+  retainedKeys?: ReadonlySet<string>,
+) {
+  const uniqueKeys = [...new Set([...candidateKeys].filter((k): k is string => Boolean(k)))].filter(
+    (k) => !retainedKeys?.has(k),
+  );
+  if (!uniqueKeys.length) return;
+  for (const key of uniqueKeys) {
+    if ((await db.list('mistakes', { figureImageKey: key })).length > 0) continue;
+    await storage.delete(key).catch(() => {});
+  }
+}
+
 export async function syncMistake(
   db: Repositories,
   ownerId: string,
   result: QuestionResult,
   question?: PaperQuestion,
+  retiredFigureKeys?: string[],
 ) {
   const found = (await db.list('mistakes', { questionResultId: result.id }))[0];
   const previous = found && (await db.lock('mistakes', found.id));
   if (!['wrong', 'partial', 'blank'].includes(result.verdict)) {
-    if (previous && result.verdict === 'correct') await db.remove('mistakes', previous.id);
+    if (previous && result.verdict === 'correct') {
+      if (previous.figureImageKey) retiredFigureKeys?.push(previous.figureImageKey);
+      await db.remove('mistakes', previous.id);
+    }
     return;
   }
   // Preserve teacher metadata and a manually matched original until a batch binding supersedes it.
   const original =
     question ??
     (previous?.paperQuestionId ? await db.get('paperQuestions', previous.paperQuestionId) : undefined);
-  const stem = original?.stemLatex ?? result.wrongExcerptLatex ?? previous?.stemLatex ?? '';
+  const stem =
+    original?.stemLatex ?? (previous?.stemLatex || result.wrongExcerptLatex) ?? '';
+  const analysisLatex =
+    original?.analysisLatex || previous?.analysisLatex || result.comment;
+  const figureSvg = original ? original.figureSvg : (previous?.figureSvg ?? null);
   const normalizedText = normalizeLatexForSearch(stem, original?.knowledgePoints);
   return db.put('mistakes', {
     ...previous,
@@ -42,8 +70,8 @@ export async function syncMistake(
     title: previous?.title ?? '第 ' + result.questionNo + ' 题',
     stemLatex: stem,
     studentWrongLatex: result.studentAnswerLatex,
-    analysisLatex: original?.analysisLatex || result.comment,
-    figureSvg: original?.figureSvg ?? null,
+    analysisLatex,
+    figureSvg,
     normalizedText,
     embedding: previous?.normalizedText === normalizedText ? previous.embedding : null,
     embeddingSpace: previous?.normalizedText === normalizedText ? previous.embeddingSpace : '',
@@ -69,8 +97,14 @@ export async function recompute(db: Repositories, sub: Submission) {
     oldExportDetailedKey: sub.exportDetailedKey,
   };
 }
-export async function linkPaper(db: Repositories, batch: Batch, paperId: string) {
-  return db.transaction(async (tx) => {
+export async function linkPaper(
+  db: Repositories,
+  batch: Batch,
+  paperId: string,
+  storage?: StorageAdapter,
+) {
+  const retiredFigureKeys: string[] = [];
+  const res = await db.transaction(async (tx) => {
     const live = await tx.lock('batches', batch.id),
       paper = await tx.get('papers', paperId);
     if (!live || !paper || live.ownerId !== paper.ownerId) throw new Error('无法关联试卷');
@@ -91,12 +125,16 @@ export async function linkPaper(db: Repositories, batch: Batch, paperId: string)
           if (old?.paperQuestionId === row.paperQuestionId)
             await tx.put('mistakes', { ...old, paperQuestionId: null });
         }
-        await syncMistake(tx, live.ownerId, saved, q);
+        await syncMistake(tx, live.ownerId, saved, q, retiredFigureKeys);
       }
     }
     const nextDraft = live.draftStandard?.status === 'solving' ? null : live.draftStandard;
     return { batch: await tx.put('batches', { ...live, paperId, draftStandard: nextDraft }), matched };
   });
+  if (storage && retiredFigureKeys.length) {
+    await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+  }
+  return res;
 }
 
 /**
@@ -164,7 +202,7 @@ export async function promoteBatchPaper(
     // 2. 独立复制全部已渲染的高清与预览页图至 pages/paper/{paperId}/...；写入前即登记目标键，任一失败立即抛错并全量清理
     for (let p = 1; p <= preSub.pageCount; p++) {
       for (const res of ['preview', 'full'] as const) {
-        const srcKey = pageKey('submission', preSub.id, p, res);
+        const srcKey = pageKey('submission', preSub.renderedPageSetId ?? preSub.id, p, res);
         const dstKey = pageKey('paper', paperId, p, res);
         const buf = await storage.get(srcKey, 16_000_000);
         writtenKeys.push(dstKey);
@@ -174,7 +212,8 @@ export async function promoteBatchPaper(
     }
 
     // 3. 单事务原子校验、创建试卷并绑定全批答卷与错题
-    return await db.transaction(async (tx) => {
+    const retiredFigureKeys: string[] = [];
+    const promoted = await db.transaction(async (tx) => {
       const liveBatch = await tx.lock('batches', batch.id);
       if (!liveBatch) throw new Conflict('批次不存在');
       if (liveBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
@@ -319,7 +358,7 @@ export async function promoteBatchPaper(
             updatedAt: nextUpdatedAt(row.updatedAt),
           });
           if (q) matched++;
-          await syncMistake(tx, liveBatch.ownerId, savedRow, q);
+          await syncMistake(tx, liveBatch.ownerId, savedRow, q, retiredFigureKeys);
         }
       }
 
@@ -327,6 +366,10 @@ export async function promoteBatchPaper(
       const updatedBatch = await tx.put('batches', { ...liveBatch, paperId: paper.id, draftStandard: nextDraft });
       return { paper, questionCount: savedQuestions.length, batch: updatedBatch, matched };
     });
+    if (retiredFigureKeys.length) {
+      await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+    }
+    return promoted;
   } catch (err) {
     await Promise.allSettled(writtenKeys.map((k) => storage.delete(k)));
     throw err;

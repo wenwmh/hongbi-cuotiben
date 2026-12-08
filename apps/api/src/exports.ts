@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import { csv, PDF_BYTES, zip } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
 import { byOrder } from '@hongbi/worker';
@@ -77,7 +78,8 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     return { sub, results: (await tx.list('questionResults', { submissionId: id })).sort(byOrder) };
   });
   const cachedKey = sub[cacheField];
-  if (cachedKey) {
+  const cachePrefix = `exports/${id}/v2/`;
+  if (cachedKey && (cachedKey.startsWith(cachePrefix) || !results.some(isUnlocatedMissedResult))) {
     let cached: Buffer;
     try {
       cached = await storage.get(cachedKey);
@@ -105,7 +107,7 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     const input = await storage.get(file.key),
       pages = sub.sourceFiles.length === 1 ? sub.pageCount : await py.pageCount(input, file.mime);
     const marks = results
-      .filter((r) => r.page > offset && r.page <= offset + pages)
+      .filter((r) => !isUnlocatedMissedResult(r) && r.page > offset && r.page <= offset + pages)
       .map((r) => ({
         page: r.page - offset,
         anchorY: r.anchorY ?? undefined,
@@ -124,10 +126,7 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     offset += pages;
   }
   const output = documents.length === 1 ? documents[0] : await py.merge(documents);
-  const key =
-    mode === 'detailed'
-      ? `exports/${id}/detailed-${randomUUID()}.pdf`
-      : `exports/${id}/${randomUUID()}.pdf`;
+  const key = `${cachePrefix}${mode}-${randomUUID()}.pdf`;
   await storage.put(key, output);
   let outcome: 'saved' | 'concurrent_same_version' | 'stale';
   try {
@@ -137,7 +136,7 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
       // Two changes may share the same millisecond. Never cache or return a stale score sheet.
       const current = (await tx.list('questionResults', { submissionId: id })).sort(byOrder);
       if (JSON.stringify(current) !== JSON.stringify(results)) return 'stale' as const;
-      if (live[cacheField]) return 'concurrent_same_version' as const;
+      if (live[cacheField] !== cachedKey) return 'concurrent_same_version' as const;
       await tx.put('submissions', { ...live, [cacheField]: key });
       return 'saved' as const;
     });
@@ -145,6 +144,7 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     await storage.delete(key).catch(() => {});
     throw err;
   }
+  if (outcome === 'saved' && cachedKey) await storage.delete(cachedKey).catch(() => {});
   if (outcome !== 'saved') {
     await storage.delete(key).catch(() => {});
   }

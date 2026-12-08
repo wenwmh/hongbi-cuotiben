@@ -1,5 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
+import { randomUUID } from 'node:crypto';
+import type { Repositories } from '@hongbi/db';
+import type { Batch, EntityInput } from '@hongbi/schema';
+import { naturalQuestionCompare, pageKey, removeSubmissionPages } from '@hongbi/grading-core';
 import { isBuiltinPromptId, isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
   allocateUniqueIds,
@@ -18,14 +20,24 @@ import {
   regradeInput,
   resolveRecheckInput,
   resultPatch,
+  retrySubmissionInput,
   solveAnchorInput,
   splitResultInput,
   STUDENT_STEPS_MAX_TOTAL_CHARS,
   z,
 } from '@hongbi/schema';
-import type { CalibrationExample, ErrorTag, Mistake, QuestionResult, Submission } from '@hongbi/schema';
+import type {
+  CalibrationExample,
+  ErrorTag,
+  Mistake,
+  QuestionResult,
+  RetrySubmissionInput,
+  Submission,
+} from '@hongbi/schema';
 import {
   byOrder,
+  cleanupRetiredMistakeFigureKeys,
+  gradeSubmissionJob,
   isSolveLeaseActive,
   linkPaper,
   nextUpdatedAt,
@@ -35,7 +47,7 @@ import {
   syncMistake,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState } from './context.js';
+import { HttpError, bad, deny, exists, one, parseOptionalBody, prefix, requireState, sha256Json } from './context.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
@@ -69,10 +81,6 @@ function safeTruncateCodePoints(text: string, maxChars: number): string {
   return cps.length <= maxChars ? clean : cps.slice(0, maxChars).join('');
 }
 
-function sha256Json(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
 function resultVersionDigest(row: QuestionResult): string {
   // 覆盖完整可恢复行（含 paperQuestionId、题号、满分、题序等外键与结构字段），
   // 防止删除关联标准题后 Undo 将已失效的外键静默写回。
@@ -104,39 +112,63 @@ function normalizeResultPages(
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi } = ctx,
+  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
   let undoTotalBytes = 0;
-  const deleteUndoKey = (key: string) => {
+  const retainedUndoFigureKeys = () => {
+    const nowMs = Date.now();
+    const keys = new Set<string>();
+    for (const snap of undoSnapshots.values()) {
+      if (snap.expiresAt > nowMs && snap.previousMistake?.figureImageKey) {
+        keys.add(snap.previousMistake.figureImageKey);
+      }
+    }
+    return keys;
+  };
+  const deleteUndoKey = (key: string): string | null => {
     const existing = undoSnapshots.get(key);
-    if (!existing) return;
+    if (!existing) return null;
     undoTotalBytes = Math.max(0, undoTotalBytes - existing.approxBytes);
     undoSnapshots.delete(key);
+    return existing.previousMistake?.figureImageKey ?? null;
   };
-  const invalidateUndoForResult = (resultId: string) => {
+  const invalidateUndoForResult = (resultId: string): string[] => {
+    const released: string[] = [];
     for (const [k, v] of undoSnapshots) {
-      if (v.resultId === resultId) deleteUndoKey(k);
+      if (v.resultId === resultId) {
+        const fig = deleteUndoKey(k);
+        if (fig) released.push(fig);
+      }
     }
+    return released;
   };
-  const saveUndoSnapshot = (snap: Omit<UndoSnapshot, 'approxBytes'>) => {
+  const saveUndoSnapshot = (snap: Omit<UndoSnapshot, 'approxBytes'>): string[] => {
     const nowMs = Date.now();
+    const released: string[] = [];
     for (const [k, v] of undoSnapshots) {
-      if (v.expiresAt <= nowMs || v.resultId === snap.resultId) deleteUndoKey(k);
+      if (v.expiresAt <= nowMs || v.resultId === snap.resultId) {
+        const fig = deleteUndoKey(k);
+        if (fig) released.push(fig);
+      }
     }
     const approxBytes =
       Buffer.byteLength(JSON.stringify(snap.previousResult), 'utf8') +
       (snap.previousMistake ? Buffer.byteLength(JSON.stringify(snap.previousMistake), 'utf8') : 0) +
       512;
-    if (approxBytes > UNDO_MAX_BYTES) return;
+    if (approxBytes > UNDO_MAX_BYTES) return released;
     while (undoSnapshots.size >= UNDO_MAX_ENTRIES || undoTotalBytes + approxBytes > UNDO_MAX_BYTES) {
       const oldest = undoSnapshots.keys().next().value;
       if (!oldest) break;
-      deleteUndoKey(oldest);
+      const fig = deleteUndoKey(oldest);
+      if (fig) released.push(fig);
     }
     undoSnapshots.set(snap.token, { ...snap, approxBytes });
     undoTotalBytes += approxBytes;
+    return released;
   };
+  const cleanupMistakeFigures = (candidateKeys: Iterable<string | null | undefined>) =>
+    cleanupRetiredMistakeFigureKeys(db, storage, candidateKeys, retainedUndoFigureKeys());
   async function readBatch(a: Actor, id: string) {
     const b = exists(await db.get('batches', id));
     own(a, b.ownerId);
@@ -154,6 +186,27 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       bid = randomUUID(),
       { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode } = req.body;
+    const { requestId } = req.body;
+    const requestFingerprint = requestId ? sha256Json(req.body) : null;
+    const findPrevious = async (tx: Repositories) => {
+      const previous = requestId ? (await tx.list('batches', { ownerId: a.id, requestId }))[0] : undefined;
+      if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起任务');
+      return previous;
+    };
+    const previous = await findPrevious(db);
+    if (previous) return reply.code(200).send(previous);
+    limitUpload(a.id);
+    const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
+      await tx.lock('users', a.id);
+      return (
+        (await findPrevious(tx)) ??
+        tx.put('batches', {
+          ...value,
+          requestId: requestId ?? null,
+          requestFingerprint,
+        })
+      );
+    };
     if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
     if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
     if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
@@ -193,7 +246,7 @@ export function gradingRoutes(ctx: Context) {
               recheckMode !== undefined
                 ? recheckMode
                 : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
-            return tx.put('batches', {
+            return persistCreatedBatch(tx, {
               ...req.body,
               id: bid,
               ownerId: a.id,
@@ -223,7 +276,7 @@ export function gradingRoutes(ctx: Context) {
                 recheckMode !== undefined
                   ? recheckMode
                   : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
-              return tx.put('batches', {
+              return persistCreatedBatch(tx, {
                 ...req.body,
                 id: bid,
                 ownerId: a.id,
@@ -241,11 +294,15 @@ export function gradingRoutes(ctx: Context) {
       await removeFiles(storage, files);
       throw e;
     });
-    return reply.code(201).send(b);
+    if (b.id !== bid) await removeFiles(storage, files);
+    return reply.code(b.id === bid ? 201 : 200).send(b);
   });
   app.patch(prefix + '/batches/:id', { schema: { params: one, body: batchPatch } }, async (req) => {
     const a = await teacher(req);
     const b = await readBatch(a, req.params.id);
+    if (req.body.providerId && !(await workflow.deps.resolveModel(b.ownerId, req.body.providerId))) {
+      bad('不可用的模型接口');
+    }
     return db.transaction(async (tx) => {
       if (req.body.promptTemplateId && !isBuiltinPromptId(req.body.promptTemplateId)) {
         await tx.lock('promptTemplates', req.body.promptTemplateId);
@@ -257,6 +314,8 @@ export function gradingRoutes(ctx: Context) {
       }
       return tx.put('batches', {
         ...live,
+        ...(req.body.title !== undefined ? { title: req.body.title } : {}),
+        ...(req.body.providerId !== undefined ? { providerId: req.body.providerId } : {}),
         ...(req.body.promptTemplateId !== undefined
           ? { promptTemplateId: req.body.promptTemplateId }
           : {}),
@@ -282,9 +341,7 @@ export function gradingRoutes(ctx: Context) {
     await removeFiles(storage, s.sourceFiles);
     if (s.exportKey) await storage.delete(s.exportKey);
     if (s.exportDetailedKey) await storage.delete(s.exportDetailedKey);
-    for (let page = 1; page <= s.pageCount; page++)
-      for (const r of ['preview', 'full'] as const)
-        await storage.delete(pageKey('submission', s.id, page, r));
+    await removeSubmissionPages(storage, s);
   }
   const deleteExportKeys = async (...keys: Array<string | null | undefined>) => {
     for (const k of keys) {
@@ -329,7 +386,7 @@ export function gradingRoutes(ctx: Context) {
         b = await readBatch(a, req.params.id),
         p = exists(await db.get('papers', req.body.paperId));
       if (b.ownerId !== p.ownerId) deny();
-      return linkPaper(db, b, p.id);
+      return linkPaper(db, b, p.id, storage);
     },
   );
   app.post(
@@ -339,8 +396,32 @@ export function gradingRoutes(ctx: Context) {
       const a = await teacher(req),
         b = await readBatch(a, req.params.id),
         sid = randomUUID(),
-        { label, studentId } = req.body;
-      limitAi(a.id);
+        { label, studentId, requestId } = req.body;
+      const requestFingerprint = requestId ? sha256Json(req.body) : null;
+      const findPrevious = async (tx: Repositories) => {
+        const previous = requestId ? (await tx.list('submissions', { batchId: b.id, requestId }))[0] : undefined;
+        if (previous)
+          requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起上传');
+        return previous;
+      };
+      const replayExisting = async (existing: Submission) => {
+        if (existing.status === 'queued') {
+          await enqueue(gradeSubmissionJob(existing));
+          return exists(await db.get('submissions', existing.id));
+        }
+        if (
+          existing.status === 'failed' &&
+          existing.pageCount === 0 &&
+          !(await db.list('questionResults', { submissionId: existing.id })).length
+        ) {
+          const requeued = await queueSub(existing.id, true);
+          return requeued ?? exists(await db.get('submissions', existing.id));
+        }
+        return existing;
+      };
+      const previous = await findPrevious(db);
+      if (previous) return reply.code(200).send(await replayExisting(previous));
+      limitUpload(a.id);
       if (
         studentId &&
         (!b.classId ||
@@ -351,54 +432,89 @@ export function gradingRoutes(ctx: Context) {
       const files = await saveUploads(storage, req.body.files, 'originals/submission/' + sid),
         at = now();
       const s = await db
-        .put('submissions', {
-          id: sid,
-          batchId: b.id,
-          label,
-          studentId,
-          sourceFiles: files,
-          createdAt: at,
-          updatedAt: at,
+        .transaction(async (tx) => {
+          exists(await tx.lock('batches', b.id));
+          return (
+            (await findPrevious(tx)) ??
+            tx.put('submissions', {
+              id: sid,
+              batchId: b.id,
+              label,
+              studentId,
+              requestId: requestId ?? null,
+              requestFingerprint,
+              sourceFiles: files,
+              createdAt: at,
+              updatedAt: at,
+            })
+          );
         })
         .catch(async (e) => {
           await removeFiles(storage, files);
           throw e;
         });
+      if (s.id !== sid) {
+        await removeFiles(storage, files);
+        return reply.code(200).send(await replayExisting(s));
+      }
       await workflow.subEvent(s);
-      await enqueue({ type: 'grade_submission', id: sid });
+      if (s.status === 'queued') await enqueue(gradeSubmissionJob(s));
       return reply.code(201).send(s);
     },
   );
-  async function queueSub(id: string, failedOnly: boolean) {
-    const next = await db.transaction(async (tx) => {
-      const s = exists(await tx.lock('submissions', id));
-      if (failedOnly && s.status !== 'failed') return;
-      requireState(['done', 'failed'].includes(s.status), '答卷正在处理中');
-      requireState(
-        !(await tx.list('questionResults', { submissionId: id, status: 'regrading' })).length,
-        '请等待单题重批完成',
-      );
-      const submission = await tx.put('submissions', {
-        ...s,
-        status: 'queued',
-        exportKey: null,
-        exportDetailedKey: null,
-        error: null,
-        progressText: '',
-        updatedAt: now(),
+  async function queueSub(id: string, failedOnly: boolean, changes?: RetrySubmissionInput) {
+    const sourceFiles = changes?.files
+      ? await saveUploads(storage, changes.files, 'originals/submission/' + id)
+      : undefined;
+    const next = await db
+      .transaction(async (tx) => {
+        const s = exists(await tx.lock('submissions', id));
+        if (failedOnly && s.status !== 'failed') return;
+        requireState(['done', 'failed'].includes(s.status), '答卷正在处理中');
+        if (sourceFiles || changes?.label !== undefined) {
+          requireState(s.status === 'failed', '只能修改提交失败的答卷');
+        }
+        if (sourceFiles) {
+          requireState(
+            s.pageCount === 0 && !(await tx.list('questionResults', { submissionId: id })).length,
+            '原答卷已生成批改数据，请另建任务以使用调整后的文件',
+          );
+        }
+        requireState(
+          !(await tx.list('questionResults', { submissionId: id, status: 'regrading' })).length,
+          '请等待单题重批完成',
+        );
+        const submission = await tx.put('submissions', {
+          ...s,
+          ...(sourceFiles ? { sourceFiles, sourceRevision: changes?.sourceRevision ?? randomUUID() } : {}),
+          ...(changes?.label !== undefined ? { label: changes.label } : {}),
+          status: 'queued',
+          gradingRunId: randomUUID(),
+          processingToken: null,
+          exportKey: null,
+          exportDetailedKey: null,
+          error: null,
+          progressText: '',
+          updatedAt: now(),
+        });
+        return {
+          submission,
+          oldSourceFiles: sourceFiles ? s.sourceFiles : [],
+          oldExportKey: s.exportKey,
+          oldExportDetailedKey: s.exportDetailedKey,
+        };
+      })
+      .catch(async (error) => {
+        if (sourceFiles) await removeFiles(storage, sourceFiles);
+        throw error;
       });
-      return {
-        submission,
-        oldExportKey: s.exportKey,
-        oldExportDetailedKey: s.exportDetailedKey,
-      };
-    });
     if (next) {
       try {
         await workflow.subEvent(next.submission);
-        await enqueue({ type: 'grade_submission', id });
+        await enqueue(gradeSubmissionJob(next.submission));
       } finally {
         await deleteExportKeys(next.oldExportKey, next.oldExportDetailedKey);
+        await removeFiles(storage, next.oldSourceFiles);
       }
     }
     return next?.submission;
@@ -953,7 +1069,7 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       { sub } = await readSub(a, req.params.id);
     limitAi(a.id);
-    return queueSub(sub.id, false);
+    return queueSub(sub.id, false, parseOptionalBody(req, retrySubmissionInput));
   });
   app.delete(prefix + '/submissions/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
@@ -990,7 +1106,7 @@ export function gradingRoutes(ctx: Context) {
       exists(req.params.page <= sub.pageCount ? sub : undefined);
       return reply
         .type('image/jpeg')
-        .send(await storage.get(pageKey('submission', sub.id, req.params.page, req.query.resolution)));
+        .send(await storage.get(pageKey('submission', sub.renderedPageSetId ?? sub.id, req.params.page, req.query.resolution)));
     },
   );
   app.get(
@@ -1161,18 +1277,28 @@ export function gradingRoutes(ctx: Context) {
         wrongExcerptLatex: verdict === 'correct' ? null : live.wrongExcerptLatex,
         updatedAt: nextUpdatedAt(live.updatedAt),
       });
+      const retiredFigureKeys: string[] = [];
       await syncMistake(
         tx,
         b.ownerId,
         row,
         row.paperQuestionId ? await tx.get('paperQuestions', row.paperQuestionId) : undefined,
+        retiredFigureKeys,
       );
       const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-      return { row, oldExportKey, oldExportDetailedKey, previousResult, previousMistake, afterMistake };
+      return {
+        row,
+        oldExportKey,
+        oldExportDetailedKey,
+        previousResult,
+        previousMistake,
+        afterMistake,
+        retiredFigureKeys,
+      };
     });
     const undoToken = randomUUID();
-    saveUndoSnapshot({
+    const releasedUndoKeys = saveUndoSnapshot({
       token: undoToken,
       ownerId: a.id,
       batchId: b.id,
@@ -1186,6 +1312,7 @@ export function gradingRoutes(ctx: Context) {
     });
     await workflow.resultEvent(b.id, saved.row);
     await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
+    await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
     return reply.header('X-Undo-Token', undoToken).send(saved.row);
   });
   app.post(
@@ -1232,12 +1359,16 @@ export function gradingRoutes(ctx: Context) {
           ...snap.previousResult,
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
+        const retiredFigureKeys: string[] = [];
         if (snap.previousMistake) {
           const pqExists = snap.previousMistake.paperQuestionId
             ? Boolean(await tx.get('paperQuestions', snap.previousMistake.paperQuestionId))
             : false;
           for (const cm of currentMistakes) {
-            if (cm.id !== snap.previousMistake.id) await tx.remove('mistakes', cm.id);
+            if (cm.id !== snap.previousMistake.id) {
+              if (cm.figureImageKey) retiredFigureKeys.push(cm.figureImageKey);
+              await tx.remove('mistakes', cm.id);
+            }
           }
           await tx.put('mistakes', {
             ...snap.previousMistake,
@@ -1245,14 +1376,18 @@ export function gradingRoutes(ctx: Context) {
             updatedAt: now(),
           });
         } else {
-          for (const cm of currentMistakes) await tx.remove('mistakes', cm.id);
+          for (const cm of currentMistakes) {
+            if (cm.figureImageKey) retiredFigureKeys.push(cm.figureImageKey);
+            await tx.remove('mistakes', cm.id);
+          }
         }
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { row: restoredRow, oldExportKey, oldExportDetailedKey };
+        return { row: restoredRow, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
       });
-      deleteUndoKey(req.body.token);
+      const releasedUndoFig = deleteUndoKey(req.body.token);
       await workflow.resultEvent(b.id, restored.row);
       await deleteExportKeys(restored.oldExportKey, restored.oldExportDetailedKey);
+      await cleanupMistakeFigures([...restored.retiredFigureKeys, releasedUndoFig]);
       return restored.row;
     },
   );
@@ -1401,14 +1536,23 @@ export function gradingRoutes(ctx: Context) {
           }
         }
 
+        const retiredFigureKeys: string[] = [];
         const row = await tx.put('questionResults', nextRowInput);
-        await syncMistake(tx, liveBatch.ownerId, row, pq);
+        await syncMistake(tx, liveBatch.ownerId, row, pq, retiredFigureKeys);
         const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { row, oldExportKey, oldExportDetailedKey, previousResult, previousMistake, afterMistake };
+        return {
+          row,
+          oldExportKey,
+          oldExportDetailedKey,
+          previousResult,
+          previousMistake,
+          afterMistake,
+          retiredFigureKeys,
+        };
       });
       const undoToken = randomUUID();
-      saveUndoSnapshot({
+      const releasedUndoKeys = saveUndoSnapshot({
         token: undoToken,
         ownerId: a.id,
         batchId: b.id,
@@ -1422,6 +1566,7 @@ export function gradingRoutes(ctx: Context) {
       });
       await workflow.resultEvent(b.id, saved.row);
       await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
+      await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
       return reply.header('X-Undo-Token', undoToken).send(saved.row);
     },
   );
@@ -1459,7 +1604,8 @@ export function gradingRoutes(ctx: Context) {
         updatedAt: nextUpdatedAt(live.updatedAt),
       });
     });
-    invalidateUndoForResult(r.id);
+    const releasedUndoKeys = invalidateUndoForResult(r.id);
+    await cleanupMistakeFigures(releasedUndoKeys);
     await workflow.resultEvent(b.id, row);
     await enqueue({
       type: 'regrade_question',
@@ -1584,6 +1730,7 @@ export function gradingRoutes(ctx: Context) {
           });
         }
         const createdRows = [];
+        const retiredFigureKeys: string[] = [];
         for (let i = 0; i < req.body.parts.length; i++) {
           const part = req.body.parts[i];
           const isFirst = i === 0;
@@ -1649,13 +1796,14 @@ export function gradingRoutes(ctx: Context) {
             regradeOptions: partRequestId ? { requestId: partRequestId } : null,
             updatedAt: isFirst ? nextUpdatedAt(live.updatedAt) : now(),
           });
-          await syncMistake(tx, b.ownerId, row, matchedQ);
+          await syncMistake(tx, b.ownerId, row, matchedQ, retiredFigureKeys);
           createdRows.push(row);
         }
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { rows: createdRows, oldExportKey, oldExportDetailedKey };
+        return { rows: createdRows, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
       });
-      invalidateUndoForResult(target.id);
+      const releasedUndoKeys = invalidateUndoForResult(target.id);
+      await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
       for (const r of saved.rows) await workflow.resultEvent(b.id, r);
       // 先完成全部小问入队及失败补偿，再异步清理旧导出 PDF（清理缓存失败绝不能让小问停留在无任务的 regrading 状态）
       if (req.body.autoRegrade) {
@@ -1762,8 +1910,13 @@ export function gradingRoutes(ctx: Context) {
                 : 'partial';
         const status = verdict === 'review' ? 'needs_review' : 'ok';
         // 清理多余题的自动错题并删除多余记录（仅在全部容量校验通过后才删除源题）
+        const retiredFigureKeys: string[] = [];
         for (const r of rest) {
-          for (const m of await tx.list('mistakes', { questionResultId: r.id })) await tx.remove('mistakes', m.id);
+          for (const m of await tx.list('mistakes', { questionResultId: r.id })) {
+            const lockedM = await tx.lock('mistakes', m.id);
+            if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
+            await tx.remove('mistakes', m.id);
+          }
           await tx.remove('questionResults', r.id);
         }
         const qs = b.paperId ? await tx.list('paperQuestions', { paperId: b.paperId }) : [];
@@ -1801,7 +1954,7 @@ export function gradingRoutes(ctx: Context) {
           teacherOverridden: true,
           updatedAt: nextUpdatedAt(first.updatedAt),
         });
-        await syncMistake(tx, b.ownerId, merged, matchedQ);
+        await syncMistake(tx, b.ownerId, merged, matchedQ, retiredFigureKeys);
         // 重新紧凑编号 orderIndex
         const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
         for (const [idx, row] of remaining.entries()) {
@@ -1810,11 +1963,13 @@ export function gradingRoutes(ctx: Context) {
           }
         }
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { row: merged, oldExportKey, oldExportDetailedKey };
+        return { row: merged, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
       });
-      for (const rid of uniqueIds) invalidateUndoForResult(rid);
+      const releasedUndoKeys: string[] = [];
+      for (const rid of uniqueIds) releasedUndoKeys.push(...invalidateUndoForResult(rid));
       await workflow.resultEvent(b.id, saved.row);
       await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
+      await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
       return saved.row;
     },
   );
@@ -1826,7 +1981,12 @@ export function gradingRoutes(ctx: Context) {
       const sub = exists(await tx.lock('submissions', target.submissionId));
       const live = exists(await tx.lock('questionResults', target.id));
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
-      for (const m of await tx.list('mistakes', { questionResultId: live.id })) await tx.remove('mistakes', m.id);
+      const retiredFigureKeys: string[] = [];
+      for (const m of await tx.list('mistakes', { questionResultId: live.id })) {
+        const lockedM = await tx.lock('mistakes', m.id);
+        if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
+        await tx.remove('mistakes', m.id);
+      }
       await tx.remove('questionResults', live.id);
       const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
       for (const [idx, row] of remaining.entries()) {
@@ -1835,10 +1995,11 @@ export function gradingRoutes(ctx: Context) {
         }
       }
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-      return { oldExportKey, oldExportDetailedKey };
+      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys };
     });
-    invalidateUndoForResult(target.id);
+    const releasedUndoKeys = invalidateUndoForResult(target.id);
     await deleteExportKeys(cleaned.oldExportKey, cleaned.oldExportDetailedKey);
+    await cleanupMistakeFigures([...cleaned.retiredFigureKeys, ...releasedUndoKeys]);
     return reply.code(204).send();
   });
 }
