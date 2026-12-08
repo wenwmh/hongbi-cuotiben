@@ -336,7 +336,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     fireEvent.click(screen.getByRole('button', { name: /批改策略/ }));
     const dialog = await screen.findByRole('dialog');
     const cb = within(dialog).getByRole('checkbox', {
-      name: '开启智能挑刺复核（Adversarial Re-Check）',
+      name: '高分题与存疑题自动复核',
     });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);

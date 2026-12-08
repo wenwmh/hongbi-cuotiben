@@ -388,7 +388,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     // 顶部快速直批轻量行支持展开切换
     fireEvent.click(screen.getByRole('button', { name: '调整口径 / 高清' }));
-    expect(screen.getByRole('checkbox', { name: '快速直批 2400px 高清原图直批' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: '高清读图（2400px）' })).toBeChecked();
 
     // 打开新建任务弹窗，验证预选默认模板与高清勾选，然后切换后提交
     fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
@@ -435,7 +435,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       within(dialog).getByRole('combobox', { name: '批改口径模板' }),
       /常规作业版/,
     );
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: '2400px 高清原图直批' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '高清读图（2400px）' }));
     fireEvent.change(within(dialog).getByLabelText(/批次附加阅卷口径/), {
       target: { value: '计算结果等价即给满分' },
     });

@@ -45,6 +45,7 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
   Field,
   Input,
@@ -53,6 +54,7 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { IconButton } from '@/components/ui/icon-button';
@@ -189,10 +191,18 @@ function QuestionEditorPane({
     () => question.kind === 'written' || (question.rubric ?? []).length > 0,
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string>();
+  const deleteLock = useSubmitLock();
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitDrafts, setSplitDrafts] = useState<PaperSplitDraft[]>([]);
+  const [splitFieldErrors, setSplitFieldErrors] = useState<Record<string, string>>({});
+  const [splitFormError, setSplitFormError] = useState<string>();
+  const splitLock = useSubmitLock();
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeNo, setMergeNo] = useState(question.no);
+  const [mergeNoError, setMergeNoError] = useState<string>();
+  const [mergeFormError, setMergeFormError] = useState<string>();
+  const mergeLock = useSubmitLock();
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -241,30 +251,22 @@ function QuestionEditorPane({
     mutationFn: () => api.deletePaperQuestion(question.id),
     onSuccess: () => {
       setDeleteOpen(false);
+      setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       push('题目已删除', 'info');
       onDeleted();
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setDeleteError((err as Error).message),
+    onSettled: () => deleteLock.release(),
   });
 
   const splitMutation = useMutation({
-    mutationFn: () => {
-      const parts = splitDrafts.map((d) => {
-        const ms = Number(d.maxScore);
-        if (!d.no.trim() || !d.stemLatex.trim()) throw new Error('每道小问的题号与题干均不能为空');
-        if (!Number.isFinite(ms) || ms <= 0) throw new Error(`「${d.no}」满分须大于 0`);
-        return {
-          no: d.no.trim(),
-          maxScore: ms,
-          stemLatex: d.stemLatex.trim(),
-          answerLatex: d.answerLatex.trim(),
-        };
-      });
-      return api.splitPaperQuestion(question.id, { parts });
-    },
+    mutationFn: (parts: Array<{ no: string; maxScore: number; stemLatex: string; answerLatex: string }>) =>
+      api.splitPaperQuestion(question.id, { parts }),
     onSuccess: (created) => {
       setSplitOpen(false);
+      setSplitFieldErrors({});
+      setSplitFormError(undefined);
       // 同步将拆分结果写入缓存并触发编辑器重建，避免留在第一题直接保存时覆盖刚拆分的新题干/采分点
       queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) => {
         if (!prev) return prev;
@@ -281,19 +283,20 @@ function QuestionEditorPane({
       if (created[0]) onSelectQuestion(created[0].id, true);
       push(`已拆分为 ${created.length} 道小问`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setSplitFormError((err as Error).message),
+    onSettled: () => splitLock.release(),
   });
 
   const mergeMutation = useMutation({
-    mutationFn: () => {
-      if (!nextQuestion) throw new Error('没有可合并的下一题');
-      return api.mergePaperQuestions(paperId, {
-        questionIds: [question.id, nextQuestion.id],
-        no: mergeNo.trim() || question.no,
-      });
-    },
+    mutationFn: (vars: { nextId: string; no: string }) =>
+      api.mergePaperQuestions(paperId, {
+        questionIds: [question.id, vars.nextId],
+        no: vars.no,
+      }),
     onSuccess: (merged) => {
       setMergeOpen(false);
+      setMergeNoError(undefined);
+      setMergeFormError(undefined);
       const removedId = nextQuestion?.id;
       // 后端合题沿用第一题 ID：立即合入响应并强制重建编辑器，防止不切题直接保存时用旧草稿删掉刚合入的第二题采分点
       queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) => {
@@ -308,7 +311,8 @@ function QuestionEditorPane({
       onSelectQuestion(merged.id, true);
       push(`已合并为第 ${merged.no} 题`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setMergeFormError((err as Error).message),
+    onSettled: () => mergeLock.release(),
   });
 
   const previewOptions = useMemo(
@@ -363,6 +367,8 @@ function QuestionEditorPane({
               title="将当前题拆分为多个小问"
               onClick={() => {
                 setSplitDrafts(defaultPaperSplitDrafts(question));
+                setSplitFieldErrors({});
+                setSplitFormError(undefined);
                 setSplitOpen(true);
               }}
             >
@@ -376,6 +382,8 @@ function QuestionEditorPane({
                 title={`将第 ${question.no} 题与第 ${nextQuestion.no} 题合并`}
                 onClick={() => {
                   setMergeNo(question.no);
+                  setMergeNoError(undefined);
+                  setMergeFormError(undefined);
                   setMergeOpen(true);
                 }}
               >
@@ -387,7 +395,10 @@ function QuestionEditorPane({
               size="sm"
               variant="ghost"
               className="text-[var(--verdict-wrong)]"
-              onClick={() => setDeleteOpen(true)}
+              onClick={() => {
+                setDeleteError(undefined);
+                setDeleteOpen(true);
+              }}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -757,59 +768,148 @@ function QuestionEditorPane({
 
       <ConfirmDialog
         open={deleteOpen}
-        onOpenChange={setDeleteOpen}
+        onOpenChange={(v) => {
+          if (!v && (deleteMutation.isPending || deleteLock.locked)) return;
+          setDeleteOpen(v);
+          if (!v) setDeleteError(undefined);
+        }}
         title={`确认删除第 ${no} 题？`}
         description="删除后将从试卷中移除该题并更新整卷 LaTeX，此操作不可撤销。"
         confirmLabel="确认删除"
-        loading={deleteMutation.isPending}
-        onConfirm={() => deleteMutation.mutate()}
+        loading={deleteMutation.isPending || deleteLock.locked}
+        error={deleteError}
+        onConfirm={() => {
+          setDeleteError(undefined);
+          deleteLock.trigger(() => deleteMutation.mutate());
+        }}
       />
 
       {/* 原地拆题弹窗 */}
       <ModalDialog
         open={splitOpen}
-        onOpenChange={setSplitOpen}
+        preventClose={splitMutation.isPending || splitLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (splitMutation.isPending || splitLock.locked)) return;
+          setSplitOpen(open);
+          if (!open) {
+            setSplitFieldErrors({});
+            setSplitFormError(undefined);
+          }
+        }}
         title={`原地拆题 · 第 ${question.no} 题`}
         description="将大题拆为多个独立小问，题号紧邻插入并自动重建整卷 LaTeX。"
         widthClass="max-w-2xl"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setSplitOpen(false)}>
+          <DialogActionBar error={splitFormError}>
+            <Button
+              variant="secondary"
+              disabled={splitMutation.isPending || splitLock.locked}
+              onClick={() => {
+                setSplitOpen(false);
+                setSplitFieldErrors({});
+                setSplitFormError(undefined);
+              }}
+            >
               取消
             </Button>
-            <Button variant="brand" loading={splitMutation.isPending} onClick={() => splitMutation.mutate()}>
+            <Button
+              type="submit"
+              form="paper-split-form"
+              variant="brand"
+              loading={splitMutation.isPending || splitLock.locked}
+            >
               确认拆分为 {splitDrafts.length} 题
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="paper-split-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (splitLock.lockedRef.current) return;
+            const errors: Record<string, string> = {};
+            let firstInvalidId: string | null = null;
+            const recordErr = (key: string, elId: string, msg: string) => {
+              if (!errors[key]) errors[key] = msg;
+              if (!firstInvalidId) firstInvalidId = elId;
+            };
+            const parts: Array<{ no: string; maxScore: number; stemLatex: string; answerLatex: string }> = [];
+            splitDrafts.forEach((d, idx) => {
+              const qNo = d.no.trim();
+              const ms = Number(d.maxScore);
+              const stem = d.stemLatex.trim();
+              if (!qNo) recordErr(`${idx}:no`, `paper-split-${idx}-no`, '请填写小问题号');
+              if (!Number.isFinite(ms) || ms <= 0) {
+                recordErr(`${idx}:maxScore`, `paper-split-${idx}-max`, '满分须大于 0');
+              }
+              if (!stem) recordErr(`${idx}:stem`, `paper-split-${idx}-stem`, '请填写小问题干 LaTeX');
+              parts.push({
+                no: qNo,
+                maxScore: ms,
+                stemLatex: stem,
+                answerLatex: d.answerLatex.trim(),
+              });
+            });
+            setSplitFieldErrors(errors);
+            setSplitFormError(undefined);
+            if (firstInvalidId) {
+              const targetId = firstInvalidId;
+              window.setTimeout(() => document.getElementById(targetId)?.focus(), 0);
+              return;
+            }
+            splitLock.trigger(() => splitMutation.mutate(parts));
+          }}
+          className="space-y-3"
+        >
           {splitDrafts.map((d, idx) => (
             <div key={idx} className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
-              <div className="flex items-end gap-2">
+              <div className="flex items-start gap-2">
                 <div className="flex-1">
-                  <Field label={`小问 ${idx + 1} 题号`} required>
+                  <Field
+                    id={`paper-split-${idx}-no`}
+                    label={`小问 ${idx + 1} 题号`}
+                    required
+                    error={splitFieldErrors[`${idx}:no`]}
+                  >
                     <Input
                       value={d.no}
-                      onChange={(e) =>
-                        setSplitDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, no: e.target.value } : x)))
-                      }
+                      onChange={(e) => {
+                        setSplitDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, no: e.target.value } : x)));
+                        setSplitFieldErrors((prev) => {
+                          if (!prev[`${idx}:no`]) return prev;
+                          const next = { ...prev };
+                          delete next[`${idx}:no`];
+                          return next;
+                        });
+                      }}
                       className="h-8 font-mono-data text-xs"
                     />
                   </Field>
                 </div>
                 <div className="w-24">
-                  <Field label="满分" required>
+                  <Field
+                    id={`paper-split-${idx}-max`}
+                    label="满分"
+                    required
+                    error={splitFieldErrors[`${idx}:maxScore`]}
+                  >
                     <Input
                       type="number"
                       min="0.5"
                       step="0.5"
                       value={d.maxScore}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setSplitDrafts((prev) =>
                           prev.map((x, i) => (i === idx ? { ...x, maxScore: e.target.value } : x)),
-                        )
-                      }
+                        );
+                        setSplitFieldErrors((prev) => {
+                          if (!prev[`${idx}:maxScore`]) return prev;
+                          const next = { ...prev };
+                          delete next[`${idx}:maxScore`];
+                          return next;
+                        });
+                      }}
                       className="h-8 font-mono-data text-xs"
                     />
                   </Field>
@@ -817,22 +917,36 @@ function QuestionEditorPane({
                 {splitDrafts.length > 2 && (
                   <button
                     type="button"
-                    onClick={() => setSplitDrafts((prev) => prev.filter((_, i) => i !== idx))}
-                    className="mb-1 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                    onClick={() => {
+                      setSplitDrafts((prev) => prev.filter((_, i) => i !== idx));
+                      setSplitFieldErrors({});
+                    }}
+                    className="mt-6 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 )}
               </div>
-              <Field label="小问题干 LaTeX" required>
+              <Field
+                id={`paper-split-${idx}-stem`}
+                label="小问题干 LaTeX"
+                required
+                error={splitFieldErrors[`${idx}:stem`]}
+              >
                 <Textarea
                   rows={2}
                   value={d.stemLatex}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setSplitDrafts((prev) =>
                       prev.map((x, i) => (i === idx ? { ...x, stemLatex: e.target.value } : x)),
-                    )
-                  }
+                    );
+                    setSplitFieldErrors((prev) => {
+                      if (!prev[`${idx}:stem`]) return prev;
+                      const next = { ...prev };
+                      delete next[`${idx}:stem`];
+                      return next;
+                    });
+                  }}
                   className="font-mono-data text-xs bg-white"
                 />
               </Field>
@@ -864,29 +978,76 @@ function QuestionEditorPane({
             <Plus className="h-3.5 w-3.5" />
             再加 1 道小问
           </Button>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* 原地合并相邻题弹窗 */}
       <ModalDialog
         open={mergeOpen}
-        onOpenChange={setMergeOpen}
+        preventClose={mergeMutation.isPending || mergeLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (mergeMutation.isPending || mergeLock.locked)) return;
+          setMergeOpen(open);
+          if (!open) {
+            setMergeNoError(undefined);
+            setMergeFormError(undefined);
+          }
+        }}
         title="合并两道题目"
         description={`将第 ${question.no} 题与第 ${nextQuestion?.no ?? ''} 题的题干、分值、答案与知识点合并为一题。`}
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setMergeOpen(false)}>
+          <DialogActionBar error={mergeFormError}>
+            <Button
+              variant="secondary"
+              disabled={mergeMutation.isPending || mergeLock.locked}
+              onClick={() => {
+                setMergeOpen(false);
+                setMergeNoError(undefined);
+                setMergeFormError(undefined);
+              }}
+            >
               取消
             </Button>
-            <Button variant="brand" loading={mergeMutation.isPending} onClick={() => mergeMutation.mutate()}>
+            <Button
+              type="submit"
+              form="paper-merge-form"
+              variant="brand"
+              loading={mergeMutation.isPending || mergeLock.locked}
+            >
               确认合并
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <Field label="合并后题号" required>
-          <Input value={mergeNo} onChange={(e) => setMergeNo(e.target.value)} className="font-mono-data" />
-        </Field>
+        <form
+          id="paper-merge-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!nextQuestion || mergeLock.lockedRef.current) return;
+            const trimmedNo = mergeNo.trim();
+            if (!trimmedNo) {
+              setMergeNoError('请填写合并后题号');
+              setMergeFormError(undefined);
+              window.setTimeout(() => document.getElementById('paper-merge-no')?.focus(), 0);
+              return;
+            }
+            setMergeNoError(undefined);
+            setMergeFormError(undefined);
+            mergeLock.trigger(() => mergeMutation.mutate({ nextId: nextQuestion.id, no: trimmedNo }));
+          }}
+        >
+          <Field id="paper-merge-no" label="合并后题号" required error={mergeNoError}>
+            <Input
+              value={mergeNo}
+              onChange={(e) => {
+                setMergeNo(e.target.value);
+                if (mergeNoError) setMergeNoError(undefined);
+              }}
+              className="font-mono-data"
+              autoFocus
+            />
+          </Field>
+        </form>
       </ModalDialog>
     </div>
   );
@@ -1400,9 +1561,8 @@ export function PaperEditorPage() {
         onOpenChange={setShowFullLatex}
         title={`${paper.title} · 整卷 LaTeX 源码`}
         widthClass="max-w-3xl"
-      >
-        <div className="space-y-3">
-          <div className="flex justify-end gap-2">
+        footer={
+          <>
             <Button size="sm" variant="secondary" onClick={() => void copyFullLatex()}>
               {copiedTex ? <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedTex ? '已复制' : '复制全文'}
@@ -1417,11 +1577,12 @@ export function PaperEditorPage() {
               <Download className="h-3.5 w-3.5" />
               下载 .tex 文件
             </Button>
-          </div>
-          <pre className="max-h-[60vh] overflow-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 font-mono-data text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
-            {paper.fullLatex || '（暂无整卷源码）'}
-          </pre>
-        </div>
+          </>
+        }
+      >
+        <pre className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 font-mono-data text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+          {paper.fullLatex || '（暂无整卷源码）'}
+        </pre>
       </ModalDialog>
     </div>
   );

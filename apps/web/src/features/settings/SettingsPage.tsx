@@ -37,6 +37,7 @@ import {
 } from '@/components/ui/primitives';
 import { Checkbox, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
 
@@ -218,6 +219,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
+  const [deleteProviderError, setDeleteProviderError] = useState<string>();
+  const deleteProviderLock = useSubmitLock();
   const [pendingUserAction, setPendingUserAction] = useState<{
     id: string;
     username: string;
@@ -225,13 +228,21 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     description: string;
     body: { role?: Role; disabled?: boolean };
   } | null>(null);
+  const [pendingUserActionError, setPendingUserActionError] = useState<string>();
+  const pendingUserActionLock = useSubmitLock();
 
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<Role>('teacher');
+  const [newUserFieldErrors, setNewUserFieldErrors] = useState<{ username?: string; password?: string }>({});
+  const [newUserFormError, setNewUserFormError] = useState<string>();
+  const newUserLock = useSubmitLock();
   const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
   const [resetPasswordText, setResetPasswordText] = useState('');
+  const [resetPasswordFieldError, setResetPasswordFieldError] = useState<string>();
+  const [resetPasswordFormError, setResetPasswordFormError] = useState<string>();
+  const resetPasswordLock = useSubmitLock();
   const [oldPassword, setOldPassword] = useState('');
   const [nextSelfPassword, setNextSelfPassword] = useState('');
   const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
@@ -383,10 +394,12 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     mutationFn: (id: string) => api.deleteProvider(id),
     onSuccess: () => {
       setDeletingProvider(null);
+      setDeleteProviderError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['providers'] });
       push('AI 接口已删除', 'info');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setDeleteProviderError((err as Error).message),
+    onSettled: () => deleteProviderLock.release(),
   });
 
   const testProviderMutation = useMutation({
@@ -442,32 +455,53 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   });
 
   const createUserMutation = useMutation({
-    mutationFn: () =>
-      api.createUser({
-        username: newUsername.trim().toLowerCase(),
-        password: newPassword,
-        role: newRole,
-      }),
+    mutationFn: (vars: { username: string; password: string; role: Role }) =>
+      api.createUser(vars),
     onSuccess: (u) => {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
       setNewUserOpen(false);
       setNewUsername('');
       setNewPassword('');
+      setNewUserFieldErrors({});
+      setNewUserFormError(undefined);
       push(`已创建账号「${u.username}」`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setNewUserFormError((err as Error).message),
+    onSettled: () => newUserLock.release(),
   });
 
   const patchUserMutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: { role?: Role; disabled?: boolean; password?: string } }) =>
-      api.updateUser(id, body),
-    onSuccess: () => {
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string;
+      body: { role?: Role; disabled?: boolean; password?: string };
+      source?: 'resetPassword' | 'confirmAction' | 'inline';
+    }) => api.updateUser(id, body),
+    onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
-      setResetPasswordUserId(null);
-      setResetPasswordText('');
+      if (vars.source === 'resetPassword') {
+        setResetPasswordUserId(null);
+        setResetPasswordText('');
+        setResetPasswordFieldError(undefined);
+        setResetPasswordFormError(undefined);
+      } else if (vars.source === 'confirmAction') {
+        setPendingUserAction(null);
+        setPendingUserActionError(undefined);
+      }
       push('账号变更已生效（关联会话已自动吊销）', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err, vars) => {
+      const msg = (err as Error).message;
+      if (vars.source === 'resetPassword') setResetPasswordFormError(msg);
+      else if (vars.source === 'confirmAction') setPendingUserActionError(msg);
+      else push(msg, 'error');
+    },
+    onSettled: (_data, _err, vars) => {
+      if (vars.source === 'resetPassword') resetPasswordLock.release();
+      else if (vars.source === 'confirmAction') pendingUserActionLock.release();
+    },
   });
 
   if (mode === 'admin') {
@@ -484,7 +518,14 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               创建教师/学生/管理员账号；修改角色、停用或重置密码时会立即吊销目标账号的在线会话
             </p>
           </div>
-          <Button variant="primary" onClick={() => setNewUserOpen(true)}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setNewUserFieldErrors({});
+              setNewUserFormError(undefined);
+              setNewUserOpen(true);
+            }}
+          >
             <UserPlus className="h-4 w-4" />
             新建账号
           </Button>
@@ -533,6 +574,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               const roleVal = nextRole as Role;
                               if (roleVal === u.role) return;
                               if (roleVal === 'admin') {
+                                setPendingUserActionError(undefined);
                                 setPendingUserAction({
                                   id: u.id,
                                   username: u.username,
@@ -541,7 +583,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                                   body: { role: roleVal },
                                 });
                               } else {
-                                patchUserMutation.mutate({ id: u.id, body: { role: roleVal } });
+                                patchUserMutation.mutate({ id: u.id, body: { role: roleVal }, source: 'inline' });
                               }
                             }}
                             className="h-7 w-28 text-xs"
@@ -582,6 +624,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               onClick={() => {
                                 setResetPasswordUserId(u.id);
                                 setResetPasswordText('');
+                                setResetPasswordFieldError(undefined);
+                                setResetPasswordFormError(undefined);
                               }}
                             >
                               <KeyRound className="h-3.5 w-3.5" />
@@ -593,6 +637,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               disabled={isSelf || patchUserMutation.isPending}
                               onClick={() => {
                                 if (!u.disabled) {
+                                  setPendingUserActionError(undefined);
                                   setPendingUserAction({
                                     id: u.id,
                                     username: u.username,
@@ -601,7 +646,11 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                                     body: { disabled: true },
                                   });
                                 } else {
-                                  patchUserMutation.mutate({ id: u.id, body: { disabled: false } });
+                                  patchUserMutation.mutate({
+                                    id: u.id,
+                                    body: { disabled: false },
+                                    source: 'inline',
+                                  });
                                 }
                               }}
                             >
@@ -618,29 +667,111 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           </Card>
         </div>
 
-        <ModalDialog open={newUserOpen} onOpenChange={setNewUserOpen} title="新建系统账号">
+        <ModalDialog
+          open={newUserOpen}
+          preventClose={createUserMutation.isPending || newUserLock.locked}
+          onOpenChange={(open) => {
+            if (!open && (createUserMutation.isPending || newUserLock.locked)) return;
+            setNewUserOpen(open);
+            if (!open) {
+              setNewUserFieldErrors({});
+              setNewUserFormError(undefined);
+            }
+          }}
+          title="新建系统账号"
+          footer={
+            <DialogActionBar error={newUserFormError}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={createUserMutation.isPending || newUserLock.locked}
+                onClick={() => {
+                  setNewUserOpen(false);
+                  setNewUserFieldErrors({});
+                  setNewUserFormError(undefined);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                form="admin-create-user-form"
+                variant="primary"
+                loading={createUserMutation.isPending || newUserLock.locked}
+              >
+                创建账号
+              </Button>
+            </DialogActionBar>
+          }
+        >
           <form
+            id="admin-create-user-form"
             onSubmit={(e) => {
               e.preventDefault();
-              const check = newUser.safeParse({ username: newUsername.trim().toLowerCase(), password: newPassword });
-              if (!check.success) {
-                push('用户名需 3–64 位小写字母/数字/._-，密码需 12–256 位', 'error');
+              if (newUserLock.lockedRef.current) return;
+              const normalizedUsername = newUsername.trim().toLowerCase();
+              const errors: { username?: string; password?: string } = {};
+              if (!newUser.shape.username.safeParse(normalizedUsername).success) {
+                errors.username = '用户名需为 3–64 位小写字母、数字或 _ . -';
+              }
+              if (!newUser.shape.password.safeParse(newPassword).success) {
+                errors.password = '初始密码长度须为 12–256 位';
+              }
+              setNewUserFieldErrors(errors);
+              setNewUserFormError(undefined);
+              const firstInvalid = errors.username
+                ? 'admin-new-username'
+                : errors.password
+                  ? 'admin-new-password'
+                  : null;
+              if (firstInvalid) {
+                window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
                 return;
               }
-              createUserMutation.mutate();
+              newUserLock.trigger(() => {
+                createUserMutation.mutate({
+                  username: normalizedUsername,
+                  password: newPassword,
+                  role: newRole,
+                });
+              });
             }}
             className="space-y-3"
           >
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
-                用户名（3–64 位小写字母/数字/._-）*
-              </label>
-              <Input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} autoFocus />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">初始密码（12–256 位）*</label>
-              <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-            </div>
+            <Field
+              id="admin-new-username"
+              label="用户名（3–64 位小写字母/数字/._-）"
+              required
+              error={newUserFieldErrors.username}
+            >
+              <Input
+                value={newUsername}
+                onChange={(e) => {
+                  setNewUsername(e.target.value);
+                  if (newUserFieldErrors.username) {
+                    setNewUserFieldErrors((prev) => ({ ...prev, username: undefined }));
+                  }
+                }}
+                autoFocus
+              />
+            </Field>
+            <Field
+              id="admin-new-password"
+              label="初始密码（12–256 位）"
+              required
+              error={newUserFieldErrors.password}
+            >
+              <Input
+                type="password"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  if (newUserFieldErrors.password) {
+                    setNewUserFieldErrors((prev) => ({ ...prev, password: undefined }));
+                  }
+                }}
+              />
+            </Field>
             <Field label="账号角色">
               <Select aria-label="账号角色" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 <option value="teacher">教师</option>
@@ -648,67 +779,114 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                 <option value="admin">管理员</option>
               </Select>
             </Field>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setNewUserOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" variant="primary" loading={createUserMutation.isPending}>
-                创建账号
-              </Button>
-            </div>
           </form>
         </ModalDialog>
 
         <ModalDialog
           open={Boolean(resetPasswordUserId)}
-          onOpenChange={(v) => !v && setResetPasswordUserId(null)}
+          preventClose={patchUserMutation.isPending || resetPasswordLock.locked}
+          onOpenChange={(v) => {
+            if (!v && (patchUserMutation.isPending || resetPasswordLock.locked)) return;
+            if (!v) {
+              setResetPasswordUserId(null);
+              setResetPasswordFieldError(undefined);
+              setResetPasswordFormError(undefined);
+            }
+          }}
           title="重置账号密码"
           description="重置后该用户所有现有登录会话将立即失效。"
+          footer={
+            <DialogActionBar error={resetPasswordFormError}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={patchUserMutation.isPending || resetPasswordLock.locked}
+                onClick={() => {
+                  setResetPasswordUserId(null);
+                  setResetPasswordFieldError(undefined);
+                  setResetPasswordFormError(undefined);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                form="admin-reset-password-form"
+                variant="primary"
+                loading={patchUserMutation.isPending || resetPasswordLock.locked}
+              >
+                确认重置
+              </Button>
+            </DialogActionBar>
+          }
         >
           <form
+            id="admin-reset-password-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!resetPasswordUserId || resetPasswordLock.lockedRef.current) return;
               if (!newUser.shape.password.safeParse(resetPasswordText).success) {
-                push('新密码长度必须为 12–256 位', 'error');
+                setResetPasswordFieldError('新密码长度必须为 12–256 位');
+                setResetPasswordFormError(undefined);
+                window.setTimeout(() => document.getElementById('admin-reset-password-input')?.focus(), 0);
                 return;
               }
-              if (resetPasswordUserId) {
-                patchUserMutation.mutate({ id: resetPasswordUserId, body: { password: resetPasswordText } });
-              }
+              setResetPasswordFieldError(undefined);
+              setResetPasswordFormError(undefined);
+              resetPasswordLock.trigger(() => {
+                patchUserMutation.mutate({
+                  id: resetPasswordUserId,
+                  body: { password: resetPasswordText },
+                  source: 'resetPassword',
+                });
+              });
             }}
             className="space-y-3"
           >
-            <Input
-              type="password"
-              value={resetPasswordText}
-              onChange={(e) => setResetPasswordText(e.target.value)}
-              placeholder="请输入新密码（12–256 位）"
-              autoFocus
-            />
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setResetPasswordUserId(null)}>
-                取消
-              </Button>
-              <Button type="submit" variant="primary" loading={patchUserMutation.isPending}>
-                确认重置
-              </Button>
-            </div>
+            <Field
+              id="admin-reset-password-input"
+              label="新密码（12–256 位）"
+              required
+              error={resetPasswordFieldError}
+            >
+              <Input
+                type="password"
+                value={resetPasswordText}
+                onChange={(e) => {
+                  setResetPasswordText(e.target.value);
+                  if (resetPasswordFieldError) setResetPasswordFieldError(undefined);
+                }}
+                placeholder="请输入新密码（12–256 位）"
+                autoFocus
+              />
+            </Field>
           </form>
         </ModalDialog>
 
         <ConfirmDialog
           open={Boolean(pendingUserAction)}
-          onOpenChange={(v) => !v && setPendingUserAction(null)}
+          onOpenChange={(v) => {
+            if (!v && (patchUserMutation.isPending || pendingUserActionLock.locked)) return;
+            if (!v) {
+              setPendingUserAction(null);
+              setPendingUserActionError(undefined);
+            }
+          }}
           title={pendingUserAction?.title ?? ''}
           description={pendingUserAction?.description}
           confirmLabel="确认变更"
-          loading={patchUserMutation.isPending}
+          loading={patchUserMutation.isPending || pendingUserActionLock.locked}
+          error={pendingUserActionError}
           onConfirm={() => {
             if (!pendingUserAction) return;
-            patchUserMutation.mutate(
-              { id: pendingUserAction.id, body: pendingUserAction.body },
-              { onSuccess: () => setPendingUserAction(null) },
-            );
+            setPendingUserActionError(undefined);
+            pendingUserActionLock.trigger(() => {
+              patchUserMutation.mutate({
+                id: pendingUserAction.id,
+                body: pendingUserAction.body,
+                source: 'confirmAction',
+              });
+            });
           }}
         />
       </div>
@@ -1400,12 +1578,23 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
 
       <ConfirmDialog
         open={Boolean(deletingProvider)}
-        onOpenChange={(v) => !v && setDeletingProvider(null)}
+        onOpenChange={(v) => {
+          if (!v && (deleteProviderMutation.isPending || deleteProviderLock.locked)) return;
+          if (!v) {
+            setDeletingProvider(null);
+            setDeleteProviderError(undefined);
+          }
+        }}
         title={`确认删除接口「${deletingProvider?.name ?? ''}」？`}
         description="删除后无法恢复；引用此接口的任务需切换其他接口。"
         confirmLabel="确认删除"
-        loading={deleteProviderMutation.isPending}
-        onConfirm={() => deletingProvider && deleteProviderMutation.mutate(deletingProvider.id)}
+        loading={deleteProviderMutation.isPending || deleteProviderLock.locked}
+        error={deleteProviderError}
+        onConfirm={() => {
+          if (!deletingProvider) return;
+          setDeleteProviderError(undefined);
+          deleteProviderLock.trigger(() => deleteProviderMutation.mutate(deletingProvider.id));
+        }}
       />
     </div>
   );
