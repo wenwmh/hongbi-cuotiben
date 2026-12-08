@@ -49,8 +49,10 @@ import {
   providerPatch,
 } from './index.js';
 it('exposes the v3 entity, status and tool vocabulary', () => {
-  expect(Object.keys(entities)).toHaveLength(13);
+  expect(Object.keys(entities)).toHaveLength(15);
   expect(entities).toHaveProperty('promptTemplates');
+  expect(entities).toHaveProperty('assignments');
+  expect(entities).toHaveProperty('assignmentSubmissions');
   expect(submissionStatus.options).toEqual(['queued', 'grading', 'done', 'failed']);
   expect(resultStatus.options).toHaveLength(3);
   expect(paperStatus.options).toHaveLength(4);

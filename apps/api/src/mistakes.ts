@@ -4,7 +4,6 @@ import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from '@hongbi/pi-grader';
 import type { PageImage } from '@hongbi/pi-grader';
 import {
-  correction,
   id,
   mistakeBulkPatch,
   mistakeFields,
@@ -12,11 +11,17 @@ import {
   mistakeHintResult,
   mistakeHintStepStatus,
   mistakeIndexResult,
+  teacherCorrectionInput,
   topic,
   z,
 } from '@hongbi/schema';
 import type { Mistake, MistakeSource, MistakeView } from '@hongbi/schema';
-import { cleanupRetiredMistakeFigureKeys, now } from '@hongbi/worker';
+import {
+  cleanupRetiredMistakeCorrectionKeys,
+  cleanupRetiredMistakeFigureKeys,
+  collectMistakeCorrectionImageKeys,
+  now,
+} from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { deny, exists, HttpError, one, parseOptionalBody, prefix } from './context.js';
 import { search, searchBody } from './search.js';
@@ -280,6 +285,7 @@ export function mistakeRoutes(ctx: Context) {
     const orderedIds = [...new Set(ids)].sort();
     let updated = 0;
     const retiredFigureKeys: string[] = [];
+    const retiredCorrectionKeys: string[] = [];
     await db.transaction(async (tx) => {
       let lockedTopic: Awaited<ReturnType<typeof tx.lock<'topics'>>> | undefined;
       if (topicId) {
@@ -294,6 +300,7 @@ export function mistakeRoutes(ctx: Context) {
         if (lockedTopic && lockedTopic.ownerId !== live.ownerId) deny();
         if (action === 'delete') {
           if (live.figureImageKey) retiredFigureKeys.push(live.figureImageKey);
+          retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(live));
           await tx.remove('mistakes', live.id);
           updated++;
           continue;
@@ -313,6 +320,7 @@ export function mistakeRoutes(ctx: Context) {
       }
     });
     await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+    await cleanupRetiredMistakeCorrectionKeys(storage, retiredCorrectionKeys);
     return { updated };
   });
   async function edit(a: Actor, id: string | undefined, fields: Partial<z.infer<typeof mistakeFields>>) {
@@ -367,13 +375,17 @@ export function mistakeRoutes(ctx: Context) {
   );
   app.delete(prefix + '/mistakes/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
-    const retiredKey = await db.transaction(async (tx) => {
+    const retired = await db.transaction(async (tx) => {
       const m = exists(await tx.lock('mistakes', req.params.id));
       own(a, m.ownerId);
       await tx.remove('mistakes', m.id);
-      return m.figureImageKey;
+      return {
+        figureImageKey: m.figureImageKey,
+        correctionImageKeys: collectMistakeCorrectionImageKeys(m),
+      };
     });
-    await cleanupRetiredMistakeFigureKeys(db, storage, [retiredKey]);
+    await cleanupRetiredMistakeFigureKeys(db, storage, [retired.figureImageKey]);
+    await cleanupRetiredMistakeCorrectionKeys(storage, retired.correctionImageKeys);
     return reply.code(204).send();
   });
   app.post(
@@ -398,7 +410,7 @@ export function mistakeRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/mistakes/:id/corrections',
-    { schema: { params: one, body: correction.omit({ createdAt: true }).strict() } },
+    { schema: { params: one, body: teacherCorrectionInput } },
     async (req) => {
       const a = await teacher(req);
       return db.transaction(async (tx) => {

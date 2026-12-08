@@ -3,7 +3,7 @@ import { naturalQuestionCompare, normalizeLatexForSearch, pageKey } from '@hongb
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
+import type { Batch, Mistake, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
 import { Conflict } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
@@ -35,18 +35,43 @@ export async function cleanupRetiredMistakeFigureKeys(
   }
 }
 
+export function collectMistakeCorrectionImageKeys(
+  m: Pick<Mistake, 'corrections'> | null | undefined,
+): string[] {
+  if (!m) return [];
+  return m.corrections.map((c) => c.imageKey).filter((k): k is string => Boolean(k));
+}
+
+export async function cleanupRetiredMistakeCorrectionKeys(
+  storage: StorageAdapter,
+  candidateKeys: Iterable<string | null | undefined>,
+  retainedKeys?: ReadonlySet<string>,
+) {
+  const uniqueKeys = [...new Set([...candidateKeys].filter((k): k is string => Boolean(k)))].filter(
+    (k) => !retainedKeys?.has(k),
+  );
+  if (!uniqueKeys.length) return;
+  for (const key of uniqueKeys) {
+    await storage.delete(key).catch(() => {});
+  }
+}
+
 export async function syncMistake(
   db: Repositories,
   ownerId: string,
   result: QuestionResult,
   question?: PaperQuestion,
   retiredFigureKeys?: string[],
+  retiredCorrectionKeys?: string[],
 ) {
-  const found = (await db.list('mistakes', { questionResultId: result.id }))[0];
+  const found = (await db.list('mistakes', { ownerId, questionResultId: result.id }))[0];
   const previous = found && (await db.lock('mistakes', found.id));
   if (!['wrong', 'partial', 'blank'].includes(result.verdict)) {
     if (previous && result.verdict === 'correct') {
       if (previous.figureImageKey) retiredFigureKeys?.push(previous.figureImageKey);
+      if (retiredCorrectionKeys) {
+        retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(previous));
+      }
       await db.remove('mistakes', previous.id);
     }
     return;
@@ -104,6 +129,7 @@ export async function linkPaper(
   storage?: StorageAdapter,
 ) {
   const retiredFigureKeys: string[] = [];
+  const retiredCorrectionKeys: string[] = [];
   const res = await db.transaction(async (tx) => {
     const live = await tx.lock('batches', batch.id),
       paper = await tx.get('papers', paperId);
@@ -121,11 +147,11 @@ export async function linkPaper(
         });
         if (q) matched++;
         if (!q && row.paperQuestionId) {
-          const old = (await tx.list('mistakes', { questionResultId: row.id }))[0];
+          const old = (await tx.list('mistakes', { ownerId: live.ownerId, questionResultId: row.id }))[0];
           if (old?.paperQuestionId === row.paperQuestionId)
             await tx.put('mistakes', { ...old, paperQuestionId: null });
         }
-        await syncMistake(tx, live.ownerId, saved, q, retiredFigureKeys);
+        await syncMistake(tx, live.ownerId, saved, q, retiredFigureKeys, retiredCorrectionKeys);
       }
     }
     const nextDraft = live.draftStandard?.status === 'solving' ? null : live.draftStandard;
@@ -133,6 +159,9 @@ export async function linkPaper(
   });
   if (storage && retiredFigureKeys.length) {
     await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+  }
+  if (storage && retiredCorrectionKeys.length) {
+    await cleanupRetiredMistakeCorrectionKeys(storage, retiredCorrectionKeys);
   }
   return res;
 }

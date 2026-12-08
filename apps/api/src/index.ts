@@ -22,6 +22,7 @@ import {
   provider,
   providerInput,
   providerPatch,
+  registerStudentInput,
   role,
   sortPagesInput,
   user,
@@ -31,9 +32,11 @@ import type { Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
 import type { ApiOptions, Context } from './context.js';
+import { assignmentRoutes } from './assignments.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
+import { studentRoutes } from './student.js';
 import {
   lockAndValidatePromptTemplateId,
   lockPromptTemplateIds,
@@ -105,6 +108,11 @@ export async function buildApi(opts: ApiOptions) {
     if (a.role === 'student') deny();
     return a;
   }
+  async function student(req: FastifyRequest) {
+    const a = await auth(req);
+    if (a.role !== 'student') deny();
+    return a;
+  }
   async function admin(req: FastifyRequest) {
     const a = await auth(req);
     if (a.role !== 'admin') deny();
@@ -112,6 +120,9 @@ export async function buildApi(opts: ApiOptions) {
   }
   const own = (a: Entities['users'], ownerId: string) => {
     if (a.id !== ownerId && a.role !== 'admin') deny();
+  };
+  const limitAuth = (key: string, msg = '请求过于频繁，请稍后重试') => {
+    if (!limiter.take(key)) throw new HttpError(429, msg);
   };
   const uploadLimiter = new LoginLimiter(120, 60000);
   const limitUpload = (uid: string) => {
@@ -192,6 +203,65 @@ export async function buildApi(opts: ApiOptions) {
         maxAge: sessionSeconds,
       })
       .send(user.parse(a));
+  });
+  app.post(prefix + '/auth/register', { schema: { body: registerStudentInput } }, async (req, reply) => {
+    if (!limiter.take('ip:' + req.ip) || !limiter.take('register-user:' + req.body.username)) {
+      throw new HttpError(429, '注册尝试过于频繁，请稍后重试');
+    }
+    const cls = (await db.list('classes', { code: req.body.classCode }))[0];
+    if (!cls) return bad('班级码无效，请核对后重试');
+    const passwordHash = await hashPassword(req.body.password);
+    const token = newSessionToken();
+    const uid = randomUUID();
+    const at = now();
+    const created = await db.transaction(async (r) => {
+      const liveClass = await r.get('classes', cls.id);
+      if (!liveClass) return bad('班级码无效，请核对后重试');
+      if ((await r.list('users', { username: req.body.username })).length > 0) {
+        throw new HttpError(409, '该用户名已被占用');
+      }
+      let createdUser: Entities['users'];
+      try {
+        createdUser = await r.put('users', {
+          id: uid,
+          username: req.body.username,
+          role: 'student',
+          passwordHash,
+          prefs: { locale: 'zh-CN' },
+          disabled: false,
+          createdAt: at,
+        });
+      } catch (e) {
+        if (e instanceof Conflict) throw new HttpError(409, '该用户名已被占用');
+        throw e;
+      }
+      await r.put('memberships', {
+        id: randomUUID(),
+        classId: liveClass.id,
+        studentId: uid,
+        joinedAt: at,
+      });
+      await r.put('sessions', {
+        id: sessionId(token),
+        userId: uid,
+        authVersion: 1,
+        expiresAt: new Date(Date.now() + sessionSeconds * 1000).toISOString(),
+      });
+      return { user: createdUser, cls: liveClass };
+    });
+    return reply
+      .setCookie(sessionCookie, token, {
+        path: prefix,
+        httpOnly: true,
+        secure: secureCookie,
+        sameSite: 'strict',
+        maxAge: sessionSeconds,
+      })
+      .code(201)
+      .send({
+        user: user.parse(created.user),
+        joinedClass: { id: created.cls.id, name: created.cls.name, code: created.cls.code },
+      });
   });
   app.post(prefix + '/auth/logout', async (req, reply) => {
     if (req.cookies[sessionCookie]) await db.remove('sessions', sessionId(req.cookies[sessionCookie]!));
@@ -497,11 +567,14 @@ export async function buildApi(opts: ApiOptions) {
   const ctx: Context = {
     app,
     workflow,
+    dispatcher,
     box,
     auth,
     teacher,
+    student,
     admin,
     own,
+    limitAuth,
     limitAi,
     limitUpload,
     recordAiUsage,
@@ -604,9 +677,25 @@ export async function buildApi(opts: ApiOptions) {
       });
     },
   );
+  app.delete(
+    prefix + '/classes/:id/students/:studentId',
+    { schema: { params: one.extend({ studentId: id }) } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const c = exists(await db.get('classes', req.params.id));
+      own(a, c.ownerId);
+      const found = exists(
+        (await db.list('memberships', { classId: c.id, studentId: req.params.studentId }))[0],
+      );
+      await db.remove('memberships', found.id);
+      return reply.code(204).send();
+    },
+  );
   promptRoutes(ctx);
   paperRoutes(ctx);
   gradingRoutes(ctx);
   mistakeRoutes(ctx);
+  assignmentRoutes(ctx);
+  studentRoutes(ctx);
   return app;
 }

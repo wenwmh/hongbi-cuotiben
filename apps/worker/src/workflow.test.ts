@@ -2499,3 +2499,171 @@ it('Issue #3: persists sanitized TLS transport error details with cause chain an
   expect(interrupted.error).not.toContain('sk-interrupted-secret');
   expect(interrupted.error).toContain('[REDACTED]');
 });
+
+it('transitions linked assignmentSubmission from grading to graded when grading completes and isolates student mistakes', async () => {
+  const { wf, db, at } = await fixture(async () => ({
+    results: [
+      {
+        question_no: '1',
+        page: 1,
+        verdict: 'wrong',
+        score: 0,
+        max_score: 5,
+        needs_review: false,
+        student_answer_latex: 'x=9',
+        comment: '计算有误',
+        wrong_excerpt_latex: '解方程 $x+1=2$',
+      },
+    ],
+  }));
+
+  await db.put('users', {
+    id: 'student-1',
+    username: 'student_1',
+    role: 'student',
+    passwordHash: 'h',
+    prefs: {},
+    createdAt: at,
+  });
+  const cls = await db.put('classes', {
+    id: 'cls-wf',
+    ownerId: 'owner',
+    name: '高一（1）班',
+    code: '654321',
+    createdAt: at,
+  });
+  await db.put('batches', {
+    id: 'b-asgn',
+    title: '班级作业一',
+    ownerId: 'owner',
+    classId: cls.id,
+    createdAt: at,
+  });
+  await db.put('assignments', {
+    id: 'asgn-wf',
+    ownerId: 'owner',
+    classId: cls.id,
+    batchId: 'b-asgn',
+    title: '班级作业一',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('submissions', {
+    id: 'sub-asgn',
+    batchId: 'b-asgn',
+    studentId: 'student-1',
+    label: 'student_1',
+    sourceFiles: [file],
+    status: 'queued',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('assignmentSubmissions', {
+    id: 'as-wf',
+    assignmentId: 'asgn-wf',
+    studentId: 'student-1',
+    submissionId: 'sub-asgn',
+    files: [file],
+    revision: 1,
+    state: 'grading',
+    submittedAt: at,
+    updatedAt: at,
+  });
+
+  await wf.run({ type: 'grade_submission', id: 'sub-asgn' });
+
+  expect((await db.get('submissions', 'sub-asgn'))?.status).toBe('done');
+  expect((await db.get('assignmentSubmissions', 'as-wf'))?.state).toBe('graded');
+
+  const [qr] = await db.list('questionResults', { submissionId: 'sub-asgn' });
+  expect(qr).toBeDefined();
+  const teacherMistakes = await db.list('mistakes', { ownerId: 'owner', questionResultId: qr.id });
+  expect(teacherMistakes).toHaveLength(1);
+
+  // Add a student personal mistake on the exact same questionResultId with favorite & correction
+  const studentMistake = await db.put('mistakes', {
+    id: 'm-stu-1',
+    ownerId: 'student-1',
+    questionResultId: qr.id,
+    title: '第 1 题',
+    stemLatex: '解方程 $x+1=2$',
+    studentWrongLatex: 'x=9',
+    favorite: true,
+    corrections: [{ createdAt: at, answer: 'x=1', note: '移项变号' }],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // Teacher syncMistake marking verdict=correct must ONLY delete teacher's mistake, never student's
+  await syncMistake(db, 'owner', { ...qr, verdict: 'correct', score: 5 });
+  expect(await db.list('mistakes', { ownerId: 'owner', questionResultId: qr.id })).toHaveLength(0);
+  const survivingStudentMistake = await db.get('mistakes', studentMistake.id);
+  expect(survivingStudentMistake).toMatchObject({
+    id: studentMistake.id,
+    ownerId: 'student-1',
+    favorite: true,
+    corrections: [{ createdAt: at, answer: 'x=1', note: '移项变号' }],
+  });
+});
+
+it('keeps assignmentSubmission in grading state when grading fails so teacher can retry without duplicates', async () => {
+  const { wf, db, at } = await fixture(async () => {
+    throw new Error('upstream boom');
+  });
+  await db.put('users', {
+    id: 'student-fail',
+    username: 'student_fail',
+    role: 'student',
+    passwordHash: 'h',
+    prefs: {},
+    createdAt: at,
+  });
+  const cls = await db.put('classes', {
+    id: 'cls-fail',
+    ownerId: 'owner',
+    name: '高一（2）班',
+    code: '112233',
+    createdAt: at,
+  });
+  await db.put('batches', {
+    id: 'b-fail',
+    title: '失败重批作业',
+    ownerId: 'owner',
+    classId: cls.id,
+    createdAt: at,
+  });
+  await db.put('assignments', {
+    id: 'asgn-fail',
+    ownerId: 'owner',
+    classId: cls.id,
+    batchId: 'b-fail',
+    title: '失败重批作业',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('submissions', {
+    id: 'sub-fail',
+    batchId: 'b-fail',
+    studentId: 'student-fail',
+    label: 'student_fail',
+    sourceFiles: [file],
+    status: 'queued',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('assignmentSubmissions', {
+    id: 'as-fail',
+    assignmentId: 'asgn-fail',
+    studentId: 'student-fail',
+    submissionId: 'sub-fail',
+    files: [file],
+    revision: 1,
+    state: 'grading',
+    submittedAt: at,
+    updatedAt: at,
+  });
+
+  await expect(wf.run({ type: 'grade_submission', id: 'sub-fail' })).rejects.toThrow();
+  expect((await db.get('submissions', 'sub-fail'))?.status).toBe('failed');
+  expect((await db.get('assignmentSubmissions', 'as-fail'))?.state).toBe('grading');
+});

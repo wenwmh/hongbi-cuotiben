@@ -125,11 +125,14 @@ export function createApp(opts: ApiOptions) {
 export interface Context {
   app: ReturnType<typeof createApp>;
   workflow: Workflow;
+  dispatcher: Dispatcher;
   box: SecretBox;
   auth: (req: FastifyRequest) => Promise<Actor>;
   teacher: (req: FastifyRequest) => Promise<Actor>;
+  student: (req: FastifyRequest) => Promise<Actor>;
   admin: (req: FastifyRequest) => Promise<Actor>;
   own: (a: Actor, owner: string) => void;
+  limitAuth: (key: string, msg?: string) => void;
   limitAi: (uid: string) => void;
   limitUpload: (uid: string) => void;
   recordAiUsage: (ownerId: string, meta: z.output<typeof aiMeta>) => void;
