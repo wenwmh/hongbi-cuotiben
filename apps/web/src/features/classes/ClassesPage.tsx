@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
+import { ArrowLeft, Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -16,6 +16,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { Skeleton } from '@/components/ui/controls';
+import { cn } from '@/components/ui/utils';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 
@@ -26,6 +27,7 @@ export function ClassesPage() {
   const { push } = useToast();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>('list');
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [createNameError, setCreateNameError] = useState<string>();
@@ -85,6 +87,7 @@ export function ClassesPage() {
       setCreateNameError(undefined);
       setCreateFormError(undefined);
       setSelectedId(created.id);
+      setNarrowPane('detail');
       push(`已创建班级「${created.name}」，班级码：${created.code}`, 'success');
     },
     onError: (err) => setCreateFormError((err as Error).message),
@@ -121,10 +124,17 @@ export function ClassesPage() {
 
   const classes = classesQuery.data ?? [];
   const activeClass = classes.find((c) => c.id === selectedId) ?? null;
+  const effectiveNarrowPane = activeClass ? narrowPane : 'list';
 
   return (
-    <div className="flex h-full overflow-hidden">
-      <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)]">
+    <div className="flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
+      <aside
+        data-slot="classes-list-pane"
+        className={cn(
+          'w-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-72',
+          effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
+        )}
+      >
         <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3.5">
           <h1 className="font-display text-base font-semibold">班级管理</h1>
           <Button
@@ -163,7 +173,11 @@ export function ClassesPage() {
                 <button
                   key={cls.id}
                   type="button"
-                  onClick={() => setSelectedId(cls.id)}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => {
+                    setSelectedId(cls.id);
+                    setNarrowPane('detail');
+                  }}
                   className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                     active
                       ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
@@ -181,7 +195,13 @@ export function ClassesPage() {
         </div>
       </aside>
 
-      <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-6">
+      <div
+        data-slot="classes-detail-pane"
+        className={cn(
+          'min-w-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4 lg:p-6',
+          effectiveNarrowPane === 'list' ? 'hidden lg:block' : 'block',
+        )}
+      >
         {!activeClass ? (
           <div className="flex h-full items-center justify-center">
             <EmptyState
@@ -205,6 +225,15 @@ export function ClassesPage() {
           </div>
         ) : (
           <div className="mx-auto max-w-4xl space-y-5">
+            <div className="flex items-center justify-between gap-2 lg:hidden">
+              <Button size="sm" variant="secondary" onClick={() => setNarrowPane('list')}>
+                <ArrowLeft className="h-3.5 w-3.5" />
+                返回班级列表
+              </Button>
+              <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
+                共 {classes.length} 个班级
+              </span>
+            </div>
             <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
               <div>
                 <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
@@ -290,34 +319,36 @@ export function ClassesPage() {
                   尚无学生记录。点击右上角「批量录入学生」快速建立花名册。
                 </p>
               ) : (
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
-                    <tr>
-                      <th className="px-5 py-2.5">用户名</th>
-                      <th className="px-5 py-2.5">账号状态</th>
-                      <th className="px-5 py-2.5">创建时间</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-default)]">
-                    {(studentsQuery.data ?? [])
-                      .filter((s) => !studentSearch.trim() || s.username.includes(studentSearch.trim().toLowerCase()))
-                      .map((s) => (
-                      <tr key={s.id}>
-                        <td className="px-5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)]">
-                          {s.username}
-                        </td>
-                        <td className="px-5 py-2.5">
-                          <Badge tone={s.disabled ? 'wrong' : 'correct'}>
-                            {s.disabled ? '已停用' : '正常'}
-                          </Badge>
-                        </td>
-                        <td className="px-5 py-2.5 font-mono-data text-[var(--ink-muted)]">
-                          {formatDateTime(s.createdAt)}
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                      <tr>
+                        <th className="px-5 py-2.5">用户名</th>
+                        <th className="px-5 py-2.5">账号状态</th>
+                        <th className="px-5 py-2.5">创建时间</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-default)]">
+                      {(studentsQuery.data ?? [])
+                        .filter((s) => !studentSearch.trim() || s.username.includes(studentSearch.trim().toLowerCase()))
+                        .map((s) => (
+                        <tr key={s.id}>
+                          <td className="px-5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)]">
+                            {s.username}
+                          </td>
+                          <td className="px-5 py-2.5">
+                            <Badge tone={s.disabled ? 'wrong' : 'correct'}>
+                              {s.disabled ? '已停用' : '正常'}
+                            </Badge>
+                          </td>
+                          <td className="px-5 py-2.5 font-mono-data text-[var(--ink-muted)]">
+                            {formatDateTime(s.createdAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </Card>
           </div>

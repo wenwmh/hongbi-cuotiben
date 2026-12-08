@@ -1,6 +1,6 @@
 import { newRequestId } from '@/lib/requestId';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -78,6 +78,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { parseEnumParam, patchSearchParams } from '@/lib/urlState';
 import { Checkbox } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -166,8 +167,12 @@ function defaultMergedLabel(files: File[]): string {
   return `${firstStem}（共${files.length}个文件）`;
 }
 
+type BatchDetailTab = 'submissions' | 'stats';
+const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'stats'];
+
 export function BatchDetailPage() {
   const { batchId } = useParams<{ batchId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -177,7 +182,10 @@ export function BatchDetailPage() {
   const uploadingRef = useRef(false);
 
   const { connection } = useBatchStream();
-  const [activeTab, setActiveTab] = useState<'submissions' | 'stats'>('submissions');
+  const activeTab = parseEnumParam(searchParams.get('tab'), BATCH_DETAIL_TABS, 'submissions');
+  const setActiveTab = (next: BatchDetailTab) => {
+    patchSearchParams(setSearchParams, { tab: next === 'submissions' ? null : next });
+  };
   const [dragOver, setDragOver] = useState(false);
 
   // 上传确认清单（支持「每文件一份卷」或「多张照片合并为一份卷」）

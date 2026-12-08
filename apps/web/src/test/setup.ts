@@ -37,6 +37,26 @@ if (typeof window !== 'undefined') {
       Element.prototype.scrollIntoView = () => {};
     }
   }
+  if (typeof globalThis.Request === 'function' && typeof AbortController === 'function') {
+    try {
+      new Request('http://localhost/', { signal: new AbortController().signal });
+    } catch {
+      const NativeRequest = globalThis.Request;
+      globalThis.Request = new Proxy(NativeRequest, {
+        construct(target, args, newTarget) {
+          try {
+            return Reflect.construct(target, args, newTarget);
+          } catch (err) {
+            if (err instanceof TypeError && args[1] && typeof args[1] === 'object' && 'signal' in args[1]) {
+              const { signal: _compatSignal, ...rest } = args[1] as RequestInit;
+              return Reflect.construct(target, [args[0], rest], newTarget);
+            }
+            throw err;
+          }
+        },
+      });
+    }
+  }
 }
 
 afterEach(() => {

@@ -58,6 +58,8 @@ import { useSubmitLock } from '@/lib/useSubmitLock';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { IconButton } from '@/components/ui/icon-button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { cn } from '@/components/ui/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -353,7 +355,7 @@ function QuestionEditorPane({
     <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden xl:grid-cols-2">
       {/* 中栏：LaTeX / SVG 源码编辑 */}
       <div className="overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-3">
-        <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2.5">
           <div className="flex items-center gap-2">
             <span className="font-mono-data text-sm font-bold">第 {no || '?'} 题</span>
             <Badge tone={question.embedding ? 'correct' : 'neutral'}>
@@ -1069,6 +1071,7 @@ export function PaperEditorPage() {
 
   const [page, setPage] = useState(1);
   const [showSourceViewer, setShowSourceViewer] = useState(true);
+  const [narrowPane, setNarrowPane] = useState<'editor' | 'viewer'>('editor');
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
   const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
@@ -1449,110 +1452,156 @@ export function PaperEditorPage() {
           )}
         </div>
       ) : (
-        <Group
-          orientation="horizontal"
-          defaultLayout={showSourceViewer ? editorLayout.defaultLayout : undefined}
-          onLayoutChanged={showSourceViewer ? editorLayout.onLayoutChanged : undefined}
-          className="min-h-0 flex-1 overflow-hidden"
-        >
-          {/* 左：原试卷高清阅读（1024-1279px 可一键收起给源码+预览释放双栏空间） */}
-          {showSourceViewer && (
-            <>
-              <Panel id="paper-viewer" defaultSize="34%" minSize="20%" className="hidden lg:block min-w-0">
-                <PageViewer
-                  documentKey={paper.id}
-                  imageUrl={pageUrl}
-                  page={page}
-                  totalPages={Math.max(1, paper.pageCount)}
-                  onPageChange={setPage}
-                />
-              </Panel>
-              <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
-            </>
-          )}
-
-          {/* 题号目录条 + 编辑预览区 */}
-          <Panel id="paper-editor" defaultSize={showSourceViewer ? '66%' : '100%'} minSize="40%" className="flex min-w-0 overflow-hidden">
-            <div className="w-40 shrink-0 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1">
-              <div className="flex items-center justify-between px-1 pb-1">
-                <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
-                  题单（{questions.length}）
-                </span>
-                <div className="flex items-center gap-0.5">
-                  {questions.length > 1 && (
-                    <IconButton
-                      aria-label="按自然题号自动排序"
-                      tooltip="按自然题号排序（1, 2, …, 19(1), 19(2)）"
-                      disabled={sortQuestionsMutation.isPending}
-                      onClick={() => sortQuestionsMutation.mutate()}
-                      className="h-6 w-6"
-                    >
-                      <ArrowDownAZ className="h-3.5 w-3.5" />
-                    </IconButton>
-                  )}
-                  <IconButton
-                    aria-label="手动加题"
-                    tooltip="新增一道题目"
-                    disabled={addQuestionMutation.isPending}
-                    onClick={() => addQuestionMutation.mutate()}
-                    className="h-6 w-6 text-[var(--verdict-info)]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </IconButton>
-                </div>
-              </div>
-              {questions.map((q) => {
-                const active = q.id === activeQ?.id;
-                return (
-                  <motion.button
-                    layout="position"
-                    transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
-                    key={q.id}
-                    type="button"
-                    onClick={() => setSelectedQid(q.id)}
-                    className={`flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs cursor-pointer ${
-                      active
-                        ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
-                        : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
-                    }`}
-                  >
-                    <span className="truncate font-mono-data">第 {q.no} 题</span>
-                    <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                      {formatScore(q.maxScore)}
-                    </span>
-                  </motion.button>
-                );
-              })}
-            </div>
-
-            {activeQ ? (
-              <QuestionEditorPane
-                key={`${activeQ.id}:${editorRevision}`}
-                paperId={paper.id}
-                question={activeQ}
-                nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
-                onDeleted={() => setSelectedQid(null)}
-                onSelectQuestion={(qid, rebuild) => {
-                  setSelectedQid(qid);
-                  if (rebuild) setEditorRevision((v) => v + 1);
-                }}
-              />
-            ) : (
-              <div className="flex flex-1 items-center justify-center p-6">
-                <EmptyState
-                  icon={<FileCode2 className="h-6 w-6" />}
-                  title="试卷中暂无题目"
-                  action={
-                    <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
-                      <Plus className="h-4 w-4" />
-                      添加第一道题
-                    </Button>
-                  }
-                />
-              </div>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-narrow-pane={narrowPane}>
+          {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；宽屏保持原有左右并排双栏不变 */}
+          <div
+            data-slot="paper-narrow-switcher"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-4 py-2 lg:hidden"
+          >
+            <SegmentedControl
+              aria-label="窄屏原卷与编辑切换"
+              size="xs"
+              value={narrowPane}
+              onValueChange={setNarrowPane}
+              options={[
+                { value: 'editor', label: '题目编辑' },
+                { value: 'viewer', label: `原卷对照（${Math.max(1, paper.pageCount)} 页）` },
+              ]}
+            />
+            {activeQ && (
+              <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
+                当前：第 {activeQ.no} 题
+              </span>
             )}
-          </Panel>
-        </Group>
+          </div>
+
+          <Group
+            data-slot="paper-split-group"
+            orientation="horizontal"
+            defaultLayout={showSourceViewer ? editorLayout.defaultLayout : undefined}
+            onLayoutChanged={showSourceViewer ? editorLayout.onLayoutChanged : undefined}
+            className={cn(
+              'min-h-0 flex-1 overflow-hidden',
+              // react-resizable-panels v4 会把 Panel 的 className 挂在内层 div 上，外层 [data-panel] 仍占 flex-grow；
+              // 在 <1024px 下直接控制外层 #paper-viewer / #paper-editor 的显隐，彻底避免出现空白分栏占位。
+              narrowPane === 'viewer'
+                ? 'max-lg:[&>#paper-editor]:!hidden max-lg:[&>#paper-viewer]:!flex'
+                : 'max-lg:[&>#paper-viewer]:!hidden max-lg:[&>#paper-editor]:!flex',
+              !showSourceViewer && narrowPane === 'viewer' && 'lg:[&>#paper-viewer]:!hidden',
+            )}
+          >
+            {/* 左：原试卷高清阅读（宽屏可一键收起，窄屏可通过顶部分段条切至原卷对照） */}
+            {(showSourceViewer || narrowPane === 'viewer') && (
+              <>
+                <Panel
+                  id="paper-viewer"
+                  defaultSize="34%"
+                  minSize="20%"
+                  className="flex h-full min-w-0 flex-col"
+                >
+                  <PageViewer
+                    documentKey={paper.id}
+                    imageUrl={pageUrl}
+                    page={page}
+                    totalPages={Math.max(1, paper.pageCount)}
+                    onPageChange={setPage}
+                  />
+                </Panel>
+                {showSourceViewer && (
+                  <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
+                )}
+              </>
+            )}
+
+            {/* 题号目录条 + 编辑预览区 */}
+            <Panel
+              id="paper-editor"
+              defaultSize={showSourceViewer ? '66%' : '100%'}
+              minSize="40%"
+              className="flex min-w-0 overflow-hidden"
+            >
+              <div className="w-32 shrink-0 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1 sm:w-36 lg:w-40">
+                <div className="flex items-center justify-between px-1 pb-1">
+                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                    题单（{questions.length}）
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {questions.length > 1 && (
+                      <IconButton
+                        aria-label="按自然题号自动排序"
+                        tooltip="按自然题号排序（1, 2, …, 19(1), 19(2)）"
+                        disabled={sortQuestionsMutation.isPending}
+                        onClick={() => sortQuestionsMutation.mutate()}
+                        className="h-6 w-6"
+                      >
+                        <ArrowDownAZ className="h-3.5 w-3.5" />
+                      </IconButton>
+                    )}
+                    <IconButton
+                      aria-label="手动加题"
+                      tooltip="新增一道题目"
+                      disabled={addQuestionMutation.isPending}
+                      onClick={() => addQuestionMutation.mutate()}
+                      className="h-6 w-6 text-[var(--verdict-info)]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </div>
+                </div>
+                {questions.map((q) => {
+                  const active = q.id === activeQ?.id;
+                  return (
+                    <motion.button
+                      layout="position"
+                      transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+                      key={q.id}
+                      type="button"
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => setSelectedQid(q.id)}
+                      className={`flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs cursor-pointer ${
+                        active
+                          ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
+                          : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
+                      }`}
+                    >
+                      <span className="truncate font-mono-data">第 {q.no} 题</span>
+                      <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                        {formatScore(q.maxScore)}
+                      </span>
+                    </motion.button>
+                  );
+                })}
+              </div>
+
+              {activeQ ? (
+                <QuestionEditorPane
+                  key={`${activeQ.id}:${editorRevision}`}
+                  paperId={paper.id}
+                  question={activeQ}
+                  nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
+                  onDeleted={() => setSelectedQid(null)}
+                  onSelectQuestion={(qid, rebuild) => {
+                    setSelectedQid(qid);
+                    if (rebuild) setEditorRevision((v) => v + 1);
+                  }}
+                />
+              ) : (
+                <div className="flex flex-1 items-center justify-center p-6">
+                  <EmptyState
+                    icon={<FileCode2 className="h-6 w-6" />}
+                    title="试卷中暂无题目"
+                    action={
+                      <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
+                        <Plus className="h-4 w-4" />
+                        添加第一道题
+                      </Button>
+                    }
+                  />
+                </div>
+              )}
+            </Panel>
+          </Group>
+        </div>
       )}
 
       {/* 整卷 LaTeX 源码查看与复制弹窗 */}

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { MistakeView, PaperQuestion, Topic } from '@hongbi/schema';
 import {
+  ArrowLeft,
   BookmarkCheck,
   FolderPlus,
   Plus,
@@ -54,8 +55,20 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { cn } from '@/components/ui/utils';
+import {
+  parseBoolParam,
+  parseEnumParam,
+  parseIdParam,
+  parseSearchParam,
+  patchSearchParams,
+} from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
+
+type MasteredFilter = 'all' | 'active' | 'mastered';
+const MISTAKE_SEARCH_MODES: readonly SearchMode[] = ['keyword', 'hybrid', 'rerank'];
+const MASTERED_FILTERS: readonly MasteredFilter[] = ['all', 'active', 'mastered'];
 
 function downloadTextFile(filename: string, content: string) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -656,17 +669,41 @@ function MistakeDetailPane({
 }
 
 export function MistakesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
 
-  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
-  const [favoriteOnly, setFavoriteOnly] = useState(false);
-  const [masteredFilter, setMasteredFilter] = useState<'all' | 'active' | 'mastered'>('all');
-  const [searchMode, setSearchMode] = useState<SearchMode>('keyword');
-  const [queryInput, setQueryInput] = useState('');
-  const [keywordFilter, setKeywordFilter] = useState('');
+  const rawTopicId = parseIdParam(searchParams.get('topic'));
+  const favoriteOnly = parseBoolParam(searchParams.get('fav'));
+  const masteredFilter = parseEnumParam(searchParams.get('mastered'), MASTERED_FILTERS, 'all');
+  const searchMode = parseEnumParam(searchParams.get('mode'), MISTAKE_SEARCH_MODES, 'keyword');
+  const urlQuery = parseSearchParam(searchParams.get('q'));
+  const keywordFilter = urlQuery.trim();
+  const [queryInput, setQueryInput] = useState(urlQuery);
   const [hybridResults, setHybridResults] = useState<MistakeView[] | null>(null);
   const [selectedMistakeId, setSelectedMistakeId] = useState<string | null>(null);
+  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>('list');
+
+  useEffect(() => {
+    setQueryInput(urlQuery);
+  }, [urlQuery]);
+
+  const setSelectedTopicId = (next: string | null) => {
+    patchSearchParams(setSearchParams, { topic: next });
+  };
+  const setFavoriteOnly = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(favoriteOnly) : next;
+    patchSearchParams(setSearchParams, { fav: resolved ? '1' : null });
+  };
+  const setMasteredFilter = (next: MasteredFilter) => {
+    patchSearchParams(setSearchParams, { mastered: next === 'all' ? null : next });
+  };
+  const setSearchMode = (next: SearchMode) => {
+    patchSearchParams(setSearchParams, { mode: next === 'keyword' ? null : next });
+  };
+  const setKeywordFilter = (next: string) => {
+    patchSearchParams(setSearchParams, { q: next.trim() || null });
+  };
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleteError, setBulkDeleteError] = useState<string>();
@@ -703,6 +740,17 @@ export function MistakesPage() {
   const deleteLock = useSubmitLock();
 
   const topicsQuery = useQuery({ queryKey: ['topics'], queryFn: api.listTopics });
+  const topics = topicsQuery.data ?? [];
+  const selectedTopicId =
+    rawTopicId && (!topicsQuery.isSuccess || topics.some((t) => t.id === rawTopicId))
+      ? rawTopicId
+      : null;
+
+  useEffect(() => {
+    if (topicsQuery.isSuccess && rawTopicId && !topics.some((t) => t.id === rawTopicId)) {
+      patchSearchParams(setSearchParams, { topic: null });
+    }
+  }, [topicsQuery.isSuccess, rawTopicId, topics, setSearchParams]);
 
   const masteredParam =
     masteredFilter === 'active' ? false : masteredFilter === 'mastered' ? true : undefined;
@@ -885,6 +933,7 @@ export function MistakesPage() {
       setNewMistakeFormError(undefined);
       setSearchMode('keyword');
       setSelectedMistakeId(created.id);
+      setNarrowPane('detail');
       push('已录入新错题', 'success');
     },
     onError: (err) => setNewMistakeFormError((err as Error).message),
@@ -905,22 +954,28 @@ export function MistakesPage() {
     onSettled: () => deleteLock.release(),
   });
 
-  const topics = topicsQuery.data ?? [];
+  const effectiveNarrowPane = selected ? narrowPane : 'list';
 
   const onSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmed = queryInput.trim();
+    setKeywordFilter(trimmed);
     if (searchMode !== 'keyword') {
-      if (!queryInput.trim()) return;
+      if (!trimmed) return;
       hybridSearchMutation.mutate();
-    } else {
-      setKeywordFilter(queryInput.trim());
     }
   };
 
   return (
-    <div className="print-flow flex h-full overflow-hidden">
-      {/* 左栏 */}
-      <aside className="print-flow flex w-84 shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)]">
+    <div className="print-flow flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
+      {/* 左栏：宽屏固定 w-84，窄屏（<1024px）全宽展示并在选中详情时收起 */}
+      <aside
+        data-slot="mistakes-list-pane"
+        className={cn(
+          'print-flow w-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-84',
+          effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
+        )}
+      >
         <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3">
           <div>
             <h1 className="font-display text-base font-semibold">错题本</h1>
@@ -1001,8 +1056,22 @@ export function MistakesPage() {
                       ? '输入题意，由聊天模型语义精排…'
                       : '本地免配置向量 + 中文模糊检索…'
                 }
-                className="h-8 pl-8 text-xs"
+                className="h-8 pl-8 pr-7 text-xs"
               />
+              {queryInput && (
+                <button
+                  type="button"
+                  aria-label="清空错题搜索"
+                  onClick={() => {
+                    setQueryInput('');
+                    setKeywordFilter('');
+                    if (searchMode !== 'keyword') setHybridResults(null);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
             <Button
               size="sm"
@@ -1033,8 +1102,7 @@ export function MistakesPage() {
             <button
               type="button"
               onClick={() => {
-                setSelectedTopicId(null);
-                setFavoriteOnly(false);
+                patchSearchParams(setSearchParams, { topic: null, fav: null });
               }}
               className={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
                 !selectedTopicId && !favoriteOnly
@@ -1159,7 +1227,10 @@ export function MistakesPage() {
                 return (
                   <li
                     key={m.id}
-                    onClick={() => setSelectedMistakeId(m.id)}
+                    onClick={() => {
+                      setSelectedMistakeId(m.id);
+                      setNarrowPane('detail');
+                    }}
                     className={`flex items-start gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors cursor-pointer focus-within:border-[var(--brand)] ${
                       active
                         ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
@@ -1187,6 +1258,7 @@ export function MistakesPage() {
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedMistakeId(m.id);
+                        setNarrowPane('detail');
                       }}
                       className="min-w-0 flex-1 rounded-sm text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35"
                     >
@@ -1301,8 +1373,29 @@ export function MistakesPage() {
         )}
       </aside>
 
-      {/* 右栏详情 */}
-      <div className="print-flow flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-6">
+      {/* 右栏详情：宽屏左右并排，窄屏（<1024px）全宽展示并提供返回列表按钮 */}
+      <div
+        data-slot="mistakes-detail-pane"
+        className={cn(
+          'print-flow min-w-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4 lg:p-6',
+          effectiveNarrowPane === 'list' ? 'hidden lg:block' : 'block',
+        )}
+      >
+        {selected && (
+          <div className="no-print mx-auto mb-3 flex max-w-3xl items-center justify-between gap-2 lg:hidden">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setNarrowPane('list')}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回错题列表
+            </Button>
+            <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
+              共 {renderedList.length} 题
+            </span>
+          </div>
+        )}
         {!selected ? (
           <div className="flex h-full items-center justify-center">
             <EmptyState
