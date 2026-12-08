@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, User as UserIcon } from 'lucide-react';
-import { api, ApiError, safeRedirectTarget } from '@/lib/api';
+import { api, ApiError, clearUndoTokens, safeRedirectTarget } from '@/lib/api';
+import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { Button, Input } from '@/components/ui/primitives';
 import { useToast } from '@/app/providers';
 
@@ -27,10 +29,15 @@ export function LoginPage() {
   const isStudentNotice =
     params.get('reason') === 'student-not-supported' || meQuery.data?.role === 'student';
 
+  const clearSessionUi = () => {
+    clearUndoTokens();
+    useWorkbenchStore.getState().resetSessionTransientUi();
+  };
+
   const loginMutation = useMutation({
     mutationFn: () => api.login({ username: username.trim(), password }),
     onSuccess: (user) => {
-      queryClient.setQueryData(['me'], user);
+      resetQueryClientForSession(queryClient, user, clearSessionUi);
       if (user.role === 'student') {
         setErrorMsg('当前工作台仅开放给教师与管理员使用，学生端暂未上线。');
         return;
@@ -50,14 +57,14 @@ export function LoginPage() {
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
-      queryClient.setQueryData(['me'], null);
-      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      resetQueryClientForSession(queryClient, null, clearSessionUi);
       setErrorMsg(null);
       navigate('/login', { replace: true });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 401) {
-        queryClient.setQueryData(['me'], null);
+        resetQueryClientForSession(queryClient, null, clearSessionUi);
+        announceSessionChange();
         navigate('/login', { replace: true });
         return;
       }
