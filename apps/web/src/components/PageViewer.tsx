@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ZoomIn,
   ZoomOut,
@@ -9,9 +9,50 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { cn, Button } from './ui/primitives';
 import { IconButton } from './ui/icon-button';
+
+export interface PageViewerDimensions {
+  width: number;
+  height: number;
+}
+
+/**
+ * 计算原卷在当前舞台可用区与旋转角度下的基准贴合尺寸（scale=1 且旋转前的自身宽高）。
+ * - 0° / 180°：视觉宽高与原图一致，按 (stageW / natW, stageH / natH) 适配；
+ * - 90° / 270°：旋转后视觉宽高互换，按 (stageW / natH, stageH / natW) 适配，
+ *   保证横/竖试卷旋转后在 scale=1 时完整贴合画布中心，不裁边也无异常巨幅留黑。
+ */
+export function computeFittedPageSize(
+  stage: PageViewerDimensions | null,
+  natural: PageViewerDimensions | null,
+  rotation: number,
+): PageViewerDimensions | null {
+  if (
+    !stage ||
+    !natural ||
+    stage.width <= 0 ||
+    stage.height <= 0 ||
+    natural.width <= 0 ||
+    natural.height <= 0
+  ) {
+    return null;
+  }
+
+  const normalized = ((rotation % 360) + 360) % 360;
+  const isQuarterTurn = normalized === 90 || normalized === 270;
+  const fitRatio = isQuarterTurn
+    ? Math.min(stage.width / natural.height, stage.height / natural.width)
+    : Math.min(stage.width / natural.width, stage.height / natural.height);
+
+  return {
+    width: Math.floor(natural.width * fitRatio * 100) / 100,
+    height: Math.floor(natural.height * fitRatio * 100) / 100,
+  };
+}
 
 export interface PageViewerProps {
   /** 实体标识（submissionId 或 paperId），切换时自动重置平移、缩放与旋转 */
@@ -36,27 +77,97 @@ export function PageViewer({
 }: PageViewerProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
+  const [zoomLocked, setZoomLocked] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [highContrast, setHighContrast] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [smoothTransform, setSmoothTransform] = useState(false);
   const dragOriginRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const zoomLockedRef = useRef(zoomLocked);
+  zoomLockedRef.current = zoomLocked;
+  const prevDocumentKeyRef = useRef(documentKey);
+
+  const [stageSize, setStageSize] = useState<PageViewerDimensions | null>(null);
+  const [naturalSize, setNaturalSize] = useState<PageViewerDimensions | null>(null);
 
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [retrySeq, setRetrySeq] = useState(0);
 
-  // 切卷或切页必须在浏览器绘制前复位：不能让新页先沿用旧页的缩放、旋转和偏移闪现一帧。
+  // 监听主画布舞台可用尺寸，支撑 90°/270° 旋转时的视口自适应尺寸计算；无 ResizeObserver 时安全降级。
   useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const updateSize = (width: number, height: number, fromResizeObserver: boolean) => {
+      if (width <= 0 || height <= 0) return;
+      if (fromResizeObserver) {
+        setSmoothTransform(false);
+      }
+      setStageSize((prev) =>
+        prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+          ? prev
+          : { width, height },
+      );
+    };
+
+    const measureFromElement = (fromResizeObserver: boolean) => {
+      const style = typeof getComputedStyle === 'function' ? getComputedStyle(stage) : null;
+      const padX = style
+        ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+        : 0;
+      const padY = style
+        ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+        : 0;
+      const width = Math.max(0, stage.clientWidth - padX);
+      const height = Math.max(0, stage.clientHeight - padY);
+      updateSize(width, height, fromResizeObserver);
+    };
+
+    measureFromElement(false);
+
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        updateSize(width, height, true);
+      } else {
+        measureFromElement(true);
+      }
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  // 切卷或切页必须在浏览器绘制前复位：不能让新页先沿用旧页的旋转、偏移或未结束拖拽闪现一帧；
+  // 同一试卷内开启「锁定缩放」时仅保留 scale，其余状态仍同步归零。
+  useLayoutEffect(() => {
+    const documentChanged = prevDocumentKeyRef.current !== documentKey;
+    prevDocumentKeyRef.current = documentKey;
     setSmoothTransform(false);
     setDragging(false);
     dragOriginRef.current = null;
-    setScale(1);
+    if (documentChanged || !zoomLockedRef.current) {
+      setScale(1);
+    }
     setRotation(0);
     setOffset({ x: 0, y: 0 });
     setRetrySeq(0);
+    setNaturalSize(null);
     setImgStatus(imageUrl ? 'loading' : 'idle');
   }, [documentKey, imageUrl, page]);
+
+  const fittedSize = useMemo(
+    () => computeFittedPageSize(stageSize, naturalSize, rotation),
+    [stageSize, naturalSize, rotation],
+  );
+
+  const counterRotation = rotation === 0 ? 0 : -rotation;
 
   const resetView = useCallback(() => {
     setSmoothTransform(true);
@@ -122,6 +233,16 @@ export function PageViewer({
     }
   };
 
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const { naturalWidth, naturalHeight } = e.currentTarget;
+    if (naturalWidth > 0 && naturalHeight > 0) {
+      setNaturalSize({ width: naturalWidth, height: naturalHeight });
+    } else {
+      setNaturalSize(null);
+    }
+    setImgStatus('loaded');
+  };
+
   const effectiveSrc =
     imageUrl && retrySeq > 0
       ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}r=${retrySeq}`
@@ -129,7 +250,7 @@ export function PageViewer({
 
   return (
     <div className={cn('flex h-full flex-col bg-[var(--bg-stage)] text-white select-none', className)}>
-      {/* 顶部工具栏：按 翻页 | 缩放 | 适配与旋转 | 高对比 清晰分组 */}
+      {/* 顶部工具栏：按 翻页 | 缩放与锁定 | 适配与旋转 | 高对比 清晰分组 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1B1D21] px-3 py-1.5 text-xs">
         <div className="flex items-center gap-1">
           <IconButton
@@ -165,10 +286,29 @@ export function PageViewer({
           <IconButton aria-label="放大" tooltip="放大视图（滚轮可按指针居中缩放）" tone="dark" onClick={() => zoomBy(1.18, true)}>
             <ZoomIn className="h-3.5 w-3.5" />
           </IconButton>
+          <button
+            type="button"
+            aria-pressed={zoomLocked}
+            title={
+              zoomLocked
+                ? '已开启锁定缩放：同一试卷翻页时保持当前倍率（点击关闭）'
+                : '锁定缩放：开启后翻页时保持当前缩放倍率'
+            }
+            onClick={() => setZoomLocked((v) => !v)}
+            className={cn(
+              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-[background-color,color,border-color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 active:scale-[0.96]',
+              zoomLocked
+                ? 'bg-[var(--brand)] text-white shadow-sm'
+                : 'text-white/80 hover:bg-white/12 hover:text-white',
+            )}
+          >
+            {zoomLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+            <span>锁定缩放</span>
+          </button>
 
           <span className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
 
-          <IconButton aria-label="复位适配" tooltip="适配窗口（双击画布切换）" tone="dark" onClick={resetView}>
+          <IconButton aria-label="复位适配" tooltip="重置视图 / 100% 适配窗口（双击画布切换）" tone="dark" onClick={resetView}>
             <Maximize2 className="h-3.5 w-3.5" />
           </IconButton>
           <IconButton
@@ -238,39 +378,59 @@ export function PageViewer({
           </div>
         ) : (
           <div
+            data-testid="page-transform-layer"
             style={{
+              width: fittedSize ? `${fittedSize.width}px` : undefined,
+              height: fittedSize ? `${fittedSize.height}px` : undefined,
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
               transition:
                 smoothTransform && !dragging
-                  ? 'transform 160ms var(--ease-editorial)'
+                  ? 'transform 160ms var(--ease-editorial), width 160ms var(--ease-editorial), height 160ms var(--ease-editorial)'
                   : 'none',
             }}
-            className="relative flex max-h-full max-w-full items-center justify-center origin-center will-change-transform"
+            className={cn(
+              'relative flex items-center justify-center origin-center will-change-transform',
+              fittedSize ? 'shrink-0 max-h-none max-w-none' : 'max-h-full max-w-full',
+            )}
           >
             <img
               src={effectiveSrc}
               alt={`原卷第 ${page} 页`}
               draggable={false}
-              onLoad={() => setImgStatus('loaded')}
+              onLoad={handleImageLoad}
               onError={() => setImgStatus('error')}
               className={cn(
-                'max-h-full max-w-full rounded bg-white object-contain shadow-2xl transition-opacity duration-150',
+                'rounded bg-white object-contain shadow-2xl transition-opacity duration-150',
+                fittedSize ? 'h-full w-full' : 'max-h-full max-w-full',
                 highContrast && 'contrast-125 brightness-105',
                 imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
               )}
             />
             {anchor && imgStatus === 'loaded' && (
               <div
+                data-testid="page-anchor"
                 style={{
                   top: `${Math.max(0, Math.min(100, anchor.y / 10))}%`,
                   transition: 'top 180ms var(--ease-editorial), opacity 150ms ease',
                 }}
-                className="pointer-events-none absolute -right-2 flex -translate-y-1/2 items-center gap-1"
+                className="pointer-events-none absolute right-2 -translate-y-1/2"
               >
-                <span className="h-2.5 w-2.5 rounded-full bg-[var(--brand)] ring-2 ring-white shadow" />
-                <span className="rounded bg-[var(--brand)] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-white shadow">
-                  {anchor.label}
-                </span>
+                <div
+                  data-testid="page-anchor-badge"
+                  style={{
+                    transform: `rotate(${counterRotation}deg)`,
+                    transition:
+                      smoothTransform && !dragging
+                        ? 'transform 160ms var(--ease-editorial)'
+                        : 'none',
+                  }}
+                  className="flex origin-center items-center gap-1"
+                >
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--brand)] ring-2 ring-white shadow" />
+                  <span className="whitespace-nowrap rounded bg-[var(--brand)] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-white shadow">
+                    {anchor.label}
+                  </span>
+                </div>
               </div>
             )}
           </div>
