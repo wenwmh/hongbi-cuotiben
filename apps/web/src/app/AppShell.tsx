@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ClipboardCheck,
   FileCode2,
@@ -18,6 +19,7 @@ import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn, Badge } from '@/components/ui/primitives';
+import { EASE_EDITORIAL, PageTransition } from '@/components/ui/motion';
 import { IconButton } from '@/components/ui/icon-button';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
 import { useToast } from './providers';
@@ -37,6 +39,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
   const {
     sidebarCollapsed,
     setSidebarCollapsed,
@@ -174,14 +177,26 @@ export function AppShell() {
                   cn(
                     'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
                     isActive
-                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]'
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)]'
                       : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
                     effectiveCollapsed && 'justify-center px-0',
                   )
                 }
               >
-                <Icon className="h-[18px] w-[18px] shrink-0" />
-                {!effectiveCollapsed && <span className="truncate">{item.label}</span>}
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <motion.span
+                        layoutId={reducedMotion ? undefined : 'nav-active-rail'}
+                        transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
+                        className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r bg-[var(--brand)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon className="h-[18px] w-[18px] shrink-0" />
+                    {!effectiveCollapsed && <span className="truncate">{item.label}</span>}
+                  </>
+                )}
               </NavLink>
             );
           })}
@@ -194,14 +209,26 @@ export function AppShell() {
                 cn(
                   'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
                   isActive
-                    ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)]'
                     : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
                   effectiveCollapsed && 'justify-center px-0',
                 )
               }
             >
-              <ShieldCheck className="h-[18px] w-[18px] shrink-0" />
-              {!effectiveCollapsed && <span className="truncate">用户管理</span>}
+              {({ isActive }) => (
+                <>
+                  {isActive && (
+                    <motion.span
+                      layoutId={reducedMotion ? undefined : 'nav-active-rail'}
+                      transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
+                      className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r bg-[var(--brand)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <ShieldCheck className="h-[18px] w-[18px] shrink-0" />
+                  {!effectiveCollapsed && <span className="truncate">用户管理</span>}
+                </>
+              )}
             </NavLink>
           )}
         </nav>
@@ -280,10 +307,14 @@ export function AppShell() {
       </aside>
 
       <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 保持 Outlet 稳定挂载，避免同批切换答卷或详情↔批改台时销毁 BatchLayout 重连 SSE */}
-        <div className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* 保持同批内 Outlet 稳定挂载（按批次元路径定 key），避免详情↔批改台切换时销毁 BatchLayout 重连 SSE */}
+        <PageTransition
+          key={
+            location.pathname.match(/^\/batches\/[^/]+/)?.[0] ?? location.pathname
+          }
+        >
           <Outlet />
-        </div>
+        </PageTransition>
       </main>
       <CommandPalette />
       <ShortcutsHelpDialog />

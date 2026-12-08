@@ -28,7 +28,7 @@ export function Spinner({ className }: { className?: string }) {
 }
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
+  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none active:scale-[0.98]',
   {
     variants: {
       variant: {
@@ -126,7 +126,7 @@ export function Card({ className, children, ...props }: React.HTMLAttributes<HTM
   return (
     <div
       className={cn(
-        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color] duration-150',
+        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color,box-shadow] duration-150',
         className,
       )}
       {...props}

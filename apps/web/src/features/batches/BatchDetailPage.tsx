@@ -63,6 +63,7 @@ import {
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
+import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { hasBlockingShortcutOverlay, isTextEntryShortcutTarget } from '@/lib/shortcuts';
 import {
   Badge,
@@ -1857,10 +1858,17 @@ export function BatchDetailPage() {
                               {sub.needsReviewCount > 0 && sub.status === 'done' && (
                                 <Badge tone="review">{sub.needsReviewCount} 题待确认</Badge>
                               )}
-                              {sub.progressText && sub.status !== 'done' && (
-                                <span className="text-[11px] text-[var(--ink-muted)]">{sub.progressText}</span>
-                              )}
                             </div>
+                            {(sub.status === 'queued' || sub.status === 'grading') && (
+                              <CompactTaskProgress
+                                mode="grade"
+                                status={sub.status}
+                                progressText={sub.progressText}
+                                pageCount={sub.pageCount}
+                                startedAt={resolveTaskStartedAt(sub.createdAt, sub.updatedAt)}
+                                className="mt-2 max-w-xs"
+                              />
+                            )}
                             {(sub.status === 'failed' || sub.error) && (
                               <ErrorDiagnosticPanel
                                 error={sub.error}
@@ -1886,6 +1894,15 @@ export function BatchDetailPage() {
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex items-center justify-end gap-1.5">
+                              {(sub.status === 'queued' || sub.status === 'grading') && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => navigate(`/batches/${batch.id}/submissions/${sub.id}`)}
+                                >
+                                  查看进度
+                                </Button>
+                              )}
                               {sub.status === 'done' && (
                                 <>
                                   <Button

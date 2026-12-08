@@ -36,6 +36,7 @@ import {
   validateUploadFile,
 } from '@/lib/files';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { CollapseMotion, StaggerItem, StaggerList } from '@/components/ui/motion';
 import {
   Badge,
   Button,
@@ -134,7 +135,12 @@ export function BatchesPage() {
   const [refFiles, setRefFiles] = useState<File[]>([]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
-  const batchesQuery = useQuery({ queryKey: ['batches'], queryFn: api.listBatches });
+  const batchesQuery = useQuery({
+    queryKey: ['batches'],
+    queryFn: api.listBatches,
+    refetchInterval: (query) =>
+      query.state.data?.some((b) => b.counts.running > 0) ? 3000 : false,
+  });
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
@@ -583,7 +589,7 @@ export function BatchesPage() {
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">阅卷台</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            上传整套答卷即可批改，支持关联试卷、参考答案与自由批改
+            上传学生已作答的试卷或作业照片，直接开始批改与核对
           </p>
         </div>
         <Button variant="primary" onClick={() => setCreateOpen(true)}>
@@ -781,7 +787,7 @@ export function BatchesPage() {
             </Button>
           </div>
 
-          {quickOptionsExpanded && (
+          <CollapseMotion open={quickOptionsExpanded}>
             <div className="grid grid-cols-1 items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 md:grid-cols-2">
               <Field label="快速直批口径模板">
                 <Select
@@ -843,7 +849,7 @@ export function BatchesPage() {
                 </span>
               </label>
             </div>
-          )}
+          </CollapseMotion>
 
         </div>
 
@@ -907,98 +913,134 @@ export function BatchesPage() {
             />
           )
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-            {filtered.map((batch) => {
+          <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            {filtered.map((batch, index) => {
               const clsName = batch.classId ? classMap.get(batch.classId) : null;
               const pName = batch.paperId ? paperMap.get(batch.paperId) : null;
               const c = batch.counts;
+              const runningPercent =
+                c.running > 0
+                  ? Math.min(95, Math.max(12, Math.round((c.done / Math.max(1, c.total)) * 100)))
+                  : 100;
               return (
-                <Card
-                  key={batch.id}
-                  className="group relative flex flex-col justify-between p-5 transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <h2 className="line-clamp-2 font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                        <Link
-                          to={`/batches/${batch.id}`}
-                          className="after:absolute after:inset-0 focus:outline-none"
-                        >
-                          {batch.title}
-                        </Link>
-                      </h2>
-                      <Badge tone={batch.classId ? 'info' : 'neutral'} className="shrink-0">
-                        {batch.classId ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Users className="h-3 w-3" />
-                            {clsName ?? '班级任务'}
-                          </span>
+                <StaggerItem key={batch.id} index={index} className="flex">
+                  <Card
+                    className={`group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
+                      c.running > 0 ? 'border-[var(--verdict-info-border)]/80' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h2 className="line-clamp-2 font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                          <Link
+                            to={`/batches/${batch.id}`}
+                            className="after:absolute after:inset-0 focus:outline-none"
+                          >
+                            {batch.title}
+                          </Link>
+                        </h2>
+                        <Badge tone={batch.classId ? 'info' : 'neutral'} className="shrink-0">
+                          {batch.classId ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="h-3 w-3" />
+                              {clsName ?? '班级任务'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1">
+                              <Sparkles className="h-3 w-3" />
+                              自由批改
+                            </span>
+                          )}
+                        </Badge>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+                        {pName ? (
+                          <Badge tone="info">
+                            <FileCode2 className="h-3 w-3" />
+                            试卷：{pName}
+                          </Badge>
+                        ) : batch.referenceFiles.length > 0 || batch.referenceText ? (
+                          <Badge tone="neutral">已附参考答案</Badge>
                         ) : (
-                          <span className="inline-flex items-center gap-1">
-                            <Sparkles className="h-3 w-3" />
-                            自由批改
+                          <Badge tone="neutral">AI 自主求解批改</Badge>
+                        )}
+                        {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
+                        {batch.solveBeforeGrade &&
+                          !batch.paperId &&
+                          !batch.referenceText.trim() &&
+                          batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
+                        {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
+                        {batch.published && <Badge tone="correct">已发布成绩</Badge>}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2.5 font-mono-data text-[11px]">
+                        <span className="text-[var(--ink-secondary)]">共 {c.total} 份</span>
+                        {c.running > 0 && <span className="text-[var(--verdict-info)]">批改中 {c.running}</span>}
+                        {c.done > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[var(--verdict-correct)]">
+                            <CheckCircle2 className="h-3 w-3" />
+                            完成 {c.done}
                           </span>
                         )}
-                      </Badge>
+                        {c.needsReview > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[var(--verdict-review)]">
+                            <AlertCircle className="h-3 w-3" />
+                            待确认 {c.needsReview} 题
+                          </span>
+                        )}
+                        {c.failed > 0 && <span className="text-[var(--verdict-wrong)]">失败 {c.failed}</span>}
+                      </div>
+
+                      {c.running > 0 && (
+                        <div
+                          data-slot="batch-running-progress"
+                          className="mt-3 space-y-1.5 rounded-lg border border-[var(--verdict-info-border)]/70 bg-[var(--verdict-info-tint)]/35 px-3 py-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-[var(--verdict-info)]">
+                              后台批改进行中（已完成 {c.done}/{c.total} 份）
+                            </span>
+                            <span className="font-mono-data text-[10.5px] text-[var(--ink-muted)]">
+                              {runningPercent}%
+                            </span>
+                          </div>
+                          <div
+                            role="progressbar"
+                            aria-label={`${batch.title} 批改进度`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={runningPercent}
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--verdict-info-tint)] ring-1 ring-inset ring-[var(--verdict-info-border)]/70"
+                          >
+                            <div
+                              className="tiji-progress-shimmer h-full rounded-full bg-[var(--verdict-info)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
+                              style={{ width: `${runningPercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {batch.instructions && (
+                        <p className="mt-2 line-clamp-2 text-xs text-[var(--ink-muted)]">{batch.instructions}</p>
+                      )}
                     </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
-                      {pName ? (
-                        <Badge tone="info">
-                          <FileCode2 className="h-3 w-3" />
-                          试卷：{pName}
-                        </Badge>
-                      ) : batch.referenceFiles.length > 0 || batch.referenceText ? (
-                        <Badge tone="neutral">已附参考答案</Badge>
-                      ) : (
-                        <Badge tone="neutral">AI 自主求解批改</Badge>
-                      )}
-                      {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
-                      {batch.solveBeforeGrade &&
-                        !batch.paperId &&
-                        !batch.referenceText.trim() &&
-                        batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
-                      {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
-                      {batch.published && <Badge tone="correct">已发布成绩</Badge>}
+                    <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
+                      <span className="inline-flex items-center gap-1 font-mono-data">
+                        <Clock className="h-3 w-3" />
+                        {formatDateTime(batch.createdAt)}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
+                        {c.running > 0 ? '查看进度' : '进入阅卷'}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
                     </div>
-
-                    <div className="mt-3 flex flex-wrap items-center gap-2.5 font-mono-data text-[11px]">
-                      <span className="text-[var(--ink-secondary)]">共 {c.total} 份</span>
-                      {c.running > 0 && <span className="text-[var(--verdict-info)]">批改中 {c.running}</span>}
-                      {c.done > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[var(--verdict-correct)]">
-                          <CheckCircle2 className="h-3 w-3" />
-                          完成 {c.done}
-                        </span>
-                      )}
-                      {c.needsReview > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-[var(--verdict-review)]">
-                          <AlertCircle className="h-3 w-3" />
-                          待确认 {c.needsReview} 题
-                        </span>
-                      )}
-                      {c.failed > 0 && <span className="text-[var(--verdict-wrong)]">失败 {c.failed}</span>}
-                    </div>
-
-                    {batch.instructions && (
-                      <p className="mt-2 line-clamp-2 text-xs text-[var(--ink-muted)]">{batch.instructions}</p>
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
-                    <span className="inline-flex items-center gap-1 font-mono-data">
-                      <Clock className="h-3 w-3" />
-                      {formatDateTime(batch.createdAt)}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
-                      进入阅卷
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                  </div>
-                </Card>
+                  </Card>
+                </StaggerItem>
               );
             })}
-          </div>
+          </StaggerList>
         )}
       </div>
 

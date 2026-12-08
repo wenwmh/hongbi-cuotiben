@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type { ErrorTag, QuestionResult, RubricItem, StepScoreItem, SubmissionDetail } from '@hongbi/schema';
@@ -65,6 +65,7 @@ import { PageViewer } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
+import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
   Badge,
   Button,
@@ -93,7 +94,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { AnimatedLayoutItem, ClearCelebration } from '@/components/ui/motion';
+import { AnimatedLayoutItem, ClearCelebration, EASE_EDITORIAL } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
 type ResultItem = SubmissionDetail['results'][number];
@@ -236,6 +237,18 @@ function QuestionResultCard({
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
+
+  const [scoreFlashing, setScoreFlashing] = useState(false);
+  const prevItemScoreRef = useRef<number | null>(item.score);
+  useEffect(() => {
+    if (prevItemScoreRef.current === item.score) return;
+    prevItemScoreRef.current = item.score;
+    if (reducedMotion) return;
+    setScoreFlashing(true);
+    const timer = window.setTimeout(() => setScoreFlashing(false), 680);
+    return () => window.clearTimeout(timer);
+  }, [item.score, reducedMotion]);
 
   const distinctPages = useMemo(() => {
     const raw = (item.pages ?? []).filter((p) => Number.isFinite(p) && p >= 1);
@@ -913,39 +926,76 @@ function QuestionResultCard({
           {item.recheck?.status === 'adopted_recheck' && <Badge tone="info">已采纳复核</Badge>}
         </div>
 
-        {/* 1 键秒改按钮组 */}
+        {/* 1 键秒改按钮组（带印章回弹微动效，遵循 prefers-reduced-motion） */}
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          <button
+          <motion.button
             type="button"
             disabled={busy}
+            whileTap={reducedMotion || busy ? undefined : { scale: 0.93 }}
+            animate={
+              !reducedMotion && item.verdict === 'correct'
+                ? { scale: [1, 1.05, 1] }
+                : { scale: 1 }
+            }
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
             title={`标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`}
             onClick={() => quickGrade('correct', item.maxScore, `满分（${formatScore(item.maxScore)}分）`)}
-            className="inline-flex h-7 items-center gap-0.5 rounded border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-2 text-xs font-medium text-[var(--verdict-correct)] transition hover:brightness-95 disabled:opacity-40 cursor-pointer"
+            className={`inline-flex h-7 items-center gap-0.5 rounded border px-2 text-xs font-medium transition-colors duration-150 hover:brightness-95 disabled:opacity-40 cursor-pointer ${
+              item.verdict === 'correct'
+                ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)] ring-1 ring-[var(--verdict-correct)]/25'
+                : 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+            }`}
           >
             <Check className="h-3.5 w-3.5" />
             满分
-          </button>
-          <button
+          </motion.button>
+          <motion.button
             type="button"
             disabled={busy}
+            whileTap={reducedMotion || busy ? undefined : { scale: 0.93 }}
+            animate={
+              !reducedMotion && item.verdict === 'wrong'
+                ? { scale: [1, 1.05, 1] }
+                : { scale: 1 }
+            }
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
             title="标为错误（0 分，快捷键 W）"
             onClick={() => quickGrade('wrong', 0, '0 分')}
-            className="inline-flex h-7 items-center gap-0.5 rounded border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 text-xs font-medium text-[var(--verdict-wrong)] transition hover:brightness-95 disabled:opacity-40 cursor-pointer"
+            className={`inline-flex h-7 items-center gap-0.5 rounded border px-2 text-xs font-medium transition-colors duration-150 hover:brightness-95 disabled:opacity-40 cursor-pointer ${
+              item.verdict === 'wrong'
+                ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] ring-1 ring-[var(--verdict-wrong)]/25'
+                : 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+            }`}
           >
             <X className="h-3.5 w-3.5" />
             0分
-          </button>
-          <button
+          </motion.button>
+          <motion.button
             type="button"
             disabled={busy}
+            whileTap={reducedMotion || busy ? undefined : { scale: 0.93 }}
+            animate={
+              !reducedMotion && item.verdict === 'blank'
+                ? { scale: [1, 1.05, 1] }
+                : { scale: 1 }
+            }
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
             title="标为未作答（0 分）"
             onClick={() => quickGrade('blank', 0, '未作答')}
-            className="inline-flex h-7 items-center gap-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 text-xs text-[var(--ink-secondary)] transition hover:bg-black/5 disabled:opacity-40 cursor-pointer"
+            className={`inline-flex h-7 items-center gap-0.5 rounded border px-2 text-xs transition-colors duration-150 hover:bg-black/5 disabled:opacity-40 cursor-pointer ${
+              item.verdict === 'blank'
+                ? 'border-[var(--ink-secondary)] bg-[var(--bg-subtle)] font-medium text-[var(--ink-primary)] ring-1 ring-[var(--ink-secondary)]/20'
+                : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+            }`}
           >
             <Minus className="h-3 w-3" />
             空
-          </button>
-          <div className="ml-1 flex items-center gap-1">
+          </motion.button>
+          <div
+            className={`ml-1 flex items-center gap-1 rounded-md px-0.5 transition-colors ${
+              scoreFlashing ? 'tiji-score-flash' : ''
+            }`}
+          >
             <Input
               value={scoreInput}
               disabled={busy}
@@ -2454,6 +2504,26 @@ export function SubmissionGradePage() {
     onSettled: () => calibrateLock.release(),
   });
 
+  const [totalScoreFlashing, setTotalScoreFlashing] = useState(false);
+  const prevTotalScoreRef = useRef<{ id: string | undefined; score: number | null | undefined }>({
+    id: submission?.id,
+    score: submission?.totalScore,
+  });
+  useEffect(() => {
+    const prev = prevTotalScoreRef.current;
+    if (prev.id !== submission?.id) {
+      prevTotalScoreRef.current = { id: submission?.id, score: submission?.totalScore };
+      setTotalScoreFlashing(false);
+      return;
+    }
+    if (prev.score === submission?.totalScore) return;
+    prevTotalScoreRef.current = { id: submission?.id, score: submission?.totalScore };
+    if (prefersReducedMotion || submission?.totalScore === null || submission?.totalScore === undefined) return;
+    setTotalScoreFlashing(true);
+    const timer = window.setTimeout(() => setTotalScoreFlashing(false), 680);
+    return () => window.clearTimeout(timer);
+  }, [submission?.id, submission?.totalScore, prefersReducedMotion]);
+
   if (subQuery.isLoading || batchQuery.isLoading) {
     return (
       <div className="flex h-full flex-col overflow-hidden">
@@ -2527,7 +2597,11 @@ export function SubmissionGradePage() {
               <Badge tone={subMeta.tone} pulse={subMeta.pulse}>
                 {subMeta.label}
               </Badge>
-              <span className="font-mono-data text-sm font-bold text-[var(--brand)]">
+              <span
+                className={`rounded px-1 font-mono-data text-sm font-bold text-[var(--brand)] transition-colors ${
+                  totalScoreFlashing ? 'tiji-score-flash' : ''
+                }`}
+              >
                 {formatScore(submission.totalScore)} / {formatScore(submission.maxScore)} 分
               </span>
               {submission.needsReviewCount > 0 && (
@@ -2693,7 +2767,23 @@ export function SubmissionGradePage() {
         </div>
       </header>
 
-      {/* 双栏主舞台（百分比布局并持久化至 localStorage）：左原生高清阅读器 + 右 5 态工作栏 */}
+      {/* 主舞台：批改中且尚无已渲染页图时居中展示 4 阶段进度台；其余保持左原卷 + 右进度/得分卡双栏 */}
+      {isLiveGrading && results.length === 0 && submission.pageCount === 0 ? (
+        <div
+          data-slot="submission-grading-centered"
+          className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-6 sm:p-8"
+        >
+          <TaskProgressPanel
+            mode="grade"
+            status={submission.status}
+            progressText={submission.progressText}
+            pageCount={0}
+            startedAt={resolveTaskStartedAt(submission.createdAt, submission.updatedAt)}
+            backLabel="返回批次详情，后台继续批改"
+            onBack={() => navigate(`/batches/${batchId}`)}
+          />
+        </div>
+      ) : (
       <Group
         orientation="horizontal"
         defaultLayout={splitLayout.defaultLayout}
@@ -2720,6 +2810,7 @@ export function SubmissionGradePage() {
           className="flex min-w-[280px] lg:min-w-[340px] flex-col bg-[var(--bg-canvas)]"
         >
           {/* 顶部筛选条：宽屏单行排布，半屏/窄栏下自动分组折行防挤压重叠 */}
+          {!(isLiveGrading && results.length === 0) && (
           <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedControl
@@ -2792,35 +2883,24 @@ export function SubmissionGradePage() {
               </span>
             </div>
           </div>
+          )}
 
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+          <div
+            className={`flex-1 overflow-y-auto p-3.5 space-y-2.5 ${
+              isLiveGrading && results.length === 0 ? 'flex items-center justify-center p-5' : ''
+            }`}
+          >
             {/* 状态 2：LIVE_GRADING 实时直播进度态 */}
             {isLiveGrading ? (
-              <Card className="border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/45 p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--verdict-info)]">
-                    <Sparkles className="h-4 w-4 animate-pulse" />
-                    <span>{submission.status === 'queued' ? '答卷已入队，等待后台引擎启动…' : 'AI 正在整卷直批中'}</span>
-                  </div>
-                  <Badge tone="info" pulse>
-                    {subMeta.label}
-                  </Badge>
-                </div>
-                <div className="rounded-md border border-[var(--verdict-info-border)]/70 bg-[var(--bg-surface)] px-3 py-2.5 text-xs text-[var(--ink-primary)]">
-                  <p className="font-medium">
-                    当前步骤：{submission.progressText || '正在准备整卷多模态上下文…'}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
-                    {submission.pageCount > 0
-                      ? `已渲染 ${submission.pageCount} 页原卷，可先在左侧翻阅原图；批改完成后本栏将自动刷出全部得分卡。`
-                      : '渲染完成后左侧将立即出现高清原卷。'}
-                  </p>
-                </div>
-                <div className="space-y-2 pt-1">
-                  <Skeleton className="h-16 w-full rounded-lg" />
-                  <Skeleton className="h-16 w-full rounded-lg" />
-                </div>
-              </Card>
+              <TaskProgressPanel
+                mode="grade"
+                status={submission.status}
+                progressText={submission.progressText}
+                pageCount={submission.pageCount}
+                startedAt={resolveTaskStartedAt(submission.createdAt, submission.updatedAt)}
+                backLabel="返回批次详情，后台继续批改"
+                onBack={() => navigate(`/batches/${batchId}`)}
+              />
             ) : submission.status === 'failed' ? (
               /* 状态 2b：FAILED 明确归因、脱敏详情、一键复制与一键重试 */
               <ErrorDiagnosticPanel
@@ -2945,6 +3025,7 @@ export function SubmissionGradePage() {
           </div>
         </Panel>
       </Group>
+      )}
 
       {/* 单题带补充口径 / 换模板重批弹窗 */}
       <ModalDialog

@@ -241,6 +241,16 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
     ],
   }));
   const { db, wf, at } = await fixture(ask);
+  const paperEvents: Array<{ status: string; progressText: string; pageCount?: number }> = [];
+  const unsubPaper = await wf.deps.events.subscribe('paper-p', (ev) => {
+    if (ev.type === 'paper') {
+      paperEvents.push({
+        status: ev.status,
+        progressText: ev.progressText,
+        pageCount: ev.pageCount,
+      });
+    }
+  });
   await db.put('papers', {
     id: 'p',
     ownerId: 'owner',
@@ -252,6 +262,10 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
   });
   await wf.run({ type: 'extract_paper', id: 'p' });
   await wf.run({ type: 'extract_paper', id: 'p' });
+  unsubPaper();
+  expect(paperEvents.some((e) => e.pageCount === 1 && e.progressText.includes('原卷渲染完成（共 1 页）'))).toBe(true);
+  expect(paperEvents.some((e) => e.progressText === '正在整理题单并生成整卷 LaTeX')).toBe(true);
+  expect(paperEvents.at(-1)).toMatchObject({ status: 'done', pageCount: 1, progressText: '提取完成' });
   expect(ask).toHaveBeenCalledOnce();
   const [q] = await db.list('paperQuestions');
   expect(q.figureSvg).not.toContain('bad');
