@@ -358,4 +358,59 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
     expect(await screen.findByAltText('原卷第 3 页')).toBeInTheDocument();
   });
+
+  it('PR #8 拆包 3：左栏摘要渲染干净 Unicode 预览且零 KaTeX 膨胀，右栏详情与练习卷完整渲染裸 LaTeX 且中文可折行', async () => {
+    const bareLatexMistake: MistakeView = {
+      ...manualMistake,
+      id: 'm-bare',
+      title: '中文混排裸 LaTeX 错题',
+      stemLatex: '已知 \\dfrac{x+1}{2} = 3，如图 \\triangle ABC 中 \\angle A = 60^\\circ，求 x 的值。',
+      studentWrongLatex: 'x = \\dfrac{5}{2}',
+      analysisLatex: '去分母得 x + 1 = 6，故 \\dfrac{x+1}{2} = 3 的解为 x = 5。',
+      corrections: [
+        {
+          answer: '解得 x = 5，且 \\angle A = 60^\\circ',
+          note: '注意去分母每一项都要乘 2',
+          createdAt: '2026-04-02T09:00:00Z',
+        },
+      ],
+      similarItems: [
+        {
+          stemLatex: '若 \\dfrac{2x-1}{3} = 5，求 x。',
+          answerLatex: 'x = 8',
+          analysisLatex: '两边同乘 3 得 2x - 1 = 15，解得 x = 8。',
+          createdAt: '2026-04-02T10:00:00Z',
+        },
+      ],
+    };
+    mockApi.listMistakes.mockResolvedValue([bareLatexMistake, baseMistake, svgMistake]);
+
+    renderRoutes('/mistakes');
+
+    expect(await screen.findByRole('heading', { name: bareLatexMistake.title })).toBeInTheDocument();
+
+    // 1. 左栏列表摘要干净可读（无裸 $ 与 \dfrac 源码），且零 .katex DOM 节点
+    const list = screen.getByRole('list', { name: '错题列表' });
+    expect(list.querySelectorAll('.katex')).toHaveLength(0);
+    expect(list.textContent).toContain('已知 (x+1)/2 = 3，如图 △ABC 中 ∠A = 60°，求 x 的值。');
+    expect(list.textContent).toContain('已知抛物线 y = x² - 2x + 3，求顶点坐标。');
+    expect(list.textContent).toContain('如图，△ABC 中 AB=AC。');
+    expect(list.textContent).not.toContain('\\dfrac');
+    expect(list.textContent).not.toContain('$y =');
+
+    // 2. 右栏详情对题干、原卷错解、解析、订正历程与变式题全部渲染 KaTeX，且中文留在 .katex 之外
+    const detailPane = document.querySelector('[data-slot="mistakes-detail-pane"]') as HTMLElement;
+    expect(detailPane).toBeTruthy();
+    const katexNodes = detailPane.querySelectorAll('.katex');
+    expect(katexNodes.length).toBeGreaterThanOrEqual(6);
+    for (const node of katexNodes) {
+      expect(node.textContent).not.toContain('已知');
+      expect(node.textContent).not.toContain('如图');
+    }
+
+    // 3. 打印练习卷抽屉同步渲染裸 LaTeX
+    fireEvent.click(screen.getByTitle('生成可打印错题练习卷'));
+    const sheet = await screen.findByRole('dialog');
+    expect(sheet.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(5);
+  });
 });
