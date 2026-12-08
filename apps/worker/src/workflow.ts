@@ -8,6 +8,7 @@ import {
   EmbeddingConfigurationError,
   embedText,
   extractPaper,
+  formatTransportErrorMessage,
   getBuiltinPromptTemplate,
   gradeWindows,
   isUnlocatedMissedResult,
@@ -33,7 +34,7 @@ import type {
   RerankCandidate,
   SortPageItem,
 } from '@hongbi/pi-grader';
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { normalizeQuestionNo, sanitizeDiagnosticText } from '@hongbi/schema';
 import type {
   Batch,
   CalibrationExample,
@@ -92,7 +93,7 @@ const SOLVE_LEASE_MS = 5 * 60_000;
 const SOLVE_WAIT_TIMEOUT_MS = 6 * 60_000;
 const SOLVE_HEARTBEAT_INTERVAL_MS = 30_000;
 
-const sanitizeStoredError = (text: string) => text.replace(/\u0000/g, '').slice(0, 4000);
+const sanitizeStoredError = (text: string) => sanitizeDiagnosticText(text).slice(0, 4000);
 const normalizeCallId = (raw: string): string => {
   const clean = raw
     .replace(/\u0000/g, '')
@@ -1505,5 +1506,5 @@ export class Workflow {
 }
 const message = (e: unknown) =>
   e instanceof Error && !('issues' in e)
-    ? sanitizeStoredError(e.message).slice(0, 400)
+    ? sanitizeStoredError(formatTransportErrorMessage(e)).slice(0, 600)
     : '模型或文档格式无效';

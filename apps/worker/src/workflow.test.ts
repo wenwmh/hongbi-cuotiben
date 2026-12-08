@@ -2414,3 +2414,74 @@ it('syncMistake preserves manually edited stem, analysis, and figures when unlin
     figureMode: 'image',
   });
 });
+
+it('Issue #3: persists sanitized TLS transport error details with cause chain and preserves PR #12 run isolation', async () => {
+  const rawCause = Object.assign(
+    new Error('Client network socket disconnected before secure TLS connection was established'),
+    { code: 'ECONNRESET' },
+  );
+  const { wf, db, at } = await fixture(async () => {
+    throw new TypeError(
+      'fetch failed https://gw.test/v1?api_key=leak999 Authorization: Bearer sk-live-secret123',
+      { cause: rawCause },
+    );
+  });
+  await db.put('batches', { id: 'b-tls', title: 'TLS 诊断测试', ownerId: 'owner', createdAt: at });
+  await db.put('submissions', {
+    id: 's-tls',
+    label: '王五',
+    batchId: 'b-tls',
+    gradingRunId: '00000000-0000-4000-8000-000000000001',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  await expect(
+    wf.run({
+      type: 'grade_submission',
+      id: 's-tls',
+      runId: '00000000-0000-4000-8000-000000000001',
+    }),
+  ).rejects.toThrow();
+
+  const failedSub = (await db.get('submissions', 's-tls'))!;
+  expect(failedSub.status).toBe('failed');
+  expect(failedSub.error).toContain(
+    'Client network socket disconnected before secure TLS connection was established',
+  );
+  expect(failedSub.error).not.toContain('leak999');
+  expect(failedSub.error).not.toContain('sk-live-secret123');
+  expect(failedSub.error).toContain('[REDACTED]');
+
+  // 确认 stale runId 的中断回写不会覆盖新一轮已切换 gradingRunId 的答卷（PR #12 隔离）
+  await db.put('submissions', {
+    ...failedSub,
+    status: 'queued',
+    gradingRunId: '00000000-0000-4000-8000-000000000002',
+    error: null,
+  });
+  await wf.failInterruptedJob(
+    {
+      type: 'grade_submission',
+      id: 's-tls',
+      runId: '00000000-0000-4000-8000-000000000001',
+    },
+    'old worker crashed with Bearer sk-stale-secret',
+  );
+  expect((await db.get('submissions', 's-tls'))?.status).toBe('queued');
+
+  // 当前有效 runId 的中断回写同样严格脱敏
+  await wf.failInterruptedJob(
+    {
+      type: 'grade_submission',
+      id: 's-tls',
+      runId: '00000000-0000-4000-8000-000000000002',
+    },
+    'worker interrupted with Bearer sk-interrupted-secret',
+  );
+  const interrupted = (await db.get('submissions', 's-tls'))!;
+  expect(interrupted.status).toBe('failed');
+  expect(interrupted.error).not.toContain('sk-interrupted-secret');
+  expect(interrupted.error).toContain('[REDACTED]');
+});

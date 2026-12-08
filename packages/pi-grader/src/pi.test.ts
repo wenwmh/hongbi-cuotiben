@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { createAssistantMessageEventStream, type ToolCall } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
 import {
@@ -12,6 +13,9 @@ import {
   modelClient,
   connectionTest,
   ProviderRequestError,
+  isRetryablePreConnectError,
+  sanitizeUpstreamError,
+  withPreConnectRetry,
   embedText,
   windows,
   extractJsonFallback,
@@ -2822,4 +2826,310 @@ it('PR #3D: smart-filters adversarial recheck targets, enforces self-correction 
   expect(q99.pages!.length).toBeLessThanOrEqual(40);
   expect(q99.hasIncompletePages).toBe(true);
   expect(q99.pageOverflowed).toBe(true);
+});
+
+it('Issue #3: safely retries only provably pre-connect handshake/DNS/refused errors and never replays sent/timeout/HTTP/mid-stream failures', async () => {
+  const makeTlsDisconnectErr = () => {
+    const cause = Object.assign(
+      new Error('Client network socket disconnected before secure TLS connection was established'),
+      { code: 'ECONNRESET' },
+    );
+    return new TypeError('fetch failed', { cause });
+  };
+
+  // 1. 建连前精准判定：允许 vs 严禁
+  expect(isRetryablePreConnectError(makeTlsDisconnectErr())).toBe(true);
+  expect(
+    isRetryablePreConnectError(
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }),
+      }),
+    ),
+  ).toBe(true);
+  expect(
+    isRetryablePreConnectError(
+      new AggregateError([Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })], 'Aggregate'),
+    ),
+  ).toBe(true);
+  expect(isRetryablePreConnectError(Object.assign(new Error('getaddrinfo ENOTFOUND gw.test'), { code: 'ENOTFOUND' }))).toBe(true);
+  expect(isRetryablePreConnectError(Object.assign(new Error('getaddrinfo EAI_AGAIN gw.test'), { code: 'EAI_AGAIN' }))).toBe(true);
+  expect(isRetryablePreConnectError(Object.assign(new Error('connect timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' }))).toBe(true);
+
+  // 严禁重试：通用 ECONNRESET（无 TLS 建连前文案）、读超时、AbortError、HTTP 错误、证书错误、SSRF
+  expect(isRetryablePreConnectError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('headers timeout'), { code: 'UND_ERR_HEADERS_TIMEOUT' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('body timeout'), { code: 'UND_ERR_BODY_TIMEOUT' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('Aborted'), { name: 'AbortError' }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('429 rate limit'), { status: 429 }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('503 unavailable'), { status: 503 }))).toBe(false);
+  expect(isRetryablePreConnectError(Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }))).toBe(false);
+  expect(isRetryablePreConnectError(new Error('禁止访问内网模型地址'))).toBe(false);
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  expect(isRetryablePreConnectError(makeTlsDisconnectErr(), abortedCtrl.signal)).toBe(false);
+
+  // 2. withPreConnectRetry 独立校验
+  let helperAttempts = 0;
+  const helperRetries: string[] = [];
+  const helperRes = await withPreConnectRetry(
+    async () => {
+      helperAttempts += 1;
+      if (helperAttempts <= 2) throw makeTlsDisconnectErr();
+      return 'ok';
+    },
+    {
+      maxRetries: 2,
+      baseDelayMs: 0,
+      onRetry: (info) => helperRetries.push(`${info.attempt}/${info.maxRetries}:${info.reason}`),
+    },
+  );
+  expect(helperRes).toBe('ok');
+  expect(helperAttempts).toBe(3);
+  expect(helperRetries).toHaveLength(2);
+
+  // 3. 真实 modelClient + OpenAI Completions SDK：前两次 TLS 握手前断开、第 3 次成功（无叠乘重试）
+  const sseOkBody = () => {
+    const chunk1 = {
+      id: 'cmpl-1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'fixture',
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: 'assistant',
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call_ok',
+                type: 'function',
+                function: { name: 'submit_result', arguments: JSON.stringify({ results: [row(1)] }) },
+              },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+    };
+    const chunk2 = {
+      id: 'cmpl-1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'fixture',
+      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+    };
+    return new Response(
+      `data: ${JSON.stringify(chunk1)}\n\ndata: ${JSON.stringify(chunk2)}\n\ndata: [DONE]\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+
+  const baseConfig: ModelConfig = {
+    baseUrl: 'https://gateway.example.test/v1',
+    provider: 'test',
+    model: 'fixture',
+    key: 'sk-test-secret-key-987654',
+    admin: true,
+    api: 'openai-completions',
+    inputCost: 0,
+    outputCost: 0,
+  };
+
+  let tlsRecoverCalls = 0;
+  const retryLogs: number[] = [];
+  const recoveredGrades = await gradeSubmission({
+    pages: pages(1),
+    ask: modelClient(baseConfig, undefined, {
+      preConnectRetry: {
+        maxRetries: 2,
+        baseDelayMs: 0,
+        onRetry: (info) => retryLogs.push(info.attempt),
+      },
+      fetchOverride: async () => {
+        tlsRecoverCalls += 1;
+        if (tlsRecoverCalls <= 2) throw makeTlsDisconnectErr();
+        return sseOkBody();
+      },
+    }),
+  });
+  expect(tlsRecoverCalls).toBe(3);
+  expect(retryLogs).toEqual([1, 2]);
+  expect(recoveredGrades).toHaveLength(1);
+
+  // 4. 持久 TLS 握手失败：严格总共 3 次（1 初次 + 2 重试），绝不与 AgentSession/SDK 叠乘放大，
+  //    且抛出明确归类为 network_connect 的脱敏错误
+  let tlsExhaustCalls = 0;
+  let caughtTls: ProviderRequestError | undefined;
+  try {
+    await gradeSubmission({
+      pages: pages(1),
+      ask: modelClient(baseConfig, undefined, {
+        preConnectRetry: { maxRetries: 2, baseDelayMs: 0, onRetry: () => {} },
+        fetchOverride: async () => {
+          tlsExhaustCalls += 1;
+          throw makeTlsDisconnectErr();
+        },
+      }),
+    });
+  } catch (err) {
+    caughtTls = err as ProviderRequestError;
+  }
+  expect(tlsExhaustCalls).toBe(3);
+  expect(caughtTls).toBeInstanceOf(ProviderRequestError);
+  expect(caughtTls!.category).toBe('network_connect');
+  expect(caughtTls!.message).toContain('连接模型接口失败');
+  expect(caughtTls!.message).toContain(
+    'Client network socket disconnected before secure TLS connection was established',
+  );
+  expect(caughtTls!.message).not.toContain('sk-test-secret-key-987654');
+
+  // 5. 严禁重放已发出/已收到响应的失败：HTTP 429、HTTP 500、读超时、通用 ECONNRESET、SSE 流中途断开均严格仅调用 1 次
+  const nonRetryableScenarios: Array<{ name: string; fetchFn: () => Promise<Response> }> = [
+    {
+      name: 'HTTP 429',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ error: { message: 'rate limit exceeded' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        }),
+    },
+    {
+      name: 'HTTP 503',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ error: { message: 'service unavailable' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        }),
+    },
+    {
+      name: 'Headers timeout',
+      fetchFn: async () => {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
+        });
+      },
+    },
+    {
+      name: 'Generic post-connect ECONNRESET',
+      fetchFn: async () => {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+        });
+      },
+    },
+    {
+      name: 'Mid-stream SSE disconnect after partial response',
+      fetchFn: async () => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  id: 'cmpl-mid',
+                  object: 'chat.completion.chunk',
+                  created: 1,
+                  model: 'fixture',
+                  choices: [{ index: 0, delta: { role: 'assistant', content: 'partial...' }, finish_reason: null }],
+                })}\n\n`,
+              ),
+            );
+            controller.error(new Error('stream interrupted mid-response'));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    },
+  ];
+
+  for (const scenario of nonRetryableScenarios) {
+    let calls = 0;
+    await expect(
+      gradeSubmission({
+        pages: pages(1),
+        ask: modelClient(baseConfig, undefined, {
+          preConnectRetry: { maxRetries: 2, baseDelayMs: 0, onRetry: () => {} },
+          fetchOverride: async () => {
+            calls += 1;
+            return scenario.fetchFn();
+          },
+        }),
+      }),
+    ).rejects.toThrow();
+    expect(calls, `scenario "${scenario.name}" must never be replayed`).toBe(1);
+  }
+
+  // 6. Google 流适配器同样保留 cause 链并在 TLS 建连前失败时安全重试，且不重放 HTTP 500
+  let googleTlsCalls = 0;
+  let caughtGoogleTls: ProviderRequestError | undefined;
+  try {
+    await gradeSubmission({
+      pages: pages(1),
+      ask: modelClient({ ...baseConfig, api: 'google-generative-ai', model: 'gemini-2.5-flash' }, undefined, {
+        preConnectRetry: { maxRetries: 2, baseDelayMs: 0, onRetry: () => {} },
+        fetchOverride: async () => {
+          googleTlsCalls += 1;
+          throw makeTlsDisconnectErr();
+        },
+      }),
+    });
+  } catch (err) {
+    caughtGoogleTls = err as ProviderRequestError;
+  }
+  expect(googleTlsCalls).toBe(3);
+  expect(caughtGoogleTls?.category).toBe('network_connect');
+  expect(caughtGoogleTls?.message).toContain(
+    'Client network socket disconnected before secure TLS connection was established',
+  );
+
+  // 7. 真实 Node.js TCP socket 在 TLS ClientHello 阶段立即断开，触发真实 Issue #3 TLS 握手前报错并严格重试 2 次（共 3 次连接）
+  let tcpConns = 0;
+  const tcpServer = createTcpServer((socket) => {
+    tcpConns += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
+  const tcpAddr = tcpServer.address();
+  if (!tcpAddr || typeof tcpAddr === 'string') throw new Error('missing tcp port');
+  try {
+    let realTlsErr: ProviderRequestError | undefined;
+    try {
+      await gradeSubmission({
+        pages: pages(1),
+        ask: modelClient(
+          {
+            ...baseConfig,
+            baseUrl: `https://127.0.0.1:${tcpAddr.port}/v1`,
+          },
+          undefined,
+          { preConnectRetry: { maxRetries: 2, baseDelayMs: 0, onRetry: () => {} } },
+        ),
+      });
+    } catch (err) {
+      realTlsErr = err as ProviderRequestError;
+    }
+    expect(tcpConns).toBe(3);
+    expect(realTlsErr).toBeInstanceOf(ProviderRequestError);
+    expect(realTlsErr!.category).toBe('network_connect');
+    expect(realTlsErr!.message).toContain('连接模型接口失败');
+    expect(realTlsErr!.message).toMatch(/before secure TLS connection was established/i);
+  } finally {
+    await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+  }
+
+  // 8. sanitizeUpstreamError 保留超过 160 字符的脱敏网络排查详情并剥离凭据
+  const sanitized = sanitizeUpstreamError(
+    `TLS error at https://gw.test/v1?api_key=abc12345&model=gpt-5 with Bearer sk-secret-998877: ${'Client network socket disconnected before secure TLS connection was established. '.repeat(3)}`,
+    'sk-secret-998877',
+  );
+  expect(sanitized.category).toBe('network_connect');
+  expect(sanitized.message.length).toBeGreaterThan(160);
+  expect(sanitized.message).not.toContain('sk-secret-998877');
+  expect(sanitized.message).not.toContain('abc12345');
 });

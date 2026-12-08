@@ -60,6 +60,7 @@ import {
   shouldIgnoreGlobalShortcut,
 } from '@/lib/shortcuts';
 import { PageViewer } from '@/components/PageViewer';
+import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import {
@@ -2492,16 +2493,13 @@ export function SubmissionGradePage() {
                 </div>
               </Card>
             ) : submission.status === 'failed' ? (
-              /* 状态 2b：FAILED 明确归因与一键重试 */
-              <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/40 p-5 space-y-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--verdict-wrong)]">
-                  <AlertCircle className="h-4 w-4" />
-                  <span>本卷批改未能完成</span>
-                </div>
-                <p className="text-xs text-[var(--ink-primary)] leading-relaxed">
-                  {submission.error || '上游模型接口异常或输出超限，请检查模型配置后重试。'}
-                </p>
-                <div className="flex items-center gap-2">
+              /* 状态 2b：FAILED 明确归因、脱敏详情、一键复制与一键重试 */
+              <ErrorDiagnosticPanel
+                error={submission.error}
+                submissionLabel={submission.label}
+                variant="card"
+                defaultExpanded
+                actions={
                   <Button
                     size="sm"
                     variant="brand"
@@ -2511,8 +2509,8 @@ export function SubmissionGradePage() {
                     <RotateCw className="h-3.5 w-3.5" />
                     一键重新批改本卷
                   </Button>
-                </div>
-              </Card>
+                }
+              />
             ) : filteredResults.length === 0 ? (
               <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
                 {results.length === 0
