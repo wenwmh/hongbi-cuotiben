@@ -863,7 +863,13 @@ export type PaperDetail = z.output<typeof paperDetail>;
 export type BatchDetail = z.output<typeof batchDetail>;
 export type SubmissionDetail = z.output<typeof submissionDetail>;
 export const progressEvent = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('paper'), paperId: id, status: paperStatus, progressText: z.string() }),
+  z.object({
+    type: z.literal('paper'),
+    paperId: id,
+    status: paperStatus,
+    progressText: z.string(),
+    pageCount: count.max(200).optional(),
+  }),
   z.object({
     type: z.literal('submission'),
     batchId: id,

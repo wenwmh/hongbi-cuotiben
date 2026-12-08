@@ -240,6 +240,9 @@ export function usePaperEvents(paperId: string | undefined) {
         prev.updatedAt !== snap.updatedAt;
 
       queryClient.setQueryData<PaperDetail>(paperKey, (cur) => (cur ? { ...cur, ...snap } : cur));
+      queryClient.setQueryData<Paper[]>(['papers'], (list) =>
+        list?.map((p) => (p.id === paperId ? { ...p, ...snap } : p)),
+      );
       if (needsRefresh) {
         refreshQuery(queryClient, paperKey);
         refreshQuery(queryClient, ['papers']);
@@ -248,8 +251,16 @@ export function usePaperEvents(paperId: string | undefined) {
     onProgress: (ev) => {
       if (!paperId || ev.type !== 'paper') return;
       const paperKey = ['paper', paperId];
+      const pagePatch = ev.pageCount !== undefined ? { pageCount: ev.pageCount } : {};
       queryClient.setQueryData<PaperDetail>(paperKey, (prev) =>
-        prev ? { ...prev, status: ev.status, progressText: ev.progressText } : prev,
+        prev ? { ...prev, status: ev.status, progressText: ev.progressText, ...pagePatch } : prev,
+      );
+      queryClient.setQueryData<Paper[]>(['papers'], (list) =>
+        list?.map((p) =>
+          p.id === paperId
+            ? { ...p, status: ev.status, progressText: ev.progressText, ...pagePatch }
+            : p,
+        ),
       );
       if (ev.status === 'done' || ev.status === 'failed') {
         refreshQuery(queryClient, paperKey);

@@ -41,6 +41,7 @@ import { formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/forma
 import { PageViewer } from '@/components/PageViewer';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
+import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
   Badge,
   Button,
@@ -1072,6 +1073,7 @@ export function PaperEditorPage() {
   const [page, setPage] = useState(1);
   const [showSourceViewer, setShowSourceViewer] = useState(true);
   const [narrowPane, setNarrowPane] = useState<'editor' | 'viewer'>('editor');
+  const [extractNarrowPane, setExtractNarrowPane] = useState<'progress' | 'viewer'>('progress');
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
   const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
@@ -1179,7 +1181,7 @@ export function PaperEditorPage() {
 
   const indexMutation = useMutation({
     mutationFn: () => api.indexPaper(paperId!, true),
-    onSuccess: () => push('已提交后台向量化索引任务（pgvector）', 'success'),
+    onSuccess: () => push('已提交后台智能检索索引任务', 'success'),
     onError: (err) => push((err as Error).message, 'error'),
   });
 
@@ -1424,33 +1426,102 @@ export function PaperEditorPage() {
       </header>
 
       {/* 主体：左原卷图 + 题号索引条 + 中 LaTeX 编辑 + 右 KaTeX/SVG 预览 */}
-      {paper.status !== 'done' ? (
+      {paper.status === 'failed' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          {paper.status === 'failed' ? (
-            <>
-              <AlertCircle className="h-8 w-8 text-[var(--verdict-wrong)]" />
-              <p className="text-sm font-semibold text-[var(--ink-primary)]">试卷提取失败</p>
-              <p className="max-w-md text-xs text-[var(--verdict-wrong)]">{paper.error || '未知错误'}</p>
-              <Button
-                variant="primary"
-                disabled={updateTemplateMutation.isPending}
-                loading={retryMutation.isPending}
-                onClick={() => retryMutation.mutate()}
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-                重新提取
-              </Button>
-            </>
-          ) : (
-            <>
-              <Spinner className="h-6 w-6 text-[var(--verdict-info)]" />
-              <p className="text-sm font-medium text-[var(--ink-primary)]">
-                正在高保真提取整套试卷的 LaTeX 与矢量配图…
-              </p>
-              <p className="text-xs text-[var(--ink-muted)]">{paper.progressText || '排队处理中，完成后自动展示'}</p>
-            </>
-          )}
+          <AlertCircle className="h-8 w-8 text-[var(--verdict-wrong)]" />
+          <p className="text-sm font-semibold text-[var(--ink-primary)]">试卷提取失败</p>
+          <p className="max-w-md text-xs text-[var(--verdict-wrong)]">{paper.error || '未知错误'}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <Button variant="secondary" onClick={() => navigate('/papers')}>
+              返回试卷库
+            </Button>
+            <Button
+              variant="primary"
+              disabled={updateTemplateMutation.isPending}
+              loading={retryMutation.isPending}
+              onClick={() => retryMutation.mutate()}
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              重新提取
+            </Button>
+          </div>
         </div>
+      ) : paper.status !== 'done' ? (
+        paper.pageCount > 0 ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            data-slot="paper-extracting-split"
+            data-narrow-pane={extractNarrowPane}
+          >
+            {/* 窄屏（<1024px）提供提取进度 / 原卷预览顶部切换条 */}
+            <div
+              data-slot="paper-extract-narrow-switcher"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-4 py-2 lg:hidden"
+            >
+              <SegmentedControl
+                aria-label="窄屏提取进度与原卷切换"
+                size="xs"
+                value={extractNarrowPane}
+                onValueChange={setExtractNarrowPane}
+                options={[
+                  { value: 'progress', label: '提取进度' },
+                  { value: 'viewer', label: `原卷预览（${paper.pageCount} 页）` },
+                ]}
+              />
+              <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
+                第 {page} / {paper.pageCount} 页
+              </span>
+            </div>
+
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <div
+                className={cn(
+                  'min-h-0 min-w-0 flex-col border-r border-[var(--border-default)] lg:flex lg:w-[50%]',
+                  extractNarrowPane === 'viewer' ? 'flex w-full' : 'hidden',
+                )}
+              >
+                <PageViewer
+                  documentKey={paper.id}
+                  imageUrl={pageUrl}
+                  page={page}
+                  totalPages={paper.pageCount}
+                  onPageChange={setPage}
+                />
+              </div>
+              <div
+                className={cn(
+                  'min-h-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-5 sm:p-8 lg:flex lg:items-center lg:justify-center',
+                  extractNarrowPane === 'progress' ? 'flex items-start justify-center lg:items-center' : 'hidden',
+                )}
+              >
+                <TaskProgressPanel
+                  mode="extract"
+                  status={paper.status}
+                  progressText={paper.progressText}
+                  pageCount={paper.pageCount}
+                  startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
+                  backLabel="返回列表，后台继续处理"
+                  onBack={() => navigate('/papers')}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-slot="paper-extracting-centered"
+            className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-6 sm:p-8"
+          >
+            <TaskProgressPanel
+              mode="extract"
+              status={paper.status}
+              progressText={paper.progressText}
+              pageCount={0}
+              startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
+              backLabel="返回列表，后台继续处理"
+              onBack={() => navigate('/papers')}
+            />
+          </div>
+        )
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-narrow-pane={narrowPane}>
           {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；宽屏保持原有左右并排双栏不变 */}

@@ -303,7 +303,13 @@ export class Workflow {
     });
   }
   async paperEvent(p: Paper) {
-    await this.report({ type: 'paper', paperId: p.id, status: p.status, progressText: p.progressText });
+    await this.report({
+      type: 'paper',
+      paperId: p.id,
+      status: p.status,
+      progressText: p.progressText,
+      pageCount: p.pageCount,
+    });
   }
   async resolvePromptBody(
     ownerId: string,
@@ -1450,7 +1456,10 @@ export class Workflow {
     try {
       await this.paperState(id, { status: 'extracting', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(p.sourceFiles, { type: 'paper', id });
-      await this.paperState(id, { pageCount: pages.length });
+      await this.paperState(id, {
+        pageCount: pages.length,
+        progressText: `原卷渲染完成（共 ${pages.length} 页），准备 AI 提取`,
+      });
       const promptBody = await this.resolvePromptBody(p.ownerId, 'extract_paper', p.promptTemplateId);
       const rows = await extractPaper({
         ask: this.client(await this.model(p.ownerId, null, 'paper')),
@@ -1461,6 +1470,7 @@ export class Workflow {
           await this.paperState(id, { progressText });
         },
       });
+      await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' });
       const saved = await db.transaction(async (tx) => {
         const live = await tx.lock('papers', id);
         if (live?.status !== 'extracting') return;

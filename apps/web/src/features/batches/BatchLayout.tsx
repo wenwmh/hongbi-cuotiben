@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
-import { Outlet, useParams } from 'react-router-dom';
+import { Outlet, useLocation, useParams } from 'react-router-dom';
 import { useBatchEvents, type SseConnectionState } from '@/lib/sse';
+import { PageTransition } from '@/components/ui/motion';
 
 interface BatchStreamCtxValue {
   connection: SseConnectionState;
@@ -15,10 +16,13 @@ export function useBatchStream() {
 /** 挂在 /batches/:batchId 路由层，共享单一 SSE 连接至批次详情与单卷双栏核对台 */
 export function BatchLayout() {
   const { batchId } = useParams<{ batchId: string }>();
+  const location = useLocation();
   const stream = useBatchEvents(batchId);
   return (
     <BatchStreamCtx.Provider value={stream}>
-      <Outlet />
+      <PageTransition key={location.pathname}>
+        <Outlet />
+      </PageTransition>
     </BatchStreamCtx.Provider>
   );
 }

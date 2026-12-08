@@ -230,6 +230,52 @@
   animation: tiji-indeterminate 1.15s ease-in-out infinite;
 }
 
+/* 纸墨进度条轻柔流光（受 prefers-reduced-motion 严格约束） */
+@keyframes tiji-progress-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(220%);
+  }
+}
+
+.tiji-progress-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.tiji-progress-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.36) 50%,
+    transparent 100%
+  );
+  animation: tiji-progress-shimmer 1.8s var(--ease-editorial) infinite;
+  pointer-events: none;
+}
+
+/* 分数变动轻柔纸墨高亮过渡 */
+@keyframes tiji-score-flash {
+  0% {
+    background-color: rgba(200, 62, 43, 0.16);
+    box-shadow: 0 0 0 2px rgba(200, 62, 43, 0.18);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 rgba(200, 62, 43, 0);
+  }
+}
+
+.tiji-score-flash {
+  animation: tiji-score-flash 650ms var(--ease-editorial);
+}
+
 /* 可拖拽分隔条手感与高亮 */
 .tiji-resize-handle {
   position: relative;
@@ -348,5 +394,14 @@
   .tiji-indeterminate {
     animation: none !important;
     opacity: 0.7;
+  }
+
+  .tiji-progress-shimmer::after {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+
+  .tiji-score-flash {
+    animation: none !important;
   }
 }

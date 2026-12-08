@@ -15,6 +15,7 @@ import {
   ClipboardCheck,
   AlertCircle,
 } from 'lucide-react';
+import type { Paper } from '@hongbi/schema';
 import { api, type SearchMode } from '@/lib/api';
 import {
   buildPromptSelectOptions,
@@ -25,6 +26,8 @@ import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } f
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
+import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
+import { StaggerItem, StaggerList } from '@/components/ui/motion';
 import {
   Badge,
   Button,
@@ -54,6 +57,7 @@ export function PapersPage() {
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
+  const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'papers');
   const setTab = (next: PapersTab) => {
@@ -98,7 +102,12 @@ export function PapersPage() {
   }, [createOpen, push]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
-  const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
+  const papersQuery = useQuery({
+    queryKey: ['papers'],
+    queryFn: api.listPapers,
+    refetchInterval: (query) =>
+      query.state.data?.some((p) => p.status === 'queued' || p.status === 'extracting') ? 2500 : false,
+  });
   const extractTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'extract_paper'],
     queryFn: () => api.listPromptTemplates('extract_paper'),
@@ -143,6 +152,17 @@ export function PapersPage() {
       });
     },
     onSuccess: (created) => {
+      // 乐观置顶新创建的试卷卡片，停留在列表页实时追踪进度，不再强制切入详情空白等待页
+      queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
+        const list = prev ?? [];
+        if (list.some((item) => item.id === created.id)) {
+          return list.map((item) => (item.id === created.id ? created : item));
+        }
+        return [created, ...list];
+      });
+      if (prevPaperStatusesRef.current) {
+        prevPaperStatusesRef.current.set(created.id, created.status);
+      }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       setCreateOpen(false);
       setTitle('');
@@ -150,8 +170,12 @@ export function PapersPage() {
       setPromptTemplateOverride(null);
       setSourceFiles([]);
       setAnswerFiles([]);
-      push(`已上传试卷「${created.title}」，正在后台提取高保真 LaTeX…`, 'success');
-      navigate(`/papers/${created.id}`);
+      push(`已上传试卷「${created.title}」，正在后台提取，可留在本页查看进度或继续上传`, 'success', {
+        action: {
+          label: '查看进度',
+          onClick: () => navigate(`/papers/${created.id}`),
+        },
+      });
     },
     onError: (err) => setCreateFormError((err as Error).message),
     onSettled: () => {
@@ -197,6 +221,38 @@ export function PapersPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
+  // 监听试卷提取状态迁移：仅对从 queued/extracting 转为终态的条目弹出通知，避免首屏加载误弹
+  useEffect(() => {
+    const list = papersQuery.data;
+    if (!list) return;
+    const prevMap = prevPaperStatusesRef.current;
+    if (!prevMap) {
+      prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
+      return;
+    }
+    for (const p of list) {
+      const prev = prevMap.get(p.id);
+      if (prev === 'queued' || prev === 'extracting') {
+        if (p.status === 'done') {
+          push(`试卷「${p.title}」提取完成，可立即进入校对`, 'success', {
+            action: {
+              label: '立即校对',
+              onClick: () => navigate(`/papers/${p.id}`),
+            },
+          });
+        } else if (p.status === 'failed') {
+          push(`试卷「${p.title}」提取失败：${p.error || '请查看详情或重试'}`, 'error', {
+            action: {
+              label: '查看详情',
+              onClick: () => navigate(`/papers/${p.id}`),
+            },
+          });
+        }
+      }
+    }
+    prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
+  }, [papersQuery.data, push, navigate]);
+
   const papers = useMemo(
     () => [...(papersQuery.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [papersQuery.data],
@@ -209,7 +265,7 @@ export function PapersPage() {
         <div>
           <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            独立提取整套试卷为高保真 LaTeX 与矢量重绘配图，支持 pgvector 混合语义查重与一键发起阅卷
+            上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
           </p>
         </div>
         <Button variant="primary" onClick={() => setCreateOpen(true)}>
@@ -274,8 +330,8 @@ export function PapersPage() {
           ) : papers.length === 0 ? (
             <EmptyState
               icon={<FileCode2 className="h-7 w-7" />}
-              title="还没有结构化试卷"
-              description="上传一份空白试卷（可选附带参考答案），自动提取全部题目的高保真 LaTeX 与矢量配图，并建立向量检索索引。"
+              title="还没有电子试卷"
+              description="上传空白试卷（可选附参考答案），自动转为可编辑电子题库与清晰矢量配图，供全班反复阅卷与检索。"
               action={
                 <Button variant="primary" onClick={() => setCreateOpen(true)}>
                   <Plus className="h-4 w-4" />
@@ -284,104 +340,119 @@ export function PapersPage() {
               }
             />
           ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-              {papers.map((p) => {
+            <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+              {papers.map((p, index) => {
                 const meta = PAPER_STATUS_META[p.status];
+                const isRunning = p.status === 'queued' || p.status === 'extracting';
                 return (
-                  <Card
-                    key={p.id}
-                    className="group relative flex flex-col justify-between p-5 transition-[border-color,box-shadow] hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25"
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-                          <Link
-                            to={`/papers/${p.id}`}
-                            className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
-                          >
-                            {p.title}
-                          </Link>
-                        </h2>
-                        <Badge tone={meta.tone} pulse={meta.pulse}>
-                          {meta.label}
-                        </Badge>
-                      </div>
-
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
-                        {p.subject && <Badge tone="neutral">{p.subject}</Badge>}
-                        <Badge tone="neutral">{p.sourceFiles.length} 原卷文件</Badge>
-                        {p.pageCount > 0 && <Badge tone="neutral">{p.pageCount} 页</Badge>}
-                        {p.answerFiles.length > 0 && <Badge tone="info">含参考答案</Badge>}
-                      </div>
-
-                      {p.progressText && p.status !== 'done' && (
-                        <p className="mt-2 text-xs text-[var(--verdict-info)]">{p.progressText}</p>
-                      )}
-                      {p.error && (
-                        <p className="mt-2 line-clamp-2 text-xs text-[var(--verdict-wrong)]">{p.error}</p>
-                      )}
-                    </div>
-
-                    <div
-                      className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]"
+                  <StaggerItem key={p.id} index={index} className="flex">
+                    <Card
+                      className={`group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
+                        isRunning ? 'border-[var(--verdict-info-border)]/80' : ''
+                      }`}
                     >
-                      <span className="inline-flex items-center gap-1 font-mono-data">
-                        <Clock className="h-3 w-3" />
-                        {formatDateTime(p.createdAt)}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {p.status === 'done' && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="用此试卷发起阅卷"
-                            className="relative z-10"
-                            onClick={() => navigate(`/batches?paperId=${p.id}`)}
-                          >
-                            <ClipboardCheck className="h-3.5 w-3.5" />
-                            去阅卷
-                          </Button>
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                            <Link
+                              to={`/papers/${p.id}`}
+                              className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
+                            >
+                              {p.title}
+                            </Link>
+                          </h2>
+                          <Badge tone={meta.tone} pulse={meta.pulse}>
+                            {meta.label}
+                          </Badge>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+                          {p.subject && <Badge tone="neutral">{p.subject}</Badge>}
+                          <Badge tone="neutral">{p.sourceFiles.length} 原卷文件</Badge>
+                          {p.pageCount > 0 && <Badge tone="neutral">{p.pageCount} 页</Badge>}
+                          {p.answerFiles.length > 0 && <Badge tone="info">含参考答案</Badge>}
+                        </div>
+
+                        {isRunning && (
+                          <CompactTaskProgress
+                            mode="extract"
+                            status={p.status}
+                            progressText={p.progressText}
+                            pageCount={p.pageCount}
+                            startedAt={resolveTaskStartedAt(p.createdAt, p.updatedAt)}
+                            className="mt-3 rounded-lg border border-[var(--verdict-info-border)]/70 bg-[var(--verdict-info-tint)]/35 px-3 py-2"
+                          />
                         )}
-                        {p.status === 'failed' && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={retryMutation.isPending}
-                            className="relative z-10"
-                            onClick={() => retryMutation.mutate(p.id)}
-                          >
-                            <RotateCw className="h-3.5 w-3.5" />
-                            重试
-                          </Button>
+                        {p.error && (
+                          <p className="mt-2 line-clamp-2 text-xs text-[var(--verdict-wrong)]">{p.error}</p>
                         )}
-                        {!['queued', 'extracting'].includes(p.status) && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="relative z-10 text-[var(--verdict-wrong)]"
-                            aria-label={`删除试卷 ${p.title}`}
-                            onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
-                          校对
-                          <ArrowRight className="h-3 w-3" />
-                        </span>
                       </div>
-                    </div>
-                  </Card>
+
+                      <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
+                        <span className="inline-flex items-center gap-1 font-mono-data">
+                          <Clock className="h-3 w-3" />
+                          {formatDateTime(p.createdAt)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {p.status === 'done' && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="用此试卷发起阅卷"
+                              className="relative z-10"
+                              onClick={() => navigate(`/batches?paperId=${p.id}`)}
+                            >
+                              <ClipboardCheck className="h-3.5 w-3.5" />
+                              去阅卷
+                            </Button>
+                          )}
+                          {p.status === 'failed' && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={retryMutation.isPending}
+                              className="relative z-10"
+                              onClick={() => retryMutation.mutate(p.id)}
+                            >
+                              <RotateCw className="h-3.5 w-3.5" />
+                              重试
+                            </Button>
+                          )}
+                          {!isRunning && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="relative z-10 text-[var(--verdict-wrong)]"
+                              aria-label={`删除试卷 ${p.title}`}
+                              onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 text-xs font-medium ${
+                              isRunning
+                                ? 'text-[var(--verdict-info)] group-hover:text-[var(--brand)]'
+                                : 'text-[var(--ink-secondary)] group-hover:text-[var(--brand)]'
+                            }`}
+                          >
+                            {isRunning ? '查看进度' : '校对'}
+                            <ArrowRight className="h-3 w-3" />
+                          </span>
+                        </div>
+                      </div>
+                    </Card>
+                  </StaggerItem>
                 );
               })}
-            </div>
+            </StaggerList>
           )
         ) : (
           <div className="mx-auto max-w-4xl space-y-4">
             <Card className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[var(--ink-primary)]">
-                  以题搜题 / 知识点查重（pgvector 余弦相似度 + 关键词 RRF 融合）
+                  以题搜题 / 知识点查重（智能语义 + 关键词融合检索）
                 </p>
                 <SegmentedControl
                   aria-label="题库检索模式"

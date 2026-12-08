@@ -30,4 +30,15 @@ describe('弹层定位与动效契约', () => {
     expect(css).toContain(".tiji-pop-in[data-state='instant-open']");
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
   });
+
+  it('进度条流光与分数高亮过渡均在 prefers-reduced-motion 下严格关闭', () => {
+    expect(css).toContain('@keyframes tiji-progress-shimmer');
+    expect(css).toContain('.tiji-progress-shimmer::after');
+    expect(css).toContain('@keyframes tiji-score-flash');
+    const reducedIdx = css.indexOf('@media (prefers-reduced-motion: reduce)');
+    expect(reducedIdx).toBeGreaterThan(0);
+    const reducedBlock = css.slice(reducedIdx);
+    expect(reducedBlock).toContain('.tiji-progress-shimmer::after');
+    expect(reducedBlock).toContain('.tiji-score-flash');
+  });
 });
