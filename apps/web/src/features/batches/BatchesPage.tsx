@@ -788,43 +788,43 @@ export function BatchesPage() {
               </Field>
               <label className="flex items-start gap-2 pt-3 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:pt-4">
                 <Checkbox
-                  aria-label="快速直批 2400px 高清原图直批"
+                  aria-labelledby="quick-panel-high-res-label"
                   checked={quickHighRes}
                   onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
                   className="mt-0.5"
                 />
                 <span>
-                  <span className="font-medium">2400px 高清原图直批</span>
+                  <span id="quick-panel-high-res-label" className="font-medium">高清读图（2400px）</span>
                   <span className="block text-[11px] text-[var(--ink-muted)]">
-                    每窗 4 页精细读图，适合复杂几何与大考卷
+                    每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
                   </span>
                 </span>
               </label>
               <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
                 <Checkbox
-                  aria-label="快速直批独立求解定锚"
+                  aria-labelledby="quick-panel-solve-label"
                   checked={quickSolveBeforeGrade}
                   onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
                   className="mt-0.5"
                 />
                 <span>
-                  <span className="font-medium">先独立求解定锚（Solve-Before-Grade）</span>
+                  <span id="quick-panel-solve-label" className="font-medium">先独立求解，再统一评分</span>
                   <span className="block text-[11px] text-[var(--ink-muted)]">
-                    批改前先忽略学生笔迹独立求解建立标准答案与采分点，降低学生错解误导
+                    无参考答案时生成共享标准与采分点，减少学生错解误导
                   </span>
                 </span>
               </label>
               <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
                 <Checkbox
-                  aria-label="快速直批智能挑刺复核"
+                  aria-labelledby="quick-panel-recheck-label"
                   checked={quickRecheckMode === 'smart'}
                   onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
                   className="mt-0.5"
                 />
                 <span>
-                  <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+                  <span id="quick-panel-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
                   <span className="block text-[11px] text-[var(--ink-muted)]">
-                    解答题、≥6 分高分题与存疑题自动独立复核找茬，有分歧直接提示教师一键裁定
+                    独立复核解答题、≥6 分题与存疑题；有分歧时提示教师一键裁定
                   </span>
                 </span>
               </label>

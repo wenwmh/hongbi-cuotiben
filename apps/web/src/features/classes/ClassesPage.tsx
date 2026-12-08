@@ -7,13 +7,16 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
+  Field,
   Input,
   ModalDialog,
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
 import { Skeleton } from '@/components/ui/controls';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
@@ -25,10 +28,16 @@ export function ClassesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
+  const [createNameError, setCreateNameError] = useState<string>();
+  const [createFormError, setCreateFormError] = useState<string>();
+  const createLock = useSubmitLock();
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [addStudentsOpen, setAddStudentsOpen] = useState(false);
   const [studentsText, setStudentsText] = useState('');
+  const [studentsFieldError, setStudentsFieldError] = useState<string>();
+  const [addStudentsFormError, setAddStudentsFormError] = useState<string>();
+  const addStudentsLock = useSubmitLock();
   const [studentSearch, setStudentSearch] = useState('');
 
   const parsedBatchStudents = useMemo(() => {
@@ -68,36 +77,35 @@ export function ClassesPage() {
   });
 
   const createMutation = useMutation({
-    mutationFn: () => api.createClass({ name: name.trim() }),
+    mutationFn: (trimmedName: string) => api.createClass({ name: trimmedName }),
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ['classes'] });
       setCreateOpen(false);
       setName('');
+      setCreateNameError(undefined);
+      setCreateFormError(undefined);
       setSelectedId(created.id);
       push(`已创建班级「${created.name}」，班级码：${created.code}`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => createLock.release(),
   });
 
   const addStudentsMutation = useMutation({
-    mutationFn: async () => {
-      if (!parsedBatchStudents.valid.length) throw new Error('请输入至少一个合法学生用户名');
-      if (parsedBatchStudents.invalid.length > 0) {
-        throw new Error(
-          `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
-        );
-      }
-      return api.addClassStudents(selectedId!, {
-        students: parsedBatchStudents.valid.map((username) => ({ username })),
-      });
-    },
+    mutationFn: (validUsernames: string[]) =>
+      api.addClassStudents(selectedId!, {
+        students: validUsernames.map((username) => ({ username })),
+      }),
     onSuccess: (added) => {
       void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
       setAddStudentsOpen(false);
       setStudentsText('');
+      setStudentsFieldError(undefined);
+      setAddStudentsFormError(undefined);
       push(`已向班级花名册录入 ${added.length} 名学生`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setAddStudentsFormError((err as Error).message),
+    onSettled: () => addStudentsLock.release(),
   });
 
   const copyCode = async (code: string) => {
@@ -119,7 +127,15 @@ export function ClassesPage() {
       <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)]">
         <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3.5">
           <h1 className="font-display text-base font-semibold">班级管理</h1>
-          <Button size="sm" variant="secondary" onClick={() => setCreateOpen(true)}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setCreateNameError(undefined);
+              setCreateFormError(undefined);
+              setCreateOpen(true);
+            }}
+          >
             <Plus className="h-3.5 w-3.5" />
             新建
           </Button>
@@ -173,7 +189,14 @@ export function ClassesPage() {
               title="选择或新建一个班级"
               description="录入班级花名册后，批量上传答卷可按文件名自动匹配对应学生并导出班级成绩单。"
               action={
-                <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setCreateNameError(undefined);
+                    setCreateFormError(undefined);
+                    setCreateOpen(true);
+                  }}
+                >
                   <Plus className="h-4 w-4" />
                   新建首个班级
                 </Button>
@@ -232,7 +255,15 @@ export function ClassesPage() {
                       />
                     </div>
                   )}
-                  <Button size="sm" variant="secondary" onClick={() => setAddStudentsOpen(true)}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setStudentsFieldError(undefined);
+                      setAddStudentsFormError(undefined);
+                      setAddStudentsOpen(true);
+                    }}
+                  >
                     <UserPlus className="h-3.5 w-3.5" />
                     批量录入学生
                   </Button>
@@ -294,57 +325,152 @@ export function ClassesPage() {
       </div>
 
       {/* 新建班级 */}
-      <ModalDialog open={createOpen} onOpenChange={setCreateOpen} title="新建班级">
+      <ModalDialog
+        open={createOpen}
+        preventClose={createMutation.isPending || createLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (createMutation.isPending || createLock.locked)) return;
+          setCreateOpen(open);
+          if (!open) {
+            setCreateNameError(undefined);
+            setCreateFormError(undefined);
+          }
+        }}
+        title="新建班级"
+        footer={
+          <DialogActionBar error={createFormError}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={createMutation.isPending || createLock.locked}
+              onClick={() => {
+                setCreateOpen(false);
+                setCreateNameError(undefined);
+                setCreateFormError(undefined);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="create-class-form"
+              variant="primary"
+              loading={createMutation.isPending || createLock.locked}
+            >
+              创建班级
+            </Button>
+          </DialogActionBar>
+        }
+      >
         <form
+          id="create-class-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!name.trim()) return;
-            createMutation.mutate();
+            if (createLock.lockedRef.current) return;
+            const trimmed = name.trim();
+            if (!trimmed) {
+              setCreateNameError('请填写班级名称');
+              setCreateFormError(undefined);
+              window.setTimeout(() => document.getElementById('create-class-name')?.focus(), 0);
+              return;
+            }
+            setCreateNameError(undefined);
+            setCreateFormError(undefined);
+            createLock.trigger(() => createMutation.mutate(trimmed));
           }}
           className="space-y-4"
         >
-          <div>
-            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">班级名称 *</label>
+          <Field id="create-class-name" label="班级名称" required error={createNameError}>
             <Input
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (createNameError) setCreateNameError(undefined);
+              }}
               placeholder="例如：八年级 3 班"
               autoFocus
             />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
-              取消
-            </Button>
-            <Button type="submit" variant="primary" disabled={!name.trim()} loading={createMutation.isPending}>
-              创建班级
-            </Button>
-          </div>
+          </Field>
         </form>
       </ModalDialog>
 
       {/* 批量录入花名册学生 */}
       <ModalDialog
         open={addStudentsOpen}
-        onOpenChange={setAddStudentsOpen}
+        preventClose={addStudentsMutation.isPending || addStudentsLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (addStudentsMutation.isPending || addStudentsLock.locked)) return;
+          setAddStudentsOpen(open);
+          if (!open) {
+            setStudentsFieldError(undefined);
+            setAddStudentsFormError(undefined);
+          }
+        }}
         title={`向「${activeClass?.name ?? ''}」录入学生`}
         description="每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），不存在的账号会自动创建并加入班级。"
+        footer={
+          <DialogActionBar error={addStudentsFormError}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={addStudentsMutation.isPending || addStudentsLock.locked}
+              onClick={() => {
+                setAddStudentsOpen(false);
+                setStudentsFieldError(undefined);
+                setAddStudentsFormError(undefined);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="add-class-students-form"
+              variant="primary"
+              loading={addStudentsMutation.isPending || addStudentsLock.locked}
+            >
+              确认录入（{parsedBatchStudents.valid.length} 人）
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="add-class-students-form"
           onSubmit={(e) => {
             e.preventDefault();
-            addStudentsMutation.mutate();
+            if (addStudentsLock.lockedRef.current || !selectedId) return;
+            if (!parsedBatchStudents.valid.length && parsedBatchStudents.invalid.length === 0) {
+              setStudentsFieldError('请输入至少一个合法学生用户名');
+              setAddStudentsFormError(undefined);
+              window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+              return;
+            }
+            if (parsedBatchStudents.invalid.length > 0) {
+              setStudentsFieldError(
+                `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
+              );
+              setAddStudentsFormError(undefined);
+              window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+              return;
+            }
+            setStudentsFieldError(undefined);
+            setAddStudentsFormError(undefined);
+            addStudentsLock.trigger(() => addStudentsMutation.mutate(parsedBatchStudents.valid));
           }}
           className="space-y-3"
         >
-          <Textarea
-            rows={6}
-            value={studentsText}
-            onChange={(e) => setStudentsText(e.target.value)}
-            placeholder={'zhang_san\nli_si\nwang_wu'}
-            className="font-mono-data text-xs"
-            autoFocus
-          />
+          <Field id="add-class-students-text" label="学生用户名列表" required error={studentsFieldError}>
+            <Textarea
+              rows={6}
+              value={studentsText}
+              onChange={(e) => {
+                setStudentsText(e.target.value);
+                if (studentsFieldError) setStudentsFieldError(undefined);
+              }}
+              placeholder={'zhang_san\nli_si\nwang_wu'}
+              className="font-mono-data text-xs"
+              autoFocus
+            />
+          </Field>
           {studentsText.trim() && (
             <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] space-y-1">
               <div className="flex flex-wrap items-center gap-3 font-mono-data">
@@ -368,19 +494,6 @@ export function ClassesPage() {
               )}
             </div>
           )}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setAddStudentsOpen(false)}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={parsedBatchStudents.valid.length === 0 || parsedBatchStudents.invalid.length > 0}
-              loading={addStudentsMutation.isPending}
-            >
-              确认录入（{parsedBatchStudents.valid.length} 人）
-            </Button>
-          </div>
         </form>
       </ModalDialog>
     </div>

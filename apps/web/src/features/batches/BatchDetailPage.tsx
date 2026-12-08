@@ -68,6 +68,7 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
   Field,
   Input,
@@ -76,6 +77,7 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Checkbox } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -191,6 +193,10 @@ export function BatchDetailPage() {
   const [expandedStatKey, setExpandedStatKey] = useState<string | null>(null);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
+  const [linkPaperFieldError, setLinkPaperFieldError] = useState<string>();
+  const [linkPaperFormError, setLinkPaperFormError] = useState<string>();
+  const linkPaperLock = useSubmitLock();
+  const uploadLock = useSubmitLock();
 
   // 批改策略（模板 / 高清 / 补充口径）轻量编辑弹窗（显式绑定打开时锁定的 strategyBatchId）
   const [strategyOpen, setStrategyOpen] = useState(false);
@@ -201,6 +207,8 @@ export function BatchDetailPage() {
   const [strategySolveBeforeGrade, setStrategySolveBeforeGrade] = useState(false);
   const [strategyRecheckMode, setStrategyRecheckMode] = useState<'off' | 'smart'>('off');
   const [strategyInstructions, setStrategyInstructions] = useState('');
+  const [strategyFormError, setStrategyFormError] = useState<string>();
+  const strategyLock = useSubmitLock();
 
   // PR #3C: 批次共享草稿标准编辑器（Solve-Before-Grade）与同题少样本尺度校准弹窗
   interface DraftRubricRow {
@@ -222,10 +230,16 @@ export function BatchDetailPage() {
   const [draftEditorOpen, setDraftEditorOpen] = useState(false);
   const [draftEditorBaseUpdatedAt, setDraftEditorBaseUpdatedAt] = useState<string | null>(null);
   const [draftQuestions, setDraftQuestions] = useState<DraftQuestionRow[]>([]);
+  const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
+  const [draftEditorFormError, setDraftEditorFormError] = useState<string>();
+  const draftSaveLock = useSubmitLock();
   const [calibrateTarget, setCalibrateTarget] = useState<BatchQuestionStat | null>(null);
   const [calibrateExampleIds, setCalibrateExampleIds] = useState<string[]>([]);
   const [calibrateInstructions, setCalibrateInstructions] = useState('');
   const [calibrateIncludeOverridden, setCalibrateIncludeOverridden] = useState(false);
+  const [calibrateFieldError, setCalibrateFieldError] = useState<string>();
+  const [calibrateFormError, setCalibrateFormError] = useState<string>();
+  const calibrateLock = useSubmitLock();
   const activeBatchIdRef = useRef<string | undefined>(batchId);
   activeBatchIdRef.current = batchId;
 
@@ -239,18 +253,30 @@ export function BatchDetailPage() {
     setStrategySolveBeforeGrade(false);
     setStrategyRecheckMode('off');
     setStrategyInstructions('');
+    setStrategyFormError(undefined);
+    setLinkPaperOpen(false);
+    setLinkPaperFieldError(undefined);
+    setLinkPaperFormError(undefined);
     setDraftEditorOpen(false);
     setDraftEditorBaseUpdatedAt(null);
     setDraftQuestions([]);
+    setDraftFieldErrors({});
+    setDraftEditorFormError(undefined);
     setCalibrateTarget(null);
     setCalibrateExampleIds([]);
     setCalibrateInstructions('');
     setCalibrateIncludeOverridden(false);
+    setCalibrateFieldError(undefined);
+    setCalibrateFormError(undefined);
   }, [batchId]);
 
   // 删除确认弹窗
   const [deleteSubTarget, setDeleteSubTarget] = useState<{ id: string; label: string } | null>(null);
+  const [deleteSubError, setDeleteSubError] = useState<string>();
+  const deleteSubLock = useSubmitLock();
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
+  const [deleteBatchError, setDeleteBatchError] = useState<string>();
+  const deleteBatchLock = useSubmitLock();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [reportDismissed, setReportDismissed] = useState(false);
@@ -759,6 +785,7 @@ export function BatchDetailPage() {
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
   const executeUploads = async () => {
     if (!batchId || uploading || uploadingRef.current || !pendingDrafts.length || hasUnresolvedRow) return;
+    if (!uploadLock.acquire()) return;
     uploadingRef.current = true;
     const queue = [...pendingDrafts];
     const submittedSourceIds = new Set(queue.flatMap((d) => d.entries.map((e) => e.sourceId)));
@@ -800,6 +827,7 @@ export function BatchDetailPage() {
       }
     } finally {
       uploadingRef.current = false;
+      uploadLock.release();
       setUploading(false);
       setUploadStatusText(null);
       setPendingDrafts([]);
@@ -852,21 +880,25 @@ export function BatchDetailPage() {
     mutationFn: (subId: string) => api.deleteSubmission(subId),
     onSuccess: () => {
       setDeleteSubTarget(null);
+      setDeleteSubError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       push('答卷已删除', 'info');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setDeleteSubError((err as Error).message),
+    onSettled: () => deleteSubLock.release(),
   });
 
   const deleteBatchMutation = useMutation({
     mutationFn: () => api.deleteBatch(batchId!),
     onSuccess: () => {
+      setDeleteBatchError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       push('阅卷任务已删除', 'info');
       navigate('/batches', { replace: true });
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setDeleteBatchError((err as Error).message),
+    onSettled: () => deleteBatchLock.release(),
   });
 
   const publishMutation = useMutation({
@@ -951,13 +983,16 @@ export function BatchDetailPage() {
     mutationFn: () => api.linkBatchPaper(batchId!, linkPaperId),
     onSuccess: (res) => {
       setLinkPaperOpen(false);
+      setLinkPaperFieldError(undefined);
+      setLinkPaperFormError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['submission'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(`已按题号回绑试卷，成功关联 ${res.matched} 条题次结果与对应错题`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setLinkPaperFormError((err as Error).message),
+    onSettled: () => linkPaperLock.release(),
   });
 
   const updateStrategyMutation = useMutation({
@@ -983,12 +1018,14 @@ export function BatchDetailPage() {
         strategyBatchIdRef.current = null;
         setStrategyOpen(false);
         setStrategyBatchId(null);
+        setStrategyFormError(undefined);
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       push('批改策略已保存，重新批改或单题重批将立即采用新策略', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setStrategyFormError((err as Error).message),
+    onSettled: () => strategyLock.release(),
   });
 
   const solveAnchorMutation = useMutation({
@@ -1015,82 +1052,157 @@ export function BatchDetailPage() {
       if (activeBatchIdRef.current === vars.targetBatchId) {
         setDraftEditorOpen(false);
         setDraftEditorBaseUpdatedAt(null);
+        setDraftFieldErrors({});
+        setDraftEditorFormError(undefined);
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       push('批次共享草稿标准已保存，后续批改与重批将立即采用', 'success');
     },
     onError: (err, vars) => {
-      push((err as Error).message, 'error');
+      setDraftEditorFormError((err as Error).message);
       if ((err as { status?: number }).status === 409) {
         void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       }
     },
+    onSettled: () => draftSaveLock.release(),
   });
 
+  const clearDraftFieldError = (key: string) => {
+    setDraftFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const handleSaveDraftStandard = () => {
-    if (!batch) return;
+    if (!batch || draftSaveLock.lockedRef.current) return;
     if (draftQuestions.length === 0) {
-      push('草稿标准至少包含 1 道题目', 'error');
+      setDraftFieldErrors({});
+      setDraftEditorFormError('草稿标准至少包含 1 道题目');
       return;
     }
-    try {
-      const seenNos = new Set<string>();
-      const normalized: DraftStandardQuestion[] = draftQuestions.map((q, idx) => {
-        const no = q.no.trim();
-        if (!no) throw new Error(`第 ${idx + 1} 项题号不能为空`);
-        const normNo = normalizeQuestionNo(no);
-        if (seenNos.has(normNo)) throw new Error(`草稿标准中存在重复题号「${no}」`);
-        seenNos.add(normNo);
-        const rawMax = q.maxScoreText.trim();
-        if (rawMax === '') throw new Error(`第 ${no} 题满分不能为空（不计分请明确填 0）`);
-        const maxScore = Number(rawMax);
-        if (!Number.isFinite(maxScore) || maxScore < 0) throw new Error(`第 ${no} 题满分必须为非负数字`);
 
-        const activeRubric: Array<{ id?: string; step: string; points: number; rule: string }> = [];
-        q.rubric.forEach((r, rIdx) => {
-          const step = r.step.trim();
-          const rule = r.rule.trim();
-          const rawPts = r.pointsText.trim();
-          if (!step && !rule && rawPts === '') return;
-          if (!step) throw new Error(`第 ${no} 题第 ${rIdx + 1} 条采分点描述不能为空`);
-          if (rawPts === '') throw new Error(`第 ${no} 题采分点「${step}」的分值不能为空（不计分请明确填 0）`);
-          const pts = Number(rawPts);
+    const errors: Record<string, string> = {};
+    let firstInvalidId: string | null = null;
+    const recordError = (key: string, elId: string, msg: string) => {
+      if (!errors[key]) errors[key] = msg;
+      if (!firstInvalidId) firstInvalidId = elId;
+    };
+
+    const seenNos = new Set<string>();
+    const normalized: DraftStandardQuestion[] = [];
+
+    draftQuestions.forEach((q, idx) => {
+      const no = q.no.trim();
+      const noKey = `${q.localKey}:no`;
+      const noElId = `draft-q-${q.localKey}-no`;
+      if (!no) {
+        recordError(noKey, noElId, `第 ${idx + 1} 项题号不能为空`);
+      } else {
+        const normNo = normalizeQuestionNo(no);
+        if (seenNos.has(normNo)) {
+          recordError(noKey, noElId, `草稿标准中存在重复题号「${no}」`);
+        } else {
+          seenNos.add(normNo);
+        }
+      }
+
+      const displayNo = no || String(idx + 1);
+      const maxKey = `${q.localKey}:maxScore`;
+      const maxElId = `draft-q-${q.localKey}-maxScore`;
+      const rawMax = q.maxScoreText.trim();
+      let maxScore = 0;
+      if (rawMax === '') {
+        recordError(maxKey, maxElId, `第 ${displayNo} 题满分不能为空（不计分请明确填 0）`);
+      } else {
+        maxScore = Number(rawMax);
+        if (!Number.isFinite(maxScore) || maxScore < 0) {
+          recordError(maxKey, maxElId, `第 ${displayNo} 题满分必须为非负数字`);
+        }
+      }
+
+      const activeRubric: Array<{ id?: string; step: string; points: number; rule: string }> = [];
+      q.rubric.forEach((r, rIdx) => {
+        const step = r.step.trim();
+        const rule = r.rule.trim();
+        const rawPts = r.pointsText.trim();
+        if (!step && !rule && rawPts === '') return;
+
+        const stepKey = `${q.localKey}:rubric:${rIdx}:step`;
+        const stepElId = `draft-q-${q.localKey}-r-${rIdx}-step`;
+        const ptsKey = `${q.localKey}:rubric:${rIdx}:points`;
+        const ptsElId = `draft-q-${q.localKey}-r-${rIdx}-points`;
+
+        let rowValid = true;
+        if (!step) {
+          recordError(stepKey, stepElId, `第 ${displayNo} 题第 ${rIdx + 1} 条采分点描述不能为空`);
+          rowValid = false;
+        }
+        let pts = 0;
+        if (rawPts === '') {
+          recordError(
+            ptsKey,
+            ptsElId,
+            `第 ${displayNo} 题采分点「${step || `第 ${rIdx + 1} 条`}」的分值不能为空（不计分请明确填 0）`,
+          );
+          rowValid = false;
+        } else {
+          pts = Number(rawPts);
           if (!Number.isFinite(pts) || pts < 0) {
-            throw new Error(`第 ${no} 题采分点「${step}」分值必须为非负数字`);
+            recordError(
+              ptsKey,
+              ptsElId,
+              `第 ${displayNo} 题采分点「${step || `第 ${rIdx + 1} 条`}」分值必须为非负数字`,
+            );
+            rowValid = false;
           }
+        }
+        if (rowValid) {
           activeRubric.push({
             id: r.id,
             step,
             points: Math.round(pts * 100) / 100,
             rule,
           });
-        });
-        const allocatedIds = allocateUniqueIds(activeRubric.map((r) => r.id));
-        const rubric = activeRubric.map((r, i) => ({
-          id: allocatedIds[i],
-          step: r.step,
-          points: r.points,
-          rule: r.rule,
-        }));
-        return {
-          no,
-          kind: q.kind,
-          maxScore: Math.round(maxScore * 100) / 100,
-          stemLatex: q.stemLatex.trim(),
-          answerLatex: q.answerLatex.trim(),
-          analysisLatex: q.analysisLatex.trim(),
-          rubric,
-        };
+        }
       });
+
+      const allocatedIds = allocateUniqueIds(activeRubric.map((r) => r.id));
+      const rubric = activeRubric.map((r, i) => ({
+        id: allocatedIds[i],
+        step: r.step,
+        points: r.points,
+        rule: r.rule,
+      }));
+      normalized.push({
+        no,
+        kind: q.kind,
+        maxScore: Math.round(maxScore * 100) / 100,
+        stemLatex: q.stemLatex.trim(),
+        answerLatex: q.answerLatex.trim(),
+        analysisLatex: q.analysisLatex.trim(),
+        rubric,
+      });
+    });
+
+    setDraftFieldErrors(errors);
+    setDraftEditorFormError(undefined);
+    if (firstInvalidId) {
+      const targetId = firstInvalidId;
+      window.setTimeout(() => document.getElementById(targetId)?.focus(), 0);
+      return;
+    }
+
+    draftSaveLock.trigger(() => {
       saveDraftStandardMutation.mutate({
         targetBatchId: batch.id,
         questions: normalized,
         expectedUpdatedAt: draftEditorBaseUpdatedAt,
       });
-    } catch (err) {
-      push((err as Error).message, 'error');
-    }
+    });
   };
 
   const promoteDraftPaperMutation = useMutation({
@@ -1128,6 +1240,8 @@ export function BatchDetailPage() {
         setCalibrateExampleIds([]);
         setCalibrateInstructions('');
         setCalibrateIncludeOverridden(false);
+        setCalibrateFieldError(undefined);
+        setCalibrateFormError(undefined);
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
@@ -1141,13 +1255,16 @@ export function BatchDetailPage() {
         );
       }
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCalibrateFormError((err as Error).message),
+    onSettled: () => calibrateLock.release(),
   });
 
   const openDraftEditor = () => {
     if (!batch) return;
     const src = batch.draftStandard?.questions ?? [];
     setDraftEditorBaseUpdatedAt(batch.draftStandard?.updatedAt ?? null);
+    setDraftFieldErrors({});
+    setDraftEditorFormError(undefined);
     setDraftQuestions(
       src.length > 0
         ? src.map((q, idx) => ({
@@ -1190,6 +1307,8 @@ export function BatchDetailPage() {
     setCalibrateExampleIds(eligibleIds);
     setCalibrateInstructions('');
     setCalibrateIncludeOverridden(false);
+    setCalibrateFieldError(undefined);
+    setCalibrateFormError(undefined);
   };
 
   const handleExport = async (kind: 'csv' | 'zip', mode: ExportPdfMode = 'compact') => {
@@ -1322,6 +1441,7 @@ export function BatchDetailPage() {
               setStrategySolveBeforeGrade(Boolean(batch.solveBeforeGrade));
               setStrategyRecheckMode(batch.recheckMode === 'smart' ? 'smart' : 'off');
               setStrategyInstructions(batch.instructions ?? '');
+              setStrategyFormError(undefined);
               setStrategyOpen(true);
             }}
           >
@@ -1333,6 +1453,8 @@ export function BatchDetailPage() {
             variant="secondary"
             onClick={() => {
               setLinkPaperId(batch.paperId ?? '');
+              setLinkPaperFieldError(undefined);
+              setLinkPaperFormError(undefined);
               setLinkPaperOpen(true);
             }}
           >
@@ -2162,7 +2284,9 @@ export function BatchDetailPage() {
       {/* 批量上传前「文件 → 学生」严格核对弹窗 */}
       <ModalDialog
         open={confirmOpen}
+        preventClose={uploading || uploadLock.locked}
         onOpenChange={(open) => {
+          if (!open && (uploading || uploadLock.locked)) return;
           if (!open) setPendingDrafts([]);
           setConfirmOpen(open);
         }}
@@ -2173,6 +2297,28 @@ export function BatchDetailPage() {
             : '确认答卷名称后将直接上传并自动启动整卷批改。'
         }
         widthClass="max-w-3xl"
+        footer={
+          <DialogActionBar>
+            <Button
+              variant="secondary"
+              disabled={uploading || uploadLock.locked}
+              onClick={() => {
+                setPendingDrafts([]);
+                setConfirmOpen(false);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="brand"
+              loading={uploading || uploadLock.locked}
+              disabled={!pendingDrafts.length || hasUnresolvedRow}
+              onClick={() => void executeUploads()}
+            >
+              确认上传并自动批改（{pendingDrafts.length} 份）
+            </Button>
+          </DialogActionBar>
+        }
       >
         <div className="space-y-3">
           {pendingDrafts.reduce((sum, d) => sum + d.entries.length, 0) > 1 && (
@@ -2233,7 +2379,7 @@ export function BatchDetailPage() {
             </div>
           )}
 
-          <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-[var(--border-default)]">
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
                 <tr>
@@ -2386,80 +2532,72 @@ export function BatchDetailPage() {
               </tbody>
             </table>
           </div>
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setPendingDrafts([]);
-                setConfirmOpen(false);
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              variant="brand"
-              disabled={!pendingDrafts.length || hasUnresolvedRow}
-              onClick={() => void executeUploads()}
-            >
-              确认上传并自动批改（{pendingDrafts.length} 份）
-            </Button>
-          </div>
         </div>
       </ModalDialog>
 
       {/* 批改策略轻量编辑弹窗 */}
       <ModalDialog
         open={strategyOpen}
-        preventClose={updateStrategyMutation.isPending}
+        preventClose={updateStrategyMutation.isPending || strategyLock.locked}
         onOpenChange={(open) => {
-          if (!open && updateStrategyMutation.isPending) return;
+          if (!open && (updateStrategyMutation.isPending || strategyLock.locked)) return;
           setStrategyOpen(open);
           if (!open) {
             strategyBatchIdRef.current = null;
             setStrategyBatchId(null);
+            setStrategyFormError(undefined);
           }
         }}
         title="调整本批批改策略"
-        description="修改本批次的批改口径模板、2400px 高清原图直批与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
+        description="修改本批次的批改口径模板、高清读图（2400px）与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
         widthClass="max-w-xl"
         footer={
-          <>
+          <DialogActionBar error={strategyFormError}>
             <Button
               variant="secondary"
-              disabled={updateStrategyMutation.isPending}
+              disabled={updateStrategyMutation.isPending || strategyLock.locked}
               onClick={() => {
                 strategyBatchIdRef.current = null;
                 setStrategyOpen(false);
                 setStrategyBatchId(null);
+                setStrategyFormError(undefined);
               }}
             >
               取消
             </Button>
             <Button
+              type="submit"
+              form="batch-strategy-form"
               variant="primary"
               disabled={!strategyBatchId}
-              loading={updateStrategyMutation.isPending}
-              onClick={() => {
-                if (!strategyBatchId) return;
-                const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
-                const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
-                updateStrategyMutation.mutate({
-                  targetBatchId: strategyBatchId,
-                  promptTemplateId: strategyTemplateId || null,
-                  highRes: strategyHighRes,
-                  ...(solveChanged ? { solveBeforeGrade: strategySolveBeforeGrade } : {}),
-                  ...(recheckChanged ? { recheckMode: strategyRecheckMode } : {}),
-                  instructions: strategyInstructions.trim(),
-                });
-              }}
+              loading={updateStrategyMutation.isPending || strategyLock.locked}
             >
               保存批改策略
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-4">
+        <form
+          id="batch-strategy-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!strategyBatchId || strategyLock.lockedRef.current) return;
+            setStrategyFormError(undefined);
+            const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
+            const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
+            strategyLock.trigger(() => {
+              updateStrategyMutation.mutate({
+                targetBatchId: strategyBatchId,
+                promptTemplateId: strategyTemplateId || null,
+                highRes: strategyHighRes,
+                ...(solveChanged ? { solveBeforeGrade: strategySolveBeforeGrade } : {}),
+                ...(recheckChanged ? { recheckMode: strategyRecheckMode } : {}),
+                instructions: strategyInstructions.trim(),
+              });
+            });
+          }}
+          className="space-y-4"
+        >
           <Field label="批改口径模板">
             <Select
               aria-label="批改口径模板"
@@ -2479,30 +2617,30 @@ export function BatchDetailPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="2400px 高清原图直批"
+              aria-labelledby="strategy-high-res-label"
               checked={strategyHighRes}
               onCheckedChange={(v) => setStrategyHighRes(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">2400px 高清原图直批</span>
+              <span id="strategy-high-res-label" className="font-medium">高清读图（2400px）</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                整卷批改直接读取 2400px 高清原图，按每窗 4 页紧凑滑窗精审
+                每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
               </span>
             </span>
           </label>
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="先独立求解定锚（Solve-Before-Grade）"
+              aria-labelledby="strategy-solve-label"
               checked={strategySolveBeforeGrade}
               onCheckedChange={(v) => setStrategySolveBeforeGrade(Boolean(v))}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">无参考答案时先独立求解定锚（Solve-Before-Grade）</span>
+              <span id="strategy-solve-label" className="font-medium">先独立求解，再统一评分</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                无正式试卷与参考答案时，首卷自动独立求解建立共享标准与采分点，全班复用统一尺度
+                无参考答案时，首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
               </span>
               {(Boolean(batch.paper) ||
                 Boolean(batch.referenceText.trim()) ||
@@ -2516,15 +2654,15 @@ export function BatchDetailPage() {
 
           <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
             <Checkbox
-              aria-label="开启智能挑刺复核（Adversarial Re-Check）"
+              aria-labelledby="strategy-recheck-label"
               checked={strategyRecheckMode === 'smart'}
               onCheckedChange={(v) => setStrategyRecheckMode(v ? 'smart' : 'off')}
               className="mt-0.5"
             />
             <span>
-              <span className="font-medium">开启智能挑刺复核（Adversarial Re-Check）</span>
+              <span id="strategy-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                整卷批改完成后，自动对解答题、≥6 分高分题与存疑题发起干净上下文独立挑刺
+                独立复核解答题、≥6 分题与存疑题；有分歧时提示教师一键裁定
               </span>
             </span>
           </label>
@@ -2541,17 +2679,65 @@ export function BatchDetailPage() {
               className="text-xs"
             />
           </Field>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* 事后一键回绑结构化试卷 */}
       <ModalDialog
         open={linkPaperOpen}
-        onOpenChange={setLinkPaperOpen}
+        preventClose={linkPaperMutation.isPending || linkPaperLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (linkPaperMutation.isPending || linkPaperLock.locked)) return;
+          setLinkPaperOpen(open);
+          if (!open) {
+            setLinkPaperFieldError(undefined);
+            setLinkPaperFormError(undefined);
+          }
+        }}
         title="关联 / 回绑结构化试卷"
         description="选择一份已完成 LaTeX 提取的试卷，系统将按题号自动为本批次所有答卷结果与错题绑定高保真原题和矢量配图。"
+        footer={
+          <DialogActionBar error={linkPaperFormError}>
+            <Button
+              variant="secondary"
+              disabled={linkPaperMutation.isPending || linkPaperLock.locked}
+              onClick={() => {
+                setLinkPaperOpen(false);
+                setLinkPaperFieldError(undefined);
+                setLinkPaperFormError(undefined);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="batch-link-paper-form"
+              variant="primary"
+              disabled={papersQuery.isLoading || linkablePapers.length === 0}
+              loading={linkPaperMutation.isPending || linkPaperLock.locked}
+            >
+              一键按题号回绑
+            </Button>
+          </DialogActionBar>
+        }
       >
-        <div className="space-y-4">
+        <form
+          id="batch-link-paper-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (linkPaperLock.lockedRef.current) return;
+            if (!linkPaperId) {
+              setLinkPaperFieldError('请选择要绑定的结构化试卷');
+              setLinkPaperFormError(undefined);
+              window.setTimeout(() => document.getElementById('batch-link-paper-select')?.focus(), 0);
+              return;
+            }
+            setLinkPaperFieldError(undefined);
+            setLinkPaperFormError(undefined);
+            linkPaperLock.trigger(() => linkPaperMutation.mutate());
+          }}
+          className="space-y-4"
+        >
           {papersQuery.isLoading ? (
             <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
               <Spinner />
@@ -2562,299 +2748,366 @@ export function BatchDetailPage() {
               当前没有可绑定的已完成试卷。请先前往「试卷与题库」上传空白试卷并完成提取。
             </p>
           ) : (
-            <Select aria-label="选择要绑定的结构化试卷" value={linkPaperId} onChange={(e) => setLinkPaperId(e.target.value)}>
-              <option value="">请选择要绑定的试卷…</option>
-              {linkablePapers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                  {p.subject ? ` · ${p.subject}` : ''}
-                </option>
-              ))}
-            </Select>
+            <Field id="batch-link-paper-select" label="选择要绑定的结构化试卷" required error={linkPaperFieldError}>
+              <Select
+                aria-label="选择要绑定的结构化试卷"
+                value={linkPaperId}
+                onChange={(e) => {
+                  setLinkPaperId(e.target.value);
+                  if (linkPaperFieldError) setLinkPaperFieldError(undefined);
+                }}
+              >
+                <option value="">请选择要绑定的试卷…</option>
+                {linkablePapers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                    {p.subject ? ` · ${p.subject}` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
           )}
           {meQuery.data?.role === 'admin' && batch.ownerId !== meQuery.data.id && (
             <p className="text-[11px] text-[var(--ink-muted)]">仅显示与该批次归属同一教师的试卷。</p>
           )}
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setLinkPaperOpen(false)}>
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!linkPaperId}
-              loading={linkPaperMutation.isPending}
-              onClick={() => linkPaperMutation.mutate()}
-            >
-              一键按题号回绑
-            </Button>
-          </div>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* PR #3C：批次共享草稿标准编辑弹窗 */}
       <ModalDialog
         open={draftEditorOpen}
+        preventClose={saveDraftStandardMutation.isPending || draftSaveLock.locked}
         onOpenChange={(open) => {
+          if (!open && (saveDraftStandardMutation.isPending || draftSaveLock.locked)) return;
           setDraftEditorOpen(open);
-          if (!open) setDraftEditorBaseUpdatedAt(null);
+          if (!open) {
+            setDraftEditorBaseUpdatedAt(null);
+            setDraftFieldErrors({});
+            setDraftEditorFormError(undefined);
+          }
         }}
         title="查看与编辑批次共享草稿标准"
         description="修改后的标准答案、满分与采分点将立即用于本批后续批改与单题重批，也可随时一键固化为正式试卷。"
         widthClass="max-w-3xl"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setDraftEditorOpen(false)}>
+          <DialogActionBar error={draftEditorFormError}>
+            <Button
+              variant="secondary"
+              disabled={saveDraftStandardMutation.isPending || draftSaveLock.locked}
+              onClick={() => {
+                setDraftEditorOpen(false);
+                setDraftEditorBaseUpdatedAt(null);
+                setDraftFieldErrors({});
+                setDraftEditorFormError(undefined);
+              }}
+            >
               取消
             </Button>
             <Button
+              type="submit"
+              form="batch-draft-standard-form"
               variant="primary"
-              loading={saveDraftStandardMutation.isPending}
-              onClick={handleSaveDraftStandard}
+              loading={saveDraftStandardMutation.isPending || draftSaveLock.locked}
             >
               保存草稿标准
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1">
-          {draftQuestions.map((q, qIdx) => (
-            <div
-              key={q.localKey}
-              className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  aria-label={`草稿题 ${qIdx + 1} 题号`}
-                  value={q.no}
-                  onChange={(e) =>
-                    setDraftQuestions((prev) =>
-                      prev.map((item, i) => (i === qIdx ? { ...item, no: e.target.value } : item)),
-                    )
-                  }
-                  placeholder="题号"
-                  className="h-7 w-24 font-mono-data text-xs"
-                />
-                <div className="w-28">
-                  <Select
-                    aria-label={`草稿题 ${qIdx + 1} 题型`}
-                    size="sm"
-                    value={q.kind}
-                    onChange={(e) =>
-                      setDraftQuestions((prev) =>
-                        prev.map((item, i) =>
-                          i === qIdx ? { ...item, kind: e.target.value as PaperQuestion['kind'] } : item,
-                        ),
-                      )
-                    }
-                  >
-                    {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(
-                      ([k, lbl]) => (
-                        <option key={k} value={k}>
-                          {lbl}
-                        </option>
-                      ),
-                    )}
-                  </Select>
-                </div>
-                <div className="flex items-center gap-1">
+        <form
+          id="batch-draft-standard-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveDraftStandard();
+          }}
+          className="space-y-3"
+        >
+          {draftQuestions.map((q, qIdx) => {
+            const noKey = `${q.localKey}:no`;
+            const maxKey = `${q.localKey}:maxScore`;
+            const noErr = draftFieldErrors[noKey];
+            const maxErr = draftFieldErrors[maxKey];
+            const rubricRowErrors = q.rubric
+              .map((_, rIdx) => [
+                draftFieldErrors[`${q.localKey}:rubric:${rIdx}:step`],
+                draftFieldErrors[`${q.localKey}:rubric:${rIdx}:points`],
+              ])
+              .flat()
+              .filter((m): m is string => Boolean(m));
+            return (
+              <div
+                key={q.localKey}
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-2">
                   <Input
-                    aria-label={`草稿题 ${qIdx + 1} 满分`}
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    value={q.maxScoreText}
+                    id={`draft-q-${q.localKey}-no`}
+                    aria-label={`草稿题 ${qIdx + 1} 题号`}
+                    aria-invalid={Boolean(noErr) || undefined}
+                    value={q.no}
+                    onChange={(e) => {
+                      setDraftQuestions((prev) =>
+                        prev.map((item, i) => (i === qIdx ? { ...item, no: e.target.value } : item)),
+                      );
+                      clearDraftFieldError(noKey);
+                    }}
+                    placeholder="题号"
+                    className="h-7 w-24 font-mono-data text-xs"
+                  />
+                  <div className="w-28">
+                    <Select
+                      aria-label={`草稿题 ${qIdx + 1} 题型`}
+                      size="sm"
+                      value={q.kind}
+                      onChange={(e) =>
+                        setDraftQuestions((prev) =>
+                          prev.map((item, i) =>
+                            i === qIdx ? { ...item, kind: e.target.value as PaperQuestion['kind'] } : item,
+                          ),
+                        )
+                      }
+                    >
+                      {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(
+                        ([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ),
+                      )}
+                    </Select>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Input
+                      id={`draft-q-${q.localKey}-maxScore`}
+                      aria-label={`草稿题 ${qIdx + 1} 满分`}
+                      aria-invalid={Boolean(maxErr) || undefined}
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={q.maxScoreText}
+                      onChange={(e) => {
+                        setDraftQuestions((prev) =>
+                          prev.map((item, i) =>
+                            i === qIdx ? { ...item, maxScoreText: e.target.value } : item,
+                          ),
+                        );
+                        clearDraftFieldError(maxKey);
+                      }}
+                      className="h-7 w-20 text-right font-mono-data text-xs"
+                    />
+                    <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                  </div>
+                  <div className="ml-auto flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() =>
+                        setDraftQuestions((prev) =>
+                          prev.map((item, i) => {
+                            if (i !== qIdx) return item;
+                            const used = new Set(item.rubric.map((rr) => rr.id));
+                            let seq = item.rubric.length + 1;
+                            let nextId = `r-${seq}`;
+                            while (used.has(nextId)) {
+                              seq += 1;
+                              nextId = `r-${seq}`;
+                            }
+                            return {
+                              ...item,
+                              rubric: [
+                                ...item.rubric,
+                                {
+                                  id: nextId,
+                                  step: '',
+                                  pointsText: '2',
+                                  rule: '',
+                                },
+                              ],
+                            };
+                          }),
+                        )
+                      }
+                    >
+                      <Plus className="h-3 w-3" />
+                      采分点
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`删除草稿题 ${qIdx + 1}`}
+                      disabled={draftQuestions.length <= 1}
+                      onClick={() =>
+                        setDraftQuestions((prev) => prev.filter((_, i) => i !== qIdx))
+                      }
+                      className="h-7 px-1.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                {(noErr || maxErr) && (
+                  <div className="space-y-0.5">
+                    {noErr && (
+                      <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                        {noErr}
+                      </p>
+                    )}
+                    {maxErr && (
+                      <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                        {maxErr}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <Textarea
+                    aria-label={`草稿题 ${qIdx + 1} 题干`}
+                    rows={2}
+                    value={q.stemLatex}
                     onChange={(e) =>
                       setDraftQuestions((prev) =>
                         prev.map((item, i) =>
-                          i === qIdx ? { ...item, maxScoreText: e.target.value } : item,
+                          i === qIdx ? { ...item, stemLatex: e.target.value } : item,
                         ),
                       )
                     }
-                    className="h-7 w-20 text-right font-mono-data text-xs"
+                    placeholder="题干 LaTeX（可选）"
+                    className="bg-white text-xs"
                   />
-                  <span className="text-[11px] text-[var(--ink-muted)]">分</span>
-                </div>
-                <div className="ml-auto flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-[11px]"
-                    onClick={() =>
+                  <Textarea
+                    aria-label={`草稿题 ${qIdx + 1} 标准答案`}
+                    rows={2}
+                    value={q.answerLatex}
+                    onChange={(e) =>
                       setDraftQuestions((prev) =>
-                        prev.map((item, i) => {
-                          if (i !== qIdx) return item;
-                          const used = new Set(item.rubric.map((rr) => rr.id));
-                          let seq = item.rubric.length + 1;
-                          let nextId = `r-${seq}`;
-                          while (used.has(nextId)) {
-                            seq += 1;
-                            nextId = `r-${seq}`;
-                          }
-                          return {
-                            ...item,
-                            rubric: [
-                              ...item.rubric,
-                              {
-                                id: nextId,
-                                step: '',
-                                pointsText: '2',
-                                rule: '',
-                              },
-                            ],
-                          };
-                        }),
+                        prev.map((item, i) =>
+                          i === qIdx ? { ...item, answerLatex: e.target.value } : item,
+                        ),
                       )
                     }
-                  >
-                    <Plus className="h-3 w-3" />
-                    采分点
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`删除草稿题 ${qIdx + 1}`}
-                    disabled={draftQuestions.length <= 1}
-                    onClick={() =>
-                      setDraftQuestions((prev) => prev.filter((_, i) => i !== qIdx))
-                    }
-                    className="h-7 px-1.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                    placeholder="标准答案 LaTeX"
+                    className="bg-white text-xs"
+                  />
                 </div>
-              </div>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                 <Textarea
-                  aria-label={`草稿题 ${qIdx + 1} 题干`}
+                  aria-label={`草稿题 ${qIdx + 1} 解析`}
                   rows={2}
-                  value={q.stemLatex}
+                  value={q.analysisLatex}
                   onChange={(e) =>
                     setDraftQuestions((prev) =>
                       prev.map((item, i) =>
-                        i === qIdx ? { ...item, stemLatex: e.target.value } : item,
+                        i === qIdx ? { ...item, analysisLatex: e.target.value } : item,
                       ),
                     )
                   }
-                  placeholder="题干 LaTeX（可选）"
+                  placeholder="标准解析（可选）"
                   className="bg-white text-xs"
                 />
-                <Textarea
-                  aria-label={`草稿题 ${qIdx + 1} 标准答案`}
-                  rows={2}
-                  value={q.answerLatex}
-                  onChange={(e) =>
-                    setDraftQuestions((prev) =>
-                      prev.map((item, i) =>
-                        i === qIdx ? { ...item, answerLatex: e.target.value } : item,
-                      ),
-                    )
-                  }
-                  placeholder="标准答案 LaTeX"
-                  className="bg-white text-xs"
-                />
-              </div>
-              <Textarea
-                aria-label={`草稿题 ${qIdx + 1} 解析`}
-                rows={2}
-                value={q.analysisLatex}
-                onChange={(e) =>
-                  setDraftQuestions((prev) =>
-                    prev.map((item, i) =>
-                      i === qIdx ? { ...item, analysisLatex: e.target.value } : item,
-                    ),
-                  )
-                }
-                placeholder="标准解析（可选）"
-                className="bg-white text-xs"
-              />
-              {q.rubric.length > 0 && (
-                <div className="space-y-1.5 border-t border-[var(--border-default)] pt-2">
-                  {q.rubric.map((r, rIdx) => (
-                    <div key={`${q.localKey}-r-${rIdx}`} className="flex items-center gap-1.5">
-                      <Input
-                        aria-label={`草稿题 ${qIdx + 1} 采分点 ${rIdx + 1} 描述`}
-                        value={r.step}
-                        onChange={(e) =>
-                          setDraftQuestions((prev) =>
-                            prev.map((item, i) =>
-                              i === qIdx
-                                ? {
-                                    ...item,
-                                    rubric: item.rubric.map((rr, j) =>
-                                      j === rIdx ? { ...rr, step: e.target.value } : rr,
-                                    ),
-                                  }
-                                : item,
-                            ),
-                          )
-                        }
-                        placeholder="采分点步骤"
-                        className="h-7 flex-1 bg-white text-xs"
-                      />
-                      <Input
-                        aria-label={`草稿题 ${qIdx + 1} 采分点 ${rIdx + 1} 分值`}
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={r.pointsText}
-                        onChange={(e) =>
-                          setDraftQuestions((prev) =>
-                            prev.map((item, i) =>
-                              i === qIdx
-                                ? {
-                                    ...item,
-                                    rubric: item.rubric.map((rr, j) =>
-                                      j === rIdx ? { ...rr, pointsText: e.target.value } : rr,
-                                    ),
-                                  }
-                                : item,
-                            ),
-                          )
-                        }
-                        className="h-7 w-16 bg-white text-right font-mono-data text-xs"
-                      />
-                      <button
-                        type="button"
-                        aria-label={`删除草稿题 ${qIdx + 1} 采分点 ${rIdx + 1}`}
-                        onClick={() =>
-                          setDraftQuestions((prev) =>
-                            prev.map((item, i) =>
-                              i === qIdx
-                                ? { ...item, rubric: item.rubric.filter((_, j) => j !== rIdx) }
-                                : item,
-                            ),
-                          )
-                        }
-                        className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                  {(() => {
-                    const maxVal = Number(q.maxScoreText.trim());
-                    const activePoints = q.rubric
-                      .filter((r) => r.step.trim() || r.rule.trim() || r.pointsText.trim() !== '')
-                      .map((r) => Number(r.pointsText.trim()));
-                    if (
-                      !Number.isFinite(maxVal) ||
-                      activePoints.length === 0 ||
-                      activePoints.some((v) => !Number.isFinite(v))
-                    ) {
-                      return null;
-                    }
-                    const sum = Math.round(activePoints.reduce((acc, v) => acc + v, 0) * 100) / 100;
-                    if (Math.abs(sum - maxVal) <= 0.01) return null;
-                    return (
-                      <p className="text-[11px] text-[var(--verdict-review)]">
-                        提醒：当前采分点分值合计 {formatScore(sum)} 分，与本题满分 {formatScore(maxVal)} 分不一致
+                {q.rubric.length > 0 && (
+                  <div className="space-y-1.5 border-t border-[var(--border-default)] pt-2">
+                    {q.rubric.map((r, rIdx) => {
+                      const stepKey = `${q.localKey}:rubric:${rIdx}:step`;
+                      const ptsKey = `${q.localKey}:rubric:${rIdx}:points`;
+                      return (
+                        <div key={`${q.localKey}-r-${rIdx}`} className="flex items-center gap-1.5">
+                          <Input
+                            id={`draft-q-${q.localKey}-r-${rIdx}-step`}
+                            aria-label={`草稿题 ${qIdx + 1} 采分点 ${rIdx + 1} 描述`}
+                            aria-invalid={Boolean(draftFieldErrors[stepKey]) || undefined}
+                            value={r.step}
+                            onChange={(e) => {
+                              setDraftQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === qIdx
+                                    ? {
+                                        ...item,
+                                        rubric: item.rubric.map((rr, j) =>
+                                          j === rIdx ? { ...rr, step: e.target.value } : rr,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              );
+                              clearDraftFieldError(stepKey);
+                            }}
+                            placeholder="采分点步骤"
+                            className="h-7 flex-1 bg-white text-xs"
+                          />
+                          <Input
+                            id={`draft-q-${q.localKey}-r-${rIdx}-points`}
+                            aria-label={`草稿题 ${qIdx + 1} 采分点 ${rIdx + 1} 分值`}
+                            aria-invalid={Boolean(draftFieldErrors[ptsKey]) || undefined}
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            value={r.pointsText}
+                            onChange={(e) => {
+                              setDraftQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === qIdx
+                                    ? {
+                                        ...item,
+                                        rubric: item.rubric.map((rr, j) =>
+                                          j === rIdx ? { ...rr, pointsText: e.target.value } : rr,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              );
+                              clearDraftFieldError(ptsKey);
+                            }}
+                            className="h-7 w-16 bg-white text-right font-mono-data text-xs"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`删除草稿题 ${qIdx + 1} 采分点 ${rIdx + 1}`}
+                            onClick={() =>
+                              setDraftQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === qIdx
+                                    ? { ...item, rubric: item.rubric.filter((_, j) => j !== rIdx) }
+                                    : item,
+                                ),
+                              )
+                            }
+                            className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {rubricRowErrors.map((msg, errIdx) => (
+                      <p key={errIdx} role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                        {msg}
                       </p>
-                    );
-                  })()}
-                </div>
-              )}
-            </div>
-          ))}
+                    ))}
+                    {(() => {
+                      const maxVal = Number(q.maxScoreText.trim());
+                      const activePoints = q.rubric
+                        .filter((r) => r.step.trim() || r.rule.trim() || r.pointsText.trim() !== '')
+                        .map((r) => Number(r.pointsText.trim()));
+                      if (
+                        !Number.isFinite(maxVal) ||
+                        activePoints.length === 0 ||
+                        activePoints.some((v) => !Number.isFinite(v))
+                      ) {
+                        return null;
+                      }
+                      const sum = Math.round(activePoints.reduce((acc, v) => acc + v, 0) * 100) / 100;
+                      if (Math.abs(sum - maxVal) <= 0.01) return null;
+                      return (
+                        <p className="text-[11px] text-[var(--verdict-review)]">
+                          提醒：当前采分点分值合计 {formatScore(sum)} 分，与本题满分 {formatScore(maxVal)} 分不一致
+                        </p>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+            );
+          })}
           <Button
             size="sm"
             variant="secondary"
@@ -2877,26 +3130,65 @@ export function BatchDetailPage() {
             <Plus className="h-3.5 w-3.5" />
             添加一道题
           </Button>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* PR #3C：同题教师少样本尺度校准弹窗 */}
       <ModalDialog
         open={Boolean(calibrateTarget)}
-        onOpenChange={(open) => !open && setCalibrateTarget(null)}
+        preventClose={calibrateMutation.isPending || calibrateLock.locked}
+        onOpenChange={(open) => {
+          if (!open && (calibrateMutation.isPending || calibrateLock.locked)) return;
+          if (!open) {
+            setCalibrateTarget(null);
+            setCalibrateFieldError(undefined);
+            setCalibrateFormError(undefined);
+          }
+        }}
         title={`第 ${calibrateTarget?.questionNo ?? ''} 题 · 教师判例尺度校准`}
         description="选择 1–3 份你已人工确认的判例作为松紧标尺，AI 将严格对齐你的扣分口径重新批改本批其余同题答卷。"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setCalibrateTarget(null)}>
+          <DialogActionBar error={calibrateFormError}>
+            <Button
+              variant="secondary"
+              disabled={calibrateMutation.isPending || calibrateLock.locked}
+              onClick={() => {
+                setCalibrateTarget(null);
+                setCalibrateFieldError(undefined);
+                setCalibrateFormError(undefined);
+              }}
+            >
               取消
             </Button>
             <Button
+              type="submit"
+              form="batch-calibrate-form"
               variant="brand"
-              disabled={calibrateExampleIds.length === 0}
-              loading={calibrateMutation.isPending}
-              onClick={() => {
-                if (!batch || !calibrateTarget) return;
+              loading={calibrateMutation.isPending || calibrateLock.locked}
+            >
+              启动全班本题校准
+            </Button>
+          </DialogActionBar>
+        }
+      >
+        {calibrateTarget && (
+          <form
+            id="batch-calibrate-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!batch || !calibrateTarget || calibrateLock.lockedRef.current) return;
+              if (calibrateExampleIds.length === 0) {
+                setCalibrateFieldError('请至少选择 1 份教师判例作为校准标尺');
+                setCalibrateFormError(undefined);
+                window.setTimeout(
+                  () => document.getElementById('batch-calibrate-first-example')?.focus(),
+                  0,
+                );
+                return;
+              }
+              setCalibrateFieldError(undefined);
+              setCalibrateFormError(undefined);
+              calibrateLock.trigger(() => {
                 calibrateMutation.mutate({
                   targetBatchId: batch.id,
                   questionNo: calibrateTarget.questionNo,
@@ -2904,20 +3196,15 @@ export function BatchDetailPage() {
                   instructions: calibrateInstructions.trim() || undefined,
                   includeAlreadyOverridden: calibrateIncludeOverridden,
                 });
-              }}
-            >
-              启动全班本题校准
-            </Button>
-          </>
-        }
-      >
-        {calibrateTarget && (
-          <div className="space-y-3.5">
+              });
+            }}
+            className="space-y-3.5"
+          >
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-[var(--ink-primary)]">
                 选择作为标尺的教师判例（已选 {calibrateExampleIds.length} / 3）
               </p>
-              <div className="max-h-48 space-y-1.5 overflow-y-auto">
+              <div className="space-y-1.5">
                 {(calibrateTarget.samples ?? [])
                   .filter(
                     (sp) =>
@@ -2926,7 +3213,7 @@ export function BatchDetailPage() {
                       sp.status === 'ok' &&
                       sp.score !== null,
                   )
-                  .map((sp) => {
+                  .map((sp, spIdx) => {
                     const rid = sp.resultId!;
                     const checked = calibrateExampleIds.includes(rid);
                     const disabled = !checked && calibrateExampleIds.length >= 3;
@@ -2936,10 +3223,13 @@ export function BatchDetailPage() {
                         className="flex items-start gap-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-2.5 text-xs cursor-pointer select-none"
                       >
                         <Checkbox
+                          id={spIdx === 0 ? 'batch-calibrate-first-example' : undefined}
                           aria-label={`选用判例 ${sp.label}`}
+                          aria-invalid={Boolean(calibrateFieldError) || undefined}
                           checked={checked}
                           disabled={disabled}
                           onCheckedChange={(v) => {
+                            if (calibrateFieldError) setCalibrateFieldError(undefined);
                             setCalibrateExampleIds((prev) =>
                               v
                                 ? prev.length < 3
@@ -2967,6 +3257,11 @@ export function BatchDetailPage() {
                     );
                   })}
               </div>
+              {calibrateFieldError && (
+                <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                  {calibrateFieldError}
+                </p>
+              )}
             </div>
 
             {(() => {
@@ -3015,30 +3310,49 @@ export function BatchDetailPage() {
                 className="text-xs"
               />
             </Field>
-          </div>
+          </form>
         )}
       </ModalDialog>
 
       {/* 删除答卷确认（Radix AlertDialog，默认焦点在取消） */}
       <ConfirmDialog
         open={Boolean(deleteSubTarget)}
-        onOpenChange={(v) => !v && setDeleteSubTarget(null)}
+        onOpenChange={(v) => {
+          if (!v && (deleteSubMutation.isPending || deleteSubLock.locked)) return;
+          if (!v) {
+            setDeleteSubTarget(null);
+            setDeleteSubError(undefined);
+          }
+        }}
         title={`确认删除答卷「${deleteSubTarget?.label ?? ''}」？`}
         description="删除后该答卷的原卷文件与批改记录将被永久清除。"
         confirmLabel="确认删除"
-        loading={deleteSubMutation.isPending}
-        onConfirm={() => deleteSubTarget && deleteSubMutation.mutate(deleteSubTarget.id)}
+        loading={deleteSubMutation.isPending || deleteSubLock.locked}
+        error={deleteSubError}
+        onConfirm={() => {
+          if (!deleteSubTarget) return;
+          setDeleteSubError(undefined);
+          deleteSubLock.trigger(() => deleteSubMutation.mutate(deleteSubTarget.id));
+        }}
       />
 
       {/* 删除整个批次确认 */}
       <ConfirmDialog
         open={deleteBatchOpen}
-        onOpenChange={setDeleteBatchOpen}
+        onOpenChange={(v) => {
+          if (!v && (deleteBatchMutation.isPending || deleteBatchLock.locked)) return;
+          setDeleteBatchOpen(v);
+          if (!v) setDeleteBatchError(undefined);
+        }}
         title={`确认删除整个阅卷任务「${batch.title}」？`}
         description="将一并删除任务下的全部答卷文件与批改结果，无法恢复。"
         confirmLabel="确认永久删除"
-        loading={deleteBatchMutation.isPending}
-        onConfirm={() => deleteBatchMutation.mutate()}
+        loading={deleteBatchMutation.isPending || deleteBatchLock.locked}
+        error={deleteBatchError}
+        onConfirm={() => {
+          setDeleteBatchError(undefined);
+          deleteBatchLock.trigger(() => deleteBatchMutation.mutate());
+        }}
       />
     </div>
   );

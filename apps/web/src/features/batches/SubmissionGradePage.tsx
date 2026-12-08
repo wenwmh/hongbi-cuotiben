@@ -67,6 +67,7 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
   Field,
   Input,
@@ -75,6 +76,7 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -1547,12 +1549,17 @@ export function SubmissionGradePage() {
   } | null>(null);
   const [regradeInstructions, setRegradeInstructions] = useState('');
   const [regradeTemplateId, setRegradeTemplateId] = useState('');
+  const [regradeFormError, setRegradeFormError] = useState<string>();
+  const regradeLock = useSubmitLock();
   const [pendingRegradeIds, setPendingRegradeIds] = useState<Record<string, boolean>>({});
 
   // 原地拆题、合题、补漏题、删题、固化标准卷与 PDF 预览抽屉状态
   const [splitTarget, setSplitTarget] = useState<ResultItem | null>(null);
   const [splitParts, setSplitParts] = useState<SplitPartDraft[]>([]);
   const [splitAutoRegrade, setSplitAutoRegrade] = useState(true);
+  const [splitFieldErrors, setSplitFieldErrors] = useState<Record<string, string>>({});
+  const [splitFormError, setSplitFormError] = useState<string>();
+  const splitLock = useSubmitLock();
 
   const [mergeTarget, setMergeTarget] = useState<{
     first: ResultItem;
@@ -1560,21 +1567,34 @@ export function SubmissionGradePage() {
     questionNo: string;
     maxScore: string;
   } | null>(null);
+  const [mergeFieldErrors, setMergeFieldErrors] = useState<{ questionNo?: string; maxScore?: string }>({});
+  const [mergeFormError, setMergeFormError] = useState<string>();
+  const mergeLock = useSubmitLock();
 
   const [addOpen, setAddOpen] = useState(false);
   const [addNo, setAddNo] = useState('');
   const [addMaxScore, setAddMaxScore] = useState('5');
   const [addPage, setAddPage] = useState('1');
   const [addAutoRegrade, setAddAutoRegrade] = useState(true);
+  const [addFieldErrors, setAddFieldErrors] = useState<{ questionNo?: string; maxScore?: string; page?: string }>({});
+  const [addFormError, setAddFormError] = useState<string>();
+  const addLock = useSubmitLock();
 
   const [deleteTarget, setDeleteTarget] = useState<ResultItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string>();
+  const deleteLock = useSubmitLock();
 
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [promoteTitle, setPromoteTitle] = useState('');
   const [promoteSubject, setPromoteSubject] = useState('数学');
+  const [promoteTitleError, setPromoteTitleError] = useState<string>();
+  const [promoteFormError, setPromoteFormError] = useState<string>();
+  const promoteLock = useSubmitLock();
   const [calibrateItem, setCalibrateItem] = useState<ResultItem | null>(null);
   const [calibrateInstructions, setCalibrateInstructions] = useState('');
   const [calibrateIncludeOverridden, setCalibrateIncludeOverridden] = useState(false);
+  const [calibrateFormError, setCalibrateFormError] = useState<string>();
+  const calibrateLock = useSubmitLock();
   const activeSubmissionIdRef = useRef<string | undefined>(submissionId);
   activeSubmissionIdRef.current = submissionId;
 
@@ -1582,6 +1602,7 @@ export function SubmissionGradePage() {
     setCalibrateItem(null);
     setCalibrateInstructions('');
     setCalibrateIncludeOverridden(false);
+    setCalibrateFormError(undefined);
   }, [submissionId]);
 
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
@@ -1987,7 +2008,7 @@ export function SubmissionGradePage() {
   });
 
   const regradeMutation = useMutation({
-    mutationFn: ({ resultId, input }: { resultId: string; input?: RegradeInput }) =>
+    mutationFn: ({ resultId, input }: { resultId: string; input?: RegradeInput; fromModal?: boolean }) =>
       input ? api.regradeResult(resultId, input) : api.regradeResult(resultId),
     onMutate: ({ resultId }) => {
       setPendingRegradeIds((prev) => ({ ...prev, [resultId]: true }));
@@ -1997,12 +2018,18 @@ export function SubmissionGradePage() {
         setRegradeTarget(null);
         setRegradeInstructions('');
         setRegradeTemplateId('');
+        setRegradeFormError(undefined);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       push('已提交单题 2400px 高清 AI 重批，其余题目可继续正常改分', 'info');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err, vars) => {
+      const message = (err as Error).message;
+      if (vars.fromModal) setRegradeFormError(message);
+      else push(message, 'error');
+    },
     onSettled: (_data, _err, vars) => {
+      if (vars.fromModal) regradeLock.release();
       setPendingRegradeIds((prev) => {
         if (!prev[vars.resultId]) return prev;
         const next = { ...prev };
@@ -2013,121 +2040,109 @@ export function SubmissionGradePage() {
   });
 
   const splitMutation = useMutation({
-    mutationFn: () => {
-      if (!splitTarget) throw new Error('未选择拆题目标');
-      const parts = splitParts.map((p) => {
-        const maxScore = Number(p.maxScore);
-        const scoreNum = p.score.trim() ? Number(p.score) : undefined;
-        if (!p.questionNo.trim()) throw new Error('每道小问题号不能为空');
-        if (!Number.isFinite(maxScore) || maxScore <= 0) throw new Error(`「${p.questionNo}」满分须大于 0`);
-        if (scoreNum !== undefined && (!Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > maxScore)) {
-          throw new Error(`「${p.questionNo}」得分须在 0 到 ${maxScore} 之间`);
-        }
-        return {
-          questionNo: p.questionNo.trim(),
-          maxScore,
-          ...(scoreNum !== undefined ? { score: scoreNum } : {}),
-          ...(p.comment.trim() ? { comment: p.comment.trim() } : {}),
-        };
-      });
-      return api.splitResult(splitTarget.id, { parts, autoRegrade: splitAutoRegrade });
-    },
-    onSuccess: (created) => {
+    mutationFn: (vars: {
+      targetId: string;
+      parts: Array<{ questionNo: string; maxScore: number; score?: number; comment?: string }>;
+      autoRegrade: boolean;
+    }) => api.splitResult(vars.targetId, { parts: vars.parts, autoRegrade: vars.autoRegrade }),
+    onSuccess: (created, vars) => {
       setSplitTarget(null);
+      setSplitFieldErrors({});
+      setSplitFormError(undefined);
       if (created[0]) setSelectedResultId(created[0].id);
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(
-        splitAutoRegrade
+        vars.autoRegrade
           ? `已拆分为 ${created.length} 道小问并提交 AI 定向重批`
           : `已拆分为 ${created.length} 道小问`,
         'success',
       );
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setSplitFormError((err as Error).message),
+    onSettled: () => splitLock.release(),
   });
 
   const mergeMutation = useMutation({
-    mutationFn: () => {
-      if (!mergeTarget || !submission) throw new Error('未选择合并目标');
-      const maxScore = Number(mergeTarget.maxScore);
-      if (!Number.isFinite(maxScore) || maxScore <= 0) throw new Error('合并后满分须大于 0');
-      return api.mergeResults(submission.id, {
-        resultIds: [mergeTarget.first.id, mergeTarget.second.id],
-        questionNo: mergeTarget.questionNo.trim() || mergeTarget.first.questionNo,
-        maxScore,
-      });
-    },
+    mutationFn: (vars: { submissionId: string; resultIds: [string, string]; questionNo: string; maxScore: number }) =>
+      api.mergeResults(vars.submissionId, {
+        resultIds: vars.resultIds,
+        questionNo: vars.questionNo,
+        maxScore: vars.maxScore,
+      }),
     onSuccess: (merged) => {
       setMergeTarget(null);
+      setMergeFieldErrors({});
+      setMergeFormError(undefined);
       setSelectedResultId(merged.id);
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(`已合并为第 ${merged.questionNo} 题`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setMergeFormError((err as Error).message),
+    onSettled: () => mergeLock.release(),
   });
 
   const addResultMutation = useMutation({
-    mutationFn: () => {
-      if (!submission) throw new Error('答卷不存在');
-      const maxScore = Number(addMaxScore);
-      const pg = Number(addPage) || 1;
-      if (!addNo.trim()) throw new Error('请填写题号');
-      if (!Number.isFinite(maxScore) || maxScore <= 0) throw new Error('满分须大于 0');
-      return api.createQuestionResult(submission.id, {
-        questionNo: addNo.trim(),
-        page: pg,
-        maxScore,
-        autoRegrade: addAutoRegrade,
-      });
-    },
-    onSuccess: (created) => {
+    mutationFn: (vars: { submissionId: string; questionNo: string; page: number; maxScore: number; autoRegrade: boolean }) =>
+      api.createQuestionResult(vars.submissionId, {
+        questionNo: vars.questionNo,
+        page: vars.page,
+        maxScore: vars.maxScore,
+        autoRegrade: vars.autoRegrade,
+      }),
+    onSuccess: (created, vars) => {
       setAddOpen(false);
       setAddNo('');
+      setAddFieldErrors({});
+      setAddFormError(undefined);
       setSelectedResultId(created.id);
       setPage(created.page);
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       push(
-        addAutoRegrade ? `已补录第 ${created.questionNo} 题并启动 AI 批改` : `已补录第 ${created.questionNo} 题`,
+        vars.autoRegrade ? `已补录第 ${created.questionNo} 题并启动 AI 批改` : `已补录第 ${created.questionNo} 题`,
         'success',
       );
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setAddFormError((err as Error).message),
+    onSettled: () => addLock.release(),
   });
 
   const deleteResultMutation = useMutation({
     mutationFn: (id: string) => api.deleteResult(id),
     onSuccess: () => {
       setDeleteTarget(null);
+      setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push('已删除该题并重算总分', 'info');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setDeleteError((err as Error).message),
+    onSettled: () => deleteLock.release(),
   });
 
   const promotePaperMutation = useMutation({
-    mutationFn: () => {
-      if (!batch || !submission) throw new Error('缺少批次信息');
-      return api.promoteBatchPaper(batch.id, {
-        submissionId: submission.id,
-        title: promoteTitle.trim() || `${batch.title} · 标准试卷`,
-        subject: promoteSubject.trim(),
-      });
-    },
+    mutationFn: (vars: { batchId: string; submissionId: string; title: string; subject: string }) =>
+      api.promoteBatchPaper(vars.batchId, {
+        submissionId: vars.submissionId,
+        title: vars.title,
+        subject: vars.subject,
+      }),
     onSuccess: (res) => {
       setPromoteOpen(false);
+      setPromoteTitleError(undefined);
+      setPromoteFormError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push(`已固化为标准试卷（共 ${res.questionCount} 题）并关联本批答卷`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setPromoteFormError((err as Error).message),
+    onSettled: () => promoteLock.release(),
   });
 
   const calibrateQuestionMutation = useMutation({
@@ -2150,6 +2165,7 @@ export function SubmissionGradePage() {
         setCalibrateItem(null);
         setCalibrateInstructions('');
         setCalibrateIncludeOverridden(false);
+        setCalibrateFormError(undefined);
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
@@ -2160,7 +2176,8 @@ export function SubmissionGradePage() {
         push(`已用当前判例向全班其余 ${res.queued} 份第 ${vars.questionNo} 题发起尺度校准`, 'success');
       }
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => setCalibrateFormError((err as Error).message),
+    onSettled: () => calibrateLock.release(),
   });
 
   if (subQuery.isLoading || batchQuery.isLoading) {
@@ -2267,7 +2284,7 @@ export function SubmissionGradePage() {
               )}
             </div>
             <p className="text-[11px] text-[var(--ink-muted)]">
-              {batch?.title} · 点「满分 / 0分 / 输分」即刻保存（3 秒可撤销），支持 Alt+↑/↓ 切题、C 满分、W 0分
+              {batch?.title} · 点「满分 / 0分 / 输分」即刻保存（6 秒可撤销），支持 Alt+↑/↓ 切题、C 满分、W 0分
             </p>
           </div>
         </div>
@@ -2325,6 +2342,8 @@ export function SubmissionGradePage() {
               variant="secondary"
               onClick={() => {
                 setPromoteTitle(`${batch?.title ?? '阅卷任务'} · 标准卷`);
+                setPromoteTitleError(undefined);
+                setPromoteFormError(undefined);
                 setPromoteOpen(true);
               }}
             >
@@ -2447,6 +2466,8 @@ export function SubmissionGradePage() {
                   variant="secondary"
                   onClick={() => {
                     setAddPage(String(page));
+                    setAddFieldErrors({});
+                    setAddFormError(undefined);
                     setAddOpen(true);
                   }}
                 >
@@ -2557,6 +2578,7 @@ export function SubmissionGradePage() {
                       onOpenCustomRegrade={(target) => {
                         setRegradeInstructions('');
                         setRegradeTemplateId('');
+                        setRegradeFormError(undefined);
                         setRegradeTarget({
                           resultId: target.id,
                           questionNo: target.questionNo,
@@ -2567,21 +2589,29 @@ export function SubmissionGradePage() {
                         setCalibrateItem(target);
                         setCalibrateInstructions('');
                         setCalibrateIncludeOverridden(false);
+                        setCalibrateFormError(undefined);
                       }}
                       onRequestSplit={(target) => {
                         setSplitTarget(target);
                         setSplitParts(defaultSplitParts(target));
                         setSplitAutoRegrade(true);
+                        setSplitFieldErrors({});
+                        setSplitFormError(undefined);
                       }}
-                      onRequestMergeWithNext={(first, second) =>
+                      onRequestMergeWithNext={(first, second) => {
+                        setMergeFieldErrors({});
+                        setMergeFormError(undefined);
                         setMergeTarget({
                           first,
                           second,
                           questionNo: first.questionNo,
                           maxScore: String(Number((first.maxScore + second.maxScore).toFixed(2))),
-                        })
-                      }
-                      onRequestDelete={(target) => setDeleteTarget(target)}
+                        });
+                      }}
+                      onRequestDelete={(target) => {
+                        setDeleteError(undefined);
+                        setDeleteTarget(target);
+                      }}
                     />
                   </AnimatedLayoutItem>
                   );
@@ -2595,59 +2625,71 @@ export function SubmissionGradePage() {
       {/* 单题带补充口径 / 换模板重批弹窗 */}
       <ModalDialog
         open={Boolean(regradeTarget)}
-        preventClose={regradeMutation.isPending}
+        preventClose={regradeMutation.isPending || regradeLock.locked}
         onClose={() => {
-          if (regradeMutation.isPending) return;
+          if (regradeMutation.isPending || regradeLock.locked) return;
           setRegradeTarget(null);
           setRegradeInstructions('');
           setRegradeTemplateId('');
+          setRegradeFormError(undefined);
         }}
         title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」第 ${regradeTarget?.questionNo ?? ''} 题`}
         description="单题重批默认使用 2400px 高清原图并仅锁定这一题（不锁整卷），其余题目仍可正常改分。"
         widthClass="max-w-lg"
         footer={
-          <>
+          <DialogActionBar error={regradeFormError}>
             <Button
               variant="secondary"
-              disabled={regradeMutation.isPending}
+              disabled={regradeMutation.isPending || regradeLock.locked}
               onClick={() => {
                 setRegradeTarget(null);
                 setRegradeInstructions('');
                 setRegradeTemplateId('');
+                setRegradeFormError(undefined);
               }}
             >
               取消
             </Button>
             <Button
+              type="submit"
+              form="regrade-result-form"
               variant="brand"
-              loading={regradeMutation.isPending}
-              onClick={() => {
-                if (!regradeTarget) return;
-                const trimmed = regradeInstructions.trim();
-                const isSystemDefault = regradeTemplateId === REGRADE_SYSTEM_DEFAULT_VALUE;
-                const hasTemplateOverride = isSystemDefault || Boolean(regradeTemplateId);
-                const hasOverride = Boolean(trimmed || hasTemplateOverride);
-                regradeMutation.mutate({
-                  resultId: regradeTarget.resultId,
-                  input: hasOverride
-                    ? {
-                        ...(trimmed ? { instructions: trimmed } : {}),
-                        ...(isSystemDefault
-                          ? { promptTemplateId: null }
-                          : regradeTemplateId
-                            ? { promptTemplateId: regradeTemplateId }
-                            : {}),
-                      }
-                    : undefined,
-                });
-              }}
+              loading={regradeMutation.isPending || regradeLock.locked}
             >
               确认重批此题
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="regrade-result-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!regradeTarget || regradeLock.lockedRef.current) return;
+            setRegradeFormError(undefined);
+            const trimmed = regradeInstructions.trim();
+            const isSystemDefault = regradeTemplateId === REGRADE_SYSTEM_DEFAULT_VALUE;
+            const hasTemplateOverride = isSystemDefault || Boolean(regradeTemplateId);
+            const hasOverride = Boolean(trimmed || hasTemplateOverride);
+            regradeLock.trigger(() => {
+              regradeMutation.mutate({
+                resultId: regradeTarget.resultId,
+                fromModal: true,
+                input: hasOverride
+                  ? {
+                      ...(trimmed ? { instructions: trimmed } : {}),
+                      ...(isSystemDefault
+                        ? { promptTemplateId: null }
+                        : regradeTemplateId
+                          ? { promptTemplateId: regradeTemplateId }
+                          : {}),
+                    }
+                  : undefined,
+              });
+            });
+          }}
+          className="space-y-3"
+        >
           <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
             将以 <strong>2400px 高清原图</strong> 重新审阅{' '}
             <strong>{regradeTarget?.submissionLabel}</strong> 的第{' '}
@@ -2686,28 +2728,96 @@ export function SubmissionGradePage() {
               )}
             </Field>
           </div>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* 原地拆题弹窗 */}
       <ModalDialog
         open={Boolean(splitTarget)}
-        onClose={() => setSplitTarget(null)}
+        preventClose={splitMutation.isPending || splitLock.locked}
+        onClose={() => {
+          if (splitMutation.isPending || splitLock.locked) return;
+          setSplitTarget(null);
+          setSplitFieldErrors({});
+          setSplitFormError(undefined);
+        }}
         title={`原地拆题 · 第 ${splitTarget?.questionNo ?? ''} 题`}
         description="把合并的大题拆成多个小问（如 19 → 19(1), 19(2)），可选择拆完立即对各小问触发 AI 定向重批。"
         maxWidth="max-w-xl"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setSplitTarget(null)}>
+          <DialogActionBar error={splitFormError}>
+            <Button
+              variant="secondary"
+              disabled={splitMutation.isPending || splitLock.locked}
+              onClick={() => {
+                setSplitTarget(null);
+                setSplitFieldErrors({});
+                setSplitFormError(undefined);
+              }}
+            >
               取消
             </Button>
-            <Button variant="brand" loading={splitMutation.isPending} onClick={() => splitMutation.mutate()}>
+            <Button
+              type="submit"
+              form="split-result-form"
+              variant="brand"
+              loading={splitMutation.isPending || splitLock.locked}
+            >
               确认拆分（{splitParts.length} 题）
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="split-result-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!splitTarget || splitLock.lockedRef.current) return;
+            const errors: Record<string, string> = {};
+            let firstInvalidId: string | null = null;
+            const recordErr = (key: string, elId: string, msg: string) => {
+              if (!errors[key]) errors[key] = msg;
+              if (!firstInvalidId) firstInvalidId = elId;
+            };
+            const parts: Array<{ questionNo: string; maxScore: number; score?: number; comment?: string }> = [];
+            splitParts.forEach((p, idx) => {
+              const qNo = p.questionNo.trim();
+              const maxScore = Number(p.maxScore);
+              const scoreNum = p.score.trim() && !splitAutoRegrade ? Number(p.score) : undefined;
+              if (!qNo) recordErr(`${idx}:no`, `split-part-${idx}-no`, '请填写小问题号');
+              if (!Number.isFinite(maxScore) || maxScore <= 0) {
+                recordErr(`${idx}:maxScore`, `split-part-${idx}-max`, '满分须大于 0');
+              }
+              if (
+                scoreNum !== undefined &&
+                (!Number.isFinite(scoreNum) || scoreNum < 0 || (Number.isFinite(maxScore) && maxScore > 0 && scoreNum > maxScore))
+              ) {
+                recordErr(`${idx}:score`, `split-part-${idx}-score`, `得分须在 0 到 ${maxScore} 之间`);
+              }
+              parts.push({
+                questionNo: qNo,
+                maxScore,
+                ...(scoreNum !== undefined ? { score: scoreNum } : {}),
+                ...(p.comment.trim() ? { comment: p.comment.trim() } : {}),
+              });
+            });
+            setSplitFieldErrors(errors);
+            setSplitFormError(undefined);
+            if (firstInvalidId) {
+              const targetId = firstInvalidId;
+              window.setTimeout(() => document.getElementById(targetId)?.focus(), 0);
+              return;
+            }
+            splitLock.trigger(() => {
+              splitMutation.mutate({
+                targetId: splitTarget.id,
+                parts,
+                autoRegrade: splitAutoRegrade,
+              });
+            });
+          }}
+          className="space-y-3"
+        >
           {splitTarget && (
             <div className="flex items-center justify-between rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs">
               <span className="text-[var(--ink-secondary)]">小问满分合计核对</span>
@@ -2728,57 +2838,92 @@ export function SubmissionGradePage() {
           {splitParts.map((part, idx) => (
             <div
               key={idx}
-              className="grid grid-cols-12 items-end gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-2.5"
+              className="grid grid-cols-12 items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-2.5"
             >
               <div className="col-span-4">
-                <Field label={`小问 ${idx + 1} 题号`} required>
+                <Field
+                  id={`split-part-${idx}-no`}
+                  label={`小问 ${idx + 1} 题号`}
+                  required
+                  error={splitFieldErrors[`${idx}:no`]}
+                >
                   <Input
                     value={part.questionNo}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setSplitParts((prev) =>
                         prev.map((x, i) => (i === idx ? { ...x, questionNo: e.target.value } : x)),
-                      )
-                    }
+                      );
+                      setSplitFieldErrors((prev) => {
+                        if (!prev[`${idx}:no`]) return prev;
+                        const next = { ...prev };
+                        delete next[`${idx}:no`];
+                        return next;
+                      });
+                    }}
                   />
                 </Field>
               </div>
               <div className="col-span-3">
-                <Field label="满分" required>
+                <Field
+                  id={`split-part-${idx}-max`}
+                  label="满分"
+                  required
+                  error={splitFieldErrors[`${idx}:maxScore`]}
+                >
                   <Input
                     type="number"
                     min="0.5"
                     step="0.5"
                     value={part.maxScore}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setSplitParts((prev) =>
                         prev.map((x, i) => (i === idx ? { ...x, maxScore: e.target.value } : x)),
-                      )
-                    }
+                      );
+                      setSplitFieldErrors((prev) => {
+                        if (!prev[`${idx}:maxScore`]) return prev;
+                        const next = { ...prev };
+                        delete next[`${idx}:maxScore`];
+                        return next;
+                      });
+                    }}
                   />
                 </Field>
               </div>
               <div className="col-span-4">
-                <Field label={splitAutoRegrade ? '初始得分（由 AI 判）' : '当前得分（可留空）'}>
+                <Field
+                  id={`split-part-${idx}-score`}
+                  label={splitAutoRegrade ? '初始得分（由 AI 判）' : '当前得分（可留空）'}
+                  error={splitFieldErrors[`${idx}:score`]}
+                >
                   <Input
                     type="number"
                     min="0"
                     step="0.5"
                     disabled={splitAutoRegrade}
                     value={part.score}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setSplitParts((prev) =>
                         prev.map((x, i) => (i === idx ? { ...x, score: e.target.value } : x)),
-                      )
-                    }
+                      );
+                      setSplitFieldErrors((prev) => {
+                        if (!prev[`${idx}:score`]) return prev;
+                        const next = { ...prev };
+                        delete next[`${idx}:score`];
+                        return next;
+                      });
+                    }}
                     placeholder={splitAutoRegrade ? '自动批改' : '留空标存疑'}
                   />
                 </Field>
               </div>
-              <div className="col-span-1 flex justify-end pb-1">
+              <div className="col-span-1 flex justify-end pt-6">
                 {splitParts.length > 2 && (
                   <button
                     type="button"
-                    onClick={() => setSplitParts((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      setSplitParts((prev) => prev.filter((_, i) => i !== idx));
+                      setSplitFieldErrors({});
+                    }}
                     className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
                     aria-label="移除该小问"
                   >
@@ -2813,89 +2958,223 @@ export function SubmissionGradePage() {
               <span>拆完后立即对各小问启动 AI 定向重批</span>
             </label>
           </div>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* 原地合并相邻题弹窗 */}
       <ModalDialog
         open={Boolean(mergeTarget)}
-        onClose={() => setMergeTarget(null)}
+        preventClose={mergeMutation.isPending || mergeLock.locked}
+        onClose={() => {
+          if (mergeMutation.isPending || mergeLock.locked) return;
+          setMergeTarget(null);
+          setMergeFieldErrors({});
+          setMergeFormError(undefined);
+        }}
         title="合并两道误拆题"
         description="将两道被 AI 误拆开的题目合并为一道完整题目，得分、满分、作答与评语自动合并。"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setMergeTarget(null)}>
+          <DialogActionBar error={mergeFormError}>
+            <Button
+              variant="secondary"
+              disabled={mergeMutation.isPending || mergeLock.locked}
+              onClick={() => {
+                setMergeTarget(null);
+                setMergeFieldErrors({});
+                setMergeFormError(undefined);
+              }}
+            >
               取消
             </Button>
-            <Button variant="brand" loading={mergeMutation.isPending} onClick={() => mergeMutation.mutate()}>
+            <Button
+              type="submit"
+              form="merge-result-form"
+              variant="brand"
+              loading={mergeMutation.isPending || mergeLock.locked}
+            >
               确认合并
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
         {mergeTarget && (
-          <div className="space-y-3">
+          <form
+            id="merge-result-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!mergeTarget || !submission || mergeLock.lockedRef.current) return;
+              const errors: { questionNo?: string; maxScore?: string } = {};
+              const qNo = mergeTarget.questionNo.trim();
+              const maxScore = Number(mergeTarget.maxScore);
+              if (!qNo) errors.questionNo = '请填写合并后题号';
+              if (!Number.isFinite(maxScore) || maxScore <= 0) errors.maxScore = '合并后满分须大于 0';
+              setMergeFieldErrors(errors);
+              setMergeFormError(undefined);
+              const firstInvalid = errors.questionNo
+                ? 'merge-result-no'
+                : errors.maxScore
+                  ? 'merge-result-max'
+                  : null;
+              if (firstInvalid) {
+                window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
+                return;
+              }
+              mergeLock.trigger(() => {
+                mergeMutation.mutate({
+                  submissionId: submission.id,
+                  resultIds: [mergeTarget.first.id, mergeTarget.second.id],
+                  questionNo: qNo,
+                  maxScore,
+                });
+              });
+            }}
+            className="space-y-3"
+          >
             <p className="text-xs text-[var(--ink-secondary)]">
               即将合并 <strong>第 {mergeTarget.first.questionNo} 题</strong> 与{' '}
               <strong>第 {mergeTarget.second.questionNo} 题</strong>：
             </p>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="合并后题号" required>
+              <Field id="merge-result-no" label="合并后题号" required error={mergeFieldErrors.questionNo}>
                 <Input
                   value={mergeTarget.questionNo}
-                  onChange={(e) =>
-                    setMergeTarget((prev) => (prev ? { ...prev, questionNo: e.target.value } : null))
-                  }
+                  onChange={(e) => {
+                    setMergeTarget((prev) => (prev ? { ...prev, questionNo: e.target.value } : null));
+                    if (mergeFieldErrors.questionNo) {
+                      setMergeFieldErrors((prev) => ({ ...prev, questionNo: undefined }));
+                    }
+                  }}
                 />
               </Field>
-              <Field label="合并后满分" required>
+              <Field id="merge-result-max" label="合并后满分" required error={mergeFieldErrors.maxScore}>
                 <Input
                   type="number"
                   min="0.5"
                   step="0.5"
                   value={mergeTarget.maxScore}
-                  onChange={(e) =>
-                    setMergeTarget((prev) => (prev ? { ...prev, maxScore: e.target.value } : null))
-                  }
+                  onChange={(e) => {
+                    setMergeTarget((prev) => (prev ? { ...prev, maxScore: e.target.value } : null));
+                    if (mergeFieldErrors.maxScore) {
+                      setMergeFieldErrors((prev) => ({ ...prev, maxScore: undefined }));
+                    }
+                  }}
                 />
               </Field>
             </div>
-          </div>
+          </form>
         )}
       </ModalDialog>
 
       {/* 原地补录漏题弹窗 */}
       <ModalDialog
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        preventClose={addResultMutation.isPending || addLock.locked}
+        onClose={() => {
+          if (addResultMutation.isPending || addLock.locked) return;
+          setAddOpen(false);
+          setAddFieldErrors({});
+          setAddFormError(undefined);
+        }}
         title="原地补录漏题"
         description="AI 漏看某道题时无需整卷重跑，原地补录题号与所在页码即可单题补批或人工给分。"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setAddOpen(false)}>
+          <DialogActionBar error={addFormError}>
+            <Button
+              variant="secondary"
+              disabled={addResultMutation.isPending || addLock.locked}
+              onClick={() => {
+                setAddOpen(false);
+                setAddFieldErrors({});
+                setAddFormError(undefined);
+              }}
+            >
               取消
             </Button>
-            <Button variant="brand" loading={addResultMutation.isPending} onClick={() => addResultMutation.mutate()}>
+            <Button
+              type="submit"
+              form="add-result-form"
+              variant="brand"
+              loading={addResultMutation.isPending || addLock.locked}
+            >
               {addAutoRegrade ? '补录并启动 AI 批改' : '补录题目'}
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="add-result-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!submission || addLock.lockedRef.current) return;
+            const errors: { questionNo?: string; maxScore?: string; page?: string } = {};
+            const qNo = addNo.trim();
+            const maxScore = Number(addMaxScore);
+            const pg = Number(addPage);
+            const maxPages = Math.max(1, submission.pageCount);
+            if (!qNo) errors.questionNo = '请填写题号';
+            if (!Number.isFinite(maxScore) || maxScore <= 0) errors.maxScore = '满分须大于 0';
+            if (!Number.isInteger(pg) || pg < 1 || pg > maxPages) {
+              errors.page = `页码须为 1–${maxPages} 的整数`;
+            }
+            setAddFieldErrors(errors);
+            setAddFormError(undefined);
+            const firstInvalid = errors.questionNo
+              ? 'add-result-no'
+              : errors.maxScore
+                ? 'add-result-max'
+                : errors.page
+                  ? 'add-result-page'
+                  : null;
+            if (firstInvalid) {
+              window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
+              return;
+            }
+            addLock.trigger(() => {
+              addResultMutation.mutate({
+                submissionId: submission.id,
+                questionNo: qNo,
+                page: pg,
+                maxScore,
+                autoRegrade: addAutoRegrade,
+              });
+            });
+          }}
+          className="space-y-3"
+        >
           <div className="grid grid-cols-3 gap-3">
-            <Field label="题号" required>
-              <Input value={addNo} onChange={(e) => setAddNo(e.target.value)} placeholder="如 21 或 19(2)" />
+            <Field id="add-result-no" label="题号" required error={addFieldErrors.questionNo}>
+              <Input
+                value={addNo}
+                onChange={(e) => {
+                  setAddNo(e.target.value);
+                  if (addFieldErrors.questionNo) setAddFieldErrors((p) => ({ ...p, questionNo: undefined }));
+                }}
+                placeholder="如 21 或 19(2)"
+                autoFocus
+              />
             </Field>
-            <Field label="满分" required>
-              <Input type="number" min="0.5" step="0.5" value={addMaxScore} onChange={(e) => setAddMaxScore(e.target.value)} />
+            <Field id="add-result-max" label="满分" required error={addFieldErrors.maxScore}>
+              <Input
+                type="number"
+                min="0.5"
+                step="0.5"
+                value={addMaxScore}
+                onChange={(e) => {
+                  setAddMaxScore(e.target.value);
+                  if (addFieldErrors.maxScore) setAddFieldErrors((p) => ({ ...p, maxScore: undefined }));
+                }}
+              />
             </Field>
-            <Field label="所在页码" required>
+            <Field id="add-result-page" label="所在页码" required error={addFieldErrors.page}>
               <Input
                 type="number"
                 min="1"
                 max={Math.max(1, submission.pageCount)}
                 value={addPage}
-                onChange={(e) => setAddPage(e.target.value)}
+                onChange={(e) => {
+                  setAddPage(e.target.value);
+                  if (addFieldErrors.page) setAddFieldErrors((p) => ({ ...p, page: undefined }));
+                }}
               />
             </Field>
           </div>
@@ -2903,13 +3182,20 @@ export function SubmissionGradePage() {
             <Checkbox checked={addAutoRegrade} onCheckedChange={(v) => setAddAutoRegrade(Boolean(v))} />
             <span>补录后立即触发单题 AI 定向批改（不锁整卷）</span>
           </label>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* PR #3C：以此题人工判例校准全班同题 */}
       <ModalDialog
         open={Boolean(calibrateItem)}
-        onOpenChange={(v) => !v && setCalibrateItem(null)}
+        preventClose={calibrateQuestionMutation.isPending || calibrateLock.locked}
+        onOpenChange={(v) => {
+          if (!v && (calibrateQuestionMutation.isPending || calibrateLock.locked)) return;
+          if (!v) {
+            setCalibrateItem(null);
+            setCalibrateFormError(undefined);
+          }
+        }}
         title={`以第 ${calibrateItem?.questionNo ?? ''} 题判例校准全班`}
         description={
           calibrateIncludeOverridden
@@ -2917,15 +3203,36 @@ export function SubmissionGradePage() {
             : '将以你刚刚确认的本题判分为标尺，对本批次其余未人工改判答卷的同一题号发起对齐重批（不覆盖已人工确认答卷）。'
         }
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setCalibrateItem(null)}>
+          <DialogActionBar error={calibrateFormError}>
+            <Button
+              variant="secondary"
+              disabled={calibrateQuestionMutation.isPending || calibrateLock.locked}
+              onClick={() => {
+                setCalibrateItem(null);
+                setCalibrateFormError(undefined);
+              }}
+            >
               取消
             </Button>
             <Button
+              type="submit"
+              form="grade-calibrate-form"
               variant="brand"
-              loading={calibrateQuestionMutation.isPending}
-              onClick={() => {
-                if (!batch || !calibrateItem) return;
+              loading={calibrateQuestionMutation.isPending || calibrateLock.locked}
+            >
+              确认校准全班本题
+            </Button>
+          </DialogActionBar>
+        }
+      >
+        {calibrateItem && (
+          <form
+            id="grade-calibrate-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!batch || !calibrateItem || calibrateLock.lockedRef.current) return;
+              setCalibrateFormError(undefined);
+              calibrateLock.trigger(() => {
                 calibrateQuestionMutation.mutate({
                   targetBatchId: batch.id,
                   targetSubmissionId: submissionId,
@@ -2934,15 +3241,10 @@ export function SubmissionGradePage() {
                   instructions: calibrateInstructions.trim() || undefined,
                   includeAlreadyOverridden: calibrateIncludeOverridden,
                 });
-              }}
-            >
-              确认校准全班本题
-            </Button>
-          </>
-        }
-      >
-        {calibrateItem && (
-          <div className="space-y-3">
+              });
+            }}
+            className="space-y-3"
+          >
             <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-[var(--ink-primary)]">
@@ -3001,45 +3303,102 @@ export function SubmissionGradePage() {
                 className="text-xs"
               />
             </Field>
-          </div>
+          </form>
         )}
       </ModalDialog>
 
       {/* 删除幽灵题确认（Radix AlertDialog，默认焦点在取消） */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onOpenChange={(v) => !v && setDeleteTarget(null)}
+        onOpenChange={(v) => {
+          if (!v && (deleteResultMutation.isPending || deleteLock.locked)) return;
+          if (!v) {
+            setDeleteTarget(null);
+            setDeleteError(undefined);
+          }
+        }}
         title={`删除第 ${deleteTarget?.questionNo ?? ''} 题`}
         description="删除多余或误识别题目后，将自动重算本卷总分并清理对应自动错题，此操作不可撤销。"
         confirmLabel="确认删除"
-        loading={deleteResultMutation.isPending}
-        onConfirm={() => deleteTarget && deleteResultMutation.mutate(deleteTarget.id)}
+        loading={deleteResultMutation.isPending || deleteLock.locked}
+        error={deleteError}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          setDeleteError(undefined);
+          deleteLock.trigger(() => deleteResultMutation.mutate(deleteTarget.id));
+        }}
       />
 
       {/* 自由批改一键固化为标准试卷 */}
       <ModalDialog
         open={promoteOpen}
-        onClose={() => setPromoteOpen(false)}
+        preventClose={promotePaperMutation.isPending || promoteLock.locked}
+        onClose={() => {
+          if (promotePaperMutation.isPending || promoteLock.locked) return;
+          setPromoteOpen(false);
+          setPromoteTitleError(undefined);
+          setPromoteFormError(undefined);
+        }}
         title="固化为本批标准试卷"
         description="无需跳去试卷库重传：直接将当前答卷整理好的题号与满分沉淀为结构化试卷并关联本批次全部答卷。"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setPromoteOpen(false)}>
+          <DialogActionBar error={promoteFormError}>
+            <Button
+              variant="secondary"
+              disabled={promotePaperMutation.isPending || promoteLock.locked}
+              onClick={() => {
+                setPromoteOpen(false);
+                setPromoteTitleError(undefined);
+                setPromoteFormError(undefined);
+              }}
+            >
               取消
             </Button>
             <Button
+              type="submit"
+              form="promote-paper-form"
               variant="brand"
-              loading={promotePaperMutation.isPending}
-              onClick={() => promotePaperMutation.mutate()}
+              loading={promotePaperMutation.isPending || promoteLock.locked}
             >
               确认固化并关联
             </Button>
-          </>
+          </DialogActionBar>
         }
       >
-        <div className="space-y-3">
-          <Field label="标准试卷名称" required>
-            <Input value={promoteTitle} onChange={(e) => setPromoteTitle(e.target.value)} />
+        <form
+          id="promote-paper-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!batch || !submission || promoteLock.lockedRef.current) return;
+            const trimmedTitle = promoteTitle.trim();
+            if (!trimmedTitle) {
+              setPromoteTitleError('请填写标准试卷名称');
+              setPromoteFormError(undefined);
+              window.setTimeout(() => document.getElementById('promote-paper-title')?.focus(), 0);
+              return;
+            }
+            setPromoteTitleError(undefined);
+            setPromoteFormError(undefined);
+            promoteLock.trigger(() => {
+              promotePaperMutation.mutate({
+                batchId: batch.id,
+                submissionId: submission.id,
+                title: trimmedTitle,
+                subject: promoteSubject.trim(),
+              });
+            });
+          }}
+          className="space-y-3"
+        >
+          <Field id="promote-paper-title" label="标准试卷名称" required error={promoteTitleError}>
+            <Input
+              value={promoteTitle}
+              onChange={(e) => {
+                setPromoteTitle(e.target.value);
+                if (promoteTitleError) setPromoteTitleError(undefined);
+              }}
+              autoFocus
+            />
           </Field>
           <Field label="学科">
             <Input value={promoteSubject} onChange={(e) => setPromoteSubject(e.target.value)} placeholder="如：数学" />
@@ -3047,7 +3406,7 @@ export function SubmissionGradePage() {
           <p className="text-xs text-[var(--ink-muted)]">
             固化后将生成包含当前 {results.length} 道题的试卷记录，后续可随时进入「试卷与题库」补全题干与标准答案。
           </p>
-        </div>
+        </form>
       </ModalDialog>
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}
