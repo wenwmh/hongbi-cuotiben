@@ -281,13 +281,14 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
   it('SettingsPage：支持配置异构复核模型与切换默认智能挑刺复核开关', async () => {
     renderAt('/settings');
-    const cb = await screen.findByRole('switch', { name: '默认复核高分题与存疑题' });
+    expect(await screen.findByLabelText('复核挑刺模型')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /批改与提取偏好/ }));
+    const cb = await screen.findByRole('switch', { name: '自动复核高分解答题与存疑题' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultRecheckMode: 'off' });
     });
-    expect(screen.getByLabelText('独立挑刺复核模型')).toBeInTheDocument();
   });
 
   it('BatchesPage：默认开启智能挑刺时快速直批弹窗取消勾选显式提交 recheckMode=off', async () => {

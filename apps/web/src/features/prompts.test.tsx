@@ -270,18 +270,20 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     renderAt('/settings');
 
-    // 1. 系统预设与自定义模板渲染
-    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+    // 1. 切换到「批改与提取偏好」勾选默认开启 2400px 高清原图直批
+    fireEvent.click(await screen.findByRole('button', { name: /批改与提取偏好/ }));
+    fireEvent.click(await screen.findByRole('switch', { name: /高清读图（2400px/ }));
+    await waitFor(() => {
+      expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
+    });
+
+    // 2. 切换到「Prompt 模板库」查看系统预设与自定义模板渲染
+    fireEvent.click(screen.getByRole('button', { name: /Prompt 模板库/ }));
+    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
     expect(await screen.findByText('中高考严格过程版')).toBeInTheDocument();
     expect(screen.getByText('初二几何严格版')).toBeInTheDocument();
     expect(screen.getAllByText('系统预设').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('当前默认')).toBeInTheDocument();
-
-    // 2. 勾选默认开启 2400px 高清原图直批
-    fireEvent.click(screen.getByRole('switch', { name: '默认使用 2400px 高清读图' }));
-    await waitFor(() => {
-      expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
-    });
 
     // 3. 克隆系统预设
     const cloneBtns = screen.getAllByRole('button', { name: '克隆为我的模板' });
@@ -726,7 +728,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
 
-    renderAt('/settings', qc);
+    renderAt('/settings?section=prompts', qc);
     expect(await screen.findByText('初二几何严格版')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
@@ -984,8 +986,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
   });
 
   it('回归 5：编辑弹窗空正文不触发预览、未保存草稿关闭弹二次确认、Esc 关闭后焦点回到触发按钮', async () => {
-    renderAt('/settings');
-    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+    renderAt('/settings?section=prompts');
+    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
 
     // 1. 新建弹窗：记录触发按钮焦点，空正文展开预览不发请求
     const createBtn = screen.getByRole('button', { name: '新建模板' });
@@ -1154,11 +1156,11 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     });
     mockApi.listPromptTemplates.mockRejectedValue(new Error('网络中断'));
 
-    renderAt('/settings');
-    expect(await screen.findByText('默认批改口径与高清读图偏好')).toBeInTheDocument();
+    renderAt('/settings?section=grading');
+    expect(await screen.findByText('默认口径模板')).toBeInTheDocument();
 
-    const gradeTrigger = screen.getByRole('combobox', { name: '默认批改模板' });
-    const extractTrigger = screen.getByRole('combobox', { name: '默认试卷提取模板' });
+    const gradeTrigger = screen.getByRole('combobox', { name: '默认批改口径' });
+    const extractTrigger = screen.getByRole('combobox', { name: '默认试卷提取口径' });
     await waitFor(() => {
       expect(gradeTrigger).toHaveTextContent('自定义模板列表加载失败');
       expect(extractTrigger).toHaveTextContent('自定义模板列表加载失败');
@@ -1190,8 +1192,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         body: '联立判别式与韦达定理分步给分。',
       });
 
-    renderAt('/settings');
-    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+    renderAt('/settings?section=prompts');
+    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
     const dialog = await screen.findByRole('dialog');

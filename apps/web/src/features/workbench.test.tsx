@@ -812,7 +812,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     // 3. 设置页：主流服务商一键预设 & 个人自主改密
     mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
     renderAt('/settings');
-    expect(await screen.findByText('分场景默认 AI 模型路由')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'AI 模型接口' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
     const providerDialog = await screen.findByRole('dialog');
     fireEvent.click(within(providerDialog).getByRole('button', { name: '新增接口' }));
