@@ -246,7 +246,12 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       if (url.endsWith('/topics')) {
         return activeServerUser ? jsonResponse([]) : jsonResponse({ error: '请登录' }, 401);
       }
-      if (url.endsWith('/classes') || url.endsWith('/papers') || url.endsWith('/providers')) {
+      if (
+        url.endsWith('/classes') ||
+        url.endsWith('/papers') ||
+        url.endsWith('/providers') ||
+        url.endsWith('/student/assignments')
+      ) {
         return activeServerUser ? jsonResponse([]) : jsonResponse({ error: '请登录' }, 401);
       }
       if (url.includes('/prompt-templates')) {
@@ -290,18 +295,20 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       expect(qc.getQueryData(['topics'])).toBeUndefined();
       expect(qc.getQueryData(['batches'])).toBeUndefined();
 
-      // 2. 验证既有学生端拦截保持不变（不开放学生路由）
+      // 2. 验证学生登录进入学生端，不泄露教师 A 缓存并可干净退出
       fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'student_01' } });
       fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'student-pass-1234' } });
-      fireEvent.click(screen.getByRole('button', { name: '进入阅卷工作台' }));
-      expect(await screen.findByText('学生端暂未上线')).toBeInTheDocument();
-      fireEvent.click(await screen.findByRole('button', { name: '退出当前学生账号' }));
-      await waitFor(() => expect(screen.queryByRole('button', { name: '退出当前学生账号' })).toBeNull());
+      fireEvent.click(screen.getByRole('button', { name: '登录' }));
+      expect(await screen.findByRole('heading', { name: '我的作业' })).toBeInTheDocument();
+      expect(screen.queryByText('教师A的私有阅卷批次')).toBeNull();
+      expect(qc.getQueryData(['batches'])).toBeUndefined();
+      fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
+      await screen.findByLabelText('用户名');
 
       // 3. 登录教师 B：只显示教师 B 的批次，绝不闪现或残留教师 A 的私有批次
       fireEvent.change(await screen.findByLabelText('用户名'), { target: { value: 'teacher_b' } });
       fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'teacher-b-pass-1234' } });
-      fireEvent.click(screen.getByRole('button', { name: '进入阅卷工作台' }));
+      fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
       expect(await screen.findByText('教师B的专属阅卷批次')).toBeInTheDocument();
       expect(screen.queryByText('教师A的私有阅卷批次')).toBeNull();

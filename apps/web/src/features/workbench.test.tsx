@@ -180,17 +180,45 @@ describe('v3 极简工作台端到端交互测试', () => {
     mockApi.listTopics.mockResolvedValue([]);
   });
 
-  it('登录页阻止学生登录且密码错误 401 不触发“登录已失效”', async () => {
+  it('登录页支持学生登录后进入学生端，且密码错误 401 不触发“登录已失效”', async () => {
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
     mockApi.login.mockRejectedValueOnce(new ApiError(401, '用户名或密码错误', true));
 
     renderAt('/login');
     fireEvent.change(await screen.findByLabelText('用户名'), { target: { value: 'teacher_li' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'wrong-pass-123' } });
-    fireEvent.click(screen.getByRole('button', { name: '进入阅卷工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
     expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
     expect(screen.queryByText(/登录已失效/)).toBeNull();
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ) as typeof fetch;
+    try {
+      const sampleStudent = {
+        id: 'stu-login-1',
+        username: 'student_01',
+        role: 'student' as const,
+        disabled: false,
+        prefs: { locale: 'zh-CN' },
+        createdAt: '2026-04-01T00:00:00Z',
+      };
+      mockApi.me.mockResolvedValue(sampleStudent);
+      mockApi.login.mockResolvedValueOnce(sampleStudent);
+
+      fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'student_01' } });
+      fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'student-pass-1234' } });
+      fireEvent.click(screen.getByRole('button', { name: '登录' }));
+
+      expect(await screen.findByRole('heading', { name: '我的作业' })).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('双栏秒改核对台：1 键标为满分即时调用 PATCH /results/:id，单题重批冻结目标 resultId', async () => {

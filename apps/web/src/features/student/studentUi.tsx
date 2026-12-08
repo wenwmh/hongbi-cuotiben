@@ -1,0 +1,341 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { AssignmentRosterState } from '@hongbi/schema';
+import { resolveAllowedMime } from '@/lib/files';
+import { formatDateTime } from '@/lib/format';
+import { cn } from '@/components/ui/primitives';
+
+export const STUDENT_ASSIGNMENT_STATE_META: Record<
+  AssignmentRosterState,
+  { label: string; tone: 'neutral' | 'info' | 'review' | 'correct' | 'wrong' | 'brand'; pulse?: boolean }
+> = {
+  not_submitted: { label: '未提交', tone: 'brand' },
+  submitted: { label: '已交待批', tone: 'info' },
+  grading: { label: '批改中', tone: 'info', pulse: true },
+  graded: { label: '待发还', tone: 'review' },
+  returned: { label: '已发还', tone: 'correct' },
+};
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatDueBadge(
+  dueAt: string | null | undefined,
+  state: AssignmentRosterState,
+): { label: string; tone: 'neutral' | 'review' | 'wrong' } | null {
+  if (!dueAt) return null;
+  const dueMs = Date.parse(dueAt);
+  if (Number.isNaN(dueMs)) return { label: `截止 ${dueAt}`, tone: 'neutral' };
+  const diffMs = dueMs - Date.now();
+  const formatted = formatDateTime(dueAt);
+  if (state === 'not_submitted') {
+    if (diffMs < 0) {
+      return { label: `已逾期 · ${formatted}`, tone: 'wrong' };
+    }
+    if (diffMs <= 24 * 3600 * 1000) {
+      return { label: `即将截止 · ${formatted}`, tone: 'review' };
+    }
+  }
+  return { label: `${formatted} 截止`, tone: 'neutral' };
+}
+
+export interface LightboxImageItem {
+  url: string;
+  title?: string;
+}
+
+/** 移动端友好的全屏图片查看器：支持缩放、多图切换、Esc 与 44px 关闭按钮 */
+export function StudentImageLightbox({
+  items,
+  initialIndex = 0,
+  open,
+  onClose,
+}: {
+  items: LightboxImageItem[];
+  initialIndex?: number;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const [index, setIndex] = useState(initialIndex);
+  const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
+
+  useEffect(() => {
+    if (open) {
+      setIndex(Math.min(Math.max(0, initialIndex), Math.max(0, items.length - 1)));
+      setZoom(1);
+    }
+  }, [open, initialIndex, items.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowLeft' && items.length > 1) {
+        setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
+        setZoom(1);
+      } else if (e.key === 'ArrowRight' && items.length > 1) {
+        setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
+        setZoom(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, items.length, onClose]);
+
+  if (!open || items.length === 0) return null;
+  const current = items[Math.min(index, items.length - 1)];
+
+  const cycleZoom = () => {
+    setZoom((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1));
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={current.title || '图片预览'}
+      className="fixed inset-0 z-50 flex flex-col bg-black/92 text-white"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 py-2.5">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs font-medium text-white/90">
+            {current.title || '图片预览'}
+          </p>
+          {items.length > 1 && (
+            <p className="font-mono-data text-[11px] text-white/60">
+              {index + 1} / {items.length}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
+            onClick={cycleZoom}
+            className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-2.5 text-xs text-white/90 hover:bg-white/10 cursor-pointer"
+          >
+            {zoom > 1 ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+            <span className="font-mono-data">{Math.round(zoom * 100)}%</span>
+          </button>
+          <button
+            type="button"
+            aria-label="关闭大图预览"
+            onClick={onClose}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-white hover:bg-white/15 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <img
+          src={current.url}
+          alt={current.title || '大图预览'}
+          onClick={cycleZoom}
+          style={{
+            transform: `scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
+          className="max-h-full max-w-full rounded object-contain transition-transform duration-150 cursor-zoom-in"
+        />
+      </div>
+
+      {items.length > 1 && (
+        <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))]">
+          <button
+            type="button"
+            aria-label="上一张"
+            onClick={() => {
+              setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
+              setZoom(1);
+            }}
+            className="inline-flex h-11 items-center gap-1 rounded-lg bg-white/10 px-4 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            上一张
+          </button>
+          <button
+            type="button"
+            aria-label="下一张"
+            onClick={() => {
+              setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
+              setZoom(1);
+            }}
+            className="inline-flex h-11 items-center gap-1 rounded-lg bg-white/10 px-4 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
+          >
+            下一张
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 移动友好多页缩略图条：支持调整页序、删除重拍、显示页数，严格回收 ObjectURL */
+export function StudentUploadThumbList({
+  files,
+  onMove,
+  onRemove,
+  disabled = false,
+}: {
+  files: File[];
+  onMove: (index: number, delta: -1 | 1) => void;
+  onRemove: (index: number) => void;
+  disabled?: boolean;
+}) {
+  const urlCacheRef = useRef<Map<File, string>>(new Map());
+  const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
+
+  useEffect(() => {
+    const canBlob = typeof URL.createObjectURL === 'function';
+    const canRevoke = typeof URL.revokeObjectURL === 'function';
+    const cache = urlCacheRef.current;
+    const active = new Set(files);
+    let changed = false;
+
+    for (const [f, url] of cache) {
+      if (!active.has(f)) {
+        if (canRevoke) URL.revokeObjectURL(url);
+        cache.delete(f);
+        changed = true;
+      }
+    }
+    if (canBlob) {
+      for (const f of files) {
+        if (cache.has(f)) continue;
+        const mime = resolveAllowedMime(f);
+        if (mime && mime !== 'application/pdf') {
+          cache.set(f, URL.createObjectURL(f));
+          changed = true;
+        }
+      }
+    }
+    if (changed || urlMap.size !== cache.size) {
+      setUrlMap(new Map(cache));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
+
+  useEffect(() => {
+    return () => {
+      const canRevoke = typeof URL.revokeObjectURL === 'function';
+      const cache = urlCacheRef.current;
+      if (canRevoke) {
+        for (const u of cache.values()) URL.revokeObjectURL(u);
+      }
+      cache.clear();
+    };
+  }, []);
+
+  if (files.length === 0) return null;
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+        <span>
+          已选 <strong className="font-mono-data text-[var(--ink-primary)]">{files.length}</strong> 个文件（按顺序提交）
+        </span>
+        <span className="text-[11px] text-[var(--ink-muted)]">可调整页序或删除重拍</span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {files.map((file, idx) => {
+          const previewUrl = urlMap.get(file);
+          const mime = resolveAllowedMime(file);
+          const isPdf = mime === 'application/pdf';
+
+          return (
+            <div
+              key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
+              className="group relative flex flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+            >
+              <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-canvas)]">
+                {previewUrl ? (
+                  <img
+                    src={previewUrl}
+                    alt={`第 ${idx + 1} 页：${file.name}`}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
+                    <FileText className="h-7 w-7 text-[var(--brand)]/80" />
+                    <span className="text-[11px] font-medium">{isPdf ? 'PDF 文档' : '图片文件'}</span>
+                  </div>
+                )}
+                <span className="font-mono-data absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  第 {idx + 1} 页
+                </span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label={`删除第 ${idx + 1} 页`}
+                  onClick={() => onRemove(idx)}
+                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white hover:bg-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]" title={file.name}>
+                    {file.name}
+                  </p>
+                  <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                    {formatFileSize(file.size)}
+                  </p>
+                </div>
+                {files.length > 1 && (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={disabled || idx === 0}
+                      aria-label={`将第 ${idx + 1} 页前移`}
+                      onClick={() => onMove(idx, -1)}
+                      className={cn(
+                        'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                      )}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled || idx === files.length - 1}
+                      aria-label={`将第 ${idx + 1} 页后移`}
+                      onClick={() => onMove(idx, 1)}
+                      className={cn(
+                        'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                      )}
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

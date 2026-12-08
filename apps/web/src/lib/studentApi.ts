@@ -1,0 +1,287 @@
+import type {
+  AssignmentSubmissionState,
+  RegisterStudentInput,
+  StudentAssignmentDetailView,
+  StudentAssignmentListItem,
+  StudentClassView,
+  StudentCorrectionInput,
+  StudentMistakePatch,
+  StudentMistakeView,
+  StudentSubmitAssignmentInput,
+  User,
+} from '@hongbi/schema';
+import { ApiError, clearUndoTokens, downloadEndpoint } from './api';
+import {
+  announceSessionChange,
+  bumpSessionEpoch,
+  getSessionAbortSignal,
+  getSessionEpoch,
+  StaleSessionError,
+} from './sessionChanges';
+
+export type StudentPdfMode = 'compact' | 'detailed';
+
+export interface RegisterStudentResponse {
+  user: User;
+  joinedClass: {
+    id: string;
+    name: string;
+    code: string;
+  };
+}
+
+export interface JoinClassResponse {
+  joined: boolean;
+  alreadyMember: boolean;
+  class: {
+    id: string;
+    name: string;
+    code: string;
+  };
+}
+
+export interface StudentSubmitAssignmentResponse {
+  id: string;
+  assignmentId: string;
+  revision: number;
+  state: AssignmentSubmissionState;
+  note: string;
+  submittedAt: string;
+  files: Array<{
+    index: number;
+    name: string;
+    mime: string;
+    bytes: number;
+  }>;
+}
+
+export interface ListMyMistakesParams {
+  favorite?: boolean;
+  corrected?: boolean;
+  q?: string;
+}
+
+async function studentRequestJson<T>(
+  path: string,
+  init: RequestInit & {
+    isAuthAttempt?: boolean;
+    ignoreSessionEpoch?: boolean;
+  } = {},
+): Promise<T> {
+  const {
+    isAuthAttempt = false,
+    ignoreSessionEpoch = false,
+    headers,
+    signal,
+    ...rest
+  } = init;
+
+  const startedEpoch = getSessionEpoch();
+  const sessionSignal = ignoreSessionEpoch ? undefined : getSessionAbortSignal();
+  let effectiveSignal: AbortSignal | undefined = signal ?? sessionSignal;
+  let cleanupCombined: (() => void) | undefined;
+
+  if (signal && sessionSignal && signal !== sessionSignal) {
+    const combined = new AbortController();
+    const abortCombined = () => combined.abort();
+    if (signal.aborted || sessionSignal.aborted) {
+      combined.abort();
+    } else {
+      signal.addEventListener('abort', abortCombined, { once: true });
+      sessionSignal.addEventListener('abort', abortCombined, { once: true });
+      cleanupCombined = () => {
+        signal.removeEventListener('abort', abortCombined);
+        sessionSignal.removeEventListener('abort', abortCombined);
+      };
+    }
+    effectiveSignal = combined.signal;
+  }
+
+  const mergedHeaders = new Headers(headers);
+  if (rest.body !== undefined && !mergedHeaders.has('Content-Type')) {
+    mergedHeaders.set('Content-Type', 'application/json');
+  }
+
+  let response: Response;
+  try {
+    response = await fetch('/api/v2' + path, {
+      credentials: 'include',
+      headers: mergedHeaders,
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      ...rest,
+    });
+  } catch (err) {
+    if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+      throw new StaleSessionError();
+    }
+    if (signal?.aborted) {
+      throw err instanceof Error ? err : new ApiError(0, '请求已取消', isAuthAttempt);
+    }
+    throw new ApiError(0, '无法连接到服务器，请检查网络连接', isAuthAttempt);
+  } finally {
+    cleanupCombined?.();
+  }
+
+  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+    throw new StaleSessionError();
+  }
+
+  if (response.status === 204) return undefined as T;
+
+  let payload: unknown = null;
+  const ct = response.headers.get('content-type') || '';
+  if (ct.includes('application/json')) {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+    throw new StaleSessionError();
+  }
+
+  if (!response.ok) {
+    const message =
+      (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+        ? payload.error
+        : null) || `请求失败（HTTP ${response.status}）`;
+    throw new ApiError(response.status, message, isAuthAttempt);
+  }
+
+  return payload as T;
+}
+
+export async function registerStudent(body: RegisterStudentInput): Promise<RegisterStudentResponse> {
+  const result = await studentRequestJson<RegisterStudentResponse>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    isAuthAttempt: true,
+    ignoreSessionEpoch: true,
+  });
+  clearUndoTokens();
+  bumpSessionEpoch();
+  announceSessionChange();
+  return result;
+}
+
+export function listMyClasses(): Promise<StudentClassView[]> {
+  return studentRequestJson<StudentClassView[]>('/student/classes');
+}
+
+export function joinClass(classCode: string): Promise<JoinClassResponse> {
+  return studentRequestJson<JoinClassResponse>('/student/classes/join', {
+    method: 'POST',
+    body: JSON.stringify({ classCode }),
+  });
+}
+
+export function listMyAssignments(): Promise<StudentAssignmentListItem[]> {
+  return studentRequestJson<StudentAssignmentListItem[]>('/student/assignments');
+}
+
+export function getMyAssignment(id: string): Promise<StudentAssignmentDetailView> {
+  return studentRequestJson<StudentAssignmentDetailView>(`/student/assignments/${encodeURIComponent(id)}`);
+}
+
+export function submitMyAssignment(
+  id: string,
+  body: StudentSubmitAssignmentInput,
+): Promise<StudentSubmitAssignmentResponse> {
+  return studentRequestJson<StudentSubmitAssignmentResponse>(
+    `/student/assignments/${encodeURIComponent(id)}/submit`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<StudentMistakeView[]> {
+  const sp = new URLSearchParams();
+  if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
+  if (params.corrected !== undefined) sp.set('corrected', String(params.corrected));
+  if (params.q?.trim()) sp.set('q', params.q.trim());
+  const qs = sp.toString();
+  return studentRequestJson<StudentMistakeView[]>(`/student/mistakes${qs ? `?${qs}` : ''}`);
+}
+
+export function getMyMistake(id: string): Promise<StudentMistakeView> {
+  return studentRequestJson<StudentMistakeView>(`/student/mistakes/${encodeURIComponent(id)}`);
+}
+
+export function patchMyMistake(id: string, body: StudentMistakePatch): Promise<StudentMistakeView> {
+  return studentRequestJson<StudentMistakeView>(`/student/mistakes/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function addMyMistakeCorrection(
+  id: string,
+  body: StudentCorrectionInput,
+): Promise<StudentMistakeView> {
+  return studentRequestJson<StudentMistakeView>(
+    `/student/mistakes/${encodeURIComponent(id)}/corrections`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function assignmentAttachmentUrl(assignmentId: string, index: number): string {
+  return `/api/v2/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`;
+}
+
+export function myAssignmentFileUrl(assignmentId: string, index: number): string {
+  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/files/${index}`;
+}
+
+export function myAssignmentPageUrl(
+  assignmentId: string,
+  page: number,
+  resolution: 'preview' | 'full' = 'preview',
+): string {
+  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/pages/${page}?resolution=${resolution}`;
+}
+
+export function myAssignmentPdfUrl(assignmentId: string, mode: StudentPdfMode = 'compact'): string {
+  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/export.pdf?mode=${mode}`;
+}
+
+export function myCorrectionImageUrl(mistakeId: string, index: number): string {
+  return `/api/v2/student/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
+}
+
+export function downloadMyAssignmentPdf(
+  assignmentId: string,
+  title?: string,
+  mode: StudentPdfMode = 'compact',
+): Promise<void> {
+  const suffix = mode === 'detailed' ? '讲评批注卷' : '红笔批注卷';
+  return downloadEndpoint(
+    `/student/assignments/${encodeURIComponent(assignmentId)}/export.pdf?mode=${mode}`,
+    `${title || assignmentId}-${suffix}.pdf`,
+  );
+}
+
+export const studentApi = {
+  registerStudent,
+  listMyClasses,
+  joinClass,
+  listMyAssignments,
+  getMyAssignment,
+  submitMyAssignment,
+  listMyMistakes,
+  getMyMistake,
+  patchMyMistake,
+  addMyMistakeCorrection,
+  assignmentAttachmentUrl,
+  myAssignmentFileUrl,
+  myAssignmentPageUrl,
+  myAssignmentPdfUrl,
+  myCorrectionImageUrl,
+  downloadMyAssignmentPdf,
+};
