@@ -61,7 +61,9 @@ import {
   VERDICT_META,
 } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
+import { hasBlockingShortcutOverlay, isTextEntryShortcutTarget } from '@/lib/shortcuts';
 import {
   Badge,
   Button,
@@ -169,6 +171,8 @@ export function BatchDetailPage() {
   const { push } = useToast();
   const singleFileInputRef = useRef<HTMLInputElement>(null);
   const multiFileInputRef = useRef<HTMLInputElement>(null);
+  const uploadDropzoneRef = useRef<HTMLDivElement>(null);
+  const uploadingRef = useRef(false);
 
   const { connection } = useBatchStream();
   const [activeTab, setActiveTab] = useState<'submissions' | 'stats'>('submissions');
@@ -485,13 +489,13 @@ export function BatchDetailPage() {
   };
 
   // 准备批量上传清单（保留严格边界匹配 + 未决行必须确认）
-  const prepareFiles = (rawFiles: FileList | File[], mode: 'auto' | 'single' | 'per_file' = 'auto') => {
-    if (uploading) {
+  const prepareFiles = (rawFiles: FileList | File[], mode: 'auto' | 'single' | 'per_file' = 'auto'): number => {
+    if (uploading || uploadingRef.current) {
       push('正在上传上一批文件，请稍候', 'info');
-      return;
+      return 0;
     }
     const files = Array.from(rawFiles);
-    if (!files.length) return;
+    if (!files.length) return 0;
 
     const validEntries: DraftFileEntry[] = [];
     const rejected: string[] = [];
@@ -503,10 +507,11 @@ export function BatchDetailPage() {
     if (rejected.length) {
       push(`已忽略 ${rejected.length} 个不支持的文件：${rejected[0]}`, 'error');
     }
-    if (!validEntries.length) return;
+    if (!validEntries.length) return 0;
 
     setPendingDrafts(buildDraftsFromEntries(validEntries, mode));
     setConfirmOpen(true);
+    return validEntries.length;
   };
 
   // 在合并后的整卷草稿内调整页序或剔除错选页（sourceId 随文件一起移动/删除）
@@ -615,7 +620,33 @@ export function BatchDetailPage() {
   // 用 ref 始终持有最新 batch/roster/草稿状态，杜绝冷启动首屏闭包陈旧导致班级批改被误判为自由批改
   const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
   pasteHandlerRef.current = (e: ClipboardEvent) => {
-    if (linkPaperOpen || deleteBatchOpen || Boolean(deleteSubTarget)) return;
+    if (e.defaultPrevented) return;
+    // 任意弹窗/抽屉/菜单打开或处于上传提交流程中时，直接忽略全局粘贴，防止误触或篡改上传核对清单
+    if (
+      uploading ||
+      uploadingRef.current ||
+      confirmOpen ||
+      strategyOpen ||
+      draftEditorOpen ||
+      linkPaperOpen ||
+      Boolean(calibrateTarget) ||
+      deleteBatchOpen ||
+      Boolean(deleteSubTarget) ||
+      exportMenuOpen ||
+      hasBlockingShortcutOverlay()
+    ) {
+      return;
+    }
+
+    const inUploadDropzone =
+      e.target instanceof Node && Boolean(uploadDropzoneRef.current?.contains(e.target));
+    if (
+      !inUploadDropzone &&
+      (isTextEntryShortcutTarget(e.target) || isTextEntryShortcutTarget(document.activeElement))
+    ) {
+      return;
+    }
+
     const imgs = extractClipboardImageFiles(e.clipboardData);
     if (!imgs.length) return;
     e.preventDefault();
@@ -623,25 +654,9 @@ export function BatchDetailPage() {
       push('正在加载批次与班级名册，请稍后再粘贴', 'info');
       return;
     }
-    if (confirmOpen) {
-      const extra: DraftFileEntry[] = imgs.map((file) => ({
-        sourceId: `paste_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        file,
-      }));
-      // 确认弹窗已打开时只追加，绝不覆写现有草稿或已确认的学生绑定
-      if (pendingDrafts.length === 1 && !batch.classId) {
-        setPendingDrafts((prev) =>
-          prev.map((d, i) => (i === 0 ? { ...d, entries: [...d.entries, ...extra] } : d)),
-        );
-        push(`已从剪贴板追加 ${imgs.length} 页到当前整卷`, 'success');
-      } else {
-        const appended = buildDraftsFromEntries(extra, 'auto');
-        setPendingDrafts((prev) => [...prev, ...appended]);
-        push(`已从剪贴板追加 ${appended.length} 份待上传答卷（保留已有草稿）`, 'success');
-      }
-    } else {
-      prepareFiles(imgs, 'auto');
-      push(`已从剪贴板读取 ${imgs.length} 页截图`, 'success');
+    const accepted = prepareFiles(imgs, 'auto');
+    if (accepted > 0) {
+      push(`已从剪贴板读取 ${accepted} 页截图`, 'success');
     }
   };
 
@@ -743,7 +758,8 @@ export function BatchDetailPage() {
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
   const executeUploads = async () => {
-    if (!batchId || uploading || !pendingDrafts.length || hasUnresolvedRow) return;
+    if (!batchId || uploading || uploadingRef.current || !pendingDrafts.length || hasUnresolvedRow) return;
+    uploadingRef.current = true;
     const queue = [...pendingDrafts];
     const submittedSourceIds = new Set(queue.flatMap((d) => d.entries.map((e) => e.sourceId)));
     setConfirmOpen(false);
@@ -783,6 +799,7 @@ export function BatchDetailPage() {
         }
       }
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
       setUploadStatusText(null);
       setPendingDrafts([]);
@@ -1533,6 +1550,7 @@ export function BatchDetailPage() {
 
         {/* 拖放上传即刻批改区 */}
         <div
+          ref={uploadDropzoneRef}
           onDragOver={(e) => {
             e.preventDefault();
             if (!uploading) setDragOver(true);
@@ -1713,13 +1731,12 @@ export function BatchDetailPage() {
                                 <span className="text-[11px] text-[var(--ink-muted)]">{sub.progressText}</span>
                               )}
                             </div>
-                            {sub.error && (
-                              <p
-                                className="mt-1 max-w-md truncate text-[11px] text-[var(--verdict-wrong)]"
-                                title={sub.error}
-                              >
-                                {sub.error}
-                              </p>
+                            {(sub.status === 'failed' || sub.error) && (
+                              <ErrorDiagnosticPanel
+                                error={sub.error}
+                                submissionLabel={sub.label}
+                                variant="inline"
+                              />
                             )}
                           </td>
                           <td className="px-4 py-3 font-mono-data text-sm font-semibold text-[var(--ink-primary)]">
@@ -1761,6 +1778,15 @@ export function BatchDetailPage() {
                                     <Download className="h-3.5 w-3.5" />
                                   </Button>
                                 </>
+                              )}
+                              {sub.status === 'failed' && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => navigate(`/batches/${batch.id}/submissions/${sub.id}`)}
+                                >
+                                  查看详情
+                                </Button>
                               )}
                               {(sub.status === 'failed' || sub.status === 'done') && (
                                 <Button

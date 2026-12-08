@@ -27,7 +27,16 @@ import { Unsafe } from 'typebox';
 import { alignEmbeddingTo1536, createSafeFetch, providerJSON } from '@hongbi/grading-core';
 import { descriptions, executeTool } from '@hongbi/grading-mcp';
 import type { ToolContext } from '@hongbi/grading-mcp';
-import { aiMeta, embedding, toolInputs, z } from '@hongbi/schema';
+import {
+  aiMeta,
+  classifyGradingError,
+  embedding,
+  extractHttpStatusCode,
+  sanitizeDiagnosticText,
+  toolInputs,
+  z,
+  type GradingErrorCategory,
+} from '@hongbi/schema';
 import { finalizeAgentSystemPrompt } from './prompts.js';
 
 registerBuiltInApiProviders();
@@ -82,72 +91,307 @@ export class ProviderRequestError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly category?: GradingErrorCategory,
   ) {
     super(message);
     this.name = 'ProviderRequestError';
   }
 }
 
-/** 提取 HTTP 状态码并对上游错误信息做严格凭据脱敏，避免共享 Provider 密钥外泄 */
-export function sanitizeUpstreamError(
-  raw: string | undefined,
-  secretKey?: string,
-  knownStatus?: number,
-): { message: string; status?: number } {
-  let text = (raw ?? '').trim();
-  const statusMatch = text.match(
-    /\b(?:HTTP|status(?:\s*code)?)\s*[:=]?\s*(\d{3})\b|\bAPI\s+error\s*\((\d{3})\)|^(\d{3})\b/i,
-  );
-  const parsedStatus = statusMatch ? Number(statusMatch[1] ?? statusMatch[2] ?? statusMatch[3]) : undefined;
-  const status = knownStatus && knownStatus >= 400 ? knownStatus : parsedStatus;
+export interface PreConnectRetryInfo {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  reason: string;
+}
 
-  // 固定安全摘要：凡已知 HTTP 4xx/5xx，绝不将任意上游原始响应正文原样落库或透给共享用户
-  if (status === 401 || status === 403) {
-    return { status, message: `鉴权失败，请检查模型 API Key 与权限（HTTP ${status}）` };
-  }
-  if (status === 404) {
-    return { status, message: '模型或接口路径不存在，请检查 Base URL 与模型 ID（HTTP 404）' };
-  }
-  if (status === 429) {
-    return { status, message: '上游接口触发限流（HTTP 429），请稍后重试' };
-  }
-  if (status && status >= 500) {
-    return { status, message: `上游模型服务异常（HTTP ${status}）` };
-  }
-  if (status && status >= 400) {
-    return { status, message: `请求参数被上游拒绝（HTTP ${status}），请检查模型与推理配置` };
-  }
+export interface PreConnectRetryOptions {
+  /** 最大安全重试次数（默认 2，仅针对建连前明确未发包的错误） */
+  maxRetries?: number;
+  /** 首次退避毫秒数，按指数退避（默认 250ms -> 250ms, 500ms） */
+  baseDelayMs?: number;
+  signal?: AbortSignal;
+  onRetry?: (info: PreConnectRetryInfo) => void;
+}
 
-  // 无 HTTP 状态码时（如网络中断/DNS/超时）：严格抹除任何密钥（含短密钥、URL 编码与子串）再输出极简摘要
-  if (secretKey) {
-    const trimmedKey = secretKey.trim();
-    if (trimmedKey) {
-      for (const needle of [trimmedKey, encodeURIComponent(trimmedKey)]) {
-        if (needle) text = text.split(needle).join('[REDACTED]');
+export interface ModelClientOptions {
+  /** 测试或自定义传输层注入（替代默认 createSafeFetch） */
+  fetchOverride?: typeof fetch;
+  /** 建连前有限安全重试配置 */
+  preConnectRetry?: Omit<PreConnectRetryOptions, 'signal'>;
+}
+
+const DEFAULT_PRE_CONNECT_MAX_RETRIES = 2;
+const DEFAULT_PRE_CONNECT_BASE_DELAY_MS = 250;
+
+const PRE_CONNECT_RETRY_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'ABORT_ERR',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_RESPONSE_STATUS_CODE',
+  'UND_ERR_ABORTED',
+  'UND_ERR_REQ_CONTENT_LENGTH_MISMATCH',
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'CERT_NOT_YET_VALID',
+  'ERR_TLS_INVALID_PROTOCOL_VERSION',
+]);
+
+const PRE_TLS_DISCONNECT_PATTERN = /before\s+secure\s+tls\s+connection\s+was\s+established/i;
+const NON_RETRYABLE_MSG_PATTERN =
+  /禁止跨源|禁止访问内网|禁止访问非公网|无效的模型地址|模型地址协议或格式不安全|request\s+was\s+aborted|aborted\s+due\s+to\s+timeout/i;
+
+function collectErrorChain(err: unknown, maxDepth = 8): unknown[] {
+  const result: unknown[] = [];
+  const seen = new Set<unknown>();
+  const queue: Array<{ node: unknown; depth: number }> = [{ node: err, depth: 0 }];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const { node, depth } = current;
+    if (node === null || node === undefined || seen.has(node)) continue;
+    seen.add(node);
+    result.push(node);
+    if (depth >= maxDepth || typeof node !== 'object') continue;
+    const obj = node as { cause?: unknown; errors?: unknown };
+    if (obj.cause !== undefined) {
+      queue.push({ node: obj.cause, depth: depth + 1 });
+    }
+    if (Array.isArray(obj.errors)) {
+      for (const child of obj.errors) {
+        queue.push({ node: child, depth: depth + 1 });
       }
-      if (trimmedKey.length >= 6) {
-        const half = Math.max(4, Math.floor(trimmedKey.length / 2));
-        text = text.split(trimmedKey.slice(0, half)).join('[REDACTED]');
-        text = text.split(trimmedKey.slice(-half)).join('[REDACTED]');
+    }
+  }
+  return result;
+}
+
+/** 保留底层 cause 与错误码（解决 undici fetch failed 丢失 TLS/DNS 根因的问题） */
+export function formatTransportErrorMessage(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const chain = collectErrorChain(err).filter((n): n is Error => n instanceof Error);
+  const rootMsg = (err.message || err.name).trim();
+  let deepest: Error | undefined;
+  for (let i = chain.length - 1; i >= 1; i--) {
+    const candidate = chain[i];
+    if (candidate.message?.trim() || (candidate as Error & { code?: unknown }).code) {
+      deepest = candidate;
+      break;
+    }
+  }
+  if (!deepest) {
+    const rootCode = (err as Error & { code?: unknown }).code;
+    if ((typeof rootCode === 'string' || typeof rootCode === 'number') && !rootMsg.includes(String(rootCode))) {
+      return rootMsg ? `${rootMsg} (${rootCode})` : String(rootCode);
+    }
+    return rootMsg;
+  }
+  let detail = (deepest.message || deepest.name).trim();
+  const code = (deepest as Error & { code?: unknown }).code;
+  if ((typeof code === 'string' || typeof code === 'number') && !detail.includes(String(code))) {
+    detail = detail ? `${detail} (${code})` : String(code);
+  }
+  if (!detail || rootMsg.includes(detail)) return rootMsg;
+  return rootMsg ? `${rootMsg}: ${detail}` : detail;
+}
+
+/**
+ * 精准判定是否属于「可明确证明请求尚未发出的建连前错误」：
+ * - 允许：TLS 握手建立前断开（before secure TLS connection was established）、
+ *         TCP 建连被拒绝（ECONNREFUSED）、DNS 解析瞬时失败（ENOTFOUND/EAI_AGAIN）、
+ *         路由不可达（ENETUNREACH/EHOSTUNREACH）、undici 建连阶段超时（UND_ERR_CONNECT_TIMEOUT）。
+ * - 严禁：任何 HTTP 4xx/5xx 响应、读/响应头/响应体超时、AbortError/TimeoutError、
+ *         已建连后的普通 ECONNRESET / socket hang up、证书配置错误、SSRF 拦截等。
+ */
+export function isRetryablePreConnectError(err: unknown, signal?: AbortSignal): boolean {
+  return describePreConnectRetryReason(err, signal) !== null;
+}
+
+function describePreConnectRetryReason(err: unknown, signal?: AbortSignal): string | null {
+  if (signal?.aborted) return null;
+  const chain = collectErrorChain(err);
+  let matchedReason: string | null = null;
+
+  for (const node of chain) {
+    if (typeof node !== 'object' || node === null) continue;
+    const e = node as {
+      name?: unknown;
+      message?: unknown;
+      code?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+    };
+    const name = typeof e.name === 'string' ? e.name : '';
+    const msg = typeof e.message === 'string' ? e.message : '';
+    const code = typeof e.code === 'string' ? e.code : '';
+
+    if (name === 'AbortError' || name === 'TimeoutError') return null;
+    if (typeof e.status === 'number' && e.status >= 400) return null;
+    if (typeof e.statusCode === 'number' && e.statusCode >= 400) return null;
+    if (code && NON_RETRYABLE_ERROR_CODES.has(code)) return null;
+    if (msg && NON_RETRYABLE_MSG_PATTERN.test(msg)) return null;
+
+    if (!matchedReason) {
+      if (msg && PRE_TLS_DISCONNECT_PATTERN.test(msg)) {
+        matchedReason = 'TLS 握手建立前连接断开';
+      } else if (code && PRE_CONNECT_RETRY_CODES.has(code)) {
+        matchedReason = code;
       }
     }
   }
 
-  text = text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/\b(?:sk|rk|pk|gsk|xai|ant|hf)_[A-Za-z0-9_-]{4,}\b/gi, '[REDACTED]')
-    .replace(/\bsk-[A-Za-z0-9_-]{4,}\b/gi, '[REDACTED]')
-    .replace(/\bAIza[0-9A-Za-z_-]{8,}\b/g, '[REDACTED]')
-    .replace(/([?&](?:key|api_key|apikey|token|access_token)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/("(?:api[_-]?key|authorization|x-goog-api-key|token|secret)"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return matchedReason;
+}
 
-  if (!text || /<!doctype\s+html|<html[\s>]/i.test(text)) {
-    return { status, message: '上游模型请求失败' };
+function isReplayableFetchRequest(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): boolean {
+  const body = init?.body;
+  if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) return false;
+  if (typeof Request !== 'undefined' && input instanceof Request && input.body !== null) return false;
+  return true;
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }));
+    return Promise.resolve();
   }
-  const clipped = text.length > 160 ? text.slice(0, 160) + '…' : text;
-  return { status, message: clipped };
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? Object.assign(new Error('Request aborted'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 仅对建连前明确未发出的失败执行有限次指数退避重试，避免与 SDK 重试叠乘放大 */
+export async function withPreConnectRetry<T>(
+  fn: () => Promise<T>,
+  options?: PreConnectRetryOptions,
+): Promise<T> {
+  const maxRetries = Math.max(0, Math.min(3, Math.trunc(options?.maxRetries ?? DEFAULT_PRE_CONNECT_MAX_RETRIES)));
+  const baseDelayMs = Math.max(0, options?.baseDelayMs ?? DEFAULT_PRE_CONNECT_BASE_DELAY_MS);
+  const signal = options?.signal;
+  let attempt = 0;
+
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      const reason = describePreConnectRetryReason(err, signal);
+      if (!reason || attempt >= maxRetries) {
+        throw err;
+      }
+      attempt += 1;
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      if (options?.onRetry) {
+        options.onRetry({ attempt, maxRetries, delayMs, reason });
+      } else {
+        console.warn(
+          `[pi-grader] 建连前网络/TLS 握手失败（${reason}），将在 ${delayMs}ms 后执行第 ${attempt}/${maxRetries} 次安全重试`,
+        );
+      }
+      await sleepWithSignal(delayMs, signal);
+    }
+  }
+}
+
+/** 提取 HTTP 状态码并对上游错误信息做严格凭据脱敏与结构化归类，避免共享 Provider 密钥外泄 */
+export function sanitizeUpstreamError(
+  raw: string | undefined,
+  secretKey?: string,
+  knownStatus?: number,
+): { message: string; status?: number; category: GradingErrorCategory } {
+  const preSanitized = sanitizeDiagnosticText(raw, secretKey);
+  const status = extractHttpStatusCode(preSanitized, knownStatus);
+
+  // 固定安全摘要：凡已知 HTTP 4xx/5xx，绝不将任意上游原始响应正文原样落库或透给共享用户
+  if (status === 401 || status === 403) {
+    return {
+      status,
+      category: 'auth',
+      message: `鉴权失败，请检查模型 API Key 与权限（HTTP ${status}）`,
+    };
+  }
+  if (status === 404) {
+    return {
+      status,
+      category: 'upstream_or_parse',
+      message: '模型或接口路径不存在，请检查 Base URL 与模型 ID（HTTP 404）',
+    };
+  }
+  if (status === 408 || status === 504) {
+    return {
+      status,
+      category: 'timeout',
+      message: `上游模型接口响应超时（HTTP ${status}），请稍后重试`,
+    };
+  }
+  if (status === 429) {
+    return {
+      status,
+      category: 'rate_limit',
+      message: '上游接口触发限流（HTTP 429），请稍后重试',
+    };
+  }
+  if (status && status >= 500) {
+    return {
+      status,
+      category: 'upstream_or_parse',
+      message: `上游模型服务异常（HTTP ${status}）`,
+    };
+  }
+  if (status && status >= 400) {
+    return {
+      status,
+      category: 'upstream_or_parse',
+      message: `请求参数被上游拒绝（HTTP ${status}），请检查模型与推理配置`,
+    };
+  }
+
+  if (!preSanitized || /<!doctype\s+html|<html[\s>]/i.test(preSanitized)) {
+    return { status, category: 'upstream_or_parse', message: '上游模型请求失败' };
+  }
+  const clipped = preSanitized.length > 400 ? preSanitized.slice(0, 400) + '…' : preSanitized;
+  const diag = classifyGradingError(clipped, { status });
+  return { status: diag.statusCode ?? status, category: diag.category, message: clipped };
+}
+
+function formatProviderFailureMessage(clean: { message: string; category: GradingErrorCategory }): string {
+  if (clean.category === 'network_connect') {
+    return clean.message.startsWith('连接模型接口失败')
+      ? clean.message
+      : `连接模型接口失败：${clean.message}`;
+  }
+  if (clean.category === 'timeout') {
+    return clean.message.startsWith('模型请求超时') || clean.message.includes('超时')
+      ? clean.message
+      : `模型请求超时：${clean.message}`;
+  }
+  return clean.message.startsWith('模型接口返回错误')
+    ? clean.message
+    : `模型接口返回错误：${clean.message}`;
 }
 
 const FIRST_PARTY_PROVIDERS = new Set([
@@ -619,7 +863,7 @@ function streamSafeGoogle(safeFetch: typeof fetch): PiStreamFn {
         }
       } catch (err) {
         output.stopReason = options?.signal?.aborted ? 'aborted' : 'error';
-        output.errorMessage = err instanceof Error ? err.message : String(err);
+        output.errorMessage = formatTransportErrorMessage(err);
         outStream.push({ type: 'error', reason: output.stopReason, error: output });
       }
     })();
@@ -680,10 +924,24 @@ function makeInMemoryResourceLoader(systemPrompt: string): ResourceLoader {
  * - 通过 submit_result 工具接收并校验结构化结果，不合规时返回具体原因让模型当场修正；
  * - 彻底摒弃旧版 WireAudit / BlindReadGate / 裸 fetch 循环。
  */
-export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskModel {
+export function modelClient(
+  c: ModelConfig,
+  streamOverride?: PiStreamFn,
+  clientOptions?: ModelClientOptions,
+): AskModel {
   return async (req) => {
     const started = Date.now();
-    const safeTransport = streamOverride ? undefined : await createSafeFetch(c.baseUrl, c.admin);
+    const safeTransport =
+      streamOverride || clientOptions?.fetchOverride
+        ? undefined
+        : await withPreConnectRetry(() => createSafeFetch(c.baseUrl, c.admin), {
+            ...clientOptions?.preConnectRetry,
+            signal: req.signal,
+          }).catch((err) => {
+            if (req.signal.aborted) throw err;
+            const clean = sanitizeUpstreamError(formatTransportErrorMessage(err), c.key);
+            throw new ProviderRequestError(formatProviderFailureMessage(clean), clean.status, clean.category);
+          });
 
     const modelRuntime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
@@ -708,11 +966,23 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
         : undefined;
 
     let lastHttpStatus: number | undefined;
-    const observedFetch: typeof fetch | undefined = safeTransport
+    const baseFetch = clientOptions?.fetchOverride ?? safeTransport?.fetch;
+    const observedFetch: typeof fetch | undefined = baseFetch
       ? async (input, init) => {
-          const res = await safeTransport.fetch(input, init);
-          lastHttpStatus = res.status;
-          return res;
+          const mergedSignal = init?.signal ? AbortSignal.any([req.signal, init.signal]) : req.signal;
+          const runOnce = async () => {
+            lastHttpStatus = undefined;
+            const res = await baseFetch(input, init);
+            lastHttpStatus = res.status;
+            return res;
+          };
+          if (!isReplayableFetchRequest(input, init)) {
+            return runOnce();
+          }
+          return withPreConnectRetry(runOnce, {
+            ...clientOptions?.preConnectRetry,
+            signal: mergedSignal,
+          });
         }
       : undefined;
 
@@ -721,6 +991,8 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
       const mergedSignal = options?.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal;
       return nativeStream(model, context, {
         ...options,
+        // 显式关闭 pi-ai / OpenAI / Anthropic SDK 层默认重试，避免与建连前重试叠乘放大或误重放已发出请求
+        maxRetries: 0,
         signal: mergedSignal,
         maxTokens: Math.min(options?.maxTokens ?? effectiveMaxTokens, modelMaxTokens),
         ...(observedFetch && c.api !== 'google-generative-ai' ? { fetch: observedFetch } : {}),
@@ -862,7 +1134,9 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
 
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: false },
-      retry: { enabled: true, maxRetries: 2 },
+      // 禁用 AgentSession 层宽泛自动重试（其正则会重放超时、响应流中断及 HTTP 429/5xx），
+      // 严格仅由底层 observedFetch 对可证明未发出的建连前错误做有限安全重试。
+      retry: { enabled: false, maxRetries: 0 },
     });
 
     const { session } = await createAgentSession({
@@ -960,7 +1234,7 @@ export function modelClient(c: ModelConfig, streamOverride?: PiStreamFn): AskMod
 
       if (lastStopReason === 'error') {
         const clean = sanitizeUpstreamError(lastErrorMessage, c.key, lastHttpStatus);
-        throw new ProviderRequestError(`模型接口返回错误：${clean.message}`, clean.status);
+        throw new ProviderRequestError(formatProviderFailureMessage(clean), clean.status, clean.category);
       }
       if (lastStopReason === 'length') {
         throw new ProviderRequestError(

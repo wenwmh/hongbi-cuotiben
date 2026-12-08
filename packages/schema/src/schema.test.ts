@@ -5,12 +5,14 @@ import {
   batchSummary,
   calibrateQuestionInput,
   calibrationExample,
+  classifyGradingError,
   createBatch,
   createPaper,
   draftStandard,
   draftStandardPatch,
   entities,
   errorTag,
+  extractHttpStatusCode,
   normalizeQuestionNo,
   paperPatch,
   paperQuestion,
@@ -34,6 +36,7 @@ import {
   regradeOptions,
   resultPatch,
   rubricItem,
+  sanitizeDiagnosticText,
   solveAnchorInput,
   stepChainInput,
   stepChainOutput,
@@ -514,4 +517,86 @@ it('validates PR #3D adversarial recheck schemas, prefs recheckProviderId/defaul
     expectedUpdatedAt: now,
   });
   expect(resolveRecheckInput.safeParse({ choice: 'invalid' }).success).toBe(false);
+});
+
+it('classifies grading errors consistently and redacts credentials across all formats (Issue #3)', () => {
+  // 1. Issue #3 典型 TLS 握手前断开必须明确归为「连接模型接口失败」，不与超时混淆
+  const tlsDiag = classifyGradingError(
+    'Client network socket disconnected before secure TLS connection was established',
+    { submissionLabel: '张三-数学期中' },
+  );
+  expect(tlsDiag.category).toBe('network_connect');
+  expect(tlsDiag.label).toBe('连接模型接口失败');
+  expect(tlsDiag.statusCode).toBeUndefined();
+  expect(tlsDiag.detail).toBe(
+    'Client network socket disconnected before secure TLS connection was established',
+  );
+  expect(tlsDiag.copyText).toContain('答卷：张三-数学期中');
+  expect(tlsDiag.copyText).toContain('错误分类：连接模型接口失败');
+  expect(tlsDiag.copyText).toContain('Client network socket disconnected before secure TLS connection was established');
+
+  // 2. 同类建连前错误（DNS / ECONNREFUSED）与端口 443 绝不误识别为 HTTP 状态码
+  const refused = classifyGradingError('connect ECONNREFUSED 127.0.0.1:443 (port 443)');
+  expect(refused.category).toBe('network_connect');
+  expect(refused.statusCode).toBeUndefined();
+  expect(extractHttpStatusCode('connect ECONNREFUSED ::1 port 443')).toBeUndefined();
+  expect(classifyGradingError('getaddrinfo ENOTFOUND gateway.example.test').category).toBe('network_connect');
+  expect(classifyGradingError('getaddrinfo EAI_AGAIN gateway.example.test').category).toBe('network_connect');
+
+  // 3. 超时、鉴权、限流/额度、普通服务或解析异常均精确区分
+  expect(classifyGradingError('The operation was aborted due to timeout').category).toBe('timeout');
+  expect(classifyGradingError('connect ETIMEDOUT 1.2.3.4:443').category).toBe('timeout');
+  expect(classifyGradingError('上游模型接口响应超时（HTTP 504）')).toMatchObject({
+    category: 'timeout',
+    statusCode: 504,
+  });
+
+  expect(classifyGradingError('鉴权失败，请检查模型 API Key 与权限（HTTP 401）')).toMatchObject({
+    category: 'auth',
+    statusCode: 401,
+  });
+  expect(classifyGradingError('HTTP 403 Forbidden: invalid_api_key')).toMatchObject({
+    category: 'auth',
+    statusCode: 403,
+  });
+
+  expect(classifyGradingError('上游接口触发限流（HTTP 429），请稍后重试')).toMatchObject({
+    category: 'rate_limit',
+    statusCode: 429,
+  });
+  expect(classifyGradingError('Error: insufficient_quota for billing account').category).toBe('rate_limit');
+
+  expect(classifyGradingError('模型未通过 submit_result 提交结果，且文本中未包含合法 JSON').category).toBe(
+    'upstream_or_parse',
+  );
+  expect(classifyGradingError('上游模型服务异常（HTTP 500）')).toMatchObject({
+    category: 'upstream_or_parse',
+    statusCode: 500,
+  });
+
+  // 4. 严格凭据脱敏：API Key / Bearer / Authorization / URL query / URL userinfo / JSON secret / 显式密钥
+  const dirty =
+    'GET https://alice:topsecret@gw.test/v1/chat?api_key=leakQuery123&model=gpt-5 failed: ' +
+    'Authorization: Bearer sk-proj-abc123456789 {"api_key":"jsonSecret999","token":"tok888"} ' +
+    'key=AIzaSyDummyKey1234567890 x-api-key: rawHeaderSecret';
+  const clean = sanitizeDiagnosticText(dirty, 'customSecretKey99');
+  expect(clean).not.toContain('topsecret');
+  expect(clean).not.toContain('leakQuery123');
+  expect(clean).not.toContain('sk-proj-abc123456789');
+  expect(clean).not.toContain('jsonSecret999');
+  expect(clean).not.toContain('tok888');
+  expect(clean).not.toContain('AIzaSyDummyKey1234567890');
+  expect(clean).not.toContain('rawHeaderSecret');
+  // 保留非敏感查询参数与排查上下文，不出现重复的 [REDACTED] [REDACTED]
+  expect(clean).toContain('&model=gpt-5');
+  expect(clean).toContain('Authorization: Bearer [REDACTED]');
+  expect(clean).not.toContain('[REDACTED] [REDACTED]');
+  expect(clean).toContain('[REDACTED]');
+
+  const withExplicitKey = sanitizeDiagnosticText(
+    'TLS failed with key customSecretKey99 and half customSec',
+    'customSecretKey99',
+  );
+  expect(withExplicitKey).not.toContain('customSecretKey99');
+  expect(withExplicitKey).not.toContain('customSec');
 });
