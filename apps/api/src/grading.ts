@@ -36,7 +36,9 @@ import type {
 } from '@hongbi/schema';
 import {
   byOrder,
+  cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
+  collectMistakeCorrectionImageKeys,
   gradeSubmissionJob,
   isSolveLeaseActive,
   linkPaper,
@@ -365,10 +367,19 @@ export function gradingRoutes(ctx: Context) {
       }
       requireState(liveBatch.draftStandard?.status !== 'solving', '正在生成批次草稿标准，请等待完成后再删除');
       requireState(!lockedSubs.some((s) => s.status === 'grading'), '请等待批改完成');
+      const linkedAssignments = await tx.list('assignments', { batchId: liveBatch.id });
+      const extraFiles: Submission['sourceFiles'] = [];
+      for (const asgn of linkedAssignments) {
+        extraFiles.push(...asgn.attachments);
+        for (const as of await tx.list('assignmentSubmissions', { assignmentId: asgn.id })) {
+          extraFiles.push(...as.files);
+        }
+      }
       await tx.remove('batches', liveBatch.id);
-      return { batch: liveBatch, subs: lockedSubs };
+      return { batch: liveBatch, subs: lockedSubs, extraFiles };
     });
     await removeFiles(storage, deleted.batch.referenceFiles);
+    if (deleted.extraFiles.length) await removeFiles(storage, deleted.extraFiles);
     for (const s of deleted.subs) await cleanup(s);
     return reply.code(204).send();
   });
@@ -1075,7 +1086,7 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req);
     const { sub } = await readSub(a, req.params.id);
     // 事务内严格按 batches → submissions 锁序获取最终缓存键，并防止删掉正在定锚求解的源答卷
-    const deletedSub = await db.transaction(async (tx) => {
+    const deleted = await db.transaction(async (tx) => {
       const liveBatch = exists(await tx.lock('batches', sub.batchId));
       own(a, liveBatch.ownerId);
       const liveSub = exists(await tx.lock('submissions', sub.id));
@@ -1087,10 +1098,16 @@ export function gradingRoutes(ctx: Context) {
         ),
         '该答卷正在用于生成批次共享标准，请等待完成',
       );
+      const linkedAs = (await tx.list('assignmentSubmissions', { submissionId: liveSub.id }))[0];
+      const preservedKeys = new Set((linkedAs?.files ?? []).map((f) => f.key));
       await tx.remove('submissions', liveSub.id);
-      return liveSub;
+      return { liveSub, preservedKeys };
     });
-    await cleanup(deletedSub);
+    const deletableSources = deleted.liveSub.sourceFiles.filter((f) => !deleted.preservedKeys.has(f.key));
+    await removeFiles(storage, deletableSources);
+    if (deleted.liveSub.exportKey) await storage.delete(deleted.liveSub.exportKey);
+    if (deleted.liveSub.exportDetailedKey) await storage.delete(deleted.liveSub.exportDetailedKey);
+    await removeSubmissionPages(storage, deleted.liveSub);
     return reply.code(204).send();
   });
   app.get(
@@ -1134,7 +1151,7 @@ export function gradingRoutes(ctx: Context) {
       const sub = exists(await tx.lock('submissions', r.submissionId)),
         live = exists(await tx.lock('questionResults', r.id));
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
-      const foundMistake = (await tx.list('mistakes', { questionResultId: live.id }))[0] ?? null;
+      const foundMistake = (await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id }))[0] ?? null;
       // 在错题行锁内拍摄恢复快照，防止并发订正遗漏
       const lockedPrevMistake = foundMistake ? ((await tx.lock('mistakes', foundMistake.id)) ?? null) : null;
       const previousResult = structuredClone(live);
@@ -1278,14 +1295,16 @@ export function gradingRoutes(ctx: Context) {
         updatedAt: nextUpdatedAt(live.updatedAt),
       });
       const retiredFigureKeys: string[] = [];
+      const retiredCorrectionKeys: string[] = [];
       await syncMistake(
         tx,
         b.ownerId,
         row,
         row.paperQuestionId ? await tx.get('paperQuestions', row.paperQuestionId) : undefined,
         retiredFigureKeys,
+        retiredCorrectionKeys,
       );
-      const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
+      const afterMistake = (await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: row.id }))[0] ?? null;
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
       return {
         row,
@@ -1295,6 +1314,7 @@ export function gradingRoutes(ctx: Context) {
         previousMistake,
         afterMistake,
         retiredFigureKeys,
+        retiredCorrectionKeys,
       };
     });
     const undoToken = randomUUID();
@@ -1313,6 +1333,7 @@ export function gradingRoutes(ctx: Context) {
     await workflow.resultEvent(b.id, saved.row);
     await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
     await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
+    await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
     return reply.header('X-Undo-Token', undoToken).send(saved.row);
   });
   app.post(
@@ -1340,7 +1361,7 @@ export function gradingRoutes(ctx: Context) {
           resultVersionDigest(live) === snap.expectedResultDigest,
           '该题之后已有新修改，不能撤销较早的操作',
         );
-        const currentMistakes = await tx.list('mistakes', { questionResultId: live.id });
+        const currentMistakes = await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id });
         if (snap.expectedMistakeId === null) {
           requireState(currentMistakes.length === 0, '关联错题之后已有新变化，不能撤销该次改判');
         } else {
@@ -1416,9 +1437,9 @@ export function gradingRoutes(ctx: Context) {
 
         const previousResult: QuestionResult = structuredClone(live);
         // 严格加锁关联错题行再拍快照，防止 PG READ COMMITTED 下并发错题订正被 Undo 覆盖
-        const rawMistakes = (await tx.list('mistakes', { questionResultId: live.id })).sort((x, y) =>
-          x.id.localeCompare(y.id),
-        );
+        const rawMistakes = (
+          await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: live.id })
+        ).sort((x, y) => x.id.localeCompare(y.id));
         let existingMistake: Mistake | null = null;
         for (const em of rawMistakes) {
           const lockedM = await tx.lock('mistakes', em.id);
@@ -1537,9 +1558,11 @@ export function gradingRoutes(ctx: Context) {
         }
 
         const retiredFigureKeys: string[] = [];
+        const retiredCorrectionKeys: string[] = [];
         const row = await tx.put('questionResults', nextRowInput);
-        await syncMistake(tx, liveBatch.ownerId, row, pq, retiredFigureKeys);
-        const afterMistake = (await tx.list('mistakes', { questionResultId: row.id }))[0] ?? null;
+        await syncMistake(tx, liveBatch.ownerId, row, pq, retiredFigureKeys, retiredCorrectionKeys);
+        const afterMistake =
+          (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: row.id }))[0] ?? null;
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
         return {
           row,
@@ -1549,6 +1572,7 @@ export function gradingRoutes(ctx: Context) {
           previousMistake,
           afterMistake,
           retiredFigureKeys,
+          retiredCorrectionKeys,
         };
       });
       const undoToken = randomUUID();
@@ -1567,6 +1591,7 @@ export function gradingRoutes(ctx: Context) {
       await workflow.resultEvent(b.id, saved.row);
       await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
       await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
+      await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
       return reply.header('X-Undo-Token', undoToken).send(saved.row);
     },
   );
@@ -1911,10 +1936,12 @@ export function gradingRoutes(ctx: Context) {
         const status = verdict === 'review' ? 'needs_review' : 'ok';
         // 清理多余题的自动错题并删除多余记录（仅在全部容量校验通过后才删除源题）
         const retiredFigureKeys: string[] = [];
+        const retiredCorrectionKeys: string[] = [];
         for (const r of rest) {
-          for (const m of await tx.list('mistakes', { questionResultId: r.id })) {
+          for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: r.id })) {
             const lockedM = await tx.lock('mistakes', m.id);
             if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
+            retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
             await tx.remove('mistakes', m.id);
           }
           await tx.remove('questionResults', r.id);
@@ -1954,7 +1981,7 @@ export function gradingRoutes(ctx: Context) {
           teacherOverridden: true,
           updatedAt: nextUpdatedAt(first.updatedAt),
         });
-        await syncMistake(tx, b.ownerId, merged, matchedQ, retiredFigureKeys);
+        await syncMistake(tx, b.ownerId, merged, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
         // 重新紧凑编号 orderIndex
         const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
         for (const [idx, row] of remaining.entries()) {
@@ -1963,13 +1990,14 @@ export function gradingRoutes(ctx: Context) {
           }
         }
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { row: merged, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
+        return { row: merged, oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
       });
       const releasedUndoKeys: string[] = [];
       for (const rid of uniqueIds) releasedUndoKeys.push(...invalidateUndoForResult(rid));
       await workflow.resultEvent(b.id, saved.row);
       await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
       await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoKeys]);
+      await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
       return saved.row;
     },
   );
@@ -1982,9 +2010,11 @@ export function gradingRoutes(ctx: Context) {
       const live = exists(await tx.lock('questionResults', target.id));
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
       const retiredFigureKeys: string[] = [];
-      for (const m of await tx.list('mistakes', { questionResultId: live.id })) {
+      const retiredCorrectionKeys: string[] = [];
+      for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id })) {
         const lockedM = await tx.lock('mistakes', m.id);
         if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
+        retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
         await tx.remove('mistakes', m.id);
       }
       await tx.remove('questionResults', live.id);
@@ -1995,11 +2025,12 @@ export function gradingRoutes(ctx: Context) {
         }
       }
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys };
+      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
     });
     const releasedUndoKeys = invalidateUndoForResult(target.id);
     await deleteExportKeys(cleaned.oldExportKey, cleaned.oldExportDetailedKey);
     await cleanupMistakeFigures([...cleaned.retiredFigureKeys, ...releasedUndoKeys]);
+    await cleanupRetiredMistakeCorrectionKeys(storage, cleaned.retiredCorrectionKeys);
     return reply.code(204).send();
   });
 }

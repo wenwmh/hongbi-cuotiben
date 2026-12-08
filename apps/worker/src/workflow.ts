@@ -48,7 +48,9 @@ import type {
 } from '@hongbi/schema';
 import {
   byOrder,
+  cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
+  collectMistakeCorrectionImageKeys,
   nextUpdatedAt,
   now,
   questionMap,
@@ -945,7 +947,12 @@ export class Workflow {
     const initialBatch = await db.get('batches', claimed.batchId);
     if (!initialBatch) return;
     const update = (patch: Partial<Submission>) => this.submissionState(id, patch, processingToken);
-    let saved: (Awaited<ReturnType<typeof recompute>> & { retiredFigureKeys: string[] }) | undefined;
+    let saved:
+      | (Awaited<ReturnType<typeof recompute>> & {
+          retiredFigureKeys: string[];
+          retiredCorrectionKeys: string[];
+        })
+      | undefined;
     try {
       await update({ status: 'grading', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(
@@ -1168,7 +1175,8 @@ export class Workflow {
         );
         const rows = reconcileGrades(merged, activeStandards),
           map = questionMap(paperStandards),
-          retiredFigureKeys: string[] = [];
+          retiredFigureKeys: string[] = [],
+          retiredCorrectionKeys: string[] = [];
         const previous = new Map(
           (await tx.list('questionResults', { submissionId: id })).map((r) => [
             normalizeQuestionNo(r.questionNo),
@@ -1249,18 +1257,30 @@ export class Workflow {
             regradeOptions: null,
             updatedAt: nextUpdatedAt(old?.updatedAt),
           });
-          await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys);
+          await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys);
         }
         for (const old of previous.values()) {
-          for (const m of await tx.list('mistakes', { questionResultId: old.id })) {
+          for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: old.id })) {
             const lockedM = await tx.lock('mistakes', m.id);
             if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
+            retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
             await tx.remove('mistakes', m.id);
           }
           await tx.remove('questionResults', old.id);
         }
         const recomputed = await recompute(tx, { ...s, status: 'done', progressText: '批改完成', error: null });
-        return { ...recomputed, retiredFigureKeys };
+        const linkedAs = (await tx.list('assignmentSubmissions', { submissionId: id }))[0];
+        if (linkedAs) {
+          const lockedAs = await tx.lock('assignmentSubmissions', linkedAs.id);
+          if (lockedAs && lockedAs.state === 'grading') {
+            await tx.put('assignmentSubmissions', {
+              ...lockedAs,
+              state: 'graded',
+              updatedAt: now(),
+            });
+          }
+        }
+        return { ...recomputed, retiredFigureKeys, retiredCorrectionKeys };
       });
     } catch (e) {
       const failed = await update({ status: 'failed', progressText: '', error: message(e) });
@@ -1271,6 +1291,7 @@ export class Workflow {
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
       await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
+      await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
     }
   }
   private async regrade(job: Extract<Job, { type: 'regrade_question' }>) {
@@ -1295,6 +1316,7 @@ export class Workflow {
           oldExportKey: string | null;
           oldExportDetailedKey: string | null;
           retiredFigureKeys: string[];
+          retiredCorrectionKeys: string[];
         }
       | undefined;
     try {
@@ -1408,9 +1430,10 @@ export class Workflow {
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
         const retiredFigureKeys: string[] = [];
-        await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys);
+        const retiredCorrectionKeys: string[] = [];
+        await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys);
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { result, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
+        return { result, oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
       });
     } catch (e) {
       await this.failRegrade(id, activeRequestId);
@@ -1421,6 +1444,7 @@ export class Workflow {
       if (saved.oldExportKey) await storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await storage.delete(saved.oldExportDetailedKey);
       await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
+      await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
     }
   }
   async failRegrade(id: string, expectedRequestId: string | null = null) {

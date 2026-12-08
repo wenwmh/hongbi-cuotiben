@@ -250,6 +250,169 @@ async function contract(db: Repositories) {
     await db.remove('papers', p.id);
     expect(await db.get('paperQuestions', q.id)).toBeUndefined();
     expect((await db.get('batches', b.id))?.paperId).toBeNull();
+
+    // Class assignments, single-active student submissions, SET NULL on submission delete,
+    // and per-owner (ownerId, questionResultId) mistake isolation parity.
+    const studentId = randomUUID();
+    await db.put('users', {
+      id: studentId,
+      username: 'stu_' + studentId.slice(0, 8),
+      role: 'student',
+      prefs: {},
+      passwordHash: '',
+      createdAt: at,
+    });
+    try {
+      const cls = await db.put('classes', {
+        id: randomUUID(),
+        ownerId: owner,
+        name: '高一（1）班',
+        code: String(100000 + (Math.floor(Math.random() * 899999) % 899999)),
+        createdAt: at,
+      });
+      const asgn = await db.put('assignments', {
+        id: randomUUID(),
+        ownerId: owner,
+        classId: cls.id,
+        batchId: b.id,
+        title: '周测一',
+        description: '请按时提交',
+        attachments: src,
+        dueAt: at,
+        allowResubmit: true,
+        status: 'open',
+        createdAt: at,
+        updatedAt: at,
+      });
+      expect(await db.get('assignments', asgn.id)).toMatchObject({
+        classId: cls.id,
+        batchId: b.id,
+        title: '周测一',
+        status: 'open',
+      });
+      // Unique batchId on assignments
+      await expect(
+        db.put('assignments', { ...asgn, id: randomUUID(), title: 'dup-batch' }),
+      ).rejects.toBeInstanceOf(Conflict);
+
+      const asSub = await db.put('assignmentSubmissions', {
+        id: randomUUID(),
+        assignmentId: asgn.id,
+        studentId,
+        submissionId: s.id,
+        files: src,
+        note: '第一版',
+        revision: 1,
+        state: 'graded',
+        teacherNote: '不错',
+        submittedAt: at,
+        returnedAt: null,
+        updatedAt: at,
+      });
+      expect(await db.get('assignmentSubmissions', asSub.id)).toMatchObject({
+        assignmentId: asgn.id,
+        studentId,
+        submissionId: s.id,
+        revision: 1,
+        state: 'graded',
+      });
+      // Unique (assignmentId, studentId)
+      await expect(
+        db.put('assignmentSubmissions', { ...asSub, id: randomUUID(), submissionId: null }),
+      ).rejects.toBeInstanceOf(Conflict);
+      // Multiple rows with submissionId = null are permitted for different students
+      const student2Id = randomUUID();
+      await db.put('users', {
+        id: student2Id,
+        username: 'stu2_' + student2Id.slice(0, 8),
+        role: 'student',
+        prefs: {},
+        passwordHash: '',
+        createdAt: at,
+      });
+      try {
+        const asSub2 = await db.put('assignmentSubmissions', {
+          id: randomUUID(),
+          assignmentId: asgn.id,
+          studentId: student2Id,
+          submissionId: null,
+          files: src,
+          revision: 1,
+          state: 'submitted',
+          submittedAt: at,
+          updatedAt: at,
+        });
+        expect(asSub2.submissionId).toBeNull();
+        // Unique non-null submissionId across assignmentSubmissions
+        await expect(
+          db.put('assignmentSubmissions', { ...asSub2, submissionId: s.id }),
+        ).rejects.toBeInstanceOf(Conflict);
+
+        // Per-owner mistake uniqueness: teacher & student can share the same questionResultId
+        const teacherMistake = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: owner,
+          questionResultId: qr.id,
+          title: '第 1 题',
+          stemLatex: 'stem',
+          createdAt: at,
+          updatedAt: at,
+        });
+        const studentMistake = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: studentId,
+          questionResultId: qr.id,
+          title: '第 1 题',
+          stemLatex: 'stem',
+          corrections: [
+            { createdAt: at, answer: 'x=2', imageKey: 'mistakes/k/corrections/1.png', imageMime: 'image/png' },
+          ],
+          createdAt: at,
+          updatedAt: at,
+        });
+        expect(studentMistake.corrections[0]).toMatchObject({
+          imageKey: 'mistakes/k/corrections/1.png',
+          imageMime: 'image/png',
+        });
+        // Duplicate (ownerId, questionResultId) rejected
+        await expect(
+          db.put('mistakes', { ...teacherMistake, id: randomUUID() }),
+        ).rejects.toBeInstanceOf(Conflict);
+        // Multiple manual mistakes with questionResultId = null for same owner allowed
+        const mNull1 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: studentId,
+          questionResultId: null,
+          title: '手动错题 1',
+          stemLatex: 's1',
+          createdAt: at,
+          updatedAt: at,
+        });
+        const mNull2 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: studentId,
+          questionResultId: null,
+          title: '手动错题 2',
+          stemLatex: 's2',
+          createdAt: at,
+          updatedAt: at,
+        });
+        expect(mNull1.id).not.toBe(mNull2.id);
+
+        // Removing submission sets assignmentSubmissions.submissionId to null (ON DELETE SET NULL)
+        await db.remove('submissions', s.id);
+        expect((await db.get('assignmentSubmissions', asSub.id))?.submissionId).toBeNull();
+        // Removing batch cascades assignment & assignmentSubmissions
+        await db.remove('batches', b.id);
+        expect(await db.get('assignments', asgn.id)).toBeUndefined();
+        expect(await db.get('assignmentSubmissions', asSub.id)).toBeUndefined();
+      } finally {
+        await db.remove('users', student2Id);
+      }
+    } finally {
+      await db.remove('users', studentId);
+    }
+
     await db.remove('users', owner);
     expect(await db.get('promptTemplates', tpl.id)).toBeUndefined();
   } finally {
@@ -488,6 +651,26 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       } finally {
         await db.remove('users', tagUid);
       }
+      // Verify 0011 indexes, dropped legacy unique constraint, and idempotency
+      expect(
+        (
+          await pool.query(
+            "SELECT indexname FROM pg_indexes WHERE indexname IN ('mistakes_owner_question_result_uidx','assignments_class_idx','assignments_owner_idx','assignment_submissions_assignment_idx','assignment_submissions_student_idx')",
+          )
+        ).rowCount,
+      ).toBe(5);
+      expect(
+        (
+          await pool.query(
+            "SELECT conname FROM pg_constraint WHERE conname = 'mistakes_question_result_id_key'",
+          )
+        ).rowCount,
+      ).toBe(0);
+      const sql0011 = await readFile(
+        new URL('../migrations/0011_class_assignments_and_student_portal.sql', import.meta.url),
+        'utf8',
+      );
+      await pool.query(sql0011);
       await contract(db);
     } finally {
       await db.close();

@@ -709,7 +709,17 @@ export const sortPagesOutput = z.object({
 });
 export type SortPagesOutput = z.output<typeof sortPagesOutput>;
 export const topic = z.object({ id, ownerId: id, title, createdAt: date });
-export const correction = z.object({ createdAt: date, answer: latex.min(1), note: latex.optional() });
+export const correction = z.object({
+  createdAt: date,
+  answer: empty,
+  note: latex.optional(),
+  imageKey: z.string().nullable().optional(),
+  imageMime: z.string().nullable().optional(),
+});
+export const teacherCorrectionInput = z.strictObject({
+  answer: latex.min(1),
+  note: latex.optional(),
+});
 export const similarItem = z.object({
   createdAt: date,
   stemLatex: latex,
@@ -808,6 +818,295 @@ export type MistakeHintInput = z.input<typeof mistakeHintInput>;
 export type MistakeHintResult = z.output<typeof mistakeHintResult>;
 export type MistakeIndexResult = z.output<typeof mistakeIndexResult>;
 export type LinkPaperResult = z.output<typeof linkPaperResult>;
+export const classCode = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, '请输入 6 位数字班级码');
+export const registerStudentInput = z.strictObject({
+  username: user.shape.username,
+  password: z.string().min(12).max(256),
+  classCode,
+});
+export const joinClassInput = z.strictObject({
+  classCode,
+});
+export const assignmentStatus = z.enum(['open', 'closed']);
+export const assignmentSubmissionState = z.enum(['submitted', 'grading', 'graded', 'returned']);
+export const assignmentRosterState = z.enum([
+  'not_submitted',
+  'submitted',
+  'grading',
+  'graded',
+  'returned',
+]);
+export const assignment = z.object({
+  id,
+  ownerId: id,
+  classId: id,
+  batchId: id,
+  title,
+  description: safeText(4000).default(''),
+  attachments: z.array(sourceAsset).max(20).default([]),
+  dueAt: date.nullable().default(null),
+  allowResubmit: z.boolean().default(true),
+  status: assignmentStatus.default('open'),
+  createdAt: date,
+  updatedAt: date,
+});
+export const assignmentSubmission = z.object({
+  id,
+  assignmentId: id,
+  studentId: id,
+  submissionId: optionalId,
+  files: z.array(sourceAsset).max(20).default([]),
+  note: safeText(1000).default(''),
+  revision: z.number().int().positive().default(1),
+  state: assignmentSubmissionState.default('submitted'),
+  teacherNote: safeText(2000).default(''),
+  submittedAt: date,
+  returnedAt: date.nullable().default(null),
+  updatedAt: date,
+});
+export const createAssignmentInput = z.strictObject({
+  classId: id,
+  title,
+  description: safeText(4000).default(''),
+  attachments: z.array(uploadFile).max(20).default([]),
+  dueAt: date.nullable().optional(),
+  allowResubmit: z.boolean().default(true),
+  paperId: id.nullable().optional(),
+  providerId: id.nullable().optional(),
+  promptTemplateId: id.nullable().optional(),
+  highRes: z.boolean().optional(),
+  solveBeforeGrade: z.boolean().optional(),
+  recheckMode: recheckMode.optional(),
+  referenceText: empty,
+  instructions: empty,
+  showAnswers: z.boolean().default(false),
+});
+export const updateAssignmentInput = z
+  .strictObject({
+    title: title.optional(),
+    description: safeText(4000).optional(),
+    dueAt: date.nullable().optional(),
+    allowResubmit: z.boolean().optional(),
+    status: assignmentStatus.optional(),
+    showAnswers: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, '请提供至少一项需要修改的字段');
+export const gradeAssignmentInput = z.strictObject({
+  studentIds: z.array(id).min(1).max(200).optional(),
+});
+export const returnAssignmentInput = z.strictObject({
+  studentIds: z.array(id).min(1).max(200).optional(),
+  teacherNote: safeText(2000).optional(),
+});
+export const studentSubmitAssignmentInput = z.strictObject({
+  files: z.array(uploadFile).min(1).max(20),
+  note: safeText(1000).default(''),
+});
+export const studentCorrectionImageInput = z.strictObject({
+  mime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  data: z.base64().min(4).max(12_000_000),
+});
+export const studentCorrectionInput = z
+  .strictObject({
+    answer: safeText(100000).default(''),
+    note: safeText(4000).optional(),
+    image: studentCorrectionImageInput.optional(),
+  })
+  .refine((v) => v.answer.trim().length > 0 || Boolean(v.image), '请填写订正内容或上传订正图片');
+export const studentMistakePatch = z
+  .strictObject({
+    favorite: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, '请提供至少一项需要修改的字段');
+export const studentClassView = z.object({
+  id,
+  name: title,
+  code: classRoom.shape.code,
+  teacherUsername: z.string(),
+  joinedAt: date,
+});
+export const assignmentCounts = z.object({
+  studentCount: count,
+  submittedCount: count,
+  gradingCount: count,
+  gradedCount: count,
+  needsReviewCount: count,
+  returnedCount: count,
+});
+export const assignmentBatchSummary = z.object({
+  id,
+  title,
+  paperId: id.nullable(),
+  providerId: id.nullable(),
+  promptTemplateId: id.nullable(),
+  highRes: z.boolean(),
+  solveBeforeGrade: z.boolean(),
+  recheckMode,
+  published: z.boolean(),
+  showAnswers: z.boolean(),
+  referenceText: latex,
+  instructions: latex,
+});
+export const assignmentSummaryView = assignment.extend({
+  className: z.string(),
+  paperId: id.nullable(),
+  showAnswers: z.boolean(),
+  counts: assignmentCounts,
+});
+export const assignmentRosterRow = z.object({
+  studentId: id,
+  username: z.string(),
+  state: assignmentRosterState,
+  revision: count,
+  fileCount: count,
+  note: z.string(),
+  submittedAt: date.nullable(),
+  returnedAt: date.nullable(),
+  teacherNote: z.string(),
+  submissionId: id.nullable(),
+  submissionStatus: submissionStatus.nullable(),
+  totalScore: z.number().nullable(),
+  maxScore: z.number().nullable(),
+  needsReviewCount: count,
+  submissionError: z.string().nullable(),
+});
+export const assignmentDetailView = assignment.extend({
+  className: z.string(),
+  showAnswers: z.boolean(),
+  batch: assignmentBatchSummary,
+  counts: assignmentCounts,
+  roster: z.array(assignmentRosterRow),
+});
+export const assignmentActionSkip = z.object({
+  studentId: id,
+  reason: z.string(),
+});
+export const gradeAssignmentResult = z.object({
+  queuedIds: z.array(id),
+  skipped: z.array(assignmentActionSkip),
+});
+export const returnAssignmentResult = z.object({
+  returnedIds: z.array(id),
+  skipped: z.array(assignmentActionSkip),
+});
+export const studentAssetMeta = z.object({
+  index: count,
+  name: title,
+  mime: sourceAsset.shape.mime,
+  bytes: count.positive(),
+});
+export const studentAssignmentListItem = z.object({
+  id,
+  classId: id,
+  className: z.string(),
+  title,
+  description: z.string(),
+  dueAt: date.nullable(),
+  allowResubmit: z.boolean(),
+  status: assignmentStatus,
+  attachmentCount: count,
+  createdAt: date,
+  state: assignmentRosterState,
+  revision: count,
+  fileCount: count,
+  submittedAt: date.nullable(),
+  totalScore: z.number().nullable(),
+  maxScore: z.number().nullable(),
+  returnedAt: date.nullable(),
+  teacherNote: z.string().nullable(),
+});
+export const studentAssignmentFeedbackResult = z.object({
+  id,
+  questionNo,
+  page,
+  pages: z.array(page),
+  anchorY: coord.nullable(),
+  verdict,
+  score: score.nullable(),
+  maxScore: score,
+  studentAnswerLatex: latex,
+  comment: latex,
+  stepScores: stepScoresList,
+  errorTag: errorTag.nullable(),
+  stemLatex: latex,
+  optionsJson: z.array(latex),
+  figureSvg: latex.nullable(),
+  answerLatex: latex,
+  analysisLatex: latex,
+  rubric: rubricList,
+});
+export const studentAssignmentFeedback = z.object({
+  totalScore: z.number().nullable(),
+  maxScore: z.number().nullable(),
+  teacherNote: z.string(),
+  returnedAt: date.nullable(),
+  pageCount: count,
+  showAnswers: z.boolean(),
+  results: z.array(studentAssignmentFeedbackResult),
+});
+export const studentAssignmentDetailView = z.object({
+  id,
+  classId: id,
+  className: z.string(),
+  title,
+  description: z.string(),
+  dueAt: date.nullable(),
+  allowResubmit: z.boolean(),
+  status: assignmentStatus,
+  createdAt: date,
+  updatedAt: date,
+  attachments: z.array(studentAssetMeta),
+  state: assignmentRosterState,
+  canSubmit: z.boolean(),
+  submission: z
+    .object({
+      id,
+      revision: count.positive(),
+      state: assignmentSubmissionState,
+      note: z.string(),
+      submittedAt: date,
+      files: z.array(studentAssetMeta),
+    })
+    .nullable(),
+  feedback: studentAssignmentFeedback.nullable(),
+});
+export const studentMistakeCorrectionView = z.object({
+  index: count,
+  createdAt: date,
+  answer: latex,
+  note: latex.optional(),
+  hasImage: z.boolean(),
+  imageMime: z.string().nullable(),
+});
+export const studentMistakeSource = z.object({
+  classId: id.nullable(),
+  className: z.string(),
+  assignmentId: id.nullable(),
+  assignmentTitle: z.string(),
+  questionResultId: id.nullable(),
+  questionNo: z.string(),
+  page: z.number().int().min(1).nullable(),
+  showAnswers: z.boolean(),
+});
+export const studentMistakeView = z.object({
+  id,
+  title,
+  stemLatex: latex,
+  studentWrongLatex: latex,
+  analysisLatex: latex,
+  figureSvg: latex.nullable(),
+  favorite: z.boolean(),
+  mastered: z.boolean(),
+  correctionCount: count,
+  corrected: z.boolean(),
+  corrections: z.array(studentMistakeCorrectionView),
+  source: studentMistakeSource.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
 export const entities = {
   users: account,
   sessions: session,
@@ -820,6 +1119,8 @@ export const entities = {
   batches: batch,
   submissions: submission,
   questionResults: questionResult,
+  assignments: assignment,
+  assignmentSubmissions: assignmentSubmission,
   topics: topic,
   mistakes: mistake,
 };
@@ -846,6 +1147,30 @@ export type Batch = Entities['batches'];
 export type Submission = Entities['submissions'];
 export type QuestionResult = Entities['questionResults'];
 export type Mistake = Entities['mistakes'];
+export type Assignment = Entities['assignments'];
+export type AssignmentSubmission = Entities['assignmentSubmissions'];
+export type AssignmentStatus = z.output<typeof assignmentStatus>;
+export type AssignmentSubmissionState = z.output<typeof assignmentSubmissionState>;
+export type AssignmentRosterState = z.output<typeof assignmentRosterState>;
+export type RegisterStudentInput = z.input<typeof registerStudentInput>;
+export type JoinClassInput = z.input<typeof joinClassInput>;
+export type CreateAssignmentInput = z.input<typeof createAssignmentInput>;
+export type UpdateAssignmentInput = z.input<typeof updateAssignmentInput>;
+export type GradeAssignmentInput = z.input<typeof gradeAssignmentInput>;
+export type ReturnAssignmentInput = z.input<typeof returnAssignmentInput>;
+export type StudentSubmitAssignmentInput = z.input<typeof studentSubmitAssignmentInput>;
+export type StudentCorrectionInput = z.input<typeof studentCorrectionInput>;
+export type StudentMistakePatch = z.input<typeof studentMistakePatch>;
+export type StudentClassView = z.output<typeof studentClassView>;
+export type AssignmentCounts = z.output<typeof assignmentCounts>;
+export type AssignmentSummaryView = z.output<typeof assignmentSummaryView>;
+export type AssignmentRosterRow = z.output<typeof assignmentRosterRow>;
+export type AssignmentDetailView = z.output<typeof assignmentDetailView>;
+export type GradeAssignmentResult = z.output<typeof gradeAssignmentResult>;
+export type ReturnAssignmentResult = z.output<typeof returnAssignmentResult>;
+export type StudentAssignmentListItem = z.output<typeof studentAssignmentListItem>;
+export type StudentAssignmentDetailView = z.output<typeof studentAssignmentDetailView>;
+export type StudentMistakeView = z.output<typeof studentMistakeView>;
 export type User = z.output<typeof user>;
 export type Provider = z.output<typeof provider>;
 export type ClassRoom = z.output<typeof classRoom>;

@@ -20,6 +20,7 @@ const references: Record<string, Entity> = {
   questionResultId: 'questionResults',
   submissionId: 'submissions',
   batchId: 'batches',
+  assignmentId: 'assignments',
   classId: 'classes',
   providerId: 'providers',
 };
@@ -31,7 +32,9 @@ const unique: Partial<Record<Entity, string[][]>> = {
   memberships: [['classId', 'studentId']],
   paperQuestions: [['paperId', 'no']],
   questionResults: [['submissionId', 'questionNo']],
-  mistakes: [['questionResultId']],
+  assignments: [['batchId']],
+  assignmentSubmissions: [['assignmentId', 'studentId'], ['submissionId']],
+  mistakes: [['ownerId', 'questionResultId']],
 };
 export class MemoryRepositories implements Repositories {
   private data = new Map<Entity, Map<string, Row>>();
@@ -101,7 +104,8 @@ export class MemoryRepositories implements Repositories {
           const nullable =
             ['questionResultId', 'paperQuestionId', 'providerId'].includes(key) ||
             (table === 'batches' && ['classId', 'paperId'].includes(key)) ||
-            (table === 'submissions' && key === 'studentId');
+            (table === 'submissions' && key === 'studentId') ||
+            (table === 'assignmentSubmissions' && key === 'submissionId');
           if (nullable) rows.set(row.id, { ...row, [key]: null });
           else await this.remove(table, row.id);
         }
