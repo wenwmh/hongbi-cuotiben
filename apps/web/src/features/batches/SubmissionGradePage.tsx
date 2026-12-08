@@ -77,6 +77,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { parseEnumParam, patchSearchParams } from '@/lib/urlState';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -95,6 +96,19 @@ import { useToast } from '@/app/providers';
 
 type ResultItem = SubmissionDetail['results'][number];
 type ResultFilter = 'all' | 'needs_review' | 'wrong';
+type ResultFilterUrl = 'all' | 'needs_review' | 'lost';
+
+const RESULT_FILTER_URL_VALUES: readonly ResultFilterUrl[] = ['all', 'needs_review', 'lost'];
+
+function parseResultFilterParam(raw: string | null): ResultFilter {
+  const parsed = parseEnumParam(raw, RESULT_FILTER_URL_VALUES, 'all');
+  return parsed === 'lost' ? 'wrong' : parsed;
+}
+
+function serializeResultFilterParam(value: ResultFilter): string | null {
+  if (value === 'all') return null;
+  return value === 'wrong' ? 'lost' : value;
+}
 
 const REGRADE_SYSTEM_DEFAULT_VALUE = '__system_default__';
 const ERROR_TAG_SELECT_OPTIONS = [{ value: '', label: '未标注' }, ...ERROR_TAG_OPTIONS];
@@ -1523,7 +1537,7 @@ function QuestionResultCard({
 
 export function SubmissionGradePage() {
   const { batchId, submissionId } = useParams<{ batchId: string; submissionId: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -1540,7 +1554,13 @@ export function SubmissionGradePage() {
   const splitLayout = useDefaultLayout({ id: 'tiji-grade-split-v1', storage: safeStorage });
 
   const [page, setPage] = useState(1);
-  const [filter, setFilter] = useState<ResultFilter>('all');
+  const filter = parseResultFilterParam(searchParams.get('filter'));
+  const setFilter = useCallback(
+    (next: ResultFilter) => {
+      patchSearchParams(setSearchParams, { filter: serializeResultFilterParam(next) });
+    },
+    [setSearchParams],
+  );
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
   const keyboardFocusResultRef = useRef<string | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
@@ -1673,7 +1693,9 @@ export function SubmissionGradePage() {
         appliedDeepLinkRef.current = deepLinkKey;
         preserveDeepLinkPageForKeyRef.current = null;
         pendingDeepLinkScrollRef.current = { submissionId, resultId: target.id };
-        setFilter('all');
+        if (filter !== 'all' || searchParams.has('filter')) {
+          setFilter('all');
+        }
         setSelectedResultId(target.id);
         if (target.page >= 1) {
           setPage(submission.pageCount >= 1 ? Math.min(target.page, submission.pageCount) : target.page);
@@ -1692,7 +1714,7 @@ export function SubmissionGradePage() {
       preserveDeepLinkPageForKeyRef.current = deepLinkKey;
       setPage(clampedFallbackPage);
     }
-  }, [submissionId, deepLinkKey, targetResultIdParam, parsedTargetPage, results, submission]);
+  }, [submissionId, deepLinkKey, targetResultIdParam, parsedTargetPage, results, submission, filter, searchParams, setFilter]);
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -2519,10 +2541,15 @@ export function SubmissionGradePage() {
 
         <Separator className="tiji-resize-handle" aria-label="拖拽调节左右分栏宽度" />
 
-        <Panel id="cards" defaultSize="42%" minSize="28%" className="flex min-w-[340px] flex-col bg-[var(--bg-canvas)]">
-          {/* 顶部筛选条：明确两行防窄栏杂乱换行，筛选用统一 SegmentedControl 滑块 */}
+        <Panel
+          id="cards"
+          defaultSize="42%"
+          minSize="28%"
+          className="flex min-w-[280px] lg:min-w-[340px] flex-col bg-[var(--bg-canvas)]"
+        >
+          {/* 顶部筛选条：宽屏单行排布，半屏/窄栏下自动分组折行防挤压重叠 */}
           <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedControl
                 aria-label="题目筛选"
                 size="xs"
@@ -2544,6 +2571,7 @@ export function SubmissionGradePage() {
                 <Button
                   size="sm"
                   variant="secondary"
+                  className="shrink-0"
                   onClick={() => {
                     setAddPage(String(page));
                     setAddFieldErrors({});
@@ -2556,12 +2584,20 @@ export function SubmissionGradePage() {
                 </Button>
               )}
             </div>
-            <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-              <label className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)] cursor-pointer select-none">
+            <div
+              data-slot="grade-filter-meta-row"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] leading-snug text-[var(--ink-muted)]"
+            >
+              <label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[var(--ink-secondary)] cursor-pointer select-none">
                 <Switch checked={autoAdvanceOnReview} onCheckedChange={setAutoAdvanceOnReview} />
                 <span>改判后自动跳下一道存疑题</span>
               </label>
-              <span className="font-mono-data">Alt+↑/↓ 切题 · C 满分 · W 0分</span>
+              <span
+                data-slot="grade-shortcut-hint"
+                className="font-mono-data text-[10.5px] whitespace-nowrap text-[var(--ink-muted)]"
+              >
+                Alt+↑/↓ 切题 · C 满分 · W 0分
+              </span>
             </div>
           </div>
 

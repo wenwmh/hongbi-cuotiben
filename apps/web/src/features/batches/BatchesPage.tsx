@@ -53,9 +53,14 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton } from '@/components/ui/controls';
 import { IconButton } from '@/components/ui/icon-button';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
+type ModeFilter = 'all' | 'class' | 'free';
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
+
+const MODE_FILTERS: readonly ModeFilter[] = ['all', 'class', 'free'];
+const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'review', 'done', 'failed'];
 
 export function BatchesPage() {
   const navigate = useNavigate();
@@ -65,9 +70,18 @@ export function BatchesPage() {
   const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
   const refFileInputRef = useRef<HTMLInputElement>(null);
 
-  const [search, setSearch] = useState('');
-  const [modeFilter, setModeFilter] = useState<'all' | 'class' | 'free'>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const search = parseSearchParam(searchParams.get('q'));
+  const modeFilter = parseEnumParam(searchParams.get('mode'), MODE_FILTERS, 'all');
+  const statusFilter = parseEnumParam(searchParams.get('status'), STATUS_FILTERS, 'all');
+  const setSearch = (val: string) => {
+    patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
+  };
+  const setModeFilter = (next: ModeFilter) => {
+    patchSearchParams(setSearchParams, { mode: next === 'all' ? null : next });
+  };
+  const setStatusFilter = (next: StatusFilter) => {
+    patchSearchParams(setSearchParams, { status: next === 'all' ? null : next });
+  };
   const [createOpen, setCreateOpen] = useState(false);
   const createBatchPendingRef = useRef(false);
   const [createTitleError, setCreateTitleError] = useState<string>();
@@ -203,7 +217,7 @@ export function BatchesPage() {
     setPaperId(urlPaperId);
     if (hit && !title) setTitle(`${hit.title} · 阅卷`);
     setCreateOpen(true);
-    setSearchParams({}, { replace: true });
+    patchSearchParams(setSearchParams, { paperId: null });
   }, [urlPaperId, usablePapers, title, setSearchParams]);
 
   const classMap = useMemo(() => {

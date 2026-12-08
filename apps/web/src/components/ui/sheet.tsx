@@ -44,7 +44,7 @@ export const SheetContent = React.forwardRef<
           {headerRight}
           <DialogPrimitive.Close
             aria-label="关闭抽屉"
-            className="rounded-md p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </DialogPrimitive.Close>

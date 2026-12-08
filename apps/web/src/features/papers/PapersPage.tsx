@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -39,10 +39,15 @@ import {
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/controls';
+import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
+
+type PapersTab = 'papers' | 'search';
+const PAPERS_TABS: readonly PapersTab[] = ['papers', 'search'];
 
 export function PapersPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
 
@@ -50,7 +55,10 @@ export function PapersPage() {
   const answerInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
 
-  const [tab, setTab] = useState<'papers' | 'search'>('papers');
+  const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'papers');
+  const setTab = (next: PapersTab) => {
+    patchSearchParams(setSearchParams, { tab: next === 'papers' ? null : next });
+  };
   const [createOpen, setCreateOpen] = useState(false);
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
@@ -65,7 +73,10 @@ export function PapersPage() {
 
   // 题库检索状态（支持零配置智能语义 / 聊天模型 AI 精排 / 中文模糊关键词）
   const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
-  const [searchInput, setSearchInput] = useState('');
+  const searchInput = parseSearchParam(searchParams.get('q'));
+  const setSearchInput = (val: string) => {
+    patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
+  };
   const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof api.searchQuestions>> | null>(
     null,
   );
