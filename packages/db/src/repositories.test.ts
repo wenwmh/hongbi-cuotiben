@@ -196,6 +196,21 @@ async function contract(db: Repositories) {
       failed: 0,
       needsReview: 1,
     });
+    const sourceMap = await db.mistakeSourcesByResultIds([qr.id, qr.id, 'missing-result-id']);
+    expect(sourceMap.size).toBe(1);
+    expect(sourceMap.get(qr.id)).toEqual({
+      questionResultId: qr.id,
+      ownerId: owner,
+      batchId: b.id,
+      batchTitle: b.title,
+      submissionId: s.id,
+      submissionLabel: s.label,
+      questionNo: qr.questionNo,
+      page: 2,
+    });
+    expect((await db.mistakeSourcesByResultIds([qr.id], owner)).size).toBe(1);
+    expect((await db.mistakeSourcesByResultIds([qr.id], 'different-owner')).size).toBe(0);
+    expect((await db.mistakeSourcesByResultIds([])).size).toBe(0);
     const q = await db.put('paperQuestions', {
       id: randomUUID(),
       ownerId: owner,
@@ -243,6 +258,66 @@ async function contract(db: Repositories) {
 }
 it('memory repository: transactions, relations, aggregate counts and search', () =>
   contract(new MemoryRepositories()));
+it('PgRepositories.mistakeSourcesByResultIds executes a single batch JOIN query with deduplication and owner filtering', async () => {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const fakePool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      return {
+        rows: [
+          {
+            question_result_id: 'qr-1',
+            question_no: '14',
+            page: 2,
+            submission_id: 'sub-1',
+            submission_label: '张三',
+            batch_id: 'batch-1',
+            batch_title: '期中数学卷',
+            owner_id: 'teacher-1',
+          },
+          {
+            question_result_id: 'qr-2',
+            question_no: '18',
+            page: 0,
+            submission_id: 'sub-2',
+            submission_label: '李四',
+            batch_id: 'batch-1',
+            batch_title: '期中数学卷',
+            owner_id: 'teacher-1',
+          },
+        ],
+      };
+    },
+    end: async () => {},
+  } as unknown as pg.Pool;
+  const pgDb = new PgRepositories(fakePool);
+
+  // Empty input issues zero SQL queries
+  expect((await pgDb.mistakeSourcesByResultIds([])).size).toBe(0);
+  expect(queries).toHaveLength(0);
+
+  // Multiple result IDs (with duplicates) issue exactly 1 batch JOIN query
+  const result = await pgDb.mistakeSourcesByResultIds(['qr-1', 'qr-2', 'qr-1'], 'teacher-1');
+  expect(queries).toHaveLength(1);
+  expect(queries[0].sql).toMatch(/FROM question_results qr/i);
+  expect(queries[0].sql).toMatch(/JOIN submissions s ON s\.id = qr\.submission_id/i);
+  expect(queries[0].sql).toMatch(/JOIN batches b ON b\.id = s\.batch_id/i);
+  expect(queries[0].sql).toContain('qr.id = ANY($1::text[])');
+  expect(queries[0].sql).toContain('b.owner_id = $2');
+  expect(queries[0].params).toEqual([['qr-1', 'qr-2'], 'teacher-1']);
+
+  expect(result.get('qr-1')).toEqual({
+    questionResultId: 'qr-1',
+    ownerId: 'teacher-1',
+    batchId: 'batch-1',
+    batchTitle: '期中数学卷',
+    submissionId: 'sub-1',
+    submissionLabel: '张三',
+    questionNo: '14',
+    page: 2,
+  });
+  expect(result.get('qr-2')?.page).toBeNull();
+});
 it.skipIf(!process.env.TEST_DATABASE_URL)(
   'PG16 + pgvector: clean migration, HNSW and repository parity',
   async () => {

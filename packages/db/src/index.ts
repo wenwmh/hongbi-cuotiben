@@ -2,7 +2,15 @@ import pg from 'pg';
 import { embedding, entities } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
-import type { Entity, Filter, Repositories, SearchFilter, SearchTable, Summary } from './repositories.js';
+import type {
+  Entity,
+  Filter,
+  MistakeSourceRecord,
+  Repositories,
+  SearchFilter,
+  SearchTable,
+  Summary,
+} from './repositories.js';
 import { databaseConfig } from './migrate.js';
 export * from './repositories.js';
 export * from './memory.js';
@@ -119,6 +127,52 @@ export class PgRepositories implements Repositories {
       ownerId ? [ownerId] : [],
     );
     return rows.map((r) => ({ ...parse('batches', r), counts: r.counts }));
+  }
+  async mistakeSourcesByResultIds(
+    resultIds: string[],
+    ownerId?: string,
+  ): Promise<Map<string, MistakeSourceRecord>> {
+    const uniqueIds = [...new Set(resultIds.filter(Boolean))];
+    const out = new Map<string, MistakeSourceRecord>();
+    if (uniqueIds.length === 0) return out;
+    const params: unknown[] = [uniqueIds];
+    const ownerClause = ownerId ? ` AND b.owner_id = $${params.push(ownerId)}` : '';
+    const { rows } = await this.query(
+      `SELECT qr.id AS question_result_id,
+              qr.question_no,
+              qr.page,
+              s.id AS submission_id,
+              s.label AS submission_label,
+              b.id AS batch_id,
+              b.title AS batch_title,
+              b.owner_id
+       FROM question_results qr
+       JOIN submissions s ON s.id = qr.submission_id
+       JOIN batches b ON b.id = s.batch_id
+       WHERE qr.id = ANY($1::text[])${ownerClause}`,
+      params,
+    );
+    for (const r of rows) {
+      const pageNum =
+        typeof r.page === 'number'
+          ? r.page
+          : typeof r.page === 'string' && r.page.trim() !== ''
+            ? Number(r.page)
+            : Number.NaN;
+      const page = Number.isInteger(pageNum) && pageNum >= 1 ? pageNum : null;
+      const questionResultId = String(r.question_result_id);
+      out.set(questionResultId, {
+        questionResultId,
+        ownerId: String(r.owner_id),
+        batchId: String(r.batch_id),
+        batchTitle: String(r.batch_title ?? ''),
+        submissionId: String(r.submission_id),
+        submissionLabel: String(r.submission_label ?? ''),
+        questionNo: String(r.question_no ?? ''),
+        page,
+      });
+    }
+    return out;
   }
   private async search<K extends SearchTable>(
     k: K,

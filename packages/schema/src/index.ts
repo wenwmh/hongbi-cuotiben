@@ -750,13 +750,27 @@ export const mistake = mistakeFields.extend({
   createdAt: date,
   updatedAt: date,
 });
+export const mistakeSource = z.object({
+  batchId: id.nullable().default(null),
+  batchTitle: z.string().default(''),
+  submissionId: id.nullable().default(null),
+  submissionLabel: z.string().default(''),
+  questionResultId: id.nullable().default(null),
+  questionNo: z.string().default(''),
+  page: z.number().int().min(1).nullable().default(null),
+});
+export const mistakeView = mistake.extend({
+  source: mistakeSource.nullable().optional(),
+});
 export const mistakeBulkPatch = z.strictObject({
   ids: z.array(id).min(1).max(200),
   action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
   topicId: id.optional(),
 });
-export const mistakeIndexResult = z.object({ mistake, candidates: z.array(paperQuestion) });
+export const mistakeIndexResult = z.object({ mistake: mistakeView, candidates: z.array(paperQuestion) });
 export const linkPaperResult = z.object({ batch, matched: count });
+export type MistakeSource = z.output<typeof mistakeSource>;
+export type MistakeView = z.output<typeof mistakeView>;
 export type MistakeIndexResult = z.output<typeof mistakeIndexResult>;
 export type LinkPaperResult = z.output<typeof linkPaperResult>;
 export const entities = {

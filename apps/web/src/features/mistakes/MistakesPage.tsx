@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Mistake, PaperQuestion, Topic } from '@hongbi/schema';
+import type { MistakeView, PaperQuestion, Topic } from '@hongbi/schema';
 import {
   BookmarkCheck,
   FolderPlus,
@@ -22,6 +23,8 @@ import {
   Download,
   CheckCheck,
   ChevronDown,
+  ExternalLink,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -68,7 +71,26 @@ function downloadTextFile(filename: string, content: string) {
   }, 1500);
 }
 
-function buildWorksheetMarkdown(items: Mistake[], includeAnswers: boolean): string {
+export function hasMistakeFigure(m: Pick<MistakeView, 'figureSvg' | 'figureImageKey'>): boolean {
+  return Boolean(m.figureSvg || m.figureImageKey);
+}
+
+export function buildMistakeSourceHref(
+  mistake: Pick<MistakeView, 'questionResultId' | 'source'>,
+): string | null {
+  const source = mistake.source;
+  if (!source?.batchId || !source?.submissionId) return null;
+  const params = new URLSearchParams();
+  const resultId = source.questionResultId ?? mistake.questionResultId;
+  if (resultId) params.set('resultId', resultId);
+  if (source.page && Number.isInteger(source.page) && source.page >= 1) {
+    params.set('page', String(source.page));
+  }
+  const qs = params.toString();
+  return `/batches/${encodeURIComponent(source.batchId)}/submissions/${encodeURIComponent(source.submissionId)}${qs ? `?${qs}` : ''}`;
+}
+
+function buildWorksheetMarkdown(items: MistakeView[], includeAnswers: boolean): string {
   const lines = [
     `# 错题巩固练习卷（共 ${items.length} 题）`,
     '',
@@ -88,9 +110,9 @@ function buildWorksheetMarkdown(items: Mistake[], includeAnswers: boolean): stri
   return lines.join('\n');
 }
 
-function buildWorksheetTex(items: Mistake[], includeAnswers: boolean): string {
+export function buildWorksheetTex(items: MistakeView[], includeAnswers: boolean): string {
   const body = items
-    .map((m, i) => {
+    .map((m) => {
       const blocks = [`\\item \\textbf{${m.title.replace(/([#$%&_{}])/g, '\\$1')}}\\\\[4pt]`, m.stemLatex];
       if (includeAnswers) {
         if (m.studentWrongLatex) blocks.push(`\\\\[4pt]\\textit{原错解：} ${m.studentWrongLatex}`);
@@ -103,6 +125,7 @@ function buildWorksheetTex(items: Mistake[], includeAnswers: boolean): string {
     .join('\n\n');
   return [
     '\\documentclass[11pt]{article}',
+    '\\usepackage[UTF8]{ctex}',
     '\\usepackage{amsmath,amssymb,geometry}',
     '\\geometry{a4paper,margin=2cm}',
     '\\begin{document}',
@@ -122,10 +145,10 @@ function MistakeDetailPane({
   onUpdated,
   onRequestDelete,
 }: {
-  mistake: Mistake;
+  mistake: MistakeView;
   topics: Topic[];
-  onUpdated: (updated: Mistake) => void;
-  onRequestDelete: (m: Mistake) => void;
+  onUpdated: (updated: MistakeView) => void;
+  onRequestDelete: (m: MistakeView) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -261,10 +284,15 @@ function MistakeDetailPane({
     saveBodyMutation.mutate(patch);
   };
 
+  const sourceHref = buildMistakeSourceHref(mistake);
+  const sourceSummary = mistake.source
+    ? [mistake.source.batchTitle, mistake.source.submissionLabel].filter(Boolean).join(' · ')
+    : '';
+
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <Card className="p-5 space-y-3.5">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             {editing ? (
               <Input
@@ -292,6 +320,26 @@ function MistakeDetailPane({
               <Badge tone={mistake.mastered ? 'correct' : 'review'}>
                 {mistake.mastered ? '已掌握' : '待攻克'}
               </Badge>
+              {hasMistakeFigure(mistake) && (
+                <Badge tone="info">
+                  <ImageIcon className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
+                  含配图
+                </Badge>
+              )}
+              {sourceHref && mistake.source && (
+                <Link
+                  to={sourceHref}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-sans font-medium text-[var(--verdict-info)] hover:border-[var(--verdict-info-border)] hover:bg-[var(--verdict-info-tint)]/60 transition-colors"
+                  title={`跳回原批改答卷：${sourceSummary || mistake.source.batchId}${mistake.source.questionNo ? ` · 第 ${mistake.source.questionNo} 题` : ''}${mistake.source.page ? `（第 ${mistake.source.page} 页）` : ''}`}
+                >
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    查看原答卷
+                    {sourceSummary ? ` · ${sourceSummary}` : ''}
+                    {mistake.source.page ? `（P${mistake.source.page}）` : ''}
+                  </span>
+                </Link>
+              )}
             </div>
           </div>
 
@@ -617,7 +665,7 @@ export function MistakesPage() {
   const [searchMode, setSearchMode] = useState<SearchMode>('keyword');
   const [queryInput, setQueryInput] = useState('');
   const [keywordFilter, setKeywordFilter] = useState('');
-  const [hybridResults, setHybridResults] = useState<Mistake[] | null>(null);
+  const [hybridResults, setHybridResults] = useState<MistakeView[] | null>(null);
   const [selectedMistakeId, setSelectedMistakeId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -649,7 +697,7 @@ export function MistakesPage() {
   const renameTopicLock = useSubmitLock();
 
   const [deleteTarget, setDeleteTarget] = useState<
-    { kind: 'mistake'; item: Mistake } | { kind: 'topic'; item: Topic } | null
+    { kind: 'mistake'; item: MistakeView } | { kind: 'topic'; item: Topic } | null
   >(null);
   const [deleteError, setDeleteError] = useState<string>();
   const deleteLock = useSubmitLock();
@@ -713,7 +761,7 @@ export function MistakesPage() {
     },
   });
 
-  const list: Mistake[] = useMemo(() => {
+  const list: MistakeView[] = useMemo(() => {
     if (searchMode !== 'keyword') return hybridResults ?? [];
     return mistakesQuery.data ?? [];
   }, [searchMode, hybridResults, mistakesQuery.data]);
@@ -725,7 +773,7 @@ export function MistakesPage() {
   const isAwaitingSemanticQuery =
     searchMode !== 'keyword' && hybridResults === null && !hybridSearchMutation.isPending;
 
-  const renderedList: Mistake[] = useMemo(
+  const renderedList: MistakeView[] = useMemo(
     () => (isListLoading || isListError || isAwaitingSemanticQuery ? [] : list),
     [isListLoading, isListError, isAwaitingSemanticQuery, list],
   );
@@ -734,6 +782,17 @@ export function MistakesPage() {
     () => renderedList.filter((m) => checkedIds.has(m.id)).map((m) => m.id),
     [renderedList, checkedIds],
   );
+  const allVisibleChecked = renderedList.length > 0 && visibleCheckedIds.length === renderedList.length;
+  const toggleSelectAllVisible = (checked: boolean) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      for (const m of renderedList) {
+        if (checked) next.add(m.id);
+        else next.delete(m.id);
+      }
+      return next;
+    });
+  };
 
   // 当练习卷预览打开时标记 body 类名，配合 @media print 仅在练习卷打印时隐藏 #root，不影响普通页面打印
   useEffect(() => {
@@ -1041,6 +1100,29 @@ export function MistakesPage() {
           </div>
         </div>
 
+        {/* 列表全选条 */}
+        {renderedList.length > 0 && (
+          <div className="no-print flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/60 px-3 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <Checkbox
+                checked={allVisibleChecked}
+                aria-label="全选当前列表"
+                onCheckedChange={(v) => toggleSelectAllVisible(Boolean(v))}
+              />
+              <span>全选（{renderedList.length}）</span>
+            </label>
+            {visibleCheckedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => toggleSelectAllVisible(false)}
+                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                清空已选（{visibleCheckedIds.length}）
+              </button>
+            )}
+          </div>
+        )}
+
         {/* 错题列表（支持多选批量操作） */}
         <div className="print-flow flex-1 overflow-y-auto p-2 space-y-1">
           {isAwaitingSemanticQuery ? (
@@ -1071,6 +1153,9 @@ export function MistakesPage() {
                 const active = m.id === selected?.id;
                 const checked = checkedIds.has(m.id);
                 const titleId = `mistake-title-${m.id}`;
+                const sourceLabel = m.source
+                  ? [m.source.batchTitle, m.source.submissionLabel].filter(Boolean).join(' · ')
+                  : '';
                 return (
                   <li
                     key={m.id}
@@ -1110,13 +1195,28 @@ export function MistakesPage() {
                           {m.title}
                         </span>
                         <span className="flex shrink-0 items-center gap-1">
+                          {hasMistakeFigure(m) && (
+                            <Badge tone="info" className="px-1.5 py-0 text-[10px]">
+                              <ImageIcon className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
+                              含图
+                            </Badge>
+                          )}
                           {m.mastered && <Badge tone="correct">已掌握</Badge>}
                           {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
                         </span>
                       </span>
                       <span className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</span>
-                      <span className="mt-1 block font-mono-data text-[10px] text-[var(--ink-muted)]">
-                        {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
+                      {sourceLabel && (
+                        <span
+                          className="mt-1 block truncate text-[10px] text-[var(--ink-secondary)]"
+                          title={`${sourceLabel}${m.source?.page ? ` · P${m.source.page}` : ''}`}
+                        >
+                          来源：{sourceLabel}
+                          {m.source?.page ? ` · P${m.source.page}` : ''}
+                        </span>
+                      )}
+                      <span className="mt-0.5 block font-mono-data text-[10px] text-[var(--ink-muted)]">
+                        {formatDateTime(m.createdAt)} · {m.paperQuestionId ? '原题 · ' : ''}订正 {m.corrections.length} 次
                         {(m.similarItems?.length ?? 0) > 0 ? ` · 变式 ${m.similarItems.length}` : ''}
                       </span>
                     </button>
@@ -1233,7 +1333,7 @@ export function MistakesPage() {
               setHybridResults((prev) =>
                 prev ? prev.map((m) => (m.id === updated.id ? updated : m)) : prev,
               );
-              queryClient.setQueriesData<Mistake[]>({ queryKey: ['mistakes', 'list'] }, (rows) =>
+              queryClient.setQueriesData<MistakeView[]>({ queryKey: ['mistakes', 'list'] }, (rows) =>
                 rows ? rows.map((m) => (m.id === updated.id ? updated : m)) : rows,
               );
             }}

@@ -11,6 +11,16 @@ export interface SearchFilter {
   embeddingSpace?: string;
 }
 export type Summary = z.infer<typeof batchSummary>;
+export interface MistakeSourceRecord {
+  questionResultId: string;
+  ownerId: string;
+  batchId: string;
+  batchTitle: string;
+  submissionId: string;
+  submissionLabel: string;
+  questionNo: string;
+  page: number | null;
+}
 export interface Repositories {
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
@@ -19,6 +29,7 @@ export interface Repositories {
   remove(table: Entity, id: string): Promise<void>;
   transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T>;
   batchSummaries(ownerId?: string): Promise<Summary[]>;
+  mistakeSourcesByResultIds(resultIds: string[], ownerId?: string): Promise<Map<string, MistakeSourceRecord>>;
   keyword<K extends SearchTable>(
     table: K,
     filter: SearchFilter,
