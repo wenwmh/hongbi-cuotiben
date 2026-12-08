@@ -26,8 +26,10 @@ import {
   ChevronDown,
   ExternalLink,
   Image as ImageIcon,
+  Maximize2,
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { formatDateTime } from '@/lib/format';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -65,6 +67,22 @@ import {
 } from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
+import {
+  MAX_HINT_IMAGES,
+  MistakeHintChatModal,
+  normalizeImageToJpeg,
+  type HintImageAttachment,
+  type HintTurn,
+} from './MistakeHintChatModal';
+
+function isSilentRequestError(err: unknown): boolean {
+  if (err instanceof StaleSessionError) return true;
+  if (err && typeof err === 'object') {
+    const name = (err as { name?: unknown }).name;
+    if (name === 'AbortError' || name === 'StaleSessionError') return true;
+  }
+  return false;
+}
 
 type MasteredFilter = 'all' | 'active' | 'mastered';
 const MISTAKE_SEARCH_MODES: readonly SearchMode[] = ['keyword', 'hybrid', 'rerank'];
@@ -174,10 +192,35 @@ function MistakeDetailPane({
   const [editWrong, setEditWrong] = useState(mistake.studentWrongLatex);
   const [editAnalysis, setEditAnalysis] = useState(mistake.analysisLatex);
 
-  const [hintText, setHintText] = useState<string | null>(null);
+  const [hintChatOpen, setHintChatOpen] = useState(false);
+  const [hintTurns, setHintTurns] = useState<HintTurn[]>([]);
+  const [hintInput, setHintInput] = useState('');
+  const [hintImages, setHintImages] = useState<HintImageAttachment[]>([]);
+  const [hintPending, setHintPending] = useState(false);
+  const hintImagesRef = useRef<HintImageAttachment[]>(hintImages);
+  hintImagesRef.current = hintImages;
+  const hintAbortRef = useRef<AbortController | null>(null);
+  const hintSeqRef = useRef(0);
   const [candidates, setCandidates] = useState<PaperQuestion[] | null>(null);
   const [correctionAnswer, setCorrectionAnswer] = useState('');
   const [correctionNote, setCorrectionNote] = useState('');
+
+  const abortActiveHint = () => {
+    hintSeqRef.current += 1;
+    if (hintAbortRef.current) {
+      hintAbortRef.current.abort();
+      hintAbortRef.current = null;
+    }
+    setHintPending(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      hintSeqRef.current += 1;
+      hintAbortRef.current?.abort();
+      hintAbortRef.current = null;
+    };
+  }, []);
 
   // 仅用于保存标题/正文草稿的 mutation
   const saveBodyMutation = useMutation({
@@ -199,7 +242,10 @@ function MistakeDetailPane({
       }
       push('错题内容已保存', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isSilentRequestError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
   // 独立用于收藏/专题/绑定题库原题的元数据 mutation，不关闭正文编辑器、不覆盖草稿
@@ -222,7 +268,10 @@ function MistakeDetailPane({
         push('已更新', 'success');
       }
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isSilentRequestError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
   const indexMutation = useMutation({
@@ -234,16 +283,206 @@ function MistakeDetailPane({
       void queryClient.invalidateQueries({ queryKey: ['mistakes', 'list'] });
       push(`向量索引已刷新，找到 ${res.candidates.length} 道最相似题库原题`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isSilentRequestError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
-  const hintMutation = useMutation({
-    mutationFn: () => api.getMistakeHint(mistake.id),
-    onSuccess: (res) => {
-      if (activeIdRef.current === mistake.id) setHintText(res.hint);
-    },
-    onError: (err) => push((err as Error).message, 'error'),
-  });
+  const runHintRequest = async (vars: {
+    level: 1 | 2 | 3;
+    previousHints: string[];
+    studentAttempt?: string;
+    studentImages?: string[];
+    rollbackImages?: HintImageAttachment[];
+    history: { role: 'student' | 'tutor'; text: string }[];
+  }) => {
+    hintAbortRef.current?.abort();
+    const controller = new AbortController();
+    hintAbortRef.current = controller;
+    const seq = ++hintSeqRef.current;
+    const reqMistakeId = mistake.id;
+    setHintPending(true);
+    try {
+      const res = await api.getMistakeHint(
+        reqMistakeId,
+        {
+          level: vars.level,
+          previousHints: vars.previousHints,
+          studentAttempt: vars.studentAttempt,
+          studentImages: vars.studentImages,
+          history: vars.history,
+        },
+        { signal: controller.signal },
+      );
+      if (hintSeqRef.current !== seq || activeIdRef.current !== reqMistakeId) return;
+      setHintTurns((prev) => [
+        ...prev,
+        {
+          id: `tutor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'tutor',
+          text: res.hint,
+          level: res.level,
+          aiGenerated: res.aiGenerated,
+          stepStatus: res.stepStatus,
+          nextPrompt: res.nextPrompt,
+          fromAttempt: Boolean(vars.studentAttempt || vars.studentImages?.length),
+        },
+      ]);
+    } catch (err) {
+      if (hintSeqRef.current !== seq || activeIdRef.current !== reqMistakeId) return;
+      if (isSilentRequestError(err)) return;
+      const hadAttempt = Boolean(vars.studentAttempt || vars.studentImages?.length);
+      if (hadAttempt) {
+        setHintTurns((prev) => {
+          const last = prev.at(-1);
+          if (last?.role === 'student') return prev.slice(0, -1);
+          return prev;
+        });
+        if (vars.studentAttempt) setHintInput((cur) => cur || vars.studentAttempt || '');
+        if (vars.rollbackImages?.length) {
+          setHintImages((cur) => (cur.length ? cur : vars.rollbackImages ?? []));
+        }
+      }
+      push((err as Error).message || '获取辅导提示失败', 'error');
+    } finally {
+      if (hintAbortRef.current === controller) {
+        hintAbortRef.current = null;
+      }
+      if (hintSeqRef.current === seq) {
+        setHintPending(false);
+      }
+    }
+  };
+
+  const guidanceCount = hintTurns.filter((t) => t.role === 'tutor' && !t.fromAttempt).length;
+  const latestTutorTurn = [...hintTurns].reverse().find((t) => t.role === 'tutor');
+  const isSolvedInHint = latestTutorTurn?.stepStatus === 'solved';
+
+  const serializeHistory = (turns: HintTurn[]) =>
+    turns
+      .map((t) => {
+        if (t.role === 'student') {
+          const imgPrefix = t.images?.length ? `[附草稿图片 ${t.images.length} 张]` : '';
+          const text = [imgPrefix, t.text.trim()].filter(Boolean).join(' ').slice(0, 4000);
+          return { role: 'student' as const, text: text || '[草稿图片]' };
+        }
+        return { role: 'tutor' as const, text: t.text.trim().slice(0, 4000) || '[辅导提示]' };
+      })
+      .slice(-16);
+
+  const requestNextHint = () => {
+    if (hintPending) return;
+    const nextLevel = Math.min(3, guidanceCount + 1) as 1 | 2 | 3;
+    const previousHints = hintTurns
+      .filter((t) => t.role === 'tutor')
+      .map((t) => t.text.trim().slice(0, 4000))
+      .filter(Boolean)
+      .slice(-8);
+    void runHintRequest({
+      level: nextLevel,
+      previousHints,
+      history: serializeHistory(hintTurns),
+    });
+  };
+
+  const handleAddHintImageFiles = async (files: File[]) => {
+    const reqMistakeId = mistake.id;
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      push('仅支持上传图片格式（JPG / PNG / WebP 等）', 'error');
+      return;
+    }
+    const batch = imageFiles.slice(0, MAX_HINT_IMAGES);
+    const exceededBatch = imageFiles.length > MAX_HINT_IMAGES;
+    const converted: HintImageAttachment[] = [];
+    for (const file of batch) {
+      try {
+        converted.push(await normalizeImageToJpeg(file));
+      } catch (err) {
+        if (activeIdRef.current === reqMistakeId) {
+          push((err as Error).message || '图片处理失败', 'error');
+        }
+      }
+    }
+    if (activeIdRef.current !== reqMistakeId || converted.length === 0) return;
+    const currentLen = hintImagesRef.current.length;
+    setHintImages((prev) => {
+      const remaining = Math.max(0, MAX_HINT_IMAGES - prev.length);
+      if (remaining <= 0) return prev;
+      return [...prev, ...converted.slice(0, remaining)];
+    });
+    if (exceededBatch || currentLen + converted.length > MAX_HINT_IMAGES) {
+      push(`单次最多附 ${MAX_HINT_IMAGES} 张草稿图片，超出部分已忽略`, 'info');
+    }
+  };
+
+  const submitHintAttempt = () => {
+    const attempt = hintInput.trim().slice(0, 4000);
+    const attached = hintImages;
+    if ((!attempt && attached.length === 0) || hintPending) return;
+    const history = serializeHistory(hintTurns);
+    const previousHints = hintTurns
+      .filter((t) => t.role === 'tutor')
+      .map((t) => t.text.trim().slice(0, 4000))
+      .filter(Boolean)
+      .slice(-8);
+    const currentLevel = Math.max(1, Math.min(3, guidanceCount || 1)) as 1 | 2 | 3;
+    setHintInput('');
+    setHintImages([]);
+    setHintTurns((prev) => [
+      ...prev,
+      {
+        id: `student-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'student',
+        text: attempt,
+        images: attached.length ? attached : undefined,
+      },
+    ]);
+    void runHintRequest({
+      level: currentLevel,
+      previousHints,
+      studentAttempt: attempt || undefined,
+      studentImages: attached.length ? attached.map((img) => img.base64) : undefined,
+      rollbackImages: attached,
+      history,
+    });
+  };
+
+  const openHintChat = () => {
+    setHintChatOpen(true);
+    if (hintTurns.length === 0 && !hintPending) {
+      requestNextHint();
+    }
+  };
+
+  const closeHintChat = () => {
+    abortActiveHint();
+    setHintChatOpen(false);
+  };
+
+  const resetHintChat = () => {
+    abortActiveHint();
+    setHintTurns([]);
+    setHintInput('');
+    setHintImages([]);
+  };
+
+  const applyHintStepsToCorrection = () => {
+    abortActiveHint();
+    const steps = hintTurns
+      .filter((t) => t.role === 'student')
+      .map((t) => t.text.trim())
+      .filter(Boolean)
+      .join('\n');
+    if (steps) {
+      setCorrectionAnswer((prev) => (prev.trim() ? `${prev.trim()}\n${steps}` : steps));
+      push('已将你的推导步骤填入订正框', 'success');
+    } else {
+      push('本轮以图片作答，请在下方订正框补充最终结论或要点', 'info');
+    }
+    setHintChatOpen(false);
+  };
 
   const similarMutation = useMutation({
     mutationFn: () => api.generateSimilarPractice(mistake.id),
@@ -254,7 +493,10 @@ function MistakeDetailPane({
       void queryClient.invalidateQueries({ queryKey: ['mistakes', 'list'] });
       push('已生成同型变式练习并自动保存', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isSilentRequestError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
   const correctionMutation = useMutation({
@@ -272,7 +514,10 @@ function MistakeDetailPane({
       void queryClient.invalidateQueries({ queryKey: ['mistakes', 'list'] });
       push('订正记录已保存', 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isSilentRequestError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
   const handleSaveBody = () => {
@@ -496,11 +741,10 @@ function MistakeDetailPane({
           <Button
             size="sm"
             variant="secondary"
-            loading={hintMutation.isPending}
-            onClick={() => hintMutation.mutate()}
+            onClick={openHintChat}
           >
             <Lightbulb className="h-3.5 w-3.5 text-[var(--verdict-review)]" />
-            防泄题提示
+            {hintTurns.length === 0 ? '防泄题提示' : `继续互动提示（${hintTurns.length} 条）`}
           </Button>
           <Button
             size="sm"
@@ -561,12 +805,46 @@ function MistakeDetailPane({
           </div>
         )}
 
-        {hintText && (
-          <div className="rounded-lg border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] p-3 text-xs space-y-1">
-            <p className="font-semibold text-[var(--verdict-review)]">防泄题启发提示</p>
-            <MathText text={hintText} />
+        {hintTurns.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-3.5 py-2.5 text-xs">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-[var(--verdict-review)]">防泄题互动辅导进行中</span>
+                <Badge tone="info">{hintTurns.length} 条对话</Badge>
+              </div>
+              {latestTutorTurn && (
+                <div className="line-clamp-1 text-[11px] text-[var(--ink-secondary)]">
+                  <MathText text={latestTutorTurn.text} />
+                </div>
+              )}
+            </div>
+            <Button size="sm" variant="secondary" onClick={() => setHintChatOpen(true)}>
+              <Maximize2 className="h-3.5 w-3.5" />
+              全屏继续互动
+            </Button>
           </div>
         )}
+
+        <MistakeHintChatModal
+          open={hintChatOpen}
+          onClose={closeHintChat}
+          mistake={mistake}
+          turns={hintTurns}
+          input={hintInput}
+          onInputChange={setHintInput}
+          images={hintImages}
+          onAddImageFiles={handleAddHintImageFiles}
+          onRemoveImage={(id) => setHintImages((prev) => prev.filter((img) => img.id !== id))}
+          pending={hintPending}
+          guidanceCount={guidanceCount}
+          isSolved={isSolvedInHint}
+          latestNextPrompt={latestTutorTurn?.nextPrompt ?? ''}
+          onRequestHint={requestNextHint}
+          onSubmitAttempt={submitHintAttempt}
+          onStop={abortActiveHint}
+          onReset={resetHintChat}
+          onApplyToCorrection={applyHintStepsToCorrection}
+        />
 
         {(mistake.similarItems?.length ?? 0) > 0 && (
           <div className="space-y-2.5">

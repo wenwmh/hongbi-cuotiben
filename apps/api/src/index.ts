@@ -13,6 +13,7 @@ import {
 } from '@hongbi/grading-core';
 import { EmbeddingConfigurationError, ProviderRequestError, connectionTest } from '@hongbi/pi-grader';
 import {
+  aiMeta,
   id,
   login,
   newUser,
@@ -119,6 +120,42 @@ export async function buildApi(opts: ApiOptions) {
   const aiLimiter = new LoginLimiter(12, 60000);
   const limitAi = (uid: string) => {
     if (!aiLimiter.take(uid)) throw new HttpError(429, 'AI 请求过于频繁');
+  };
+  const auxAiUsageByUser = new Map<string, { totalTokens: number; estimatedCostUsd: number }>();
+  const seenAuxCallIds = new Set<string>();
+  const MAX_SEEN_AUX_CALL_IDS = 10_000;
+  const recordAiUsage = (ownerId: string, meta: z.output<typeof aiMeta>) => {
+    const entries = [
+      {
+        key: meta.callId ? `id:${meta.callId}` : null,
+        inputTokens: meta.inputTokens,
+        outputTokens: meta.outputTokens,
+        costUsd: meta.costUsd ?? 0,
+      },
+      ...(meta.extraCalls ?? []).map((ex) => ({
+        key: `id:${ex.callId}`,
+        inputTokens: ex.inputTokens,
+        outputTokens: ex.outputTokens,
+        costUsd: ex.costUsd ?? 0,
+      })),
+    ];
+    let acc = auxAiUsageByUser.get(ownerId);
+    for (const entry of entries) {
+      if (entry.key) {
+        if (seenAuxCallIds.has(entry.key)) continue;
+        if (seenAuxCallIds.size >= MAX_SEEN_AUX_CALL_IDS) {
+          const oldest = seenAuxCallIds.values().next().value;
+          if (oldest !== undefined) seenAuxCallIds.delete(oldest);
+        }
+        seenAuxCallIds.add(entry.key);
+      }
+      if (!acc) {
+        acc = { totalTokens: 0, estimatedCostUsd: 0 };
+        auxAiUsageByUser.set(ownerId, acc);
+      }
+      acc.totalTokens += entry.inputTokens + entry.outputTokens;
+      acc.estimatedCostUsd += entry.costUsd;
+    }
   };
   async function model(a: Entities['users'], pid?: string) {
     const m = await workflow.deps.resolveModel(a.id, pid);
@@ -311,6 +348,11 @@ export async function buildApi(opts: ApiOptions) {
         st.estimatedCostUsd += entry.costUsd;
       }
     }
+    for (const [uid, aux] of auxAiUsageByUser.entries()) {
+      const st = getStat(uid);
+      st.totalTokens += aux.totalTokens;
+      st.estimatedCostUsd += aux.estimatedCostUsd;
+    }
     return users.map((a) => ({
       ...user.parse(a),
       stats: getStat(a.id),
@@ -462,6 +504,7 @@ export async function buildApi(opts: ApiOptions) {
     own,
     limitAi,
     limitUpload,
+    recordAiUsage,
     enqueue: async (job) => {
       try {
         await dispatcher.enqueue(job);

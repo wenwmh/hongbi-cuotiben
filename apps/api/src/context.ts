@@ -6,7 +6,7 @@ import type { FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { SecretBox } from '@hongbi/grading-core';
 import { verifyPassword } from '@hongbi/grading-core';
-import { id, z } from '@hongbi/schema';
+import { aiMeta, id, z } from '@hongbi/schema';
 import type { Entities } from '@hongbi/schema';
 import type { Dispatcher, Job, Workflow } from '@hongbi/worker';
 export class HttpError extends Error {
@@ -132,5 +132,6 @@ export interface Context {
   own: (a: Actor, owner: string) => void;
   limitAi: (uid: string) => void;
   limitUpload: (uid: string) => void;
+  recordAiUsage: (ownerId: string, meta: z.output<typeof aiMeta>) => void;
   enqueue: (job: Job) => Promise<void>;
 }
