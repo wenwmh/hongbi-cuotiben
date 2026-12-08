@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
@@ -1523,6 +1523,7 @@ function QuestionResultCard({
 
 export function SubmissionGradePage() {
   const { batchId, submissionId } = useParams<{ batchId: string; submissionId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -1642,6 +1643,56 @@ export function SubmissionGradePage() {
   const batch = batchQuery.data;
   const submission = subQuery.data;
   const results = submission?.results ?? [];
+
+  const targetResultIdParam = searchParams.get('resultId');
+  const targetPageParam = searchParams.get('page');
+  const parsedTargetPage = useMemo(() => {
+    if (!targetPageParam) return null;
+    const n = Number(targetPageParam);
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  }, [targetPageParam]);
+  const deepLinkKey =
+    submissionId && (targetResultIdParam || parsedTargetPage !== null)
+      ? `${submissionId}:${targetResultIdParam ?? ''}:${parsedTargetPage ?? ''}`
+      : null;
+  const appliedDeepLinkRef = useRef<string | null>(null);
+  const preserveDeepLinkPageForKeyRef = useRef<string | null>(null);
+  const pendingDeepLinkScrollRef = useRef<{ submissionId: string; resultId: string } | null>(null);
+  const [deepLinkScrollSeq, setDeepLinkScrollSeq] = useState(0);
+
+  // 原答卷深链回跳（?resultId=&page=）：优先定位目标题卡；若因重批导致 resultId 失效则自动回退应用 page
+  useEffect(() => {
+    if (!submissionId || !deepLinkKey || !submission || submission.id !== submissionId) return;
+    if (appliedDeepLinkRef.current === deepLinkKey) return;
+    const clampedFallbackPage =
+      parsedTargetPage !== null ? Math.min(parsedTargetPage, Math.max(1, submission.pageCount)) : null;
+
+    if (targetResultIdParam) {
+      const target = results.find((r) => r.id === targetResultIdParam);
+      if (target) {
+        appliedDeepLinkRef.current = deepLinkKey;
+        preserveDeepLinkPageForKeyRef.current = null;
+        pendingDeepLinkScrollRef.current = { submissionId, resultId: target.id };
+        setFilter('all');
+        setSelectedResultId(target.id);
+        if (target.page >= 1) {
+          setPage(submission.pageCount >= 1 ? Math.min(target.page, submission.pageCount) : target.page);
+        } else if (clampedFallbackPage !== null) {
+          setPage(clampedFallbackPage);
+        }
+        setDeepLinkScrollSeq((n) => n + 1);
+        return;
+      }
+      // 目标 resultId 已因重批不存在：标记已处理，绝不提前 return 丢弃 ?page=
+      appliedDeepLinkRef.current = deepLinkKey;
+    }
+
+    if (clampedFallbackPage !== null) {
+      appliedDeepLinkRef.current = deepLinkKey;
+      preserveDeepLinkPageForKeyRef.current = deepLinkKey;
+      setPage(clampedFallbackPage);
+    }
+  }, [submissionId, deepLinkKey, targetResultIdParam, parsedTargetPage, results, submission]);
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -1733,24 +1784,53 @@ export function SubmissionGradePage() {
       if (selectedResultId !== null) setSelectedResultId(null);
       return;
     }
-    if (selectedResultId && filteredResults.some((r) => r.id === selectedResultId)) return;
+    if (selectedResultId && filteredResults.some((r) => r.id === selectedResultId)) {
+      if (preserveDeepLinkPageForKeyRef.current === deepLinkKey) {
+        preserveDeepLinkPageForKeyRef.current = null;
+      }
+      return;
+    }
+    const pendingDeepLink = pendingDeepLinkScrollRef.current;
+    if (
+      pendingDeepLink &&
+      pendingDeepLink.submissionId === submissionId &&
+      results.some((r) => r.id === pendingDeepLink.resultId)
+    ) {
+      return;
+    }
+    const deepLinked =
+      targetResultIdParam && submission?.id === submissionId
+        ? filteredResults.find((r) => r.id === targetResultIdParam)
+        : undefined;
     const firstReview = filteredResults.find((r) => r.status === 'needs_review');
-    const initial = firstReview ?? filteredResults[0];
+    const initial = deepLinked ?? firstReview ?? filteredResults[0];
     setSelectedResultId(initial.id);
-    setPage(initial.page || 1);
-  }, [filteredResults, selectedResultId]);
+    if (!deepLinkKey || preserveDeepLinkPageForKeyRef.current !== deepLinkKey) {
+      setPage(initial.page || 1);
+    }
+  }, [filteredResults, selectedResultId, targetResultIdParam, submissionId, submission?.id, results, deepLinkKey]);
 
-  // 键盘切题或改判自动跳题时，确保当前选题平滑滚入可见区域，不改屏外题
+  // 键盘切题、改判自动跳题与原答卷深链回跳共用单一滚动逻辑：合并去重、尊重 prefers-reduced-motion 并清理定时器
   useEffect(() => {
     if (!selectedResultId) return;
-    const el = cardRefs.current.get(selectedResultId);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({
-        block: 'nearest',
-        behavior: prefersReducedMotion ? 'auto' : 'smooth',
-      });
+    const isDeepLink =
+      pendingDeepLinkScrollRef.current?.submissionId === submissionId &&
+      pendingDeepLinkScrollRef.current?.resultId === selectedResultId;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    const block: ScrollLogicalPosition = isDeepLink ? 'center' : 'nearest';
+    const scrollTarget = () => {
+      const el = cardRefs.current.get(selectedResultId);
+      if (el && typeof el.scrollIntoView === 'function') {
+        if (isDeepLink) pendingDeepLinkScrollRef.current = null;
+        el.scrollIntoView({ block, behavior });
+      }
+    };
+    if (isDeepLink) {
+      const timer = window.setTimeout(scrollTarget, 60);
+      return () => window.clearTimeout(timer);
     }
-  }, [selectedResultId, prefersReducedMotion]);
+    scrollTarget();
+  }, [selectedResultId, prefersReducedMotion, submissionId, filter, results.length, deepLinkScrollSeq]);
 
   // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
   useEffect(() => {

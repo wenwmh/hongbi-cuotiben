@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from '@hongbi/pi-grader';
 import { correction, id, mistakeBulkPatch, mistakeFields, mistakeIndexResult, topic, z } from '@hongbi/schema';
+import type { Mistake, MistakeSource, MistakeView } from '@hongbi/schema';
 import { cleanupRetiredMistakeFigureKeys, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { deny, exists, HttpError, one, prefix } from './context.js';
@@ -13,6 +14,33 @@ export function mistakeRoutes(ctx: Context) {
     const m = exists(await db.get('mistakes', id));
     own(a, m.ownerId);
     return m;
+  }
+  async function attachSources(rows: Mistake[]): Promise<MistakeView[]> {
+    const resultIds = [...new Set(rows.map((m) => m.questionResultId).filter((v): v is string => Boolean(v)))];
+    if (resultIds.length === 0) return rows.map((m) => ({ ...m, source: null }));
+    const owners = new Set(rows.map((m) => m.ownerId));
+    const singleOwnerId = owners.size === 1 ? rows[0].ownerId : undefined;
+    const sourceMap = await db.mistakeSourcesByResultIds(resultIds, singleOwnerId);
+    return rows.map((m) => {
+      const rec = m.questionResultId ? sourceMap.get(m.questionResultId) : undefined;
+      if (!rec || rec.ownerId !== m.ownerId) {
+        return { ...m, source: null };
+      }
+      const source: MistakeSource = {
+        batchId: rec.batchId,
+        batchTitle: rec.batchTitle,
+        submissionId: rec.submissionId,
+        submissionLabel: rec.submissionLabel,
+        questionResultId: rec.questionResultId,
+        questionNo: rec.questionNo,
+        page: rec.page,
+      };
+      return { ...m, source };
+    });
+  }
+  async function attachSource(row: Mistake): Promise<MistakeView> {
+    const [enriched] = await attachSources([row]);
+    return enriched;
   }
   app.get(prefix + '/topics', async (req) => db.list('topics', { ownerId: (await teacher(req)).id }));
   app.post(prefix + '/topics', { schema: { body: topic.pick({ title: true }) } }, async (req, reply) => {
@@ -69,10 +97,11 @@ export function mistakeRoutes(ctx: Context) {
       const cleaned = normalizeLatexForSearch(q ?? '');
       if (cleaned) {
         // 带关键词时直接走 db.keyword，利用 PostgreSQL pg_trgm GIN 索引做中文模糊匹配与排序
-        return db.keyword('mistakes', { ownerId: a.id, topicId, favorite, mastered }, cleaned, 200);
+        const matched = await db.keyword('mistakes', { ownerId: a.id, topicId, favorite, mastered }, cleaned, 200);
+        return attachSources(matched);
       }
       const rows = await db.list('mistakes', { ownerId: a.id, favorite, mastered });
-      return rows.filter((m) => !topicId || m.topicIds.includes(topicId));
+      return attachSources(rows.filter((m) => !topicId || m.topicIds.includes(topicId)));
     },
   );
   app.post(
@@ -88,7 +117,7 @@ export function mistakeRoutes(ctx: Context) {
     },
     async (req) => {
       const a = await teacher(req);
-      return search(
+      const rows = await search(
         ctx,
         'mistakes',
         {
@@ -99,6 +128,7 @@ export function mistakeRoutes(ctx: Context) {
         },
         req.body,
       );
+      return attachSources(rows);
     },
   );
   app.post(prefix + '/mistakes/bulk', { schema: { body: mistakeBulkPatch } }, async (req) => {
@@ -191,10 +221,10 @@ export function mistakeRoutes(ctx: Context) {
         body: patch.extend({ title: mistakeFields.shape.title, stemLatex: mistakeFields.shape.stemLatex }),
       },
     },
-    async (req, reply) => reply.code(201).send(await edit(await teacher(req), undefined, req.body)),
+    async (req, reply) => reply.code(201).send(await attachSource(await edit(await teacher(req), undefined, req.body))),
   );
   app.patch(prefix + '/mistakes/:id', { schema: { params: one, body: patch } }, async (req) =>
-    edit(await teacher(req), req.params.id, req.body),
+    attachSource(await edit(await teacher(req), req.params.id, req.body)),
   );
   app.delete(prefix + '/mistakes/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
@@ -217,7 +247,7 @@ export function mistakeRoutes(ctx: Context) {
       const saved = await workflow.indexRow('mistakes', m.id, true);
       if (!saved?.embedding) throw new HttpError(409, '错题已更新，请重新索引');
       return {
-        mistake: saved,
+        mistake: await attachSource(saved),
         candidates: await db.nearest(
           'paperQuestions',
           { ownerId: m.ownerId, embeddingSpace: saved.embeddingSpace || undefined },

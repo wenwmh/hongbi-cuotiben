@@ -1,7 +1,14 @@
 import { embedding, entities } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
-import type { Entity, Filter, Repositories, SearchFilter, SearchTable } from './repositories.js';
+import type {
+  Entity,
+  Filter,
+  MistakeSourceRecord,
+  Repositories,
+  SearchFilter,
+  SearchTable,
+} from './repositories.js';
 type Row = Entities[Entity];
 const field = (v: Row, k: string) => (v as Record<string, unknown>)[k];
 const references: Record<string, Entity> = {
@@ -116,6 +123,39 @@ export class MemoryRepositories implements Repositories {
     return (await this.list('batches', { ownerId }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((b) => ({ ...b, counts: counts.get(b.id) ?? zero() }));
+  }
+  async mistakeSourcesByResultIds(
+    resultIds: string[],
+    ownerId?: string,
+  ): Promise<Map<string, MistakeSourceRecord>> {
+    const uniqueIds = [...new Set(resultIds.filter(Boolean))];
+    const out = new Map<string, MistakeSourceRecord>();
+    if (uniqueIds.length === 0) return out;
+    const results = this.data.get('questionResults');
+    const submissions = this.data.get('submissions');
+    const batches = this.data.get('batches');
+    if (!results || !submissions || !batches) return out;
+    for (const rid of uniqueIds) {
+      const r = results.get(rid) as Entities['questionResults'] | undefined;
+      if (!r) continue;
+      const s = submissions.get(r.submissionId) as Entities['submissions'] | undefined;
+      if (!s) continue;
+      const b = batches.get(s.batchId) as Entities['batches'] | undefined;
+      if (!b) continue;
+      if (ownerId && b.ownerId !== ownerId) continue;
+      const page = typeof r.page === 'number' && Number.isInteger(r.page) && r.page >= 1 ? r.page : null;
+      out.set(r.id, {
+        questionResultId: r.id,
+        ownerId: b.ownerId,
+        batchId: b.id,
+        batchTitle: b.title,
+        submissionId: s.id,
+        submissionLabel: s.label,
+        questionNo: r.questionNo,
+        page,
+      });
+    }
+    return out;
   }
   private async candidates<K extends SearchTable>(k: K, f: SearchFilter) {
     return (await this.list(k)).filter(

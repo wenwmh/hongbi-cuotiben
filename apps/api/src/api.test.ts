@@ -1759,6 +1759,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
         remove: tx.remove.bind(tx),
         transaction: tx.transaction.bind(tx),
         batchSummaries: tx.batchSummaries.bind(tx),
+        mistakeSourcesByResultIds: tx.mistakeSourcesByResultIds.bind(tx),
         keyword: tx.keyword.bind(tx),
         nearest: tx.nearest.bind(tx),
         insertUserIfAbsent: tx.insertUserIfAbsent.bind(tx),
@@ -3637,4 +3638,275 @@ it('cleans up mistake figureImageKey safely after commit while respecting rollba
   // Deleting the last referencing mistake finally deletes sharedKey from storage
   expect((await request('DELETE', '/mistakes/m-shared-2')).statusCode).toBe(204);
   expect(storage.has(sharedKey)).toBe(false);
+});
+
+it('attaches mistake sources via single batch query without N+1 db.get, enforces owner isolation, and falls back to null safely', async () => {
+  const { db, app, request, at } = f;
+
+  // Create owner's batch, submissions, and question results
+  const ownerBatch = await db.put('batches', {
+    id: 'b-src-1',
+    ownerId: 'owner',
+    title: '八年级期中数学',
+    createdAt: at,
+  });
+  const subA = await db.put('submissions', {
+    id: 's-src-1',
+    batchId: ownerBatch.id,
+    label: '张三',
+    sourceFiles: [{ key: 'k-src-1', mime: 'image/png', name: 'zs.png', bytes: 10 }],
+    status: 'done',
+    pageCount: 3,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const subB = await db.put('submissions', {
+    id: 's-src-2',
+    batchId: ownerBatch.id,
+    label: '李四',
+    sourceFiles: [{ key: 'k-src-2', mime: 'image/png', name: 'ls.png', bytes: 10 }],
+    status: 'done',
+    pageCount: 2,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const qr1 = await db.put('questionResults', {
+    id: 'qr-src-1',
+    submissionId: subA.id,
+    orderIndex: 0,
+    questionNo: '14',
+    page: 2,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 6,
+    status: 'ok',
+    updatedAt: at,
+  });
+  const qr2 = await db.put('questionResults', {
+    id: 'qr-src-2',
+    submissionId: subB.id,
+    orderIndex: 0,
+    questionNo: '18',
+    page: 1,
+    verdict: 'partial',
+    score: 2,
+    maxScore: 6,
+    status: 'ok',
+    updatedAt: at,
+  });
+
+  // Create a second teacher with their own batch/submission/questionResult to verify cross-teacher isolation
+  const otherPass = randomUUID();
+  await db.put('users', {
+    id: 'teacher-other',
+    username: 'teacher_other',
+    role: 'teacher',
+    passwordHash: await hashPassword(otherPass),
+    prefs: {},
+    createdAt: at,
+  });
+  const otherBatch = await db.put('batches', {
+    id: 'b-other-1',
+    ownerId: 'teacher-other',
+    title: '其他教师机密试卷',
+    createdAt: at,
+  });
+  const otherSub = await db.put('submissions', {
+    id: 's-other-1',
+    batchId: otherBatch.id,
+    label: '王五（他班）',
+    sourceFiles: [{ key: 'k-other-1', mime: 'image/png', name: 'ww.png', bytes: 10 }],
+    status: 'done',
+    pageCount: 1,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const otherQr = await db.put('questionResults', {
+    id: 'qr-other-1',
+    submissionId: otherSub.id,
+    orderIndex: 0,
+    questionNo: '9',
+    page: 1,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    updatedAt: at,
+  });
+
+  // Seed owner's mistakes: two valid sourced, one manual, and one pointing to another teacher's questionResultId
+  await db.put('mistakes', {
+    id: 'm-src-1',
+    ownerId: 'owner',
+    questionResultId: qr1.id,
+    title: '二次函数最值错题',
+    stemLatex: '求二次函数最小值',
+    normalizedText: '二次函数最值错题 求二次函数最小值',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-src-2',
+    ownerId: 'owner',
+    questionResultId: qr2.id,
+    title: '二次函数图像对称轴',
+    stemLatex: '求二次函数对称轴',
+    normalizedText: '二次函数图像对称轴 求二次函数对称轴',
+    figureImageKey: 'mistakes/m-src-2/fig.jpg',
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-manual-1',
+    ownerId: 'owner',
+    questionResultId: null,
+    title: '手动录入二次函数',
+    stemLatex: '手动题干二次函数',
+    normalizedText: '手动录入二次函数 手动题干二次函数',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-cross-1',
+    ownerId: 'owner',
+    questionResultId: otherQr.id,
+    title: '跨教师指针异常错题',
+    stemLatex: '二次函数隔离测试',
+    normalizedText: '跨教师指针异常错题 二次函数隔离测试',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. GET /mistakes uses a single batch mistakeSourcesByResultIds call and zero N+1 db.get calls on source tables
+  const getSpy = vi.spyOn(db, 'get');
+  const batchSpy = vi.spyOn(db, 'mistakeSourcesByResultIds');
+
+  const listRes = await request('GET', '/mistakes');
+  expect(listRes.statusCode).toBe(200);
+  expect(batchSpy).toHaveBeenCalledTimes(1);
+  const sourceTableGets = getSpy.mock.calls.filter(([tbl]) =>
+    ['questionResults', 'submissions', 'batches'].includes(tbl),
+  );
+  expect(sourceTableGets).toHaveLength(0);
+
+  const byId = new Map<string, Record<string, unknown>>(
+    (listRes.json() as Array<Record<string, unknown>>).map((row) => [String(row.id), row]),
+  );
+  expect(byId.get('m-src-1')?.source).toEqual({
+    batchId: ownerBatch.id,
+    batchTitle: ownerBatch.title,
+    submissionId: subA.id,
+    submissionLabel: subA.label,
+    questionResultId: qr1.id,
+    questionNo: '14',
+    page: 2,
+  });
+  expect(byId.get('m-src-2')?.source).toEqual({
+    batchId: ownerBatch.id,
+    batchTitle: ownerBatch.title,
+    submissionId: subB.id,
+    submissionLabel: subB.label,
+    questionResultId: qr2.id,
+    questionNo: '18',
+    page: 1,
+  });
+  expect(byId.get('m-src-2')?.figureImageKey).toBe('mistakes/m-src-2/fig.jpg');
+  expect(byId.get('m-manual-1')?.source).toBeNull();
+  // Cross-teacher source must NEVER leak
+  expect(byId.get('m-cross-1')?.source).toBeNull();
+
+  // 2. POST /mistakes/search also attaches sources via single batch query and enforces isolation
+  getSpy.mockClear();
+  batchSpy.mockClear();
+  const searchRes = await request('POST', '/mistakes/search', { q: '二次函数', mode: 'keyword', limit: 20 });
+  expect(searchRes.statusCode).toBe(200);
+  expect(batchSpy).toHaveBeenCalledTimes(1);
+  expect(
+    getSpy.mock.calls.filter(([tbl]) => ['questionResults', 'submissions', 'batches'].includes(tbl)),
+  ).toHaveLength(0);
+  const searchById = new Map<string, Record<string, unknown>>(
+    (searchRes.json() as Array<Record<string, unknown>>).map((row) => [String(row.id), row]),
+  );
+  expect(searchById.get('m-src-1')?.source).toMatchObject({
+    batchId: ownerBatch.id,
+    submissionId: subA.id,
+    questionResultId: qr1.id,
+    page: 2,
+  });
+  expect(searchById.get('m-manual-1')?.source).toBeNull();
+  expect(searchById.get('m-cross-1')?.source).toBeNull();
+
+  // 3. Defense-in-depth: even if batch query returned a foreign ownerId record, attachSources still strips it
+  batchSpy.mockResolvedValueOnce(
+    new Map([
+      [
+        otherQr.id,
+        {
+          questionResultId: otherQr.id,
+          ownerId: 'teacher-other',
+          batchId: otherBatch.id,
+          batchTitle: otherBatch.title,
+          submissionId: otherSub.id,
+          submissionLabel: otherSub.label,
+          questionNo: '9',
+          page: 1,
+        },
+      ],
+    ]),
+  );
+  const defenseRes = await request('GET', '/mistakes?q=隔离测试');
+  expect(defenseRes.statusCode).toBe(200);
+  expect(defenseRes.json()[0].source).toBeNull();
+
+  // 4. PATCH /mistakes/:id retains source on returned MistakeView
+  const patched = await request('PATCH', '/mistakes/m-src-1', { favorite: true });
+  expect(patched.statusCode).toBe(200);
+  expect(patched.json().source).toMatchObject({
+    batchId: ownerBatch.id,
+    submissionId: subA.id,
+    questionResultId: qr1.id,
+    page: 2,
+  });
+
+  // 5. POST /mistakes (manual) returns source: null without querying source tables
+  batchSpy.mockClear();
+  const createdManual = await request('POST', '/mistakes', { title: '纯手动错题', stemLatex: '$a+b=c$' });
+  expect(createdManual.statusCode).toBe(201);
+  expect(createdManual.json().source).toBeNull();
+  expect(batchSpy).not.toHaveBeenCalled();
+
+  // 6. Deleting source submission or batch safely degrades mistake source to null
+  await db.remove('submissions', subA.id);
+  const afterDeleteSub = await request('GET', '/mistakes');
+  expect(afterDeleteSub.statusCode).toBe(200);
+  const afterById = new Map<string, Record<string, unknown>>(
+    (afterDeleteSub.json() as Array<Record<string, unknown>>).map((row) => [String(row.id), row]),
+  );
+  expect(afterById.get('m-src-1')?.source).toBeNull();
+  expect(afterById.get('m-src-2')?.source).toMatchObject({ submissionId: subB.id });
+
+  await db.remove('batches', ownerBatch.id);
+  const afterDeleteBatch = await request('GET', '/mistakes');
+  expect(afterDeleteBatch.statusCode).toBe(200);
+  const afterBatchById = new Map<string, Record<string, unknown>>(
+    (afterDeleteBatch.json() as Array<Record<string, unknown>>).map((row) => [String(row.id), row]),
+  );
+  expect(afterBatchById.get('m-src-2')?.source).toBeNull();
+
+  // 7. Teacher-other sees only their own mistakes (and cannot see owner's batch)
+  const otherLogin = await app.inject({
+    method: 'POST',
+    url: '/api/v2/auth/login',
+    headers: { origin: 'https://tiji.test' },
+    payload: { username: 'teacher_other', password: otherPass },
+  });
+  expect(otherLogin.statusCode).toBe(200);
+  const otherList = await app.inject({
+    method: 'GET',
+    url: '/api/v2/mistakes',
+    headers: { cookie: 'hongbi_session=' + otherLogin.cookies[0].value, origin: 'https://tiji.test' },
+  });
+  expect(otherList.statusCode).toBe(200);
+  expect(otherList.json()).toEqual([]);
 });
