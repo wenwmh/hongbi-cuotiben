@@ -27,7 +27,7 @@ export function Spinner({ className }: { className?: string }) {
   );
 }
 
-const buttonVariants = cva(
+export const buttonVariants = cva(
   'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none cursor-pointer select-none active:scale-[0.985]',
   {
     variants: {

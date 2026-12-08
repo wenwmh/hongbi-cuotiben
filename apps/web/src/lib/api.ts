@@ -32,6 +32,7 @@ import type {
   RegradeInput,
   ResolveRecheckInput,
   ResultPatch,
+  RetrySubmissionInput,
   RubricItem,
   SimilarItem,
   SolveAnchorInput,
@@ -530,8 +531,11 @@ export const api = {
   },
 
   getSubmission: (id: string) => requestJson<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`),
-  runSubmission: (id: string) =>
-    requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  runSubmission: (id: string, body?: RetrySubmissionInput) =>
+    requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }),
   deleteSubmission: (id: string) =>
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   submissionPageUrl: (submissionId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>

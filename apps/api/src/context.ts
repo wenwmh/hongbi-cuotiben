@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { Hash } from 'node:crypto';
 import { isIP } from 'node:net';
 import Fastify from 'fastify';
 import type { FastifyRequest } from 'fastify';
@@ -36,6 +38,52 @@ export function parseOptionalBody<T>(req: FastifyRequest, schema: z.ZodType<T>):
     return schema.parse({});
   }
   return schema.parse(req.body);
+}
+function feedJsonHash(hash: Hash, value: unknown): void {
+  if (value === null || typeof value === 'boolean') {
+    hash.update(String(value));
+  } else if (typeof value === 'number') {
+    hash.update(Number.isFinite(value) ? String(value) : 'null');
+  } else if (typeof value === 'string') {
+    if (value.length > 65536 && /^[\x20-\x21\x23-\x5b\x5d-\x7e]+$/.test(value)) {
+      hash.update('"');
+      hash.update(value);
+      hash.update('"');
+    } else {
+      hash.update(JSON.stringify(value));
+    }
+  } else if (Array.isArray(value)) {
+    hash.update('[');
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) hash.update(',');
+      const item = value[i];
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') hash.update('null');
+      else feedJsonHash(hash, item);
+    }
+    hash.update(']');
+  } else if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if (typeof record.toJSON === 'function') {
+      feedJsonHash(hash, (record.toJSON as () => unknown)());
+      return;
+    }
+    hash.update('{');
+    let first = true;
+    for (const [k, v] of Object.entries(record)) {
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      if (!first) hash.update(',');
+      first = false;
+      hash.update(JSON.stringify(k));
+      hash.update(':');
+      feedJsonHash(hash, v);
+    }
+    hash.update('}');
+  }
+}
+export function sha256Json(value: unknown): string {
+  const hash = createHash('sha256');
+  feedJsonHash(hash, value);
+  return hash.digest('hex');
 }
 export const prefix = '/api/v2',
   one = z.object({ id });
@@ -83,5 +131,6 @@ export interface Context {
   admin: (req: FastifyRequest) => Promise<Actor>;
   own: (a: Actor, owner: string) => void;
   limitAi: (uid: string) => void;
+  limitUpload: (uid: string) => void;
   enqueue: (job: Job) => Promise<void>;
 }

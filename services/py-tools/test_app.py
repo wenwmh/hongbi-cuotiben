@@ -511,3 +511,30 @@ def test_step_chain_subscript_and_declared_implicit_mul():
     unicode_res = post('/math/step-chain', {'steps': [long_cn] * 12 + ['2x = 4', 'x = 2']})
     assert 'error' not in unicode_res
     assert unicode_res['transitions'][-1]['equivalent'] is True
+
+
+def test_legal_scan_upload_can_export_pdf_more_than_32_decimal_mb():
+    # Two noisy scans fit the advertised 32 MiB upload budget, but their vector
+    # annotated PDF exceeds the old 32,000,000-byte export budget.
+    import os
+    documents = []
+    original_bytes = 0
+    for index in range(2):
+        image = Image.frombytes('RGB', (2100, 2600), os.urandom(2100 * 2600 * 3))
+        source = BytesIO()
+        image.save(source, 'PNG')
+        raw = source.getvalue()
+        assert len(raw) <= 20 * 1024 * 1024
+        original_bytes += len(raw)
+        result = post('/pdf/annotate', {
+            'data': base64.b64encode(raw).decode(), 'mime': 'image/png',
+            'annotations': [{'page': 1, 'text': f'Scan {index + 1}'}],
+        })
+        documents.append(result['pdf'])
+    assert original_bytes <= 32 * 1024 * 1024
+    merged = base64.b64decode(post('/pdf/merge', {'documents': documents})['pdf'])
+    assert len(merged) > 32_000_000
+    with pdf.open(stream=merged, filetype='pdf') as result:
+        assert len(result) == 2
+        assert 'Scan 1' in result[0].get_text()
+        assert 'Scan 2' in result[1].get_text()

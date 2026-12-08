@@ -418,6 +418,8 @@ export type CalibrateQuestionInput = z.input<typeof calibrateQuestionInput>;
 export const batch = z.object({
   id,
   ownerId: id,
+  requestId: z.uuid().nullable().optional(),
+  requestFingerprint: z.string().nullable().optional(),
   title,
   classId: optionalId,
   paperId: optionalId,
@@ -453,6 +455,7 @@ export const createBatch = batch
     instructions: true,
   })
   .extend({
+    requestId: z.uuid().optional(),
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
@@ -469,6 +472,8 @@ export const paperPatch = z
   .refine((v) => Object.keys(v).length > 0);
 export const batchPatch = z
   .strictObject({
+    title: title.optional(),
+    providerId: id.nullable().optional(),
     promptTemplateId: id.nullable().optional(),
     highRes: z.boolean().optional(),
     solveBeforeGrade: z.boolean().optional(),
@@ -498,6 +503,12 @@ export const batchCounts = z.object({
 export const batchSummary = batch.extend({ counts: batchCounts });
 export const submission = z.object({
   id,
+  processingToken: z.uuid().nullable().optional(),
+  gradingRunId: z.uuid().nullable().optional(),
+  renderedPageSetId: z.uuid().nullable().optional(),
+  sourceRevision: z.uuid().nullable().optional(),
+  requestId: z.uuid().nullable().optional(),
+  requestFingerprint: z.string().nullable().optional(),
   batchId: id,
   studentId: optionalId,
   label: title,
@@ -512,8 +523,13 @@ export const submission = z.object({
 });
 export const createSubmission = submission
   .pick({ label: true, studentId: true })
-  .extend({ files: z.array(uploadFile).min(1).max(40) })
+  .extend({ requestId: z.uuid().optional(), files: z.array(uploadFile).min(1).max(40) })
   .strict();
+export const retrySubmissionInput = createSubmission
+  .pick({ label: true, files: true })
+  .partial()
+  .extend({ sourceRevision: z.uuid().optional() });
+export type RetrySubmissionInput = z.input<typeof retrySubmissionInput>;
 export type CreateSubmission = z.input<typeof createSubmission>;
 export type CreatePaper = z.input<typeof createPaper>;
 export type CreateBatch = z.input<typeof createBatch>;
@@ -701,12 +717,15 @@ export const similarItem = z.object({
   analysisLatex: empty,
 });
 export type SimilarItem = z.output<typeof similarItem>;
+export const mistakeFigureMode = z.enum(['auto', 'image', 'svg']);
+export type MistakeFigureMode = z.output<typeof mistakeFigureMode>;
 export const mistakeFields = z.object({
   title,
   stemLatex: latex,
   studentWrongLatex: latex,
   analysisLatex: latex,
   figureSvg: latex.nullable(),
+  figureMode: mistakeFigureMode,
   topicIds: z.array(id).max(200),
   favorite: z.boolean(),
   mastered: z.boolean(),
@@ -720,6 +739,8 @@ export const mistake = mistakeFields.extend({
   studentWrongLatex: empty,
   analysisLatex: empty,
   figureSvg: latex.nullable().default(null),
+  figureImageKey: z.string().nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
   topicIds: mistakeFields.shape.topicIds.default([]),
   favorite: z.boolean().default(false),
   mastered: z.boolean().default(false),

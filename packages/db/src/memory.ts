@@ -18,6 +18,8 @@ const references: Record<string, Entity> = {
 };
 const unique: Partial<Record<Entity, string[][]>> = {
   users: [['username']],
+  batches: [['ownerId', 'requestId']],
+  submissions: [['batchId', 'requestId']],
   classes: [['code']],
   memberships: [['classId', 'studentId']],
   paperQuestions: [['paperId', 'no']],

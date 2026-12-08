@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from '@hongbi/pi-grader';
 import { correction, id, mistakeBulkPatch, mistakeFields, mistakeIndexResult, topic, z } from '@hongbi/schema';
-import { now } from '@hongbi/worker';
+import { cleanupRetiredMistakeFigureKeys, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { deny, exists, HttpError, one, prefix } from './context.js';
 import { search, searchBody } from './search.js';
 export function mistakeRoutes(ctx: Context) {
   const { app, teacher, own, limitAi, workflow } = ctx,
-    { db } = workflow.deps;
+    { db, storage } = workflow.deps;
   async function read(a: Actor, id: string) {
     const m = exists(await db.get('mistakes', id));
     own(a, m.ownerId);
@@ -110,6 +110,7 @@ export function mistakeRoutes(ctx: Context) {
     // 去重并按固定字典序排序加锁，彻底杜绝并发批量操作逆序死锁
     const orderedIds = [...new Set(ids)].sort();
     let updated = 0;
+    const retiredFigureKeys: string[] = [];
     await db.transaction(async (tx) => {
       let lockedTopic: Awaited<ReturnType<typeof tx.lock<'topics'>>> | undefined;
       if (topicId) {
@@ -123,6 +124,7 @@ export function mistakeRoutes(ctx: Context) {
         // 严格保证专题与错题属于同一所有者（管理员也不可跨所有者混绑）
         if (lockedTopic && lockedTopic.ownerId !== live.ownerId) deny();
         if (action === 'delete') {
+          if (live.figureImageKey) retiredFigureKeys.push(live.figureImageKey);
           await tx.remove('mistakes', live.id);
           updated++;
           continue;
@@ -141,6 +143,7 @@ export function mistakeRoutes(ctx: Context) {
         updated++;
       }
     });
+    await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
     return { updated };
   });
   async function edit(a: Actor, id: string | undefined, fields: Partial<z.infer<typeof mistakeFields>>) {
@@ -194,8 +197,14 @@ export function mistakeRoutes(ctx: Context) {
     edit(await teacher(req), req.params.id, req.body),
   );
   app.delete(prefix + '/mistakes/:id', { schema: { params: one } }, async (req, reply) => {
-    const m = await read(await teacher(req), req.params.id);
-    await db.remove('mistakes', m.id);
+    const a = await teacher(req);
+    const retiredKey = await db.transaction(async (tx) => {
+      const m = exists(await tx.lock('mistakes', req.params.id));
+      own(a, m.ownerId);
+      await tx.remove('mistakes', m.id);
+      return m.figureImageKey;
+    });
+    await cleanupRetiredMistakeFigureKeys(db, storage, [retiredKey]);
     return reply.code(204).send();
   });
   app.post(

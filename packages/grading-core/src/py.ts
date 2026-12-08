@@ -10,7 +10,7 @@ import {
   z,
 } from '@hongbi/schema';
 import type { Box } from '@hongbi/schema';
-export const PDF_BYTES = 32_000_000;
+export const PDF_BYTES = 64_000_000;
 export const DOCUMENT_BYTES = 21_000_000;
 const bytes = z.base64().min(4);
 const rendered = z.object({
@@ -51,7 +51,10 @@ export class PyToolsClient {
       await res.body?.cancel().catch(() => {});
       throw Object.assign(new Error('py-tools ' + path + ' HTTP ' + res.status), { status: res.status });
     }
-    const limit = path === '/pdf/render' ? 90_000_000 : 44_000_000;
+    const limit =
+      path === '/pdf/render' || path === '/pdf/annotate' || path === '/pdf/merge'
+        ? 90_000_000
+        : 44_000_000;
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = res.body?.getReader();

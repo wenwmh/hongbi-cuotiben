@@ -1,3 +1,4 @@
+import { newRequestId } from '@/lib/requestId';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -157,8 +158,8 @@ function looksLikeHashName(stem: string): boolean {
 function defaultMergedLabel(files: File[]): string {
   const firstStem = stripExtension(files[0].name);
   if (files.length === 1) return firstStem;
-  if (looksLikeHashName(firstStem)) return `整卷答卷（${files.length}页）`;
-  return `${firstStem}（共${files.length}页）`;
+  if (looksLikeHashName(firstStem)) return `整卷答卷（${files.length}个文件）`;
+  return `${firstStem}（共${files.length}个文件）`;
 }
 
 export function BatchDetailPage() {
@@ -176,6 +177,7 @@ export function BatchDetailPage() {
   // 上传确认清单（支持「每文件一份卷」或「多张照片合并为一份卷」）
   const [pendingDrafts, setPendingDrafts] = useState<PendingSubmissionDraft[]>([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const uploadRequests = useRef(new Map<string, string>());
   const [uploading, setUploading] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
   const [lastReport, setLastReport] = useState<UploadReportItem[] | null>(null);
@@ -324,10 +326,30 @@ export function BatchDetailPage() {
     return { total, running, done, failed, needsReview };
   }, [submissions]);
 
+  const existingSubmissionsByStudent = useMemo(() => {
+    const map = new Map<string, (typeof submissions)[number][]>();
+    for (const s of submissions) {
+      if (!s.studentId) continue;
+      const list = map.get(s.studentId) ?? [];
+      list.push(s);
+      map.set(s.studentId, list);
+    }
+    return map;
+  }, [submissions]);
+
   const existingStudentIds = useMemo(
-    () => new Set(submissions.map((s) => s.studentId).filter((id): id is string => Boolean(id))),
-    [submissions],
+    () => new Set(existingSubmissionsByStudent.keys()),
+    [existingSubmissionsByStudent],
   );
+
+  const isExistingStudentConflict = (studentId: string, draftLocalId?: string) => {
+    if (!studentId) return false;
+    const existing = existingSubmissionsByStudent.get(studentId);
+    if (!existing?.length) return false;
+    const reqId = draftLocalId ? uploadRequests.current.get(draftLocalId) : undefined;
+    if (!reqId) return true;
+    return existing.some((s) => s.requestId !== reqId);
+  };
 
   // 构建草稿列表：每个文件携带稳定的 sourceId，班级模式严格校验组内全部文件指向同一学生
   const buildDraftsFromEntries = (
@@ -384,7 +406,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(groupFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 页一次交由 Agent）` : '整卷直批（上传即开始）',
+          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 个文件一次交由 Agent）` : '整卷直批（上传即开始）',
           needsDecision: false,
         };
       }
@@ -412,7 +434,7 @@ export function BatchDetailPage() {
           matchNote: alreadyExists
             ? `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
             : group.length > 1
-              ? `已自动归并同一学生的 ${group.length} 页：${match.student.username}`
+              ? `已自动归并同一学生的 ${group.length} 个文件：${match.student.username}`
               : `已精确匹配：${match.student.username}`,
           needsDecision: alreadyExists,
         };
@@ -511,7 +533,7 @@ export function BatchDetailPage() {
           entries: nextEntries,
           matchNote:
             !batch?.classId && nextEntries.length > 1
-              ? `整卷合并（共 ${nextEntries.length} 页一次交由 Agent）`
+              ? `整卷合并（共 ${nextEntries.length} 个文件一次交由 Agent）`
               : d.matchNote,
         };
       }),
@@ -550,7 +572,7 @@ export function BatchDetailPage() {
                 entries: remaining,
                 matchNote:
                   !batch?.classId && remaining.length > 1
-                    ? `整卷合并（共 ${remaining.length} 页一次交由 Agent）`
+                    ? `整卷合并（共 ${remaining.length} 个文件一次交由 Agent）`
                     : d.matchNote,
               },
               detachedDraft,
@@ -580,9 +602,9 @@ export function BatchDetailPage() {
                 studentId: sameStudent ? dst.studentId : batch?.classId ? (src.studentId ? '' : dst.studentId) : '',
                 needsDecision,
                 matchNote: !batch?.classId
-                  ? `整卷合并（共 ${mergedEntries.length} 页一次交由 Agent）`
+                  ? `整卷合并（共 ${mergedEntries.length} 个文件一次交由 Agent）`
                   : sameStudent
-                    ? `已合并同一学生的 ${mergedEntries.length} 页`
+                    ? `已合并同一学生的 ${mergedEntries.length} 个文件`
                     : '合并后请确认学生归属或勾选不绑定',
               }
             : d,
@@ -656,7 +678,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(allFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: `整卷合并（共 ${allFiles.length} 页一次交由 Agent）`,
+          matchNote: `整卷合并（共 ${allFiles.length} 个文件一次交由 Agent）`,
           needsDecision: false,
         },
       ]);
@@ -712,9 +734,11 @@ export function BatchDetailPage() {
       pendingDrafts.some(
         (d) =>
           (batch?.classId && !d.studentId && !d.confirmedUnbound) ||
-          (d.studentId && (duplicatePendingStudentIds.has(d.studentId) || existingStudentIds.has(d.studentId))),
+          (d.studentId &&
+            (duplicatePendingStudentIds.has(d.studentId) || isExistingStudentConflict(d.studentId, d.localId))),
       ),
-    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingStudentIds],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent],
   );
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
@@ -736,11 +760,22 @@ export function BatchDetailPage() {
         setUploadStatusText(`正在上传并自动启动批改（${i + 1}/${queue.length}）：${row.label}`);
         try {
           const payloads = await prepareUploadPayloads(rowFiles);
-          await api.createSubmission(batchId, {
+          // A changed retry payload must not silently become a new upload while the
+          // previous request may already have succeeded. The API returns 409 in that case.
+          let requestId = uploadRequests.current.get(row.localId);
+          if (!requestId) {
+            requestId = newRequestId();
+            uploadRequests.current.set(row.localId, requestId);
+          }
+          const created = await api.createSubmission(batchId, {
+            requestId,
             label: row.label.trim() || stripExtension(rowFiles[0].name),
             studentId: row.studentId || null,
             files: payloads,
           });
+          if (created.status === 'failed') {
+            await api.runSubmission(created.id);
+          }
           report.push({ label: row.label, ok: true, message: '已入队自动批改' });
         } catch (err) {
           failedThisRun.push(row);
@@ -2159,7 +2194,7 @@ export function BatchDetailPage() {
               <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
                 <span>页面预览与顺序（可点击左右箭头调整页序，确保从第 1 页到末页连续）</span>
                 <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                  共 {singleMergedFiles.length} 页
+                  共 {singleMergedFiles.length} 个文件（PDF 页数批改后显示）
                 </span>
               </div>
               <FileThumbStrip
@@ -2187,7 +2222,8 @@ export function BatchDetailPage() {
                 {pendingDrafts.map((row) => {
                   const isDup = Boolean(
                     row.studentId &&
-                      (duplicatePendingStudentIds.has(row.studentId) || existingStudentIds.has(row.studentId)),
+                      (duplicatePendingStudentIds.has(row.studentId) ||
+                        isExistingStudentConflict(row.studentId, row.localId)),
                   );
                   return (
                     <tr key={row.localId}>
@@ -2236,16 +2272,15 @@ export function BatchDetailPage() {
                             className={`h-7 text-xs ${isDup ? 'border-[var(--verdict-wrong)]' : ''}`}
                           >
                             <option value="">— 选择班级学生 —</option>
-                            {(rosterQuery.data ?? []).map((s) => (
-                              <option
-                                key={s.id}
-                                value={s.id}
-                                disabled={existingStudentIds.has(s.id)}
-                              >
-                                {s.username}
-                                {existingStudentIds.has(s.id) ? '（已有答卷）' : ''}
-                              </option>
-                            ))}
+                            {(rosterQuery.data ?? []).map((s) => {
+                              const conflict = isExistingStudentConflict(s.id, row.localId);
+                              return (
+                                <option key={s.id} value={s.id} disabled={conflict}>
+                                  {s.username}
+                                  {conflict ? '（已有答卷）' : ''}
+                                </option>
+                              );
+                            })}
                           </Select>
                         </td>
                       )}
@@ -2300,7 +2335,7 @@ export function BatchDetailPage() {
                                     >
                                       <span className="min-w-0 flex-1 truncate">{other.label}</span>
                                       <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                                        {other.entries.length} 页
+                                        {other.entries.length} 个文件
                                       </span>
                                     </DropdownMenuItem>
                                   ))}

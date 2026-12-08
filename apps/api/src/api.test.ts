@@ -42,13 +42,12 @@ async function fixture() {
     }),
     embed: async () => [1, ...Array(1535).fill(0)],
   });
+  const enqueue = vi.fn(async (job: Job) => {
+    jobs.push(job);
+  });
   const app = await buildApi({
     workflow: wf,
-    dispatcher: {
-      enqueue: async (j) => {
-        jobs.push(j);
-      },
-    },
+    dispatcher: { enqueue },
     box: new SecretBox('aa'.repeat(32)),
     origin: 'https://tiji.test',
   });
@@ -72,7 +71,7 @@ async function fixture() {
   const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://tiji.test' };
   const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
     app.inject({ method, url: '/api/v2' + path, headers, payload });
-  return { db, app, request, headers, jobs, wf, events, at, storage, py, pass };
+  return { db, app, request, headers, jobs, wf, events, at, storage, py, pass, enqueue };
 }
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -86,6 +85,64 @@ const file = {
   mime: 'application/pdf',
   data: Buffer.from('%PDF-synthetic').toString('base64'),
 };
+
+it('applies revised quick-grade settings and files on retry without leaving old or uncommitted files', async () => {
+  const { at, db, enqueue, jobs, request, storage, wf } = f;
+  const batchId = (await request('POST', '/batches', { title: '原卷' })).json().id;
+  const batchPath = `/batches/${batchId}`;
+  enqueue.mockRejectedValueOnce(new Error('queue unavailable'));
+  const uploaded = await request('POST', `${batchPath}/submissions`, {
+    label: '原卷',
+    files: [file, { ...file, name: 'remove.pdf' }],
+  });
+  expect(uploaded.statusCode).toBe(503);
+  const [original] = (await request('GET', batchPath)).json().submissions;
+  expect(original.status).toBe('failed');
+  const runPath = `/submissions/${original.id}/run`;
+
+  vi.spyOn(wf.deps, 'resolveModel').mockResolvedValueOnce(undefined);
+  expect((await request('PATCH', batchPath, { providerId: 'unavailable' })).statusCode).toBe(400);
+  await db.put('providers', {
+    id: 'alternate-model',
+    ownerId: 'owner',
+    name: '备用模型',
+    api: 'openai-completions',
+    baseUrl: 'https://test.invalid',
+    model: 'alternate',
+    embeddingModel: null,
+    shared: false,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: 'fixture',
+    createdAt: at,
+  });
+  const updated = await request('PATCH', batchPath, { title: '更正卷名', providerId: 'alternate-model' });
+  expect(updated.statusCode).toBe(200);
+  expect(updated.json()).toMatchObject({ title: '更正卷名', providerId: 'alternate-model' });
+
+  const badRetry = await request('POST', runPath, { files: [{ ...file, mime: 'image/png' }] });
+  expect(badRetry.statusCode).toBe(400);
+  expect(storage.size).toBe(2);
+
+  enqueue.mockRejectedValueOnce(new Error('queue still unavailable'));
+  const retry = await request('POST', runPath, { label: '更正卷名', files: [file] });
+  expect(retry.statusCode).toBe(503);
+  const saved = await db.get('submissions', original.id);
+  expect(saved).toMatchObject({ label: '更正卷名', status: 'failed', sourceFiles: [{ name: 'fixture.pdf' }] });
+  expect([...storage.keys()]).toEqual([saved?.sourceFiles[0].key]);
+
+  const successfulRetry = await request('POST', runPath);
+  expect(successfulRetry.statusCode).toBe(200);
+  expect(successfulRetry.json()).toMatchObject({ id: original.id, status: 'queued', sourceFiles: saved?.sourceFiles });
+  const runId = successfulRetry.json().gradingRunId;
+  expect(runId).toEqual(expect.any(String));
+  expect(jobs).toEqual([{ type: 'grade_submission', id: original.id, runId }]);
+  await wf.failInterruptedJob({ type: 'grade_submission', id: original.id }, 'late failure');
+  expect((await db.get('submissions', original.id))?.status).toBe('queued');
+  expect((await request('POST', runPath, { files: [file] })).statusCode).toBe(409);
+  expect([...storage.keys()]).toEqual([saved?.sourceFiles[0].key]);
+});
+
 it('uploads once; handles late paper binding, human overrides, independent regrade and hybrid matching', async () => {
   const { db, request, at, jobs } = f;
   const bid = (await request('POST', '/batches', { title: '示例' })).json().id;
@@ -242,8 +299,9 @@ it('deletes every rendered page after a missing model fails grading or extractio
   ] as const) {
     await expect(wf.run({ type: job, id })).rejects.toThrow('模型接口');
     expect(await db.get(entity, id)).toMatchObject({ status: 'failed', pageCount: 2 });
+    const setId = type === 'submission' ? (await db.get('submissions', id))!.renderedPageSetId! : id;
     for (const n of [1, 2])
-      for (const r of ['preview', 'full'] as const) expect(storage.has(pageKey(type, id, n, r))).toBe(true);
+      for (const r of ['preview', 'full'] as const) expect(storage.has(pageKey(type, setId, n, r))).toBe(true);
     expect((await request('DELETE', '/' + entity + '/' + id)).statusCode).toBe(204);
   }
   expect(storage.size).toBe(0);
@@ -278,6 +336,7 @@ it('validates batch ownership, roster binding, PDF cache invalidation, and batch
     submissionId: added.id,
     questionNo: '1',
     page: 1,
+    pages: [1],
     orderIndex: 0,
     anchorY: 450,
     verdict: 'partial',
@@ -3333,4 +3392,249 @@ it('PR #3D: supports prefs recheckProviderId/defaultRecheckMode, batch recheckMo
     ).toBe(409);
     expect((await db.get('questionResults', qid))?.recheck?.status).toBe('pending');
   }
+});
+
+it('replays concurrent and lost-response creates without duplicates, rejects changed payloads, and permits deliberate retests', async () => {
+  const { db, request, storage, enqueue } = f;
+  const batchInput = { title: '幂等上传', requestId: randomUUID(), referenceFiles: [file] };
+  const batchResponses = await Promise.all([
+    request('POST', '/batches', batchInput),
+    request('POST', '/batches', batchInput),
+  ]);
+  expect(batchResponses.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  const batchId = batchResponses[0].json().id;
+  expect(batchResponses[1].json().id).toBe(batchId);
+  expect(await db.list('batches')).toHaveLength(1);
+  expect(storage.size).toBe(1);
+  expect((await request('POST', '/batches', { ...batchInput, title: '不同内容' })).statusCode).toBe(409);
+
+  const path = `/batches/${batchId}/submissions`;
+  const body = { label: '同一操作', requestId: randomUUID(), files: [file] };
+  const responses = await Promise.all([request('POST', path, body), request('POST', path, body)]);
+  expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  expect(responses[0].json().id).toBe(responses[1].json().id);
+  expect(await db.list('submissions')).toHaveLength(1);
+  expect(storage.size).toBe(2); // one reference and one submission, no losing-race uploads
+  expect((await request('POST', path, { ...body, label: '修改后' })).statusCode).toBe(409);
+  expect((await request('POST', path, { ...body, requestId: randomUUID() })).statusCode).toBe(201);
+  expect(await db.list('submissions')).toHaveLength(2);
+
+  // When a first attempt saved the submission row (pageCount=0, no questionResults) but queue enqueue failed,
+  // replaying the identical requestId automatically requeues the unstarted failed row instead of leaving it stuck.
+  enqueue.mockRejectedValueOnce(new Error('queue unavailable'));
+  const ambiguous = { ...body, requestId: randomUUID() };
+  expect((await request('POST', path, ambiguous)).statusCode).toBe(503);
+  const saved = (await db.list('submissions', { requestId: ambiguous.requestId }))[0];
+  expect(saved.status).toBe('failed');
+  const replayed = await request('POST', path, ambiguous);
+  expect(replayed.statusCode).toBe(200);
+  expect(replayed.json()).toMatchObject({ id: saved.id, status: 'queued' });
+  expect(await db.list('submissions')).toHaveLength(3);
+});
+
+it('admits a 40-paper class upload without exhausting the individual AI action limit', async () => {
+  const { request, db } = f;
+  const batchId = (await request('POST', '/batches', { title: '40份答卷' })).json().id;
+  for (let i = 0; i < 40; i++) {
+    const response = await request('POST', `/batches/${batchId}/submissions`, {
+      requestId: randomUUID(),
+      label: `学生${i}`,
+      files: [file],
+    });
+    expect(response.statusCode).toBe(201);
+  }
+  expect(await db.list('submissions', { batchId })).toHaveLength(40);
+});
+
+it('exports located marks while keeping unlocated missed questions off the first page', async () => {
+  const { request, db, at, py, storage } = f;
+  const batchId = (await request('POST', '/batches', { title: '漏题批注' })).json().id;
+  const sub = (await request('POST', `/batches/${batchId}/submissions`, { label: '卷', files: [file] })).json();
+  await db.put('submissions', { ...sub, status: 'done', pageCount: 2 });
+  const base = {
+    submissionId: sub.id,
+    maxScore: 5,
+    score: null,
+    verdict: 'review' as const,
+    status: 'needs_review' as const,
+    updatedAt: at,
+  };
+  await db.put('questionResults', {
+    ...base,
+    id: 'missed',
+    questionNo: '2',
+    orderIndex: 1,
+    page: 1,
+    pages: [],
+    comment: 'AI 漏判本题，请人工核对',
+  });
+  await db.put('questionResults', {
+    ...base,
+    id: 'located',
+    questionNo: '1',
+    orderIndex: 0,
+    page: 2,
+    pages: [2],
+    score: 5,
+    verdict: 'correct',
+    status: 'ok',
+  });
+  const recorded = (await db.get('submissions', sub.id))!;
+  const legacy = `exports/${sub.id}/cached.pdf`;
+  storage.set(legacy, Buffer.from('%PDF-old-annotation'));
+  await db.put('submissions', { ...recorded, exportKey: legacy });
+  const annotate = vi.spyOn(py, 'annotate').mockResolvedValue(Buffer.from('%PDF-fixture'));
+  for (let i = 0; i < 2; i++) {
+    const pdf = await request('GET', `/submissions/${sub.id}/export.pdf`);
+    expect(pdf.statusCode).toBe(200);
+    expect(pdf.rawPayload.toString()).toBe('%PDF-fixture');
+  }
+  expect(storage.has(legacy)).toBe(false);
+  expect(annotate).toHaveBeenCalledOnce();
+  expect(annotate.mock.calls[0][2]).toEqual([{ page: 2, anchorY: undefined, text: '✓ 1：5/5' }]);
+  expect(await db.get('questionResults', 'missed')).toMatchObject({ score: null, status: 'needs_review' });
+});
+
+it('preserves completed grades when the duplicate upload enqueue times out', async () => {
+  const { request, enqueue, wf, db } = f;
+  const b = (await request('POST', '/batches', { title: 'B' })).json();
+  const path = `/batches/${b.id}/submissions`;
+  const payload = { label: 'S', requestId: randomUUID(), files: [file] };
+  const created = (await request('POST', path, payload)).json();
+  enqueue.mockImplementationOnce(async () => {
+    await wf.submissionState(created.id, { status: 'done', totalScore: 5 });
+    throw new Error('queue ack timed out');
+  });
+  const replay = await request('POST', path, payload);
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json()).toMatchObject({ status: 'done', totalScore: 5 });
+  expect(await db.get('submissions', created.id)).toMatchObject({ status: 'done', totalScore: 5 });
+});
+
+it('cleans up mistake figureImageKey safely after commit while respecting rollback, shared references, and undo snapshots', async () => {
+  const { request, db, storage, at } = f;
+  const batch = (await request('POST', '/batches', { title: '配图生命周期' })).json();
+  await db.put('submissions', {
+    id: 'sub-fig',
+    batchId: batch.id,
+    label: '答卷',
+    sourceFiles: [{ key: 'orig/fig', name: 'a.pdf', mime: 'application/pdf', bytes: 10 }],
+    pageCount: 1,
+    status: 'done',
+    totalScore: 0,
+    maxScore: 10,
+    needsReviewCount: 0,
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. Undo retention & restoration: overriding wrong -> correct retains figureImageKey while undo is active,
+  // restores the mistake on undo, and deletes the object once a non-undoable action (delete result) retires it.
+  const undoFigKey = 'mistakes/m-undo/figure-1.jpg';
+  storage.set(undoFigKey, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  const qr1 = await db.put('questionResults', {
+    id: 'qr-fig-1',
+    submissionId: 'sub-fig',
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    pages: [1],
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    comment: '错',
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-undo',
+    ownerId: 'owner',
+    questionResultId: qr1.id,
+    title: '第 1 题',
+    stemLatex: '人工整理题干',
+    figureImageKey: undoFigKey,
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  const overrideRes = await request('PATCH', `/results/${qr1.id}`, { score: 5, verdict: 'correct' });
+  expect(overrideRes.statusCode).toBe(200);
+  const undoToken = overrideRes.headers['x-undo-token'] as string;
+  expect(undoToken).toBeTruthy();
+  expect(await db.get('mistakes', 'm-undo')).toBeUndefined();
+  // Retained in storage while undo snapshot is active so Undo will not point to a deleted object
+  expect(storage.has(undoFigKey)).toBe(true);
+
+  const undone = await request('POST', `/results/${qr1.id}/undo`, { token: undoToken });
+  expect(undone.statusCode).toBe(200);
+  expect(await db.get('mistakes', 'm-undo')).toMatchObject({
+    stemLatex: '人工整理题干',
+    figureImageKey: undoFigKey,
+  });
+  expect(storage.has(undoFigKey)).toBe(true);
+
+  // Now override to correct again, then replace the undo snapshot with another edit -> unreferenced figure is cleaned
+  expect((await request('PATCH', `/results/${qr1.id}`, { score: 5, verdict: 'correct' })).statusCode).toBe(200);
+  expect(storage.has(undoFigKey)).toBe(true);
+  expect((await request('PATCH', `/results/${qr1.id}`, { comment: '二次确认满分' })).statusCode).toBe(200);
+  expect(storage.has(undoFigKey)).toBe(false);
+
+  // 2. Shared reference protection & transaction rollback safety:
+  // If two mistakes share a figureImageKey, deleting one keeps the object; if a transaction rolls back, object stays.
+  const sharedKey = 'mistakes/shared/figure.jpg';
+  storage.set(sharedKey, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  const qr2 = await db.put('questionResults', {
+    id: 'qr-fig-2',
+    submissionId: 'sub-fig',
+    orderIndex: 1,
+    questionNo: '2',
+    page: 1,
+    pages: [1],
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    comment: '错',
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-shared-1',
+    ownerId: 'owner',
+    questionResultId: qr2.id,
+    title: '共享图 1',
+    stemLatex: '题 2',
+    figureImageKey: sharedKey,
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-shared-2',
+    ownerId: 'owner',
+    title: '共享图 2',
+    stemLatex: '手动副本',
+    figureImageKey: sharedKey,
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // Simulated rollback on delete result (invalid split after partial read or stale expectedUpdatedAt) never deletes storage
+  const staleRes = await request('PATCH', `/results/${qr2.id}`, {
+    score: 5,
+    verdict: 'correct',
+    expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+  });
+  expect(staleRes.statusCode).toBe(409);
+  expect(storage.has(sharedKey)).toBe(true);
+
+  // Deleting qr2 removes m-shared-1 and invalidates undo, but m-shared-2 still references sharedKey -> preserved!
+  expect((await request('DELETE', `/results/${qr2.id}`)).statusCode).toBe(204);
+  expect(await db.get('mistakes', 'm-shared-1')).toBeUndefined();
+  expect(storage.has(sharedKey)).toBe(true);
+
+  // Deleting the last referencing mistake finally deletes sharedKey from storage
+  expect((await request('DELETE', '/mistakes/m-shared-2')).statusCode).toBe(204);
+  expect(storage.has(sharedKey)).toBe(false);
 });

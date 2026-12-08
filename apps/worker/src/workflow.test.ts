@@ -14,6 +14,7 @@ import {
   now,
   promoteBatchPaper,
   recoverQueuedJobs,
+  syncMistake,
 } from './index.js';
 import type { Job } from './index.js';
 const file = { key: 'original', name: 'fixture.png', mime: 'image/png' as const, bytes: 8 };
@@ -98,7 +99,8 @@ it('renders then grades, deduplicates retries and syncs only the automatic mista
   await wf.run({ type: 'grade_submission', id: 's' });
   await wf.run({ type: 'grade_submission', id: 's' });
   expect(ask).toHaveBeenCalledTimes(1);
-  expect(data.has(pageKey('submission', 's', 1, 'full'))).toBe(true);
+  const pageSet = (await db.get('submissions', 's'))!.renderedPageSetId!;
+  expect(data.has(pageKey('submission', pageSet, 1, 'full'))).toBe(true);
   const [r] = await db.list('questionResults');
   expect(await db.list('mistakes')).toMatchObject([{ questionResultId: r.id, stemLatex: 'x+1' }]);
   await db.put('mistakes', {
@@ -477,7 +479,8 @@ it('PR #3A: uses 2400px full images & 4-page windows for highRes batches, prefer
   expect(calls[0].system).toContain('本题请重点核查第二步移项符号');
 
   // 3. 当存储缺失 full 图时，单题重批优雅回退到 preview
-  for (let n = 1; n <= 6; n++) data.delete(pageKey('submission', 's-hires', n, 'full'));
+  const pageSet = (await db.get('submissions', 's-hires'))!.renderedPageSetId!;
+  for (let n = 1; n <= 6; n++) data.delete(pageKey('submission', pageSet, n, 'full'));
   await db.put('questionResults', { ...firstResult, status: 'regrading' });
   calls.length = 0;
   await wf.run({ type: 'regrade_question', id: firstResult.id });
@@ -1110,11 +1113,12 @@ it('PR #3B: persists steps/stepScores/pages/errorTag, regrades cross-page spans,
   ]);
 
   // 即使降级到 preview 仍超单窗 20MB 硬限时，loadPages 提前中止并在 failRegrade 降级为 needs_review（绝不 OOM）
+  const pageSet = (await db.get('submissions', 's-3b'))!.renderedPageSetId!;
   const hugePreview = Buffer.alloc(11_000_000, 1);
-  data.set(pageKey('submission', 's-3b', 2, 'full'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 2, 'preview'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 3, 'full'), hugePreview);
-  data.set(pageKey('submission', 's-3b', 3, 'preview'), hugePreview);
+  data.set(pageKey('submission', pageSet, 2, 'full'), hugePreview);
+  data.set(pageKey('submission', pageSet, 2, 'preview'), hugePreview);
+  data.set(pageKey('submission', pageSet, 3, 'full'), hugePreview);
+  data.set(pageKey('submission', pageSet, 3, 'preview'), hugePreview);
   await db.put('questionResults', {
     ...res,
     status: 'regrading',
@@ -2110,18 +2114,9 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   await fx2.db.put('paperQuestions', { id: 'pq2-21', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 2, no: '21', kind: 'written', maxScore: 6, stemLatex: 'T21', answerLatex: '7', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
   await fx2.db.put('batches', { id: 'b2-3d', ownerId: 'owner', title: 'B2', paperId: 'p2-3d', recheckMode: 'smart', createdAt: fx2.at });
   await fx2.db.put('submissions', { id: 's2-3d', batchId: 'b2-3d', label: 'S2', sourceFiles: [file], createdAt: fx2.at, updatedAt: fx2.at });
-  await fx2.wf.run({ type: 'grade_submission', id: 's2-3d' });
-  const rows2 = await fx2.db.list('questionResults', { submissionId: 's2-3d' });
-  const q19 = rows2.find((r) => r.questionNo === '19')!;
-  const q20 = rows2.find((r) => r.questionNo === '20')!;
-  const q21 = rows2.find((r) => r.questionNo === '21')!;
-  // 19 题标准答案中途被改写 -> 舍弃过期 recheck，但保留已发生的复核计费 extraCalls
-  expect(q19.recheck).toBeNull();
-  expect(q19.aiMeta?.extraCalls?.some((c) => c.callId === 'call-rc-stale-billed')).toBe(true);
-  // 20 题 9MB+9MB 触发 16MB 降级 preview -> 两页完整通过复核
-  expect(q20.recheck?.status).toBe('agreed');
-  // 21 题两页 preview 共 22MB > 20MB -> 跳过该题复核，绝不拿单页出具“复核一致”
-  expect(q21.recheck).toBeNull();
+  await expect(fx2.wf.run({ type: 'grade_submission', id: 's2-3d' })).rejects.toThrow('评分标准在批改期间发生变化');
+  expect(await fx2.db.get('submissions', 's2-3d')).toMatchObject({ status: 'failed' });
+  expect(await fx2.db.list('questionResults', { submissionId: 's2-3d' })).toEqual([]);
 
   // 5. 最终复审回归：
   // (a) 1 页原卷主审报告 pages:[1,2]（含越界页）-> 保留不完整页标记并跳过复核，绝不拿单页出具「复核一致」；
@@ -2180,4 +2175,242 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   expect(eq3.aiMeta?.extraCalls?.map((c) => c.callId)).toEqual(
     expect.arrayContaining(['rc-q3-failed-billed']),
   );
+});
+
+it('rejects primary grades if a standard answer changes during grading even with recheck off', async () => {
+  const fx = await fixture(async () => {
+    const q = (await fx.db.get('paperQuestions', 'snapshot-q'))!;
+    await fx.db.put('paperQuestions', { ...q, answerLatex: 'B' });
+    return {
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          score: 5,
+          max_score: 5,
+          verdict: 'correct',
+          student_answer_latex: 'A',
+          comment: '旧标准',
+        },
+      ],
+    };
+  });
+  const { db, wf, at } = fx;
+  await db.put('papers', {
+    id: 'snapshot-p',
+    ownerId: 'owner',
+    title: '标准',
+    sourceFiles: [file],
+    status: 'done',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('paperQuestions', {
+    id: 'snapshot-q',
+    paperId: 'snapshot-p',
+    ownerId: 'owner',
+    no: '1',
+    orderIndex: 0,
+    maxScore: 5,
+    stemLatex: '选择题',
+    answerLatex: 'A',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('batches', { id: 'snapshot-b', ownerId: 'owner', title: '批', paperId: 'snapshot-p', createdAt: at });
+  await db.put('submissions', {
+    id: 'snapshot-s',
+    batchId: 'snapshot-b',
+    label: '卷',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  await expect(wf.run({ type: 'grade_submission', id: 'snapshot-s' })).rejects.toThrow('评分标准在批改期间发生变化');
+  expect(await db.get('submissions', 'snapshot-s')).toMatchObject({ status: 'failed' });
+  expect(await db.list('questionResults')).toEqual([]);
+});
+
+it('turns terminal interrupted work into retryable failures and preserves already completed submissions', async () => {
+  const { db, wf, at } = await fixture(async () => ({}));
+  await db.put('batches', { id: 'interrupted-b', ownerId: 'owner', title: 'B', createdAt: at });
+  await db.put('submissions', {
+    id: 'interrupted-s',
+    batchId: 'interrupted-b',
+    label: 'S',
+    sourceFiles: [file],
+    status: 'grading',
+    createdAt: at,
+    updatedAt: at,
+  });
+  const job = { type: 'grade_submission' as const, id: 'interrupted-s' };
+  await wf.failInterruptedJob(job, 'job stalled more than allowable limit');
+  expect(await db.get('submissions', job.id)).toMatchObject({
+    status: 'failed',
+    error: expect.stringContaining('请重试'),
+  });
+  const sub = (await db.get('submissions', job.id))!;
+  await db.put('submissions', { ...sub, status: 'done', totalScore: 5 });
+  await wf.failInterruptedJob(job, 'late failure event');
+  expect(await db.get('submissions', job.id)).toMatchObject({ status: 'done', totalScore: 5 });
+});
+
+it.skipIf(!process.env.TEST_REDIS_URL)(
+  'handles BullMQ terminal failures outside the workflow without leaving grading stuck',
+  async () => {
+    const url = new URL(process.env.TEST_REDIS_URL!);
+    url.pathname = '/10';
+    const { db, wf, at } = await fixture(async () => ({}));
+    await db.put('batches', { id: 'terminal-b', ownerId: 'owner', title: 'B', createdAt: at });
+    await db.put('submissions', {
+      id: 'terminal-s',
+      batchId: 'terminal-b',
+      label: 'S',
+      sourceFiles: [file],
+      status: 'grading',
+      createdAt: at,
+      updatedAt: at,
+    });
+    vi.spyOn(wf, 'run').mockRejectedValue(new Error('terminal failure outside normal handler'));
+    const dispatcher = new BullDispatcher(url.href),
+      worker = bullWorker(url.href, wf);
+    worker.on('error', () => {});
+    try {
+      await dispatcher.enqueue({ type: 'grade_submission', id: 'terminal-s' });
+      await vi.waitFor(async () =>
+        expect(await db.get('submissions', 'terminal-s')).toMatchObject({ status: 'failed' }),
+      );
+    } finally {
+      await worker.close();
+      await dispatcher.close();
+    }
+  },
+);
+
+it('fences a superseded grading attempt so its late result or error cannot overwrite the replacement', async () => {
+  let rejectOld!: (reason: Error) => void;
+  const old = new Promise<never>((_resolve, reject) => {
+    rejectOld = reject;
+  });
+  let callCount = 0;
+  const { db, wf, at } = await fixture(async () => {
+    if (++callCount === 1) return old;
+    return {
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          pages: [1],
+          verdict: 'correct',
+          score: 5,
+          max_score: 5,
+          student_answer_latex: 'new',
+          comment: 'replacement',
+        },
+      ],
+    };
+  });
+  await db.put('batches', { id: 'fenced-b', ownerId: 'owner', title: 'B', createdAt: at });
+  await db.put('submissions', {
+    id: 'fenced-s',
+    batchId: 'fenced-b',
+    label: 'S',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  const first = wf.run({ type: 'grade_submission', id: 'fenced-s' });
+  await vi.waitFor(() => expect(callCount).toBe(1));
+  await wf.run({ type: 'grade_submission', id: 'fenced-s' });
+  expect(await db.get('submissions', 'fenced-s')).toMatchObject({ status: 'done', totalScore: 5 });
+  rejectOld(new Error('late error from superseded attempt'));
+  await first;
+  expect(await db.get('submissions', 'fenced-s')).toMatchObject({ status: 'done', totalScore: 5 });
+  expect((await db.list('questionResults', { submissionId: 'fenced-s' }))[0].studentAnswerLatex).toBe('new');
+});
+
+it('keeps the replacement page set readable after the old renderer fails on its second file', async () => {
+  const { wf, db, data, at } = await fixture(async () => ({
+    results: [{ question_no: '1', page: 1, score: 5, max_score: 5, verdict: 'correct', comment: 'ok' }],
+  }));
+  await db.put('batches', { id: 'b', title: 'B', ownerId: 'owner', createdAt: at });
+  await db.put('submissions', {
+    id: 's',
+    label: 'S',
+    batchId: 'b',
+    sourceFiles: [file, file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  const render = vi.mocked(wf.deps.py.render);
+  const page = await render(Buffer.alloc(1), file.mime);
+  let rejectOld!: (reason: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    rejectOld = reject;
+  });
+  render.mockClear().mockResolvedValueOnce(page).mockReturnValueOnce(interrupted);
+  const job = { type: 'grade_submission' as const, id: 's' };
+  const first = wf.run(job);
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  const oldSet = (await db.get('submissions', 's'))!.processingToken!;
+  await wf.run(job);
+  rejectOld(new Error('old render failed'));
+  await first;
+  const sub = (await db.get('submissions', 's'))!;
+  expect(sub).toMatchObject({ status: 'done', pageCount: 2 });
+  for (const resolution of ['preview', 'full'] as const) {
+    expect(data.has(pageKey('submission', oldSet, 1, resolution))).toBe(false);
+    for (const n of [1, 2]) expect(data.has(pageKey('submission', sub.renderedPageSetId!, n, resolution))).toBe(true);
+  }
+});
+
+it('syncMistake preserves manually edited stem, analysis, and figures when unlinked to a paper question', async () => {
+  const { db, at } = await fixture(async () => ({}));
+  await db.put('batches', { id: 'b-m', title: 'B', ownerId: 'owner', createdAt: at });
+  await db.put('submissions', {
+    id: 's-m',
+    label: 'S',
+    batchId: 'b-m',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  const qr = await db.put('questionResults', {
+    id: 'qr-m',
+    submissionId: 's-m',
+    questionNo: '3',
+    orderIndex: 0,
+    score: 2,
+    maxScore: 5,
+    verdict: 'partial',
+    status: 'ok',
+    studentAnswerLatex: 'x=2',
+    comment: 'AI 新评语',
+    wrongExcerptLatex: '旧摘录',
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-m',
+    ownerId: 'owner',
+    questionResultId: qr.id,
+    title: '第 3 题',
+    stemLatex: '人工补全的清晰题干',
+    studentWrongLatex: 'x=1',
+    analysisLatex: '人工总结的解析',
+    figureSvg: '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>',
+    figureImageKey: 'mistakes/m-m/figure-1.jpg',
+    figureMode: 'image',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  const saved = await syncMistake(db, 'owner', qr);
+  expect(saved).toMatchObject({
+    stemLatex: '人工补全的清晰题干',
+    studentWrongLatex: 'x=2',
+    analysisLatex: '人工总结的解析',
+    figureSvg: '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>',
+    figureImageKey: 'mistakes/m-m/figure-1.jpg',
+    figureMode: 'image',
+  });
 });

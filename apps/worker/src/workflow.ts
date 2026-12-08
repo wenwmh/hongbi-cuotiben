@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories, SearchTable } from '@hongbi/db';
-import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey } from '@hongbi/grading-core';
+import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey, removeSubmissionPages } from '@hongbi/grading-core';
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
 import {
   checkStandard,
@@ -45,12 +45,21 @@ import type {
   QuestionResult,
   Submission,
 } from '@hongbi/schema';
-import { byOrder, nextUpdatedAt, now, questionMap, recompute, syncMistake } from './results.js';
+import {
+  byOrder,
+  cleanupRetiredMistakeFigureKeys,
+  nextUpdatedAt,
+  now,
+  questionMap,
+  recompute,
+  syncMistake,
+} from './results.js';
 import type { ModelPurpose } from './runtime.js';
 import { indexVector } from './vectors.js';
 
 export type Job =
-  | { type: 'grade_submission' | 'extract_paper'; id: string }
+  | { type: 'grade_submission'; id: string; runId?: string }
+  | { type: 'extract_paper'; id: string }
   | { type: 'solve_anchor'; id: string; submissionId: string; token?: string }
   | {
       type: 'regrade_question';
@@ -60,6 +69,9 @@ export type Job =
       promptTemplateId?: string | null;
     }
   | { type: 'index_vectors'; id: string; all?: boolean };
+export function gradeSubmissionJob(sub: Submission): Extract<Job, { type: 'grade_submission' }> {
+  return { type: 'grade_submission', id: sub.id, ...(sub.gradingRunId ? { runId: sub.gradingRunId } : {}) };
+}
 export interface Dispatcher {
   enqueue(job: Job): Promise<void>;
 }
@@ -306,22 +318,23 @@ export class Workflow {
     return defaultPromptTemplateForScope(scope).body;
   }
   private async readSubmissionPageBuffer(
-    subId: string,
+    sub: Submission,
     pageNum: number,
     maxBytes = 12_000_000,
     signal?: AbortSignal,
     preferResolution: 'full' | 'preview' = 'full',
   ): Promise<Buffer> {
     const { storage } = this.deps;
+    const setId = sub.renderedPageSetId ?? sub.id;
     if (preferResolution === 'full') {
       try {
-        const full = await storage.get(pageKey('submission', subId, pageNum, 'full'), maxBytes, signal);
+        const full = await storage.get(pageKey('submission', setId, pageNum, 'full'), maxBytes, signal);
         if (full && full.length > 0) return full;
       } catch (err) {
         if (!isMissingAssetError(err)) throw err;
       }
     }
-    const preview = await storage.get(pageKey('submission', subId, pageNum, 'preview'), maxBytes, signal);
+    const preview = await storage.get(pageKey('submission', setId, pageNum, 'preview'), maxBytes, signal);
     if (!preview || preview.length === 0) throw new Error(`原卷第 ${pageNum} 页图片不存在`);
     return preview;
   }
@@ -431,7 +444,7 @@ export class Workflow {
       references: await this.renderReferences(b.referenceFiles, highRes),
       tools: {
         py,
-        readPage: (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s),
+        readPage: (n, s) => this.readSubmissionPageBuffer(sub, n, 12_000_000, s),
       },
     };
   }
@@ -565,14 +578,14 @@ export class Workflow {
       let readPage: (n: number, s?: AbortSignal) => Promise<Buffer>;
       if (preRenderedPages && preRenderedPages.length > 0) {
         pages = preRenderedPages;
-        readPage = (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s);
+        readPage = (n, s) => this.readSubmissionPageBuffer(sub, n, 12_000_000, s);
       } else if (sub.pageCount > 0) {
         const preferredRes = batch.highRes ? 'full' : 'preview';
         const loadWithBudget = async (res: 'full' | 'preview'): Promise<PageImage[] | null> => {
           let totalBytes = 0;
           const loaded: PageImage[] = [];
           for (let p = 1; p <= sub.pageCount; p++) {
-            const buf = await this.readSubmissionPageBuffer(sub.id, p, 12_000_000, undefined, res);
+            const buf = await this.readSubmissionPageBuffer(sub, p, 12_000_000, undefined, res);
             const b64 = buf.toString('base64');
             totalBytes += b64.length;
             if (totalBytes > SOLVE_DOC_MAX_BYTES) return null;
@@ -586,7 +599,7 @@ export class Workflow {
         }
         if (!loaded) throw new Error('原卷超出渲染预算');
         pages = loaded;
-        readPage = (n, s) => this.readSubmissionPageBuffer(sub.id, n, 12_000_000, s);
+        readPage = (n, s) => this.readSubmissionPageBuffer(sub, n, 12_000_000, s);
       } else {
         // 内存渲染：默认保留 full 供 highRes/crop_and_zoom；高清总字节超 128MB 时释放高清图并整卷平滑降级为 preview，仅当 preview 亦超限时报错
         const previewPages: PageImage[] = [];
@@ -815,12 +828,13 @@ export class Workflow {
     }
     await this.executeSolveAnchor(batch.id, sub, activeToken);
   }
-  async submissionState(id: string, patch: Partial<Submission>) {
+  async submissionState(id: string, patch: Partial<Submission>, expectedToken?: string) {
     const safePatch =
       typeof patch.error === 'string' ? { ...patch, error: sanitizeStoredError(patch.error) } : patch;
     const saved = await this.deps.db.transaction(async (tx) => {
       const s = await tx.lock('submissions', id);
-      if (s) return tx.put('submissions', { ...s, ...safePatch, updatedAt: now() });
+      if (s && (expectedToken === undefined || s.processingToken === expectedToken))
+        return tx.put('submissions', { ...s, ...safePatch, updatedAt: now() });
     });
     if (saved) await this.subEvent(saved);
     return saved;
@@ -835,10 +849,68 @@ export class Workflow {
     if (saved) await this.paperEvent(saved);
     return saved;
   }
+  async failGradeJob(job: Extract<Job, { type: 'grade_submission' }>, error: string, queuedOnly = false) {
+    const saved = await this.deps.db.transaction(async (tx) => {
+      const sub = await tx.lock('submissions', job.id);
+      if (!sub || (sub.gradingRunId ?? null) !== (job.runId ?? null)) return;
+      if (sub.status !== 'queued' && (queuedOnly || sub.status !== 'grading')) return;
+      return tx.put('submissions', {
+        ...sub,
+        status: 'failed',
+        processingToken: null,
+        error: sanitizeStoredError(error),
+        progressText: '',
+        updatedAt: now(),
+      });
+    });
+    if (saved) await this.subEvent(saved);
+    return saved;
+  }
+  async failInterruptedJob(job: Job, reason: string) {
+    const error = sanitizeStoredError(`后台任务中断，请重试：${reason}`);
+    if (job.type === 'grade_submission') {
+      await this.failGradeJob(job, error);
+    } else if (job.type === 'extract_paper') {
+      const saved = await this.deps.db.transaction(async (tx) => {
+        const paper = await tx.lock('papers', job.id);
+        if (!paper || !['queued', 'extracting'].includes(paper.status)) return;
+        return tx.put('papers', { ...paper, status: 'failed', error, progressText: '', updatedAt: now() });
+      });
+      if (saved) await this.paperEvent(saved);
+    } else if (job.type === 'solve_anchor') {
+      await this.failSolveAnchor(job.id, job.token ?? null, error);
+    } else if (job.type === 'regrade_question') {
+      const saved = await this.deps.db.transaction(async (tx) => {
+        const row = await tx.get('questionResults', job.id);
+        if (!row) return;
+        const sub = await tx.lock('submissions', row.submissionId);
+        const live = await tx.lock('questionResults', job.id);
+        if (
+          !sub ||
+          live?.status !== 'regrading' ||
+          (live.regradeOptions?.requestId ?? null) !== (job.requestId ?? null)
+        )
+          return;
+        await tx.put('questionResults', {
+          ...live,
+          status: 'needs_review',
+          regradeOptions: null,
+          comment: `${live.comment}\n${error}`.slice(-6000),
+          updatedAt: nextUpdatedAt(live.updatedAt),
+        });
+        return recompute(tx, sub);
+      });
+      if (saved) {
+        await this.subEvent(saved.submission);
+        if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
+        if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
+      }
+    }
+  }
   async run(job: Job) {
     switch (job.type) {
       case 'grade_submission':
-        return this.grade(job.id);
+        return this.grade(job.id, job.runId);
       case 'solve_anchor':
         return this.solveAnchorJob(job);
       case 'regrade_question':
@@ -849,27 +921,44 @@ export class Workflow {
         return this.indexPaper(job.id, job.all);
     }
   }
-  private async grade(id: string) {
-    const { db } = this.deps,
-      sub = await db.get('submissions', id);
-    if (!sub || !['queued', 'grading'].includes(sub.status)) return;
-    const initialBatch = await db.get('batches', sub.batchId);
+  private async grade(id: string, runId?: string) {
+    const { db, storage } = this.deps;
+    const processingToken = randomUUID();
+    const claimed = await db.transaction(async (tx) => {
+      const live = await tx.lock('submissions', id);
+      if (
+        !live ||
+        !['queued', 'grading'].includes(live.status) ||
+        (live.gradingRunId ?? null) !== (runId ?? null)
+      )
+        return;
+      return tx.put('submissions', { ...live, processingToken, status: 'grading', error: null, updatedAt: now() });
+    });
+    if (!claimed) return;
+    const initialBatch = await db.get('batches', claimed.batchId);
     if (!initialBatch) return;
-    let saved: Awaited<ReturnType<typeof recompute>> | undefined;
+    const update = (patch: Partial<Submission>) => this.submissionState(id, patch, processingToken);
+    let saved: (Awaited<ReturnType<typeof recompute>> & { retiredFigureKeys: string[] }) | undefined;
     try {
-      await this.submissionState(id, { status: 'grading', progressText: '正在渲染原卷', error: null });
+      await update({ status: 'grading', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(
-        sub.sourceFiles,
-        { type: 'submission', id },
+        claimed.sourceFiles,
+        { type: 'submission', id: processingToken },
         initialBatch.highRes ? 'full' : 'preview',
       );
-      await this.submissionState(id, { pageCount: pages.length });
+      // Publish the complete set atomically. A superseded attempt owns only its private page objects.
+      const sub = await update({ pageCount: pages.length, renderedPageSetId: processingToken });
+      if (!sub) {
+        await removeSubmissionPages(storage, { id, pageCount: pages.length, renderedPageSetId: processingToken });
+        return;
+      }
+      await removeSubmissionPages(storage, claimed).catch(() => {});
       const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages);
       const input = await this.gradingInput(sub, batch, pages);
       const merged = await gradeWindows({
         ...input,
         progress: async (progressText) => {
-          await this.submissionState(id, { progressText });
+          await update({ progressText });
         },
       });
       // PR #3D：智能独立挑刺复核（仅对 smart 模式下的高风险题，支持异构模型，单题异常容错隔离不影响主审落盘）
@@ -908,14 +997,7 @@ export class Workflow {
         recheckMetasByNormNo.set(key, list);
       };
       if (batch.recheckMode === 'smart' && merged.size > 0) {
-        const prePaperStandards = batch.paperId
-          ? (await db.list('paperQuestions', { paperId: batch.paperId })).sort(byOrder)
-          : [];
-        const preStandards: RecheckStandard[] = batch.paperId
-          ? prePaperStandards
-          : batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0
-            ? batch.draftStandard.questions
-            : [];
+        const preStandards = input.questions ?? [];
         const preRows = reconcileGrades(merged, preStandards);
         const stdMap = new Map<string, RecheckStandard>(
           preStandards.map((q) => [normalizeQuestionNo(q.no), q]),
@@ -954,7 +1036,7 @@ export class Workflow {
               const qPages: PageImage[] = [];
               const readPreviewBuf = async (n: number): Promise<Buffer | null> => {
                 try {
-                  return await this.readSubmissionPageBuffer(id, n, 12_000_000, undefined, 'preview');
+                  return await this.readSubmissionPageBuffer(sub, n, 12_000_000, undefined, 'preview');
                 } catch {
                   const fallback = renderedPageMap.get(n);
                   return fallback ? Buffer.from(fallback, 'base64') : null;
@@ -965,7 +1047,7 @@ export class Workflow {
                 if (!downgradedToPreview) {
                   try {
                     const fullBuf = await this.readSubmissionPageBuffer(
-                      id,
+                      sub,
                       n,
                       12_000_000,
                       undefined,
@@ -1035,7 +1117,7 @@ export class Workflow {
                 while (cursor < targets.length) {
                   const idx = cursor++;
                   const target = targets[idx].row;
-                  await this.submissionState(id, {
+                  await update({
                     progressText: `正在独立挑刺复核第 ${target.questionNo} 题（${completed + 1}/${targets.length}）`,
                   });
                   try {
@@ -1052,9 +1134,11 @@ export class Workflow {
         }
       }
       saved = await db.transaction(async (tx) => {
-        const b = await tx.lock('batches', sub.batchId),
-          s = await tx.lock('submissions', id);
-        if (!b || s?.status !== 'grading') return;
+        const b = await tx.lock('batches', sub.batchId);
+        // Match the editor lock so a standard cannot change between validation and commit.
+        if (b?.paperId) await tx.lock('papers', b.paperId);
+        const s = await tx.lock('submissions', id);
+        if (!b || s?.status !== 'grading' || s.processingToken !== processingToken) return;
         // 严格贯彻标准优先级：只要已关联正式 paperId 即不再回退残留的 draftStandard
         const paperStandards = b.paperId
           ? (await tx.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
@@ -1064,11 +1148,20 @@ export class Workflow {
           : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
             ? b.draftStandard.questions
             : [];
+        const signatures = (paperId: string | null, standards: readonly RecheckStandard[]) =>
+          JSON.stringify(standards.map((std) => standardSignature(paperId, std)).sort());
+        if (
+          batch.paperId !== b.paperId ||
+          signatures(batch.paperId, input.questions ?? []) !== signatures(b.paperId, activeStandards)
+        ) {
+          throw new Error('评分标准在批改期间发生变化，本次结果未采纳，请按最新标准重新批改');
+        }
         const activeStdByNormNo = new Map<string, RecheckStandard>(
           activeStandards.map((item) => [normalizeQuestionNo(item.no), item]),
         );
         const rows = reconcileGrades(merged, activeStandards),
-          map = questionMap(paperStandards);
+          map = questionMap(paperStandards),
+          retiredFigureKeys: string[] = [];
         const previous = new Map(
           (await tx.list('questionResults', { submissionId: id })).map((r) => [
             normalizeQuestionNo(r.questionNo),
@@ -1149,23 +1242,28 @@ export class Workflow {
             regradeOptions: null,
             updatedAt: nextUpdatedAt(old?.updatedAt),
           });
-          await syncMistake(tx, b.ownerId, result, q);
+          await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys);
         }
         for (const old of previous.values()) {
-          for (const m of await tx.list('mistakes', { questionResultId: old.id }))
+          for (const m of await tx.list('mistakes', { questionResultId: old.id })) {
+            const lockedM = await tx.lock('mistakes', m.id);
+            if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
             await tx.remove('mistakes', m.id);
+          }
           await tx.remove('questionResults', old.id);
         }
-        return recompute(tx, { ...s, status: 'done', progressText: '批改完成', error: null });
+        const recomputed = await recompute(tx, { ...s, status: 'done', progressText: '批改完成', error: null });
+        return { ...recomputed, retiredFigureKeys };
       });
     } catch (e) {
-      await this.submissionState(id, { status: 'failed', progressText: '', error: message(e) });
-      throw e;
+      const failed = await update({ status: 'failed', progressText: '', error: message(e) });
+      if (failed) throw e;
     }
     if (saved) {
       await this.subEvent(saved.submission);
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
+      await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
     }
   }
   private async regrade(job: Extract<Job, { type: 'regrade_question' }>) {
@@ -1185,7 +1283,12 @@ export class Workflow {
       b = s && (await db.get('batches', s.batchId));
     if (!s || !b) return;
     let saved:
-      | { result: QuestionResult; oldExportKey: string | null; oldExportDetailedKey: string | null }
+      | {
+          result: QuestionResult;
+          oldExportKey: string | null;
+          oldExportDetailedKey: string | null;
+          retiredFigureKeys: string[];
+        }
       | undefined;
     try {
       // 页码定位与 AI 用量元数据分离：未定位漏题（pages=[] 或 0005 历史回填漏题占位行）走全卷滑窗扫描，其余已知定位走局部跨页重批
@@ -1206,7 +1309,7 @@ export class Workflow {
             windowBytes < REGRADE_WINDOW_FULL_BUDGET_BYTES &&
             cumulativeBytes < REGRADE_TOTAL_FULL_BUDGET_BYTES;
           let buf = await this.readSubmissionPageBuffer(
-            s.id,
+            s,
             n,
             12_000_000,
             signal,
@@ -1219,7 +1322,7 @@ export class Workflow {
           ) {
             try {
               const previewBuf = await this.readSubmissionPageBuffer(
-                s.id,
+                s,
                 n,
                 12_000_000,
                 signal,
@@ -1297,9 +1400,10 @@ export class Workflow {
           recheck: null,
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
-        await syncMistake(tx, b.ownerId, result, q);
+        const retiredFigureKeys: string[] = [];
+        await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys);
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { result, oldExportKey, oldExportDetailedKey };
+        return { result, oldExportKey, oldExportDetailedKey, retiredFigureKeys };
       });
     } catch (e) {
       await this.failRegrade(id, activeRequestId);
@@ -1309,6 +1413,7 @@ export class Workflow {
       await this.resultEvent(b.id, saved.result);
       if (saved.oldExportKey) await storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await storage.delete(saved.oldExportDetailedKey);
+      await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
     }
   }
   async failRegrade(id: string, expectedRequestId: string | null = null) {
