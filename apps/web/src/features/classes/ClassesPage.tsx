@@ -1,8 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Plus, Copy, Check, Users, UserPlus, AlertCircle, Search } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  BookOpenCheck,
+  Check,
+  Copy,
+  Link2,
+  Plus,
+  Search,
+  UserMinus,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import type { User } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { assignmentsApi } from '@/lib/assignmentsApi';
 import { formatDateTime } from '@/lib/format';
+import { parseEnumParam, parseIdParam, patchSearchParams } from '@/lib/urlState';
+import { useSubmitLock } from '@/lib/useSubmitLock';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { Skeleton } from '@/components/ui/controls';
 import {
   Badge,
   Button,
@@ -15,25 +34,37 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
-import { Skeleton } from '@/components/ui/controls';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { cn } from '@/components/ui/utils';
-import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
+import { ClassAssignmentsPanel } from './ClassAssignmentsPanel';
 
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
+type ClassDetailTab = 'assignments' | 'roster';
+const DETAIL_TABS: readonly ClassDetailTab[] = ['assignments', 'roster'];
 
 export function ClassesPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>('list');
+  const urlClassId = parseIdParam(searchParams.get('classId'));
+  const activeTab = parseEnumParam(searchParams.get('tab'), DETAIL_TABS, 'assignments');
+  const selectedAssignmentId = parseIdParam(searchParams.get('assignmentId'));
+
+  const [localSelectedId, setLocalSelectedId] = useState<string | null>(urlClassId);
+  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>(() =>
+    searchParams.get('classId') || searchParams.get('assignmentId') ? 'detail' : 'list',
+  );
+
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [createNameError, setCreateNameError] = useState<string>();
   const [createFormError, setCreateFormError] = useState<string>();
   const createLock = useSubmitLock();
+
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [copiedLinkCode, setCopiedLinkCode] = useState<string | null>(null);
 
   const [addStudentsOpen, setAddStudentsOpen] = useState(false);
   const [studentsText, setStudentsText] = useState('');
@@ -41,6 +72,11 @@ export function ClassesPage() {
   const [addStudentsFormError, setAddStudentsFormError] = useState<string>();
   const addStudentsLock = useSubmitLock();
   const [studentSearch, setStudentSearch] = useState('');
+
+  // 移出班级学生确认框
+  const [removingStudent, setRemovingStudent] = useState<User | null>(null);
+  const [removeStudentError, setRemoveStudentError] = useState<string | null>(null);
+  const removeStudentLock = useSubmitLock();
 
   const parsedBatchStudents = useMemo(() => {
     const rawTokens = studentsText
@@ -65,16 +101,37 @@ export function ClassesPage() {
   }, [studentsText]);
 
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
+  const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data]);
 
+  const selectedId = useMemo(() => {
+    if (urlClassId && classes.some((c) => c.id === urlClassId)) return urlClassId;
+    if (localSelectedId && classes.some((c) => c.id === localSelectedId)) return localSelectedId;
+    return classes[0]?.id ?? null;
+  }, [urlClassId, localSelectedId, classes]);
+
+  // 若 URL 携带了不存在的 classId，在班级列表加载完成后清理掉
   useEffect(() => {
-    if (!selectedId && classesQuery.data?.length) {
-      setSelectedId(classesQuery.data[0].id);
+    if (!classesQuery.isSuccess || !urlClassId) return;
+    if (!classes.some((c) => c.id === urlClassId)) {
+      patchSearchParams(setSearchParams, { classId: null, assignmentId: null });
     }
-  }, [selectedId, classesQuery.data]);
+  }, [classesQuery.isSuccess, urlClassId, classes, setSearchParams]);
+
+  // 切换班级时清空名册搜索词
+  useEffect(() => {
+    setStudentSearch('');
+  }, [selectedId]);
 
   const studentsQuery = useQuery({
     queryKey: ['class', selectedId, 'students'],
     queryFn: () => api.listClassStudents(selectedId!),
+    enabled: Boolean(selectedId),
+  });
+
+  // 与 ClassAssignmentsPanel 共享缓存，用于展示 Tab 上的作业数
+  const classAssignmentsCountQuery = useQuery({
+    queryKey: ['assignments', selectedId],
+    queryFn: () => assignmentsApi.listAssignments(selectedId!),
     enabled: Boolean(selectedId),
   });
 
@@ -86,7 +143,8 @@ export function ClassesPage() {
       setName('');
       setCreateNameError(undefined);
       setCreateFormError(undefined);
-      setSelectedId(created.id);
+      setLocalSelectedId(created.id);
+      patchSearchParams(setSearchParams, { classId: created.id, assignmentId: null });
       setNarrowPane('detail');
       push(`已创建班级「${created.name}」，班级码：${created.code}`, 'success');
     },
@@ -101,6 +159,8 @@ export function ClassesPage() {
       }),
     onSuccess: (added) => {
       void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       setAddStudentsOpen(false);
       setStudentsText('');
       setStudentsFieldError(undefined);
@@ -111,20 +171,72 @@ export function ClassesPage() {
     onSettled: () => addStudentsLock.release(),
   });
 
+  const removeStudentMutation = useMutation({
+    mutationFn: (student: User) => assignmentsApi.removeClassStudent(selectedId!, student.id),
+    onSuccess: (_data, student) => {
+      void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      setRemovingStudent(null);
+      setRemoveStudentError(null);
+      push(`已将「${student.username}」移出班级`, 'success');
+    },
+    onError: (err) => setRemoveStudentError((err as Error).message),
+    onSettled: () => removeStudentLock.release(),
+  });
+
   const copyCode = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedCode(code);
       push(`已复制班级码 ${code}`, 'success');
-      setTimeout(() => setCopiedCode(null), 2000);
+      window.setTimeout(() => setCopiedCode((cur) => (cur === code ? null : cur)), 2000);
     } catch {
       push(`请手动复制班级码：${code}`, 'info');
     }
   };
 
-  const classes = classesQuery.data ?? [];
+  const copyRegisterLink = async (code: string) => {
+    const registerUrl = `${window.location.origin}/login?mode=register&code=${encodeURIComponent(code)}`;
+    try {
+      await navigator.clipboard.writeText(registerUrl);
+      setCopiedLinkCode(code);
+      push('已复制学生一键注册链接，可直接发到班级群', 'success');
+      window.setTimeout(() => setCopiedLinkCode((cur) => (cur === code ? null : cur)), 2000);
+    } catch {
+      push(`请手动复制学生注册链接：${registerUrl}`, 'info');
+    }
+  };
+
+  const handleSelectClass = (classId: string) => {
+    setLocalSelectedId(classId);
+    setNarrowPane('detail');
+    patchSearchParams(setSearchParams, { classId, assignmentId: null });
+  };
+
+  const handleChangeTab = (next: ClassDetailTab) => {
+    patchSearchParams(setSearchParams, {
+      tab: next === 'assignments' ? null : next,
+      ...(next === 'roster' ? { assignmentId: null } : {}),
+    });
+  };
+
+  const handleSelectAssignment = (assignmentId: string | null) => {
+    patchSearchParams(setSearchParams, {
+      ...(selectedId ? { classId: selectedId } : {}),
+      tab: null,
+      assignmentId,
+    });
+  };
+
   const activeClass = classes.find((c) => c.id === selectedId) ?? null;
   const effectiveNarrowPane = activeClass ? narrowPane : 'list';
+  const students = studentsQuery.data ?? [];
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter((s) => s.username.toLowerCase().includes(q));
+  }, [students, studentSearch]);
 
   return (
     <div className="flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
@@ -136,7 +248,7 @@ export function ClassesPage() {
         )}
       >
         <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3.5">
-          <h1 className="font-display text-base font-semibold">班级管理</h1>
+          <h1 className="font-display text-base font-semibold">班级与作业</h1>
           <Button
             size="sm"
             variant="secondary"
@@ -147,7 +259,7 @@ export function ClassesPage() {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            新建
+            新建班级
           </Button>
         </div>
 
@@ -174,10 +286,7 @@ export function ClassesPage() {
                   key={cls.id}
                   type="button"
                   aria-current={active ? 'true' : undefined}
-                  onClick={() => {
-                    setSelectedId(cls.id);
-                    setNarrowPane('detail');
-                  }}
+                  onClick={() => handleSelectClass(cls.id)}
                   className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                     active
                       ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
@@ -207,7 +316,7 @@ export function ClassesPage() {
             <EmptyState
               icon={<Users className="h-7 w-7" />}
               title="选择或新建一个班级"
-              description="录入班级花名册后，批量上传答卷可按文件名自动匹配对应学生并导出班级成绩单。"
+              description="创建班级后可分享 6 位班级码让学生自助注册进班，一站式发布班级作业、批量送批与统一发还。"
               action={
                 <Button
                   variant="primary"
@@ -224,7 +333,7 @@ export function ClassesPage() {
             />
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl space-y-5">
+          <div className="mx-auto max-w-5xl space-y-5">
             <div className="flex items-center justify-between gap-2 lg:hidden">
               <Button size="sm" variant="secondary" onClick={() => setNarrowPane('list')}>
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -234,47 +343,149 @@ export function ClassesPage() {
                 共 {classes.length} 个班级
               </span>
             </div>
-            <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-              <div>
-                <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
-                  {activeClass.name}
-                </h2>
-                <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                  创建于 {formatDateTime(activeClass.createdAt)} · 共{' '}
-                  {studentsQuery.isSuccess ? studentsQuery.data.length : '—'} 名学生
-                </p>
-              </div>
-              <div className="flex items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5">
-                <div>
-                  <p className="text-[11px] text-[var(--ink-muted)]">6 位班级码</p>
-                  <p className="font-mono-data text-xl font-bold tracking-[0.2em] text-[var(--brand)]">
-                    {activeClass.code}
+
+            {/* 班级头部卡片 + 6 位班级码与学生注册链接分享区 */}
+            <Card className="overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
+                    {activeClass.name}
+                  </h2>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    创建于 {formatDateTime(activeClass.createdAt)} · 共{' '}
+                    <span className="font-mono-data tabular-nums">
+                      {studentsQuery.isSuccess ? students.length : '—'}
+                    </span>{' '}
+                    名学生
                   </p>
                 </div>
-                <Button size="sm" variant="secondary" onClick={() => void copyCode(activeClass.code)}>
-                  {copiedCode === activeClass.code ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      复制
-                    </>
-                  )}
+
+                {/* 始终在选中班级头部直接可达，保证跨 Tab 与既有测试 100% 兼容 */}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setStudentsFieldError(undefined);
+                    setAddStudentsFormError(undefined);
+                    setAddStudentsOpen(true);
+                  }}
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  批量录入学生
                 </Button>
+              </div>
+
+              <div
+                data-slot="class-code-share-bar"
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
+              >
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">6 位班级码</span>
+                    <span className="font-mono-data text-xl font-bold tracking-[0.2em] text-[var(--brand)]">
+                      {activeClass.code}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    发到班级群，学生凭码自助注册并加入本班
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void copyCode(activeClass.code)}
+                  >
+                    {copiedCode === activeClass.code ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                        已复制班级码
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        复制班级码
+                      </>
+                    )}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void copyRegisterLink(activeClass.code)}
+                  >
+                    {copiedLinkCode === activeClass.code ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                        已复制注册链接
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="h-3.5 w-3.5" />
+                        复制学生注册链接
+                      </>
+                    )}
+                  </Button>
+                </div>
               </div>
             </Card>
 
-            <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
-                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  学生花名册（{studentsQuery.isSuccess ? studentsQuery.data.length : '…'}）
-                </h3>
-                <div className="flex items-center gap-2">
-                  {(studentsQuery.data ?? []).length > 0 && (
-                    <div className="relative w-44">
+            {/* 分段切换：班级作业 vs 学生花名册 */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SegmentedControl<ClassDetailTab>
+                aria-label="班级工作台视图切换"
+                value={activeTab}
+                onValueChange={handleChangeTab}
+                size="md"
+                options={[
+                  {
+                    value: 'assignments',
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <BookOpenCheck className="h-3.5 w-3.5" />
+                        <span>班级作业</span>
+                        {classAssignmentsCountQuery.isSuccess && (
+                          <span className="font-mono-data text-[11px] opacity-75">
+                            {classAssignmentsCountQuery.data.length}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                  },
+                  {
+                    value: 'roster',
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Users className="h-3.5 w-3.5" />
+                        <span>学生花名册</span>
+                        {studentsQuery.isSuccess && (
+                          <span className="font-mono-data text-[11px] opacity-75">
+                            {students.length}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+
+            {activeTab === 'assignments' ? (
+              <ClassAssignmentsPanel
+                classId={activeClass.id}
+                classOwnerId={activeClass.ownerId}
+                className={activeClass.name}
+                selectedAssignmentId={selectedAssignmentId}
+                onSelectAssignment={handleSelectAssignment}
+              />
+            ) : (
+              <Card className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
+                  <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+                    学生花名册（{studentsQuery.isSuccess ? students.length : '…'}）
+                  </h3>
+                  {students.length > 0 && (
+                    <div className="relative w-full sm:w-48">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
                       <Input
                         value={studentSearch}
@@ -284,73 +495,79 @@ export function ClassesPage() {
                       />
                     </div>
                   )}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setStudentsFieldError(undefined);
-                      setAddStudentsFormError(undefined);
-                      setAddStudentsOpen(true);
-                    }}
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    批量录入学生
-                  </Button>
                 </div>
-              </div>
-              {studentsQuery.isLoading ? (
-                <div className="space-y-2 p-5">
-                  <Skeleton className="h-8 w-full" />
-                  <Skeleton className="h-8 w-full" />
-                  <Skeleton className="h-8 w-full" />
-                </div>
-              ) : studentsQuery.isError ? (
-                <div className="flex items-center justify-between px-5 py-4 text-xs text-[var(--verdict-wrong)]">
-                  <span className="flex items-center gap-1.5">
-                    <AlertCircle className="h-4 w-4" />
-                    加载名册失败：{(studentsQuery.error as Error).message}
-                  </span>
-                  <Button size="sm" variant="secondary" onClick={() => void studentsQuery.refetch()}>
-                    重试
-                  </Button>
-                </div>
-              ) : (studentsQuery.data ?? []).length === 0 ? (
-                <p className="px-5 py-8 text-center text-xs text-[var(--ink-muted)]">
-                  尚无学生记录。点击右上角「批量录入学生」快速建立花名册。
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
-                      <tr>
-                        <th className="px-5 py-2.5">用户名</th>
-                        <th className="px-5 py-2.5">账号状态</th>
-                        <th className="px-5 py-2.5">创建时间</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-default)]">
-                      {(studentsQuery.data ?? [])
-                        .filter((s) => !studentSearch.trim() || s.username.includes(studentSearch.trim().toLowerCase()))
-                        .map((s) => (
-                        <tr key={s.id}>
-                          <td className="px-5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)]">
-                            {s.username}
-                          </td>
-                          <td className="px-5 py-2.5">
-                            <Badge tone={s.disabled ? 'wrong' : 'correct'}>
-                              {s.disabled ? '已停用' : '正常'}
-                            </Badge>
-                          </td>
-                          <td className="px-5 py-2.5 font-mono-data text-[var(--ink-muted)]">
-                            {formatDateTime(s.createdAt)}
-                          </td>
+                {studentsQuery.isLoading ? (
+                  <div className="space-y-2 p-5">
+                    <Skeleton className="h-8 w-full" />
+                    <Skeleton className="h-8 w-full" />
+                    <Skeleton className="h-8 w-full" />
+                  </div>
+                ) : studentsQuery.isError ? (
+                  <div className="flex items-center justify-between px-5 py-4 text-xs text-[var(--verdict-wrong)]">
+                    <span className="flex items-center gap-1.5">
+                      <AlertCircle className="h-4 w-4" />
+                      加载名册失败：{(studentsQuery.error as Error).message}
+                    </span>
+                    <Button size="sm" variant="secondary" onClick={() => void studentsQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                ) : students.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-xs text-[var(--ink-muted)]">
+                    尚无学生记录。可将 6 位班级码或注册链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
+                  </p>
+                ) : filteredStudents.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-xs text-[var(--ink-muted)]">
+                    没有找到匹配「{studentSearch}」的学生。
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                        <tr>
+                          <th className="px-5 py-2.5">用户名</th>
+                          <th className="px-5 py-2.5">账号状态</th>
+                          <th className="px-5 py-2.5">创建时间</th>
+                          <th className="px-5 py-2.5 text-right">操作</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Card>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-default)]">
+                        {filteredStudents.map((s) => (
+                          <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/40">
+                            <td className="px-5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)]">
+                              {s.username}
+                            </td>
+                            <td className="px-5 py-2.5">
+                              <Badge tone={s.disabled ? 'wrong' : 'correct'}>
+                                {s.disabled ? '已停用' : '正常'}
+                              </Badge>
+                            </td>
+                            <td className="px-5 py-2.5 font-mono-data text-[var(--ink-muted)]">
+                              {formatDateTime(s.createdAt)}
+                            </td>
+                            <td className="px-5 py-2.5 text-right">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`移出班级 ${s.username}`}
+                                className="text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                                onClick={() => {
+                                  setRemoveStudentError(null);
+                                  setRemovingStudent(s);
+                                }}
+                              >
+                                <UserMinus className="h-3.5 w-3.5" />
+                                移出班级
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            )}
           </div>
         )}
       </div>
@@ -527,6 +744,29 @@ export function ClassesPage() {
           )}
         </form>
       </ModalDialog>
+
+      {/* 移出班级确认弹窗 */}
+      <ConfirmDialog
+        open={Boolean(removingStudent)}
+        onOpenChange={(open) => {
+          if (!open && (removeStudentMutation.isPending || removeStudentLock.locked)) return;
+          if (!open) {
+            setRemovingStudent(null);
+            setRemoveStudentError(null);
+          }
+        }}
+        title={removingStudent ? `确认将「${removingStudent.username}」移出班级？` : '确认移出班级'}
+        description={`移出后该学生将不再属于「${activeClass?.name ?? ''}」，历史已交作业与错题记录仍会保留；学生后续可凭 6 位班级码重新加入。`}
+        confirmLabel="确认移出"
+        tone="danger"
+        loading={removeStudentMutation.isPending || removeStudentLock.locked}
+        error={removeStudentError}
+        onConfirm={() => {
+          if (!removingStudent || removeStudentLock.lockedRef.current) return;
+          setRemoveStudentError(null);
+          removeStudentLock.trigger(() => removeStudentMutation.mutate(removingStudent));
+        }}
+      />
     </div>
   );
 }
