@@ -26,6 +26,7 @@ import {
   DEFAULT_GRADE_PROMPT_ID,
   DEFAULT_EXTRACT_PROMPT_ID,
   AGENT_FINAL_DIRECTIVES,
+  SUBQUESTION_STEM_RULE,
   finalizeAgentSystemPrompt,
   getBuiltinPromptTemplate,
   isBuiltinPromptId,
@@ -3132,4 +3133,61 @@ it('Issue #3: safely retries only provably pre-connect handshake/DNS/refused err
   expect(sanitized.message.length).toBeGreaterThan(160);
   expect(sanitized.message).not.toContain('sk-secret-998877');
   expect(sanitized.message).not.toContain('abc12345');
+});
+
+it('embeds SUBQUESTION_STEM_RULE in the system contract layer of grading, extract, and solve-anchor prompts', () => {
+  expect(SUBQUESTION_STEM_RULE).toContain('小问题干必须能独立阅读');
+  expect(SUBQUESTION_STEM_RULE).toContain('19(1)、19(2)');
+  expect(SUBQUESTION_STEM_RULE).toContain('共有题干和全部共有条件');
+  expect(SUBQUESTION_STEM_RULE).toContain('所依赖的前问原文');
+  expect(SUBQUESTION_STEM_RULE).toContain('不可混入学生作答、标准答案、解析或无法辨认的条件');
+
+  const cases = [
+    {
+      name: 'composeGradingPrompt (default)',
+      prompt: composeGradingPrompt(),
+      contractHeader: '【系统安全与输出契约】',
+      templateHeader: '【评分口径模板】',
+    },
+    {
+      name: 'composeGradingPrompt (custom template)',
+      prompt: composeGradingPrompt({ templateBody: '自定义批改口径', only: '19(2)' }),
+      contractHeader: '【系统安全与输出契约】',
+      templateHeader: '【评分口径模板】',
+    },
+    {
+      name: 'composeExtractPrompt (default)',
+      prompt: composeExtractPrompt(),
+      contractHeader: '【系统安全与输出契约】',
+      templateHeader: '【提取口径模板】',
+    },
+    {
+      name: 'composeExtractPrompt (custom template)',
+      prompt: composeExtractPrompt({ templateBody: '自定义提取口径' }),
+      contractHeader: '【系统安全与输出契约】',
+      templateHeader: '【提取口径模板】',
+    },
+    {
+      name: 'composeSolveAnchorPrompt (default)',
+      prompt: composeSolveAnchorPrompt(),
+      contractHeader: '【系统安全与独立定锚契约】',
+      templateHeader: '【采分与严谨度参考口径】',
+    },
+    {
+      name: 'composeSolveAnchorPrompt (custom template)',
+      prompt: composeSolveAnchorPrompt({ templateBody: '自定义定锚口径', instructions: '补充要求' }),
+      contractHeader: '【系统安全与独立定锚契约】',
+      templateHeader: '【采分与严谨度参考口径】',
+    },
+  ];
+
+  for (const { name, prompt, contractHeader, templateHeader } of cases) {
+    expect(prompt, name).toContain(SUBQUESTION_STEM_RULE);
+    const contractIdx = prompt.indexOf(contractHeader);
+    const ruleIdx = prompt.indexOf(SUBQUESTION_STEM_RULE);
+    const templateIdx = prompt.indexOf(templateHeader);
+    expect(contractIdx, `${name} contract header`).toBeGreaterThanOrEqual(0);
+    expect(ruleIdx, `${name} rule position`).toBeGreaterThan(contractIdx);
+    expect(ruleIdx, `${name} rule before template`).toBeLessThan(templateIdx);
+  }
 });
