@@ -18,6 +18,7 @@ interface WorkbenchState {
 
   setupBannerDismissed: boolean;
   dismissSetupBanner: () => void;
+  resetSessionTransientUi: () => void;
 
   canvasTool: CanvasTool;
   setCanvasTool: (t: CanvasTool) => void;
@@ -45,6 +46,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
 
   setupBannerDismissed: false,
   dismissSetupBanner: () => set({ setupBannerDismissed: true }),
+  resetSessionTransientUi: () =>
+    set({
+      commandPaletteOpen: false,
+      shortcutsHelpOpen: false,
+      setupBannerDismissed: false,
+    }),
 
   canvasTool: 'select',
   setCanvasTool: (canvasTool) => set({ canvasTool }),

@@ -14,7 +14,8 @@ import {
   Search,
   Keyboard,
 } from 'lucide-react';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, clearUndoTokens } from '@/lib/api';
+import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn, Badge } from '@/components/ui/primitives';
 import { IconButton } from '@/components/ui/icon-button';
@@ -73,18 +74,22 @@ export function AppShell() {
   const animateSidebar = previousAutoCollapsed.current === autoCollapsed;
   const effectiveCollapsed = autoCollapsed || sidebarCollapsed;
 
+  const clearSessionUi = () => {
+    clearUndoTokens();
+    useWorkbenchStore.getState().resetSessionTransientUi();
+  };
+
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
-      queryClient.setQueryData(['me'], null);
-      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      resetQueryClientForSession(queryClient, null, clearSessionUi);
       push('已退出登录', 'info');
       navigate('/login', { replace: true });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 401) {
-        queryClient.setQueryData(['me'], null);
-        queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+        resetQueryClientForSession(queryClient, null, clearSessionUi);
+        announceSessionChange();
         navigate('/login', { replace: true });
         return;
       }

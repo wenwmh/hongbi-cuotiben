@@ -1,3 +1,10 @@
+import {
+  announceSessionChange,
+  bumpSessionEpoch,
+  getSessionAbortSignal,
+  getSessionEpoch,
+  StaleSessionError,
+} from './sessionChanges';
 import type {
   Batch,
   BatchAiSummary,
@@ -210,10 +217,38 @@ export async function requestJson<T>(
   init: RequestInit & {
     skipUnauthorizedRedirect?: boolean;
     isAuthAttempt?: boolean;
+    ignoreSessionEpoch?: boolean;
     onResponse?: (res: Response) => void;
   } = {},
 ): Promise<T> {
-  const { skipUnauthorizedRedirect, isAuthAttempt = false, onResponse, headers, ...rest } = init;
+  const {
+    skipUnauthorizedRedirect,
+    isAuthAttempt = false,
+    ignoreSessionEpoch = false,
+    onResponse,
+    headers,
+    signal,
+    ...rest
+  } = init;
+  const startedEpoch = getSessionEpoch();
+  const sessionSignal = ignoreSessionEpoch ? undefined : getSessionAbortSignal();
+  let effectiveSignal: AbortSignal | undefined = signal ?? sessionSignal;
+  let cleanupCombined: (() => void) | undefined;
+  if (signal && sessionSignal && signal !== sessionSignal) {
+    const combined = new AbortController();
+    const abortCombined = () => combined.abort();
+    if (signal.aborted || sessionSignal.aborted) {
+      combined.abort();
+    } else {
+      signal.addEventListener('abort', abortCombined, { once: true });
+      sessionSignal.addEventListener('abort', abortCombined, { once: true });
+      cleanupCombined = () => {
+        signal.removeEventListener('abort', abortCombined);
+        sessionSignal.removeEventListener('abort', abortCombined);
+      };
+    }
+    effectiveSignal = combined.signal;
+  }
   const mergedHeaders = new Headers(headers);
   if (rest.body !== undefined && !mergedHeaders.has('Content-Type')) {
     mergedHeaders.set('Content-Type', 'application/json');
@@ -224,10 +259,23 @@ export async function requestJson<T>(
     response = await fetch('/api/v2' + path, {
       credentials: 'include',
       headers: mergedHeaders,
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
       ...rest,
     });
-  } catch {
+  } catch (err) {
+    if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+      throw new StaleSessionError();
+    }
+    if (signal?.aborted) {
+      throw err instanceof Error ? err : new ApiError(0, '请求已取消', isAuthAttempt);
+    }
     throw new ApiError(0, '无法连接到服务器，请确认后端服务已启动', isAuthAttempt);
+  } finally {
+    cleanupCombined?.();
+  }
+
+  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+    throw new StaleSessionError();
   }
 
   onResponse?.(response);
@@ -242,6 +290,10 @@ export async function requestJson<T>(
     } catch {
       payload = null;
     }
+  }
+
+  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+    throw new StaleSessionError();
   }
 
   if (!response.ok) {
@@ -294,27 +346,49 @@ export async function downloadEndpoint(path: string, fallbackName: string): Prom
 
 const lastUndoTokens = new Map<string, string>();
 
+export function clearUndoTokens(): void {
+  lastUndoTokens.clear();
+}
+
 export const api = {
-  health: () => requestJson<{ ok: boolean }>('/health', { skipUnauthorizedRedirect: true }),
+  health: () => requestJson<{ ok: boolean }>('/health', { skipUnauthorizedRedirect: true, ignoreSessionEpoch: true }),
 
   // Auth & Profile
   me: () => requestJson<User>('/me', { skipUnauthorizedRedirect: true }),
-  login: (body: { username: string; password: string }) =>
-    requestJson<User>('/auth/login', {
+  login: async (body: { username: string; password: string }) => {
+    const user = await requestJson<User>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
       skipUnauthorizedRedirect: true,
       isAuthAttempt: true,
-    }),
-  logout: () => requestJson<void>('/auth/logout', { method: 'POST', skipUnauthorizedRedirect: true }),
+      ignoreSessionEpoch: true,
+    });
+    clearUndoTokens();
+    bumpSessionEpoch();
+    announceSessionChange();
+    return user;
+  },
+  logout: async () => {
+    await requestJson<void>('/auth/logout', {
+      method: 'POST',
+      skipUnauthorizedRedirect: true,
+      ignoreSessionEpoch: true,
+    });
+    clearUndoTokens();
+    bumpSessionEpoch();
+    announceSessionChange();
+  },
   updatePrefs: (body: PrefsPatchInput) =>
     requestJson<User>('/me/prefs', { method: 'PATCH', body: JSON.stringify(body) }),
-  updatePassword: (body: { oldPassword: string; newPassword: string }) =>
-    requestJson<{ ok: boolean }>('/me/password', {
+  updatePassword: async (body: { oldPassword: string; newPassword: string }) => {
+    const res = await requestJson<{ ok: boolean }>('/me/password', {
       method: 'PATCH',
       body: JSON.stringify(body),
       isAuthAttempt: true,
-    }),
+    });
+    announceSessionChange();
+    return res;
+  },
 
   // Utility tools (AI page sorting & Word .docx extraction)
   sortPages: (pages: Array<{ index: number; name: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string }>) =>

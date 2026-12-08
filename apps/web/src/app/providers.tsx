@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
-import { ApiError, setUnauthorizedHandler } from '@/lib/api';
+import { ApiError, clearUndoTokens, setUnauthorizedHandler } from '@/lib/api';
+import { resetQueryClientForSession, StaleSessionError, watchSessionChanges } from '@/lib/sessionChanges';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { ToastProvider, useToast } from '@/components/ui/primitives';
 import { TooltipProvider } from '@/components/ui/controls';
 
@@ -11,13 +13,25 @@ export { useToast };
 let globalToastPush: ((message: string, tone?: 'info' | 'success' | 'error') => void) | null = null;
 let lastAuthNoticeAt = 0;
 
+function clearTransientSessionState() {
+  clearUndoTokens();
+  useWorkbenchStore.getState().resetSessionTransientUi();
+}
+
 function handleUnauthorized(queryClient: QueryClient, isMeQuery: boolean) {
+  if (isMeQuery) {
+    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+    return;
+  }
   const hadSession = Boolean(queryClient.getQueryData(['me']));
-  queryClient.setQueryData(['me'], null);
-  queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
-  if ((hadSession || !isMeQuery) && Date.now() - lastAuthNoticeAt > 3000) {
-    lastAuthNoticeAt = Date.now();
-    globalToastPush?.('登录已失效，请重新登录', 'error');
+  if (queryClient.getQueryData(['me']) !== null) {
+    resetQueryClientForSession(queryClient, null, clearTransientSessionState);
+  }
+  if (hadSession || !isMeQuery) {
+    if (Date.now() - lastAuthNoticeAt > 3000) {
+      lastAuthNoticeAt = Date.now();
+      globalToastPush?.('登录已失效，请重新登录', 'error');
+    }
   }
 }
 
@@ -41,6 +55,7 @@ export function createAppQueryClient() {
     defaultOptions: {
       queries: {
         retry: (failureCount, err) => {
+          if (err instanceof StaleSessionError) return false;
           if (err instanceof ApiError && err.status < 500) return false;
           return failureCount < 1;
         },
@@ -55,6 +70,7 @@ export function createAppQueryClient() {
 function AuthBridge({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
   const { push } = useToast();
   globalToastPush = push;
+  useEffect(() => watchSessionChanges(), []);
   useEffect(() => {
     setUnauthorizedHandler(() => handleUnauthorized(queryClient, false));
     return () => setUnauthorizedHandler(null);
