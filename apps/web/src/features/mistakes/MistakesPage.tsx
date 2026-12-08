@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { api, type SearchMode } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
-import { MathText } from '@/components/MathText';
+import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import {
   Badge,
@@ -1277,7 +1277,9 @@ export function MistakesPage() {
                           {m.favorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />}
                         </span>
                       </span>
-                      <span className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">{m.stemLatex}</span>
+                      <span className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-muted)]">
+                        {formatMathSummaryText(m.stemLatex)}
+                      </span>
                       {sourceLabel && (
                         <span
                           className="mt-1 block truncate text-[10px] text-[var(--ink-secondary)]"
