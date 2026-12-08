@@ -20,6 +20,7 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
   Field,
   Input,
@@ -133,7 +134,7 @@ function PromptComposedPreviewBlock({
           )}
         </div>
       ) : (
-        <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono-data text-[11px] leading-relaxed text-[var(--ink-primary)]">
+        <pre className="whitespace-pre-wrap rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono-data text-[11px] leading-relaxed text-[var(--ink-primary)]">
           {preview.prompt}
         </pre>
       )}
@@ -168,6 +169,12 @@ export function PromptTemplatesSection({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewTick, setPreviewTick] = useState(0);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [editorFieldErrors, setEditorFieldErrors] = useState<
+    Partial<Record<'name' | 'description' | 'body', string>>
+  >({});
+  const [editorFormError, setEditorFormError] = useState<string>();
+  const [saveLocked, setSaveLocked] = useState(false);
+  const saveTemplatePendingRef = useRef(false);
   const editorSessionRef = useRef(0);
   const editorTriggerRef = useRef<HTMLElement | null>(null);
 
@@ -278,10 +285,26 @@ export function PromptTemplatesSection({
     void queryClient.invalidateQueries({ queryKey: ['prompt-templates'] });
   };
 
+  const resetEditorErrors = () => {
+    setEditorFieldErrors({});
+    setEditorFormError(undefined);
+  };
+
+  const clearEditorFieldError = (field: 'name' | 'description' | 'body') => {
+    setEditorFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const openCreateModal = (triggerEl?: HTMLElement | null) => {
+    if (saveTemplatePendingRef.current) return;
     editorSessionRef.current += 1;
     editorTriggerRef.current = captureTriggerElement(triggerEl);
     setDiscardConfirmOpen(false);
+    resetEditorErrors();
     setEditingTemplate(null);
     setFormScope(activeScope);
     setFormName('');
@@ -294,9 +317,11 @@ export function PromptTemplatesSection({
   };
 
   const openEditModal = (t: PromptTemplateView, triggerEl?: HTMLElement | null) => {
+    if (saveTemplatePendingRef.current) return;
     editorSessionRef.current += 1;
     editorTriggerRef.current = captureTriggerElement(triggerEl);
     setDiscardConfirmOpen(false);
+    resetEditorErrors();
     setEditingTemplate(t);
     setFormScope(t.scope);
     setFormName(t.name);
@@ -309,8 +334,10 @@ export function PromptTemplatesSection({
   };
 
   const closeEditorImmediate = () => {
+    if (saveTemplatePendingRef.current) return;
     editorSessionRef.current += 1;
     setDiscardConfirmOpen(false);
+    resetEditorErrors();
     setEditorOpen(false);
   };
 
@@ -343,15 +370,26 @@ export function PromptTemplatesSection({
       setActiveScope(saved.scope);
       if (editorSessionRef.current === vars.sessionId) {
         setDiscardConfirmOpen(false);
+        resetEditorErrors();
         setEditorOpen(false);
       }
       push(vars.editing ? `已更新模板「${saved.name}」` : `已新建模板「${saved.name}」`, 'success');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err, vars) => {
+      if (editorSessionRef.current === vars.sessionId) {
+        setEditorFormError((err as Error).message);
+      }
+    },
+    onSettled: () => {
+      saveTemplatePendingRef.current = false;
+      setSaveLocked(false);
+    },
   });
 
+  const isEditorSaving = saveLocked || saveMutation.isPending;
+
   const requestCloseEditor = () => {
-    if (saveMutation.isPending) return;
+    if (saveTemplatePendingRef.current || isEditorSaving) return;
     if (isEditorDirty) {
       setDiscardConfirmOpen(true);
       return;
@@ -653,7 +691,7 @@ export function PromptTemplatesSection({
       {/* 新建 / 编辑自定义模板弹窗 */}
       <ModalDialog
         open={editorOpen}
-        preventClose={saveMutation.isPending}
+        preventClose={isEditorSaving}
         onOpenChange={(open) => {
           if (!open) requestCloseEditor();
           else setEditorOpen(true);
@@ -669,27 +707,82 @@ export function PromptTemplatesSection({
         title={editingTemplate ? `编辑模板 · ${editingTemplate.name}` : '新建自定义 Prompt 模板'}
         description="使用纯中文撰写评分或提取口径，不设 {{var}} 占位符语法；系统安全红线与输出格式契约由代码层固定拼接，无法被覆盖。"
         widthClass="max-w-3xl"
+        footer={
+          <DialogActionBar error={editorFormError}>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={isEditorSaving}
+              onClick={requestCloseEditor}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="prompt-template-editor-form"
+              variant="primary"
+              loading={isEditorSaving}
+            >
+              {editingTemplate ? '保存模板' : '创建模板'}
+            </Button>
+          </DialogActionBar>
+        }
       >
         <form
+          id="prompt-template-editor-form"
           onSubmit={(e) => {
             e.preventDefault();
-            saveMutation.mutate({
-              sessionId: editorSessionRef.current,
-              editing: editingTemplate,
-              scope: formScope,
-              name: formName,
-              description: formDescription,
-              body: formBody,
-            });
+            if (saveTemplatePendingRef.current) return;
+            const trimmedName = formName.trim();
+            const trimmedDesc = formDescription.trim();
+            const trimmedBody = formBody.trim();
+            const errors: Partial<Record<'name' | 'description' | 'body', string>> = {};
+            if (!trimmedName) errors.name = '请填写模板名称';
+            else if (trimmedName.length > 200) errors.name = '模板名称不能超过 200 字';
+            if (trimmedDesc.length > 1000) errors.description = '模板简介不能超过 1000 字';
+            if (!trimmedBody) errors.body = '请填写纯中文口径正文';
+            else if (trimmedBody.length > 16000) errors.body = '纯中文口径正文不能超过 16000 字';
+            setEditorFieldErrors(errors);
+            setEditorFormError(undefined);
+            const firstInvalid = (['name', 'description', 'body'] as const).find((k) => errors[k]);
+            if (firstInvalid) {
+              const ids = {
+                name: 'prompt-template-name',
+                description: 'prompt-template-description',
+                body: 'prompt-template-body',
+              } as const;
+              window.setTimeout(() => document.getElementById(ids[firstInvalid])?.focus(), 0);
+              return;
+            }
+            saveTemplatePendingRef.current = true;
+            setSaveLocked(true);
+            setDiscardConfirmOpen(false);
+            try {
+              saveMutation.mutate({
+                sessionId: editorSessionRef.current,
+                editing: editingTemplate,
+                scope: formScope,
+                name: formName,
+                description: formDescription,
+                body: formBody,
+              });
+            } catch (err) {
+              saveTemplatePendingRef.current = false;
+              setSaveLocked(false);
+              throw err;
+            }
           }}
           className="space-y-3.5"
         >
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div className="md:col-span-2">
-              <Field label="模板名称" required>
+              <Field id="prompt-template-name" label="模板名称" required error={editorFieldErrors.name}>
                 <Input
                   value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
+                  onChange={(e) => {
+                    setFormName(e.target.value);
+                    clearEditorFieldError('name');
+                  }}
                   placeholder="例如：八年级几何严格证明版"
                   autoFocus
                 />
@@ -709,23 +802,35 @@ export function PromptTemplatesSection({
             </Field>
           </div>
 
-          <Field label="模板简介（可选）">
+          <Field
+            id="prompt-template-description"
+            label="模板简介（可选）"
+            error={editorFieldErrors.description}
+          >
             <Input
               value={formDescription}
-              onChange={(e) => setFormDescription(e.target.value)}
+              onChange={(e) => {
+                setFormDescription(e.target.value);
+                clearEditorFieldError('description');
+              }}
               placeholder="简短说明适用年级、题型或严宽尺度，方便建批时辨认"
             />
           </Field>
 
           <Field
+            id="prompt-template-body"
             label="纯中文口径正文"
             required
+            error={editorFieldErrors.body}
             hint="直接写清楚评分尺度、扣分规则、评语风格或提取细节即可（1–16000 字），无需任何占位符语法。"
           >
             <Textarea
               rows={7}
               value={formBody}
-              onChange={(e) => setFormBody(e.target.value)}
+              onChange={(e) => {
+                setFormBody(e.target.value);
+                clearEditorFieldError('body');
+              }}
               placeholder={
                 formScope === 'grade'
                   ? '例如：请按初二几何证明标准严格批改：\n1. 每一步辅助线与定理引用须交代清楚，跳步扣 1 分；\n2. 结论正确但中间符号笔误最多给一半分；\n3. 评语用两句话指出错在哪一步及如何订正。'
@@ -772,20 +877,6 @@ export function PromptTemplatesSection({
                 )}
               </div>
             )}
-          </div>
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={saveMutation.isPending}
-              onClick={requestCloseEditor}
-            >
-              取消
-            </Button>
-            <Button type="submit" variant="primary" loading={saveMutation.isPending}>
-              {editingTemplate ? '保存模板' : '创建模板'}
-            </Button>
           </div>
         </form>
       </ModalDialog>

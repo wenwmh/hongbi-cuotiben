@@ -1061,4 +1061,115 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       screen.getByText(/自定义模板列表加载失败，已保留当前默认配置占位/),
     ).toBeInTheDocument();
   });
+
+  it('回归 10：自定义模板长表单固定底部操作栏、行内无障碍报错与首个错误聚焦、单层滚动、同帧双提交锁、pending 防误关、500 重试及再打开清理', async () => {
+    mockApi.previewPromptTemplate.mockResolvedValue({
+      resolvedName: '未分隔回退预览',
+      prompt: '纯文本长提示词回退预览内容\n'.repeat(20),
+    });
+
+    let rejectFirstSave!: (err: unknown) => void;
+    mockApi.createPromptTemplate
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirstSave = reject;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...CUSTOM_GRADE,
+        id: 'created-retry-ok',
+        name: '高二解析几何严判版',
+        description: '圆锥曲线过程分',
+        body: '联立判别式与韦达定理分步给分。',
+      });
+
+    renderAt('/settings');
+    expect(await screen.findByText('Prompt 模板库')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
+    const dialog = await screen.findByRole('dialog');
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]') as HTMLElement;
+    expect(footer).not.toBeNull();
+    expect(within(footer).getByRole('button', { name: '取消' })).toBeInTheDocument();
+    expect(within(footer).getByRole('button', { name: '创建模板' })).toBeInTheDocument();
+
+    // 1. 空提交：名称与正文均显示行内错误、绑定 aria-invalid / aria-describedby，并自动聚焦首个错误字段（名称）
+    const nameInput = within(dialog).getByLabelText(/模板名称/) as HTMLInputElement;
+    const descInput = within(dialog).getByLabelText(/模板简介/) as HTMLInputElement;
+    const bodyInput = within(dialog).getByLabelText(/纯中文口径正文/) as HTMLTextAreaElement;
+
+    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    expect(await within(dialog).findByText('请填写模板名称')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写纯中文口径正文')).toBeInTheDocument();
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput).toHaveAttribute('aria-describedby', 'prompt-template-name-desc');
+    expect(bodyInput).toHaveAttribute('aria-invalid', 'true');
+    expect(bodyInput).toHaveAttribute('aria-describedby', 'prompt-template-body-desc');
+    await waitFor(() => expect(document.activeElement).toBe(nameInput));
+    expect(mockApi.createPromptTemplate).not.toHaveBeenCalled();
+
+    // 输入名称后立即清除名称错误；再次提交应聚焦剩余错误的口径正文字段，同时验证超长简介拦截
+    fireEvent.change(nameInput, { target: { value: '高二解析几何严判版' } });
+    expect(within(dialog).queryByText('请填写模板名称')).toBeNull();
+    expect(nameInput).not.toHaveAttribute('aria-invalid');
+
+    fireEvent.change(descInput, { target: { value: '简'.repeat(1001) } });
+    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    expect(await within(dialog).findByText('模板简介不能超过 1000 字')).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).toBe(descInput));
+
+    fireEvent.change(descInput, { target: { value: '圆锥曲线过程分' } });
+    expect(within(dialog).queryByText('模板简介不能超过 1000 字')).toBeNull();
+    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    await waitFor(() => expect(document.activeElement).toBe(bodyInput));
+
+    // 2. IME 输入与全局快捷键隔离：弹窗内合成态或按 ? / Ctrl+K 不得打开快捷键帮助或叠开命令面板
+    fireEvent.keyDown(bodyInput, { key: '?', isComposing: true });
+    fireEvent.keyDown(bodyInput, { key: '?' });
+    fireEvent.keyDown(bodyInput, { key: 'k', ctrlKey: true });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.queryByText('工作台快捷键速查')).toBeNull();
+
+    // 3. 填入正文并展开回退预览：确认弹窗内部只有 ModalDialog 主体这一层 overflow-y-auto，无嵌套内层滚动框
+    fireEvent.change(bodyInput, { target: { value: '联立判别式与韦达定理分步给分。' } });
+    expect(within(dialog).queryByText('请填写纯中文口径正文')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
+    expect(await within(dialog).findByText(/纯文本长提示词回退预览内容/)).toBeInTheDocument();
+    expect(dialog.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
+
+    // 4. 同帧连续两次 submit + 同帧 Escape：同步 ref 锁必须拦截第二次提交与未重绘前的 Esc 误触，且 pending 期间隐藏右上角关闭按钮、禁用取消
+    const form = dialog.querySelector('form#prompt-template-editor-form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(mockApi.createPromptTemplate).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(within(footer).getByRole('button', { name: '取消' })).toBeDisabled();
+      expect(within(footer).getByRole('button', { name: '创建模板' })).toBeDisabled();
+    });
+    expect(within(dialog).queryByRole('button', { name: '关闭' })).toBeNull();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // 5. 服务端 500 失败：错误固定显示在底部 DialogActionBar 内，草稿完整保留，且解锁后可直接重试成功
+    rejectFirstSave(new Error('模板存储服务繁忙（HTTP 500）'));
+    expect(await within(footer).findByRole('alert')).toHaveTextContent('模板存储服务繁忙（HTTP 500）');
+    expect(nameInput.value).toBe('高二解析几何严判版');
+    expect(descInput.value).toBe('圆锥曲线过程分');
+    expect(bodyInput.value).toBe('联立判别式与韦达定理分步给分。');
+
+    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    await waitFor(() => expect(mockApi.createPromptTemplate).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 6. 再次打开编辑/新建弹窗：先前残留的表单错误与字段错误均已清空
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    const editDialog = await screen.findByRole('dialog');
+    expect(within(editDialog).queryByRole('alert')).toBeNull();
+    fireEvent.keyDown(editDialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
 });
