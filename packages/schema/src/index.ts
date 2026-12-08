@@ -919,6 +919,7 @@ export const studentCorrectionInput = z
 export const studentMistakePatch = z
   .strictObject({
     favorite: z.boolean().optional(),
+    mastered: z.boolean().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, '请提供至少一项需要修改的字段');
 export const studentClassView = z.object({

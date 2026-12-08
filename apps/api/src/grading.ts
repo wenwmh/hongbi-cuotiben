@@ -1099,7 +1099,17 @@ export function gradingRoutes(ctx: Context) {
         '该答卷正在用于生成批次共享标准，请等待完成',
       );
       const linkedAs = (await tx.list('assignmentSubmissions', { submissionId: liveSub.id }))[0];
-      const preservedKeys = new Set((linkedAs?.files ?? []).map((f) => f.key));
+      const lockedAs = linkedAs ? await tx.lock('assignmentSubmissions', linkedAs.id) : undefined;
+      const preservedKeys = new Set((lockedAs?.files ?? []).map((f) => f.key));
+      if (lockedAs) {
+        await tx.put('assignmentSubmissions', {
+          ...lockedAs,
+          submissionId: null,
+          state: 'submitted',
+          returnedAt: null,
+          updatedAt: now(),
+        });
+      }
       await tx.remove('submissions', liveSub.id);
       return { liveSub, preservedKeys };
     });

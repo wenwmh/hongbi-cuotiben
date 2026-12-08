@@ -637,6 +637,10 @@ export function assignmentRoutes(ctx: Context) {
             skipped.push({ studentId, reason: '该答卷尚未送批，无法发还' });
             continue;
           }
+          if (liveAs.state !== 'graded' && liveAs.state !== 'returned') {
+            skipped.push({ studentId, reason: '该答卷当前版本尚未完成批改，请先送批' });
+            continue;
+          }
           const liveSub = await tx.lock('submissions', liveAs.submissionId);
           if (!liveSub || liveSub.status !== 'done') {
             skipped.push({ studentId, reason: '该答卷尚未完成批改，暂不可发还' });

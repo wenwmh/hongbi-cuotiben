@@ -321,9 +321,7 @@ export function studentRoutes(ctx: Context) {
       const state: AssignmentRosterState = as ? as.state : 'not_submitted';
       const canSubmit =
         asgn.status === 'open' &&
-        state !== 'grading' &&
-        state !== 'returned' &&
-        (state === 'not_submitted' || asgn.allowResubmit);
+        (state === 'not_submitted' || (state === 'submitted' && asgn.allowResubmit));
 
       let feedback: StudentAssignmentDetailView['feedback'] = null;
       if (as && as.state === 'returned' && as.submissionId) {
@@ -428,6 +426,7 @@ export function studentRoutes(ctx: Context) {
       )[0];
       if (existingPre) {
         requireState(existingPre.state !== 'grading', '老师正在批改你的答卷，暂不可改交');
+        requireState(existingPre.state !== 'graded', '你的答卷已完成批改等待发还，暂不可改交');
         requireState(existingPre.state !== 'returned', '该作业已发还，无法再修改提交');
         requireState(asgn.allowResubmit, '该作业不允许重复提交');
       }
@@ -453,6 +452,7 @@ export function studentRoutes(ctx: Context) {
           const liveAs = foundAs ? await tx.lock('assignmentSubmissions', foundAs.id) : undefined;
           if (liveAs) {
             requireState(liveAs.state !== 'grading', '老师正在批改你的答卷，暂不可改交');
+            requireState(liveAs.state !== 'graded', '你的答卷已完成批改等待发还，暂不可改交');
             requireState(liveAs.state !== 'returned', '该作业已发还，无法再修改提交');
             requireState(liveAsgn.allowResubmit, '该作业不允许重复提交');
           }
@@ -621,6 +621,7 @@ export function studentRoutes(ctx: Context) {
         return tx.put('mistakes', {
           ...m,
           ...(req.body.favorite !== undefined ? { favorite: req.body.favorite } : {}),
+          ...(req.body.mastered !== undefined ? { mastered: req.body.mastered } : {}),
           updatedAt: now(),
         });
       });

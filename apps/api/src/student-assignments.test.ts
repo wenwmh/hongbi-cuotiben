@@ -913,3 +913,83 @@ it('supports retrying failed assignment grading without creating duplicate submi
   ).toBe(409);
   expect((await stuLate.req('GET', `/student/assignments/${asgn.id}`)).json().canSubmit).toBe(false);
 });
+
+it('blocks student resubmit while graded, guards /return state, resets assignmentSubmission on submission delete, and toggles student mistake mastered', async () => {
+  const { teacherReq, registerStudent, db, storage, jobs, wf } = f;
+
+  const cls = (await teacherReq('POST', '/classes', { name: '状态机回归班' })).json();
+  const stu = await registerStudent('stu_audit', cls.code);
+  const stuId = stu.res.json().user.id;
+
+  const asgn = (
+    await teacherReq('POST', '/assignments', {
+      classId: cls.id,
+      title: '状态机回归作业',
+      allowResubmit: true,
+    })
+  ).json();
+
+  // Student submits, teacher grades, worker completes -> state becomes 'graded'
+  expect((await stu.req('POST', `/student/assignments/${asgn.id}/submit`, { files: [pngUpload('v1.png')] })).statusCode).toBe(201);
+  expect((await teacherReq('POST', `/assignments/${asgn.id}/grade`, { studentIds: [stuId] })).statusCode).toBe(200);
+  await wf.run(jobs[0]);
+
+  const [gradedAs] = await db.list('assignmentSubmissions', { assignmentId: asgn.id, studentId: stuId });
+  expect(gradedAs.state).toBe('graded');
+  const subId = gradedAs.submissionId!;
+  const fileKey = gradedAs.files[0].key;
+  expect(storage.has(fileKey)).toBe(true);
+
+  // While state === 'graded': canSubmit MUST be false and POST /submit MUST reject with 409
+  const detailWhileGraded = (await stu.req('GET', `/student/assignments/${asgn.id}`)).json();
+  expect(detailWhileGraded.canSubmit).toBe(false);
+  const overwriteRes = await stu.req('POST', `/student/assignments/${asgn.id}/submit`, {
+    files: [jpegUpload('v2-overwrite.jpg')],
+  });
+  expect(overwriteRes.statusCode).toBe(409);
+  expect(overwriteRes.json().error).toBe('你的答卷已完成批改等待发还，暂不可改交');
+  // Original file and revision remain intact
+  const [stillGradedAs] = await db.list('assignmentSubmissions', { assignmentId: asgn.id, studentId: stuId });
+  expect(stillGradedAs.revision).toBe(1);
+  expect(stillGradedAs.state).toBe('graded');
+  expect(stillGradedAs.files[0].key).toBe(fileKey);
+
+  // Defense-in-depth on /return: even if an assignmentSubmission row were in 'submitted' with a 'done' submissionId, /return must skip it
+  await db.put('assignmentSubmissions', { ...stillGradedAs, state: 'submitted' });
+  const returnSubmitted = await teacherReq('POST', `/assignments/${asgn.id}/return`, { studentIds: [stuId] });
+  expect(returnSubmitted.statusCode).toBe(200);
+  expect(returnSubmitted.json().returnedIds).toEqual([]);
+  expect(returnSubmitted.json().skipped).toEqual([
+    { studentId: stuId, reason: '该答卷当前版本尚未完成批改，请先送批' },
+  ]);
+
+  // Restore to 'graded', return to student, and verify student can toggle mastered on own mistake
+  await db.put('assignmentSubmissions', { ...stillGradedAs, state: 'graded' });
+  const retOk = await teacherReq('POST', `/assignments/${asgn.id}/return`, { studentIds: [stuId] });
+  expect(retOk.statusCode).toBe(200);
+  expect(retOk.json().returnedIds).toEqual([stuId]);
+
+  const [stuMistake] = (await stu.req('GET', '/student/mistakes')).json();
+  expect(stuMistake.mastered).toBe(false);
+  const masteredOn = await stu.req('PATCH', `/student/mistakes/${stuMistake.id}`, { mastered: true });
+  expect(masteredOn.statusCode).toBe(200);
+  expect(masteredOn.json().mastered).toBe(true);
+  expect((await stu.req('GET', `/student/mistakes/${stuMistake.id}`)).json().mastered).toBe(true);
+  const masteredOff = await stu.req('PATCH', `/student/mistakes/${stuMistake.id}`, { mastered: false });
+  expect(masteredOff.statusCode).toBe(200);
+  expect(masteredOff.json().mastered).toBe(false);
+
+  // Teacher deletes linked submission via DELETE /submissions/:id -> assignmentSubmission resets cleanly to 'submitted' with submissionId=null and returnedAt=null, preserving student files
+  const delSub = await teacherReq('DELETE', `/submissions/${subId}`);
+  expect(delSub.statusCode).toBe(204);
+  const resetAs = await db.get('assignmentSubmissions', gradedAs.id);
+  expect(resetAs).toMatchObject({
+    submissionId: null,
+    state: 'submitted',
+    returnedAt: null,
+  });
+  expect(storage.has(fileKey)).toBe(true);
+  expect((await stu.req('GET', `/student/assignments/${asgn.id}/files/0`)).statusCode).toBe(200);
+  // Student can now resubmit again because state is back to 'submitted' and allowResubmit is true
+  expect((await stu.req('GET', `/student/assignments/${asgn.id}`)).json().canSubmit).toBe(true);
+});
