@@ -34,6 +34,7 @@ import {
   Scale,
   ShieldAlert,
   ShieldCheck,
+  Rows3,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
 import {
@@ -55,6 +56,7 @@ import {
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import {
+  hasBlockingShortcutOverlay,
   isEditableShortcutTarget,
   isTextEntryShortcutTarget,
   shouldIgnoreGlobalShortcut,
@@ -112,6 +114,18 @@ function serializeResultFilterParam(value: ResultFilter): string | null {
 
 const REGRADE_SYSTEM_DEFAULT_VALUE = '__system_default__';
 const ERROR_TAG_SELECT_OPTIONS = [{ value: '', label: '未标注' }, ...ERROR_TAG_OPTIONS];
+/** 与后端 UNDO_TTL_MS 对齐，避免前端持有已必然过期的撤销记录 */
+const UNDO_MAX_AGE_MS = 15 * 60_000;
+
+interface PendingUndoAction {
+  id: number;
+  submissionId: string;
+  resultId: string;
+  questionNo: string;
+  token: string;
+  successMessage: string;
+  createdAt: number;
+}
 
 interface SplitPartDraft {
   questionNo: string;
@@ -174,17 +188,23 @@ function defaultSplitParts(item: ResultItem): SplitPartDraft[] {
   ];
 }
 
-/** 题卡：1 键秒改（带 3 秒 Undo）+ 原地拆小问 / 与下题合并 / 删题 / 独立 AI 重批 */
+/** 题卡：1 键秒改（带 6 秒 Toast 撤销与 Ctrl/⌘+Z 撤销）+ 紧凑摘要行 + 原地拆小问 / 与下题合并 / 删题 / 独立 AI 重批 */
 function QuestionResultCard({
   item,
   nextItem,
   selected,
+  compact,
   currentPage,
   regradingPending,
+  undoPendingExternal,
   submissionDone,
   onSelect,
   onJumpPage,
   onAfterReview,
+  onRegisterRestorer,
+  onRegisterUndo,
+  onTriggerUndo,
+  onInvalidateUndo,
   onQuickRegrade,
   onOpenCustomRegrade,
   onOpenCalibrate,
@@ -195,12 +215,18 @@ function QuestionResultCard({
   item: ResultItem;
   nextItem: ResultItem | null;
   selected: boolean;
+  compact: boolean;
   currentPage: number;
   regradingPending: boolean;
+  undoPendingExternal: boolean;
   submissionDone: boolean;
   onSelect: () => void;
   onJumpPage: (page: number) => void;
   onAfterReview: (itemId: string) => void;
+  onRegisterRestorer: (resultId: string, fn: ((restored: QuestionResult) => void) | null) => void;
+  onRegisterUndo: (entry: Omit<PendingUndoAction, 'id' | 'createdAt'>) => PendingUndoAction;
+  onTriggerUndo: (entry: PendingUndoAction) => void;
+  onInvalidateUndo: (resultId?: string) => void;
   onQuickRegrade: (item: ResultItem) => void;
   onOpenCustomRegrade: (item: ResultItem) => void;
   onOpenCalibrate?: (item: ResultItem) => void;
@@ -225,7 +251,6 @@ function QuestionResultCard({
   const [commentDirty, setCommentDirty] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
-  const [undoPending, setUndoPending] = useState(false);
   const [rubricDrafts, setRubricDrafts] = useState<RubricAllocationDraft[] | null>(null);
   const [rubricDraftSourceSig, setRubricDraftSourceSig] = useState<string | null>(null);
   const [rubricDraftBaseUpdatedAt, setRubricDraftBaseUpdatedAt] = useState<string | null>(null);
@@ -331,6 +356,35 @@ function QuestionResultCard({
     if (!commentDirty) setCommentInput(item.comment);
   }, [item.score, item.comment, item.updatedAt, scoreDirty, commentDirty]);
 
+  const applyRestoredResult = useCallback((restored: QuestionResult) => {
+    const restoredSteps = restored.stepScores ?? [];
+    latestServerStepsRef.current = restoredSteps;
+    latestUpdatedAtRef.current = restored.updatedAt;
+    const restoredKeys = buildStepKeys(restoredSteps);
+    const restoredInputs: Record<string, string> = {};
+    restoredSteps.forEach((s, i) => {
+      restoredInputs[restoredKeys[i]] = String(s.score);
+    });
+    prevStepStructureRef.current = JSON.stringify(
+      restoredSteps.map((s, i) => [restoredKeys[i], s.maxScore]),
+    );
+    setScoreDirty(false);
+    setCommentDirty(false);
+    setStepDirty({});
+    setStepConflictNotice(null);
+    setRubricDrafts(null);
+    setRubricDraftSourceSig(null);
+    setRubricDraftBaseUpdatedAt(null);
+    setStepInputs(restoredInputs);
+    setScoreInput(restored.score !== null ? String(restored.score) : '');
+    setCommentInput(restored.comment);
+  }, []);
+
+  useEffect(() => {
+    onRegisterRestorer(item.id, applyRestoredResult);
+    return () => onRegisterRestorer(item.id, null);
+  }, [item.id, applyRestoredResult, onRegisterRestorer]);
+
   const patchMutation = useMutation({
     onMutate: async () => {
       // 取消早于本次提交的在途详情 GET，防止迟到的旧快照回滚最新改动
@@ -379,51 +433,26 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       const resolvedLabel = typeof vars.label === 'function' ? vars.label(updated) : vars.label;
       if (vars.allowUndo && undoToken) {
+        const undoEntry = onRegisterUndo({
+          submissionId: item.submissionId,
+          resultId: item.id,
+          questionNo: item.questionNo,
+          token: undoToken,
+          successMessage: `已撤销第 ${item.questionNo} 题改判并恢复原状态`,
+        });
         push(resolvedLabel || `第 ${item.questionNo} 题已保存`, 'success', {
           action: {
             label: '撤销',
-            onClick: () => {
-              setUndoPending(true);
-              void queryClient
-                .cancelQueries({ queryKey: ['submission', item.submissionId] })
-                .then(() => api.undoResult(item.id, undoToken))
-                .then((restored) => {
-                  const restoredSteps = restored.stepScores ?? [];
-                  latestServerStepsRef.current = restoredSteps;
-                  latestUpdatedAtRef.current = restored.updatedAt;
-                  const restoredKeys = buildStepKeys(restoredSteps);
-                  const restoredInputs: Record<string, string> = {};
-                  restoredSteps.forEach((s, i) => {
-                    restoredInputs[restoredKeys[i]] = String(s.score);
-                  });
-                  prevStepStructureRef.current = JSON.stringify(
-                    restoredSteps.map((s, i) => [restoredKeys[i], s.maxScore]),
-                  );
-                  mergeResultIntoSubmissionCache(queryClient, item.submissionId, restored);
-                  setScoreDirty(false);
-                  setCommentDirty(false);
-                  setStepDirty({});
-                  setStepConflictNotice(null);
-                  if (restoredSteps.length > 0) {
-                    setRubricDrafts(null);
-                    setRubricDraftSourceSig(null);
-                    setRubricDraftBaseUpdatedAt(null);
-                  }
-                  setStepInputs(restoredInputs);
-                  setScoreInput(restored.score !== null ? String(restored.score) : '');
-                  setCommentInput(restored.comment);
-                  void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
-                  void queryClient.invalidateQueries({ queryKey: ['batches'] });
-                  void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-                  push(`已精确撤销第 ${item.questionNo} 题改判并恢复原状态`, 'info');
-                })
-                .catch((e) => push((e as Error).message, 'error'))
-                .finally(() => setUndoPending(false));
-            },
+            onClick: () => onTriggerUndo(undoEntry),
           },
         });
-      } else if (resolvedLabel) {
-        push(resolvedLabel, 'success');
+      } else {
+        if (!vars.allowUndo) {
+          onInvalidateUndo(item.id);
+        }
+        if (resolvedLabel) {
+          push(resolvedLabel, 'success');
+        }
       }
       if (vars.wasNeedsReview && updated.status === 'ok') {
         onAfterReview(item.id);
@@ -488,45 +517,17 @@ function QuestionResultCard({
             : `第 ${vars.questionNo} 题已采纳挑刺复核建议（转人工判分）`
           : `第 ${vars.questionNo} 题已采纳主审原判`;
       if (undoToken) {
+        const undoEntry = onRegisterUndo({
+          submissionId: vars.targetSubmissionId,
+          resultId: vars.targetResultId,
+          questionNo: vars.questionNo,
+          token: undoToken,
+          successMessage: `已撤销第 ${vars.questionNo} 题复核裁定并恢复分歧状态`,
+        });
         push(toastLabel, 'success', {
           action: {
             label: '撤销',
-            onClick: () => {
-              setUndoPending(true);
-              void queryClient
-                .cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] })
-                .then(() => api.undoResult(vars.targetResultId, undoToken))
-                .then((restored) => {
-                  const restoredSteps = restored.stepScores ?? [];
-                  latestServerStepsRef.current = restoredSteps;
-                  latestUpdatedAtRef.current = restored.updatedAt;
-                  const restoredKeys = buildStepKeys(restoredSteps);
-                  const restoredInputs: Record<string, string> = {};
-                  restoredSteps.forEach((s, i) => {
-                    restoredInputs[restoredKeys[i]] = String(s.score);
-                  });
-                  prevStepStructureRef.current = JSON.stringify(
-                    restoredSteps.map((s, i) => [restoredKeys[i], s.maxScore]),
-                  );
-                  mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, restored);
-                  setScoreDirty(false);
-                  setCommentDirty(false);
-                  setStepDirty({});
-                  setStepConflictNotice(null);
-                  setRubricDrafts(null);
-                  setRubricDraftSourceSig(null);
-                  setRubricDraftBaseUpdatedAt(null);
-                  setStepInputs(restoredInputs);
-                  setScoreInput(restored.score !== null ? String(restored.score) : '');
-                  setCommentInput(restored.comment);
-                  void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
-                  void queryClient.invalidateQueries({ queryKey: ['batches'] });
-                  void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-                  push(`已撤销第 ${vars.questionNo} 题复核裁定并恢复分歧状态`, 'info');
-                })
-                .catch((e) => push((e as Error).message, 'error'))
-                .finally(() => setUndoPending(false));
-            },
+            onClick: () => onTriggerUndo(undoEntry),
           },
         });
       } else {
@@ -548,13 +549,19 @@ function QuestionResultCard({
   const busy =
     patchMutation.isPending ||
     resolveRecheckMutation.isPending ||
-    undoPending ||
+    undoPendingExternal ||
     isRegrading ||
     !submissionDone;
   const hasUnsavedEdits =
     scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
   const vMeta = VERDICT_META[item.verdict];
   const sMeta = RESULT_STATUS_META[item.status];
+  const showCompactRow =
+    compact &&
+    !hasUnsavedEdits &&
+    !patchMutation.isPending &&
+    !resolveRecheckMutation.isPending &&
+    !undoPendingExternal;
 
   const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
     patchMutation.mutate({
@@ -788,9 +795,56 @@ function QuestionResultCard({
   // 满分正确题隐藏错因编辑，与后端「verdict === 'correct' 强制清空 errorTag」保持严格一致
   const showErrorTagSelector = item.verdict !== 'correct';
 
+  if (showCompactRow) {
+    const pageLabel =
+      distinctPages.length > 1
+        ? `P${distinctPages[0]}-${distinctPages[distinctPages.length - 1]}`
+        : `P${item.page}`;
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        data-compact-row="true"
+        data-result-id={item.id}
+        aria-label={`展开第 ${item.questionNo} 题（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
+        onClick={onSelect}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect();
+          }
+        }}
+        className="group flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <span className="shrink-0 font-mono-data text-xs font-bold text-[var(--ink-primary)]">
+            第 {item.questionNo} 题
+          </span>
+          <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+            {pageLabel}
+          </span>
+          <Badge tone={vMeta.tone} className="shrink-0">
+            {vMeta.symbol} {vMeta.label}
+          </Badge>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)] whitespace-nowrap">
+            {formatScore(item.score)} / {formatScore(item.maxScore)}
+          </span>
+          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--ink-muted)] group-hover:text-[var(--brand)] whitespace-nowrap">
+            展开
+            <ChevronDown className="h-3 w-3" />
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Card
       onClick={onSelect}
+      data-result-card="expanded"
+      data-result-id={item.id}
       className={`relative overflow-hidden p-3.5 transition-[border-color,background-color,box-shadow] duration-150 space-y-2.5 cursor-pointer ${
         selected
           ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xs before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-[var(--brand)]'
@@ -1562,6 +1616,13 @@ export function SubmissionGradePage() {
     [setSearchParams],
   );
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
+  const [compactConfirmed, setCompactConfirmed] = useState(false);
+  const [undoPendingResultId, setUndoPendingResultId] = useState<string | null>(null);
+  const undoSeqRef = useRef(0);
+  const latestUndoRef = useRef<PendingUndoAction | null>(null);
+  const consumedUndoIdsRef = useRef<Set<number>>(new Set());
+  const undoInFlightRef = useRef(false);
+  const cardRestorersRef = useRef<Map<string, (restored: QuestionResult) => void>>(new Map());
   const keyboardFocusResultRef = useRef<string | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
     resultId: string;
@@ -1624,7 +1685,83 @@ export function SubmissionGradePage() {
     setCalibrateInstructions('');
     setCalibrateIncludeOverridden(false);
     setCalibrateFormError(undefined);
+    latestUndoRef.current = null;
+    consumedUndoIdsRef.current.clear();
   }, [submissionId]);
+
+  const registerCardRestorer = useCallback(
+    (resultId: string, fn: ((restored: QuestionResult) => void) | null) => {
+      if (fn) cardRestorersRef.current.set(resultId, fn);
+      else cardRestorersRef.current.delete(resultId);
+    },
+    [],
+  );
+
+  const registerUndoAction = useCallback(
+    (input: Omit<PendingUndoAction, 'id' | 'createdAt'>): PendingUndoAction => {
+      const entry: PendingUndoAction = {
+        ...input,
+        id: ++undoSeqRef.current,
+        createdAt: Date.now(),
+      };
+      latestUndoRef.current = entry;
+      return entry;
+    },
+    [],
+  );
+
+  const clearUndoIfMatches = useCallback((resultId?: string) => {
+    if (!latestUndoRef.current) return;
+    if (!resultId || latestUndoRef.current.resultId === resultId) {
+      latestUndoRef.current = null;
+    }
+  }, []);
+
+  const executeUndoEntry = useCallback(
+    async (entry: PendingUndoAction) => {
+      if (undoInFlightRef.current) return;
+      if (consumedUndoIdsRef.current.has(entry.id)) return;
+      if (activeSubmissionIdRef.current !== entry.submissionId) {
+        latestUndoRef.current = null;
+        return;
+      }
+      undoInFlightRef.current = true;
+      consumedUndoIdsRef.current.add(entry.id);
+      if (latestUndoRef.current?.id === entry.id) {
+        latestUndoRef.current = null;
+      }
+      setUndoPendingResultId(entry.resultId);
+      try {
+        await queryClient.cancelQueries({ queryKey: ['submission', entry.submissionId] });
+        const restored = await api.undoResult(entry.resultId, entry.token);
+        if (activeSubmissionIdRef.current !== entry.submissionId) return;
+        mergeResultIntoSubmissionCache(queryClient, entry.submissionId, restored);
+        cardRestorersRef.current.get(entry.resultId)?.(restored);
+        void queryClient.invalidateQueries({ queryKey: ['submission', entry.submissionId] });
+        void queryClient.invalidateQueries({ queryKey: ['batches'] });
+        void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+        push(entry.successMessage, 'info');
+      } catch (err) {
+        if (activeSubmissionIdRef.current === entry.submissionId) {
+          push((err as Error).message, 'error');
+          if ((err as { status?: number }).status === 409) {
+            void queryClient.invalidateQueries({ queryKey: ['submission', entry.submissionId] });
+          }
+        }
+      } finally {
+        undoInFlightRef.current = false;
+        setUndoPendingResultId((prev) => (prev === entry.resultId ? null : prev));
+      }
+    },
+    [queryClient, push],
+  );
+
+  const triggerUndoEntry = useCallback(
+    (entry: PendingUndoAction) => {
+      void executeUndoEntry(entry);
+    },
+    [executeUndoEntry],
+  );
 
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -1852,7 +1989,7 @@ export function SubmissionGradePage() {
       return () => window.clearTimeout(timer);
     }
     scrollTarget();
-  }, [selectedResultId, prefersReducedMotion, submissionId, filter, results.length, deepLinkScrollSeq]);
+  }, [selectedResultId, compactConfirmed, prefersReducedMotion, submissionId, filter, results.length, deepLinkScrollSeq]);
 
   // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
   useEffect(() => {
@@ -1980,27 +2117,21 @@ export function SubmissionGradePage() {
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const undoEntry =
+        undoToken && submissionId
+          ? registerUndoAction({
+              submissionId,
+              resultId: vars.resultId,
+              questionNo: vars.questionNo,
+              token: undoToken,
+              successMessage: `已撤销第 ${vars.questionNo} 题改判`,
+            })
+          : null;
       push(`第 ${vars.questionNo} 题已标为${vars.label}`, 'success', {
-        action: undoToken
+        action: undoEntry
           ? {
               label: '撤销',
-              onClick: () => {
-                void (submissionId
-                  ? queryClient.cancelQueries({ queryKey: ['submission', submissionId] })
-                  : Promise.resolve()
-                )
-                  .then(() => api.undoResult(vars.resultId, undoToken))
-                  .then((restored) => {
-                    if (submissionId) {
-                      mergeResultIntoSubmissionCache(queryClient, submissionId, restored);
-                    }
-                    void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
-                    void queryClient.invalidateQueries({ queryKey: ['batches'] });
-                    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-                    push(`已精确撤销第 ${vars.questionNo} 题改判`, 'info');
-                  })
-                  .catch((e) => push((e as Error).message, 'error'));
-              },
+              onClick: () => triggerUndoEntry(undoEntry),
             }
           : undefined,
       });
@@ -2009,7 +2140,7 @@ export function SubmissionGradePage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  // 阅卷键盘流：Alt+↑/↓ 切题、C 满分、W 0分、[ / ] 切上下份卷
+  // 阅卷键盘流：Alt+↑/↓ 切题、C 满分、W 0分、[ / ] 切上下份卷、Ctrl/⌘+Z 安全撤销最近一次改判
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // 跨批次不匹配或加载失败渲染错误页时彻底禁用全局快捷键，绝不可改判不可见答卷
@@ -2022,8 +2153,41 @@ export function SubmissionGradePage() {
         deleteTarget ||
         promoteOpen ||
         calibrateItem ||
+        pdfPreviewOpen ||
         shouldIgnoreGlobalShortcut(e, { allowTextEntry: true })
       ) {
+        return;
+      }
+
+      // Ctrl/⌘ + Z：仅在非输入态、无阻断弹层且存在有效未消费改判记录时撤销；严禁拦截输入框原生撤销与重做
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (
+          e.defaultPrevented ||
+          e.isComposing ||
+          e.repeat ||
+          isTextEntryShortcutTarget(e.target) ||
+          isTextEntryShortcutTarget(document.activeElement) ||
+          hasBlockingShortcutOverlay()
+        ) {
+          return;
+        }
+        const entry = latestUndoRef.current;
+        if (
+          !entry ||
+          undoInFlightRef.current ||
+          consumedUndoIdsRef.current.has(entry.id) ||
+          entry.submissionId !== submission.id ||
+          Date.now() - entry.createdAt > UNDO_MAX_AGE_MS ||
+          submission.status !== 'done'
+        ) {
+          return;
+        }
+        const target = results.find((r) => r.id === entry.resultId);
+        if (!target || target.status === 'regrading' || pendingRegradeIds[entry.resultId]) {
+          return;
+        }
+        e.preventDefault();
+        void executeUndoEntry(entry);
         return;
       }
 
@@ -2088,6 +2252,9 @@ export function SubmissionGradePage() {
     deleteTarget,
     promoteOpen,
     calibrateItem,
+    pdfPreviewOpen,
+    pendingRegradeIds,
+    executeUndoEntry,
     subIdx,
     siblingSubs,
     batchId,
@@ -2102,6 +2269,7 @@ export function SubmissionGradePage() {
   const rerunSubMutation = useMutation({
     mutationFn: () => api.runSubmission(submission!.id),
     onSuccess: () => {
+      clearUndoIfMatches();
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       push('已重新提交本卷 AI 批改', 'info');
@@ -2116,6 +2284,7 @@ export function SubmissionGradePage() {
       setPendingRegradeIds((prev) => ({ ...prev, [resultId]: true }));
     },
     onSuccess: (_res, vars) => {
+      clearUndoIfMatches(vars.resultId);
       if (regradeTarget?.resultId === vars.resultId) {
         setRegradeTarget(null);
         setRegradeInstructions('');
@@ -2148,6 +2317,7 @@ export function SubmissionGradePage() {
       autoRegrade: boolean;
     }) => api.splitResult(vars.targetId, { parts: vars.parts, autoRegrade: vars.autoRegrade }),
     onSuccess: (created, vars) => {
+      clearUndoIfMatches(vars.targetId);
       setSplitTarget(null);
       setSplitFieldErrors({});
       setSplitFormError(undefined);
@@ -2173,7 +2343,8 @@ export function SubmissionGradePage() {
         questionNo: vars.questionNo,
         maxScore: vars.maxScore,
       }),
-    onSuccess: (merged) => {
+    onSuccess: (merged, vars) => {
+      vars.resultIds.forEach((id) => clearUndoIfMatches(id));
       setMergeTarget(null);
       setMergeFieldErrors({});
       setMergeFormError(undefined);
@@ -2215,7 +2386,8 @@ export function SubmissionGradePage() {
 
   const deleteResultMutation = useMutation({
     mutationFn: (id: string) => api.deleteResult(id),
-    onSuccess: () => {
+    onSuccess: (_data, deletedId) => {
+      clearUndoIfMatches(deletedId);
       setDeleteTarget(null);
       setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
@@ -2386,7 +2558,7 @@ export function SubmissionGradePage() {
               )}
             </div>
             <p className="text-[11px] text-[var(--ink-muted)]">
-              {batch?.title} · 点「满分 / 0分 / 输分」即刻保存（6 秒可撤销），支持 Alt+↑/↓ 切题、C 满分、W 0分
+              {batch?.title} · 点「满分 / 0分 / 输分」即刻保存（6 秒可撤销），支持 Alt+↑/↓ 切题、C 满分、W 0分、Ctrl/⌘+Z 撤销
             </p>
           </div>
         </div>
@@ -2567,22 +2739,42 @@ export function SubmissionGradePage() {
                   },
                 ]}
               />
-              {submission.status === 'done' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="shrink-0"
-                  onClick={() => {
-                    setAddPage(String(page));
-                    setAddFieldErrors({});
-                    setAddFormError(undefined);
-                    setAddOpen(true);
-                  }}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={compactConfirmed}
+                  title={
+                    compactConfirmed
+                      ? '关闭紧凑已核题，恢复全部题卡完整展开'
+                      : '将非当前且已定分无异议的题卡折叠为单行摘要，聚焦存疑与分歧题'
+                  }
+                  onClick={() => setCompactConfirmed((v) => !v)}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    compactConfirmed
+                      ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
+                  }`}
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  补漏题
-                </Button>
-              )}
+                  <Rows3 className="h-3.5 w-3.5" />
+                  <span>紧凑已核题</span>
+                </button>
+                {submission.status === 'done' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="shrink-0"
+                    onClick={() => {
+                      setAddPage(String(page));
+                      setAddFieldErrors({});
+                      setAddFormError(undefined);
+                      setAddOpen(true);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    补漏题
+                  </Button>
+                )}
+              </div>
             </div>
             <div
               data-slot="grade-filter-meta-row"
@@ -2596,7 +2788,7 @@ export function SubmissionGradePage() {
                 data-slot="grade-shortcut-hint"
                 className="font-mono-data text-[10.5px] whitespace-nowrap text-[var(--ink-muted)]"
               >
-                Alt+↑/↓ 切题 · C 满分 · W 0分
+                Alt+↑/↓ 切题 · C/W 改分 · Ctrl/⌘+Z 撤销
               </span>
             </div>
           </div>
@@ -2664,6 +2856,16 @@ export function SubmissionGradePage() {
                     adjacentNext && (filter === 'all' || filteredResults.some((r) => r.id === adjacentNext.id))
                       ? adjacentNext
                       : null;
+                  const isSelected = item.id === selectedResultId;
+                  const isRegradingPending = Boolean(pendingRegradeIds[item.id]);
+                  const shouldCompact =
+                    compactConfirmed &&
+                    !isSelected &&
+                    item.status === 'ok' &&
+                    !isRegradingPending &&
+                    item.score !== null &&
+                    item.verdict !== 'review' &&
+                    item.recheck?.status !== 'pending';
                   return (
                   <AnimatedLayoutItem
                     key={item.id}
@@ -2675,9 +2877,11 @@ export function SubmissionGradePage() {
                     <QuestionResultCard
                       item={item}
                       nextItem={canMergeNext}
-                      selected={item.id === selectedResultId}
+                      selected={isSelected}
+                      compact={shouldCompact}
                       currentPage={page}
-                      regradingPending={Boolean(pendingRegradeIds[item.id])}
+                      regradingPending={isRegradingPending}
+                      undoPendingExternal={undoPendingResultId === item.id}
                       submissionDone={submission.status === 'done'}
                       onSelect={() => {
                         setSelectedResultId(item.id);
@@ -2688,6 +2892,10 @@ export function SubmissionGradePage() {
                         setPage(targetPage);
                       }}
                       onAfterReview={advanceToNextReview}
+                      onRegisterRestorer={registerCardRestorer}
+                      onRegisterUndo={registerUndoAction}
+                      onTriggerUndo={triggerUndoEntry}
+                      onInvalidateUndo={clearUndoIfMatches}
                       onQuickRegrade={(target) => {
                         regradeMutation.mutate({ resultId: target.id });
                       }}
