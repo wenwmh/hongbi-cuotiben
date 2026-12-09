@@ -34,6 +34,7 @@ import type { BrandConfig, Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
 import type { ApiOptions, Context } from './context.js';
+import { adminRoutes, aggregateAiUsage } from './admin.js';
 import { assignmentRoutes } from './assignments.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
@@ -393,63 +394,40 @@ export async function buildApi(opts: ApiOptions) {
       db.list('mistakes'),
     ]);
     const ownerByBatch = new Map(batches.map((b) => [b.id, b.ownerId]));
-    const ownerBySub = new Map(submissions.map((s) => [s.id, ownerByBatch.get(s.batchId) ?? '']));
-    const stats = new Map<
-      string,
-      { batches: number; submissions: number; mistakes: number; totalTokens: number; estimatedCostUsd: number }
-    >();
-    const getStat = (uid: string) => {
-      let s = stats.get(uid);
-      if (!s) {
-        s = { batches: 0, submissions: 0, mistakes: 0, totalTokens: 0, estimatedCostUsd: 0 };
-        stats.set(uid, s);
+    const counts = new Map<string, { batches: number; submissions: number; mistakes: number }>();
+    const getCounts = (uid: string) => {
+      let c = counts.get(uid);
+      if (!c) {
+        c = { batches: 0, submissions: 0, mistakes: 0 };
+        counts.set(uid, c);
       }
-      return s;
+      return c;
     };
-    for (const b of batches) getStat(b.ownerId).batches++;
+    for (const b of batches) getCounts(b.ownerId).batches++;
     for (const s of submissions) {
       const uid = ownerByBatch.get(s.batchId);
-      if (uid) getStat(uid).submissions++;
+      if (uid) getCounts(uid).submissions++;
     }
-    for (const m of mistakes) getStat(m.ownerId).mistakes++;
-    // 同一次窗口调用的 aiMeta 会挂在多道题上，按 callId（或旧数据复合键）严格去重，并计入重叠窗口保留在 extraCalls 的用量
-    const seenCalls = new Set<string>();
-    for (const r of results) {
-      const uid = ownerBySub.get(r.submissionId);
-      if (!uid || !r.aiMeta) continue;
-      const st = getStat(uid);
-      const entries = [
-        {
-          key: r.aiMeta.callId
-            ? `id:${r.aiMeta.callId}`
-            : `legacy:${r.submissionId}:${r.aiMeta.model}:${r.aiMeta.durationMs}:${r.aiMeta.inputTokens}:${r.aiMeta.outputTokens}`,
-          inputTokens: r.aiMeta.inputTokens,
-          outputTokens: r.aiMeta.outputTokens,
-          costUsd: r.aiMeta.costUsd ?? 0,
+    for (const m of mistakes) getCounts(m.ownerId).mistakes++;
+    const { byUser: aiUsageByUser } = aggregateAiUsage({
+      users,
+      batches,
+      submissions,
+      results,
+      auxAiUsageByUser,
+    });
+    return users.map((a) => {
+      const c = getCounts(a.id);
+      const usage = aiUsageByUser.get(a.id) ?? { totalTokens: 0, estimatedCostUsd: 0 };
+      return {
+        ...user.parse(a),
+        stats: {
+          ...c,
+          totalTokens: usage.totalTokens,
+          estimatedCostUsd: usage.estimatedCostUsd,
         },
-        ...(r.aiMeta.extraCalls ?? []).map((ex) => ({
-          key: `id:${ex.callId}`,
-          inputTokens: ex.inputTokens,
-          outputTokens: ex.outputTokens,
-          costUsd: ex.costUsd ?? 0,
-        })),
-      ];
-      for (const entry of entries) {
-        if (seenCalls.has(entry.key)) continue;
-        seenCalls.add(entry.key);
-        st.totalTokens += entry.inputTokens + entry.outputTokens;
-        st.estimatedCostUsd += entry.costUsd;
-      }
-    }
-    for (const [uid, aux] of auxAiUsageByUser.entries()) {
-      const st = getStat(uid);
-      st.totalTokens += aux.totalTokens;
-      st.estimatedCostUsd += aux.estimatedCostUsd;
-    }
-    return users.map((a) => ({
-      ...user.parse(a),
-      stats: getStat(a.id),
-    }));
+      };
+    });
   });
   app.post(prefix + '/tools/sort-pages', { schema: { body: sortPagesInput } }, async (req) => {
     const a = await teacher(req);
@@ -720,5 +698,6 @@ export async function buildApi(opts: ApiOptions) {
   mistakeRoutes(ctx);
   assignmentRoutes(ctx);
   studentRoutes(ctx);
+  adminRoutes(ctx, { auxAiUsageByUser, resolveBrandConfig });
   return app;
 }

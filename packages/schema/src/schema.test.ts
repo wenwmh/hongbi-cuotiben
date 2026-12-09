@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest';
 import {
+  adminClassSummary,
+  adminEngineSummary,
+  adminOverview,
   batch,
+  DEFAULT_BRAND_CONFIG,
   batchPatch,
   batchSummary,
   calibrateQuestionInput,
@@ -601,4 +605,63 @@ it('classifies grading errors consistently and redacts credentials across all fo
   );
   expect(withExplicitKey).not.toContain('customSecretKey99');
   expect(withExplicitKey).not.toContain('customSec');
+});
+
+it('validates admin overview, class summary, and engine summary schemas without leaking secrets', () => {
+  const now = '2026-04-10T08:00:00.000Z';
+  const overview = adminOverview.parse({
+    users: { total: 5, admins: 1, teachers: 2, students: 2, active: 4, disabled: 1 },
+    engines: {
+      total: 3,
+      shared: 2,
+      private: 1,
+      byKind: { 'openai-completions': 2, 'anthropic-messages': 1 },
+    },
+    teaching: { classes: 2, papers: 3, batches: 4, assignments: 2, submissions: 10, mistakes: 6 },
+    usage: { totalTokens: 12345, estimatedCostUsd: 0.42 },
+    brand: DEFAULT_BRAND_CONFIG,
+  });
+  expect(overview.users.total).toBe(5);
+  expect(overview.engines.byKind['openai-completions']).toBe(2);
+  expect(
+    adminOverview.safeParse({
+      ...overview,
+      usage: { totalTokens: -1, estimatedCostUsd: 0 },
+    }).success,
+  ).toBe(false);
+
+  const cls = adminClassSummary.parse({
+    id: 'cls-1',
+    name: '高一（1）班',
+    code: '123456',
+    ownerId: 't-1',
+    ownerUsername: null,
+    studentCount: 30,
+    assignmentCount: 4,
+    submittedCount: 100,
+    returnedCount: 80,
+    createdAt: now,
+  });
+  expect(cls.ownerUsername).toBeNull();
+  expect(adminClassSummary.safeParse({ ...cls, code: 'abc' }).success).toBe(false);
+
+  const engine = adminEngineSummary.parse({
+    id: 'prov-1',
+    ownerId: 'u-1',
+    ownerUsername: 'admin',
+    name: '主阅卷引擎',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.test/v1',
+    model: 'gpt-5',
+    thinking: 'low',
+    embeddingModel: null,
+    shared: true,
+    inputCost: 1,
+    outputCost: 2,
+    encryptedKey: 'cipher-should-be-stripped',
+    createdAt: now,
+  });
+  expect(engine.hasApiKey).toBe(true);
+  expect(engine.ownerUsername).toBe('admin');
+  expect('encryptedKey' in engine).toBe(false);
 });

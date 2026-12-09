@@ -1121,6 +1121,53 @@ export const studentMistakeView = z.object({
   createdAt: date,
   updatedAt: date,
 });
+export const adminOverview = z.object({
+  users: z.object({
+    total: count,
+    admins: count,
+    teachers: count,
+    students: count,
+    active: count,
+    disabled: count,
+  }),
+  engines: z.object({
+    total: count,
+    shared: count,
+    private: count,
+    byKind: z.record(z.string(), count),
+  }),
+  teaching: z.object({
+    classes: count,
+    papers: count,
+    batches: count,
+    assignments: count,
+    submissions: count,
+    mistakes: count,
+  }),
+  usage: z.object({
+    totalTokens: count,
+    estimatedCostUsd: z.number().nonnegative(),
+  }),
+  brand: brandConfig,
+});
+export const adminClassSummary = z.object({
+  id,
+  name: title,
+  code: classRoom.shape.code,
+  ownerId: id,
+  ownerUsername: z.string().nullable(),
+  studentCount: count,
+  assignmentCount: count,
+  submittedCount: count,
+  returnedCount: count,
+  createdAt: date,
+});
+export const adminEngineSummary = provider.extend({
+  ownerUsername: z.string().nullable(),
+});
+export type AdminOverview = z.output<typeof adminOverview>;
+export type AdminClassSummary = z.output<typeof adminClassSummary>;
+export type AdminEngineSummary = z.output<typeof adminEngineSummary>;
 export const entities = {
   users: account,
   sessions: session,
