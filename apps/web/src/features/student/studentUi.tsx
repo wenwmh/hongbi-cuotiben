@@ -267,7 +267,7 @@ export function StudentUploadThumbList({
           return (
             <div
               key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
-              className="group relative flex flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+              className="group relative flex flex-col overflow-hidden rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-subtle)]"
             >
               <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-canvas)]">
                 {previewUrl ? (
@@ -290,7 +290,7 @@ export function StudentUploadThumbList({
                   disabled={disabled}
                   aria-label={`删除第 ${idx + 1} 页`}
                   onClick={() => onRemove(idx)}
-                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white hover:bg-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white hover:bg-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>

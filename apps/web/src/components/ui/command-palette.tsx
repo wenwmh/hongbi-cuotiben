@@ -1,22 +1,36 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { Command } from 'cmdk';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
   ClipboardCheck,
+  Cpu,
   FileCode2,
   BookmarkCheck,
+  GraduationCap,
+  LayoutDashboard,
+  ShieldCheck,
   Users,
   SlidersHorizontal,
   Keyboard,
   Search,
 } from 'lucide-react';
+import { api } from '@/lib/api';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { hasBlockingShortcutOverlay, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 
 export function CommandPalette() {
   const navigate = useNavigate();
   const { commandPaletteOpen, setCommandPaletteOpen, setShortcutsHelpOpen } = useWorkbenchStore();
+
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: api.me,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const isAdmin = meQuery.data?.role === 'admin';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -54,24 +68,48 @@ export function CommandPalette() {
               <Search className="h-4 w-4 text-[var(--ink-muted)]" />
               <Command.Input
                 autoFocus
-                placeholder="输入页面或命令（如：阅卷台、试卷库、错题本、快捷键）…"
+                placeholder="输入页面或命令（如：阅卷台、试卷库、错题本、教学偏好、快捷键）…"
                 className="w-full bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
                 ESC
               </kbd>
             </div>
-            <Command.List className="max-h-72 overflow-y-auto p-1.5">
+            <Command.List className="max-h-80 overflow-y-auto p-1.5">
               <Command.Empty className="py-8 text-center text-xs text-[var(--ink-muted)]">
                 未找到匹配的页面或命令
               </Command.Empty>
-              <Command.Group heading="工作台导航" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+              {isAdmin && (
+                <Command.Group heading="管理员后台" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  {[
+                    { label: '站点总览 · 全校数据与引擎速览', to: '/admin/overview', icon: LayoutDashboard },
+                    { label: 'AI 引擎中心 · 全校共享模型与连通测试', to: '/admin/engines', icon: Cpu },
+                    { label: '账号与角色 · 全站账号与权限治理', to: '/admin/users', icon: Users },
+                    { label: '全站班级巡检 · 班级规模与发还进度', to: '/admin/classes', icon: GraduationCap },
+                    { label: '系统与安全 · 品牌预览与管理员密码', to: '/admin/system', icon: ShieldCheck },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Command.Item
+                        key={item.to}
+                        value={item.label}
+                        onSelect={() => go(item.to)}
+                        className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--brand-tint)] aria-selected:text-[var(--brand-ink)]"
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </Command.Item>
+                    );
+                  })}
+                </Command.Group>
+              )}
+              <Command.Group heading="教师工作台" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
                 {[
                   { label: '阅卷台 · 整卷直批与批次管理', to: '/batches', icon: ClipboardCheck },
                   { label: '试卷与题库 · 高保真 LaTeX 与矢量配图', to: '/papers', icon: FileCode2 },
                   { label: '错题本 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级管理 · 花名册与班级码', to: '/classes', icon: Users },
-                  { label: '模型与设置 · AI 引擎、场景路由与密码安全', to: '/settings', icon: SlidersHorizontal },
+                  { label: '教学偏好 · AI 引擎、批改风格与密码安全', to: '/settings', icon: SlidersHorizontal },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
@@ -79,7 +117,7 @@ export function CommandPalette() {
                       key={item.to}
                       value={item.label}
                       onSelect={() => go(item.to)}
-                      className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--bg-subtle)] aria-selected:text-[var(--brand)]"
+                      className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--brand-tint)] aria-selected:text-[var(--brand-ink)]"
                     >
                       <Icon className="h-4 w-4 shrink-0" />
                       <span>{item.label}</span>
@@ -94,7 +132,7 @@ export function CommandPalette() {
                     setCommandPaletteOpen(false);
                     setShortcutsHelpOpen(true);
                   }}
-                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--bg-subtle)] aria-selected:text-[var(--brand)]"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--ink-primary)] aria-selected:bg-[var(--brand-tint)] aria-selected:text-[var(--brand-ink)]"
                 >
                   <Keyboard className="h-4 w-4 shrink-0" />
                   <span>查看快捷键速查表</span>

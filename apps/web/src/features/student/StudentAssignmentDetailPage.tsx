@@ -269,7 +269,7 @@ export function StudentAssignmentDetailPage() {
       </div>
 
       {/* 作业基本信息头部卡片 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone="neutral">{detail.className}</Badge>
           <Badge tone={stateMeta.tone} pulse={stateMeta.pulse}>
@@ -376,7 +376,7 @@ export function StudentAssignmentDetailPage() {
       {detail.canSubmit && (
         <div className="space-y-4">
           {isResubmitMode && detail.submission && (
-            <Card className="rounded-2xl p-4 sm:p-5">
+            <Card className="p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
@@ -445,7 +445,7 @@ export function StudentAssignmentDetailPage() {
           )}
 
           {showUploadForm && (
-            <Card className="rounded-2xl p-4 sm:p-5">
+            <Card className="p-4 sm:p-5">
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
@@ -491,18 +491,18 @@ export function StudentAssignmentDetailPage() {
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => cameraInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3.5 text-[var(--brand)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3.5 text-[var(--brand-ink)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
                   >
-                    <Camera className="h-6 w-6" />
+                    <Camera className="h-6 w-6 text-[var(--brand)]" />
                     <span className="text-sm font-semibold">拍照上传</span>
-                    <span className="text-[11px] text-[var(--brand)]/75">调用手机后置相机</span>
+                    <span className="text-[11px] text-[var(--brand-ink)]/75">调用手机后置相机</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => albumInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
                   >
                     <ImagePlus className="h-6 w-6 text-[var(--ink-secondary)]" />
                     <span className="text-sm font-semibold">相册 / PDF 选图</span>
@@ -559,7 +559,7 @@ export function StudentAssignmentDetailPage() {
 
       {/* ==================== 状态分支 2：等待批改/发还 或 未交已截止 ==================== */}
       {!detail.canSubmit && detail.state !== 'returned' && (
-        <Card className="rounded-2xl p-4 sm:p-5">
+        <Card className="p-4 sm:p-5">
           {detail.state === 'not_submitted' ? (
             <div className="flex items-start gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4">
               <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-muted)]" />
@@ -646,12 +646,12 @@ export function StudentAssignmentDetailPage() {
       {/* ==================== 状态分支 3：已发还反馈视图 ==================== */}
       {detail.state === 'returned' && feedback && (
         <div className="space-y-4">
-          {/* 纸墨成绩单主卡片 */}
-          <Card className="overflow-hidden rounded-2xl border-[var(--brand-border)]/70">
+          {/* 青瓷批改成绩单主卡片（总得分印章使用克制朱红，与钴青蓝主色拉开层次） */}
+          <Card className="overflow-hidden border-[var(--brand-border)]/80">
             <div className="bg-gradient-to-br from-[var(--brand-tint)]/75 via-[var(--bg-surface)] to-[var(--bg-surface)] p-4 sm:p-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-[var(--brand)]">批改成绩单</p>
+                  <p className="text-xs font-medium text-[var(--brand-ink)]">批改成绩单</p>
                   <p className="mt-1 text-xs text-[var(--ink-muted)]">
                     发还时间：{formatDateTime(feedback.returnedAt)}
                   </p>
@@ -663,19 +663,19 @@ export function StudentAssignmentDetailPage() {
                   </div>
                 </div>
 
-                {/* 纸墨得分印章 */}
-                <div className="flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 border-[var(--brand)]/80 bg-[var(--bg-surface)] px-4 py-2.5 text-center shadow-2xs">
+                {/* 克制朱红得分印章 */}
+                <div className="flex shrink-0 flex-col items-center justify-center rounded-[10px] border-2 border-[var(--verdict-wrong)]/75 bg-[var(--verdict-wrong-tint)]/70 px-4 py-2.5 text-center shadow-2xs">
                   <div className="flex items-baseline gap-1">
-                    <span className="font-mono-data text-3xl font-bold leading-none text-[var(--brand)]">
+                    <span className="font-mono-data text-3xl font-bold leading-none text-[var(--verdict-wrong)]">
                       {formatScore(feedback.totalScore)}
                     </span>
                     {feedback.maxScore !== null && (
-                      <span className="font-mono-data text-sm font-medium text-[var(--ink-muted)]">
+                      <span className="font-mono-data text-sm font-medium text-[var(--verdict-wrong)]/75">
                         / {formatScore(feedback.maxScore)}
                       </span>
                     )}
                   </div>
-                  <span className="mt-1 text-[10px] font-medium tracking-wider text-[var(--brand)]/80">
+                  <span className="mt-1 text-[10px] font-medium tracking-wider text-[var(--verdict-wrong)]/85">
                     总得分
                   </span>
                 </div>
@@ -732,7 +732,7 @@ export function StudentAssignmentDetailPage() {
 
           {/* 原卷翻页对照区（折叠式，不挤占手机小屏） */}
           {feedback.pageCount > 0 && (
-            <Card className="overflow-hidden rounded-2xl">
+            <Card className="overflow-hidden">
               <button
                 type="button"
                 aria-expanded={paperViewerOpen}
@@ -831,7 +831,7 @@ export function StudentAssignmentDetailPage() {
             )}
 
             {visibleResults.length === 0 ? (
-              <Card className="rounded-2xl p-6 text-center">
+              <Card className="p-6 text-center">
                 <CheckCircle2 className="mx-auto h-7 w-7 text-[var(--verdict-correct)]" />
                 <p className="mt-2 text-sm font-medium text-[var(--ink-primary)]">
                   太棒了，本次作业没有错题或扣分项！
@@ -877,7 +877,7 @@ function FeedbackQuestionCard({
       item.rubric.length > 0);
 
   return (
-    <Card className="rounded-2xl p-4 sm:p-5">
+    <Card className="p-4 sm:p-5">
       {/* 顶栏：题号 + 裁决徽章 + 错因标签 + 得分 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">

@@ -1,6 +1,7 @@
 import { createBrowserRouter, createMemoryRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, ApiError, safeRedirectTarget } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { defaultHomeForRole, resolvePostAuthPath } from '@/lib/authRouting';
 import { Button, Spinner } from '@/components/ui/primitives';
 import { AppShell } from './AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
@@ -18,35 +19,53 @@ import { StudentAssignmentsPage } from '@/features/student/StudentAssignmentsPag
 import { StudentAssignmentDetailPage } from '@/features/student/StudentAssignmentDetailPage';
 import { StudentMistakesPage } from '@/features/student/StudentMistakesPage';
 import { StudentProfilePage } from '@/features/student/StudentProfilePage';
+import { AdminShell } from '@/features/admin/AdminShell';
+import { AdminOverviewPage } from '@/features/admin/AdminOverviewPage';
+import { AdminEnginesPage } from '@/features/admin/AdminEnginesPage';
+import { AdminUsersPage } from '@/features/admin/AdminUsersPage';
+import { AdminClassesPage } from '@/features/admin/AdminClassesPage';
+import { AdminSystemPage } from '@/features/admin/AdminSystemPage';
 
-function AuthGate({ requireAdmin = false }: { requireAdmin?: boolean }) {
-  const location = useLocation();
-  const meQuery = useQuery({
+function AuthLoadingScreen() {
+  return (
+    <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--ink-secondary)]">
+      <Spinner className="mr-2" />
+      正在校验登录态…
+    </div>
+  );
+}
+
+function AuthErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6 text-center">
+      <p className="text-sm text-[var(--ink-primary)]">暂时无法连接服务端：{message}</p>
+      <Button variant="secondary" onClick={onRetry}>
+        重试连接
+      </Button>
+    </div>
+  );
+}
+
+function useMeGateQuery() {
+  return useQuery({
     queryKey: ['me'],
     queryFn: api.me,
     staleTime: 60_000,
     retry: false,
   });
+}
 
-  if (meQuery.isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--ink-secondary)]">
-        <Spinner className="mr-2" />
-        正在校验登录态…
-      </div>
-    );
-  }
+function AdminAuthGate() {
+  const location = useLocation();
+  const meQuery = useMeGateQuery();
 
+  if (meQuery.isLoading) return <AuthLoadingScreen />;
   if (meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401)) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6 text-center">
-        <p className="text-sm text-[var(--ink-primary)]">
-          暂时无法连接服务端：{(meQuery.error as Error).message}
-        </p>
-        <Button variant="secondary" onClick={() => void meQuery.refetch()}>
-          重试连接
-        </Button>
-      </div>
+      <AuthErrorScreen
+        message={(meQuery.error as Error).message}
+        onRetry={() => void meQuery.refetch()}
+      />
     );
   }
 
@@ -60,8 +79,35 @@ function AuthGate({ requireAdmin = false }: { requireAdmin?: boolean }) {
     return <Navigate to="/student/assignments" replace />;
   }
 
-  if (requireAdmin && user.role !== 'admin') {
+  if (user.role !== 'admin') {
     return <Navigate to="/batches" replace />;
+  }
+
+  return <Outlet />;
+}
+
+function TeacherAuthGate() {
+  const location = useLocation();
+  const meQuery = useMeGateQuery();
+
+  if (meQuery.isLoading) return <AuthLoadingScreen />;
+  if (meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401)) {
+    return (
+      <AuthErrorScreen
+        message={(meQuery.error as Error).message}
+        onRetry={() => void meQuery.refetch()}
+      />
+    );
+  }
+
+  const user = meQuery.data;
+  if (!user) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
+
+  if (user.role === 'student') {
+    return <Navigate to="/student/assignments" replace />;
   }
 
   return <Outlet />;
@@ -69,32 +115,15 @@ function AuthGate({ requireAdmin = false }: { requireAdmin?: boolean }) {
 
 function StudentAuthGate() {
   const location = useLocation();
-  const meQuery = useQuery({
-    queryKey: ['me'],
-    queryFn: api.me,
-    staleTime: 60_000,
-    retry: false,
-  });
+  const meQuery = useMeGateQuery();
 
-  if (meQuery.isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--ink-secondary)]">
-        <Spinner className="mr-2" />
-        正在校验登录态…
-      </div>
-    );
-  }
-
+  if (meQuery.isLoading) return <AuthLoadingScreen />;
   if (meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401)) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6 text-center">
-        <p className="text-sm text-[var(--ink-primary)]">
-          暂时无法连接服务端：{(meQuery.error as Error).message}
-        </p>
-        <Button variant="secondary" onClick={() => void meQuery.refetch()}>
-          重试连接
-        </Button>
-      </div>
+      <AuthErrorScreen
+        message={(meQuery.error as Error).message}
+        onRetry={() => void meQuery.refetch()}
+      />
     );
   }
 
@@ -105,36 +134,50 @@ function StudentAuthGate() {
   }
 
   if (user.role !== 'student') {
-    return <Navigate to="/batches" replace />;
+    return <Navigate to={defaultHomeForRole(user.role)} replace />;
   }
 
   return <Outlet />;
 }
 
+function RoleHomeRedirect() {
+  const meQuery = useMeGateQuery();
+  if (meQuery.isLoading) return <AuthLoadingScreen />;
+  const user = meQuery.data;
+  if (!user) return <Navigate to="/login" replace />;
+  return <Navigate to={defaultHomeForRole(user.role)} replace />;
+}
+
 function PublicLoginRoute() {
   const location = useLocation();
-  const meQuery = useQuery({
-    queryKey: ['me'],
-    queryFn: api.me,
-    staleTime: 60_000,
-    retry: false,
-  });
+  const meQuery = useMeGateQuery();
   if (meQuery.data) {
     const rawNext = new URLSearchParams(location.search).get('next');
-    if (meQuery.data.role === 'student') {
-      const candidate = safeRedirectTarget(rawNext, '/student/assignments');
-      const target = /^\/student(?:\/|$)/.test(candidate) ? candidate : '/student/assignments';
-      return <Navigate to={target} replace />;
-    }
-    const candidate = safeRedirectTarget(rawNext, '/batches');
-    const target = /^\/student(?:\/|$)/.test(candidate) ? '/batches' : candidate;
-    return <Navigate to={target} replace />;
+    return <Navigate to={resolvePostAuthPath(meQuery.data.role, rawNext)} replace />;
   }
   return <LoginPage />;
 }
 
 export const routes = [
   { path: '/login', element: <PublicLoginRoute /> },
+  {
+    path: '/admin',
+    element: <AdminAuthGate />,
+    children: [
+      {
+        element: <AdminShell />,
+        children: [
+          { index: true, element: <Navigate to="/admin/overview" replace /> },
+          { path: 'overview', element: <AdminOverviewPage /> },
+          { path: 'engines', element: <AdminEnginesPage /> },
+          { path: 'users', element: <AdminUsersPage /> },
+          { path: 'classes', element: <AdminClassesPage /> },
+          { path: 'system', element: <AdminSystemPage /> },
+          { path: '*', element: <Navigate to="/admin/overview" replace /> },
+        ],
+      },
+    ],
+  },
   {
     path: '/student',
     element: <StudentAuthGate />,
@@ -153,12 +196,12 @@ export const routes = [
     ],
   },
   {
-    element: <AuthGate />,
+    element: <TeacherAuthGate />,
     children: [
+      { path: '/', element: <RoleHomeRedirect /> },
       {
         element: <AppShell />,
         children: [
-          { path: '/', element: <Navigate to="/batches" replace /> },
           { path: '/batches', element: <BatchesPage /> },
           {
             path: '/batches/:batchId',
@@ -172,12 +215,8 @@ export const routes = [
           { path: '/papers/:paperId', element: <PaperEditorPage /> },
           { path: '/mistakes', element: <MistakesPage /> },
           { path: '/classes', element: <ClassesPage /> },
-          { path: '/settings', element: <SettingsPage mode="settings" /> },
-          {
-            element: <AuthGate requireAdmin />,
-            children: [{ path: '/admin/users', element: <SettingsPage mode="admin" /> }],
-          },
-          { path: '*', element: <Navigate to="/batches" replace /> },
+          { path: '/settings', element: <SettingsPage /> },
+          { path: '*', element: <RoleHomeRedirect /> },
         ],
       },
     ],
