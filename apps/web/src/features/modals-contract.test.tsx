@@ -31,8 +31,8 @@ const mockApi = vi.hoisted(() => ({
   deleteMistake: vi.fn(),
   deleteTopic: vi.fn(),
   createMistake: vi.fn(),
-  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
-  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
+  submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {

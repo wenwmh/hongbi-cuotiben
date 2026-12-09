@@ -85,7 +85,7 @@ export function sha256Json(value: unknown): string {
   feedJsonHash(hash, value);
   return hash.digest('hex');
 }
-export const prefix = '/api/v2',
+export const prefix = '/api',
   one = z.object({ id });
 export type Actor = Entities['users'];
 export function parseTrustProxy(raw?: string): false | string[] {

@@ -260,7 +260,7 @@ export async function requestJson<T>(
 
   let response: Response;
   try {
-    response = await fetch('/api/v2' + path, {
+    response = await fetch('/api' + path, {
       credentials: 'include',
       headers: mergedHeaders,
       ...(effectiveSignal ? { signal: effectiveSignal } : {}),
@@ -317,7 +317,7 @@ export async function requestJson<T>(
 export async function downloadEndpoint(path: string, fallbackName: string): Promise<void> {
   let response: Response;
   try {
-    response = await fetch('/api/v2' + path, { credentials: 'include' });
+    response = await fetch('/api' + path, { credentials: 'include' });
   } catch {
     throw new ApiError(0, '下载失败，请检查网络连接');
   }
@@ -522,7 +522,7 @@ export const api = {
       body: JSON.stringify({ all }),
     }),
   paperPageUrl: (paperId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
-    `/api/v2/papers/${encodeURIComponent(paperId)}/pages/${pageNum}?resolution=${resolution}`,
+    `/api/papers/${encodeURIComponent(paperId)}/pages/${pageNum}?resolution=${resolution}`,
   downloadPaperExport: (paperId: string, format: 'tex' | 'md' | 'json', title?: string) =>
     downloadEndpoint(
       `/papers/${encodeURIComponent(paperId)}/export?format=${format}`,
@@ -592,7 +592,7 @@ export const api = {
   getBatchStats: (batchId: string) =>
     requestJson<BatchQuestionStat[]>(`/batches/${encodeURIComponent(batchId)}/stats`),
   batchExportUrl: (batchId: string, format: 'csv' | 'zip', mode: ExportPdfMode = 'compact') =>
-    `/api/v2/batches/${encodeURIComponent(batchId)}/export/${format}${
+    `/api/batches/${encodeURIComponent(batchId)}/export/${format}${
       format === 'zip' && mode === 'detailed' ? '?mode=detailed' : ''
     }`,
   downloadBatchExport: (
@@ -618,9 +618,9 @@ export const api = {
   deleteSubmission: (id: string) =>
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   submissionPageUrl: (submissionId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
-    `/api/v2/submissions/${encodeURIComponent(submissionId)}/pages/${pageNum}?resolution=${resolution}`,
+    `/api/submissions/${encodeURIComponent(submissionId)}/pages/${pageNum}?resolution=${resolution}`,
   submissionPdfUrl: (submissionId: string, mode: ExportPdfMode = 'compact') =>
-    `/api/v2/submissions/${encodeURIComponent(submissionId)}/export.pdf${
+    `/api/submissions/${encodeURIComponent(submissionId)}/export.pdf${
       mode === 'detailed' ? '?mode=detailed' : ''
     }`,
   downloadSubmissionPdf: (submissionId: string, label?: string, mode: ExportPdfMode = 'compact') =>

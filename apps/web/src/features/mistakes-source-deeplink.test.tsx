@@ -31,7 +31,7 @@ const mockApi = vi.hoisted(() => ({
   getBatchStats: vi.fn(),
   getSubmission: vi.fn(),
   listPromptTemplates: vi.fn(),
-  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
+  submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {

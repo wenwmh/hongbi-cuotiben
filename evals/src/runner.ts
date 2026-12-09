@@ -51,9 +51,8 @@ export const evalProfileSchema = z.discriminatedUnion('mode', [
     usdToCny: z.number().positive().optional(),
   }),
   z.object({
-    mode: z.enum(['live', 'v1-baseline-v0']),
+    mode: z.literal('live'),
     synthetic: z.boolean().default(false),
-    fixture: z.string().optional(),
     pyUrl: z.url(),
     baseUrl: z.url(),
     model: z.string().min(1),
@@ -76,7 +75,7 @@ export const evalProfileSchema = z.discriminatedUnion('mode', [
   }),
 ]);
 export type EvalProfile = z.output<typeof evalProfileSchema>;
-export type LiveEvalProfile = Extract<EvalProfile, { mode: 'live' | 'v1-baseline-v0' }>;
+export type LiveEvalProfile = Extract<EvalProfile, { mode: 'live' }>;
 
 export interface EvalLiveSubmissionInput {
   ask: AskModel;

@@ -1009,7 +1009,7 @@ export function modelClient(
       });
     };
 
-    modelRuntime.registerProvider('tiji', {
+    modelRuntime.registerProvider('hongbi', {
       baseUrl: c.baseUrl,
       api: c.api,
       streamSimple: wrappedStream,
@@ -1026,9 +1026,9 @@ export function modelClient(
         },
       ],
     });
-    await modelRuntime.setRuntimeApiKey('tiji', c.key);
+    await modelRuntime.setRuntimeApiKey('hongbi', c.key);
 
-    const model = modelRuntime.getModel('tiji', c.model);
+    const model = modelRuntime.getModel('hongbi', c.model);
     if (!model) throw new Error('无法初始化 Pi 模型配置');
 
     let submitted: { ok: true; data: unknown } | null = null;

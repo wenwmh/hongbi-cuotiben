@@ -728,7 +728,7 @@ export function SettingsPage() {
                   >
                     {active && (
                       <motion.span
-                        layoutId={`tiji-settings-nav-${navGroupId}`}
+                        layoutId={`hb-settings-nav-${navGroupId}`}
                         transition={TRANSITION_SNAPPY}
                         className="absolute inset-0 -z-10 rounded-lg bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-2 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]"
                       />

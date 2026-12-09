@@ -6,7 +6,7 @@ import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
 
-const ORIGIN = 'https://tiji.test';
+const ORIGIN = 'https://hongbi.test';
 
 const PDF_BYTES = Buffer.from('%PDF-1.4\n%synthetic-test\n');
 const PNG_BYTES = Buffer.concat([
@@ -143,7 +143,7 @@ async function fixture() {
   const makeRequester = (cookie?: string): RequestFn => async (method, path, payload, extraHeaders) =>
     app.inject({
       method,
-      url: '/api/v2' + path,
+      url: '/api' + path,
       headers: {
         origin: ORIGIN,
         ...(cookie ? { cookie } : {}),

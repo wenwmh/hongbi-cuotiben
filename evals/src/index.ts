@@ -274,7 +274,7 @@ export function formatComparisonMarkdown(card: {
   const m = card.metrics;
   const d = card.comparison?.delta;
   const lines = [
-    `# Tiji v3 Eval 量化计分卡（split: \`${card.split}\`）`,
+    `# Hongbi Eval 量化计分卡（split: \`${card.split}\`）`,
     '',
     `- 数据集指纹：\`${card.dataset_fingerprint.slice(0, 16)}\``,
     ...(card.profile ? [`- 参数配置：\`${JSON.stringify(card.profile)}\``] : []),
@@ -302,7 +302,7 @@ export function formatComparisonMarkdown(card: {
   return lines.join('\n') + '\n';
 }
 
-/** Legacy exam files are inputs to the frozen baseline only, not production schemas. */
+/** Exam template schema used for offline evaluation datasets. */
 export const template = z.object({
   title: z.string(),
   questions: z.array(

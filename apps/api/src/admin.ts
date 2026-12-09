@@ -23,7 +23,7 @@ export interface AggregateAiUsageInput {
 }
 
 /**
- * 与 GET /api/v2/admin/users 共享的 AI 用量去重与聚合纯函数：
+ * 与 GET /api/admin/users 共享的 AI 用量去重与聚合纯函数：
  * 1. 同一次窗口调用的 aiMeta 会挂在多道题上，按 callId（或旧数据复合键）严格去重，
  *    并计入重叠窗口保留在 extraCalls 的用量；
  * 2. 累加运行期辅助 AI 调用（auxAiUsageByUser，如错题苏格拉底辅导）；

@@ -28,8 +28,8 @@ const mockApi = vi.hoisted(() => ({
   listBatches: vi.fn(),
   listClasses: vi.fn(),
   listProviders: vi.fn(),
-  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
-  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
+  submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -440,7 +440,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
     await waitFor(() => {
       expect(document.querySelector('[data-slot="paper-extracting-split"]')).not.toBeNull();
     });
-    expect(screen.getByAltText('原卷第 1 页')).toHaveAttribute('src', '/api/v2/papers/p-live/pages/1');
+    expect(screen.getByAltText('原卷第 1 页')).toHaveAttribute('src', '/api/papers/p-live/pages/1');
     const panel = document.querySelector('[data-slot="task-progress-panel"]') as HTMLElement;
     expect(panel).not.toBeNull();
     expect(within(panel).getByText(/原卷渲染完成（共 3 页）/)).toBeInTheDocument();
@@ -476,7 +476,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
     );
 
     expect(await screen.findByText('AI 正在整卷直批中')).toBeInTheDocument();
-    expect(screen.getByAltText('原卷第 1 页')).toHaveAttribute('src', '/api/v2/submissions/s1/pages/1');
+    expect(screen.getByAltText('原卷第 1 页')).toHaveAttribute('src', '/api/submissions/s1/pages/1');
     const gradeStepsList = screen.getByRole('list', { name: '处理阶段' });
     expect(within(gradeStepsList).getByText('渲染答卷页图')).toBeInTheDocument();
     expect(within(gradeStepsList).getByText('准备标准答案与定锚')).toBeInTheDocument();

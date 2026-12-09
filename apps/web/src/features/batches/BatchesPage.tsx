@@ -1014,7 +1014,7 @@ export function BatchesPage() {
                             className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--verdict-info-tint)] ring-1 ring-inset ring-[var(--verdict-info-border)]/70"
                           >
                             <div
-                              className="tiji-progress-shimmer h-full rounded-full bg-[var(--verdict-info)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
+                              className="hb-progress-shimmer h-full rounded-full bg-[var(--verdict-info)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
                               style={{ width: `${runningPercent}%` }}
                             />
                           </div>

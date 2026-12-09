@@ -29,7 +29,7 @@ const mockAssignmentsApi = vi.hoisted(() => ({
   returnAssignment: vi.fn(),
   removeClassStudent: vi.fn(),
   assignmentAttachmentUrl: (assignmentId: string, index: number) =>
-    `/api/v2/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`,
+    `/api/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -644,7 +644,7 @@ describe('assignmentsApi 客户端会话隔离与错误处理契约', () => {
     const actualMod = await vi.importActual<typeof import('@/lib/assignmentsApi')>('@/lib/assignmentsApi');
 
     expect(actualMod.assignmentsApi.assignmentAttachmentUrl('asgn/1', 2)).toBe(
-      '/api/v2/assignments/asgn%2F1/attachments/2',
+      '/api/assignments/asgn%2F1/attachments/2',
     );
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -653,7 +653,7 @@ describe('assignmentsApi 客户端会话隔离与错误处理契约', () => {
     fetchSpy.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await expect(actualMod.assignmentsApi.removeClassStudent('c1', 'stu1')).resolves.toBeUndefined();
     expect(fetchSpy).toHaveBeenCalledWith(
-      '/api/v2/classes/c1/students/stu1',
+      '/api/classes/c1/students/stu1',
       expect.objectContaining({ method: 'DELETE', credentials: 'include' }),
     );
 

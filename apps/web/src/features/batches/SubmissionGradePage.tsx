@@ -993,7 +993,7 @@ function QuestionResultCard({
           </motion.button>
           <div
             className={`ml-1 flex items-center gap-1 rounded-md px-0.5 transition-colors ${
-              scoreFlashing ? 'tiji-score-flash' : ''
+              scoreFlashing ? 'hb-score-flash' : ''
             }`}
           >
             <Input
@@ -1655,7 +1655,7 @@ export function SubmissionGradePage() {
     typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
       ? window.localStorage
       : undefined;
-  const splitLayout = useDefaultLayout({ id: 'tiji-grade-split-v1', storage: safeStorage });
+  const splitLayout = useDefaultLayout({ id: 'hb-grade-split', storage: safeStorage });
 
   const [page, setPage] = useState(1);
   const filter = parseResultFilterParam(searchParams.get('filter'));
@@ -2599,7 +2599,7 @@ export function SubmissionGradePage() {
               </Badge>
               <span
                 className={`rounded px-1 font-mono-data text-sm font-bold text-[var(--brand)] transition-colors ${
-                  totalScoreFlashing ? 'tiji-score-flash' : ''
+                  totalScoreFlashing ? 'hb-score-flash' : ''
                 }`}
               >
                 {formatScore(submission.totalScore)} / {formatScore(submission.maxScore)} 分
@@ -2801,7 +2801,7 @@ export function SubmissionGradePage() {
           />
         </Panel>
 
-        <Separator className="tiji-resize-handle" aria-label="拖拽调节左右分栏宽度" />
+        <Separator className="hb-resize-handle" aria-label="拖拽调节左右分栏宽度" />
 
         <Panel
           id="cards"

@@ -29,8 +29,8 @@ const mockApi = vi.hoisted(() => ({
   fetchSubmissionPdfBlob: vi.fn(),
   listTopics: vi.fn(),
   listMistakes: vi.fn(),
-  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
-  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
+  submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -331,18 +331,18 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(ERROR_TAG_META.blank.label).toBe('空白未作答');
     expect(ERROR_TAG_META.other.label).toBe('其他错因');
 
-    expect(api.submissionPdfUrl('sub-1')).toBe('/api/v2/submissions/sub-1/export.pdf');
-    expect(api.submissionPdfUrl('sub-1', 'compact')).toBe('/api/v2/submissions/sub-1/export.pdf');
+    expect(api.submissionPdfUrl('sub-1')).toBe('/api/submissions/sub-1/export.pdf');
+    expect(api.submissionPdfUrl('sub-1', 'compact')).toBe('/api/submissions/sub-1/export.pdf');
     expect(api.submissionPdfUrl('sub-1', 'detailed')).toBe(
-      '/api/v2/submissions/sub-1/export.pdf?mode=detailed',
+      '/api/submissions/sub-1/export.pdf?mode=detailed',
     );
 
-    expect(api.batchExportUrl('b1', 'csv')).toBe('/api/v2/batches/b1/export/csv');
-    expect(api.batchExportUrl('b1', 'csv', 'detailed')).toBe('/api/v2/batches/b1/export/csv');
-    expect(api.batchExportUrl('b1', 'zip')).toBe('/api/v2/batches/b1/export/zip');
-    expect(api.batchExportUrl('b1', 'zip', 'compact')).toBe('/api/v2/batches/b1/export/zip');
+    expect(api.batchExportUrl('b1', 'csv')).toBe('/api/batches/b1/export/csv');
+    expect(api.batchExportUrl('b1', 'csv', 'detailed')).toBe('/api/batches/b1/export/csv');
+    expect(api.batchExportUrl('b1', 'zip')).toBe('/api/batches/b1/export/zip');
+    expect(api.batchExportUrl('b1', 'zip', 'compact')).toBe('/api/batches/b1/export/zip');
     expect(api.batchExportUrl('b1', 'zip', 'detailed')).toBe(
-      '/api/v2/batches/b1/export/zip?mode=detailed',
+      '/api/batches/b1/export/zip?mode=detailed',
     );
   });
 
@@ -627,8 +627,8 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     fireEvent.keyDown(exportBtn, { key: 'Enter' });
     const compactLink = await screen.findByRole('menuitem', { name: /下载红笔批注 PDF（简洁版）/ });
     const detailedLink = screen.getByRole('menuitem', { name: /下载讲评批注 PDF（附扣分理由）/ });
-    expect(compactLink).toHaveAttribute('href', '/api/v2/submissions/s1/export.pdf');
-    expect(detailedLink).toHaveAttribute('href', '/api/v2/submissions/s1/export.pdf?mode=detailed');
+    expect(compactLink).toHaveAttribute('href', '/api/submissions/s1/export.pdf');
+    expect(detailedLink).toHaveAttribute('href', '/api/submissions/s1/export.pdf?mode=detailed');
     expect(screen.getByRole('menuitem', { name: /预览红笔批注 PDF（简洁版）/ })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: /预览讲评批注 PDF（附扣分理由）/ })).toBeInTheDocument();
 
@@ -775,9 +775,9 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     const compactZipItem = screen.getByRole('menuitem', { name: /打包全部红笔批注卷/ });
     const detailedZipItem = screen.getByRole('menuitem', { name: /导出讲评批注卷 ZIP（附扣分理由）/ });
 
-    expect(csvItem).toHaveAttribute('href', '/api/v2/batches/b1/export/csv');
-    expect(compactZipItem).toHaveAttribute('href', '/api/v2/batches/b1/export/zip');
-    expect(detailedZipItem).toHaveAttribute('href', '/api/v2/batches/b1/export/zip?mode=detailed');
+    expect(csvItem).toHaveAttribute('href', '/api/batches/b1/export/csv');
+    expect(compactZipItem).toHaveAttribute('href', '/api/batches/b1/export/zip');
+    expect(detailedZipItem).toHaveAttribute('href', '/api/batches/b1/export/zip?mode=detailed');
 
     fireEvent.click(detailedZipItem);
     await waitFor(() => {

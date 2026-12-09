@@ -83,7 +83,7 @@ describe('PageViewer 切页首帧状态与缩放锁定', () => {
     // 模拟仍按住指针切页：旧 dragOrigin 已失效，后续移动不得把旧偏移写回新页。
     dispatchPointer(stage, 'pointermove', 120, 124);
     expect(nextImg.parentElement!.style.transform).toBe(resetTransform);
-    const progress = document.querySelector('.tiji-indeterminate');
+    const progress = document.querySelector('.hb-indeterminate');
     expect(progress?.parentElement?.className).toContain('overflow-hidden');
   });
 
@@ -99,7 +99,7 @@ describe('PageViewer 切页首帧状态与缩放锁定', () => {
     const lockBtn = screen.getByRole('button', { name: '锁定缩放' });
     fireEvent.click(lockBtn);
     expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(document.querySelector('.tiji-indeterminate')).toBeNull();
+    expect(document.querySelector('.hb-indeterminate')).toBeNull();
 
     // 调整缩放至 150%（缩小一次到 0.85，再滚轮放大 5 次至 1.497 -> 150%）
     fireEvent.click(screen.getByRole('button', { name: '缩小' }));

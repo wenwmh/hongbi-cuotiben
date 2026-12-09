@@ -4,9 +4,9 @@ import { progressEvent } from '@hongbi/schema';
 import type { ProgressEvent } from '@hongbi/schema';
 import { channel } from './workflow.js';
 import type { Dispatcher, Events, Job, Workflow } from './workflow.js';
-const queueName = 'tiji-v3';
-const anchorQueueName = 'tiji-v3-anchor';
-const progressPrefix = (url: string) => 'tiji:v3:progress:' + options(url).db + ':';
+const queueName = 'hongbi';
+const anchorQueueName = 'hongbi-anchor';
+const progressPrefix = (url: string) => 'hongbi:progress:' + options(url).db + ':';
 const options = (s: string) => {
   const u = new URL(s);
   if (!['redis:', 'rediss:'].includes(u.protocol)) throw new Error('Invalid Redis URL');

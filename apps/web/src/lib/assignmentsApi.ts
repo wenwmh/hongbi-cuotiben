@@ -61,7 +61,7 @@ async function requestAssignmentsJson<T>(path: string, init: RequestInit = {}): 
 
   let response: Response;
   try {
-    response = await fetch('/api/v2' + path, {
+    response = await fetch('/api' + path, {
       credentials: 'include',
       headers: mergedHeaders,
       ...(effectiveSignal ? { signal: effectiveSignal } : {}),
@@ -161,7 +161,7 @@ export const assignmentsApi = {
     ),
 
   assignmentAttachmentUrl: (assignmentId: string, index: number) =>
-    `/api/v2/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`,
+    `/api/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`,
 };
 
 export const listAssignments = (classId?: string) => assignmentsApi.listAssignments(classId);

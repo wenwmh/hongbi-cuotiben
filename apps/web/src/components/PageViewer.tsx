@@ -340,7 +340,7 @@ export function PageViewer({
       {/* 顶部细加载进度条：切页时不清空画面，保持平滑反馈 */}
       <div className="relative h-0.5 w-full overflow-hidden bg-transparent">
         {imgStatus === 'loading' && (
-          <div className="tiji-indeterminate h-full w-1/3 bg-[var(--brand)]" />
+          <div className="hb-indeterminate h-full w-1/3 bg-[var(--brand)]" />
         )}
       </div>
 

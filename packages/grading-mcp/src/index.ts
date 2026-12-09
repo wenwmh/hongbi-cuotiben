@@ -80,7 +80,7 @@ export async function executeTool(
   throw new Error('Unknown grading tool');
 }
 export function createGradingMcp(ctx: ToolContext) {
-  const server = new McpServer({ name: 'tiji-grading', version: '3.0.0' });
+  const server = new McpServer({ name: 'hongbi-grading', version: '1.0.0' });
   for (const name of Object.keys(toolInputs) as (keyof typeof toolInputs)[]) {
     server.registerTool(
       name,

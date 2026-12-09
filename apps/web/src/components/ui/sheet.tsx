@@ -17,11 +17,11 @@ export const SheetContent = React.forwardRef<
   }
 >(({ className, children, widthClass = 'max-w-3xl', title, description, headerRight, ...props }, ref) => (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay className="no-print tiji-overlay-in fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px]" />
+    <DialogPrimitive.Overlay className="no-print hb-overlay-in fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px]" />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'no-print tiji-sheet-right fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-sheet)] focus:outline-none',
+        'no-print hb-sheet-right fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-sheet)] focus:outline-none',
         widthClass,
         className,
       )}

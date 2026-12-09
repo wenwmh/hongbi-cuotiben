@@ -65,7 +65,7 @@ export class S3StorageAdapter implements StorageAdapter {
   }
 }
 export function storageFromEnv(env: NodeJS.ProcessEnv = process.env) {
-  if (!env.STORAGE_S3_BUCKET) return new LocalFsStorageAdapter(env.STORAGE_ROOT ?? 'data/v3');
+  if (!env.STORAGE_S3_BUCKET) return new LocalFsStorageAdapter(env.STORAGE_ROOT ?? 'data');
   return new S3StorageAdapter(
     env.STORAGE_S3_BUCKET,
     {

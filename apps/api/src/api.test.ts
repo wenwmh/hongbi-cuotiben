@@ -49,7 +49,7 @@ async function fixture() {
     workflow: wf,
     dispatcher: { enqueue },
     box: new SecretBox('aa'.repeat(32)),
-    origin: 'https://tiji.test',
+    origin: 'https://hongbi.test',
   });
   const pass = randomUUID();
   await db.put('users', {
@@ -62,15 +62,15 @@ async function fixture() {
   });
   const login = await app.inject({
     method: 'POST',
-    url: '/api/v2/auth/login',
-    headers: { origin: 'https://tiji.test' },
+    url: '/api/auth/login',
+    headers: { origin: 'https://hongbi.test' },
     payload: { username: 'owner', password: pass },
   });
   expect(login.statusCode).toBe(200);
   expect(login.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
-  const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://tiji.test' };
+  const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://hongbi.test' };
   const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
-    app.inject({ method, url: '/api/v2' + path, headers, payload });
+    app.inject({ method, url: '/api' + path, headers, payload });
   return { db, app, request, headers, jobs, wf, events, at, storage, py, pass, enqueue };
 }
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -384,7 +384,7 @@ it('rejects unsafe origins and proxy shorthand and immediately revokes stale ses
       (
         await app.inject({
           method: 'POST',
-          url: '/api/v2/topics',
+          url: '/api/topics',
           payload: { title: 'x' },
           headers: { ...headers, ...cross },
         })
@@ -417,7 +417,7 @@ it('streams paper and batch snapshots and progress over HTTP, and closes after r
   ] as const) {
     const controller = new AbortController();
     try {
-      const response = await fetch(url + '/api/v2' + path + '/events', {
+      const response = await fetch(url + '/api' + path + '/events', {
         headers,
         signal: controller.signal,
       });
@@ -812,7 +812,7 @@ it('compensates all unqueued split parts when dispatcher fails mid-batch and blo
       },
     },
     box: new SecretBox('aa'.repeat(32)),
-    origin: 'https://tiji.test',
+    origin: 'https://hongbi.test',
     passwordVerifier: async (plain, hash) => {
       // 模拟旧密码验证耗时期间管理员并发重置了密码并递增 authVersion
       if (plain === 'race-old-pass') {
@@ -826,11 +826,11 @@ it('compensates all unqueued split parts when dispatcher fails mid-batch and blo
   try {
     const loginRes = await app.inject({
       method: 'POST',
-      url: '/api/v2/auth/login',
-      headers: { origin: 'https://tiji.test' },
+      url: '/api/auth/login',
+      headers: { origin: 'https://hongbi.test' },
       payload: { username: 'owner', password: (await db.get('users', 'owner'))!.passwordHash },
     });
-    const headers = { cookie: 'hongbi_session=' + loginRes.cookies[0].value, origin: 'https://tiji.test' };
+    const headers = { cookie: 'hongbi_session=' + loginRes.cookies[0].value, origin: 'https://hongbi.test' };
     const b = await db.put('batches', { id: 'b-split', ownerId: 'owner', title: 'B', createdAt: at });
     const s = await db.put('submissions', {
       id: 's-split',
@@ -858,7 +858,7 @@ it('compensates all unqueued split parts when dispatcher fails mid-batch and blo
     // P1 #4: 拆 3 小问，第 2 次 enqueue 抛错 -> 第 2、3 小问均必须退出 regrading，绝不留无任务孤儿
     const splitRes = await app.inject({
       method: 'POST',
-      url: `/api/v2/results/${r.id}/split`,
+      url: `/api/results/${r.id}/split`,
       headers,
       payload: {
         parts: [
@@ -879,7 +879,7 @@ it('compensates all unqueued split parts when dispatcher fails mid-batch and blo
     enqueueCount = 1; // 让下一次 enqueue 立即抛 redis down
     const addFailRes = await app.inject({
       method: 'POST',
-      url: `/api/v2/submissions/${s.id}/results`,
+      url: `/api/submissions/${s.id}/results`,
       headers,
       payload: { questionNo: '25', page: 1, maxScore: 5, autoRegrade: true },
     });
@@ -892,7 +892,7 @@ it('compensates all unqueued split parts when dispatcher fails mid-batch and blo
     // P1 #6: 旧密码刚验证完期间管理员重置了密码 -> 锁内检测到 authVersion 变化，必须 409 拒绝覆盖
     const racePw = await app.inject({
       method: 'PATCH',
-      url: '/api/v2/me/password',
+      url: '/api/me/password',
       headers,
       payload: { oldPassword: 'race-old-pass', newPassword: 'user-overwrite-1234' },
     });
@@ -1077,14 +1077,14 @@ it('supports PR #3A prompt templates CRUD/clone/preview, readonly builtin protec
   const loginAs = async (username: string, password: string) => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v2/auth/login',
-      headers: { origin: 'https://tiji.test' },
+      url: '/api/auth/login',
+      headers: { origin: 'https://hongbi.test' },
       payload: { username, password },
     });
     expect(res.statusCode).toBe(200);
-    const hdr = { cookie: 'hongbi_session=' + res.cookies[0].value, origin: 'https://tiji.test' };
+    const hdr = { cookie: 'hongbi_session=' + res.cookies[0].value, origin: 'https://hongbi.test' };
     return (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
-      app.inject({ method, url: '/api/v2' + path, headers: hdr, payload });
+      app.inject({ method, url: '/api' + path, headers: hdr, payload });
   };
   const reqA = await loginAs('teacher_a', passA);
   const reqB = await loginAs('teacher_b', passB);
@@ -1419,19 +1419,19 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   });
   const loginRes = await app.inject({
     method: 'POST',
-    url: '/api/v2/auth/login',
-    headers: { origin: 'https://tiji.test' },
+    url: '/api/auth/login',
+    headers: { origin: 'https://hongbi.test' },
     payload: { username: 'teacher_strict', password: pass },
   });
   const cookie = 'hongbi_session=' + loginRes.cookies[0].value;
-  const authHeaders = { cookie, origin: 'https://tiji.test' };
+  const authHeaders = { cookie, origin: 'https://hongbi.test' };
 
   // 1. NUL 字符在模板、preview、batchPatch、paperPatch、regrade 中全部返回 400
   expect(
     (
       await app.inject({
         method: 'POST',
-        url: '/api/v2/prompt-templates',
+        url: '/api/prompt-templates',
         headers: authHeaders,
         payload: { scope: 'grade', name: 'bad\u0000name', body: 'ok' },
       })
@@ -1441,7 +1441,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'POST',
-        url: '/api/v2/prompt-templates',
+        url: '/api/prompt-templates',
         headers: authHeaders,
         payload: { scope: 'grade', name: 'ok', description: 'bad\u0000desc', body: 'ok' },
       })
@@ -1451,7 +1451,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'POST',
-        url: '/api/v2/prompt-templates',
+        url: '/api/prompt-templates',
         headers: authHeaders,
         payload: { scope: 'grade', name: 'ok', body: 'bad\u0000body' },
       })
@@ -1461,7 +1461,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const tpl = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/prompt-templates',
+      url: '/api/prompt-templates',
       headers: authHeaders,
       payload: { scope: 'grade', name: '严审模板', body: '逐行核查推导过程。' },
     })
@@ -1471,7 +1471,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   for (const rawPayload of ['null', '""', '123', '[]']) {
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+      url: `/api/prompt-templates/${tpl.id}/clone`,
       headers: { ...authHeaders, 'content-type': 'application/json' },
       payload: rawPayload,
     });
@@ -1479,13 +1479,13 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   }
   const cloneNoBody = await app.inject({
     method: 'POST',
-    url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+    url: `/api/prompt-templates/${tpl.id}/clone`,
     headers: authHeaders,
   });
   expect(cloneNoBody.statusCode).toBe(201);
   const cloneEmptyObj = await app.inject({
     method: 'POST',
-    url: `/api/v2/prompt-templates/${tpl.id}/clone`,
+    url: `/api/prompt-templates/${tpl.id}/clone`,
     headers: { ...authHeaders, 'content-type': 'application/json' },
     payload: '{}',
   });
@@ -1495,7 +1495,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const createdPaper = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/papers',
+      url: '/api/papers',
       headers: authHeaders,
       payload: { title: '严格校验试卷', sourceFiles: [file] },
     })
@@ -1504,7 +1504,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: `/api/v2/papers/${createdPaper.id}`,
+        url: `/api/papers/${createdPaper.id}`,
         headers: authHeaders,
         payload: {},
       })
@@ -1514,7 +1514,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: `/api/v2/papers/${createdPaper.id}`,
+        url: `/api/papers/${createdPaper.id}`,
         headers: authHeaders,
         payload: { title: '新名', unexpected: true },
       })
@@ -1524,7 +1524,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: `/api/v2/papers/${createdPaper.id}`,
+        url: `/api/papers/${createdPaper.id}`,
         headers: authHeaders,
         payload: { subject: '数\u0000学' },
       })
@@ -1535,7 +1535,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const createdBatch = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/batches',
+      url: '/api/batches',
       headers: authHeaders,
       payload: { title: '严格重批批次', promptTemplateId: tpl.id },
     })
@@ -1567,7 +1567,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   for (const rawPayload of ['null', '""', '123', '[]']) {
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v2/results/${qr.id}/regrade`,
+      url: `/api/results/${qr.id}/regrade`,
       headers: { ...authHeaders, 'content-type': 'application/json' },
       payload: rawPayload,
     });
@@ -1579,7 +1579,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   // 显式传 { promptTemplateId: null, instructions } 持久化到 questionResults.regradeOptions（含每轮 requestId）
   const regradeNullTpl = await app.inject({
     method: 'POST',
-    url: `/api/v2/results/${qr.id}/regrade`,
+    url: `/api/results/${qr.id}/regrade`,
     headers: authHeaders,
     payload: { promptTemplateId: null, instructions: '回退内置模板核对' },
   });
@@ -1606,14 +1606,14 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const tplExtractGuard = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/prompt-templates',
+      url: '/api/prompt-templates',
       headers: authHeaders,
       payload: { scope: 'extract_paper', name: '新提取口径', body: '逐字转录' },
     })
   ).json();
   const patchRunningRes = await app.inject({
     method: 'PATCH',
-    url: `/api/v2/papers/${runningPaper.id}`,
+    url: `/api/papers/${runningPaper.id}`,
     headers: authHeaders,
     payload: { promptTemplateId: tplExtractGuard.id },
   });
@@ -1624,7 +1624,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: `/api/v2/papers/${runningPaper.id}`,
+        url: `/api/papers/${runningPaper.id}`,
         headers: authHeaders,
         payload: { title: '提取中改名允许' },
       })
@@ -1634,7 +1634,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   // 5. 预览接口返回值与 modelClient 实际传给模型的 systemPrompt 逐字一致
   const previewRes = await app.inject({
     method: 'POST',
-    url: '/api/v2/prompt-templates/preview',
+    url: '/api/prompt-templates/preview',
     headers: authHeaders,
     payload: { scope: 'grade', templateId: tpl.id, instructions: '核查符号' },
   });
@@ -1722,7 +1722,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const raceTpl = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/prompt-templates',
+      url: '/api/prompt-templates',
       headers: authHeaders,
       payload: { scope: 'grade', name: '上传竞态模板', body: '正文' },
     })
@@ -1737,7 +1737,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   };
   const raceRes = await app.inject({
     method: 'POST',
-    url: '/api/v2/batches',
+    url: '/api/batches',
     headers: authHeaders,
     payload: { title: '竞态批次', promptTemplateId: raceTpl.id, referenceFiles: [file] },
   });
@@ -1776,7 +1776,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
   const extractTpl = (
     await app.inject({
       method: 'POST',
-      url: '/api/v2/prompt-templates',
+      url: '/api/prompt-templates',
       headers: authHeaders,
       payload: { scope: 'extract_paper', name: '提取锁序模板', body: '正文' },
     })
@@ -1786,7 +1786,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: '/api/v2/me/prefs',
+        url: '/api/me/prefs',
         headers: authHeaders,
         payload: { defaultGradePromptId: tpl.id, defaultExtractPromptId: extractTpl.id },
       })
@@ -1805,7 +1805,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'PATCH',
-        url: `/api/v2/batches/${createdBatch.id}`,
+        url: `/api/batches/${createdBatch.id}`,
         headers: authHeaders,
         payload: { promptTemplateId: tpl.id },
       })
@@ -1820,7 +1820,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
     (
       await app.inject({
         method: 'DELETE',
-        url: `/api/v2/prompt-templates/${tpl.id}`,
+        url: `/api/prompt-templates/${tpl.id}`,
         headers: authHeaders,
       })
     ).statusCode,
@@ -3897,15 +3897,15 @@ it('attaches mistake sources via single batch query without N+1 db.get, enforces
   // 7. Teacher-other sees only their own mistakes (and cannot see owner's batch)
   const otherLogin = await app.inject({
     method: 'POST',
-    url: '/api/v2/auth/login',
-    headers: { origin: 'https://tiji.test' },
+    url: '/api/auth/login',
+    headers: { origin: 'https://hongbi.test' },
     payload: { username: 'teacher_other', password: otherPass },
   });
   expect(otherLogin.statusCode).toBe(200);
   const otherList = await app.inject({
     method: 'GET',
-    url: '/api/v2/mistakes',
-    headers: { cookie: 'hongbi_session=' + otherLogin.cookies[0].value, origin: 'https://tiji.test' },
+    url: '/api/mistakes',
+    headers: { cookie: 'hongbi_session=' + otherLogin.cookies[0].value, origin: 'https://hongbi.test' },
   });
   expect(otherList.statusCode).toBe(200);
   expect(otherList.json()).toEqual([]);
@@ -3974,19 +3974,19 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   });
   const otherLogin = await app.inject({
     method: 'POST',
-    url: '/api/v2/auth/login',
-    headers: { origin: 'https://tiji.test' },
+    url: '/api/auth/login',
+    headers: { origin: 'https://hongbi.test' },
     payload: { username: 'teacher_hint_other', password: otherPass },
   });
   const otherHeaders = {
     cookie: 'hongbi_session=' + otherLogin.cookies[0].value,
-    origin: 'https://tiji.test',
+    origin: 'https://hongbi.test',
   };
 
   // 1. 跨教师越权访问必须返回 403
   const crossRes = await app.inject({
     method: 'POST',
-    url: '/api/v2/mistakes/m-hint-1/hint',
+    url: '/api/mistakes/m-hint-1/hint',
     headers: otherHeaders,
     payload: { level: 1 },
   });
@@ -4203,7 +4203,7 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   // 其他教师不受 owner 并发锁影响
   const otherOk = await app.inject({
     method: 'POST',
-    url: '/api/v2/mistakes/m-hint-other/hint',
+    url: '/api/mistakes/m-hint-other/hint',
     headers: otherHeaders,
     payload: { level: 1 },
   });
@@ -4272,7 +4272,7 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
 
   try {
     const baseUrl = await liveApp.listen({ port: 0, host: '127.0.0.1' });
-    const loginRes = await fetch(`${baseUrl}/api/v2/auth/login`, {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: baseUrl },
       body: JSON.stringify({ username: 'owner', password: f.pass }),
@@ -4281,7 +4281,7 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
     const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0];
 
     // 1. 正常带 JSON body 的 POST：读完请求体后绝不误判为断连
-    const normalRes = await fetch(`${baseUrl}/api/v2/mistakes/m-hint-live/hint`, {
+    const normalRes = await fetch(`${baseUrl}/api/mistakes/m-hint-live/hint`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: baseUrl, cookie },
       body: JSON.stringify({ level: 1, studentAttempt: '3x = 6' }),
@@ -4292,7 +4292,7 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
     // 2. 客户端中途 abort fetch -> 服务端模型 signal 立即 aborted，且释放并发锁
     mode = 'hang';
     const ac = new AbortController();
-    const abortedFetch = fetch(`${baseUrl}/api/v2/mistakes/m-hint-live/hint`, {
+    const abortedFetch = fetch(`${baseUrl}/api/mistakes/m-hint-live/hint`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: baseUrl, cookie },
       body: JSON.stringify({ level: 1, studentAttempt: '等待中取消' }),
@@ -4310,7 +4310,7 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
     // 等待服务端 finally 清理完并发锁后，再次请求立即成功
     mode = 'normal';
     await new Promise((r) => setTimeout(r, 40));
-    const afterAbortRes = await fetch(`${baseUrl}/api/v2/mistakes/m-hint-live/hint`, {
+    const afterAbortRes = await fetch(`${baseUrl}/api/mistakes/m-hint-live/hint`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: baseUrl, cookie },
       body: JSON.stringify({ level: 1 }),
@@ -4321,13 +4321,13 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
   }
 });
 
-it('serves public /api/v2/brand with default config and runtime env overrides without exposing secrets', async () => {
+it('serves public /api/brand with default config and runtime env overrides without exposing secrets', async () => {
   const keys = ['APP_BRAND_NAME', 'APP_BRAND_MARK', 'APP_BRAND_SLOGAN', 'APP_BRAND_SUBTITLE'] as const;
   const savedEnv = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   try {
     for (const k of keys) delete process.env[k];
     // 未登录可直接读取默认品牌配置
-    const defRes = await f.app.inject({ method: 'GET', url: '/api/v2/brand' });
+    const defRes = await f.app.inject({ method: 'GET', url: '/api/brand' });
     expect(defRes.statusCode).toBe(200);
     expect(defRes.json()).toEqual({
       name: '唯智学鉴工坊',
@@ -4341,7 +4341,7 @@ it('serves public /api/v2/brand with default config and runtime env overrides wi
     process.env.APP_BRAND_MARK = '星辰一二三四五六七八九十';
     process.env.APP_BRAND_SLOGAN = '   ';
     process.env.APP_BRAND_SUBTITLE = '  数学与物理智能空间\u0000  ';
-    const customRes = await f.app.inject({ method: 'GET', url: '/api/v2/brand' });
+    const customRes = await f.app.inject({ method: 'GET', url: '/api/brand' });
     expect(customRes.statusCode).toBe(200);
     const body = customRes.json();
     expect(Object.keys(body).sort()).toEqual(['mark', 'name', 'slogan', 'subtitle']);

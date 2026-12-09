@@ -39,14 +39,14 @@ const mockStudentApi = vi.hoisted(() => ({
   patchMyMistake: vi.fn(),
   addMyMistakeCorrection: vi.fn(),
   downloadMyAssignmentPdf: vi.fn(),
-  assignmentAttachmentUrl: (id: string, index: number) => `/api/v2/assignments/${id}/attachments/${index}`,
-  myAssignmentFileUrl: (id: string, index: number) => `/api/v2/student/assignments/${id}/files/${index}`,
+  assignmentAttachmentUrl: (id: string, index: number) => `/api/assignments/${id}/attachments/${index}`,
+  myAssignmentFileUrl: (id: string, index: number) => `/api/student/assignments/${id}/files/${index}`,
   myAssignmentPageUrl: (id: string, page: number, resolution: 'preview' | 'full' = 'preview') =>
-    `/api/v2/student/assignments/${id}/pages/${page}?resolution=${resolution}`,
+    `/api/student/assignments/${id}/pages/${page}?resolution=${resolution}`,
   myAssignmentPdfUrl: (id: string, mode: 'compact' | 'detailed' = 'compact') =>
-    `/api/v2/student/assignments/${id}/export.pdf?mode=${mode}`,
+    `/api/student/assignments/${id}/export.pdf?mode=${mode}`,
   myCorrectionImageUrl: (id: string, index: number) =>
-    `/api/v2/student/mistakes/${id}/corrections/${index}/image`,
+    `/api/student/mistakes/${id}/corrections/${index}/image`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -658,7 +658,7 @@ describe('学生端 H5 完整闭环测试', () => {
 
     // 订正历程展示照片缩略图
     const corrPhoto = await screen.findByAltText('第 1 次订正照片');
-    expect(corrPhoto).toHaveAttribute('src', '/api/v2/student/mistakes/mis-1/corrections/0/image');
+    expect(corrPhoto).toHaveAttribute('src', '/api/student/mistakes/mis-1/corrections/0/image');
   });
 
   it('我的页面：展示多班列表、6 位班级码进班、ConfirmDialog 自主退班以及 12 位密码修改校验', async () => {

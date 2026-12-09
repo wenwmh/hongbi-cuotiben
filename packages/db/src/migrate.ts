@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 
-const V3_MIGRATIONS = [
+const MIGRATIONS = [
   '0000_v3',
   '0001_v3_provider_apis',
   '0002_v3_provider_thinking',
@@ -16,7 +16,7 @@ const V3_MIGRATIONS = [
   '0010_submission_grading_runs',
   '0011_class_assignments_and_student_portal',
 ] as const;
-const ALLOWED_V3 = new Set<string>(V3_MIGRATIONS);
+const KNOWN_MIGRATIONS = new Set<string>(MIGRATIONS);
 
 export function databaseConfig(env = process.env): pg.ClientConfig {
   if (env.DATABASE_URL) return { connectionString: env.DATABASE_URL };
@@ -42,11 +42,11 @@ export async function migrate(url: string | pg.ClientConfig) {
       (await client.query<{ name: string }>('SELECT name FROM hongbi_migrations')).rows.map((m) => m.name),
     );
     for (const name of applied) {
-      if (!ALLOWED_V3.has(name)) {
-        throw new Error('v3 requires a fresh database; the old database has not been modified');
+      if (!KNOWN_MIGRATIONS.has(name)) {
+        throw new Error('Database contains unknown legacy migrations; refusing to modify an incompatible database');
       }
     }
-    for (const name of V3_MIGRATIONS) {
+    for (const name of MIGRATIONS) {
       if (applied.has(name)) continue;
       await client.query(await readFile(new URL(`../migrations/${name}.sql`, import.meta.url), 'utf8'));
       await client.query('INSERT INTO hongbi_migrations VALUES ($1)', [name]);
