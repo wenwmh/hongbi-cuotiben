@@ -993,3 +993,159 @@ it('blocks student resubmit while graded, guards /return state, resets assignmen
   // Student can now resubmit again because state is back to 'submitted' and allowResubmit is true
   expect((await stu.req('GET', `/student/assignments/${asgn.id}`)).json().canSubmit).toBe(true);
 });
+
+it('supports classless student registration, multi-class join/leave with mistake preservation, and role boundaries', async () => {
+  const { teacherReq, anonReq, makeRequester, db, jobs, wf, at } = f;
+
+  // Prepare an admin account for cross-role boundary verification
+  await db.put('users', {
+    id: 'admin-1',
+    username: 'admin1',
+    role: 'admin',
+    passwordHash: await hashPassword('AdminPass123456!'),
+    prefs: {},
+    createdAt: at,
+  });
+  const adminLogin = await anonReq('POST', '/auth/login', {
+    username: 'admin1',
+    password: 'AdminPass123456!',
+  });
+  expect(adminLogin.statusCode).toBe(200);
+  const adminReq = makeRequester('hongbi_session=' + adminLogin.cookies[0].value);
+
+  const mathCls = (await teacherReq('POST', '/classes', { name: '高一数学班' })).json();
+  const physCls = (await teacherReq('POST', '/classes', { name: '高一物理班' })).json();
+
+  // 1. Short invalid classCode -> 400; non-existent 6-digit classCode -> 400
+  expect(
+    (
+      await anonReq('POST', '/auth/register', {
+        username: 'stu_short_code',
+        password: 'ValidPassword1234',
+        classCode: '123',
+      })
+    ).statusCode,
+  ).toBe(400);
+  const missingClsRes = await anonReq('POST', '/auth/register', {
+    username: 'stu_missing_code',
+    password: 'ValidPassword1234',
+    classCode: '000000',
+  });
+  expect(missingClsRes.statusCode).toBe(400);
+  expect(missingClsRes.json().error).toContain('班级码无效');
+
+  // 2. Register without classCode (omitted) -> 201 + joinedClass: null
+  const freeReg1 = await anonReq('POST', '/auth/register', {
+    username: 'stu_free_omit',
+    password: 'ValidPassword1234',
+  });
+  expect(freeReg1.statusCode).toBe(201);
+  expect(freeReg1.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
+  expect(freeReg1.json()).toMatchObject({
+    user: { username: 'stu_free_omit', role: 'student' },
+    joinedClass: null,
+  });
+  const freeReq = makeRequester('hongbi_session=' + freeReg1.cookies[0].value);
+  const freeStuId = freeReg1.json().user.id;
+
+  // Register with empty string classCode -> 201 + joinedClass: null
+  const freeReg2 = await anonReq('POST', '/auth/register', {
+    username: 'stu_free_empty',
+    password: 'ValidPassword1234',
+    classCode: '',
+  });
+  expect(freeReg2.statusCode).toBe(201);
+  expect(freeReg2.json()).toMatchObject({
+    user: { username: 'stu_free_empty', role: 'student' },
+    joinedClass: null,
+  });
+
+  // Classless student sees empty lists and cannot access teacher/admin routes or unjoined assignments
+  expect((await freeReq('GET', '/student/classes')).json()).toEqual([]);
+  expect((await freeReq('GET', '/student/assignments')).json()).toEqual([]);
+  expect((await freeReq('GET', '/student/mistakes')).json()).toEqual([]);
+  expect((await freeReq('GET', '/batches')).statusCode).toBe(403);
+  expect((await freeReq('GET', '/admin/users')).statusCode).toBe(403);
+
+  const mathAsgn = (
+    await teacherReq('POST', '/assignments', {
+      classId: mathCls.id,
+      title: '数学函数作业',
+    })
+  ).json();
+  const physAsgn = (
+    await teacherReq('POST', '/assignments', {
+      classId: physCls.id,
+      title: '物理力学作业',
+    })
+  ).json();
+  expect((await freeReq('GET', `/student/assignments/${mathAsgn.id}`)).statusCode).toBe(403);
+
+  // 3. Student joins both math & physics classes
+  expect((await freeReq('POST', '/student/classes/join', { classCode: mathCls.code })).statusCode).toBe(200);
+  expect((await freeReq('POST', '/student/classes/join', { classCode: physCls.code })).statusCode).toBe(200);
+  expect((await freeReq('GET', '/student/classes')).json()).toHaveLength(2);
+  expect((await freeReq('GET', '/student/assignments')).json()).toHaveLength(2);
+
+  // Complete a math assignment so a personal mistake + correction is accumulated
+  expect(
+    (await freeReq('POST', `/student/assignments/${mathAsgn.id}/submit`, { files: [pngUpload('m.png')] })).statusCode,
+  ).toBe(201);
+  await teacherReq('POST', `/assignments/${mathAsgn.id}/grade`, { studentIds: [freeStuId] });
+  await wf.run(jobs[jobs.length - 1]);
+  await teacherReq('POST', `/assignments/${mathAsgn.id}/return`, { studentIds: [freeStuId] });
+
+  const mistakesBeforeLeave = (await freeReq('GET', '/student/mistakes')).json();
+  expect(mistakesBeforeLeave).toHaveLength(1);
+  const mistakeId = mistakesBeforeLeave[0].id;
+  expect(
+    (
+      await freeReq('POST', `/student/mistakes/${mistakeId}/corrections`, {
+        answer: '$x = 2$',
+        note: '移项要变号',
+      })
+    ).statusCode,
+  ).toBe(201);
+
+  // 4. Student leaves math class via DELETE /student/classes/:id
+  const leaveRes = await freeReq('DELETE', `/student/classes/${mathCls.id}`);
+  expect(leaveRes.statusCode).toBe(200);
+  expect(leaveRes.json()).toEqual({ ok: true });
+
+  // Math class removed, physics class remains
+  const classesAfterLeave = (await freeReq('GET', '/student/classes')).json();
+  expect(classesAfterLeave).toHaveLength(1);
+  expect(classesAfterLeave[0].id).toBe(physCls.id);
+
+  // Teacher publishes a new math assignment -> left student does not see math assignments, still sees physics
+  await teacherReq('POST', '/assignments', {
+    classId: mathCls.id,
+    title: '数学新作业（退班后发布）',
+  });
+  const assignmentsAfterLeave = (await freeReq('GET', '/student/assignments')).json();
+  expect(assignmentsAfterLeave).toHaveLength(1);
+  expect(assignmentsAfterLeave[0].id).toBe(physAsgn.id);
+
+  // Personal mistakes & corrections from math class are 100% preserved!
+  const mistakesAfterLeave = (await freeReq('GET', '/student/mistakes')).json();
+  expect(mistakesAfterLeave).toHaveLength(1);
+  expect(mistakesAfterLeave[0].id).toBe(mistakeId);
+  expect(mistakesAfterLeave[0].correctionCount).toBe(1);
+  expect(mistakesAfterLeave[0].corrections[0].answer).toBe('$x = 2$');
+
+  // Leaving the same class again -> 404
+  const leaveAgain = await freeReq('DELETE', `/student/classes/${mathCls.id}`);
+  expect(leaveAgain.statusCode).toBe(404);
+  expect(leaveAgain.json().error).toContain('未加入该班级');
+
+  // Cross-role security: teacher & admin & unauthenticated cannot call DELETE /student/classes/:id
+  expect((await teacherReq('DELETE', `/student/classes/${physCls.id}`)).statusCode).toBe(403);
+  expect((await adminReq('DELETE', `/student/classes/${physCls.id}`)).statusCode).toBe(403);
+  expect((await anonReq('DELETE', `/student/classes/${physCls.id}`)).statusCode).toBe(401);
+
+  // Student can rejoin math class anytime with the 6-digit code
+  const rejoin = await freeReq('POST', '/student/classes/join', { classCode: mathCls.code });
+  expect(rejoin.statusCode).toBe(200);
+  expect(rejoin.json().joined).toBe(true);
+  expect((await freeReq('GET', '/student/classes')).json()).toHaveLength(2);
+});

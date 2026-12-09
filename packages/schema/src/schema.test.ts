@@ -34,6 +34,7 @@ import {
   questionInput,
   questionResult,
   regradeInput,
+  registerStudentInput,
   questionRecheck,
   recheckMode,
   resolveRecheckInput,
@@ -664,4 +665,68 @@ it('validates admin overview, class summary, and engine summary schemas without 
   expect(engine.hasApiKey).toBe(true);
   expect(engine.ownerUsername).toBe('admin');
   expect('encryptedKey' in engine).toBe(false);
+});
+
+it('validates registerStudentInput with optional classCode (omitted, undefined, empty string, or 6-digit code)', () => {
+  expect(
+    registerStudentInput.parse({
+      username: 'stu_free_01',
+      password: 'ValidPassword1234',
+    }),
+  ).toEqual({
+    username: 'stu_free_01',
+    password: 'ValidPassword1234',
+  });
+
+  expect(
+    registerStudentInput.parse({
+      username: 'stu_free_02',
+      password: 'ValidPassword1234',
+      classCode: undefined,
+    }).classCode,
+  ).toBeUndefined();
+
+  expect(
+    registerStudentInput.parse({
+      username: 'stu_free_03',
+      password: 'ValidPassword1234',
+      classCode: '',
+    }).classCode,
+  ).toBeUndefined();
+
+  expect(
+    registerStudentInput.parse({
+      username: 'stu_free_04',
+      password: 'ValidPassword1234',
+      classCode: '   ',
+    }).classCode,
+  ).toBeUndefined();
+
+  expect(
+    registerStudentInput.parse({
+      username: 'stu_with_code',
+      password: 'ValidPassword1234',
+      classCode: ' 123456 ',
+    }),
+  ).toEqual({
+    username: 'stu_with_code',
+    password: 'ValidPassword1234',
+    classCode: '123456',
+  });
+
+  expect(
+    registerStudentInput.safeParse({
+      username: 'stu_bad_short',
+      password: 'ValidPassword1234',
+      classCode: '123',
+    }).success,
+  ).toBe(false);
+
+  expect(
+    registerStudentInput.safeParse({
+      username: 'stu_bad_alpha',
+      password: 'ValidPassword1234',
+      classCode: '12ab56',
+    }).success,
+  ).toBe(false);
 });

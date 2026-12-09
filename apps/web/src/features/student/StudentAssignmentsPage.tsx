@@ -1,21 +1,29 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BookMarked,
   CalendarClock,
   ChevronRight,
   ClipboardList,
   FileCheck2,
+  Hash,
   Paperclip,
+  Plus,
   PlusCircle,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import type { StudentAssignmentListItem } from '@hongbi/schema';
 import { studentApi } from '@/lib/studentApi';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime, formatScore } from '@/lib/format';
-import { Badge, Button, Card, EmptyState, Spinner, cn } from '@/components/ui/primitives';
+import { Badge, Button, Card, EmptyState, FormError, Input, Spinner, cn } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { useToast } from '@/app/providers';
 import { formatDueBadge, STUDENT_ASSIGNMENT_STATE_META } from './studentUi';
+
+const CLASS_CODE_RE = /^\d{6}$/;
 
 type FilterTab = 'todo' | 'pending' | 'returned';
 
@@ -26,8 +34,12 @@ function bucketOf(item: StudentAssignmentListItem): FilterTab {
 }
 
 export function StudentAssignmentsPage() {
-  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { push } = useToast();
+  const joinLock = useSubmitLock();
   const [tab, setTab] = useState<FilterTab>('todo');
+  const [quickClassCode, setQuickClassCode] = useState('');
+  const [quickJoinError, setQuickJoinError] = useState<string | null>(null);
 
   const assignmentsQuery = useQuery({
     queryKey: ['student', 'assignments'],
@@ -38,6 +50,39 @@ export function StudentAssignmentsPage() {
     queryKey: ['student', 'classes'],
     queryFn: studentApi.listMyClasses,
   });
+
+  const quickJoinMutation = useMutation({
+    mutationFn: (code: string) => studentApi.joinClass(code),
+    onSuccess: (res) => {
+      setQuickClassCode('');
+      setQuickJoinError(null);
+      push(
+        res.alreadyMember
+          ? `你已经在「${res.class.name}」中了`
+          : `已成功加入「${res.class.name}」`,
+        res.alreadyMember ? 'info' : 'success',
+      );
+      void queryClient.invalidateQueries({ queryKey: ['student', 'classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['student', 'assignments'] });
+    },
+    onError: (err) => {
+      setQuickJoinError((err as Error).message || '加入班级失败，请核对班级码');
+    },
+    onSettled: () => {
+      joinLock.release();
+    },
+  });
+
+  const handleQuickJoinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickJoinError(null);
+    const cleaned = quickClassCode.replace(/\D/g, '').slice(0, 6);
+    if (!CLASS_CODE_RE.test(cleaned)) {
+      setQuickJoinError('请输入 6 位数字班级码');
+      return;
+    }
+    joinLock.trigger(() => quickJoinMutation.mutate(cleaned));
+  };
 
   const allItems = assignmentsQuery.data ?? [];
   const classes = classesQuery.data ?? [];
@@ -160,16 +205,72 @@ export function StudentAssignmentsPage() {
           </Button>
         </Card>
       ) : classes.length === 0 && allItems.length === 0 ? (
-        <EmptyState
-          icon={<PlusCircle className="h-9 w-9 text-[var(--brand)]/75" />}
-          title="你还没有加入任何班级"
-          description="向老师获取 6 位数字班级码，加入班级后即可同步查看老师布置的全部作业。"
-          action={
-            <Button variant="brand" size="lg" onClick={() => navigate('/student/profile')}>
-              输入 6 位班级码进班
-            </Button>
-          }
-        />
+        <Card className="px-5 py-8 sm:px-8 sm:py-10">
+          <div className="mx-auto max-w-md text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand)]">
+              <PlusCircle className="h-6 w-6" />
+            </div>
+            <h2 className="mt-4 font-display text-base font-semibold text-[var(--ink-primary)]">
+              你还没有加入任何班级
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
+              输入老师提供的 6 位数字班级码即可就地加入，支持同时加入多个学科班级。
+            </p>
+
+            <form onSubmit={handleQuickJoinSubmit} className="mt-5 space-y-2.5 text-left" noValidate>
+              <label htmlFor="assignments-quick-join-code" className="sr-only">
+                6 位数字班级码
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative flex-1">
+                  <Hash className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+                  <Input
+                    id="assignments-quick-join-code"
+                    inputMode="numeric"
+                    maxLength={6}
+                    disabled={joinLock.locked || quickJoinMutation.isPending}
+                    value={quickClassCode}
+                    onChange={(e) => {
+                      setQuickClassCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (quickJoinError) setQuickJoinError(null);
+                    }}
+                    placeholder="输入 6 位数字班级码"
+                    className="font-mono-data h-11 rounded-xl pl-9 text-base tracking-[0.2em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  variant="brand"
+                  size="lg"
+                  loading={joinLock.locked || quickJoinMutation.isPending}
+                  disabled={joinLock.locked || quickJoinMutation.isPending}
+                  className="h-11 shrink-0 rounded-xl px-5"
+                >
+                  <Plus className="h-4 w-4" />
+                  加入班级
+                </Button>
+              </div>
+              <FormError>{quickJoinError}</FormError>
+            </form>
+
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3 border-t border-[var(--border-default)] pt-4 text-xs">
+              <Link
+                to="/student/mistakes"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
+              >
+                <BookMarked className="h-3.5 w-3.5" />
+                <span>个人错题本</span>
+              </Link>
+              <Link
+                to="/student/profile"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>我的班级</span>
+              </Link>
+            </div>
+          </div>
+        </Card>
       ) : filteredItems.length === 0 ? (
         <EmptyState
           icon={

@@ -30,6 +30,7 @@ const mockStudentApi = vi.hoisted(() => ({
   registerStudent: vi.fn(),
   listMyClasses: vi.fn(),
   joinClass: vi.fn(),
+  leaveClass: vi.fn(),
   listMyAssignments: vi.fn(),
   getMyAssignment: vi.fn(),
   submitMyAssignment: vi.fn(),
@@ -318,7 +319,51 @@ describe('学生端 H5 完整闭环测试', () => {
     mockStudentApi.listMyMistakes.mockResolvedValue(sampleMistakes);
   });
 
-  it('URL ?mode=register&code=123456 自动切到注册进班、预填班级码并完成学生注册跳转', async () => {
+  it('学生注册支持无班级码直接注册，以及 URL ?mode=register&code=123456 自动预填进班', async () => {
+    // 1. 无班级码直接创建学生账号（并校验 1-5 位短班级码会被拦截）
+    mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
+    mockStudentApi.registerStudent.mockResolvedValueOnce({
+      user: sampleStudent,
+      joinedClass: null,
+    });
+
+    const freeView = renderAt('/login?mode=register');
+    expect(await screen.findByRole('heading', { name: '注册学生账号' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '创建学生账号' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'lin_xiao' } });
+    fireEvent.change(screen.getByLabelText('登录密码（至少 12 位）'), {
+      target: { value: 'student-secure-1234' },
+    });
+    fireEvent.change(screen.getByLabelText('确认密码'), {
+      target: { value: 'student-secure-1234' },
+    });
+
+    // 填 3 位不完整班级码应阻止提交并给出提示
+    fireEvent.change(screen.getByLabelText('班级码（选填，6 位数字）'), { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建学生账号' }));
+    expect(
+      await screen.findByText('请填写完整的 6 位数字班级码，或留空稍后再加'),
+    ).toBeInTheDocument();
+    expect(mockStudentApi.registerStudent).not.toHaveBeenCalled();
+
+    // 清空班级码后可直接创建学生账号
+    fireEvent.change(screen.getByLabelText('班级码（选填，6 位数字）'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建学生账号' }));
+
+    await waitFor(() => {
+      expect(mockStudentApi.registerStudent).toHaveBeenCalledWith({
+        username: 'lin_xiao',
+        password: 'student-secure-1234',
+      });
+    });
+    await waitFor(() => {
+      expect(freeView.router.state.location.pathname).toBe('/student/assignments');
+    });
+    freeView.unmount();
+
+    // 2. URL ?mode=register&code=123456 自动预填班级码并完成注册进班
+    mockStudentApi.registerStudent.mockClear();
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
     mockStudentApi.registerStudent.mockResolvedValueOnce({
       user: sampleStudent,
@@ -328,16 +373,16 @@ describe('学生端 H5 完整闭环测试', () => {
     const { router } = renderAt('/login?mode=register&code=123456');
 
     expect(
-      await screen.findByText('已自动填入班级码，设置用户名与密码即可完成注册'),
+      await screen.findByText('已填入班级码 123456，注册后将自动加入班级'),
     ).toBeInTheDocument();
-    const codeInput = screen.getByLabelText('6 位班级码') as HTMLInputElement;
+    const codeInput = screen.getByLabelText('班级码（选填，6 位数字）') as HTMLInputElement;
     expect(codeInput.value).toBe('123456');
 
     // 先验证少于 12 位密码被前端拦截
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'lin_xiao' } });
     fireEvent.change(screen.getByLabelText('登录密码（至少 12 位）'), { target: { value: 'short123' } });
     fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'short123' } });
-    fireEvent.click(screen.getByRole('button', { name: '注册并进入班级' }));
+    fireEvent.click(screen.getByRole('button', { name: '注册并加入班级' }));
     expect(await screen.findByText('登录密码至少需要 12 位字符')).toBeInTheDocument();
     expect(mockStudentApi.registerStudent).not.toHaveBeenCalled();
 
@@ -348,7 +393,7 @@ describe('学生端 H5 完整闭环测试', () => {
     fireEvent.change(screen.getByLabelText('确认密码'), {
       target: { value: 'student-secure-1234' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '注册并进入班级' }));
+    fireEvent.click(screen.getByRole('button', { name: '注册并加入班级' }));
 
     await waitFor(() => {
       expect(mockStudentApi.registerStudent).toHaveBeenCalledWith({
@@ -406,11 +451,21 @@ describe('学生端 H5 完整闭环测试', () => {
     expect(await screen.findByText('期中模拟卷（A 卷）')).toBeInTheDocument();
     expect(screen.getByText('88')).toBeInTheDocument();
 
-    // 无任何班级时展示进班引导按钮
+    // 无任何班级时可在作业页就地输入 6 位班级码直接加入
     mockStudentApi.listMyClasses.mockResolvedValueOnce([]);
     mockStudentApi.listMyAssignments.mockResolvedValueOnce([]);
+    mockStudentApi.joinClass.mockResolvedValueOnce({
+      joined: true,
+      alreadyMember: false,
+      class: { id: 'cls-1', name: '高一（2）班数学', code: '123456' },
+    });
     const emptyView = renderAt('/student/assignments');
-    expect(await emptyView.findByRole('button', { name: '输入 6 位班级码进班' })).toBeInTheDocument();
+    const quickInput = await emptyView.findByPlaceholderText('输入 6 位数字班级码');
+    fireEvent.change(quickInput, { target: { value: '123456' } });
+    fireEvent.click(emptyView.getByRole('button', { name: '加入班级' }));
+    await waitFor(() => {
+      expect(mockStudentApi.joinClass).toHaveBeenCalledWith('123456');
+    });
   });
 
   it('作业详情支持多图拍照提交与 revision>=1 原地展开改交', async () => {
@@ -606,30 +661,56 @@ describe('学生端 H5 完整闭环测试', () => {
     expect(corrPhoto).toHaveAttribute('src', '/api/v2/student/mistakes/mis-1/corrections/0/image');
   });
 
-  it('我的页面：展示已加入班级、6 位班级码进班以及 12 位密码修改校验', async () => {
+  it('我的页面：展示多班列表、6 位班级码进班、ConfirmDialog 自主退班以及 12 位密码修改校验', async () => {
+    const multiClasses: StudentClassView[] = [
+      ...sampleClasses,
+      {
+        id: 'cls-2',
+        name: '高一（2）班物理',
+        code: '654321',
+        teacherUsername: 'teacher_li',
+        joinedAt: '2026-04-03T09:00:00.000Z',
+      },
+    ];
+    mockStudentApi.listMyClasses.mockResolvedValueOnce(multiClasses);
     mockStudentApi.joinClass.mockResolvedValueOnce({
       joined: true,
       alreadyMember: false,
-      class: { id: 'cls-2', name: '高一（2）班物理', code: '654321' },
+      class: { id: 'cls-3', name: '高一（2）班化学', code: '888666' },
     });
+    mockStudentApi.leaveClass.mockResolvedValueOnce({ ok: true });
     mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
 
     renderAt('/student/profile');
     expect(await screen.findByText('高一（2）班数学')).toBeInTheDocument();
+    expect(screen.getByText('高一（2）班物理')).toBeInTheDocument();
+
+    // 点击「退出班级」弹出 ConfirmDialog 确认并调用 leaveClass
+    const leaveButtons = screen.getAllByRole('button', { name: '退出班级' });
+    expect(leaveButtons).toHaveLength(2);
+    fireEvent.click(leaveButtons[0]);
+    expect(await screen.findByText('退出「高一（2）班数学」？')).toBeInTheDocument();
+    expect(
+      screen.getByText(/个人错题本的错题与订正记录仍会保留/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认退出' }));
+    await waitFor(() => {
+      expect(mockStudentApi.leaveClass).toHaveBeenCalledWith('cls-1');
+    });
 
     // 输入 6 位班级码加入新班（自动滤除非数字）
     fireEvent.change(screen.getByLabelText('加入新班级（输入 6 位数字班级码）'), {
-      target: { value: '65a43b2199' },
+      target: { value: '88a86b6699' },
     });
     expect((screen.getByLabelText('加入新班级（输入 6 位数字班级码）') as HTMLInputElement).value).toBe(
-      '654321',
+      '888666',
     );
     fireEvent.click(screen.getByRole('button', { name: '加入班级' }));
 
     await waitFor(() => {
-      expect(mockStudentApi.joinClass).toHaveBeenCalledWith('654321');
+      expect(mockStudentApi.joinClass).toHaveBeenCalledWith('888666');
     });
-    expect((await screen.findAllByText('已成功加入「高一（2）班物理」')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('已成功加入「高一（2）班化学」')).length).toBeGreaterThan(0);
 
     // 修改密码校验 12 位下限
     fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: 'old-password-1234' } });

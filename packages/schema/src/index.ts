@@ -835,10 +835,16 @@ export const classCode = z
   .string()
   .trim()
   .regex(/^\d{6}$/, '请输入 6 位数字班级码');
+export const optionalClassCode = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || /^\d{6}$/.test(v), '请输入 6 位数字班级码')
+  .transform((v) => (v === '' ? undefined : v))
+  .optional();
 export const registerStudentInput = z.strictObject({
   username: user.shape.username,
   password: z.string().min(12).max(256),
-  classCode,
+  classCode: optionalClassCode,
 });
 export const joinClassInput = z.strictObject({
   classCode,

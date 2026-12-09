@@ -235,6 +235,22 @@ export function studentRoutes(ctx: Context) {
       .sort((x, y) => y.joinedAt.localeCompare(x.joinedAt) || x.id.localeCompare(y.id));
   });
 
+  app.delete(
+    prefix + '/student/classes/:id',
+    { schema: { params: one } },
+    async (req) => {
+      const a = await student(req);
+      await db.transaction(async (tx) => {
+        const rows = await tx.list('memberships', { classId: req.params.id, studentId: a.id });
+        if (rows.length === 0) throw new HttpError(404, '未加入该班级');
+        for (const m of rows) {
+          await tx.remove('memberships', m.id);
+        }
+      });
+      return { ok: true };
+    },
+  );
+
   app.get(prefix + '/student/assignments', async (req) => {
     const a = await student(req);
     const memberships = await db.list('memberships', { studentId: a.id });

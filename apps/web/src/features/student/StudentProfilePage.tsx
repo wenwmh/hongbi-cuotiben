@@ -11,6 +11,7 @@ import {
   Plus,
   Users,
 } from 'lucide-react';
+import type { StudentClassView } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
@@ -18,6 +19,7 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime } from '@/lib/format';
 import { Badge, Button, Card, FormError, Input, Spinner } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 
 const CLASS_CODE_RE = /^\d{6}$/;
@@ -32,6 +34,8 @@ export function StudentProfilePage() {
   const [classCode, setClassCode] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
+  const [leavingClass, setLeavingClass] = useState<StudentClassView | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -100,6 +104,21 @@ export function StudentProfilePage() {
     },
   });
 
+  const leaveMutation = useMutation({
+    mutationFn: (cls: StudentClassView) => studentApi.leaveClass(cls.id),
+    onSuccess: (_res, cls) => {
+      setLeavingClass(null);
+      setLeaveError(null);
+      setJoinFeedback(null);
+      push(`已退出「${cls.name}」，个人错题本记录已保留`, 'info');
+      void queryClient.invalidateQueries({ queryKey: ['student', 'classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['student', 'assignments'] });
+    },
+    onError: (err) => {
+      setLeaveError((err as Error).message || '退出班级失败，请稍后重试');
+    },
+  });
+
   const passwordMutation = useMutation({
     mutationFn: () => api.updatePassword({ oldPassword, newPassword }),
     onSuccess: () => {
@@ -157,7 +176,7 @@ export function StudentProfilePage() {
           我的班级与账号
         </h1>
         <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-          凭 6 位班级码加入新班级，或管理你的个人登录密码
+          可同时加入多个学科班级或随时退出，个人错题本与订正记录始终独立保留
         </p>
       </div>
 
@@ -229,19 +248,33 @@ export function StudentProfilePage() {
               {classes.map((cls) => (
                 <li
                   key={cls.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-3"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-3"
                 >
-                  <div className="min-w-0">
-                    <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display text-sm font-semibold text-[var(--ink-primary)]">
                       {cls.name}
                     </p>
                     <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       任课老师：{cls.teacherUsername || '老师'} · 入班于 {formatDateTime(cls.joinedAt)}
                     </p>
                   </div>
-                  <span className="font-mono-data rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
-                    {cls.code}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="font-mono-data rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
+                      {cls.code}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setLeaveError(null);
+                        setLeavingClass(cls);
+                      }}
+                      className="h-8 rounded-lg px-2.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                    >
+                      退出班级
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -270,7 +303,7 @@ export function StudentProfilePage() {
                   if (joinFeedback) setJoinFeedback(null);
                 }}
                 placeholder="请输入 6 位数字班级码"
-                className="font-mono-data h-11 rounded-xl pl-9 text-base tracking-[0.2em]"
+                className="font-mono-data h-11 rounded-xl pl-9 text-base tracking-[0.2em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
               />
             </div>
             <Button
@@ -395,6 +428,26 @@ export function StudentProfilePage() {
           </Button>
         </form>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(leavingClass)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLeavingClass(null);
+            setLeaveError(null);
+          }
+        }}
+        title={leavingClass ? `退出「${leavingClass.name}」？` : '退出班级'}
+        description="退出后将不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
+        confirmLabel="确认退出"
+        cancelLabel="取消"
+        tone="danger"
+        loading={leaveMutation.isPending}
+        error={leaveError}
+        onConfirm={() => {
+          if (leavingClass) leaveMutation.mutate(leavingClass);
+        }}
+      />
     </div>
   );
 }
