@@ -84,7 +84,7 @@ export function composeSolveAnchorPrompt(input: ComposeSolveAnchorPromptInput = 
     '逐题输出：为当前页段出现的每道完整题目输出题号 no（保留层级如 19(1)）、题型 kind（choice/boolean/fill/written）、满分 maxScore（卷面有标分按卷面，无标分合理设定默认 5）、题干 stemLatex、标准答案 answerLatex 与简明标准解析 analysisLatex。',
     SUBQUESTION_STEM_RULE,
     '采分点拆解：对解答题、计算题与证明题，请拆出清晰的 rubric 数组（每项含 id、step、points、rule），使各步分值之和等于 maxScore；客观题（选择/判断/填空）rubric 留空数组 []。',
-    '工具核验：遇到模糊印刷小字或图形请调用 crop_and_zoom；代数化简、数值计算与方程求解请善用 verify_math / run_python_math 交叉验算，确保批次共享标准准确可靠。',
+    '工具核验：仅当原图局部印刷小字、微小下标/符号或图形细节难以辨认时，才针对该局部小区域调用 crop_and_zoom（框选紧贴目标细节，看清整题内容时不要多余裁图；单段尽量不超过 6 次）；代数化简、数值计算与方程求解请善用 verify_math / run_python_math 交叉验算，确保批次共享标准准确可靠。',
     '若当前页段没有任何题目，请返回 {"questions":[]}；否则严格按 submit_result 结构提交 questions 数组。',
   ].join('\n');
 
@@ -269,6 +269,9 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
       pages,
       references: [],
       tools,
+      imageDetail: 'high',
+      maxCropCalls: 6,
+      maxTurns: Math.min(18, Math.max(10, pages.length * 2 + 6)),
       signal,
       onMeta: (m) => {
         winMeta = m;
@@ -320,6 +323,7 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
                 callId: m.callId ?? `solve-win-${idx}-${m.durationMs}-${m.inputTokens}-${m.outputTokens}`,
                 durationMs: m.durationMs,
                 inputTokens: m.inputTokens,
+                ...(m.cachedInputTokens !== undefined ? { cachedInputTokens: m.cachedInputTokens } : {}),
                 outputTokens: m.outputTokens,
                 ...(m.costUsd !== undefined ? { costUsd: m.costUsd } : {}),
               })),

@@ -28,6 +28,7 @@ export interface EngineInput {
   promptBody?: string;
   signal?: AbortSignal;
   progress?: (text: string) => Promise<void>;
+  onMeta?: (meta: NonNullable<QuestionResult['aiMeta']>) => void;
 }
 
 export interface GradingInput extends EngineInput {
@@ -335,6 +336,28 @@ function matchStandard<T extends Pick<PaperQuestion, 'no'>>(
   return hits.length === 1 ? hits[0] : undefined;
 }
 
+/** 单题重批时仅筛选匹配目标题号的标准题（精确命中 > 同大题小问 > 父题），严禁把整卷无关题干与解析塞进上下文 */
+function selectStandardsForOnly<T extends Pick<PaperQuestion, 'no'>>(
+  only: string,
+  standards: readonly T[] | undefined,
+): T[] | undefined {
+  if (!standards?.length) return undefined;
+  const exact = matchStandard(only, standards);
+  if (exact) return [exact];
+  const bare = stripQuestionDecor(only);
+  if (!bare) return undefined;
+  const escapedBare = bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const subPattern = new RegExp(`^${escapedBare}(?=[(\\[.\\-_、])`, 'u');
+  const children = standards.filter((q) => subPattern.test(stripQuestionDecor(q.no)));
+  if (children.length > 0) return children;
+  const parentBare = bare.replace(/(?:\([^)]*\)|\[[^\]]*\]|[.-]\d+)$/u, '');
+  if (parentBare && parentBare !== bare) {
+    const parent = matchStandard(parentBare, standards);
+    if (parent) return [parent];
+  }
+  return undefined;
+}
+
 async function gradeWindow(
   input: GradingInput,
   pages: PageImage[],
@@ -343,7 +366,8 @@ async function gradeWindow(
   scanning = false,
   expectedMaxScore?: number,
 ) {
-  const standards = input.questions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric }) => ({
+  const scopedQuestions = only ? selectStandardsForOnly(only, input.questions) : input.questions;
+  const standards = scopedQuestions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric }) => ({
     no,
     maxScore,
     stemLatex,
@@ -351,6 +375,9 @@ async function gradeWindow(
     analysisLatex,
     ...(rubric?.length ? { rubric } : {}),
   }));
+  const matchedOnlyStandard = only ? matchStandard(only, scopedQuestions) : undefined;
+  const hasTextAnswerForOnly = Boolean(matchedOnlyStandard?.answerLatex?.trim());
+  const effectiveReferences = hasTextAnswerForOnly ? [] : (input.references ?? []);
   const prompt = composeGradingPrompt({
     templateBody: input.promptBody,
     instructions: input.instructions,
@@ -383,11 +410,15 @@ async function gradeWindow(
   const raw = await input.ask({
     system: prompt,
     pages,
-    references: input.references ?? [],
+    references: effectiveReferences,
     tools,
+    imageDetail: 'high',
+    maxCropCalls: only ? 2 : 6,
+    ...(only ? { maxTurns: 8 } : {}),
     signal,
     onMeta: (m) => {
       meta = m;
+      input.onMeta?.(m);
     },
     onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
     shape: z.toJSONSchema(schema, { io: 'input' }),
@@ -645,6 +676,7 @@ export async function gradeWindows(input: GradingInput) {
         callId: m.callId ?? `win-extra-${idx}-${m.durationMs}-${m.inputTokens}-${m.outputTokens}`,
         durationMs: m.durationMs,
         inputTokens: m.inputTokens,
+        ...(m.cachedInputTokens !== undefined ? { cachedInputTokens: m.cachedInputTokens } : {}),
         outputTokens: m.outputTokens,
         ...(m.costUsd !== undefined ? { costUsd: m.costUsd } : {}),
       }));
@@ -738,6 +770,7 @@ function mergeAiMetaCalls(
       callId: incoming.callId ?? `merged-${incoming.durationMs}-${incoming.inputTokens}-${incoming.outputTokens}`,
       durationMs: incoming.durationMs,
       inputTokens: incoming.inputTokens,
+      ...(incoming.cachedInputTokens !== undefined ? { cachedInputTokens: incoming.cachedInputTokens } : {}),
       outputTokens: incoming.outputTokens,
       ...(incoming.costUsd !== undefined ? { costUsd: incoming.costUsd } : {}),
     },

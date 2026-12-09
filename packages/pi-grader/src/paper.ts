@@ -67,7 +67,9 @@ export async function extractPaper(input: EngineInput) {
       validate: (payload) => extractedSchema.parse(payload),
       pages,
       references: input.references ?? [],
+      imageDetail: 'high',
       signal,
+      onMeta: input.onMeta,
       onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
     });
     for (const rawQ of extractedSchema.parse(raw).questions) {

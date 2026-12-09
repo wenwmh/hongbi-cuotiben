@@ -538,3 +538,40 @@ def test_legal_scan_upload_can_export_pdf_more_than_32_decimal_mb():
         assert len(result) == 2
         assert 'Scan 1' in result[0].get_text()
         assert 'Scan 2' in result[1].get_text()
+
+
+def test_pdf_render_never_enlarges_low_res_bitmaps_while_scaling_vector_pdfs():
+    # 1. 低分位图（600×800 微信截图等）：full 与 preview 均严禁插值放大，严格保持 <= 600×800
+    low_img = Image.new('RGB', (600, 800), 'white')
+    low_buf = BytesIO()
+    low_img.save(low_buf, 'PNG')
+    low_res = post('/pdf/render', {'data': base64.b64encode(low_buf.getvalue()).decode(), 'mime': 'image/png'})
+    assert low_res['page_count'] == 1
+    p_low = low_res['pages'][0]
+    assert p_low['width'] == 600 and p_low['height'] == 800
+    assert p_low['matrix'] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    with Image.open(BytesIO(base64.b64decode(p_low['full']))) as full_im:
+        assert full_im.size == (600, 800)
+    with Image.open(BytesIO(base64.b64decode(p_low['preview']))) as prev_im:
+        assert prev_im.size == (600, 800)
+
+    # 2. 超大位图（3000×2000 手机拍照）：按比例下采样至 2400 / 1600
+    hi_img = Image.new('RGB', (3000, 2000), 'white')
+    hi_buf = BytesIO()
+    hi_img.save(hi_buf, 'JPEG')
+    hi_res = post('/pdf/render', {'data': base64.b64encode(hi_buf.getvalue()).decode(), 'mime': 'image/jpeg'})
+    p_hi = hi_res['pages'][0]
+    assert max(p_hi['width'], p_hi['height']) == 2400
+    with Image.open(BytesIO(base64.b64decode(p_hi['preview']))) as prev_hi:
+        assert max(prev_hi.size) == 1600
+
+    # 3. 矢量 A4 PDF（595×842 pt）：正常按 2400px / 1600px 高清光栅化
+    with pdf.open() as doc:
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 72), 'Vector A4 Exam')
+        pdf_b64 = base64.b64encode(doc.tobytes()).decode()
+    pdf_res = post('/pdf/render', {'data': pdf_b64, 'mime': 'application/pdf'})
+    p_pdf = pdf_res['pages'][0]
+    assert max(p_pdf['width'], p_pdf['height']) == 2400
+    with Image.open(BytesIO(base64.b64decode(p_pdf['preview']))) as prev_pdf:
+        assert max(prev_pdf.size) == 1600

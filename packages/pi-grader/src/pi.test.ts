@@ -1,8 +1,11 @@
 import { createServer, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
+import { deflateSync } from 'node:zlib';
 import { createAssistantMessageEventStream, type ToolCall } from '@earendil-works/pi-ai';
+import { z } from '@hongbi/schema';
 import { expect, it, vi } from 'vitest';
 import {
+  normalizeVisionImage,
   gradeSubmission,
   gradeWindows,
   reconcileGrades,
@@ -3334,4 +3337,560 @@ it('PR #8 拆包 4：modelClient 支持 pageLabelPrefix / referenceLabelPrefix /
   expect(first.userImages).toHaveLength(2);
   expect(first.userImages[0].mimeType).toBe('image/png');
   expect(first.userImages[1].mimeType).toBe('image/jpeg');
+});
+
+it('Token/Vision/Cost Guardrails: imageDetail onPayload, maxCropCalls quota, maxThinking clamp, compact errors, tool truncation, cacheRead billing, Google cache, embedText cap & slim regrade/recheck/tools', async () => {
+  // 1. OpenAI Responses & OpenAI Completions onPayload 统一重写 image detail（默认 high，支持显式 low），且覆盖 user 与 function_call_output
+  const responsesBodies: Array<Record<string, unknown>> = [];
+  let respTurn = 0;
+  const responsesFetch: typeof fetch = async (_url, init) => {
+    respTurn += 1;
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    responsesBodies.push(body);
+    const sse =
+      respTurn === 1
+        ? [
+            'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_crop_1","name":"crop_and_zoom","arguments":""}}',
+            'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\\"page\\":1,\\"bbox\\":[0,0,500,500]}"}',
+            'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_crop_1","name":"crop_and_zoom","arguments":"{\\"page\\":1,\\"bbox\\":[0,0,500,500]}"}}',
+            'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":10000,"output_tokens":100,"total_tokens":10100,"input_tokens_details":{"cached_tokens":8000}}}}',
+          ].join('\n\n') + '\n\n'
+        : [
+            'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_2","call_id":"call_sub_1","name":"submit_result","arguments":""}}',
+            'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\\"ok\\":true}"}',
+            'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_2","call_id":"call_sub_1","name":"submit_result","arguments":"{\\"ok\\":true}"}}',
+            'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r2","status":"completed","usage":{"input_tokens":10000,"output_tokens":100,"total_tokens":10100,"input_tokens_details":{"cached_tokens":9000}}}}',
+          ].join('\n\n') + '\n\n';
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  // 真实 8x8 JPEG buffer via normalizeVisionImage (零额外依赖)
+  const makeTinyPng = (width: number, height: number): Buffer => {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer) => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const rowSize = 1 + width * 3;
+    const raw = Buffer.alloc(rowSize * height, 255);
+    for (let y = 0; y < height; y++) raw[y * rowSize] = 0;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const normJpeg = await normalizeVisionImage(makeTinyPng(8, 8), { maxEdge: 16 });
+  const realJpegB64 = normJpeg.data;
+  const realJpeg = Buffer.from(realJpegB64, 'base64');
+
+  const respMetas: Array<{ inputTokens: number; cachedInputTokens?: number; outputTokens: number; costUsd?: number }> = [];
+  const respClient = modelClient(
+    {
+      provider: 'openai',
+      model: 'gpt-6.2-test',
+      api: 'openai-responses',
+      baseUrl: 'https://api.example.test/v1',
+      key: 'test-key',
+      admin: true,
+      inputCost: 10,
+      outputCost: 30,
+      thinking: 'off',
+    },
+    undefined,
+    { fetchOverride: responsesFetch },
+  );
+  await respClient({
+    system: 'test',
+    pages: [{ page: 1, data: realJpegB64 }],
+    references: [],
+    tools: {
+      readPage: async () => realJpeg,
+      py: { equivalence: async () => ({ equivalent: true, simplified_student: '', simplified_reference: '' }), sympy: async () => ({ stdout: '', values: {} }) },
+    },
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    onMeta: (m) => respMetas.push(m),
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(responsesBodies).toHaveLength(2);
+  const turn2Input = responsesBodies[1].input as Array<Record<string, unknown>>;
+  const userMsg = turn2Input.find((i) => i.role === 'user');
+  const fnOut = turn2Input.find((i) => i.type === 'function_call_output');
+  const userImg = (userMsg?.content as Array<Record<string, unknown>>).find((p) => p.type === 'input_image');
+  const cropImg = (fnOut?.output as Array<Record<string, unknown>>).find((p) => p.type === 'input_image');
+  expect(userImg?.detail).toBe('high');
+  expect(cropImg?.detail).toBe('high');
+  // cacheRead 按 10% 计费且上报 cachedInputTokens
+  expect(respMetas).toHaveLength(1);
+  expect(respMetas[0].inputTokens).toBe(20000);
+  expect(respMetas[0].cachedInputTokens).toBe(17000);
+  // uncached=3000 ($0.03) + cached=17000*0.1 ($0.017) + output=200 ($0.006) = $0.053
+  expect(respMetas[0].costUsd).toBeCloseTo(0.053, 6);
+
+  // OpenAI Completions onPayload 注入 image_url.detail = 'low'
+  const compBodies: Array<Record<string, unknown>> = [];
+  const compFetch: typeof fetch = async (_url, init) => {
+    compBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+    const sse =
+      [
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"submit_result","arguments":"{\\"ok\\":true}"}}]},"finish_reason":"tool_calls"}]}',
+        'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":500,"completion_tokens":20,"total_tokens":520}}',
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n';
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  await modelClient(
+    {
+      provider: 'openai',
+      model: 'gpt-4o',
+      api: 'openai-completions',
+      baseUrl: 'https://api.example.test/v1',
+      key: 'test-key',
+      admin: true,
+      inputCost: 5,
+      outputCost: 15,
+      thinking: 'off',
+    },
+    undefined,
+    { fetchOverride: compFetch },
+  )({
+    system: 'sort',
+    pages: [{ page: 1, data: realJpegB64 }],
+    references: [],
+    imageDetail: 'low',
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const compMsgs = compBodies[0].messages as Array<Record<string, unknown>>;
+  const compUser = compMsgs.find((m) => m.role === 'user');
+  const compImg = (compUser?.content as Array<Record<string, unknown>>).find((p) => p.type === 'image_url');
+  expect((compImg?.image_url as Record<string, unknown>)?.detail).toBe('low');
+
+  // 2. maxCropCalls 软配额守卫 + 非图片工具 4000 字符截断 + 紧凑 ZodError 校验反馈
+  let readPageCount = 0;
+  let quotaTurn = 0;
+  let sawCropQuotaMsg = false;
+  let sawTruncatedToolOutput = false;
+  let sawCompactValidationMsg = '';
+  const quotaStream: PiStreamFn = (model, context) => {
+    quotaTurn += 1;
+    const serialized = JSON.stringify(context.messages);
+    if (serialized.includes('局部放大次数上限（最多 2 次）')) sawCropQuotaMsg = true;
+    if (serialized.includes('工具输出超过 4000 字符已截断')) sawTruncatedToolOutput = true;
+    const submitErrMsg = context.messages
+      .filter((m): m is Extract<typeof m, { role: 'toolResult' }> => m.role === 'toolResult' && m.toolName === 'submit_result')
+      .map((m) =>
+        m.content
+          .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+          .map((c) => c.text)
+          .join('\n'),
+      )
+      .at(-1);
+    if (submitErrMsg) sawCompactValidationMsg = submitErrMsg;
+
+    const s = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      let calls: ToolCall[];
+      if (quotaTurn === 1) {
+        // 单轮并发 3 次 crop_and_zoom，但 maxCropCalls=2，第 3 次必须被拦截不调 executeTool
+        calls = [
+          { type: 'toolCall', id: 'tc1', name: 'crop_and_zoom', arguments: { page: 1, bbox: [0, 0, 500, 500] } },
+          { type: 'toolCall', id: 'tc2', name: 'crop_and_zoom', arguments: { page: 1, bbox: [500, 0, 1000, 500] } },
+          { type: 'toolCall', id: 'tc3', name: 'crop_and_zoom', arguments: { page: 1, bbox: [0, 500, 500, 1000] } },
+          { type: 'toolCall', id: 'tc4', name: 'run_python_math', arguments: { script: 'print("x"*6000)' } },
+        ];
+      } else if (quotaTurn === 2) {
+        calls = [{ type: 'toolCall', id: 'tc5', name: 'submit_result', arguments: { items: Array.from({ length: 20 }, () => ({ ok: false })) } }];
+      } else {
+        calls = [{ type: 'toolCall', id: 'tc6', name: 'submit_result', arguments: { items: [{ ok: true }] } }];
+      }
+      s.push({
+        type: 'done',
+        reason: 'toolUse',
+        message: {
+          role: 'assistant',
+          content: calls,
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        },
+      });
+    });
+    return s;
+  };
+  const itemsSchema = z
+    .object({ items: z.array(z.object({ ok: z.boolean() })).min(1) })
+    .superRefine((data, ctx) => {
+      data.items.forEach((item, idx) => {
+        if (!item.ok) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['items', idx, 'ok'],
+            message: `第 ${idx + 1} 项校验未通过`,
+          });
+        }
+      });
+    });
+  await modelClient(
+    {
+      provider: 'p',
+      model: 'custom',
+      api: 'openai-responses',
+      baseUrl: 'https://example.test/v1',
+      key: 'k',
+      admin: true,
+      inputCost: 0,
+      outputCost: 0,
+      thinking: 'off',
+    },
+    quotaStream,
+  )({
+    system: 'test',
+    pages: [{ page: 1, data: realJpegB64 }],
+    references: [],
+    maxCropCalls: 2,
+    tools: {
+      readPage: async () => {
+        readPageCount += 1;
+        return realJpeg;
+      },
+      py: {
+        equivalence: async () => ({ equivalent: true, simplified_student: '', simplified_reference: '' }),
+        sympy: async () => ({ stdout: 'A'.repeat(6000), values: {} }),
+      },
+    },
+    shape: z.toJSONSchema(itemsSchema, { io: 'input' }),
+    validate: (raw) => itemsSchema.parse(raw),
+    signal: AbortSignal.timeout(10_000),
+  });
+  expect(readPageCount).toBe(2);
+  expect(sawCropQuotaMsg).toBe(true);
+  expect(sawTruncatedToolOutput).toBe(true);
+  expect(sawCompactValidationMsg).toContain('其余 8 条校验错误已省略');
+  expect(sawCompactValidationMsg.length).toBeLessThanOrEqual(1900);
+
+  // 3. maxThinking 仅向下钳位，绝不在 thinking='off' 时强行开启推理；connectionTest 钳位至 low
+  const seenReasonings: Array<string | undefined> = [];
+  const reasoningCaptureStream: PiStreamFn = (model, _ctx, options) => {
+    seenReasonings.push(options?.reasoning);
+    const s = createAssistantMessageEventStream();
+    queueMicrotask(() =>
+      s.push({
+        type: 'done',
+        reason: 'toolUse',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { ok: true } }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'toolUse',
+          timestamp: Date.now(),
+        },
+      }),
+    );
+    return s;
+  };
+  await modelClient(
+    { provider: 'p', model: 'custom-m', api: 'openai-responses', baseUrl: 'https://example.test/v1', key: 'k', admin: true, inputCost: 0, outputCost: 0, thinking: 'xhigh' },
+    reasoningCaptureStream,
+  )({
+    system: 'clamp',
+    pages: [],
+    references: [],
+    maxThinking: 'medium',
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  });
+  await modelClient(
+    { provider: 'p', model: 'custom-m', api: 'openai-responses', baseUrl: 'https://example.test/v1', key: 'k', admin: true, inputCost: 0, outputCost: 0, thinking: 'off' },
+    reasoningCaptureStream,
+  )({
+    system: 'keep-off',
+    pages: [],
+    references: [],
+    maxThinking: 'medium',
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  });
+  let connMetaCalled = false;
+  await connectionTest(
+    { provider: 'p', model: 'custom-m', api: 'openai-responses', baseUrl: 'https://example.test/v1', key: 'k', admin: true, inputCost: 0, outputCost: 0, thinking: 'xhigh' },
+    reasoningCaptureStream,
+    () => {
+      connMetaCalled = true;
+    },
+  );
+  expect(seenReasonings).toEqual(['medium', undefined, 'low']);
+  expect(connMetaCalled).toBe(true);
+
+  // 4. Google streamSafeGoogle 准确读取 cachedContentTokenCount 并按 10% 计算缓存命中费用
+  const googleCacheFetch: typeof fetch = async () =>
+    new Response(
+      'data: ' +
+        JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ functionCall: { name: 'submit_result', args: { ok: true } } }] },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 10000,
+            cachedContentTokenCount: 8000,
+            candidatesTokenCount: 100,
+            thoughtsTokenCount: 100,
+            totalTokenCount: 10200,
+          },
+        }) +
+        '\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  const gMetas: Array<{ inputTokens: number; cachedInputTokens?: number; outputTokens: number; costUsd?: number }> = [];
+  await modelClient(
+    {
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      key: 'gk',
+      admin: true,
+      inputCost: 10,
+      outputCost: 30,
+      thinking: 'off',
+    },
+    undefined,
+    { fetchOverride: googleCacheFetch },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    onMeta: (m) => gMetas.push(m),
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(gMetas[0]).toMatchObject({ inputTokens: 10000, cachedInputTokens: 8000, outputTokens: 200 });
+  // uncached=2000*10/1e6 (0.02) + cached=8000*1/1e6 (0.008) + output=200*30/1e6 (0.006) = 0.034
+  expect(gMetas[0].costUsd).toBeCloseTo(0.034, 6);
+
+  // 5. embedText 超长文本安全裁剪至 8000 字符上限
+  let receivedEmbedInput = '';
+  const embServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    receivedEmbedInput = (JSON.parse(Buffer.concat(chunks).toString()) as { input: string }).input;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ embedding: Array.from({ length: 64 }, () => 0.1) }] }));
+  });
+  await new Promise<void>((r) => embServer.listen(0, '127.0.0.1', r));
+  const embAddr = embServer.address();
+  if (!embAddr || typeof embAddr === 'string') throw new Error('no port');
+  try {
+    await embedText(
+      {
+        baseUrl: `http://127.0.0.1:${embAddr.port}/v1`,
+        provider: 'p',
+        model: 'm',
+        key: 'k',
+        admin: true,
+        api: 'openai-completions',
+        embeddingModel: 'text-embedding-3-small',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      '题'.repeat(12_000),
+    );
+    expect([...receivedEmbedInput]).toHaveLength(8000);
+  } finally {
+    embServer.closeAllConnections();
+    await new Promise<void>((r) => embServer.close(() => r()));
+  }
+
+  // 6. 单题重批（only）仅发送目标标准题、省略多余 references（带 answerLatex 时）、并下发 maxCropCalls=2 / maxTurns=8 / imageDetail='high'
+  const manyQuestions = Array.from({ length: 20 }, (_, i) => ({
+    no: String(i + 1),
+    maxScore: 5,
+    stemLatex: `UNIQUE_STEM_${i + 1}`,
+    answerLatex: i === 6 ? '$x=42$' : `ANS_${i + 1}`,
+    analysisLatex: `ANALYSIS_${i + 1}`,
+  }));
+  let capturedRegradeReq: Parameters<AskModel>[0] | undefined;
+  await regradeSingleQuestion(
+    {
+      pages: pages(3),
+      references: pages(2),
+      questions: manyQuestions,
+      ask: async (req) => {
+        capturedRegradeReq = req;
+        return { results: [{ ...row(2), question_no: '7' }] };
+      },
+    },
+    { questionNo: '7', page: 2, pages: [2] },
+  );
+  expect(capturedRegradeReq?.system).toContain('UNIQUE_STEM_7');
+  expect(capturedRegradeReq?.system).not.toContain('UNIQUE_STEM_1"');
+  expect(capturedRegradeReq?.system).not.toContain('UNIQUE_STEM_20');
+  expect(capturedRegradeReq?.references).toEqual([]);
+  expect(capturedRegradeReq?.maxCropCalls).toBe(2);
+  expect(capturedRegradeReq?.maxTurns).toBe(8);
+  expect(capturedRegradeReq?.imageDetail).toBe('high');
+
+  // 无文字 answerLatex 时单题重批保留 references
+  let capturedNoAnsRegradeReq: Parameters<AskModel>[0] | undefined;
+  await regradeSingleQuestion(
+    {
+      pages: pages(2),
+      references: pages(1),
+      questions: [{ no: '7', maxScore: 5, stemLatex: 'STEM_7', answerLatex: '', analysisLatex: '' }],
+      ask: async (req) => {
+        capturedNoAnsRegradeReq = req;
+        return { results: [{ ...row(1), question_no: '7' }] };
+      },
+    },
+    { questionNo: '7', page: 1, pages: [1] },
+  );
+  expect(capturedNoAnsRegradeReq?.references).toHaveLength(1);
+
+  // 7. recheckSingleQuestion 传 maxCropCalls=2 / maxTurns=8 / imageDetail='high'，带 answerLatex 时省略 references
+  let capturedRecheckReq: Parameters<AskModel>[0] | undefined;
+  await recheckSingleQuestion({
+    ask: async (req) => {
+      capturedRecheckReq = req;
+      return { agreed: true, verdict: 'correct', score: 6, max_score: 6, issues: [], comment: 'ok' };
+    },
+    pages: pages(1),
+    references: pages(2),
+    questionNo: '19',
+    expectedMaxScore: 6,
+    standard: { no: '19', maxScore: 6, stemLatex: 'S', answerLatex: '$x=1$', analysisLatex: '' },
+    primary: { questionNo: '19', verdict: 'correct', score: 6, maxScore: 6, status: 'ok', studentAnswerLatex: '1', comment: 'ok' },
+  });
+  expect(capturedRecheckReq?.references).toEqual([]);
+  expect(capturedRecheckReq?.maxCropCalls).toBe(2);
+  expect(capturedRecheckReq?.maxTurns).toBe(8);
+  expect(capturedRecheckReq?.imageDetail).toBe('high');
+
+  // 8. extractPaper / solveBeforeGrade / sortExamPages / rerankCandidates / summarizeBatch 透传护栏与 onMeta
+  const extraReqCaps: Record<string, Parameters<AskModel>[0]> = {};
+  let extractMetaCount = 0;
+  await extractPaper({
+    pages: pages(1),
+    onMeta: () => {
+      extractMetaCount += 1;
+    },
+    ask: async (req) => {
+      extraReqCaps.extract = req;
+      req.onMeta?.({ model: 'm', callId: 'ex-1', durationMs: 10, inputTokens: 100, outputTokens: 50 });
+      return { questions: [{ no: '1', stemLatex: '$1+1$' }] };
+    },
+  });
+  expect(extraReqCaps.extract.imageDetail).toBe('high');
+  expect(extractMetaCount).toBe(1);
+
+  await solveBeforeGrade({
+    pages: pages(2),
+    ask: async (req) => {
+      extraReqCaps.solve = req;
+      return { questions: [{ no: '1', maxScore: 5, stemLatex: 'S', answerLatex: 'A', analysisLatex: 'B', rubric: [] }] };
+    },
+  });
+  expect(extraReqCaps.solve.imageDetail).toBe('high');
+  expect(extraReqCaps.solve.maxCropCalls).toBe(6);
+  expect(extraReqCaps.solve.maxTurns).toBe(10);
+
+  let sortMetaHit = false;
+  await sortExamPages(
+    async (req) => {
+      extraReqCaps.sort = req;
+      req.onMeta?.({ model: 'm', callId: 'sort-1', durationMs: 10, inputTokens: 50, outputTokens: 20 });
+      return { pages: [{ index: 0, suggestedOrder: 1 }, { index: 1, suggestedOrder: 2 }], note: '' };
+    },
+    [{ index: 0, name: 'a.jpg', data: 'AA==' }, { index: 1, name: 'b.jpg', data: 'AA==' }],
+    undefined,
+    () => {
+      sortMetaHit = true;
+    },
+  );
+  expect(extraReqCaps.sort).toMatchObject({ imageDetail: 'low', maxThinking: 'low', maxTokens: 2048 });
+  expect(sortMetaHit).toBe(true);
+
+  let rerankMetaHit = false;
+  await rerankCandidates(
+    async (req) => {
+      extraReqCaps.rerank = req;
+      req.onMeta?.({ model: 'm', callId: 'rr-1', durationMs: 10, inputTokens: 50, outputTokens: 20 });
+      return { rankedIds: ['a', 'b'] };
+    },
+    '函数',
+    [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }],
+    2,
+    undefined,
+    () => {
+      rerankMetaHit = true;
+    },
+  );
+  expect(extraReqCaps.rerank.maxThinking).toBe('low');
+  expect(rerankMetaHit).toBe(true);
+
+  let sumMetaHit = false;
+  await summarizeBatch(
+    async (req) => {
+      extraReqCaps.summary = req;
+      req.onMeta?.({ model: 'm', callId: 'sum-1', durationMs: 10, inputTokens: 50, outputTokens: 20 });
+      return { overview: 'ok', weakQuestions: [], attentionStudents: [], teachingAdvice: [] };
+    },
+    {
+      batchTitle: '超大班期中考试',
+      doneCount: 100,
+      averageScore: 70,
+      maxScore: 100,
+      questionStats: Array.from({ length: 60 }, (_, i) => ({
+        questionNo: String(i + 1),
+        attempts: 100,
+        avgScore: 2,
+        maxScore: 5,
+        errorRate: 0.6,
+        sampleComments: ['评语'.repeat(60), '错因'.repeat(60), '细节'.repeat(60)],
+      })),
+      studentScores: Array.from({ length: 100 }, (_, i) => ({
+        label: `学生_${i + 1}`,
+        totalScore: i,
+        maxScore: 100,
+        needsReviewCount: i % 3,
+      })),
+    },
+    undefined,
+    () => {
+      sumMetaHit = true;
+    },
+  );
+  expect(extraReqCaps.summary.maxThinking).toBe('medium');
+  expect(sumMetaHit).toBe(true);
+  // 超大班数据经结构化裁剪后仍为 100% 合法 JSON，不会拦腰截断
+  const jsonLine = extraReqCaps.summary.system.split('\n').find((l) => l.startsWith('{"batchTitle"'));
+  expect(jsonLine).toBeTruthy();
+  expect(() => JSON.parse(jsonLine!)).not.toThrow();
 });

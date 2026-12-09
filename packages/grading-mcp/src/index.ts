@@ -18,6 +18,46 @@ export const descriptions = {
     'Verify an ordered chain of 2–20 student algebraic/equation derivation steps with SymPy. from_index/to_index are zero-based; first_error_index is the 1-based target step of the first non-equivalent transition.',
   run_python_math: 'Evaluate a restricted mathematical Python script in the SymPy sandbox.',
 };
+export interface NormalizeVisionImageOptions {
+  maxEdge: number;
+  quality?: number;
+}
+
+export interface NormalizedVisionImage {
+  data: string;
+  mimeType: 'image/jpeg';
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/**
+ * 通用视觉图片规范化工具：
+ * - 自动按 EXIF 旋转扶正并铺白底去透明通道；
+ * - 严格保持比例缩小至长边 <= maxEdge，绝不插值放大低分图；
+ * - 统一编码为标准 JPEG，返回 base64 与最终尺寸/字节数。
+ */
+export async function normalizeVisionImage(
+  buffer: Buffer,
+  options: NormalizeVisionImageOptions,
+): Promise<NormalizedVisionImage> {
+  const maxEdge = Math.max(1, Math.trunc(options.maxEdge));
+  const quality = Math.max(1, Math.min(100, Math.trunc(options.quality ?? 82)));
+  const { data, info } = await sharp(buffer, { limitInputPixels: 30_000_000 })
+    .rotate()
+    .flatten({ background: '#ffffff' })
+    .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality })
+    .toBuffer({ resolveWithObject: true });
+  return {
+    data: data.toString('base64'),
+    mimeType: 'image/jpeg',
+    width: info.width,
+    height: info.height,
+    bytes: data.length,
+  };
+}
+
 export async function executeTool(
   ctx: ToolContext,
   name: string,
@@ -29,23 +69,26 @@ export async function executeTool(
     const {
       page,
       bbox: [x, y, r, b],
-      scale = 2,
+      scale: _compatScale = 2,
     } = toolInputs.crop_and_zoom.parse(args);
+    void _compatScale;
     const full = await ctx.readPage(page, signal);
     const image = sharp(full, { limitInputPixels: 12_000_000 });
     const { width: w, height: h } = await image.metadata();
-    const left = Math.floor((x * w) / 1000),
-      top = Math.floor((y * h) / 1000);
-    const width = Math.ceil((r * w) / 1000) - left,
-      height = Math.ceil((b * h) / 1000) - top;
+    if (!w || !h) throw new Error('Invalid page image dimensions');
+    const left = Math.min(w - 1, Math.max(0, Math.floor((x * w) / 1000)));
+    const top = Math.min(h - 1, Math.max(0, Math.floor((y * h) / 1000)));
+    const width = Math.max(1, Math.min(w - left, Math.ceil((r * w) / 1000) - left));
+    const height = Math.max(1, Math.min(h - top, Math.ceil((b * h) / 1000) - top));
     const data = await image
       .extract({ left, top, width, height })
       .resize({
-        width: Math.min(2400, Math.ceil(scale * width)),
-        height: Math.min(2400, Math.ceil(scale * height)),
+        width: 1280,
+        height: 1280,
         fit: 'inside',
+        withoutEnlargement: true,
       })
-      .jpeg({ quality: 90 })
+      .jpeg({ quality: 82 })
       .toBuffer();
     return { type: 'image', mimeType: 'image/jpeg', data: data.toString('base64') };
   }

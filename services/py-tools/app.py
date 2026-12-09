@@ -302,7 +302,8 @@ def open_document(body, limit=DOCUMENT_BYTES):
             raise ValueError('image too large')
         img = ImageOps.exif_transpose(src).convert('RGB')
         rgb = BytesIO()
-        img.save(rgb, 'PNG')
+        # 显式写入 72 DPI 使 PyMuPDF convert_to_pdf 保持 1 pt == 1 px，确保位图不缩放时保留 100% 原生像素
+        img.save(rgb, 'PNG', dpi=(72, 72))
     with pdf.open(stream=rgb.getvalue(), filetype='png') as src:
         return pdf.open(stream=src.convert_to_pdf(), filetype='pdf')
 
@@ -331,15 +332,20 @@ def render(body: Document):
                 longest = max(p.rect.width, p.rect.height)
                 if longest <= 0:
                     raise ValueError('invalid rectangle')
-                factor = 2400 / longest
-                full = p.get_pixmap(matrix=pdf.Matrix(factor, factor), colorspace=pdf.csRGB, alpha=False)
-                prev = p.get_pixmap(matrix=pdf.Matrix(1600 / longest, 1600 / longest), colorspace=pdf.csRGB, alpha=False)
+                if body.mime == 'application/pdf':
+                    full_factor = 2400 / longest
+                    prev_factor = 1600 / longest
+                else:
+                    full_factor = min(1.0, 2400 / longest)
+                    prev_factor = min(1.0, 1600 / longest)
+                full = p.get_pixmap(matrix=pdf.Matrix(full_factor, full_factor), colorspace=pdf.csRGB, alpha=False)
+                prev = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
                 f, v = full.tobytes('jpeg', jpg_quality=87), prev.tobytes('jpeg', jpg_quality=78)
                 if output.tell()+4*((len(f)+2)//3+(len(v)+2)//3)+1024 > RENDER_BYTES:
                     raise ValueError('render output exceeds limit')
                 if i != 1: output.write(b',')
                 output.write(json.dumps(dict(page=i, width=full.width, height=full.height, rotation=p.rotation,
-                                  matrix=list(p.rotation_matrix * pdf.Matrix(factor, factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
+                                  matrix=list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
             output.write(b']}')
         return stream_file(output)
     except Exception as e:

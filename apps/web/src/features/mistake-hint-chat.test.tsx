@@ -214,6 +214,9 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     const [, secondInput, secondOpts] = mockApi.getMistakeHint.mock.calls[1];
     expect(secondInput.studentAttempt).toBe('我配方写成 (x-2)^2');
     expect(secondInput.studentImages).toHaveLength(1);
+    // 已包含在 history 窗口内的导师提示不再重复填入 previousHints，避免上下文双发膨胀
+    expect(secondInput.history).toEqual([{ role: 'tutor', text: level1Reply.hint }]);
+    expect(secondInput.previousHints).toEqual([]);
     expect(secondOpts?.signal).toBeInstanceOf(AbortSignal);
 
     await waitFor(() => {

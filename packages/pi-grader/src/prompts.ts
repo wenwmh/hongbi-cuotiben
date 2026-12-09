@@ -331,7 +331,7 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     calibrationRule,
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
     '先抄后评：解答题、计算题与证明题须先在 student_steps 数组中逐行原样抄录学生手写推导步骤（严禁脑补或替学生纠错），再依据所抄步骤逐项打分。',
-    '遇到模糊小字可按需调用 crop_and_zoom（如需放大多个区域，请尽量在同一轮并行发起多次调用）；复杂公式或计算可调用 verify_math / run_python_math 核验；多步代数化简或方程变形链可调用 verify_step_chain 逐相邻步验算并定位首个出错步。',
+    '仅当原图局部字迹模糊、微小下标/符号难以辨认时，才针对该局部小区域调用 crop_and_zoom（框选紧贴目标细节，看清整题内容时不要多余裁图；单段尽量不超过 6 次）；复杂公式或计算可调用 verify_math / run_python_math 核验；多步代数化简或方程变形链可调用 verify_step_chain 逐相邻步验算并定位首个出错步。',
     '过程分与采分点：当标准题提供 rubric 时，须按采分点输出 step_scores（含 stepId、step、score、maxScore、note），确保每步 0 <= score <= maxScore 且各步 score 之和严格等于本题 score；解答题未提供 rubric 时亦可按关键步骤拆出 step_scores。',
     '跨页与错因：跨页作答须在 pages 数组填写本题涉及的全部原卷绝对页码（包含主锚点页 page）；凡失分题（wrong / partial / blank）须标注 error_tag（calculation 计算错误、concept 概念/公式错误、reading 审题偏差、case_miss 漏讨论/漏解、strategy 思路受阻、blank 未作答、other 其他），满分正确题置 error_tag 为 null。',
     '错题、空白、部分分或存疑题请尽量在 wrong_excerpt_latex 摘录原题题干 LaTeX。page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标，并严格按 submit_result 结构提交结果。',

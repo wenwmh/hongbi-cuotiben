@@ -3,6 +3,8 @@ import {
   adminClassSummary,
   adminEngineSummary,
   adminOverview,
+  aiCallUsage,
+  aiMeta,
   batch,
   DEFAULT_BRAND_CONFIG,
   batchPatch,
@@ -729,4 +731,27 @@ it('validates registerStudentInput with optional classCode (omitted, undefined, 
       classCode: '12ab56',
     }).success,
   ).toBe(false);
+
+  // aiMeta & aiCallUsage 支持可选 cachedInputTokens 字段且向后兼容省略
+  expect(
+    aiMeta.parse({
+      callId: 'c-1',
+      model: 'gpt-6.2',
+      durationMs: 1200,
+      inputTokens: 10000,
+      cachedInputTokens: 8000,
+      outputTokens: 300,
+      costUsd: 0.025,
+      extraCalls: [
+        { callId: 'c-2', durationMs: 500, inputTokens: 5000, cachedInputTokens: 4000, outputTokens: 120 },
+      ],
+    }),
+  ).toMatchObject({
+    cachedInputTokens: 8000,
+    extraCalls: [expect.objectContaining({ cachedInputTokens: 4000 })],
+  });
+  expect(
+    aiCallUsage.parse({ callId: 'c-legacy', durationMs: 100, inputTokens: 200, outputTokens: 50 })
+      .cachedInputTokens,
+  ).toBeUndefined();
 });

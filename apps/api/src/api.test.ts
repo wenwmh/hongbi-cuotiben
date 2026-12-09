@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { deflateSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import type { Entity, Repositories } from '@hongbi/db';
 import { hashPassword, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
-import { modelClient } from '@hongbi/pi-grader';
+import { modelClient, normalizeVisionImage } from '@hongbi/pi-grader';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -3914,12 +3915,49 @@ it('attaches mistake sources via single batch query without N+1 db.get, enforces
 it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔离、鉴权与限流顺序、并发锁、maxTokens/validate、onMeta 记账、figureImageKey 兼容与图片校验）', async () => {
   const { app, at, db, request, storage, wf } = f;
 
-  // 构造最小合法 JPEG / PNG 魔数缓冲（>=12 字节）
-  const validJpegBuf = Buffer.from([
+  // 构造真实可被 sharp 解码的合法 PNG / JPEG 图像（含一张 1600×1200 超限图以验证服务端兜底缩放）
+  const makeSolidPng = (width: number, height: number): Buffer => {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer) => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    const rowSize = 1 + width * 3;
+    const raw = Buffer.alloc(rowSize * height, 255);
+    for (let y = 0; y < height; y++) raw[y * rowSize] = 0;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const validPngBuf = makeSolidPng(1600, 1200);
+  const validJpegBuf = Buffer.from(
+    (await normalizeVisionImage(makeSolidPng(16, 12), { maxEdge: 16, quality: 82 })).data,
+    'base64',
+  );
+  const corruptFakeJpegBuf = Buffer.from([
     0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
-  ]);
-  const validPngBuf = Buffer.from([
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
   ]);
   const validJpegB64 = validJpegBuf.toString('base64');
   const validPngDataUrl = `data:image/png;base64,${validPngBuf.toString('base64')}`;
@@ -4021,6 +4059,13 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   expect(
     (
       await request('POST', '/mistakes/m-hint-1/hint', {
+        studentImages: [corruptFakeJpegBuf.toString('base64')],
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await request('POST', '/mistakes/m-hint-1/hint', {
         studentImages: [validJpegB64, validJpegB64, validJpegB64, validJpegB64],
       })
     ).statusCode,
@@ -4100,17 +4145,28 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
 
   const req1 = capturedReqs.at(-1)!;
   expect(req1.maxTokens).toBe(1536);
+  expect(req1.imageDetail).toBe('high');
+  expect(req1.maxThinking).toBe('medium');
   expect(req1.pageLabelPrefix).toBe('学生草稿图');
   expect(req1.referenceLabelPrefix).toBe('原题配图');
   expect(req1.pages).toHaveLength(2);
   expect(req1.pages[0].mimeType).toBe('image/jpeg');
-  expect(req1.pages[1].mimeType).toBe('image/png');
-  // figureImageKey 对应的原题配图已自动挂载到 references
+  expect(req1.pages[1].mimeType).toBe('image/jpeg');
+  // 1600×1200 超大草稿 PNG 已被服务端强制等比缩放到 <=1280px JPEG
+  const normStudent2 = await normalizeVisionImage(Buffer.from(req1.pages[1].data, 'base64'), { maxEdge: 4000 });
+  expect(normStudent2.width).toBe(1280);
+  expect(normStudent2.height).toBe(960);
+  // figureImageKey 对应的原题配图已自动规范化为 <=1280px JPEG 并挂载到 references
   expect(req1.references).toHaveLength(1);
   expect(req1.references[0]).toMatchObject({
-    mimeType: 'image/png',
+    mimeType: 'image/jpeg',
     label: '原题配图',
   });
+  const normRefFig = await normalizeVisionImage(Buffer.from(req1.references[0].data, 'base64'), { maxEdge: 4000 });
+  expect(normRefFig.width).toBe(1280);
+  expect(normRefFig.height).toBe(960);
+  // 与 history 中 tutor 回复重复的 previousHints 已被服务端去重移除
+  expect(req1.userPrompt).not.toContain('"previousHints"');
   // 安全隔离断言：不可信输入绝不拼入 system，而必须置于 userPrompt 的边界标签内
   expect(req1.system).toContain('analysisLatex');
   expect(req1.system).toContain('"hasFigure":true');
@@ -4392,4 +4448,155 @@ it('silently writes local 1536-dim embeddings on manual mistake create/edit when
   expect(offCreated.statusCode).toBe(201);
   expect(offCreated.json().embedding).toBeNull();
   expect(offCreated.json().embeddingSpace).toBe('');
+});
+
+it('Token/Vision/Cost Guardrails: normalizes /tools/sort-pages images to <=768px and records AI usage for sort-pages, similar, summary, and rerank', async () => {
+  const { at, db, request, wf } = f;
+  const makeSolidPng = (width: number, height: number): Buffer => {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer) => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const rowSize = 1 + width * 3;
+    const raw = Buffer.alloc(rowSize * height, 255);
+    for (let y = 0; y < height; y++) raw[y * rowSize] = 0;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const bigPngB64 = makeSolidPng(1536, 1024).toString('base64');
+
+  // 1. /tools/sort-pages 拒绝 MIME 不匹配或损坏图片，对大图强制缩放至 <=768px 并计费
+  expect(
+    (
+      await request('POST', '/tools/sort-pages', {
+        pages: [
+          { index: 0, name: 'a.jpg', mime: 'image/jpeg', data: bigPngB64 },
+          { index: 1, name: 'b.jpg', mime: 'image/jpeg', data: bigPngB64 },
+        ],
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  let sortModelReq: Parameters<ReturnType<Workflow['client']>>[0] | undefined;
+  let similarModelReq: Parameters<ReturnType<Workflow['client']>>[0] | undefined;
+  let summaryModelReq: Parameters<ReturnType<Workflow['client']>>[0] | undefined;
+  let rerankModelReq: Parameters<ReturnType<Workflow['client']>>[0] | undefined;
+
+  wf.deps.client = () => async (modelReq) => {
+    if (modelReq.system.includes('页序识别助手')) {
+      sortModelReq = modelReq;
+      modelReq.onMeta?.({ callId: 'aux-sort-1', model: 'm', durationMs: 20, inputTokens: 200, outputTokens: 50, costUsd: 0.001 });
+      return { pages: [{ index: 1, suggestedOrder: 1 }, { index: 0, suggestedOrder: 2 }], note: 'ok' };
+    }
+    if (modelReq.system.includes('变式练习')) {
+      similarModelReq = modelReq;
+      modelReq.onMeta?.({ callId: 'aux-similar-1', model: 'm', durationMs: 20, inputTokens: 300, outputTokens: 100, costUsd: 0.002 });
+      return { stemLatex: '$x+2=5$', answerLatex: '$x=3$', analysisLatex: '移项' };
+    }
+    if (modelReq.system.includes('全班阅卷聚合数据')) {
+      summaryModelReq = modelReq;
+      modelReq.onMeta?.({ callId: 'aux-summary-1', model: 'm', durationMs: 20, inputTokens: 400, outputTokens: 100, costUsd: 0.003 });
+      return { overview: 'ok', weakQuestions: [], attentionStudents: [], teachingAdvice: [] };
+    }
+    if (modelReq.system.includes('语义检索重排器')) {
+      rerankModelReq = modelReq;
+      modelReq.onMeta?.({ callId: 'aux-rerank-1', model: 'm', durationMs: 20, inputTokens: 250, outputTokens: 50, costUsd: 0.0015 });
+      return { rankedIds: ['m-g-2', 'm-g-1'] };
+    }
+    return {};
+  };
+
+  const sortRes = await request('POST', '/tools/sort-pages', {
+    pages: [
+      { index: 0, name: 'p1.png', mime: 'image/png', data: bigPngB64 },
+      { index: 1, name: 'p2.png', mime: 'image/png', data: bigPngB64 },
+    ],
+  });
+  expect(sortRes.statusCode).toBe(200);
+  expect(sortRes.json().order).toEqual([1, 0]);
+  expect(sortModelReq?.imageDetail).toBe('low');
+  expect(sortModelReq?.maxThinking).toBe('low');
+  expect(sortModelReq?.maxTokens).toBe(2048);
+  const sortImgMeta = await normalizeVisionImage(Buffer.from(sortModelReq!.pages[0].data, 'base64'), { maxEdge: 4000 });
+  expect(sortImgMeta.width).toBe(768);
+  expect(sortImgMeta.height).toBe(512);
+
+  // 2. /mistakes/:id/similar 接入 maxThinking='medium' / maxTokens=4096 / onMeta 记账
+  await db.put('mistakes', {
+    id: 'm-g-1',
+    ownerId: 'owner',
+    title: '一次方程',
+    stemLatex: '解 $x+1=3$',
+    normalizedText: '解 x+1=3',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-g-2',
+    ownerId: 'owner',
+    title: '二次方程',
+    stemLatex: '解 $x^2=4$',
+    normalizedText: '解 x^2=4',
+    createdAt: at,
+    updatedAt: at,
+  });
+  const simRes = await request('POST', '/mistakes/m-g-1/similar');
+  expect(simRes.statusCode).toBe(200);
+  expect(similarModelReq?.maxThinking).toBe('medium');
+  expect(similarModelReq?.maxTokens).toBe(4096);
+
+  // 3. /batches/:id/summary 接入 onMeta 记账
+  await db.put('batches', { id: 'b-g-sum', ownerId: 'owner', title: '汇总测试', createdAt: at });
+  await db.put('submissions', {
+    id: 's-g-sum',
+    batchId: 'b-g-sum',
+    label: '张三',
+    sourceFiles: [{ key: 'k', mime: 'image/png', name: 'a.png', bytes: 10 }],
+    status: 'done',
+    totalScore: 80,
+    maxScore: 100,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const sumRes = await request('POST', '/batches/b-g-sum/summary');
+  expect(sumRes.statusCode).toBe(200);
+  expect(summaryModelReq?.maxThinking).toBe('medium');
+
+  // 4. /mistakes/search (mode='rerank') 接入 onMeta 记账
+  const rrRes = await request('POST', '/mistakes/search', { q: '二次方程', mode: 'rerank', limit: 2 });
+  expect(rrRes.statusCode).toBe(200);
+  expect(rerankModelReq?.maxThinking).toBe('low');
+
+  // 汇总校验：4 个辅助 AI 入口的 Token（250+400+500+300=1450）与费用（0.0075）全部计入 /admin/users
+  const usersRes = await request('GET', '/admin/users');
+  expect(usersRes.statusCode).toBe(200);
+  const ownerStats = (
+    usersRes.json() as Array<{ id: string; stats: { totalTokens: number; estimatedCostUsd: number } }>
+  ).find((u) => u.id === 'owner')?.stats;
+  expect(ownerStats?.totalTokens).toBe(1450);
+  expect(ownerStats?.estimatedCostUsd).toBeCloseTo(0.0075, 6);
 });

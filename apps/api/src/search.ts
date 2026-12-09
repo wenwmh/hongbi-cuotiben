@@ -10,7 +10,7 @@ export const searchBody = z.object({
 });
 
 export async function search<K extends SearchTable>(
-  { workflow, limitAi }: Context,
+  { workflow, limitAi, recordAiUsage }: Context,
   k: K,
   f: SearchFilter,
   body: z.infer<typeof searchBody>,
@@ -60,6 +60,7 @@ export async function search<K extends SearchTable>(
           text: r.normalizedText || r.stemLatex,
         })),
         body.limit,
+        (meta) => recordAiUsage(f.ownerId, meta),
       );
       if (!rankedIds.length) return pool.slice(0, body.limit);
       const byId = new Map(pool.map((r) => [r.id, r]));

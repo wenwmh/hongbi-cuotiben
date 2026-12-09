@@ -48,9 +48,97 @@ export type ModelApi =
   | 'google-generative-ai';
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ImageDetail = 'low' | 'high' | 'auto';
 
+const THINKING_ORDER: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 const DEFAULT_MAX_TOKENS = 32768;
 const DEFAULT_CONTEXT_WINDOW = 256000;
+const EMBED_MAX_INPUT_CHARS = 8000;
+const MAX_VALIDATION_FEEDBACK_CHARS = 1800;
+const MAX_VALIDATION_ISSUES = 12;
+const MAX_TOOL_TEXT_OUTPUT_CHARS = 4000;
+const DEFAULT_MAX_CROP_CALLS = 6;
+const CACHE_READ_COST_MULTIPLIER = 0.1;
+
+function clampThinkingLevel(configured: ThinkingLevel, cap?: ThinkingLevel): ThinkingLevel {
+  if (!cap) return configured;
+  const ci = THINKING_ORDER.indexOf(configured);
+  const mi = THINKING_ORDER.indexOf(cap);
+  if (ci < 0 || mi < 0) return configured;
+  return ci > mi ? cap : configured;
+}
+
+function safeTruncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
+  const clean = text
+    .replace(/\u0000/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+  const cps = [...clean];
+  if (cps.length <= maxChars) return { text: clean, truncated: false };
+  return { text: cps.slice(0, maxChars).join(''), truncated: true };
+}
+
+function formatSubmitValidationFeedback(err: unknown): string {
+  if (err instanceof z.ZodError) {
+    const seen = new Set<string>();
+    const uniqueLines: string[] = [];
+    for (const issue of err.issues) {
+      const path = issue.path.length > 0 ? issue.path.join('.') : 'root';
+      const line = `${path}: ${issue.message}`;
+      if (!seen.has(line)) {
+        seen.add(line);
+        uniqueLines.push(line);
+      }
+    }
+    const shown = uniqueLines.slice(0, MAX_VALIDATION_ISSUES);
+    if (uniqueLines.length > MAX_VALIDATION_ISSUES) {
+      shown.push(`…（其余 ${uniqueLines.length - MAX_VALIDATION_ISSUES} 条校验错误已省略）`);
+    }
+    const joined = shown.join('\n');
+    const clipped = safeTruncateCodePoints(joined, MAX_VALIDATION_FEEDBACK_CHARS);
+    return clipped.truncated ? `${clipped.text}…（校验错误过长已截断）` : clipped.text;
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  const clipped = safeTruncateCodePoints(raw, MAX_VALIDATION_FEEDBACK_CHARS);
+  return clipped.truncated ? `${clipped.text}…（校验错误过长已截断）` : clipped.text;
+}
+
+function applyImageDetailToPayload(api: ModelApi, payload: unknown, detail: ImageDetail): unknown {
+  if (!payload || typeof payload !== 'object') return payload;
+  const record = payload as Record<string, unknown>;
+  if (api === 'openai-responses' && Array.isArray(record.input)) {
+    for (const item of record.input) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      if (entry.role === 'user' && Array.isArray(entry.content)) {
+        for (const part of entry.content) {
+          if (part && typeof part === 'object' && (part as Record<string, unknown>).type === 'input_image') {
+            (part as Record<string, unknown>).detail = detail;
+          }
+        }
+      } else if (entry.type === 'function_call_output' && Array.isArray(entry.output)) {
+        for (const part of entry.output) {
+          if (part && typeof part === 'object' && (part as Record<string, unknown>).type === 'input_image') {
+            (part as Record<string, unknown>).detail = detail;
+          }
+        }
+      }
+    }
+  } else if (api === 'openai-completions' && Array.isArray(record.messages)) {
+    for (const msg of record.messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      const content = (msg as Record<string, unknown>).content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        if (!part || typeof part !== 'object') continue;
+        const p = part as Record<string, unknown>;
+        if (p.type === 'image_url' && p.image_url && typeof p.image_url === 'object') {
+          (p.image_url as Record<string, unknown>).detail = detail;
+        }
+      }
+    }
+  }
+  return payload;
+}
 
 export interface ModelConfig {
   provider: string;
@@ -89,6 +177,14 @@ export interface ModelRequest {
   tools?: ToolContext;
   /** 可选最大输出 Token 预算（仍受目录模型上限约束） */
   maxTokens?: number;
+  /** 可选视觉细节档位（默认 'high'，避免 openai-responses 'auto' 无封顶像素计费） */
+  imageDetail?: ImageDetail;
+  /** 可选单会话 crop_and_zoom 最大调用次数（挂载 tools 时默认 6） */
+  maxCropCalls?: number;
+  /** 可选单会话最大轮次上限（挂载 tools 时默认按页数紧凑收口） */
+  maxTurns?: number;
+  /** 可选推理深度上限（仅向下钳位，绝不在 thinking='off' 时强行开启推理） */
+  maxThinking?: ThinkingLevel;
   /** 可选结构校验函数：若 submit_result 校验不通过，会把错误文本回传给 Pi 让模型当场自纠 */
   validate?: (raw: unknown) => unknown;
   onMeta?: (meta: z.output<typeof aiMeta>) => void;
@@ -473,6 +569,7 @@ export class EmbeddingConfigurationError extends Error {
 
 export async function embedText(c: ModelConfig, text: string, signal?: AbortSignal) {
   if (!c.embeddingModel) throw new EmbeddingConfigurationError();
+  const safeInput = safeTruncateCodePoints(text, EMBED_MAX_INPUT_CHARS).text;
   const rawVecSchema = z.object({
     data: z.array(z.object({ embedding: z.array(z.number()).min(16).max(8192) })).min(1),
   });
@@ -482,8 +579,8 @@ export async function embedText(c: ModelConfig, text: string, signal?: AbortSign
       signal,
       headers: { Authorization: 'Bearer ' + c.key },
       body: withDim
-        ? { model: c.embeddingModel, input: text, dimensions: 1536 }
-        : { model: c.embeddingModel, input: text },
+        ? { model: c.embeddingModel, input: safeInput, dimensions: 1536 }
+        : { model: c.embeddingModel, input: safeInput },
     });
   let raw: unknown;
   try {
@@ -695,10 +792,16 @@ function streamSafeGoogle(safeFetch: typeof fetch): PiStreamFn {
           ];
         }
 
+        let finalPayload: unknown = payload;
+        if (options?.onPayload) {
+          const nextPayload = await options.onPayload(payload, model);
+          if (nextPayload !== undefined) finalPayload = nextPayload;
+        }
+
         const res = await safeFetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(finalPayload),
           signal: options?.signal,
         });
         if (!res.ok || !res.body) {
@@ -732,17 +835,34 @@ function streamSafeGoogle(safeFetch: typeof fetch): PiStreamFn {
             }>;
             usageMetadata?: {
               promptTokenCount?: number;
+              cachedContentTokenCount?: number;
               candidatesTokenCount?: number;
               thoughtsTokenCount?: number;
               totalTokenCount?: number;
             };
           };
           if (chunk.usageMetadata) {
-            output.usage.input = chunk.usageMetadata.promptTokenCount ?? output.usage.input;
-            output.usage.output =
+            const cacheRead = chunk.usageMetadata.cachedContentTokenCount ?? output.usage.cacheRead;
+            const rawPrompt = chunk.usageMetadata.promptTokenCount;
+            const uncachedInput =
+              rawPrompt !== undefined ? Math.max(0, rawPrompt - cacheRead) : output.usage.input;
+            const outTokens =
               (chunk.usageMetadata.candidatesTokenCount ?? 0) + (chunk.usageMetadata.thoughtsTokenCount ?? 0);
+            output.usage.cacheRead = cacheRead;
+            output.usage.input = uncachedInput;
+            output.usage.output = outTokens;
             output.usage.totalTokens =
-              chunk.usageMetadata.totalTokenCount ?? output.usage.input + output.usage.output;
+              chunk.usageMetadata.totalTokenCount ?? uncachedInput + cacheRead + outTokens;
+            const costInput = (uncachedInput * (model.cost?.input ?? 0)) / 1e6;
+            const costCacheRead = (cacheRead * (model.cost?.cacheRead ?? 0)) / 1e6;
+            const costOutput = (outTokens * (model.cost?.output ?? 0)) / 1e6;
+            output.usage.cost = {
+              input: costInput,
+              output: costOutput,
+              cacheRead: costCacheRead,
+              cacheWrite: 0,
+              total: costInput + costOutput + costCacheRead,
+            };
           }
           const candidate = chunk.candidates?.[0];
           if (candidate?.finishReason) finishReason = candidate.finishReason;
@@ -967,7 +1087,8 @@ export function modelClient(
     const modelMaxTokens = knownModel?.maxTokens ?? DEFAULT_MAX_TOKENS;
     const effectiveMaxTokens = Math.min(req.maxTokens ?? DEFAULT_MAX_TOKENS, modelMaxTokens);
     const modelContextWindow = knownModel?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-    const thinking: ThinkingLevel = c.thinking ?? 'off';
+    const thinking: ThinkingLevel = clampThinkingLevel(c.thinking ?? 'off', req.maxThinking);
+    const effectiveImageDetail: ImageDetail = req.imageDetail ?? 'high';
     const supportsReasoning = knownModel ? knownModel.reasoning : thinking !== 'off';
     const thinkingLevelMap = knownModel
       ? knownModel.thinkingLevelMap
@@ -999,12 +1120,17 @@ export function modelClient(
     const nativeStream = streamOverride ?? pickNativeStream(c.api, observedFetch);
     const wrappedStream: PiStreamFn = (model, context, options) => {
       const mergedSignal = options?.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal;
+      const upstreamOnPayload = options?.onPayload;
       return nativeStream(model, context, {
         ...options,
         // 显式关闭 pi-ai / OpenAI / Anthropic SDK 层默认重试，避免与建连前重试叠乘放大或误重放已发出请求
         maxRetries: 0,
         signal: mergedSignal,
         maxTokens: Math.min(options?.maxTokens ?? effectiveMaxTokens, modelMaxTokens),
+        onPayload: async (payload, payloadModel) => {
+          const base = upstreamOnPayload ? ((await upstreamOnPayload(payload, payloadModel)) ?? payload) : payload;
+          return applyImageDetailToPayload(c.api, base, effectiveImageDetail);
+        },
         ...(observedFetch && c.api !== 'google-generative-ai' ? { fetch: observedFetch } : {}),
       });
     };
@@ -1022,7 +1148,12 @@ export function modelClient(
           ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
           contextWindow: modelContextWindow,
           maxTokens: modelMaxTokens,
-          cost: { input: c.inputCost, output: c.outputCost, cacheRead: c.inputCost, cacheWrite: c.inputCost },
+          cost: {
+            input: c.inputCost,
+            output: c.outputCost,
+            cacheRead: c.inputCost * CACHE_READ_COST_MULTIPLIER,
+            cacheWrite: c.inputCost,
+          },
         },
       ],
     });
@@ -1035,10 +1166,13 @@ export function modelClient(
     const callsMeta: NonNullable<z.output<typeof aiMeta>['toolCalls']> = [];
     const customTools: ToolDefinition[] = [];
     let turns = 0;
-    const maxTurns = req.tools ? Math.min(36, Math.max(18, req.pages.length * 4 + 10)) : 5;
-    const softToolCutoff = req.tools ? maxTurns - 2 : maxTurns;
+    let cropCallsUsed = 0;
+    const defaultMaxTurns = req.tools ? Math.min(20, Math.max(10, req.pages.length * 2 + 6)) : 5;
+    const maxTurns = Math.max(1, Math.trunc(req.maxTurns ?? defaultMaxTurns));
+    const softToolCutoff = req.tools ? Math.max(1, maxTurns - 2) : maxTurns;
+    const maxCropCalls = Math.max(0, Math.trunc(req.maxCropCalls ?? DEFAULT_MAX_CROP_CALLS));
 
-    // 1. 注册结构化提交工具：校验失败时把原因返还给模型自纠，不再一碰就炸整卷
+    // 1. 注册结构化提交工具：校验失败时把紧凑原因返还给模型自纠，避免大 JSON 报错刷屏
     customTools.push({
       name: 'submit_result',
       label: '提交结构化结果',
@@ -1054,16 +1188,16 @@ export function modelClient(
             details: { accepted: true },
           };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatSubmitValidationFeedback(err);
           return {
-            content: [{ type: 'text', text: `提交校验未通过，请修正后重新调用 submit_result：${msg}` }],
+            content: [{ type: 'text', text: `提交校验未通过，请修正后重新调用 submit_result：\n${msg}` }],
             details: { accepted: false, error: msg },
           };
         }
       },
     });
 
-    // 2. 按需挂载无状态工具（crop_and_zoom / verify_math / run_python_math）
+    // 2. 按需挂载无状态工具（crop_and_zoom / verify_math / verify_step_chain / run_python_math）
     if (req.tools) {
       const toolCtx = req.tools;
       for (const name of Object.keys(toolInputs) as (keyof typeof toolInputs)[]) {
@@ -1086,6 +1220,21 @@ export function modelClient(
                 ],
                 details: { tool: name, budgetReached: true },
               };
+            }
+            if (name === 'crop_and_zoom') {
+              if (cropCallsUsed >= maxCropCalls) {
+                await req.onProgress?.('已达局部放大次数上限，引导模型直接汇总提交结果…');
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `已达到本次会话的局部放大次数上限（最多 ${maxCropCalls} 次）。请停止继续调用 crop_and_zoom，直接结合已有的清晰页面与裁切图调用 submit_result 提交结果（确有局部字迹辨认不清处请将 needs_review 设为 true）。`,
+                    },
+                  ],
+                  details: { tool: name, cropBudgetReached: true },
+                };
+              }
+              cropCallsUsed += 1;
             }
             const t0 = Date.now();
             const callNo = callsMeta.length + 1;
@@ -1116,18 +1265,17 @@ export function modelClient(
                   details: { tool: name },
                 };
               }
+              const clippedText = safeTruncateCodePoints(res.text, MAX_TOOL_TEXT_OUTPUT_CHARS);
+              const toolText = clippedText.truncated
+                ? `${clippedText.text}\n…（工具输出超过 ${MAX_TOOL_TEXT_OUTPUT_CHARS} 字符已截断）`
+                : clippedText.text;
               return {
-                content: [{ type: 'text', text: res.text }],
+                content: [{ type: 'text', text: toolText }],
                 details: { tool: name },
               };
             } catch (err) {
               const rawMsg = err instanceof Error ? err.message : String(err);
-              const cleanMsg = rawMsg
-                .replace(/\u0000/g, '')
-                .replace(
-                  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-                  '\uFFFD',
-                );
+              const cleanMsg = safeTruncateCodePoints(rawMsg, MAX_VALIDATION_FEEDBACK_CHARS).text;
               const shortMsg = [...cleanMsg].slice(0, 80).join('');
               callsMeta.push({ tool: name, summary: `调用失败: ${shortMsg}`, durationMs: Date.now() - t0 });
               return {
@@ -1164,9 +1312,11 @@ export function modelClient(
     });
 
     let inputTokens = 0;
+    let cachedInputTokens = 0;
     let outputTokens = 0;
     let totalCost = 0;
     let sawUsage = false;
+    let emittedMeta = false;
     let lastStopReason: AssistantMessage['stopReason'] | undefined;
     let lastErrorMessage: string | undefined;
 
@@ -1175,14 +1325,37 @@ export function modelClient(
         lastStopReason = event.message.stopReason;
         lastErrorMessage = event.message.errorMessage;
         const u = event.message.usage;
-        if (u && (u.input > 0 || u.output > 0 || u.totalTokens > 0)) {
+        if (u && (u.input > 0 || u.output > 0 || u.cacheRead > 0 || u.cacheWrite > 0 || u.totalTokens > 0)) {
           sawUsage = true;
+          cachedInputTokens += u.cacheRead;
           inputTokens += u.input + u.cacheRead + u.cacheWrite;
           outputTokens += u.output;
           totalCost += u.cost?.total ?? 0;
         }
       }
     });
+
+    const emitMetaOnce = () => {
+      if (emittedMeta || !sawUsage) return;
+      emittedMeta = true;
+      const cleanModel = safeTruncateCodePoints(c.model, 200).text;
+      const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens);
+      const fallbackCostUsd =
+        (uncachedInputTokens * c.inputCost +
+          cachedInputTokens * c.inputCost * CACHE_READ_COST_MULTIPLIER +
+          outputTokens * c.outputCost) /
+        1e6;
+      req.onMeta?.({
+        callId: randomUUID(),
+        model: cleanModel,
+        durationMs: Date.now() - started,
+        inputTokens,
+        ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
+        outputTokens,
+        costUsd: totalCost > 0 ? totalCost : fallbackCostUsd,
+        toolCalls: callsMeta,
+      });
+    };
 
     // 一旦 submit_result 校验通过或达到回合上限，立刻优雅结束 Agent 循环
     const prevFinishTurn = session.agent.finishTurn;
@@ -1239,29 +1412,8 @@ export function modelClient(
         images: images.length ? images : undefined,
         expandPromptTemplates: false,
       });
+      emitMetaOnce();
       req.signal.throwIfAborted();
-
-      if (sawUsage) {
-        const cleanModel = [
-          ...c.model
-            .replace(/\u0000/g, '')
-            .replace(
-              /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-              '\uFFFD',
-            ),
-        ]
-          .slice(0, 200)
-          .join('');
-        req.onMeta?.({
-          callId: randomUUID(),
-          model: cleanModel,
-          durationMs: Date.now() - started,
-          inputTokens,
-          outputTokens,
-          costUsd: totalCost > 0 ? totalCost : (inputTokens * c.inputCost + outputTokens * c.outputCost) / 1e6,
-          toolCalls: callsMeta,
-        });
-      }
 
       if (submitted) return (submitted as { ok: true; data: unknown }).data;
 
@@ -1293,6 +1445,7 @@ export function modelClient(
         throw fallbackErr;
       }
     } finally {
+      emitMetaOnce();
       req.signal.removeEventListener('abort', onAbort);
       unsubscribe();
       session.dispose();
@@ -1306,7 +1459,11 @@ export function deadline(signal?: AbortSignal) {
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
-export async function connectionTest(c: ModelConfig, streamOverride?: PiStreamFn) {
+export async function connectionTest(
+  c: ModelConfig,
+  streamOverride?: PiStreamFn,
+  onMeta?: ModelRequest['onMeta'],
+) {
   const schema = z.object({ ok: z.boolean() });
   const res = await modelClient(c, streamOverride)({
     system: '连通性测试：请立即调用 submit_result 提交 {"ok": true}。',
@@ -1314,7 +1471,9 @@ export async function connectionTest(c: ModelConfig, streamOverride?: PiStreamFn
     validate: (raw) => schema.parse(raw),
     pages: [],
     references: [],
+    maxThinking: 'low',
     maxTokens: c.thinking && c.thinking !== 'off' ? 4096 : 512,
+    onMeta,
     signal: deadline(),
   });
   if (!schema.parse(res).ok) throw new Error('模型连通性测试未返回 ok=true');

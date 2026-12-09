@@ -2127,7 +2127,7 @@ it('PR #3D: routes heterogeneous recheckProviderId with graceful fallback, runs 
   await fx2.db.put('paperQuestions', { id: 'pq2-19', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 0, no: '19', kind: 'written', maxScore: 8, stemLatex: 'T19', answerLatex: '$x=2$', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
   await fx2.db.put('paperQuestions', { id: 'pq2-20', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 1, no: '20', kind: 'written', maxScore: 6, stemLatex: 'T20', answerLatex: '6', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
   await fx2.db.put('paperQuestions', { id: 'pq2-21', paperId: 'p2-3d', ownerId: 'owner', orderIndex: 2, no: '21', kind: 'written', maxScore: 6, stemLatex: 'T21', answerLatex: '7', rubric: [], createdAt: fx2.at, updatedAt: fx2.at });
-  await fx2.db.put('batches', { id: 'b2-3d', ownerId: 'owner', title: 'B2', paperId: 'p2-3d', recheckMode: 'smart', createdAt: fx2.at });
+  await fx2.db.put('batches', { id: 'b2-3d', ownerId: 'owner', title: 'B2', paperId: 'p2-3d', highRes: true, recheckMode: 'smart', createdAt: fx2.at });
   await fx2.db.put('submissions', { id: 's2-3d', batchId: 'b2-3d', label: 'S2', sourceFiles: [file], createdAt: fx2.at, updatedAt: fx2.at });
   await expect(fx2.wf.run({ type: 'grade_submission', id: 's2-3d' })).rejects.toThrow('评分标准在批改期间发生变化');
   expect(await fx2.db.get('submissions', 's2-3d')).toMatchObject({ status: 'failed' });
@@ -2848,4 +2848,125 @@ it('auto-populates local 1536-dim embedding on synced mistakes when using local 
   const saved = await syncMistake(db, 'owner-m', qr);
   expect(saved?.embedding).toHaveLength(1536);
   expect(saved?.embeddingSpace).toBe('local-sha256-1536');
+});
+
+it('Token/Vision Guardrails: non-highRes recheck & regrade prefer preview for non-anchor/refs, propagate cachedInputTokens, and report extract/solve onAiUsage', async () => {
+  const previewBuf = Buffer.from('prev-1600-img');
+  const fullBuf = Buffer.from('full-2400-img');
+  const previewB64 = previewBuf.toString('base64');
+  const fullB64 = fullBuf.toString('base64');
+
+  const recheckPagesSeen: Array<{ page: number; data: string }> = [];
+  const regradePagesSeen: Array<{ page: number; data: string }> = [];
+  const regradeRefsSeen: Array<{ page: number; data: string }> = [];
+  const aiUsageEvents: Array<{ ownerId: string; source: string; cachedInputTokens?: number }> = [];
+
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    if (req.system.includes('第三方挑刺复核专家')) {
+      recheckPagesSeen.push(...req.pages);
+      // 验证 crop_and_zoom 工具（tools.readPage）仍指向 2400px full
+      expect(await req.tools!.readPage(2)).toEqual(fullBuf);
+      req.onMeta?.({
+        model: 'rc-m',
+        callId: 'rc-cached-1',
+        durationMs: 30,
+        inputTokens: 5000,
+        cachedInputTokens: 4000,
+        outputTokens: 80,
+        costUsd: 0.005,
+      });
+      return { agreed: true, verdict: 'correct', score: 8, max_score: 8, issues: [], comment: 'ok' };
+    }
+    if (req.system.includes('只重批第 1 题')) {
+      regradePagesSeen.push(...req.pages);
+      regradeRefsSeen.push(...req.references);
+      return {
+        results: [
+          { question_no: '1', page: 2, pages: [2], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: 'ok', comment: 'ok' },
+        ],
+      };
+    }
+    if (req.system.includes('独立求解原则')) {
+      req.onMeta?.({ model: 'solve-m', callId: 'solve-u1', durationMs: 20, inputTokens: 800, cachedInputTokens: 500, outputTokens: 100 });
+      return { questions: [{ no: '1', kind: 'written', maxScore: 8, stemLatex: 'S', answerLatex: 'A', analysisLatex: 'B', rubric: [] }] };
+    }
+    if (req.system.includes('高保真逐题转录原卷')) {
+      req.onMeta?.({ model: 'paper-m', callId: 'paper-u1', durationMs: 25, inputTokens: 900, cachedInputTokens: 600, outputTokens: 120 });
+      return { questions: [{ no: '1', stemLatex: '$x+1=2$' }] };
+    }
+    req.onMeta?.({ model: 'main-m', callId: 'main-1', durationMs: 40, inputTokens: 1000, cachedInputTokens: 700, outputTokens: 50 });
+    return {
+      results: [
+        { question_no: '1', page: 2, pages: [2], verdict: 'correct', score: 8, max_score: 8, student_answer_latex: 'x=1', comment: 'ok' },
+      ],
+    };
+  });
+
+  const fx = await fixture(ask);
+  fx.wf.deps.onAiUsage = (ownerId, meta, source) => {
+    aiUsageEvents.push({ ownerId, source, cachedInputTokens: meta.cachedInputTokens });
+  };
+  vi.spyOn(fx.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 3,
+    pages: [
+      { page: 1, width: 1600, height: 2400, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: fullB64, preview: previewB64 },
+      { page: 2, width: 1600, height: 2400, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: fullB64, preview: previewB64 },
+      { page: 3, width: 1600, height: 2400, rotation: 0, matrix: [1, 0, 0, 1, 0, 0], full: fullB64, preview: previewB64 },
+    ],
+  });
+
+  // 1. 非 highRes 批次：smart 复核直接读 preview，且 extraCalls 透传 cachedInputTokens
+  const refFile = { key: 'ref-k', name: 'ref.pdf', mime: 'application/pdf' as const, bytes: 20 };
+  fx.data.set('ref-k', Buffer.from('ref'));
+  await fx.db.put('batches', {
+    id: 'b-lowres-guard',
+    ownerId: 'owner',
+    title: '非高清智能复核',
+    highRes: false,
+    recheckMode: 'smart',
+    referenceFiles: [refFile],
+    createdAt: fx.at,
+  });
+  await fx.db.put('submissions', {
+    id: 's-lowres-guard',
+    batchId: 'b-lowres-guard',
+    label: 'S',
+    sourceFiles: [file],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.wf.run({ type: 'grade_submission', id: 's-lowres-guard' });
+  expect(recheckPagesSeen).toEqual([{ page: 2, data: previewB64 }]);
+  const [qr] = await fx.db.list('questionResults', { submissionId: 's-lowres-guard' });
+  expect(qr.aiMeta?.extraCalls?.[0]).toMatchObject({ callId: 'rc-cached-1', cachedInputTokens: 4000 });
+
+  // 2. 非 highRes 批次单题重批：主锚点页 2 读 full，邻页 1、3 与 references 均读 preview
+  await fx.db.put('questionResults', { ...qr, status: 'regrading', regradeOptions: null });
+  await fx.wf.run({ type: 'regrade_question', id: qr.id });
+  expect(regradePagesSeen).toEqual([
+    { page: 1, data: previewB64 },
+    { page: 2, data: fullB64 },
+    { page: 3, data: previewB64 },
+  ]);
+  expect(regradeRefsSeen.length).toBe(3);
+  expect(regradeRefsSeen.every((r) => r.data === previewB64)).toBe(true);
+
+  // 3. extract_paper 与 solve_anchor 均向 onAiUsage 上报清理后的 aiMeta
+  await fx.db.put('papers', { id: 'p-usage', ownerId: 'owner', title: 'P', sourceFiles: [file], createdAt: fx.at, updatedAt: fx.at });
+  await fx.wf.run({ type: 'extract_paper', id: 'p-usage' });
+  await fx.db.put('batches', {
+    id: 'b-solve-usage',
+    ownerId: 'owner',
+    title: 'Solve',
+    solveBeforeGrade: true,
+    createdAt: fx.at,
+  });
+  await fx.db.put('submissions', { id: 's-solve-usage', batchId: 'b-solve-usage', label: 'S', sourceFiles: [file], createdAt: fx.at, updatedAt: fx.at });
+  await fx.wf.run({ type: 'grade_submission', id: 's-solve-usage' });
+  expect(aiUsageEvents).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ownerId: 'owner', source: 'extract_paper', cachedInputTokens: 600 }),
+      expect.objectContaining({ ownerId: 'owner', source: 'solve_anchor', cachedInputTokens: 500 }),
+    ]),
+  );
 });
