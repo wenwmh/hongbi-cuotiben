@@ -39,6 +39,7 @@ import {
 import { usePaperEvents } from '@/lib/sse';
 import { formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
 import { PageViewer } from '@/components/PageViewer';
+import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
@@ -1433,23 +1434,30 @@ export function PaperEditorPage() {
 
       {/* 主体：左原卷图 + 题号索引条 + 中 LaTeX 编辑 + 右 KaTeX/SVG 预览 */}
       {paper.status === 'failed' ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <AlertCircle className="h-8 w-8 text-[var(--verdict-wrong)]" />
-          <p className="text-sm font-semibold text-[var(--ink-primary)]">试卷提取失败</p>
-          <p className="max-w-md text-xs text-[var(--verdict-wrong)]">{paper.error || '未知错误'}</p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button variant="secondary" onClick={() => navigate('/papers')}>
-              返回试卷库
-            </Button>
-            <Button
-              variant="primary"
-              disabled={updateTemplateMutation.isPending}
-              loading={retryMutation.isPending}
-              onClick={() => retryMutation.mutate()}
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-              重新提取
-            </Button>
+        <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
+          <div className="mx-auto w-full max-w-2xl">
+            <ErrorDiagnosticPanel
+              variant="card"
+              title="试卷提取未能完成"
+              error={paper.error}
+              submissionLabel={paper.title}
+              actions={
+                <>
+                  <Button variant="secondary" onClick={() => navigate('/papers')}>
+                    返回试卷库
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={updateTemplateMutation.isPending}
+                    loading={retryMutation.isPending}
+                    onClick={() => retryMutation.mutate()}
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    重新提取
+                  </Button>
+                </>
+              }
+            />
           </div>
         </div>
       ) : paper.status !== 'done' ? (
