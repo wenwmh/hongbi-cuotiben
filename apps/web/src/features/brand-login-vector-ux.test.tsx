@@ -273,27 +273,40 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     }
   });
 
-  it('统一极简登录页：默认仅展示「登录」单入口与新品牌，点击轻量入口原地切注册并可返回，且支持自定义品牌同步标题', async () => {
+  it('瑞士活版极简登录页：清除冗余与 AI 味文案、展示新品牌与模块索引、支持登录与无班注册原地切换及自定义品牌同步标题', async () => {
     mockApi.me.mockRejectedValue(new ApiError(401, '请登录'));
     const view1 = renderRouterAt('/login');
 
-    // 首屏无双 Tab SegmentedControl，默认显示统一品牌与中性标题
+    // 首屏无双 Tab SegmentedControl，默认显示统一品牌、瑞士活版主宣言与 01..04 模块索引
     expect(await screen.findByRole('heading', { name: '登录' })).toBeInTheDocument();
-    expect(screen.getByText('老师、管理员与学生共用同一入口，登录后自动进入对应空间')).toBeInTheDocument();
     expect(screen.getAllByText('唯智学鉴工坊').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('错题有章法，学习更轻松').length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('错题有章法，学习更轻松');
+    expect(screen.getByText('整卷阅卷')).toBeInTheDocument();
+    expect(screen.getByText('01 / 账号入口')).toBeInTheDocument();
     expect(screen.queryByRole('group', { name: '登录或学生注册切换' })).toBeNull();
+
+    // 确认已彻底移除冗余副标题、AI 味介绍段落、3 条模板化 bullet 与底层 Cookie 工程噪音
+    expect(screen.queryByText('老师、管理员与学生共用同一入口，登录后自动进入对应空间')).toBeNull();
+    expect(screen.queryByText(/支持教师开展整卷阅卷/)).toBeNull();
+    expect(screen.queryByText(/整卷直批与可核验采分点/)).toBeNull();
+    expect(screen.queryByText(/试卷结构化 LaTeX 提取/)).toBeNull();
+    expect(screen.queryByText(/自动归集个人错题本/)).toBeNull();
+    expect(screen.queryByText(/HttpOnly \+ SameSite=Strict/)).toBeNull();
+
     await waitFor(() => {
       expect(document.title).toBe('唯智学鉴工坊 — 错题有章法，学习更轻松');
     });
 
-    // 点击底部轻量切换入口进入学生注册进班，再点击「返回账号登录」切回
-    fireEvent.click(screen.getByRole('button', { name: /还没有账号？学生凭 6 位班级码注册/ }));
-    expect(await screen.findByRole('heading', { name: '学生注册进班' })).toBeInTheDocument();
-    expect(screen.getByLabelText('6 位班级码')).toBeInTheDocument();
+    // 点击底部轻量切换入口进入学生注册，再点击「返回登录」切回
+    fireEvent.click(screen.getByRole('button', { name: /注册学生账号/ }));
+    expect(await screen.findByRole('heading', { name: '注册学生账号' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/班级码/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '创建学生账号' })).toBeInTheDocument();
+    expect(screen.getByText('02 / 学生注册')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /返回账号登录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /返回登录/ }));
     expect(await screen.findByRole('heading', { name: '登录' })).toBeInTheDocument();
+    expect(screen.getByText('01 / 账号入口')).toBeInTheDocument();
     view1.unmount();
 
     // 自定义 /api/v2/brand 覆盖品牌名、印章与 Slogan，同时 URL ?code=654321 自动切入注册态并预填
@@ -304,11 +317,13 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
       subtitle: '自定义副标题展示',
     });
     const view2 = renderRouterAt('/login?code=654321');
-    expect(await screen.findByRole('heading', { name: '学生注册进班' })).toBeInTheDocument();
-    expect((screen.getByLabelText('6 位班级码') as HTMLInputElement).value).toBe('654321');
+    expect(await screen.findByRole('heading', { name: '注册学生账号' })).toBeInTheDocument();
+    expect(screen.getByText('已填入班级码 654321，注册后将自动加入班级')).toBeInTheDocument();
+    expect((screen.getByLabelText(/班级码/) as HTMLInputElement).value).toBe('654321');
+    expect(screen.getByRole('button', { name: '注册并加入班级' })).toBeInTheDocument();
     expect((await screen.findAllByText('星河数理书院')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('星').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('精练每一道好题').length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('精练每一道好题');
     await waitFor(() => {
       expect(document.title).toBe('星河数理书院 — 精练每一道好题');
     });

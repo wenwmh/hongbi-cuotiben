@@ -142,7 +142,7 @@ export function StudentMistakesPage() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="搜索题干、错题标题或关键词…"
-            className="h-10 rounded-xl pl-9 pr-9"
+            className="h-10 rounded-[4px] pl-9 pr-9"
           />
           {searchInput && (
             <button
@@ -233,7 +233,7 @@ export function StudentMistakesPage() {
                   type="button"
                   onClick={() => openMistake(m.id)}
                   className={cn(
-                    'w-full rounded-[10px] border bg-[var(--bg-surface)] p-4 text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
+                    'w-full rounded-[6px] border bg-[var(--bg-surface)] p-4 text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
                     isSelected
                       ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25'
                       : 'border-[var(--border-default)] hover:border-[var(--border-strong)]',
@@ -455,7 +455,7 @@ function MistakeDetailPanel({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex h-10 items-center gap-1.5 rounded-xl px-2 text-sm font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+          className="inline-flex h-10 items-center gap-1.5 rounded-[4px] px-2 text-sm font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" />
           返回错题列表
@@ -491,7 +491,7 @@ function MistakeDetailPanel({
               aria-pressed={mistake.favorite}
               onClick={onToggleFavorite}
               className={cn(
-                'h-9 rounded-xl px-3',
+                'h-9 rounded-[4px] px-3',
                 mistake.favorite && 'border-amber-300 bg-amber-50 text-amber-700',
               )}
             >
@@ -506,7 +506,7 @@ function MistakeDetailPanel({
               aria-pressed={mistake.mastered}
               onClick={onToggleMastered}
               className={cn(
-                'h-9 rounded-xl px-3',
+                'h-9 rounded-[4px] px-3',
                 mistake.mastered &&
                   'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]',
               )}
@@ -530,7 +530,7 @@ function MistakeDetailPanel({
 
           {/* 当时错解 */}
           {mistake.studentWrongLatex && (
-            <div className="rounded-xl border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/65 px-3.5 py-2.5">
+            <div className="rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/65 px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-[var(--verdict-wrong)]">当时错解</p>
               <div className="mt-1 text-sm text-[var(--ink-primary)]">
                 <MathText text={mistake.studentWrongLatex} />
@@ -540,7 +540,7 @@ function MistakeDetailPanel({
 
           {/* 参考解析（严格尊重作业 showAnswers 设置） */}
           {hasVisibleAnalysis ? (
-            <div className="rounded-xl border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/60 px-3.5 py-2.5">
+            <div className="rounded-[4px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/60 px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-[var(--verdict-correct)]">参考解析</p>
               <div className="mt-1 text-sm text-[var(--ink-primary)]">
                 <MathText text={mistake.analysisLatex} />
@@ -617,7 +617,7 @@ function MistakeDetailPanel({
               variant="secondary"
               disabled={isSubmitting}
               onClick={() => cameraRef.current?.click()}
-              className="h-10 rounded-xl"
+              className="h-10 rounded-[4px]"
             >
               <Camera className="h-4 w-4 text-[var(--brand)]" />
               拍订正照片
@@ -627,7 +627,7 @@ function MistakeDetailPanel({
               variant="secondary"
               disabled={isSubmitting}
               onClick={() => albumRef.current?.click()}
-              className="h-10 rounded-xl"
+              className="h-10 rounded-[4px]"
             >
               <ImagePlus className="h-4 w-4 text-[var(--ink-secondary)]" />
               从相册选图
@@ -635,7 +635,7 @@ function MistakeDetailPanel({
           </div>
 
           {imageFile && (
-            <div className="relative inline-flex max-w-full items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 pr-10">
+            <div className="relative inline-flex max-w-full items-center gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 pr-10">
               {imagePreviewUrl ? (
                 <img
                   src={imagePreviewUrl}
@@ -678,7 +678,7 @@ function MistakeDetailPanel({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="例如：之前忘记检验分母不为零"
-              className="h-10 rounded-xl"
+              className="h-10 rounded-[4px]"
             />
           </div>
 
@@ -690,7 +690,7 @@ function MistakeDetailPanel({
             size="lg"
             loading={isSubmitting}
             disabled={isSubmitting}
-            className="h-11 w-full rounded-xl text-sm font-semibold"
+            className="h-10 w-full rounded-[4px] text-sm font-semibold"
           >
             <Send className="h-4 w-4" />
             提交本次订正
@@ -734,7 +734,7 @@ function MistakeDetailPanel({
                   </div>
 
                   {corr.answer && (
-                    <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--ink-primary)]">
+                    <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--ink-primary)]">
                       <MathText text={corr.answer} />
                     </div>
                   )}
@@ -757,7 +757,7 @@ function MistakeDetailPanel({
                         ]);
                         setLightboxOpen(true);
                       }}
-                      className="group block overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] cursor-zoom-in"
+                      className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] cursor-zoom-in"
                     >
                       <img
                         src={imgUrl}

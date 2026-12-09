@@ -326,7 +326,7 @@ export function StudentAssignmentDetailPage() {
                           key={att.index}
                           type="button"
                           onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
-                          className="group overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left transition-colors hover:border-[var(--brand)] cursor-pointer"
+                          className="group overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left transition-colors hover:border-[var(--brand)] cursor-pointer"
                         >
                           <div className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-canvas)]">
                             <img
@@ -352,7 +352,7 @@ export function StudentAssignmentDetailPage() {
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 hover:border-[var(--brand)]"
+                        className="flex items-center gap-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 hover:border-[var(--brand)]"
                       >
                         <FileText className="h-6 w-6 shrink-0 text-[var(--brand)]" />
                         <div className="min-w-0 flex-1">
@@ -416,7 +416,7 @@ export function StudentAssignmentDetailPage() {
                         key={f.index}
                         type="button"
                         onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                        className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
+                        className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
                       >
                         <div className="aspect-[4/3] w-full bg-[var(--bg-canvas)]">
                           <img src={url} alt={f.name} className="h-full w-full object-cover" />
@@ -433,7 +433,7 @@ export function StudentAssignmentDetailPage() {
                       href={url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs text-[var(--ink-primary)]"
+                      className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs text-[var(--ink-primary)]"
                     >
                       <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
                       <span className="truncate">{f.name}</span>
@@ -491,7 +491,7 @@ export function StudentAssignmentDetailPage() {
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => cameraInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3.5 text-[var(--brand-ink)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3.5 text-[var(--brand-ink)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
                   >
                     <Camera className="h-6 w-6 text-[var(--brand)]" />
                     <span className="text-sm font-semibold">拍照上传</span>
@@ -502,7 +502,7 @@ export function StudentAssignmentDetailPage() {
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => albumInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
                   >
                     <ImagePlus className="h-6 w-6 text-[var(--ink-secondary)]" />
                     <span className="text-sm font-semibold">相册 / PDF 选图</span>
@@ -544,7 +544,7 @@ export function StudentAssignmentDetailPage() {
                   size="lg"
                   loading={isSubmitting}
                   disabled={isSubmitting}
-                  className="h-12 w-full rounded-xl text-sm font-semibold"
+                  className="h-11 w-full rounded-[4px] text-sm font-semibold"
                 >
                   <Upload className="h-4 w-4" />
                   {isResubmitMode
@@ -561,7 +561,7 @@ export function StudentAssignmentDetailPage() {
       {!detail.canSubmit && detail.state !== 'returned' && (
         <Card className="p-4 sm:p-5">
           {detail.state === 'not_submitted' ? (
-            <div className="flex items-start gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4">
+            <div className="flex items-start gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4">
               <Lock className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-muted)]" />
               <div>
                 <p className="text-sm font-semibold text-[var(--ink-primary)]">该作业已截止关闭</p>
@@ -572,7 +572,7 @@ export function StudentAssignmentDetailPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex items-start gap-3 rounded-xl border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] p-4">
+              <div className="flex items-start gap-3 rounded-[6px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] p-4">
                 <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-[var(--verdict-info)]" />
                 <div>
                   <p className="text-sm font-semibold text-[var(--verdict-info)]">
@@ -611,7 +611,7 @@ export function StudentAssignmentDetailPage() {
                             key={f.index}
                             type="button"
                             onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                            className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
+                            className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
                           >
                             <div className="aspect-[4/3] w-full bg-[var(--bg-canvas)]">
                               <img src={url} alt={f.name} className="h-full w-full object-cover" />
@@ -628,7 +628,7 @@ export function StudentAssignmentDetailPage() {
                           href={url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs text-[var(--ink-primary)]"
+                          className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs text-[var(--ink-primary)]"
                         >
                           <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
                           <span className="truncate">{f.name}</span>
@@ -664,7 +664,7 @@ export function StudentAssignmentDetailPage() {
                 </div>
 
                 {/* 克制朱红得分印章 */}
-                <div className="flex shrink-0 flex-col items-center justify-center rounded-[10px] border-2 border-[var(--verdict-wrong)]/75 bg-[var(--verdict-wrong-tint)]/70 px-4 py-2.5 text-center shadow-2xs">
+                <div className="flex shrink-0 flex-col items-center justify-center rounded-[4px] border-2 border-[var(--verdict-wrong)]/75 bg-[var(--verdict-wrong-tint)]/70 px-4 py-2.5 text-center shadow-2xs">
                   <div className="flex items-baseline gap-1">
                     <span className="font-mono-data text-3xl font-bold leading-none text-[var(--verdict-wrong)]">
                       {formatScore(feedback.totalScore)}
@@ -682,7 +682,7 @@ export function StudentAssignmentDetailPage() {
               </div>
 
               {feedback.teacherNote && (
-                <div className="mt-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/90 px-3.5 py-2.5">
+                <div className="mt-4 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/90 px-3.5 py-2.5">
                   <p className="text-[11px] font-medium text-[var(--ink-muted)]">老师总评</p>
                   <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
                     {feedback.teacherNote}
@@ -699,7 +699,7 @@ export function StudentAssignmentDetailPage() {
                     loading={pdfDownloading === 'compact'}
                     disabled={pdfDownloading !== null}
                     onClick={() => void handleDownloadPdf('compact')}
-                    className="h-11 flex-1 rounded-xl text-xs sm:text-sm"
+                    className="h-10 flex-1 rounded-[4px] text-xs sm:text-sm"
                   >
                     <Download className="h-4 w-4" />
                     下载红笔批注 PDF
@@ -711,7 +711,7 @@ export function StudentAssignmentDetailPage() {
                     disabled={pdfDownloading !== null}
                     onClick={() => void handleDownloadPdf('detailed')}
                     title="下载附带逐题讲评的详细红笔批注 PDF"
-                    className="h-11 shrink-0 rounded-xl px-3 text-xs"
+                    className="h-10 shrink-0 rounded-[4px] px-3 text-xs"
                   >
                     含讲评版
                   </Button>
@@ -721,7 +721,7 @@ export function StudentAssignmentDetailPage() {
                   variant="secondary"
                   size="lg"
                   onClick={() => navigate('/student/mistakes')}
-                  className="h-11 w-full rounded-xl text-xs sm:text-sm"
+                  className="h-10 w-full rounded-[4px] text-xs sm:text-sm"
                 >
                   <BookMarked className="h-4 w-4 text-[var(--brand)]" />
                   查看我的错题
@@ -790,7 +790,7 @@ export function StudentAssignmentDetailPage() {
                       );
                       openLightbox(pages, currentPage - 1);
                     }}
-                    className="block w-full overflow-hidden rounded-xl border border-[var(--border-default)] bg-white cursor-zoom-in"
+                    className="block w-full overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-white cursor-zoom-in"
                   >
                     <img
                       src={studentApi.myAssignmentPageUrl(detail.id, currentPage, 'preview')}
@@ -825,7 +825,7 @@ export function StudentAssignmentDetailPage() {
             </div>
 
             {!feedback.showAnswers && (
-              <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
                 本次作业暂未公开参考答案
               </div>
             )}
@@ -929,7 +929,7 @@ function FeedbackQuestionCard({
 
       {/* 我的作答 */}
       {item.studentAnswerLatex && (
-        <div className="mt-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2.5">
+        <div className="mt-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2.5">
           <p className="text-[11px] font-medium text-[var(--ink-muted)]">我的作答</p>
           <div className="mt-1 text-sm text-[var(--ink-primary)]">
             <MathText text={item.studentAnswerLatex} />
@@ -939,7 +939,7 @@ function FeedbackQuestionCard({
 
       {/* 老师评语 */}
       {item.comment && (
-        <div className="mt-2.5 rounded-xl border border-[var(--brand-border)]/70 bg-[var(--brand-tint)]/55 px-3 py-2.5">
+        <div className="mt-2.5 rounded-[4px] border border-[var(--brand-border)]/70 bg-[var(--brand-tint)]/55 px-3 py-2.5">
           <p className="text-[11px] font-medium text-[var(--brand)]">老师评语</p>
           <div className="mt-1 text-sm text-[var(--ink-primary)]">
             <MathText text={item.comment} />
@@ -949,7 +949,7 @@ function FeedbackQuestionCard({
 
       {/* 步骤采分明细 */}
       {item.stepScores.length > 0 && (
-        <div className="mt-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+        <div className="mt-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
           <p className="mb-2 text-[11px] font-medium text-[var(--ink-muted)]">步骤采分明细</p>
           <ul className="space-y-1.5">
             {item.stepScores.map((st, idx) => (
@@ -986,7 +986,7 @@ function FeedbackQuestionCard({
           </button>
 
           {answerOpen && (
-            <div className="mt-2 space-y-2.5 rounded-xl border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/60 p-3 text-sm">
+            <div className="mt-2 space-y-2.5 rounded-[4px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/60 p-3 text-sm">
               {item.answerLatex && (
                 <div>
                   <p className="text-[11px] font-medium text-[var(--verdict-correct)]">参考答案</p>

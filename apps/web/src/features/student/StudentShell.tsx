@@ -248,7 +248,7 @@ export function StudentShell() {
               type="button"
               aria-label="返回作业列表"
               onClick={() => navigate('/student/assignments')}
-              className="inline-flex h-10 w-10 -ml-1.5 items-center justify-center rounded-lg text-[var(--ink-primary)] active:scale-95 hover:bg-slate-900/[0.045] cursor-pointer"
+              className="inline-flex h-10 w-10 -ml-1.5 items-center justify-center rounded-[4px] text-[var(--ink-primary)] active:scale-95 hover:bg-slate-900/[0.045] cursor-pointer"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -264,9 +264,8 @@ export function StudentShell() {
           <NavLink
             to="/student/profile"
             aria-label={`学生账号 ${user.username}`}
-            className="inline-flex max-w-[132px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)] active:scale-95"
+            className="font-mono-data inline-flex max-w-[140px] shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] active:scale-95"
           >
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand)]" aria-hidden="true" />
             <span className="truncate">{user.username}</span>
           </NavLink>
         )}

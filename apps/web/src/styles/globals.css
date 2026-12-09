@@ -41,6 +41,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-editorial-serif {
+  font-family: var(--font-serif);
+}
+
 /* KaTeX 混排防上下分式裁切 */
 .math-text {
   line-height: 1.75;
@@ -276,6 +280,35 @@
   animation: tiji-score-flash 650ms var(--ease-editorial);
 }
 
+/* 瑞士活版 1px 建筑发丝线进场动效（克制一次延展，严格受 prefers-reduced-motion 约束） */
+@keyframes swiss-rule-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes swiss-rule-y {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.swiss-rule-x {
+  transform-origin: left center;
+  animation: swiss-rule-x 520ms var(--ease-editorial) both;
+}
+
+.swiss-rule-y {
+  transform-origin: top center;
+  animation: swiss-rule-y 520ms var(--ease-editorial) 80ms both;
+}
+
 /* 可拖拽分隔条手感与高亮 */
 .tiji-resize-handle {
   position: relative;
@@ -402,6 +435,11 @@
   }
 
   .tiji-score-flash {
+    animation: none !important;
+  }
+
+  .swiss-rule-x,
+  .swiss-rule-y {
     animation: none !important;
   }
 }

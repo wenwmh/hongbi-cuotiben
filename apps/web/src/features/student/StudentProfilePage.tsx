@@ -4,13 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Eye,
   EyeOff,
-  GraduationCap,
   Hash,
   KeyRound,
   LogOut,
   Plus,
   Users,
 } from 'lucide-react';
+import type { StudentClassView } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
@@ -18,6 +18,7 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime } from '@/lib/format';
 import { Badge, Button, Card, FormError, Input, Spinner } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { useToast } from '@/app/providers';
 
 const CLASS_CODE_RE = /^\d{6}$/;
@@ -32,6 +33,8 @@ export function StudentProfilePage() {
   const [classCode, setClassCode] = useState('');
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
+  const [leavingClass, setLeavingClass] = useState<StudentClassView | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -100,6 +103,21 @@ export function StudentProfilePage() {
     },
   });
 
+  const leaveMutation = useMutation({
+    mutationFn: (cls: StudentClassView) => studentApi.leaveClass(cls.id),
+    onSuccess: (_res, cls) => {
+      setLeavingClass(null);
+      setLeaveError(null);
+      setJoinFeedback(null);
+      push(`已退出「${cls.name}」，个人错题本记录已保留`, 'info');
+      void queryClient.invalidateQueries({ queryKey: ['student', 'classes'] });
+      void queryClient.invalidateQueries({ queryKey: ['student', 'assignments'] });
+    },
+    onError: (err) => {
+      setLeaveError((err as Error).message || '退出班级失败，请稍后重试');
+    },
+  });
+
   const passwordMutation = useMutation({
     mutationFn: () => api.updatePassword({ oldPassword, newPassword }),
     onSuccess: () => {
@@ -157,30 +175,25 @@ export function StudentProfilePage() {
           我的班级与账号
         </h1>
         <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-          凭 6 位班级码加入新班级，或管理你的个人登录密码
+          可同时加入多个学科班级或随时退出，个人错题本与订正记录始终独立保留
         </p>
       </div>
 
-      {/* 个人信息卡 */}
-      <Card className="p-4 sm:p-5">
+      {/* 个人信息卡（去大圆角图标底盒，清爽文字排版） */}
+      <Card className="p-4 sm:px-5 sm:py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand-tint)] text-[var(--brand)] border border-[var(--brand-border)]">
-              <GraduationCap className="h-6 w-6" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="truncate font-display text-base font-semibold text-[var(--ink-primary)]">
+                {user?.username || '学生用户'}
+              </p>
+              <Badge tone="brand">学生</Badge>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="truncate font-display text-base font-semibold text-[var(--ink-primary)]">
-                  {user?.username || '学生用户'}
-                </p>
-                <Badge tone="brand">学生</Badge>
-              </div>
-              {user?.createdAt && (
-                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  注册于 {formatDateTime(user.createdAt)}
-                </p>
-              )}
-            </div>
+            {user?.createdAt && (
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                注册于 {formatDateTime(user.createdAt)}
+              </p>
+            )}
           </div>
 
           <Button
@@ -188,7 +201,7 @@ export function StudentProfilePage() {
             size="md"
             loading={logoutMutation.isPending}
             onClick={() => logoutMutation.mutate()}
-            className="h-10 rounded-xl"
+            className="h-9 rounded-[4px]"
           >
             <LogOut className="h-4 w-4" />
             退出登录
@@ -196,9 +209,9 @@ export function StudentProfilePage() {
         </div>
       </Card>
 
-      {/* 我的班级 + 6 位班级码进班卡 */}
-      <Card className="p-4 sm:p-5">
-        <div className="flex items-center justify-between">
+      {/* 我的班级 + 6 位班级码进班卡（1px 细分割线展平，彻底消除卡片套卡片） */}
+      <Card className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-[var(--brand)]" />
             <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
@@ -210,45 +223,62 @@ export function StudentProfilePage() {
           </span>
         </div>
 
-        <div className="mt-3.5">
+        <div>
           {classesQuery.isLoading ? (
-            <div className="flex items-center py-6 text-xs text-[var(--ink-secondary)]">
+            <div className="flex items-center px-4 py-6 text-xs text-[var(--ink-secondary)] sm:px-5">
               <Spinner className="mr-2" />
               正在加载班级列表…
             </div>
           ) : classesQuery.isError ? (
-            <p className="py-4 text-xs text-[var(--verdict-wrong)]">
+            <p className="px-4 py-4 text-xs text-[var(--verdict-wrong)] sm:px-5">
               加载班级失败：{(classesQuery.error as Error).message}
             </p>
           ) : classes.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-4 py-5 text-center text-xs text-[var(--ink-muted)]">
+            <div className="px-4 py-6 text-center text-xs text-[var(--ink-muted)] sm:px-5">
               还没有加入班级，请在下方输入老师提供的 6 位班级码。
             </div>
           ) : (
-            <ul className="space-y-2.5">
+            <ul className="divide-y divide-[var(--border-default)]">
               {classes.map((cls) => (
                 <li
                   key={cls.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-3"
+                  className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3.5 sm:px-5"
                 >
-                  <div className="min-w-0">
-                    <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display text-sm font-semibold text-[var(--ink-primary)]">
                       {cls.name}
                     </p>
                     <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       任课老师：{cls.teacherUsername || '老师'} · 入班于 {formatDateTime(cls.joinedAt)}
                     </p>
                   </div>
-                  <span className="font-mono-data rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
-                    {cls.code}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="font-mono-data rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-xs font-semibold tracking-wider text-[var(--ink-primary)]">
+                      {cls.code}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setLeaveError(null);
+                        setLeavingClass(cls);
+                      }}
+                      className="h-7 rounded-[3px] px-2 text-xs text-[var(--ink-secondary)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                    >
+                      退出班级
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </div>
 
-        <form onSubmit={handleJoinSubmit} className="mt-4 space-y-2.5 border-t border-[var(--border-default)] pt-4">
+        <form
+          onSubmit={handleJoinSubmit}
+          className="space-y-2.5 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-4 py-4 sm:px-5"
+        >
           <label
             htmlFor="student-join-class-code"
             className="block text-xs font-medium text-[var(--ink-secondary)]"
@@ -270,7 +300,7 @@ export function StudentProfilePage() {
                   if (joinFeedback) setJoinFeedback(null);
                 }}
                 placeholder="请输入 6 位数字班级码"
-                className="font-mono-data h-11 rounded-xl pl-9 text-base tracking-[0.2em]"
+                className="font-mono-data h-10 rounded-[4px] pl-9 text-sm tracking-[0.18em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
               />
             </div>
             <Button
@@ -279,7 +309,7 @@ export function StudentProfilePage() {
               size="lg"
               loading={joinLock.locked || joinMutation.isPending}
               disabled={joinLock.locked || joinMutation.isPending}
-              className="h-11 shrink-0 rounded-xl px-5"
+              className="h-10 shrink-0 rounded-[4px] px-5"
             >
               <Plus className="h-4 w-4" />
               加入班级
@@ -323,7 +353,7 @@ export function StudentProfilePage() {
                 if (pwdError) setPwdError(null);
               }}
               placeholder="请输入当前登录密码"
-              className="h-10 rounded-xl"
+              className="h-10 rounded-[4px]"
             />
           </div>
 
@@ -346,7 +376,7 @@ export function StudentProfilePage() {
                   if (pwdError) setPwdError(null);
                 }}
                 placeholder="请输入不少于 12 位的新密码"
-                className="h-10 rounded-xl pr-10"
+                className="h-10 rounded-[4px] pr-10"
               />
               <button
                 type="button"
@@ -377,7 +407,7 @@ export function StudentProfilePage() {
                 if (pwdError) setPwdError(null);
               }}
               placeholder="请再次输入新密码"
-              className="h-10 rounded-xl"
+              className="h-10 rounded-[4px]"
             />
           </div>
 
@@ -389,12 +419,32 @@ export function StudentProfilePage() {
             size="lg"
             loading={pwdLock.locked || passwordMutation.isPending}
             disabled={pwdLock.locked || passwordMutation.isPending}
-            className="h-11 w-full rounded-xl sm:w-auto sm:px-6"
+            className="h-10 w-full rounded-[4px] sm:w-auto sm:px-6"
           >
             更新登录密码
           </Button>
         </form>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(leavingClass)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLeavingClass(null);
+            setLeaveError(null);
+          }
+        }}
+        title={leavingClass ? `退出「${leavingClass.name}」？` : '退出班级'}
+        description="退出后将不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
+        confirmLabel="确认退出"
+        cancelLabel="取消"
+        tone="danger"
+        loading={leaveMutation.isPending}
+        error={leaveError}
+        onConfirm={() => {
+          if (leavingClass) leaveMutation.mutate(leavingClass);
+        }}
+      />
     </div>
   );
 }

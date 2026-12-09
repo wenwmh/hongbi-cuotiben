@@ -21,13 +21,15 @@ import {
 
 export type StudentPdfMode = 'compact' | 'detailed';
 
+export type RegisterStudentPayload = RegisterStudentInput;
+
 export interface RegisterStudentResponse {
   user: User;
   joinedClass: {
     id: string;
     name: string;
     code: string;
-  };
+  } | null;
 }
 
 export interface JoinClassResponse {
@@ -153,10 +155,16 @@ async function studentRequestJson<T>(
   return payload as T;
 }
 
-export async function registerStudent(body: RegisterStudentInput): Promise<RegisterStudentResponse> {
+export async function registerStudent(body: RegisterStudentPayload): Promise<RegisterStudentResponse> {
+  const trimmedCode = body.classCode?.trim() ?? '';
+  const payload: RegisterStudentPayload = {
+    username: body.username,
+    password: body.password,
+    ...(trimmedCode ? { classCode: trimmedCode } : {}),
+  };
   const result = await studentRequestJson<RegisterStudentResponse>('/auth/register', {
     method: 'POST',
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
     isAuthAttempt: true,
     ignoreSessionEpoch: true,
   });
@@ -174,6 +182,12 @@ export function joinClass(classCode: string): Promise<JoinClassResponse> {
   return studentRequestJson<JoinClassResponse>('/student/classes/join', {
     method: 'POST',
     body: JSON.stringify({ classCode }),
+  });
+}
+
+export function leaveClass(classId: string): Promise<{ ok: true }> {
+  return studentRequestJson<{ ok: true }>(`/student/classes/${encodeURIComponent(classId)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -271,6 +285,7 @@ export const studentApi = {
   registerStudent,
   listMyClasses,
   joinClass,
+  leaveClass,
   listMyAssignments,
   getMyAssignment,
   submitMyAssignment,

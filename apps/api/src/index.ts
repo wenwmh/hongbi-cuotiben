@@ -232,15 +232,18 @@ export async function buildApi(opts: ApiOptions) {
     if (!limiter.take('ip:' + req.ip) || !limiter.take('register-user:' + req.body.username)) {
       throw new HttpError(429, '注册尝试过于频繁，请稍后重试');
     }
-    const cls = (await db.list('classes', { code: req.body.classCode }))[0];
-    if (!cls) return bad('班级码无效，请核对后重试');
+    const requestedClassCode = req.body.classCode;
+    const preClass = requestedClassCode
+      ? (await db.list('classes', { code: requestedClassCode }))[0]
+      : undefined;
+    if (requestedClassCode && !preClass) return bad('班级码无效，请核对后重试');
     const passwordHash = await hashPassword(req.body.password);
     const token = newSessionToken();
     const uid = randomUUID();
     const at = now();
     const created = await db.transaction(async (r) => {
-      const liveClass = await r.get('classes', cls.id);
-      if (!liveClass) return bad('班级码无效，请核对后重试');
+      const liveClass = preClass ? await r.get('classes', preClass.id) : undefined;
+      if (requestedClassCode && !liveClass) return bad('班级码无效，请核对后重试');
       if ((await r.list('users', { username: req.body.username })).length > 0) {
         throw new HttpError(409, '该用户名已被占用');
       }
@@ -259,19 +262,21 @@ export async function buildApi(opts: ApiOptions) {
         if (e instanceof Conflict) throw new HttpError(409, '该用户名已被占用');
         throw e;
       }
-      await r.put('memberships', {
-        id: randomUUID(),
-        classId: liveClass.id,
-        studentId: uid,
-        joinedAt: at,
-      });
+      if (liveClass) {
+        await r.put('memberships', {
+          id: randomUUID(),
+          classId: liveClass.id,
+          studentId: uid,
+          joinedAt: at,
+        });
+      }
       await r.put('sessions', {
         id: sessionId(token),
         userId: uid,
         authVersion: 1,
         expiresAt: new Date(Date.now() + sessionSeconds * 1000).toISOString(),
       });
-      return { user: createdUser, cls: liveClass };
+      return { user: createdUser, cls: liveClass ?? null };
     });
     return reply
       .setCookie(sessionCookie, token, {
@@ -284,7 +289,9 @@ export async function buildApi(opts: ApiOptions) {
       .code(201)
       .send({
         user: user.parse(created.user),
-        joinedClass: { id: created.cls.id, name: created.cls.name, code: created.cls.code },
+        joinedClass: created.cls
+          ? { id: created.cls.id, name: created.cls.name, code: created.cls.code }
+          : null,
       });
   });
   app.post(prefix + '/auth/logout', async (req, reply) => {

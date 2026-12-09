@@ -180,7 +180,7 @@ function AssignmentSummaryCard({
       <button
         type="button"
         onClick={onOpen}
-        className="flex w-full items-start justify-between gap-4 p-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 rounded-[10px]"
+        className="flex w-full items-start justify-between gap-4 p-4 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 rounded-[6px]"
       >
         <div className="min-w-0 flex-1 space-y-2.5">
           {/* 标题与徽章 */}

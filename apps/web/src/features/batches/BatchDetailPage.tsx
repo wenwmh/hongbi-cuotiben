@@ -1692,7 +1692,7 @@ export function BatchDetailPage() {
             setDragOver(false);
             prepareFiles(e.dataTransfer.files, 'auto');
           }}
-          className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-5 text-center transition-colors ${
+          className={`flex flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-6 py-5 text-center transition-colors ${
             dragOver
               ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
