@@ -111,6 +111,15 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     embeddingHint: 'BAAI/bge-m3',
   },
   {
+    id: 'gitee-ai',
+    label: '模力方舟（免费 BGE-M3 向量）',
+    api: 'openai-completions',
+    baseUrl: 'https://ai.gitee.com/v1',
+    modelHint: 'Qwen2.5-VL-72B-Instruct',
+    thinking: 'off',
+    embeddingHint: 'BAAI/bge-m3',
+  },
+  {
     id: 'kimi',
     label: 'Kimi（月之暗面）',
     api: 'openai-completions',
@@ -1809,6 +1818,16 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                         控制错题查重与题库搜索的匹配方式，默认免配置即可获得准确结果
                       </p>
+                    </div>
+
+                    <div
+                      data-slot="local-embedding-banner"
+                      className="flex items-start gap-2.5 rounded-lg border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--verdict-correct)]"
+                    >
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        未配置外部向量模型时，系统会自动静默使用内置本地语义模型（免费、免配置、零额外内存），直接支持搜题与查重；如需更高语义精度，可接入免费模力方舟 / 硅基流动 BGE-M3 或阿里云百炼向量模型。
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

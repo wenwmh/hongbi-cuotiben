@@ -79,6 +79,10 @@ services:
       TRUST_PROXY: '172.30.0.0/24'
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      APP_BRAND_NAME: ${APP_BRAND_NAME:-}
+      APP_BRAND_MARK: ${APP_BRAND_MARK:-}
+      APP_BRAND_SLOGAN: ${APP_BRAND_SLOGAN:-}
+      APP_BRAND_SUBTITLE: ${APP_BRAND_SUBTITLE:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }

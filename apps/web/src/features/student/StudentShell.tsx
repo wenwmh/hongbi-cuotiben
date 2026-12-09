@@ -2,6 +2,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BookMarked, ClipboardList, LogOut, UserRound } from 'lucide-react';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
+import { useBrand } from '@/lib/brand';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn } from '@/components/ui/primitives';
@@ -31,6 +32,7 @@ export function StudentShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const brand = useBrand();
 
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -81,7 +83,7 @@ export function StudentShell() {
             </button>
           ) : (
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-2xs">
-              题
+              {brand.mark}
             </div>
           )}
           <span className="truncate font-display text-[16px] font-semibold tracking-tight text-[var(--ink-primary)]">
@@ -104,13 +106,13 @@ export function StudentShell() {
       {/* 平板 / 桌面清爽顶部导航条（>= 768px） */}
       <header className="sticky top-0 z-30 hidden h-15 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur-md md:block">
         <div className="mx-auto flex h-full w-full max-w-4xl items-center justify-between gap-4 px-6">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-2xs">
-              题
+              {brand.mark}
             </div>
-            <div className="leading-tight">
-              <p className="font-display text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
-                题迹 <span className="font-sans text-xs font-normal text-[var(--ink-muted)]">学生端</span>
+            <div className="min-w-0 leading-tight">
+              <p className="truncate font-display text-[15px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                {brand.name} <span className="font-sans text-xs font-normal text-[var(--ink-muted)]">学生端</span>
               </p>
             </div>
           </div>

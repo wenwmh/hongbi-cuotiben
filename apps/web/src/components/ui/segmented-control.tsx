@@ -1,7 +1,5 @@
-import { useId } from 'react';
-import { motion } from 'framer-motion';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { cn } from './utils';
-import { EASE_EDITORIAL } from './motion';
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -9,9 +7,35 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean;
 }
 
+interface IndicatorState {
+  left: number;
+  width: number;
+  top: number;
+  height: number;
+  ready: boolean;
+  animated: boolean;
+}
+
+const INITIAL_INDICATOR: IndicatorState = {
+  left: 0,
+  width: 0,
+  top: 0,
+  height: 0,
+  ready: false,
+  animated: false,
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 /**
- * 统一纸墨风分段控件（带 useId 隔离的 framer-motion layoutId 平滑滑块）：
- * 全站统一深墨文字 + 纸白滑块，避免多页各写一套强调色，且同屏多实例绝不互相抢滑块。
+ * 统一纸墨风分段控件（容器内纯相对水平坐标滑块）：
+ * 滑块严格锁在父容器内部，仅对 transform(translateX) 与 width 启用水平过渡，
+ * 避免父卡片高度变化或页面滚动时出现 2D FLIP 斜飞或垂直漂移。
  */
 export function SegmentedControl<T extends string>({
   value,
@@ -30,22 +54,117 @@ export function SegmentedControl<T extends string>({
   className?: string;
   'aria-label'?: string;
 }) {
-  const groupId = useId();
+  const groupRef = useRef<HTMLDivElement>(null);
+  const buttonRefs = useRef<Map<T, HTMLButtonElement>>(new Map());
+  const prevValueRef = useRef<T>(value);
+  const [indicator, setIndicator] = useState<IndicatorState>(INITIAL_INDICATOR);
+
+  const measure = useCallback(
+    (shouldAnimate: boolean) => {
+      const activeButton = buttonRefs.current.get(value);
+      if (!activeButton) {
+        setIndicator((prev) => (prev.ready ? { ...prev, ready: false, animated: false } : prev));
+        return;
+      }
+      const nextLeft = activeButton.offsetLeft;
+      const nextWidth = activeButton.offsetWidth;
+      const nextTop = activeButton.offsetTop;
+      const nextHeight = activeButton.offsetHeight;
+      if (nextWidth <= 0 || nextHeight <= 0) {
+        setIndicator((prev) => (prev.ready ? { ...prev, ready: false, animated: false } : prev));
+        return;
+      }
+      const reduced = prefersReducedMotion();
+      setIndicator((prev) => {
+        const nextAnimated = shouldAnimate && prev.ready && !reduced;
+        if (
+          prev.ready &&
+          prev.left === nextLeft &&
+          prev.width === nextWidth &&
+          prev.top === nextTop &&
+          prev.height === nextHeight &&
+          prev.animated === nextAnimated
+        ) {
+          return prev;
+        }
+        return {
+          left: nextLeft,
+          width: nextWidth,
+          top: nextTop,
+          height: nextHeight,
+          ready: true,
+          animated: nextAnimated,
+        };
+      });
+    },
+    [value],
+  );
+
+  useLayoutEffect(() => {
+    const valueChanged = prevValueRef.current !== value;
+    prevValueRef.current = value;
+    measure(valueChanged);
+
+    const groupEl = groupRef.current;
+    const activeButton = buttonRefs.current.get(value);
+    if (typeof ResizeObserver !== 'undefined' && groupEl) {
+      const observer = new ResizeObserver(() => {
+        measure(false);
+      });
+      observer.observe(groupEl);
+      if (activeButton) {
+        observer.observe(activeButton);
+      }
+      return () => observer.disconnect();
+    }
+
+    if (typeof window !== 'undefined') {
+      const onResize = () => measure(false);
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }
+    return undefined;
+  }, [measure, value, options.length, size, fullWidth]);
+
   return (
     <div
+      ref={groupRef}
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5',
+        'relative isolate inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5',
         fullWidth && 'flex w-full',
         className,
       )}
     >
+      <span
+        aria-hidden="true"
+        data-slot="segmented-indicator"
+        data-ready={indicator.ready ? 'true' : 'false'}
+        data-animated={indicator.animated ? 'true' : 'false'}
+        className={cn(
+          'pointer-events-none absolute left-0 top-0 z-0 rounded-[5px] bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)]/80 motion-reduce:transition-none',
+          indicator.ready ? 'opacity-100' : 'opacity-0',
+        )}
+        style={{
+          top: `${indicator.top}px`,
+          width: `${indicator.width}px`,
+          height: `${indicator.height}px`,
+          transform: `translateX(${indicator.left}px)`,
+          transitionProperty: indicator.animated ? 'transform, width' : 'none',
+          transitionDuration: indicator.animated ? '180ms' : '0ms',
+          transitionTimingFunction: 'var(--ease-editorial, cubic-bezier(0.22, 1, 0.36, 1))',
+        }}
+      />
       {options.map((opt) => {
         const active = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              if (el) buttonRefs.current.set(opt.value, el);
+              else buttonRefs.current.delete(opt.value);
+            }}
             type="button"
             disabled={opt.disabled}
             aria-pressed={active}
@@ -61,13 +180,6 @@ export function SegmentedControl<T extends string>({
               active ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]',
             )}
           >
-            {active && (
-              <motion.span
-                layoutId={`tiji-seg-${groupId}`}
-                transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
-                className="absolute inset-0 -z-10 rounded-[5px] bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)]/80"
-              />
-            )}
             {opt.label}
           </button>
         );

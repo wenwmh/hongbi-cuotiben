@@ -56,6 +56,19 @@ const optionalId = id.nullable().default(null);
 export const questionNo = safeTrimmed(1, 64);
 export const normalizeQuestionNo = (no: string) => no.normalize('NFKC').replace(/\s+/gu, '');
 export const role = z.enum(['admin', 'teacher', 'student']);
+export const brandConfig = z.object({
+  name: safeTrimmed(1, 64),
+  mark: safeTrimmed(1, 8),
+  slogan: safeTrimmed(1, 120),
+  subtitle: safeTrimmed(1, 160),
+});
+export type BrandConfig = z.output<typeof brandConfig>;
+export const DEFAULT_BRAND_CONFIG: BrandConfig = {
+  name: '唯智学鉴工坊',
+  mark: '唯',
+  slogan: '错题有章法，学习更轻松',
+  subtitle: '智能整卷阅卷 · 电子题库 · 个人错题本',
+};
 export const embeddingMode = z.enum(['auto', 'local', 'provider', 'rerank', 'off']);
 export const promptScope = z.enum(['grade', 'extract_paper']);
 export const promptTemplate = z.object({

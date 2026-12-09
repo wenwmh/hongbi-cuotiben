@@ -1147,6 +1147,13 @@ export class Workflow {
           }
         }
       }
+      let autoLocalEmbed = false;
+      try {
+        const target = await this.resolveEmbeddingTarget(batch.ownerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
       saved = await db.transaction(async (tx) => {
         const b = await tx.lock('batches', sub.batchId);
         // Match the editor lock so a standard cannot change between validation and commit.
@@ -1257,7 +1264,7 @@ export class Workflow {
             regradeOptions: null,
             updatedAt: nextUpdatedAt(old?.updatedAt),
           });
-          await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys);
+          await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys, autoLocalEmbed);
         }
         for (const old of previous.values()) {
           for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: old.id })) {
@@ -1388,6 +1395,13 @@ export class Workflow {
           loadPages,
         },
       );
+      let autoLocalEmbed = false;
+      try {
+        const target = await this.resolveEmbeddingTarget(b.ownerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
       saved = await db.transaction(async (tx) => {
         const batch = await tx.lock('batches', b.id);
         const sub = await tx.lock('submissions', s.id),
@@ -1431,7 +1445,7 @@ export class Workflow {
         });
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
-        await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys);
+        await syncMistake(tx, b.ownerId, result, q, retiredFigureKeys, retiredCorrectionKeys, autoLocalEmbed);
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
         return { result, oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
       });
@@ -1524,7 +1538,18 @@ export class Workflow {
           updatedAt: now(),
         });
       });
-      if (saved) await this.paperEvent(saved);
+      if (saved) {
+        await this.paperEvent(saved);
+        // 试卷提取写库变为 done 后，静默尝试为新题目建立向量索引；异常彻底隔离，绝不影响试卷 done 状态
+        try {
+          const target = await this.resolveEmbeddingTarget(p.ownerId);
+          if (target.mode !== 'off') {
+            await this.indexPaper(id, false);
+          }
+        } catch {
+          // 静默容错：例如用户显式配置了失效的外部 Embedding 通道时，不回滚试卷完成态
+        }
+      }
     } catch (e) {
       await this.paperState(id, { status: 'failed', progressText: '', error: message(e) });
       throw e;
