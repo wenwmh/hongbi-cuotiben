@@ -49,7 +49,7 @@ export function ConfirmDialog({
             if (loading) e.preventDefault();
           }}
           className={cn(
-            'no-print tiji-dialog-in fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-dialog)] focus:outline-none',
+            'no-print tiji-dialog-in fixed left-1/2 top-1/2 z-50 flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-dialog)] focus:outline-none',
           )}
         >
           <div
@@ -77,7 +77,7 @@ export function ConfirmDialog({
               {error && (
                 <p
                   role="alert"
-                  className="rounded-md border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
+                  className="rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
                 >
                   {error}
                 </p>
@@ -87,7 +87,7 @@ export function ConfirmDialog({
 
           <div
             data-slot="confirm-dialog-footer"
-            className="flex shrink-0 items-center justify-end gap-2 rounded-b-xl border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
+            className="flex shrink-0 items-center justify-end gap-2 rounded-b-[8px] border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
           >
             <AlertDialogPrimitive.Cancel asChild>
               <Button variant="secondary" disabled={loading} autoFocus>

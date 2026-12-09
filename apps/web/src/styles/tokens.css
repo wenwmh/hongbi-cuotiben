@@ -47,7 +47,15 @@
 
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-display: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* 克制微圆角尺度体系（全站统一，彻底杜绝大圆角泡泡） */
+  --radius-seal: 3px;
+  --radius-tag: 3px;
+  --radius-control: 4px;
+  --radius-card: 6px;
+  --radius-modal: 8px;
 
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-fast: 150ms;

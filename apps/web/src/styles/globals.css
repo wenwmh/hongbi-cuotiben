@@ -41,6 +41,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-editorial-serif {
+  font-family: var(--font-serif);
+}
+
 /* KaTeX 混排防上下分式裁切 */
 .math-text {
   line-height: 1.75;
@@ -276,63 +280,33 @@
   animation: tiji-score-flash 650ms var(--ease-editorial);
 }
 
-/* 登录页青瓷研墨全屏氛围层（纯 GPU transform 缓慢漂移，不抢表单视觉焦点） */
-.login-porcelain-grid {
-  background-image:
-    linear-gradient(to right, rgba(203, 213, 225, 0.36) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(203, 213, 225, 0.36) 1px, transparent 1px);
-  background-size: 40px 40px;
-  -webkit-mask-image: radial-gradient(ellipse 76% 68% at 50% 48%, #000 32%, transparent 100%);
-  mask-image: radial-gradient(ellipse 76% 68% at 50% 48%, #000 32%, transparent 100%);
-}
-
-@keyframes login-orb-drift-a {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
+/* 瑞士活版 1px 建筑发丝线进场动效（克制一次延展，严格受 prefers-reduced-motion 约束） */
+@keyframes swiss-rule-x {
+  from {
+    transform: scaleX(0);
   }
-  50% {
-    transform: translate3d(28px, 18px, 0) scale(1.06);
+  to {
+    transform: scaleX(1);
   }
 }
 
-@keyframes login-orb-drift-b {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
+@keyframes swiss-rule-y {
+  from {
+    transform: scaleY(0);
   }
-  50% {
-    transform: translate3d(-24px, -20px, 0) scale(1.05);
+  to {
+    transform: scaleY(1);
   }
 }
 
-.login-ambient-orb-a {
-  background: radial-gradient(
-    circle,
-    rgba(29, 78, 216, 0.09) 0%,
-    rgba(29, 78, 216, 0.025) 46%,
-    transparent 72%
-  );
-  animation: login-orb-drift-a 22s ease-in-out infinite;
-  will-change: transform;
+.swiss-rule-x {
+  transform-origin: left center;
+  animation: swiss-rule-x 520ms var(--ease-editorial) both;
 }
 
-.login-ambient-orb-b {
-  background: radial-gradient(
-    circle,
-    rgba(3, 105, 161, 0.08) 0%,
-    rgba(3, 105, 161, 0.02) 46%,
-    transparent 72%
-  );
-  animation: login-orb-drift-b 26s ease-in-out infinite;
-  will-change: transform;
-}
-
-.login-card-surface {
-  box-shadow:
-    0 24px 60px -24px rgba(15, 23, 42, 0.14),
-    0 10px 26px -14px rgba(29, 78, 216, 0.07),
-    0 1px 3px rgba(15, 23, 42, 0.04);
+.swiss-rule-y {
+  transform-origin: top center;
+  animation: swiss-rule-y 520ms var(--ease-editorial) 80ms both;
 }
 
 /* 可拖拽分隔条手感与高亮 */
@@ -464,8 +438,8 @@
     animation: none !important;
   }
 
-  .login-ambient-orb-a,
-  .login-ambient-orb-b {
+  .swiss-rule-x,
+  .swiss-rule-y {
     animation: none !important;
   }
 }

@@ -83,7 +83,7 @@ export function ErrorDiagnosticPanel({
       diagnostic.tone === 'review' ? 'text-[var(--verdict-review)]' : 'text-[var(--verdict-wrong)]';
 
     return (
-      <div className={`rounded-[10px] border p-5 space-y-3 ${toneBorder}`}>
+      <div className={`rounded-[6px] border p-5 space-y-3 ${toneBorder}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className={`flex items-center gap-2 text-sm font-semibold ${toneHeading}`}>
             <AlertCircle className="h-4 w-4 shrink-0" />

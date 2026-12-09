@@ -28,7 +28,7 @@ export function Spinner({ className }: { className?: string }) {
 }
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none active:scale-[0.98]',
+  'inline-flex items-center justify-center gap-1.5 rounded-[4px] font-medium transition-[background-color,border-color,color,transform,scale,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none active:scale-[0.98]',
   {
     variants: {
       variant: {
@@ -82,7 +82,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = 'Button';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
+  'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
   {
     variants: {
       tone: {
@@ -126,7 +126,7 @@ export function Card({ className, children, ...props }: React.HTMLAttributes<HTM
   return (
     <div
       className={cn(
-        'rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color,box-shadow] duration-150',
+        'rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-[border-color,background-color,box-shadow] duration-150',
         className,
       )}
       {...props}
@@ -137,7 +137,7 @@ export function Card({ className, children, ...props }: React.HTMLAttributes<HTM
 }
 
 const fieldBase =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
+  'w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
 
 interface FieldCtxValue {
   controlId: string;
@@ -310,7 +310,7 @@ export function FormError({ children }: { children?: React.ReactNode }) {
   return (
     <div
       role="alert"
-      className="rounded-md border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
+      className="rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
     >
       {children}
     </div>
@@ -349,7 +349,7 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/65 px-6 py-12 text-center">
+    <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/65 px-6 py-12 text-center">
       {icon && <div className="mb-3 text-[var(--ink-muted)]">{icon}</div>}
       <p className="font-display text-base font-medium text-[var(--ink-primary)]">{title}</p>
       {description && <p className="mt-1.5 max-w-md text-xs text-[var(--ink-muted)]">{description}</p>}
@@ -469,9 +469,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         toastOptions={{
           classNames: {
             toast:
-              'rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-xs',
+              'rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-xs',
             actionButton:
-              'rounded bg-[var(--brand)] text-white px-2.5 py-1 text-xs font-medium hover:bg-[var(--brand-hover)]',
+              'rounded-[4px] bg-[var(--brand)] text-white px-2.5 py-1 text-xs font-medium hover:bg-[var(--brand-hover)]',
           },
         }}
       />

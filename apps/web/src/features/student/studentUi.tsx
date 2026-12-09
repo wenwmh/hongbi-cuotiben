@@ -267,7 +267,7 @@ export function StudentUploadThumbList({
           return (
             <div
               key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
-              className="group relative flex flex-col overflow-hidden rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+              className="group relative flex flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]"
             >
               <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-canvas)]">
                 {previewUrl ? (

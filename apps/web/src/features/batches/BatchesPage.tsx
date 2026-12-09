@@ -652,7 +652,7 @@ export function BatchesPage() {
       {/* 任务卡片网格 */}
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
         {showSetupBanner && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
             <div className="flex min-w-0 items-center gap-2.5">
               <Sparkles className="h-4 w-4 shrink-0" />
               <span>尚未配置 AI 引擎。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
@@ -692,7 +692,7 @@ export function BatchesPage() {
             setQuickDragOver(false);
             openQuickFiles(e.dataTransfer.files);
           }}
-          className={`flex flex-col gap-3 rounded-xl border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
+          className={`flex flex-col gap-3 rounded-[6px] border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
             quickDragOver
               ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'

@@ -2,15 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import {
-  AlertCircle,
-  Eye,
-  EyeOff,
-  Hash,
-  Lock,
-  Sparkles,
-  User as UserIcon,
-} from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Sparkles } from 'lucide-react';
 import type { RegisterStudentInput } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { resolvePostAuthPath } from '@/lib/authRouting';
@@ -29,129 +21,43 @@ type AuthMode = 'login' | 'register';
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 const CLASS_CODE_RE = /^\d{6}$/;
 
+const CORE_MODULES = [
+  { num: '01', label: '整卷阅卷' },
+  { num: '02', label: '电子题库' },
+  { num: '03', label: '班级作业' },
+  { num: '04', label: '个人错题' },
+] as const;
+
 function parseClassCode(raw: string | null): string {
   return (raw ?? '').replace(/\D/g, '').slice(0, 6);
 }
 
-function PorcelainCoverFigure({ reduced }: { reduced: boolean }) {
+function resolveMastheadMeta(): string {
+  if (typeof window === 'undefined') return '工作台入口';
+  const host = window.location.hostname.trim().toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1') {
+    return '工作台入口';
+  }
+  return host;
+}
+
+function renderEditorialSlogan(slogan: string) {
+  const commaIdx = slogan.indexOf('，');
+  if (commaIdx <= 0 || commaIdx >= slogan.length - 1) return slogan;
+  const firstLine = slogan.slice(0, commaIdx + 1);
+  const secondLine = slogan.slice(commaIdx + 1).trim();
+  if (!secondLine) return slogan;
   return (
-    <div
-      aria-hidden="true"
-      className="relative overflow-hidden rounded-xl border border-[var(--border-default)]/90 bg-[var(--bg-surface)]/80 p-3 shadow-[0_6px_20px_-14px_rgba(15,23,42,0.12)]"
-    >
-      <svg
-        viewBox="0 0 360 212"
-        className="block h-auto w-full"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <defs>
-          <linearGradient id="porcelain-plate-bg" x1="0" y1="0" x2="360" y2="212" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#F8FAFD" />
-            <stop offset="100%" stopColor="#FFFFFF" />
-          </linearGradient>
-          <linearGradient id="cobalt-area" x1="180" y1="42" x2="180" y2="188" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#1D4ED8" stopOpacity="0.09" />
-            <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-
-        <rect width="360" height="212" rx="8" fill="url(#porcelain-plate-bg)" />
-
-        {/* 细青瓷坐标网格 */}
-        <g stroke="#E2E8F0" strokeWidth="0.85" opacity="0.82">
-          <line x1="60" y1="18" x2="60" y2="194" />
-          <line x1="116" y1="18" x2="116" y2="194" />
-          <line x1="172" y1="18" x2="172" y2="194" />
-          <line x1="228" y1="18" x2="228" y2="194" />
-          <line x1="284" y1="18" x2="284" y2="194" />
-          <line x1="24" y1="46" x2="336" y2="46" />
-          <line x1="24" y1="90" x2="336" y2="90" />
-          <line x1="24" y1="134" x2="336" y2="134" />
-          <line x1="24" y1="178" x2="336" y2="178" />
-        </g>
-
-        {/* 主坐标轴与刻度 */}
-        <g stroke="#CBD5E1" strokeWidth="1.15" strokeLinecap="round">
-          <line x1="24" y1="178" x2="336" y2="178" />
-          <line x1="60" y1="194" x2="60" y2="18" />
-          <path d="M 332 175 L 337 178 L 332 181" />
-          <path d="M 57 22 L 60 17 L 63 22" />
-        </g>
-
-        {/* 虚线投影辅助线至朱红批改锚点 */}
-        <g stroke="#94A3B8" strokeWidth="1" strokeDasharray="3 4" opacity="0.58">
-          <line x1="228" y1="96" x2="228" y2="178" />
-          <line x1="60" y1="96" x2="228" y2="96" />
-        </g>
-
-        {/* 柔淡钴蓝曲线下投影 */}
-        <motion.path
-          d="M 32 172 C 78 168, 100 72, 152 108 C 190 134, 206 116, 228 96 C 258 69, 292 48, 330 38 L 330 178 L 32 178 Z"
-          fill="url(#cobalt-area)"
-          initial={reduced ? false : { opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.7, delay: 0.35, ease: EASE_EDITORIAL }}
-        />
-
-        {/* 辅线：冰青色切线 / 抛物线笔触（精确交于 (228, 96)） */}
-        <motion.path
-          d="M 44 150 Q 152 60, 228 96 Q 278 119, 320 144"
-          stroke="#0369A1"
-          strokeWidth="1.5"
-          strokeOpacity="0.55"
-          strokeLinecap="round"
-          initial={reduced ? false : { pathLength: 0, opacity: 0 }}
-          animate={{ pathLength: 1, opacity: 1 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.78, delay: 0.24, ease: EASE_EDITORIAL }}
-        />
-
-        {/* 主线：钴青蓝函数轨迹（精确交于 (228, 96)） */}
-        <motion.path
-          d="M 32 172 C 78 168, 100 72, 152 108 C 190 134, 206 116, 228 96 C 258 69, 292 48, 330 38"
-          stroke="#1D4ED8"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          initial={reduced ? false : { pathLength: 0, opacity: 0.2 }}
-          animate={{ pathLength: 1, opacity: 1 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.9, delay: 0.1, ease: EASE_EDITORIAL }}
-        />
-
-        {/* 轨迹节点（精准落于主曲线上） */}
-        <motion.g
-          initial={reduced ? false : { opacity: 0, scale: 0.8 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.36, delay: 0.55, ease: EASE_EDITORIAL }}
-        >
-          <circle cx="152" cy="108" r="3.4" fill="#FFFFFF" stroke="#1D4ED8" strokeWidth="1.7" />
-          <circle cx="284" cy="56" r="3.4" fill="#FFFFFF" stroke="#0369A1" strokeWidth="1.6" />
-        </motion.g>
-
-        {/* 克制的朱红批改锚点与小对勾（精准居中于双曲线交点 (228, 96)） */}
-        <motion.g
-          initial={reduced ? false : { opacity: 0, scale: 0.78 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.4, delay: 0.64, ease: EASE_EDITORIAL }}
-          style={{ transformOrigin: '228px 96px' }}
-        >
-          <circle cx="228" cy="96" r="15" fill="#C83E2B" fillOpacity="0.09" />
-          <circle cx="228" cy="96" r="9.5" fill="#FFFFFF" stroke="#C83E2B" strokeWidth="1.6" />
-          <motion.path
-            d="M 224.2 96.2 L 226.9 98.9 L 232.1 93.2"
-            stroke="#C83E2B"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            initial={reduced ? false : { pathLength: 0 }}
-            animate={{ pathLength: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.35, delay: 0.78, ease: EASE_EDITORIAL }}
-          />
-        </motion.g>
-      </svg>
-    </div>
+    <>
+      {firstLine}
+      <br />
+      {secondLine}
+    </>
   );
 }
+
+const SWISS_INPUT_CLS =
+  'h-11 md:h-10 rounded-[4px] border-[var(--border-strong)] bg-white px-3 text-[15px] md:text-sm text-[var(--ink-primary)] placeholder:text-[#6B778C] focus:border-[var(--brand)] focus:ring-0 focus:shadow-[inset_0_-1px_0_0_var(--brand)]';
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -282,95 +188,96 @@ export function LoginPage() {
 
   const isBusy = submitLock.locked || loginMutation.isPending || registerMutation.isPending;
   const hasFullClassCode = CLASS_CODE_RE.test(parseClassCode(classCode));
+  const mastheadMeta = resolveMastheadMeta();
 
   return (
-    <div className="relative flex min-h-screen w-full flex-col justify-center overflow-x-clip bg-[var(--bg-canvas)] px-4 py-6 sm:px-6 md:items-center md:py-12">
-      {/* 固定铺底的青瓷冷感坐标网格与双柔和光晕（不干扰表单焦点） */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="login-porcelain-grid absolute inset-0 opacity-90" />
-        <div className="login-ambient-orb-a absolute -left-24 -top-24 h-[460px] w-[460px] rounded-full" />
-        <div className="login-ambient-orb-b absolute -bottom-32 -right-24 h-[520px] w-[520px] rounded-full" />
-      </div>
+    <div className="flex min-h-screen w-full flex-col overflow-x-clip bg-[#F9FAFC] px-5 text-[var(--ink-primary)] md:px-8 lg:px-14">
+      {/* 顶栏 Masthead：1px 建筑通栏细线延展入场 */}
+      <header className="relative flex h-14 shrink-0 items-center justify-between md:h-[72px]">
+        <BrandLockup size="sm" />
+        <span className="font-mono-data text-xs text-[var(--ink-muted)]">{mastheadMeta}</span>
+        <span
+          aria-hidden="true"
+          className="swiss-rule-x pointer-events-none absolute inset-x-0 bottom-0 h-px bg-[var(--border-default)]"
+        />
+      </header>
 
-      {/* 手机竖屏顶部统一品牌标头 */}
-      <motion.div
-        initial={reduced ? false : { opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={reduced ? { duration: 0 } : { duration: 0.36, ease: EASE_EDITORIAL }}
-        className="relative z-10 mx-auto mb-5 w-full max-w-[440px] md:hidden"
-      >
-        <BrandLockup size="md" showSlogan />
-      </motion.div>
-
-      <motion.div
-        initial={reduced ? false : { opacity: 0, y: 14, scale: 0.988 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={reduced ? { duration: 0 } : { duration: 0.42, ease: EASE_EDITORIAL }}
-        className="login-card-surface relative z-10 mx-auto grid w-full max-w-[440px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border-default)]/95 bg-[var(--bg-surface)] md:min-h-[560px] md:max-w-[920px] md:grid-cols-[1.05fr_1fr]"
-      >
-        {/* 桌面端左侧青瓷研墨学术封页 */}
-        <motion.div
-          initial={reduced ? false : { opacity: 0, y: 8 }}
+      {/* 中部同纸面黄金分割舞台（零浮空卡片、零阴影、1px 细线组织比例） */}
+      <main className="mx-auto flex w-full max-w-[1200px] flex-1 flex-col md:grid md:grid-cols-[1.08fr_1px_0.92fr] md:items-stretch">
+        {/* 左列 / 移动端顶部：瑞士活版衬线品牌宣言 */}
+        <motion.section
+          aria-label="品牌宣言"
+          initial={reduced ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.42, delay: 0.04, ease: EASE_EDITORIAL }}
-          className="hidden flex-col justify-between border-r border-[var(--border-default)]/90 bg-gradient-to-b from-[#F1F5FA] via-[#EDF2F8] to-[#E9EFF7] p-10 md:flex"
+          transition={reduced ? { duration: 0 } : { duration: 0.4, delay: 0.06, ease: EASE_EDITORIAL }}
+          className="flex flex-col justify-center border-b border-[var(--border-default)] py-7 md:border-b-0 md:py-12 md:pr-12 lg:pr-[72px]"
         >
-          <div>
-            <BrandLockup size="lg" />
-            <h1 className="mt-9 font-display text-[26px] font-semibold leading-[1.35] tracking-tight text-[var(--ink-primary)]">
-              {brand.slogan}
-            </h1>
+          <div aria-hidden="true" className="mb-4 h-[2px] w-5 bg-[var(--brand)] md:mb-9 md:w-6" />
+          <h1 className="font-editorial-serif text-[26px] font-semibold leading-[1.34] tracking-[-0.01em] text-[var(--ink-primary)] sm:text-[30px] md:text-[38px] md:leading-[1.32] lg:text-[46px]">
+            {renderEditorialSlogan(brand.slogan)}
+          </h1>
+
+          <div
+            aria-label="核心模块"
+            className="mt-7 hidden flex-wrap gap-x-5 gap-y-2 border-t border-[var(--border-default)] pt-5 text-[13px] tracking-[0.04em] text-[var(--ink-secondary)] md:flex"
+          >
+            {CORE_MODULES.map((mod) => (
+              <span key={mod.num} className="inline-flex items-center gap-2">
+                <span className="font-mono-data not-italic text-xs text-[var(--brand)]">{mod.num}</span>
+                <span>{mod.label}</span>
+              </span>
+            ))}
           </div>
+        </motion.section>
 
-          <div className="my-7">
-            <PorcelainCoverFigure reduced={Boolean(reduced)} />
-          </div>
+        {/* 中缝 1px 建筑纵线（桌面端） */}
+        <div
+          aria-hidden="true"
+          className="swiss-rule-y my-14 hidden w-px bg-[var(--border-default)] md:block"
+        />
 
-          <p className="text-[11px] font-medium tracking-[0.22em] text-[var(--ink-muted)]/80">
-            阅卷 · 题库 · 错题 · 作业
-          </p>
-        </motion.div>
-
-        {/* 右侧 / 移动端统一极简主表单（柔和错峰入场 + 登录/注册平滑切换） */}
-        <motion.div
-          initial={reduced ? false : { opacity: 0, y: 8 }}
+        {/* 右列 / 移动端主体：直接排在冷白纸面上的无框账号表单 */}
+        <motion.section
+          aria-label="账号入口"
+          initial={reduced ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={reduced ? { duration: 0 } : { duration: 0.42, delay: 0.06, ease: EASE_EDITORIAL }}
-          className="flex flex-col justify-start p-6 sm:p-8 md:px-10 md:py-11"
+          transition={reduced ? { duration: 0 } : { duration: 0.4, delay: 0.12, ease: EASE_EDITORIAL }}
+          className="flex flex-1 flex-col justify-start py-7 md:items-center md:justify-center md:py-12 md:pl-12 lg:pl-[72px]"
         >
-          <AnimatePresence mode="wait" initial={false}>
-            {mode === 'login' ? (
-              <motion.div
-                key="login"
-                initial={reduced ? false : { opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={reduced ? undefined : { opacity: 0, x: 10 }}
-                transition={reduced ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
-              >
-                <h2 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
-                  登录
-                </h2>
-
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2.5 text-xs text-[var(--verdict-wrong)]"
-                  >
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{errorMsg}</span>
+          <div className="w-full md:max-w-[356px]">
+            <AnimatePresence mode="wait" initial={false}>
+              {mode === 'login' ? (
+                <motion.div
+                  key="login"
+                  initial={reduced ? false : { opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduced ? undefined : { opacity: 0, y: -4 }}
+                  transition={reduced ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
+                >
+                  <div className="mb-6 flex items-baseline justify-between">
+                    <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                      登录
+                    </h2>
                   </div>
-                )}
 
-                <form onSubmit={onLoginSubmit} className="mt-7 space-y-4">
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="login-username"
+                  {errorMsg && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2.5 text-xs text-[var(--verdict-wrong)]"
                     >
-                      用户名
-                    </label>
-                    <div className="relative">
-                      <UserIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={onLoginSubmit} className="space-y-4">
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="login-username"
+                      >
+                        用户名
+                      </label>
                       <Input
                         id="login-username"
                         autoComplete="username"
@@ -382,115 +289,113 @@ export function LoginPage() {
                           if (errorMsg) setErrorMsg(null);
                         }}
                         placeholder="请输入用户名"
-                        className="h-11 pl-9 text-[15px] md:h-10 md:text-sm"
+                        className={SWISS_INPUT_CLS}
                       />
                     </div>
-                  </div>
 
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="login-password"
-                    >
-                      密码
-                    </label>
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
-                      <Input
-                        id="login-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="current-password"
-                        disabled={isBusy}
-                        value={password}
-                        onChange={(e) => {
-                          setPassword(e.target.value);
-                          if (errorMsg) setErrorMsg(null);
-                        }}
-                        placeholder="请输入密码"
-                        className="h-11 pl-9 pr-11 text-[15px] md:h-10 md:text-sm"
-                      />
-                      <button
-                        type="button"
-                        aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                        onClick={() => setShowPassword((v) => !v)}
-                        className="absolute right-1.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="login-password"
                       >
-                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
+                        密码
+                      </label>
+                      <div className="relative">
+                        <Input
+                          id="login-password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          disabled={isBusy}
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          placeholder="请输入密码"
+                          className={`${SWISS_INPUT_CLS} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="lg"
-                    className="mt-2 h-11 w-full text-sm font-medium"
-                    loading={loginMutation.isPending}
-                    disabled={isBusy}
-                  >
-                    登录
-                  </Button>
+                    <div className="pt-1.5">
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="lg"
+                        className="h-11 w-full rounded-[4px] text-sm font-medium md:h-10"
+                        loading={loginMutation.isPending}
+                        disabled={isBusy}
+                      >
+                        登录
+                      </Button>
+                    </div>
+                  </form>
 
-                  <div className="border-t border-[var(--border-default)] pt-4 text-center">
+                  <div className="mt-5 flex items-center justify-between border-t border-[var(--border-default)] pt-4 text-[13px] text-[var(--ink-secondary)]">
+                    <span>学生首次使用？</span>
                     <button
                       type="button"
                       onClick={() => switchMode('register')}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
+                      className="cursor-pointer font-medium text-[var(--brand)] hover:underline"
                     >
-                      <span>还没有账号？注册学生账号</span>
-                      <span aria-hidden="true">→</span>
+                      注册学生账号 →
                     </button>
                   </div>
-                </form>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="register"
-                initial={reduced ? false : { opacity: 0, x: 10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={reduced ? undefined : { opacity: 0, x: -10 }}
-                transition={reduced ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
-              >
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className="mb-3 inline-flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--brand)]"
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="register"
+                  initial={reduced ? false : { opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduced ? undefined : { opacity: 0, y: -4 }}
+                  transition={reduced ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
                 >
-                  <span aria-hidden="true">←</span>
-                  <span>返回账号登录</span>
-                </button>
-
-                <h2 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
-                  注册学生账号
-                </h2>
-
-                {hasPrefilledUrlCode && (
-                  <div className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-3 py-2.5 text-xs text-[var(--verdict-correct)]">
-                    <Sparkles className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>已填入班级码 {urlCode}，注册后将自动加入班级</span>
-                  </div>
-                )}
-
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2.5 text-xs text-[var(--verdict-wrong)]"
-                  >
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{errorMsg}</span>
-                  </div>
-                )}
-
-                <form onSubmit={onRegisterSubmit} className="mt-5 space-y-3.5" noValidate>
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="register-username"
+                  <div className="mb-6 flex items-baseline justify-between gap-3">
+                    <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                      注册学生账号
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="shrink-0 cursor-pointer text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--brand)]"
                     >
-                      用户名
-                    </label>
-                    <div className="relative">
-                      <UserIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+                      ← 返回登录
+                    </button>
+                  </div>
+
+                  {hasPrefilledUrlCode && (
+                    <div className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-3 py-2 text-xs text-[var(--verdict-correct)]">
+                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>已填入班级码 {urlCode}，注册后将自动加入班级</span>
+                    </div>
+                  )}
+
+                  {errorMsg && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2.5 text-xs text-[var(--verdict-wrong)]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={onRegisterSubmit} className="space-y-4" noValidate>
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="register-username"
+                      >
+                        用户名
+                      </label>
                       <Input
                         id="register-username"
                         autoComplete="username"
@@ -503,53 +408,50 @@ export function LoginPage() {
                           if (errorMsg) setErrorMsg(null);
                         }}
                         placeholder="3–64 位小写字母、数字或 _ . -"
-                        className="h-11 pl-9 text-[15px] md:h-10 md:text-sm"
+                        className={SWISS_INPUT_CLS}
                       />
                     </div>
-                  </div>
 
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="register-password"
-                    >
-                      登录密码（至少 12 位）
-                    </label>
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
-                      <Input
-                        id="register-password"
-                        type={showRegPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        disabled={isBusy}
-                        value={regPassword}
-                        onChange={(e) => {
-                          setRegPassword(e.target.value);
-                          if (errorMsg) setErrorMsg(null);
-                        }}
-                        placeholder="请设置不少于 12 位的密码"
-                        className="h-11 pl-9 pr-11 text-[15px] md:h-10 md:text-sm"
-                      />
-                      <button
-                        type="button"
-                        aria-label={showRegPassword ? '隐藏注册密码' : '显示注册密码'}
-                        onClick={() => setShowRegPassword((v) => !v)}
-                        className="absolute right-1.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    <div>
+                      <label
+                        className="mb-1.5 flex items-baseline justify-between text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="register-password"
                       >
-                        {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
+                        <span>登录密码</span>
+                        <span className="text-xs font-normal text-[var(--ink-muted)]">至少 12 位</span>
+                      </label>
+                      <div className="relative">
+                        <Input
+                          id="register-password"
+                          type={showRegPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          disabled={isBusy}
+                          value={regPassword}
+                          onChange={(e) => {
+                            setRegPassword(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          placeholder="请设置不少于 12 位的密码"
+                          className={`${SWISS_INPUT_CLS} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showRegPassword ? '隐藏注册密码' : '显示注册密码'}
+                          onClick={() => setShowRegPassword((v) => !v)}
+                          className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="register-confirm-password"
-                    >
-                      确认密码
-                    </label>
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="register-confirm-password"
+                      >
+                        确认密码
+                      </label>
                       <Input
                         id="register-confirm-password"
                         type={showRegPassword ? 'text' : 'password'}
@@ -561,20 +463,18 @@ export function LoginPage() {
                           if (errorMsg) setErrorMsg(null);
                         }}
                         placeholder="请再次输入密码"
-                        className="h-11 pl-9 text-[15px] md:h-10 md:text-sm"
+                        className={SWISS_INPUT_CLS}
                       />
                     </div>
-                  </div>
 
-                  <div>
-                    <label
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                      htmlFor="register-class-code"
-                    >
-                      班级码（选填，6 位数字）
-                    </label>
-                    <div className="relative">
-                      <Hash className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+                    <div>
+                      <label
+                        className="mb-1.5 flex items-baseline justify-between text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="register-class-code"
+                      >
+                        <span>班级码</span>
+                        <span className="text-xs font-normal text-[var(--ink-muted)]">选填 · 6 位数字</span>
+                      </label>
                       <Input
                         id="register-class-code"
                         inputMode="numeric"
@@ -587,27 +487,39 @@ export function LoginPage() {
                           if (errorMsg) setErrorMsg(null);
                         }}
                         placeholder="暂未进班可留空，登录后随时可加"
-                        className="font-mono-data h-11 pl-9 text-sm tracking-[0.14em] placeholder:font-sans placeholder:tracking-normal md:h-10"
+                        className={`${SWISS_INPUT_CLS} font-mono-data tracking-[0.14em] placeholder:font-sans placeholder:tracking-normal`}
                       />
                     </div>
-                  </div>
 
-                  <Button
-                    type="submit"
-                    variant="brand"
-                    size="lg"
-                    className="mt-1 h-11 w-full text-sm font-medium"
-                    loading={registerMutation.isPending}
-                    disabled={isBusy}
-                  >
-                    {hasFullClassCode ? '注册并加入班级' : '创建学生账号'}
-                  </Button>
-                </form>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </motion.div>
-      </motion.div>
+                    <div className="pt-1.5">
+                      <Button
+                        type="submit"
+                        variant="brand"
+                        size="lg"
+                        className="h-11 w-full rounded-[4px] text-sm font-medium md:h-10"
+                        loading={registerMutation.isPending}
+                        disabled={isBusy}
+                      >
+                        {hasFullClassCode ? '注册并加入班级' : '创建学生账号'}
+                      </Button>
+                    </div>
+                  </form>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </motion.section>
+      </main>
+
+      {/* 底栏 Footline：1px 通栏细线 + 极简标识 */}
+      <footer className="relative flex h-[54px] shrink-0 items-center justify-between text-xs text-[var(--ink-muted)]">
+        <span
+          aria-hidden="true"
+          className="swiss-rule-x pointer-events-none absolute inset-x-0 top-0 h-px bg-[var(--border-default)]"
+        />
+        <span className="truncate">{brand.name} · 教学与错题工作台</span>
+        <span className="font-mono-data shrink-0">{mode === 'login' ? '01 / 账号入口' : '02 / 学生注册'}</span>
+      </footer>
     </div>
   );
 }

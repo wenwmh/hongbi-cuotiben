@@ -464,7 +464,7 @@ export function PromptTemplatesSection({
           正在加载 Prompt 模板库…
         </Card>
       ) : templatesQuery.isError ? (
-        <div className="rounded-[10px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/55 p-5 text-center text-xs text-[var(--verdict-wrong)] space-y-2.5">
+        <div className="rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/55 p-5 text-center text-xs text-[var(--verdict-wrong)] space-y-2.5">
           <p>加载 Prompt 模板失败：{(templatesQuery.error as Error).message}</p>
           <Button size="sm" variant="secondary" onClick={() => void templatesQuery.refetch()}>
             重试
@@ -574,7 +574,7 @@ export function PromptTemplatesSection({
               </p>
             </div>
             {customList.length === 0 ? (
-              <div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/55 px-5 py-7 text-center text-xs text-[var(--ink-muted)]">
+              <div className="rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/55 px-5 py-7 text-center text-xs text-[var(--ink-muted)]">
                 暂无个人自定义{activeScope === 'grade' ? '批改口径' : '试卷提取'}模板。可直接「克隆为我的模板」微调，或点击右上角「新建模板」。
               </div>
             ) : (

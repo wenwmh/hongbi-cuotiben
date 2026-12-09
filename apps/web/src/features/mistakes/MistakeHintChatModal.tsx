@@ -329,7 +329,7 @@ export function MistakeHintChatModal({
                   stemExpandedMobile ? 'block' : 'hidden'
                 } max-h-[34vh] overflow-y-auto p-3.5 space-y-3 sm:p-4 lg:block lg:max-h-none lg:flex-1`}
               >
-                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3.5 text-sm leading-relaxed break-words sm:p-4">
+                <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3.5 text-sm leading-relaxed break-words sm:p-4">
                   <MathText text={mistake.stemLatex} />
                   {mistake.figureSvg && (
                     <div className="mt-3">
@@ -345,14 +345,14 @@ export function MistakeHintChatModal({
                 </div>
 
                 {mistake.studentWrongLatex && (
-                  <div className="rounded-xl border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/55 p-3 text-xs space-y-1 break-words">
+                  <div className="rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/55 p-3 text-xs space-y-1 break-words">
                     <p className="font-semibold text-[var(--verdict-wrong)]">原卷错解</p>
                     <MathText text={mistake.studentWrongLatex} />
                   </div>
                 )}
 
                 {mistake.analysisLatex && (
-                  <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-3 text-xs space-y-1.5 break-words">
+                  <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-3 text-xs space-y-1.5 break-words">
                     <button
                       type="button"
                       aria-expanded={revealAnalysis}
@@ -385,7 +385,7 @@ export function MistakeHintChatModal({
               >
                 <div className="mx-auto max-w-2xl space-y-4 sm:space-y-5">
                   {turns.length === 0 && !pending && (
-                    <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/80 p-6 text-center space-y-3 sm:p-8">
+                    <div className="rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/80 p-6 text-center space-y-3 sm:p-8">
                       <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]">
                         <Lightbulb className="h-5 w-5" aria-hidden="true" />
                       </div>
@@ -410,7 +410,7 @@ export function MistakeHintChatModal({
                     if (turn.role === 'student') {
                       return (
                         <div key={turn.id} className="flex justify-end">
-                          <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-[var(--ink-primary)] px-4 py-3 text-sm leading-relaxed text-white shadow-xs space-y-2 break-words sm:max-w-[85%]">
+                          <div className="max-w-[88%] rounded-[6px] rounded-br-xs bg-[var(--ink-primary)] px-4 py-3 text-sm leading-relaxed text-white shadow-xs space-y-2 break-words sm:max-w-[85%]">
                             {turn.images && turn.images.length > 0 && (
                               <div className="flex flex-wrap gap-2">
                                 {turn.images.map((img) => (
@@ -454,7 +454,7 @@ export function MistakeHintChatModal({
                         <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]">
                           <Lightbulb className="h-4 w-4" aria-hidden="true" />
                         </div>
-                        <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 shadow-2xs space-y-2 break-words">
+                        <div className="min-w-0 flex-1 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 shadow-2xs space-y-2 break-words">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[var(--verdict-review)]">
                               {turn.fromAttempt
@@ -484,7 +484,7 @@ export function MistakeHintChatModal({
                       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]">
                         <Lightbulb className="h-4 w-4" aria-hidden="true" />
                       </div>
-                      <div className="inline-flex flex-wrap items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--ink-muted)] shadow-2xs">
+                      <div className="inline-flex flex-wrap items-center gap-2.5 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--ink-muted)] shadow-2xs">
                         <Spinner className="h-3.5 w-3.5" />
                         <span>导师正在查看你的草稿与步骤…</span>
                         <button
@@ -521,7 +521,7 @@ export function MistakeHintChatModal({
                       );
                       if (dropped.length > 0) void onAddImageFiles(dropped);
                     }}
-                    className={`rounded-2xl border bg-white p-2.5 shadow-xs motion-safe:transition-all ${
+                    className={`rounded-[6px] border bg-white p-2.5 shadow-xs motion-safe:transition-all ${
                       dragActive
                         ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/25 bg-[var(--verdict-wrong-tint)]/20'
                         : 'border-[var(--border-strong)] focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/15'
@@ -724,7 +724,7 @@ export function MistakeHintChatModal({
                 <img
                   src={previewImage.url}
                   alt={previewImage.name || '草稿放大预览'}
-                  className="max-h-[82vh] max-w-[90vw] rounded-xl bg-white object-contain shadow-2xl"
+                  className="max-h-[82vh] max-w-[90vw] rounded-[6px] bg-white object-contain shadow-2xl"
                 />
               )}
             </div>

@@ -96,7 +96,7 @@ export function AdminSystemPage() {
                 <Badge tone="brand">三端同步生效</Badge>
               </div>
 
-              <div className="rounded-[10px] border border-[var(--brand-border)]/80 bg-[var(--bg-sidebar)] p-5">
+              <div className="rounded-[6px] border border-[var(--brand-border)]/80 bg-[var(--bg-sidebar)] p-5">
                 <BrandLockup roleLabel="管理员端" size="lg" />
                 <p className="mt-3 text-sm font-medium text-[var(--ink-primary)]">{brand.slogan}</p>
                 {brand.subtitle && (

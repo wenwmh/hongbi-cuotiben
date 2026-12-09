@@ -332,7 +332,7 @@ describe('学生端 H5 完整闭环测试', () => {
     expect(screen.getByRole('button', { name: '创建学生账号' })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'lin_xiao' } });
-    fireEvent.change(screen.getByLabelText('登录密码（至少 12 位）'), {
+    fireEvent.change(screen.getByLabelText(/登录密码/), {
       target: { value: 'student-secure-1234' },
     });
     fireEvent.change(screen.getByLabelText('确认密码'), {
@@ -340,7 +340,7 @@ describe('学生端 H5 完整闭环测试', () => {
     });
 
     // 填 3 位不完整班级码应阻止提交并给出提示
-    fireEvent.change(screen.getByLabelText('班级码（选填，6 位数字）'), { target: { value: '123' } });
+    fireEvent.change(screen.getByLabelText(/班级码/), { target: { value: '123' } });
     fireEvent.click(screen.getByRole('button', { name: '创建学生账号' }));
     expect(
       await screen.findByText('请填写完整的 6 位数字班级码，或留空稍后再加'),
@@ -348,7 +348,7 @@ describe('学生端 H5 完整闭环测试', () => {
     expect(mockStudentApi.registerStudent).not.toHaveBeenCalled();
 
     // 清空班级码后可直接创建学生账号
-    fireEvent.change(screen.getByLabelText('班级码（选填，6 位数字）'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText(/班级码/), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '创建学生账号' }));
 
     await waitFor(() => {
@@ -375,19 +375,19 @@ describe('学生端 H5 完整闭环测试', () => {
     expect(
       await screen.findByText('已填入班级码 123456，注册后将自动加入班级'),
     ).toBeInTheDocument();
-    const codeInput = screen.getByLabelText('班级码（选填，6 位数字）') as HTMLInputElement;
+    const codeInput = screen.getByLabelText(/班级码/) as HTMLInputElement;
     expect(codeInput.value).toBe('123456');
 
     // 先验证少于 12 位密码被前端拦截
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'lin_xiao' } });
-    fireEvent.change(screen.getByLabelText('登录密码（至少 12 位）'), { target: { value: 'short123' } });
+    fireEvent.change(screen.getByLabelText(/登录密码/), { target: { value: 'short123' } });
     fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'short123' } });
     fireEvent.click(screen.getByRole('button', { name: '注册并加入班级' }));
     expect(await screen.findByText('登录密码至少需要 12 位字符')).toBeInTheDocument();
     expect(mockStudentApi.registerStudent).not.toHaveBeenCalled();
 
     // 填写合法 12 位密码并提交注册
-    fireEvent.change(screen.getByLabelText('登录密码（至少 12 位）'), {
+    fireEvent.change(screen.getByLabelText(/登录密码/), {
       target: { value: 'student-secure-1234' },
     });
     fireEvent.change(screen.getByLabelText('确认密码'), {

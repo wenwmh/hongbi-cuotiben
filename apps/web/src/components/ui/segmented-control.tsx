@@ -132,7 +132,7 @@ export function SegmentedControl<T extends string>({
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        'relative isolate inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5',
+        'relative isolate inline-flex items-center gap-0.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5',
         fullWidth && 'flex w-full',
         className,
       )}
@@ -143,7 +143,7 @@ export function SegmentedControl<T extends string>({
         data-ready={indicator.ready ? 'true' : 'false'}
         data-animated={indicator.animated ? 'true' : 'false'}
         className={cn(
-          'pointer-events-none absolute left-0 top-0 z-0 rounded-[5px] bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)]/80 motion-reduce:transition-none',
+          'pointer-events-none absolute left-0 top-0 z-0 rounded-[4px] bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)]/80 motion-reduce:transition-none',
           indicator.ready ? 'opacity-100' : 'opacity-0',
         )}
         style={{
@@ -170,7 +170,7 @@ export function SegmentedControl<T extends string>({
             aria-pressed={active}
             onClick={() => onValueChange(opt.value)}
             className={cn(
-              'relative z-10 inline-flex items-center justify-center gap-1 rounded-md font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none whitespace-nowrap',
+              'relative z-10 inline-flex items-center justify-center gap-1 rounded-[4px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none whitespace-nowrap',
               fullWidth && 'flex-1',
               size === 'xs'
                 ? 'h-6 px-2 text-[11px]'

@@ -28,7 +28,7 @@ const SIZE_STYLES: Record<
 > = {
   sm: {
     gap: 'gap-2.5',
-    mark: 'h-8 w-8 rounded-lg text-sm',
+    mark: 'h-7 w-7 rounded-[3px] text-[13px]',
     name: 'text-sm font-semibold leading-tight',
     slogan: 'mt-0.5 text-[11px] leading-snug',
     role: 'mt-0.5 px-1.5 py-0.5 text-[10px]',
@@ -36,7 +36,7 @@ const SIZE_STYLES: Record<
   },
   md: {
     gap: 'gap-3',
-    mark: 'h-9 w-9 rounded-[10px] text-base',
+    mark: 'h-8 w-8 rounded-[3px] text-sm',
     name: 'text-[16px] font-bold leading-tight',
     slogan: 'mt-0.5 text-xs leading-snug',
     role: 'mt-1 px-2 py-0.5 text-[11px]',
@@ -44,7 +44,7 @@ const SIZE_STYLES: Record<
   },
   lg: {
     gap: 'gap-3',
-    mark: 'h-10 w-10 rounded-xl text-lg',
+    mark: 'h-9 w-9 rounded-[3px] text-base',
     name: 'text-xl font-bold leading-tight',
     slogan: 'mt-0.5 text-xs leading-snug',
     role: 'mt-1 px-2 py-0.5 text-[11px]',
@@ -105,7 +105,7 @@ export function BrandLockup({
         {roleLabel ? (
           <span
             className={cn(
-              'inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--brand-border)] bg-[var(--brand-tint)] font-medium leading-none text-[var(--brand-ink)]',
+              'inline-flex max-w-full items-center gap-1.5 rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] font-medium leading-none text-[var(--brand-ink)]',
               styles.role,
             )}
           >

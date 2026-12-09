@@ -207,8 +207,8 @@ export function StudentAssignmentsPage() {
       ) : classes.length === 0 && allItems.length === 0 ? (
         <Card className="px-5 py-8 sm:px-8 sm:py-10">
           <div className="mx-auto max-w-md text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand)]">
-              <PlusCircle className="h-6 w-6" />
+            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand)]">
+              <PlusCircle className="h-5 w-5" />
             </div>
             <h2 className="mt-4 font-display text-base font-semibold text-[var(--ink-primary)]">
               你还没有加入任何班级
@@ -235,7 +235,7 @@ export function StudentAssignmentsPage() {
                       if (quickJoinError) setQuickJoinError(null);
                     }}
                     placeholder="输入 6 位数字班级码"
-                    className="font-mono-data h-11 rounded-xl pl-9 text-base tracking-[0.2em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
+                    className="font-mono-data h-10 rounded-[4px] pl-9 text-sm tracking-[0.18em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
                   />
                 </div>
                 <Button
@@ -244,7 +244,7 @@ export function StudentAssignmentsPage() {
                   size="lg"
                   loading={joinLock.locked || quickJoinMutation.isPending}
                   disabled={joinLock.locked || quickJoinMutation.isPending}
-                  className="h-11 shrink-0 rounded-xl px-5"
+                  className="h-10 shrink-0 rounded-[4px] px-5"
                 >
                   <Plus className="h-4 w-4" />
                   加入班级
@@ -256,14 +256,14 @@ export function StudentAssignmentsPage() {
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3 border-t border-[var(--border-default)] pt-4 text-xs">
               <Link
                 to="/student/mistakes"
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
+                className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
               >
                 <BookMarked className="h-3.5 w-3.5" />
                 <span>个人错题本</span>
               </Link>
               <Link
                 to="/student/profile"
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
+                className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--brand)]"
               >
                 <Users className="h-3.5 w-3.5" />
                 <span>我的班级</span>
@@ -315,7 +315,7 @@ export function StudentAssignmentsPage() {
                 key={item.id}
                 to={`/student/assignments/${item.id}`}
                 className={cn(
-                  'group block rounded-[10px] border bg-[var(--bg-surface)] p-4 transition-[border-color,box-shadow,transform] duration-150 hover:shadow-xs active:scale-[0.99] sm:p-5',
+                  'group block rounded-[6px] border bg-[var(--bg-surface)] p-4 transition-[border-color,box-shadow,transform] duration-150 hover:shadow-xs active:scale-[0.99] sm:p-5',
                   isTodo
                     ? 'border-[var(--brand-border)] hover:border-[var(--brand)]/70'
                     : 'border-[var(--border-default)] hover:border-[var(--border-strong)]',
@@ -376,7 +376,7 @@ export function StudentAssignmentsPage() {
 
                   {isReturned ? (
                     <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
-                      <div className="flex flex-col items-center rounded-[10px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-1.5 text-center">
+                      <div className="flex flex-col items-center rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-1.5 text-center">
                         <span className="font-mono-data text-lg font-bold leading-tight text-[var(--verdict-wrong)]">
                           {formatScore(item.totalScore)}
                         </span>

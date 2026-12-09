@@ -774,7 +774,7 @@ export function SettingsPage() {
                   {hasSchoolSharedEngine && (
                     <div
                       data-slot="school-shared-engine-banner"
-                      className="flex items-start gap-3 rounded-[10px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-3 text-xs text-[var(--brand-ink)]"
+                      className="flex items-start gap-3 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-3 text-xs text-[var(--brand-ink)]"
                     >
                       <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
                       <div className="min-w-0 space-y-0.5">
@@ -1011,7 +1011,7 @@ export function SettingsPage() {
                             disabled={updatePrefsMutation.isPending}
                             onClick={() => updatePrefsMutation.mutate(preset.patch)}
                             className={cn(
-                              'flex flex-col justify-between gap-3 rounded-[10px] border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:opacity-60 cursor-pointer',
+                              'flex flex-col justify-between gap-3 rounded-[6px] border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:opacity-60 cursor-pointer',
                               selected
                                 ? 'border-[var(--ink-primary)] bg-[var(--bg-subtle)] ring-1 ring-[var(--ink-primary)]/15'
                                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55',
