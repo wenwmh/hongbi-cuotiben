@@ -303,7 +303,7 @@
   background-color: var(--brand);
 }
 
-/* 细雅桌面滚动条 */
+/* 细雅桌面滚动条（冷石板灰） */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -314,12 +314,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(82, 82, 91, 0.22);
+  background: rgba(71, 85, 105, 0.22);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 91, 0.38);
+  background: rgba(71, 85, 105, 0.38);
 }
 
 /* 印刷级错题练习卷打印样式（A4 高清晰 KaTeX + SVG，脱离固定定位/滚动容器自然跨页） */

@@ -71,7 +71,7 @@ export function CommandPalette() {
                   { label: '试卷与题库 · 高保真 LaTeX 与矢量配图', to: '/papers', icon: FileCode2 },
                   { label: '错题本 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级管理 · 花名册与班级码', to: '/classes', icon: Users },
-                  { label: '模型与设置 · 预设接口、场景路由与密码安全', to: '/settings', icon: SlidersHorizontal },
+                  { label: '模型与设置 · AI 引擎、场景路由与密码安全', to: '/settings', icon: SlidersHorizontal },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (

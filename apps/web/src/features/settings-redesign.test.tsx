@@ -160,7 +160,7 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     const { router, unmount } = renderSettings('/settings?section=unknown');
 
     // 非法 section 回退到默认 models 分区
-    expect(await screen.findByRole('heading', { name: 'AI 模型接口' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'AI 引擎' })).toBeInTheDocument();
     expect(screen.getByRole('complementary', { name: '设置分区导航' })).toBeInTheDocument();
 
     // 切换到批改与提取偏好 -> URL 同步 ?section=grading
@@ -180,8 +180,8 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     expect(router.state.location.search).toBe('?section=advanced');
 
     // 切回默认 models 分区 -> 移除默认 section 参数保持 URL 简洁
-    fireEvent.click(screen.getByRole('button', { name: /模型与接口/ }));
-    expect(await screen.findByRole('heading', { name: 'AI 模型接口' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /AI 引擎/ }));
+    expect(await screen.findByRole('heading', { name: 'AI 引擎' })).toBeInTheDocument();
     expect(router.state.location.search).toBe('');
 
     // 窄屏（900px < 1024px）切换为顶部 SegmentedControl 导航，左侧栏卸载
@@ -198,12 +198,12 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
   });
 
-  it('单接口使用通栏主卡且默认收起场景分流；多接口或已配分流项自动展开 2x2 场景分流网格', async () => {
-    // 1. 单接口：通栏主卡 + 场景分流默认收起为摘要条，可手动展开/收起
+  it('单引擎使用通栏主卡且默认收起场景分流；多引擎或已配分流项自动展开 2x2 场景分流网格', async () => {
+    // 1. 单引擎：通栏主卡 + 场景分流默认收起为摘要条，可手动展开/收起
     const firstView = renderSettings('/settings');
     expect(await screen.findByTestId('provider-hero-card')).toBeInTheDocument();
     expect(
-      screen.getByText(/当前默认接口将自动用于整卷阅卷、试卷提取与辅助工具/),
+      screen.getByText(/当前默认引擎将自动用于整卷阅卷、试卷提取与辅助工具/),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText('整卷阅卷默认模型')).toBeNull();
 
@@ -316,7 +316,7 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     });
   });
 
-  it('AI 接口 CRUD、连通测试、检索设置与修改密码表单回归（严格保持 12 位密码下限）', async () => {
+  it('AI 引擎 CRUD、连通测试、检索设置与修改密码表单回归（严格保持 12 位密码下限）', async () => {
     mockApi.createProvider.mockResolvedValueOnce({
       ...PROVIDER_TWO,
       id: 'p-new',
@@ -337,14 +337,14 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     await waitFor(() => expect(mockApi.testProvider).toHaveBeenCalledWith('p-1'));
     expect(await screen.findByText(/连通正常/)).toBeInTheDocument();
 
-    // 2. 新增接口（使用 DeepSeek 预设 + API Key）
-    fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
+    // 2. 接入引擎（使用 DeepSeek 预设 + API Key）
+    fireEvent.click(screen.getByRole('button', { name: /接入 AI 引擎/ }));
     const createDialog = await screen.findByRole('dialog');
     fireEvent.click(within(createDialog).getByRole('button', { name: 'DeepSeek 官方' }));
     fireEvent.change(within(createDialog).getByPlaceholderText('sk-...'), {
       target: { value: 'sk-test-deepseek-key' },
     });
-    fireEvent.click(within(createDialog).getByRole('button', { name: '新增接口' }));
+    fireEvent.click(within(createDialog).getByRole('button', { name: '接入引擎' }));
     await waitFor(() => {
       expect(mockApi.createProvider).toHaveBeenCalledWith(
         expect.objectContaining({

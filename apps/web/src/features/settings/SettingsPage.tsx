@@ -173,7 +173,7 @@ const API_PROTOCOL_LABELS: Record<Provider['api'], string> = {
 const EMBEDDING_MODE_LABELS: Record<'auto' | 'local' | 'provider' | 'rerank' | 'off', string> = {
   auto: '智能混合检索（推荐，免配置即可用）',
   local: '仅使用内置语义检索（免密钥、零费用）',
-  provider: '仅使用外接向量模型通道（需下方指定接口）',
+  provider: '仅使用外接向量模型通道（需下方指定引擎）',
   rerank: '本地粗筛 + 辅助聊天模型智能精排',
   off: '仅按关键词精确与模糊匹配（关闭语义检索）',
 };
@@ -190,9 +190,9 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
 }> = [
   {
     id: 'models',
-    label: '模型与接口',
-    shortLabel: '模型与接口',
-    subtitle: 'AI 接口与场景分配',
+    label: 'AI 引擎',
+    shortLabel: 'AI 引擎',
+    subtitle: 'AI 引擎与场景分配',
     icon: Cpu,
   },
   {
@@ -532,7 +532,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['providers'] });
       setProviderModalOpen(false);
-      push(editingProvider ? 'AI 接口配置已更新' : '已新增 AI 接口', 'success');
+      push(editingProvider ? 'AI 引擎配置已更新' : '已接入 AI 引擎', 'success');
     },
     onError: (err) => setProviderFormError((err as Error).message),
     onSettled: () => {
@@ -561,7 +561,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       setDeletingProvider(null);
       setDeleteProviderError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['providers'] });
-      push('AI 接口已删除', 'info');
+      push('AI 引擎已删除', 'info');
     },
     onError: (err) => setDeleteProviderError((err as Error).message),
     onSettled: () => deleteProviderLock.release(),
@@ -1109,7 +1109,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
 
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3 sm:grid-cols-3">
               <div className="min-w-0 space-y-0.5">
-                <p className="text-[11px] text-[var(--ink-muted)]">接口地址</p>
+                <p className="text-[11px] text-[var(--ink-muted)]">服务地址</p>
                 <p
                   className="truncate font-mono-data text-xs text-[var(--ink-primary)]"
                   title={p.baseUrl}
@@ -1226,7 +1226,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
 
           <div className="space-y-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
             <p className="truncate" title={p.baseUrl}>
-              端点：{p.baseUrl}
+              服务地址：{p.baseUrl}
             </p>
             <p>
               单价（$/1M Token）：输入 ${p.inputCost} / 输出 ${p.outputCost}
@@ -1298,7 +1298,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           <div>
             <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">模型与设置</h1>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              管理 AI 模型接口、批改偏好、Prompt 口径模板与账户安全
+              管理 AI 引擎、批改偏好、Prompt 口径模板与账户安全
             </p>
           </div>
           {!isDesktopLayout && (
@@ -1381,14 +1381,14 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               transition={TRANSITION_SNAPPY}
               className="space-y-6"
             >
-              {/* 分区 A：模型与接口 */}
+              {/* 分区 A：AI 引擎 */}
               {activeSection === 'models' && (
                 <>
                   <section className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-                          AI 模型接口
+                          AI 引擎
                         </h2>
                         <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                           配置主流大模型服务地址与密钥（API 密钥加密保存，不会明文回传）
@@ -1396,19 +1396,19 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       </div>
                       <Button variant="primary" onClick={openCreateProvider}>
                         <Plus className="h-4 w-4" />
-                        新增 AI 接口
+                        接入 AI 引擎
                       </Button>
                     </div>
 
                     {providersQuery.isLoading ? (
                       <Card className="flex items-center justify-center py-14 text-xs text-[var(--ink-muted)]">
                         <Spinner className="mr-2" />
-                        正在加载接口配置…
+                        正在加载 AI 引擎配置…
                       </Card>
                     ) : providersQuery.isError ? (
                       <EmptyState
                         icon={<Cpu className="h-6 w-6 text-[var(--verdict-wrong)]" />}
-                        title="加载 AI 接口失败"
+                        title="加载 AI 引擎失败"
                         description={(providersQuery.error as Error).message}
                         action={
                           <Button variant="secondary" onClick={() => void providersQuery.refetch()}>
@@ -1419,12 +1419,12 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     ) : providers.length === 0 ? (
                       <EmptyState
                         icon={<Cpu className="h-6 w-6" />}
-                        title="尚未配置 AI 模型接口"
-                        description="接入任意支持视觉理解的大模型接口即可开始整卷阅卷与试卷提取，内置主流服务商快捷预设。"
+                        title="尚未配置 AI 引擎"
+                        description="接入任意支持视觉理解的大模型引擎即可开始整卷阅卷与试卷提取，内置主流服务商快捷预设。"
                         action={
                           <Button variant="primary" onClick={openCreateProvider}>
                             <Plus className="h-4 w-4" />
-                            新增首个 AI 接口
+                            接入首个 AI 引擎
                           </Button>
                         }
                       />
@@ -1437,7 +1437,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     )}
                   </section>
 
-                  {/* 按场景分配模型（单接口时默认收起为清爽摘要，多接口或已显式分流时自动展开） */}
+                  {/* 按场景分配模型（单引擎时默认收起为清爽摘要，多引擎或已显式分流时自动展开） */}
                   <section>
                     {!routingExpanded ? (
                       <Card className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
@@ -1450,7 +1450,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               按场景分配模型
                             </h2>
                             <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-muted)]">
-                              当前默认接口将自动用于整卷阅卷、试卷提取与辅助工具；添加多个接口后，可按场景分别指定更快或更强的模型
+                              当前默认引擎将自动用于整卷阅卷、试卷提取与辅助工具；接入多个引擎后，可按场景分别指定更快或更强的模型
                             </p>
                           </div>
                         </div>
@@ -1473,7 +1473,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               按场景分配模型
                             </h2>
                             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                              可为整卷批改选用更强模型，为试卷提取或日常辅助选用更快更省的模型；留空自动沿用主阅卷接口
+                              可为整卷批改选用更强模型，为试卷提取或日常辅助选用更快更省的模型；留空自动沿用默认批改模型
                             </p>
                           </div>
                           <Button
@@ -1498,7 +1498,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                               onChange={(e) => updatePrefsMutation.mutate({ providerId: e.target.value || null })}
                               disabled={updatePrefsMutation.isPending}
                             >
-                              <option value="">未指定默认接口</option>
+                              <option value="">未指定默认引擎</option>
                               {usableProviders.map((p) => (
                                 <option key={p.id} value={p.id}>
                                   {p.name}（{p.model}）
@@ -1876,7 +1876,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                     </div>
 
                     <p className="border-t border-[var(--border-default)] pt-3 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                      技术说明：默认免配置模式结合 PostgreSQL pg_trgm 中文模糊匹配与本地 1536 维语义投影；如已在模型接口中填写 Embedding 模型，也可在此指定独立外部向量通道。
+                      技术说明：默认免配置模式结合 PostgreSQL pg_trgm 中文模糊匹配与本地 1536 维语义投影；如已在 AI 引擎中填写 Embedding 模型，也可在此指定独立外部向量通道。
                     </p>
                   </Card>
 
@@ -2014,7 +2014,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
           if (open) setProviderModalOpen(true);
           else closeProviderDialog();
         }}
-        title={editingProvider ? `编辑接口 · ${editingProvider.name}` : '新增 AI 模型接口'}
+        title={editingProvider ? `编辑引擎 · ${editingProvider.name}` : '接入 AI 引擎'}
         description="支持主流服务商快捷预设与 OpenAI / Anthropic / Google 四大协议；即使不填 Embedding 模型也可使用内置本地语义检索。"
         widthClass="max-w-xl"
         footer={
@@ -2028,7 +2028,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               variant="primary"
               loading={saveProviderMutation.isPending}
             >
-              {editingProvider ? '保存修改' : '新增接口'}
+              {editingProvider ? '保存修改' : '接入引擎'}
             </Button>
           </DialogActionBar>
         }
@@ -2039,10 +2039,10 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             e.preventDefault();
             if (saveProviderPendingRef.current) return;
             const errors: typeof providerFieldErrors = {};
-            if (!form.name.trim()) errors.name = '请填写接口显示名称';
+            if (!form.name.trim()) errors.name = '请填写引擎显示名称';
             if (!form.baseUrl.trim()) errors.baseUrl = '请填写 Base URL';
             if (!form.model.trim()) errors.model = '请填写主模型 ID';
-            if (!editingProvider && !form.apiKey.trim()) errors.apiKey = '新建接口时 API Key 为必填项';
+            if (!editingProvider && !form.apiKey.trim()) errors.apiKey = '新增引擎时 API Key 为必填项';
             setProviderFieldErrors(errors);
             setProviderFormError(undefined);
             const firstField = (['name', 'baseUrl', 'model', 'apiKey'] as const).find((field) => errors[field]);
@@ -2092,7 +2092,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
                       }}
                       className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                         active
-                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
+                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                           : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
                       }`}
                     >
@@ -2240,7 +2240,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               checked={form.shared}
               onCheckedChange={(v) => setForm({ ...form, shared: Boolean(v) })}
             />
-            <span>允许同校其他教师共享此接口（他人仅可调用，无法查看密钥）</span>
+            <span>允许全校其他教师共享此引擎（他人仅可调用，无法查看密钥）</span>
           </label>
         </form>
       </ModalDialog>
@@ -2254,8 +2254,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             setDeleteProviderError(undefined);
           }
         }}
-        title={`确认删除接口「${deletingProvider?.name ?? ''}」？`}
-        description="删除后无法恢复；引用此接口的任务需切换其他接口。"
+        title={`确认删除 AI 引擎「${deletingProvider?.name ?? ''}」？`}
+        description="删除后无法恢复；引用此引擎的任务需切换其他引擎。"
         confirmLabel="确认删除"
         loading={deleteProviderMutation.isPending || deleteProviderLock.locked}
         error={deleteProviderError}

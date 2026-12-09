@@ -596,7 +596,7 @@ export function AssignmentFormModal({
             {gradingOptionsOpen && (
               <div className="space-y-3.5 border-t border-[var(--border-default)] px-3.5 py-3.5">
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field id="assignment-provider" label="批改模型接口">
+                  <Field id="assignment-provider" label="批改模型">
                     <Select
                       value={providerId}
                       onValueChange={setProviderId}
