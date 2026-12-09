@@ -6,7 +6,7 @@ import { LocalEvents, Workflow } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
 
-const ORIGIN = 'https://tiji.test';
+const ORIGIN = 'https://hongbi.test';
 
 type RequestFn = (
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
@@ -84,7 +84,7 @@ async function fixture() {
   const makeRequester = (cookie?: string): RequestFn => async (method, path, payload) =>
     app.inject({
       method,
-      url: '/api/v2' + path,
+      url: '/api' + path,
       headers: {
         origin: ORIGIN,
         ...(cookie ? { cookie } : {}),
@@ -443,7 +443,7 @@ it('aggregates users, engines, teaching metrics, deduplicated AI usage matching 
   expect(overview.usage.totalTokens).toBe(2600);
   expect(overview.usage.estimatedCostUsd).toBeCloseTo(0.0245, 10);
 
-  // Strictly equals sum across GET /api/v2/admin/users
+  // Strictly equals sum across GET /api/admin/users
   const adminUsersRes = await adminReq('GET', '/admin/users');
   expect(adminUsersRes.statusCode).toBe(200);
   const adminUsers = adminUsersRes.json() as Array<{

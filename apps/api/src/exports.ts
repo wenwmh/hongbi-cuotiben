@@ -78,8 +78,8 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     return { sub, results: (await tx.list('questionResults', { submissionId: id })).sort(byOrder) };
   });
   const cachedKey = sub[cacheField];
-  const cachePrefix = `exports/${id}/v2/`;
-  if (cachedKey && (cachedKey.startsWith(cachePrefix) || !results.some(isUnlocatedMissedResult))) {
+  const cachePrefix = `exports/${id}/`;
+  if (cachedKey && (cachedKey.startsWith(`${cachePrefix}${mode}-`) || !results.some(isUnlocatedMissedResult))) {
     let cached: Buffer;
     try {
       cached = await storage.get(cachedKey);

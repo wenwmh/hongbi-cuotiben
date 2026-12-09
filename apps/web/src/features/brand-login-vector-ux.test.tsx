@@ -24,7 +24,7 @@ const mockApi = vi.hoisted(() => ({
   listTopics: vi.fn(),
   listMistakes: vi.fn(),
   updatePrefs: vi.fn(),
-  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
 const mockStudentApi = vi.hoisted(() => ({
@@ -309,7 +309,7 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     expect(screen.getByText('01 / 账号入口')).toBeInTheDocument();
     view1.unmount();
 
-    // 自定义 /api/v2/brand 覆盖品牌名、印章与 Slogan，同时 URL ?code=654321 自动切入注册态并预填
+    // 自定义 /api/brand 覆盖品牌名、印章与 Slogan，同时 URL ?code=654321 自动切入注册态并预填
     mockApi.brand.mockResolvedValueOnce({
       name: '星河数理书院',
       mark: '星',

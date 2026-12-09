@@ -18,7 +18,7 @@ it.skipIf(!enabled)(
     redis.pathname = '/1';
     await migrate(process.env.TEST_DATABASE_URL!);
     const db = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
-    const dir = await mkdtemp(join(tmpdir(), 'tiji-v3-e2e-'));
+    const dir = await mkdtemp(join(tmpdir(), 'hongbi-e2e-'));
     const owner = randomUUID(),
       provider = randomUUID(),
       pass = randomUUID(),
@@ -107,7 +107,7 @@ it.skipIf(!enabled)(
       resolveModel: (a, id) => modelFor(db, box, a, id),
     });
     const worker = bullWorker(redis.href, wf);
-    const app = await buildApi({ workflow: wf, dispatcher, box, origin: 'https://tiji.test' });
+    const app = await buildApi({ workflow: wf, dispatcher, box, origin: 'https://hongbi.test' });
     try {
       await db.put('users', {
         id: owner,
@@ -133,13 +133,13 @@ it.skipIf(!enabled)(
       });
       const login = await app.inject({
         method: 'POST',
-        url: '/api/v2/auth/login',
-        headers: { origin: 'https://tiji.test' },
+        url: '/api/auth/login',
+        headers: { origin: 'https://hongbi.test' },
         payload: { username: owner, password: pass },
       });
-      const headers = { origin: 'https://tiji.test', cookie: 'hongbi_session=' + login.cookies[0].value };
+      const headers = { origin: 'https://hongbi.test', cookie: 'hongbi_session=' + login.cookies[0].value };
       const call = (method: 'GET' | 'POST' | 'PATCH', path: string, payload?: object) =>
-        app.inject({ method, url: '/api/v2' + path, payload, headers });
+        app.inject({ method, url: '/api' + path, payload, headers });
       const file = {
         mime: 'image/png',
         name: 'synthetic.png',
@@ -195,7 +195,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
   async () => {
     await migrate(process.env.TEST_DATABASE_URL!);
     const db = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
-    const dir = await mkdtemp(join(tmpdir(), 'tiji-v3-pr3a-pg-'));
+    const dir = await mkdtemp(join(tmpdir(), 'hongbi-pg-'));
     const owner = randomUUID(),
       pass = randomUUID(),
       at = new Date().toISOString();
@@ -211,7 +211,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       workflow: wf,
       dispatcher: { enqueue: async () => {} },
       box,
-      origin: 'https://tiji.test',
+      origin: 'https://hongbi.test',
     });
     try {
       await db.put('users', {
@@ -224,13 +224,13 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
       });
       const login = await app.inject({
         method: 'POST',
-        url: '/api/v2/auth/login',
-        headers: { origin: 'https://tiji.test' },
+        url: '/api/auth/login',
+        headers: { origin: 'https://hongbi.test' },
         payload: { username: owner, password: pass },
       });
-      const headers = { origin: 'https://tiji.test', cookie: 'hongbi_session=' + login.cookies[0].value };
+      const headers = { origin: 'https://hongbi.test', cookie: 'hongbi_session=' + login.cookies[0].value };
       const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
-        app.inject({ method, url: '/api/v2' + path, payload, headers });
+        app.inject({ method, url: '/api' + path, payload, headers });
 
       // NUL 字符在 PG 环境下必须被 Schema 拦成 400 而非 PG 500
       expect(
@@ -760,7 +760,7 @@ it.skipIf(!enabled)(
     redis.pathname = '/2';
     await migrate(process.env.TEST_DATABASE_URL!);
     const db = pgFromEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL });
-    const dir = await mkdtemp(join(tmpdir(), 'tiji-v3-pr3c-queue-'));
+    const dir = await mkdtemp(join(tmpdir(), 'hongbi-queue-'));
     const owner = randomUUID(),
       at = new Date().toISOString();
     const storage = new LocalFsStorageAdapter(dir);
@@ -994,7 +994,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)('PG16 serializes concurrent request ID
     workflow: wf,
     dispatcher: { enqueue: async () => {} },
     box: new SecretBox('aa'.repeat(32)),
-    origin: 'https://tiji.test',
+    origin: 'https://hongbi.test',
   };
   const app1 = await buildApi(opts),
     app2 = await buildApi(opts);
@@ -1010,13 +1010,13 @@ it.skipIf(!process.env.TEST_DATABASE_URL)('PG16 serializes concurrent request ID
     });
     const login = await app1.inject({
       method: 'POST',
-      url: '/api/v2/auth/login',
+      url: '/api/auth/login',
       headers: { origin: opts.origin },
       payload: { username: ownerId, password: pass },
     });
     const headers = { origin: opts.origin, cookie: 'hongbi_session=' + login.cookies[0].value };
     const create = (app: typeof app1, path: string, payload: object) =>
-      app.inject({ method: 'POST', url: '/api/v2' + path, headers, payload });
+      app.inject({ method: 'POST', url: '/api' + path, headers, payload });
     const batchBody = { title: '并发建批', requestId: randomUUID() };
     const batches = await Promise.all([create(app1, '/batches', batchBody), create(app2, '/batches', batchBody)]);
     expect(batches.map((r) => r.statusCode).sort()).toEqual([200, 201]);

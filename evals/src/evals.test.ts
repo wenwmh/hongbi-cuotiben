@@ -8,43 +8,7 @@ import {
   manifest,
   runLiveEvalSubmission,
 } from './index.js';
-import { runV1 } from './v1.js';
 import { gradeSubmission } from '@hongbi/pi-grader';
-it('maps the frozen v1 reader and scorer to the same prediction contract', async () => {
-  const q = {
-    id: 'q1',
-    no: '1',
-    kind: 'choice' as const,
-    stem: 'Synthetic',
-    referenceAnswer: 'B',
-    referenceAssets: [],
-    maxScore: 2,
-    rubric: [{ description: 'answer' }],
-  };
-  const rows = await runV1([q], [{ mimeType: 'image/jpeg', data: 'aW1n' }], async (name) =>
-    name === 'scan:1'
-      ? { head: 'new', readable: true, questions: [{ n: '1', b: [0, 0, 1000, 1000] }] }
-      : {
-          answers: [
-            {
-              id: 'q1',
-              no: '1',
-              student_answer: 'B',
-              answer_kind: 'text',
-              legibility: 'clear',
-              source: 'student_work',
-              answer_page: 1,
-              answer_box: [10, 10, 100, 100],
-              ambiguities: [],
-              checked_pages: [1],
-            },
-          ],
-        },
-  );
-  expect(rows).toMatchObject([
-    { questionNo: '1', score: 2, status: 'ok', verdict: 'correct', studentAnswerLatex: 'B' },
-  ]);
-});
 it('scores direct whole-document results and tracks missed questions/review recall without gold in the model context', async () => {
   const truth = groundTruth.parse({
     submission_id: 'fixture',
@@ -402,6 +366,6 @@ it('PR #3D evals: supports all 4 protocols + thinking, PR #3A–3D live runner f
     metrics: current.metrics,
     comparison: cmp,
   });
-  expect(md).toContain('Tiji v3 Eval 量化计分卡');
+  expect(md).toContain('Hongbi Eval 量化计分卡');
   expect(md).toContain('独立挑刺触发 / 分歧 / 纠偏 / 拦下必审 | 1 / 1 / 1 / 0');
 });

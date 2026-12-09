@@ -1067,7 +1067,7 @@ export function PaperEditorPage() {
     typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
       ? window.localStorage
       : undefined;
-  const editorLayout = useDefaultLayout({ id: 'tiji-paper-editor-split-v1', storage: safeStorage });
+  const editorLayout = useDefaultLayout({ id: 'hb-paper-editor-split', storage: safeStorage });
 
   usePaperEvents(paperId);
 
@@ -1585,7 +1585,7 @@ export function PaperEditorPage() {
                   />
                 </Panel>
                 {showSourceViewer && (
-                  <Separator className="tiji-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
+                  <Separator className="hb-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
                 )}
               </>
             )}

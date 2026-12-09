@@ -144,7 +144,7 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
 
     const { unmount } = render(createElement(QueryClientProvider, { client: qc }, createElement(Harness)));
     expect(instances).toHaveLength(1);
-    expect(instances[0].url).toBe('/api/v2/batches/b1/events');
+    expect(instances[0].url).toBe('/api/batches/b1/events');
 
     act(() => {
       instances[0].emit('snapshot', [subDone]);

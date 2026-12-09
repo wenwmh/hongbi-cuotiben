@@ -1,7 +1,7 @@
-name: hongbi-v3
+name: hongbi
 x-node: &node
-  build: { context: ., dockerfile: Dockerfile.v2 }
-  image: hongbi-v3:local
+  build: { context: ., dockerfile: Dockerfile }
+  image: hongbi:local
   restart: unless-stopped
   environment: &app-env
     PGHOST: postgres
@@ -21,7 +21,7 @@ x-node: &node
     AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY in .env}
-  volumes: [assets_v3:/app/data]
+  volumes: [assets_data:/app/data]
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -33,7 +33,7 @@ services:
       POSTGRES_DB: hongbi
       POSTGRES_USER: hongbi
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes: [postgres_v3:/var/lib/postgresql/data]
+    volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U hongbi -d hongbi']
       interval: 3s
@@ -42,7 +42,7 @@ services:
   redis:
     image: redis:7-alpine
     command: [redis-server, --appendonly, 'yes']
-    volumes: [redis_v3:/data]
+    volumes: [redis_data:/data]
     healthcheck:
       test: [CMD, redis-cli, ping]
       interval: 3s
@@ -103,9 +103,9 @@ services:
     depends_on:
       - api
 volumes:
-  postgres_v3:
-  redis_v3:
-  assets_v3:
+  postgres_data:
+  redis_data:
+  assets_data:
 networks:
   ingress:
   edge:

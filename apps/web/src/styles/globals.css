@@ -63,7 +63,7 @@
 }
 
 /* 精致克制的 Radix 弹层进场与退场动画（统一 editorial easing，无弹跳、退场更干脆） */
-@keyframes tiji-fade-in {
+@keyframes hb-fade-in {
   from {
     opacity: 0;
   }
@@ -72,7 +72,7 @@
   }
 }
 
-@keyframes tiji-fade-out {
+@keyframes hb-fade-out {
   from {
     opacity: 1;
   }
@@ -86,7 +86,7 @@
  * 这里绝不能再写 transform: translate(...)，否则动画期间会与 translate 属性叠加，
  * 造成弹窗首帧飞出屏幕、动画结束后才回正。
  */
-@keyframes tiji-dialog-in {
+@keyframes hb-dialog-in {
   from {
     opacity: 0;
     transform: scale(0.985);
@@ -97,7 +97,7 @@
   }
 }
 
-@keyframes tiji-dialog-out {
+@keyframes hb-dialog-out {
   from {
     opacity: 1;
     transform: scale(1);
@@ -108,7 +108,7 @@
   }
 }
 
-@keyframes tiji-command-in {
+@keyframes hb-command-in {
   from {
     opacity: 0;
     transform: scale(0.985);
@@ -119,7 +119,7 @@
   }
 }
 
-@keyframes tiji-command-out {
+@keyframes hb-command-out {
   from {
     opacity: 1;
     transform: scale(1);
@@ -130,7 +130,7 @@
   }
 }
 
-@keyframes tiji-sheet-right-in {
+@keyframes hb-sheet-right-in {
   from {
     opacity: 0.65;
     transform: translateX(18px);
@@ -141,7 +141,7 @@
   }
 }
 
-@keyframes tiji-sheet-right-out {
+@keyframes hb-sheet-right-out {
   from {
     opacity: 1;
     transform: translateX(0);
@@ -152,7 +152,7 @@
   }
 }
 
-@keyframes tiji-pop-in {
+@keyframes hb-pop-in {
   from {
     opacity: 0;
     transform: translateY(-2px) scale(0.98);
@@ -163,7 +163,7 @@
   }
 }
 
-@keyframes tiji-pop-out {
+@keyframes hb-pop-out {
   from {
     opacity: 1;
     transform: translateY(0) scale(1);
@@ -174,54 +174,54 @@
   }
 }
 
-.tiji-overlay-in[data-state='open'] {
-  animation: tiji-fade-in var(--duration-fast) var(--ease-editorial);
+.hb-overlay-in[data-state='open'] {
+  animation: hb-fade-in var(--duration-fast) var(--ease-editorial);
 }
 
-.tiji-overlay-in[data-state='closed'] {
-  animation: tiji-fade-out 120ms var(--ease-editorial);
+.hb-overlay-in[data-state='closed'] {
+  animation: hb-fade-out 120ms var(--ease-editorial);
 }
 
-.tiji-dialog-in[data-state='open'] {
-  animation: tiji-dialog-in var(--duration-normal) var(--ease-editorial);
+.hb-dialog-in[data-state='open'] {
+  animation: hb-dialog-in var(--duration-normal) var(--ease-editorial);
 }
 
-.tiji-dialog-in[data-state='closed'] {
-  animation: tiji-dialog-out 150ms var(--ease-editorial);
+.hb-dialog-in[data-state='closed'] {
+  animation: hb-dialog-out 150ms var(--ease-editorial);
 }
 
-.tiji-command-in[data-state='open'] {
-  animation: tiji-command-in var(--duration-normal) var(--ease-editorial);
+.hb-command-in[data-state='open'] {
+  animation: hb-command-in var(--duration-normal) var(--ease-editorial);
 }
 
-.tiji-command-in[data-state='closed'] {
-  animation: tiji-command-out 130ms var(--ease-editorial);
+.hb-command-in[data-state='closed'] {
+  animation: hb-command-out 130ms var(--ease-editorial);
 }
 
-.tiji-sheet-right[data-state='open'] {
-  animation: tiji-sheet-right-in var(--duration-slow) var(--ease-editorial);
+.hb-sheet-right[data-state='open'] {
+  animation: hb-sheet-right-in var(--duration-slow) var(--ease-editorial);
 }
 
-.tiji-sheet-right[data-state='closed'] {
-  animation: tiji-sheet-right-out 170ms var(--ease-editorial);
+.hb-sheet-right[data-state='closed'] {
+  animation: hb-sheet-right-out 170ms var(--ease-editorial);
 }
 
-.tiji-pop-in {
-  transform-origin: var(--tiji-pop-origin, center);
+.hb-pop-in {
+  transform-origin: var(--hb-pop-origin, center);
 }
 
-.tiji-pop-in[data-state='open'],
-.tiji-pop-in[data-state='delayed-open'],
-.tiji-pop-in[data-state='instant-open'] {
-  animation: tiji-pop-in var(--duration-fast) var(--ease-editorial);
+.hb-pop-in[data-state='open'],
+.hb-pop-in[data-state='delayed-open'],
+.hb-pop-in[data-state='instant-open'] {
+  animation: hb-pop-in var(--duration-fast) var(--ease-editorial);
 }
 
-.tiji-pop-in[data-state='closed'] {
-  animation: tiji-pop-out 120ms var(--ease-editorial);
+.hb-pop-in[data-state='closed'] {
+  animation: hb-pop-out 120ms var(--ease-editorial);
 }
 
 /* 不确定进度：持续横向移动，而非看似确定进度的静态脉冲。 */
-@keyframes tiji-indeterminate {
+@keyframes hb-indeterminate {
   from {
     transform: translateX(-110%);
   }
@@ -230,12 +230,12 @@
   }
 }
 
-.tiji-indeterminate {
-  animation: tiji-indeterminate 1.15s ease-in-out infinite;
+.hb-indeterminate {
+  animation: hb-indeterminate 1.15s ease-in-out infinite;
 }
 
 /* 纸墨进度条轻柔流光（受 prefers-reduced-motion 严格约束） */
-@keyframes tiji-progress-shimmer {
+@keyframes hb-progress-shimmer {
   from {
     transform: translateX(-100%);
   }
@@ -244,12 +244,12 @@
   }
 }
 
-.tiji-progress-shimmer {
+.hb-progress-shimmer {
   position: relative;
   overflow: hidden;
 }
 
-.tiji-progress-shimmer::after {
+.hb-progress-shimmer::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -260,12 +260,12 @@
     rgba(255, 255, 255, 0.36) 50%,
     transparent 100%
   );
-  animation: tiji-progress-shimmer 1.8s var(--ease-editorial) infinite;
+  animation: hb-progress-shimmer 1.8s var(--ease-editorial) infinite;
   pointer-events: none;
 }
 
 /* 分数变动轻柔纸墨高亮过渡 */
-@keyframes tiji-score-flash {
+@keyframes hb-score-flash {
   0% {
     background-color: rgba(200, 62, 43, 0.16);
     box-shadow: 0 0 0 2px rgba(200, 62, 43, 0.18);
@@ -276,8 +276,8 @@
   }
 }
 
-.tiji-score-flash {
-  animation: tiji-score-flash 650ms var(--ease-editorial);
+.hb-score-flash {
+  animation: hb-score-flash 650ms var(--ease-editorial);
 }
 
 /* 瑞士活版 1px 建筑发丝线进场动效（克制一次延展，严格受 prefers-reduced-motion 约束） */
@@ -310,7 +310,7 @@
 }
 
 /* 可拖拽分隔条手感与高亮 */
-.tiji-resize-handle {
+.hb-resize-handle {
   position: relative;
   width: 6px;
   flex-shrink: 0;
@@ -319,7 +319,7 @@
   cursor: col-resize;
 }
 
-.tiji-resize-handle::after {
+.hb-resize-handle::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -330,8 +330,8 @@
   transition: width 150ms var(--ease-editorial), background-color 150ms var(--ease-editorial);
 }
 
-.tiji-resize-handle:hover::after,
-.tiji-resize-handle[data-resize-handle-active]::after {
+.hb-resize-handle:hover::after,
+.hb-resize-handle[data-resize-handle-active]::after {
   width: 3px;
   background-color: var(--brand);
 }
@@ -380,14 +380,14 @@
     display: none !important;
   }
 
-  body.tiji-printing-worksheet > #root,
+  body.hb-printing-worksheet > #root,
   body:has(> .print-only-worksheet) > #root {
     display: none !important;
   }
 
   /* 普通页面直接浏览器打印时，解除外框与滚动容器的限高与裁剪，避免长列表或长错题详情尾部缺页 */
-  body:not(.tiji-printing-worksheet) > #root,
-  body:not(.tiji-printing-worksheet) .print-flow {
+  body:not(.hb-printing-worksheet) > #root,
+  body:not(.hb-printing-worksheet) .print-flow {
     height: auto !important;
     max-height: none !important;
     min-height: 0 !important;
@@ -424,17 +424,17 @@
     scroll-behavior: auto !important;
   }
 
-  .tiji-indeterminate {
+  .hb-indeterminate {
     animation: none !important;
     opacity: 0.7;
   }
 
-  .tiji-progress-shimmer::after {
+  .hb-progress-shimmer::after {
     animation: none !important;
     opacity: 0 !important;
   }
 
-  .tiji-score-flash {
+  .hb-score-flash {
     animation: none !important;
   }
 

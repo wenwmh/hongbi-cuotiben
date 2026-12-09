@@ -3,7 +3,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { cn } from './utils';
 
-const EMPTY_SENTINEL = '__tiji_empty_option__';
+const EMPTY_SENTINEL = '__hb_empty_option__';
 
 export interface SelectOption {
   value: string;
@@ -81,7 +81,7 @@ export function RadixSelect({
           position="popper"
           sideOffset={5}
           className={cn(
-            'tiji-pop-in z-[70] max-h-80 min-w-[var(--radix-select-trigger-width)] max-w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] [--tiji-pop-origin:var(--radix-select-content-transform-origin)]',
+            'hb-pop-in z-[70] max-h-80 min-w-[var(--radix-select-trigger-width)] max-w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] [--hb-pop-origin:var(--radix-select-content-transform-origin)]',
             contentClassName,
           )}
         >

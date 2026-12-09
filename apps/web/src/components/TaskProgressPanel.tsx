@@ -420,7 +420,7 @@ export function TaskProgressPanel({
             transition={reducedMotion ? { duration: 0 } : { duration: 0.35, ease: EASE_EDITORIAL }}
             className={cn(
               'h-full rounded-full bg-[var(--verdict-info)]',
-              isRunning && 'tiji-progress-shimmer',
+              isRunning && 'hb-progress-shimmer',
             )}
           />
         </div>
@@ -581,7 +581,7 @@ export function CompactTaskProgress({
         <div
           className={cn(
             'h-full rounded-full bg-[var(--verdict-info)] transition-[width] duration-300 ease-[var(--ease-editorial)]',
-            isRunning && 'tiji-progress-shimmer',
+            isRunning && 'hb-progress-shimmer',
           )}
           style={{ width: `${percent}%` }}
         />

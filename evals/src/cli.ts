@@ -8,7 +8,6 @@ import type { DraftStandardQuestion } from '@hongbi/schema';
 import { PyToolsClient } from '@hongbi/grading-core';
 import { modelClient } from '@hongbi/pi-grader';
 import type { PageImage } from '@hongbi/pi-grader';
-import { runV1, v1Endpoint } from './v1.js';
 import {
   buildEvalProfileSummary,
   compareScorecards,
@@ -156,21 +155,13 @@ if (config.mode === 'predictions') {
     samples.push({ truth: x.truth, predictions: row.predictions, durationMs: row.durationMs });
   }
 } else {
-  const fixture =
-    config.mode === 'v1-baseline-v0' && config.fixture
-      ? z
-          .record(z.string(), z.record(z.string(), z.object({ data: z.unknown() })))
-          .parse(await json(config.fixture))
-      : undefined;
-  if (fixture && (!config.synthetic || m.dataset_kind !== 'synthetic'))
-    throw new Error('Offline fixture requires synthetic profile');
   const key = process.env[config.apiKeyEnv];
-  if (!fixture && !key) throw new Error('Missing configured model credential');
-  const model = { ...config, key: key ?? '', admin: config.synthetic, provider: 'eval' };
+  if (!key) throw new Error('Missing configured model credential');
+  const model = { ...config, key, admin: config.synthetic, provider: 'eval' };
 
   let recheckAsk = undefined;
   let recheckModelName = config.model;
-  if (config.mode === 'live' && config.recheckMode === 'smart' && config.recheckModel) {
+  if (config.recheckMode === 'smart' && config.recheckModel) {
     const rcKey = process.env[config.recheckModel.apiKeyEnv];
     if (!rcKey) throw new Error(`Missing configured recheck model credential (${config.recheckModel.apiKeyEnv})`);
     recheckAsk = modelClient({
@@ -182,9 +173,9 @@ if (config.mode === 'predictions') {
     recheckModelName = config.recheckModel.model;
   }
 
-  // PR #3C：同场考试多份答卷在 solveBeforeGrade 下共享一次定锚标准，贴合生产批次共享定锚行为
+  // 同场考试多份答卷在 solveBeforeGrade 下共享一次定锚标准，贴合生产批次共享定锚行为
   const examAnchorCache = new Map<string, DraftStandardQuestion[]>();
-  const primaryAsk = config.mode === 'live' ? modelClient(model) : undefined;
+  const primaryAsk = modelClient(model);
 
   for (const x of scopes) {
     const start = Date.now(),
@@ -201,49 +192,34 @@ if (config.mode === 'predictions') {
         if (page > 200) throw new Error('Too many pages');
       }
     }
-    const useTemplateAssets = !(config.mode === 'live' && config.ignoreTemplate);
+    const useTemplateAssets = !config.ignoreTemplate;
     const qs = useTemplateAssets ? (templates.get(x.exam)?.questions ?? []) : [];
     for (const id of new Set(qs.flatMap((q) => q.referenceAssets)))
       references.push({
         page: references.length + 1,
         data: (await asset(join(root, 'exams', x.exam, 'reference', id + '.jpg'))).toString('base64'),
       });
-    let results;
-    if (config.mode === 'live') {
-      const ran = await runLiveEvalSubmission({
-        ask: primaryAsk!,
-        recheckAsk,
-        recheckModelName,
-        previewPages,
-        fullPages,
-        references,
-        templateQuestions: qs,
-        cachedAnchor: examAnchorCache.get(x.exam),
-        highRes: config.highRes,
-        promptTemplateId: config.promptTemplateId,
-        promptBody: config.promptBody,
-        instructions: config.instructions,
-        useRubric: config.useRubric,
-        solveBeforeGrade: config.solveBeforeGrade,
-        ignoreTemplate: config.ignoreTemplate,
-        recheckMode: config.recheckMode,
-        tools: { py: py!, readPage: async (n: number) => fullBuffers[n - 1] },
-      });
-      if (ran.anchorQuestions) examAnchorCache.set(x.exam, ran.anchorQuestions);
-      results = ran.predictions;
-    } else {
-      if (config.api !== 'openai-completions' && config.api !== 'anthropic-messages') {
-        throw new Error('v1-baseline-v0 only supports openai-completions and anthropic-messages');
-      }
-      results = await runV1(
-        qs,
-        previewPages.map((p) => ({ ...p, mimeType: 'image/jpeg' })),
-        fixture
-          ? async (name) => fixture[x.truth.submission_id]?.[name]?.data
-          : v1Endpoint({ ...model, api: config.api }),
-      );
-    }
-    samples.push({ truth: x.truth, predictions: results, durationMs: Date.now() - start });
+    const ran = await runLiveEvalSubmission({
+      ask: primaryAsk,
+      recheckAsk,
+      recheckModelName,
+      previewPages,
+      fullPages,
+      references,
+      templateQuestions: qs,
+      cachedAnchor: examAnchorCache.get(x.exam),
+      highRes: config.highRes,
+      promptTemplateId: config.promptTemplateId,
+      promptBody: config.promptBody,
+      instructions: config.instructions,
+      useRubric: config.useRubric,
+      solveBeforeGrade: config.solveBeforeGrade,
+      ignoreTemplate: config.ignoreTemplate,
+      recheckMode: config.recheckMode,
+      tools: { py: py!, readPage: async (n: number) => fullBuffers[n - 1] },
+    });
+    if (ran.anchorQuestions) examAnchorCache.set(x.exam, ran.anchorQuestions);
+    samples.push({ truth: x.truth, predictions: ran.predictions, durationMs: Date.now() - start });
   }
 }
 const output = join(

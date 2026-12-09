@@ -48,8 +48,8 @@ const mockApi = vi.hoisted(() => ({
   updateMistake: vi.fn(),
   bulkMistakes: vi.fn(),
   indexMistake: vi.fn(),
-  submissionPageUrl: (id: string, page: number) => `/api/v2/submissions/${id}/pages/${page}`,
-  paperPageUrl: (id: string, page: number) => `/api/v2/papers/${id}/pages/${page}`,
+  submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
+  paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -167,7 +167,7 @@ const sampleSubmissionDetail = {
   ],
 };
 
-describe('v3 极简工作台端到端交互测试', () => {
+describe('工作台端到端交互测试', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue(sampleTeacher);
@@ -1002,8 +1002,8 @@ describe('v3 极简工作台端到端交互测试', () => {
     fireEvent.click(await screen.findByRole('button', { name: /确认永久删除（1 道）/ }));
     await waitFor(() => expect(mockApi.bulkMistakes).toHaveBeenCalledWith({ ids: ['m1'], action: 'delete' }));
 
-    // 验证 #9 普通打印不裁剪：未打开练习卷抽屉时无 tiji-printing-worksheet/Portal；错题详情末行及其所有带限高/裁剪类的祖先均带 .print-flow（打印时解除限高与 overflow）
-    expect(document.body.classList.contains('tiji-printing-worksheet')).toBe(false);
+    // 验证 #9 普通打印不裁剪：未打开练习卷抽屉时无 hb-printing-worksheet/Portal；错题详情末行及其所有带限高/裁剪类的祖先均带 .print-flow（打印时解除限高与 overflow）
+    expect(document.body.classList.contains('hb-printing-worksheet')).toBe(false);
     expect(document.body.querySelector('.print-only-worksheet')).toBeNull();
     const detailHeading = await screen.findByRole('heading', { name: '错题一' });
     expect(detailHeading.closest('.no-print')).toBeNull();

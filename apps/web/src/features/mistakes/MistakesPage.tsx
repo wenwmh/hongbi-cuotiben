@@ -1123,10 +1123,10 @@ export function MistakesPage() {
   // 当练习卷预览打开时标记 body 类名，配合 @media print 仅在练习卷打印时隐藏 #root，不影响普通页面打印
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (printOpen) document.body.classList.add('tiji-printing-worksheet');
-    else document.body.classList.remove('tiji-printing-worksheet');
+    if (printOpen) document.body.classList.add('hb-printing-worksheet');
+    else document.body.classList.remove('hb-printing-worksheet');
     return () => {
-      document.body.classList.remove('tiji-printing-worksheet');
+      document.body.classList.remove('hb-printing-worksheet');
     };
   }, [printOpen]);
 

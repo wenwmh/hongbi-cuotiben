@@ -106,7 +106,7 @@ async function studentRequestJson<T>(
 
   let response: Response;
   try {
-    response = await fetch('/api/v2' + path, {
+    response = await fetch('/api' + path, {
       credentials: 'include',
       headers: mergedHeaders,
       ...(effectiveSignal ? { signal: effectiveSignal } : {}),
@@ -246,11 +246,11 @@ export function addMyMistakeCorrection(
 }
 
 export function assignmentAttachmentUrl(assignmentId: string, index: number): string {
-  return `/api/v2/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`;
+  return `/api/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`;
 }
 
 export function myAssignmentFileUrl(assignmentId: string, index: number): string {
-  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/files/${index}`;
+  return `/api/student/assignments/${encodeURIComponent(assignmentId)}/files/${index}`;
 }
 
 export function myAssignmentPageUrl(
@@ -258,15 +258,15 @@ export function myAssignmentPageUrl(
   page: number,
   resolution: 'preview' | 'full' = 'preview',
 ): string {
-  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/pages/${page}?resolution=${resolution}`;
+  return `/api/student/assignments/${encodeURIComponent(assignmentId)}/pages/${page}?resolution=${resolution}`;
 }
 
 export function myAssignmentPdfUrl(assignmentId: string, mode: StudentPdfMode = 'compact'): string {
-  return `/api/v2/student/assignments/${encodeURIComponent(assignmentId)}/export.pdf?mode=${mode}`;
+  return `/api/student/assignments/${encodeURIComponent(assignmentId)}/export.pdf?mode=${mode}`;
 }
 
 export function myCorrectionImageUrl(mistakeId: string, index: number): string {
-  return `/api/v2/student/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
+  return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
 }
 
 export function downloadMyAssignmentPdf(

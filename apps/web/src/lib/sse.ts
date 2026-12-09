@@ -124,10 +124,10 @@ function refreshQuery(queryClient: ReturnType<typeof useQueryClient>, queryKey: 
   }
 }
 
-/** 订阅批次实时事件（/api/v2/batches/:id/events） */
+/** 订阅批次实时事件（/api/batches/:id/events） */
 export function useBatchEvents(batchId: string | undefined) {
   const queryClient = useQueryClient();
-  return useSseChannel(batchId ? `/api/v2/batches/${encodeURIComponent(batchId)}/events` : null, {
+  return useSseChannel(batchId ? `/api/batches/${encodeURIComponent(batchId)}/events` : null, {
     onSnapshot: (raw, wasReconnect) => {
       if (!batchId || !Array.isArray(raw)) return;
       const subs = raw as Submission[];
@@ -222,10 +222,10 @@ export function useBatchEvents(batchId: string | undefined) {
   });
 }
 
-/** 订阅试卷提取实时事件（/api/v2/papers/:id/events） */
+/** 订阅试卷提取实时事件（/api/papers/:id/events） */
 export function usePaperEvents(paperId: string | undefined) {
   const queryClient = useQueryClient();
-  return useSseChannel(paperId ? `/api/v2/papers/${encodeURIComponent(paperId)}/events` : null, {
+  return useSseChannel(paperId ? `/api/papers/${encodeURIComponent(paperId)}/events` : null, {
     onSnapshot: (raw, wasReconnect) => {
       if (!paperId || !raw || typeof raw !== 'object') return;
       const snap = raw as Paper;

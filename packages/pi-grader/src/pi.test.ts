@@ -1307,7 +1307,7 @@ it('PR #3A: provides readonly builtin templates, 3-layer anti-injection prompt a
       role: 'assistant' as const,
       content: [tc],
       api: 'openai-completions' as const,
-      provider: 'tiji',
+      provider: 'hongbi',
       model: 'fixture',
       usage: {
         input: 10,
