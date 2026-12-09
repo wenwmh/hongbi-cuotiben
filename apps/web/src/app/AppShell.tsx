@@ -10,7 +10,6 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   PanelLeftClose,
-  PanelLeftOpen,
   LogOut,
   Search,
   Keyboard,
@@ -20,6 +19,7 @@ import { useBrand } from '@/lib/brand';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn, Badge } from '@/components/ui/primitives';
+import { BrandLockup } from '@/components/BrandLockup';
 import { EASE_EDITORIAL, PageTransition } from '@/components/ui/motion';
 import { IconButton } from '@/components/ui/icon-button';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
@@ -30,8 +30,8 @@ const NAV_ITEMS = [
   { to: '/papers', label: '试卷与题库', icon: FileCode2 },
   { to: '/mistakes', label: '错题本', icon: BookmarkCheck },
   { to: '/classes', label: '班级管理', icon: Users },
-  { to: '/settings', label: '模型与设置', icon: SlidersHorizontal },
-];
+  { to: '/settings', label: '教学偏好', icon: SlidersHorizontal },
+] as const;
 
 const NARROW_DESKTOP_BP = 1280;
 
@@ -120,46 +120,34 @@ export function AppShell() {
         className={cn(
           'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]',
           animateSidebar && 'transition-[width] duration-200 ease-[var(--ease-editorial)]',
-          effectiveCollapsed ? 'w-14' : 'w-[220px]',
+          effectiveCollapsed ? 'w-14' : 'w-[228px]',
         )}
       >
         <div
           className={cn(
             'flex h-14 items-center border-b border-[var(--border-default)]',
-            effectiveCollapsed ? 'justify-center px-1.5' : 'justify-between px-3',
+            effectiveCollapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
           )}
         >
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
-              <IconButton
-                ref={expandSidebarButtonRef}
-                aria-label="展开侧边栏"
-                tooltip="展开侧边栏"
-                size="md"
-                onClick={expandSidebar}
-                className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
-              >
-                {brand.mark}
-              </IconButton>
-            ) : (
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs">
-                {brand.mark}
-              </div>
-            )}
-            {!effectiveCollapsed && (
-              <div className="min-w-0">
-                <p
-                  title={brand.name}
-                  className="truncate font-display text-[15px] font-semibold leading-tight tracking-tight text-[var(--ink-primary)]"
-                >
-                  {brand.name}
-                </p>
-                <p title={brand.slogan} className="truncate text-[11px] text-[var(--ink-muted)]">
-                  {brand.slogan}
-                </p>
-              </div>
-            )}
-          </div>
+          {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
+            <IconButton
+              ref={expandSidebarButtonRef}
+              aria-label="展开侧边栏"
+              tooltip="展开侧边栏"
+              size="md"
+              onClick={expandSidebar}
+              className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
+            >
+              {brand.mark}
+            </IconButton>
+          ) : (
+            <BrandLockup
+              roleLabel="教师端"
+              size="sm"
+              collapsed={effectiveCollapsed}
+              className="min-w-0 flex-1"
+            />
+          )}
           {!effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport && (
             <IconButton
               ref={collapseSidebarButtonRef}
@@ -184,8 +172,8 @@ export function AppShell() {
                   cn(
                     'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
                     isActive
-                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
+                      ? 'bg-[var(--bg-surface)] text-[var(--brand-ink)] shadow-2xs ring-1 ring-[var(--border-default)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-slate-900/[0.04] hover:text-[var(--ink-primary)]',
                     effectiveCollapsed && 'justify-center px-0',
                   )
                 }
@@ -200,47 +188,37 @@ export function AppShell() {
                         aria-hidden="true"
                       />
                     )}
-                    <Icon className="h-[18px] w-[18px] shrink-0" />
+                    <Icon
+                      className={cn(
+                        'h-[18px] w-[18px] shrink-0',
+                        isActive ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)]',
+                      )}
+                    />
                     {!effectiveCollapsed && <span className="truncate">{item.label}</span>}
                   </>
                 )}
               </NavLink>
             );
           })}
-
-          {user?.role === 'admin' && (
-            <NavLink
-              to="/admin/users"
-              title={effectiveCollapsed ? '用户管理' : undefined}
-              className={({ isActive }) =>
-                cn(
-                  'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
-                  isActive
-                    ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-2xs ring-1 ring-[var(--border-default)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-black/[0.04] hover:text-[var(--ink-primary)]',
-                  effectiveCollapsed && 'justify-center px-0',
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <motion.span
-                      layoutId={reducedMotion ? undefined : 'nav-active-rail'}
-                      transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
-                      className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r bg-[var(--brand)]"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <ShieldCheck className="h-[18px] w-[18px] shrink-0" />
-                  {!effectiveCollapsed && <span className="truncate">用户管理</span>}
-                </>
-              )}
-            </NavLink>
-          )}
         </nav>
 
         <div className="space-y-1.5 border-t border-[var(--border-default)] p-2.5">
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => navigate('/admin/overview')}
+              title="返回管理后台"
+              aria-label="返回管理后台"
+              className={cn(
+                'flex min-h-8 w-full items-center gap-2 rounded-md border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand)]/12 cursor-pointer',
+                effectiveCollapsed && 'justify-center px-0',
+              )}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+              {!effectiveCollapsed && <span className="truncate">返回管理后台</span>}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
@@ -274,25 +252,29 @@ export function AppShell() {
           )}
 
           {!effectiveCollapsed && user && (
-            <div className="flex items-center justify-between gap-2 px-1 pt-1">
+            <div className="flex items-center justify-between gap-1.5 px-1 pt-1">
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-[var(--ink-primary)]">{user.username}</p>
-                <p className="text-[11px] text-[var(--ink-muted)]">
-                  {user.role === 'admin' ? '系统管理员' : '教师端'}
-                </p>
+                {user.role === 'admin' ? (
+                  <p className="truncate text-[11px] font-medium text-[var(--brand-ink)]">
+                    管理员（教学视角）
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[var(--ink-muted)]">教师工作台</p>
+                )}
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   aria-label="快捷键速查"
                   onClick={() => setShortcutsHelpOpen(true)}
                   title="快捷键速查 (?)"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <Keyboard className="h-3.5 w-3.5" />
                 </button>
-                <Badge tone={user.role === 'admin' ? 'info' : 'neutral'}>
-                  {user.role === 'admin' ? 'Admin' : '教师'}
+                <Badge tone="brand">
+                  {user.role === 'admin' ? '管理员' : '教师'}
                 </Badge>
               </div>
             </div>
@@ -303,7 +285,7 @@ export function AppShell() {
             onClick={() => logoutMutation.mutate()}
             title="退出登录"
             className={cn(
-              'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-black/5 hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
+              'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >

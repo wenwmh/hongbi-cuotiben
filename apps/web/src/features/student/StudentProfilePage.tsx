@@ -152,7 +152,7 @@ export function StudentProfilePage() {
 
   return (
     <div className="space-y-4">
-      <div className="sr-only md:not-sr-only">
+      <div>
         <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
           我的班级与账号
         </h1>
@@ -162,7 +162,7 @@ export function StudentProfilePage() {
       </div>
 
       {/* 个人信息卡 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand-tint)] text-[var(--brand)] border border-[var(--brand-border)]">
@@ -197,7 +197,7 @@ export function StudentProfilePage() {
       </Card>
 
       {/* 我的班级 + 6 位班级码进班卡 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-[var(--brand)]" />
@@ -293,7 +293,7 @@ export function StudentProfilePage() {
       </Card>
 
       {/* 修改登录密码卡 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-[var(--brand)]" />
           <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">

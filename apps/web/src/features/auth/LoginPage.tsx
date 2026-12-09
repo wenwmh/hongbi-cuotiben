@@ -11,7 +11,8 @@ import {
   Sparkles,
   User as UserIcon,
 } from 'lucide-react';
-import { api, ApiError, clearUndoTokens, safeRedirectTarget } from '@/lib/api';
+import { api, ApiError, clearUndoTokens } from '@/lib/api';
+import { resolvePostAuthPath } from '@/lib/authRouting';
 import { useBrand } from '@/lib/brand';
 import { studentApi } from '@/lib/studentApi';
 import { resetQueryClientForSession } from '@/lib/sessionChanges';
@@ -28,15 +29,6 @@ const CLASS_CODE_RE = /^\d{6}$/;
 
 function parseClassCode(raw: string | null): string {
   return (raw ?? '').replace(/\D/g, '').slice(0, 6);
-}
-
-function resolvePostAuthPath(role: 'admin' | 'teacher' | 'student', rawNext: string | null): string {
-  if (role === 'student') {
-    const candidate = safeRedirectTarget(rawNext, '/student/assignments');
-    return /^\/student(?:\/|$)/.test(candidate) ? candidate : '/student/assignments';
-  }
-  const candidate = safeRedirectTarget(rawNext, '/batches');
-  return /^\/student(?:\/|$)/.test(candidate) ? '/batches' : candidate;
 }
 
 export function LoginPage() {

@@ -65,7 +65,7 @@ export function StudentAssignmentsPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="sr-only md:not-sr-only">
+        <div>
           <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
             我的作业
           </h1>
@@ -207,12 +207,18 @@ export function StudentAssignmentsPage() {
             const stateMeta = STUDENT_ASSIGNMENT_STATE_META[item.state];
             const dueMeta = formatDueBadge(item.dueAt, item.state);
             const isReturned = item.state === 'returned';
+            const isTodo = item.state === 'not_submitted';
 
             return (
               <Link
                 key={item.id}
                 to={`/student/assignments/${item.id}`}
-                className="group block rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--border-strong)] hover:shadow-xs active:scale-[0.99] sm:p-5"
+                className={cn(
+                  'group block rounded-[10px] border bg-[var(--bg-surface)] p-4 transition-[border-color,box-shadow,transform] duration-150 hover:shadow-xs active:scale-[0.99] sm:p-5',
+                  isTodo
+                    ? 'border-[var(--brand-border)] hover:border-[var(--brand)]/70'
+                    : 'border-[var(--border-default)] hover:border-[var(--border-strong)]',
+                )}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-2">
@@ -269,17 +275,24 @@ export function StudentAssignmentsPage() {
 
                   {isReturned ? (
                     <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
-                      <div className="flex flex-col items-center rounded-xl border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-1.5 text-center">
-                        <span className="font-mono-data text-lg font-bold leading-tight text-[var(--brand)]">
+                      <div className="flex flex-col items-center rounded-[10px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-1.5 text-center">
+                        <span className="font-mono-data text-lg font-bold leading-tight text-[var(--verdict-wrong)]">
                           {formatScore(item.totalScore)}
                         </span>
                         {item.maxScore !== null && (
-                          <span className="font-mono-data text-[10px] text-[var(--brand)]/75">
+                          <span className="font-mono-data text-[10px] text-[var(--verdict-wrong)]/80">
                             / {formatScore(item.maxScore)}
                           </span>
                         )}
                       </div>
                       <ChevronRight className="mt-2 h-4 w-4 text-[var(--ink-muted)] transition-transform group-hover:translate-x-0.5" />
+                    </div>
+                  ) : isTodo && item.status === 'open' ? (
+                    <div className="flex shrink-0 items-center gap-1.5 self-center">
+                      <span className="hidden rounded-md bg-[var(--brand-tint)] px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)] sm:inline-flex">
+                        去提交
+                      </span>
+                      <ChevronRight className="h-5 w-5 text-[var(--brand)] transition-transform group-hover:translate-x-0.5" />
                     </div>
                   ) : (
                     <div className="flex shrink-0 items-center self-center text-[var(--ink-muted)]">

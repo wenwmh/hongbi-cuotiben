@@ -2,8 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
-import type { PromptScope, Provider, User } from '@hongbi/schema';
-import { newUser } from '@hongbi/schema';
+import type { PromptScope, Provider } from '@hongbi/schema';
 import {
   ArrowRight,
   BookOpenText,
@@ -23,17 +22,23 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
-  UserPlus,
   Zap,
 } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
+import {
+  API_PROTOCOL_LABELS,
+  EMPTY_PROVIDER,
+  PROVIDER_PRESETS,
+  THINKING_LABELS,
+  type ProviderFormState,
+} from '@/lib/providerPresets';
 import {
   buildPromptSelectOptions,
   resolveEffectiveDefaultPromptId,
   type PromptLoadState,
 } from '@/lib/prompts';
-import { formatDateTime, formatUsd } from '@/lib/format';
 import { parseEnumParam, patchSearchParams } from '@/lib/urlState';
 import {
   Badge,
@@ -55,120 +60,6 @@ import { TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
-
-interface ProviderPreset {
-  id: string;
-  label: string;
-  api: Provider['api'];
-  baseUrl: string;
-  modelHint: string;
-  thinking: Provider['thinking'];
-  embeddingHint?: string;
-}
-
-const PROVIDER_PRESETS: ProviderPreset[] = [
-  {
-    id: 'deepseek',
-    label: 'DeepSeek 官方',
-    api: 'openai-completions',
-    baseUrl: 'https://api.deepseek.com',
-    modelHint: 'deepseek-chat',
-    thinking: 'off',
-  },
-  {
-    id: 'qwen',
-    label: '通义千问（百炼）',
-    api: 'openai-completions',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    modelHint: 'qwen-vl-max-latest',
-    thinking: 'off',
-    embeddingHint: 'text-embedding-v3',
-  },
-  {
-    id: 'zhipu',
-    label: '智谱 GLM',
-    api: 'openai-completions',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    modelHint: 'glm-4.5v',
-    thinking: 'off',
-    embeddingHint: 'embedding-3',
-  },
-  {
-    id: 'ark',
-    label: '豆包（火山方舟）',
-    api: 'openai-completions',
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelHint: 'doubao-1-5-vision-pro-32k',
-    thinking: 'off',
-  },
-  {
-    id: 'siliconflow',
-    label: '硅基流动',
-    api: 'openai-completions',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    modelHint: 'Qwen/Qwen2.5-VL-72B-Instruct',
-    thinking: 'off',
-    embeddingHint: 'BAAI/bge-m3',
-  },
-  {
-    id: 'gitee-ai',
-    label: '模力方舟（免费 BGE-M3 向量）',
-    api: 'openai-completions',
-    baseUrl: 'https://ai.gitee.com/v1',
-    modelHint: 'Qwen2.5-VL-72B-Instruct',
-    thinking: 'off',
-    embeddingHint: 'BAAI/bge-m3',
-  },
-  {
-    id: 'kimi',
-    label: 'Kimi（月之暗面）',
-    api: 'openai-completions',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    modelHint: 'kimi-k2.5',
-    thinking: 'off',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI 官方',
-    api: 'openai-responses',
-    baseUrl: 'https://api.openai.com/v1',
-    modelHint: 'gpt-5',
-    thinking: 'medium',
-    embeddingHint: 'text-embedding-3-small',
-  },
-  {
-    id: 'anthropic',
-    label: 'Anthropic Claude',
-    api: 'anthropic-messages',
-    baseUrl: 'https://api.anthropic.com',
-    modelHint: 'claude-sonnet-4-6',
-    thinking: 'medium',
-  },
-  {
-    id: 'google',
-    label: 'Google Gemini',
-    api: 'google-generative-ai',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    modelHint: 'gemini-2.5-pro',
-    thinking: 'medium',
-  },
-  {
-    id: 'ollama',
-    label: '本机 Ollama（仅管理员）',
-    api: 'openai-completions',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    modelHint: 'qwen2.5vl:7b',
-    thinking: 'off',
-    embeddingHint: 'bge-m3',
-  },
-];
-
-const API_PROTOCOL_LABELS: Record<Provider['api'], string> = {
-  'openai-completions': 'OpenAI Chat Completions',
-  'openai-responses': 'OpenAI Responses',
-  'anthropic-messages': 'Anthropic Messages',
-  'google-generative-ai': 'Google Generative AI',
-};
 
 const EMBEDDING_MODE_LABELS: Record<'auto' | 'local' | 'provider' | 'rerank' | 'off', string> = {
   auto: '智能混合检索（推荐，免配置即可用）',
@@ -262,44 +153,7 @@ const GRADING_PRESETS = [
 
 const DESKTOP_SETTINGS_BP = 1024;
 
-type Role = User['role'];
-
-interface ProviderFormState {
-  name: string;
-  api: Provider['api'];
-  baseUrl: string;
-  model: string;
-  thinking: Provider['thinking'];
-  embeddingModel: string;
-  apiKey: string;
-  shared: boolean;
-  inputCost: string;
-  outputCost: string;
-}
-
-const THINKING_LABELS: Record<Provider['thinking'], string> = {
-  off: '关闭（最快）',
-  minimal: '极低（minimal）',
-  low: '低（low）',
-  medium: '中（medium · 推荐）',
-  high: '高（high · 复杂推导）',
-  xhigh: '极高（xhigh · 深度推理）',
-};
-
-const EMPTY_PROVIDER: ProviderFormState = {
-  name: '',
-  api: 'openai-completions',
-  baseUrl: 'https://api.openai.com/v1',
-  model: '',
-  thinking: 'off',
-  embeddingModel: '',
-  apiKey: '',
-  shared: false,
-  inputCost: '0',
-  outputCost: '0',
-};
-
-export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
+export function SettingsPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -329,17 +183,10 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const providersQuery = useQuery({
     queryKey: ['providers'],
     queryFn: api.listProviders,
-    enabled: mode === 'settings',
   });
   const promptTemplatesQuery = useQuery({
     queryKey: ['prompt-templates'],
     queryFn: () => api.listPromptTemplates(),
-    enabled: mode === 'settings',
-  });
-  const usersQuery = useQuery({
-    queryKey: ['admin', 'users'],
-    queryFn: api.listUsers,
-    enabled: mode === 'admin',
   });
 
   const [routingManuallyToggled, setRoutingManuallyToggled] = useState<boolean | null>(null);
@@ -360,28 +207,6 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
   const [deleteProviderError, setDeleteProviderError] = useState<string>();
   const deleteProviderLock = useSubmitLock();
-  const [pendingUserAction, setPendingUserAction] = useState<{
-    id: string;
-    username: string;
-    title: string;
-    description: string;
-    body: { role?: Role; disabled?: boolean };
-  } | null>(null);
-  const [pendingUserActionError, setPendingUserActionError] = useState<string>();
-  const pendingUserActionLock = useSubmitLock();
-
-  const [newUserOpen, setNewUserOpen] = useState(false);
-  const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState<Role>('teacher');
-  const [newUserFieldErrors, setNewUserFieldErrors] = useState<{ username?: string; password?: string }>({});
-  const [newUserFormError, setNewUserFormError] = useState<string>();
-  const newUserLock = useSubmitLock();
-  const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
-  const [resetPasswordText, setResetPasswordText] = useState('');
-  const [resetPasswordFieldError, setResetPasswordFieldError] = useState<string>();
-  const [resetPasswordFormError, setResetPasswordFormError] = useState<string>();
-  const resetPasswordLock = useSubmitLock();
   const [oldPassword, setOldPassword] = useState('');
   const [nextSelfPassword, setNextSelfPassword] = useState('');
   const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
@@ -620,446 +445,8 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const createUserMutation = useMutation({
-    mutationFn: (vars: { username: string; password: string; role: Role }) =>
-      api.createUser(vars),
-    onSuccess: (u) => {
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
-      setNewUserOpen(false);
-      setNewUsername('');
-      setNewPassword('');
-      setNewUserFieldErrors({});
-      setNewUserFormError(undefined);
-      push(`已创建账号「${u.username}」`, 'success');
-    },
-    onError: (err) => setNewUserFormError((err as Error).message),
-    onSettled: () => newUserLock.release(),
-  });
-
-  const patchUserMutation = useMutation({
-    mutationFn: ({
-      id,
-      body,
-    }: {
-      id: string;
-      body: { role?: Role; disabled?: boolean; password?: string };
-      source?: 'resetPassword' | 'confirmAction' | 'inline';
-    }) => api.updateUser(id, body),
-    onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
-      if (vars.source === 'resetPassword') {
-        setResetPasswordUserId(null);
-        setResetPasswordText('');
-        setResetPasswordFieldError(undefined);
-        setResetPasswordFormError(undefined);
-      } else if (vars.source === 'confirmAction') {
-        setPendingUserAction(null);
-        setPendingUserActionError(undefined);
-      }
-      push('账号变更已生效（关联会话已自动吊销）', 'success');
-    },
-    onError: (err, vars) => {
-      const msg = (err as Error).message;
-      if (vars.source === 'resetPassword') setResetPasswordFormError(msg);
-      else if (vars.source === 'confirmAction') setPendingUserActionError(msg);
-      else push(msg, 'error');
-    },
-    onSettled: (_data, _err, vars) => {
-      if (vars.source === 'resetPassword') resetPasswordLock.release();
-      else if (vars.source === 'confirmAction') pendingUserActionLock.release();
-    },
-  });
-
-  if (mode === 'admin') {
-    const users = usersQuery.data ?? [];
-    return (
-      <div className="flex h-full flex-col overflow-hidden">
-        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
-          <div>
-            <h1 className="flex items-center gap-2 font-display text-xl font-semibold">
-              <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
-              用户与权限管理
-            </h1>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              创建教师/学生/管理员账号；修改角色、停用或重置密码时会立即吊销目标账号的在线会话
-            </p>
-          </div>
-          <Button
-            variant="primary"
-            onClick={() => {
-              setNewUserFieldErrors({});
-              setNewUserFormError(undefined);
-              setNewUserOpen(true);
-            }}
-          >
-            <UserPlus className="h-4 w-4" />
-            新建账号
-          </Button>
-        </header>
-
-        <div className="flex-1 overflow-y-auto px-7 py-6">
-          <Card className="overflow-hidden">
-            {usersQuery.isLoading ? (
-              <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
-                <Spinner className="mr-2" />
-                正在加载用户列表…
-              </div>
-            ) : usersQuery.isError ? (
-              <div className="p-8 text-center text-xs text-[var(--verdict-wrong)] space-y-2">
-                <p>加载用户列表失败：{(usersQuery.error as Error).message}</p>
-                <Button size="sm" variant="secondary" onClick={() => void usersQuery.refetch()}>
-                  重试
-                </Button>
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
-                  <tr>
-                    <th className="px-5 py-3">用户名</th>
-                    <th className="px-5 py-3">角色</th>
-                    <th className="px-5 py-3">状态</th>
-                    <th className="px-5 py-3">用量概览</th>
-                    <th className="px-5 py-3">创建时间</th>
-                    <th className="px-5 py-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-default)]">
-                  {users.map((u) => {
-                    const isSelf = u.id === me?.id;
-                    return (
-                      <tr key={u.id}>
-                        <td className="px-5 py-3 font-medium text-[var(--ink-primary)]">
-                          {u.username} {isSelf && <Badge tone="info">当前账号</Badge>}
-                        </td>
-                        <td className="px-5 py-3">
-                          <Select
-                            aria-label={`账号 ${u.username} 角色`}
-                            disabled={isSelf || patchUserMutation.isPending}
-                            value={u.role}
-                            onValueChange={(nextRole) => {
-                              const roleVal = nextRole as Role;
-                              if (roleVal === u.role) return;
-                              if (roleVal === 'admin') {
-                                setPendingUserActionError(undefined);
-                                setPendingUserAction({
-                                  id: u.id,
-                                  username: u.username,
-                                  title: `确认将「${u.username}」提升为系统管理员？`,
-                                  description: '管理员拥有用户管理与内网模型配置权限；变更角色后该账号现有登录会话将立即吊销。',
-                                  body: { role: roleVal },
-                                });
-                              } else {
-                                patchUserMutation.mutate({ id: u.id, body: { role: roleVal }, source: 'inline' });
-                              }
-                            }}
-                            className="h-7 w-28 text-xs"
-                          >
-                            <option value="teacher">教师</option>
-                            <option value="student">学生</option>
-                            <option value="admin">管理员</option>
-                          </Select>
-                        </td>
-                        <td className="px-5 py-3">
-                          <Badge tone={u.disabled ? 'wrong' : 'correct'}>
-                            {u.disabled ? '已停用' : '正常'}
-                          </Badge>
-                        </td>
-                        <td className="px-5 py-3 font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                          {u.stats ? (
-                            <div className="space-y-0.5">
-                              <p>
-                                {u.stats.batches} 批 · {u.stats.submissions} 卷 · {u.stats.mistakes} 错题
-                              </p>
-                              <p className="text-[10px] text-[var(--ink-muted)]">
-                                {u.stats.totalTokens.toLocaleString()} tok
-                                {u.stats.estimatedCostUsd > 0 ? ` · ${formatUsd(u.stats.estimatedCostUsd)}` : ''}
-                              </p>
-                            </div>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="px-5 py-3 font-mono-data text-[var(--ink-muted)]">
-                          {formatDateTime(u.createdAt)}
-                        </td>
-                        <td className="px-5 py-3">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => {
-                                setResetPasswordUserId(u.id);
-                                setResetPasswordText('');
-                                setResetPasswordFieldError(undefined);
-                                setResetPasswordFormError(undefined);
-                              }}
-                            >
-                              <KeyRound className="h-3.5 w-3.5" />
-                              重置密码
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant={u.disabled ? 'secondary' : 'ghost'}
-                              disabled={isSelf || patchUserMutation.isPending}
-                              onClick={() => {
-                                if (!u.disabled) {
-                                  setPendingUserActionError(undefined);
-                                  setPendingUserAction({
-                                    id: u.id,
-                                    username: u.username,
-                                    title: `确认停用账号「${u.username}」？`,
-                                    description: '停用后该账号所有在线登录会话将立即失效，且无法继续登录或运行后台任务。',
-                                    body: { disabled: true },
-                                  });
-                                } else {
-                                  patchUserMutation.mutate({
-                                    id: u.id,
-                                    body: { disabled: false },
-                                    source: 'inline',
-                                  });
-                                }
-                              }}
-                            >
-                              {u.disabled ? '启用' : '停用'}
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </Card>
-        </div>
-
-        <ModalDialog
-          open={newUserOpen}
-          preventClose={createUserMutation.isPending || newUserLock.locked}
-          onOpenChange={(open) => {
-            if (!open && (createUserMutation.isPending || newUserLock.locked)) return;
-            setNewUserOpen(open);
-            if (!open) {
-              setNewUserFieldErrors({});
-              setNewUserFormError(undefined);
-            }
-          }}
-          title="新建系统账号"
-          footer={
-            <DialogActionBar error={newUserFormError}>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={createUserMutation.isPending || newUserLock.locked}
-                onClick={() => {
-                  setNewUserOpen(false);
-                  setNewUserFieldErrors({});
-                  setNewUserFormError(undefined);
-                }}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                form="admin-create-user-form"
-                variant="primary"
-                loading={createUserMutation.isPending || newUserLock.locked}
-              >
-                创建账号
-              </Button>
-            </DialogActionBar>
-          }
-        >
-          <form
-            id="admin-create-user-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (newUserLock.lockedRef.current) return;
-              const normalizedUsername = newUsername.trim().toLowerCase();
-              const errors: { username?: string; password?: string } = {};
-              if (!newUser.shape.username.safeParse(normalizedUsername).success) {
-                errors.username = '用户名需为 3–64 位小写字母、数字或 _ . -';
-              }
-              if (!newUser.shape.password.safeParse(newPassword).success) {
-                errors.password = '初始密码长度须为 12–256 位';
-              }
-              setNewUserFieldErrors(errors);
-              setNewUserFormError(undefined);
-              const firstInvalid = errors.username
-                ? 'admin-new-username'
-                : errors.password
-                  ? 'admin-new-password'
-                  : null;
-              if (firstInvalid) {
-                window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
-                return;
-              }
-              newUserLock.trigger(() => {
-                createUserMutation.mutate({
-                  username: normalizedUsername,
-                  password: newPassword,
-                  role: newRole,
-                });
-              });
-            }}
-            className="space-y-3"
-          >
-            <Field
-              id="admin-new-username"
-              label="用户名（3–64 位小写字母/数字/._-）"
-              required
-              error={newUserFieldErrors.username}
-            >
-              <Input
-                value={newUsername}
-                onChange={(e) => {
-                  setNewUsername(e.target.value);
-                  if (newUserFieldErrors.username) {
-                    setNewUserFieldErrors((prev) => ({ ...prev, username: undefined }));
-                  }
-                }}
-                autoFocus
-              />
-            </Field>
-            <Field
-              id="admin-new-password"
-              label="初始密码（12–256 位）"
-              required
-              error={newUserFieldErrors.password}
-            >
-              <Input
-                type="password"
-                value={newPassword}
-                onChange={(e) => {
-                  setNewPassword(e.target.value);
-                  if (newUserFieldErrors.password) {
-                    setNewUserFieldErrors((prev) => ({ ...prev, password: undefined }));
-                  }
-                }}
-              />
-            </Field>
-            <Field label="账号角色">
-              <Select aria-label="账号角色" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
-                <option value="teacher">教师</option>
-                <option value="student">学生</option>
-                <option value="admin">管理员</option>
-              </Select>
-            </Field>
-          </form>
-        </ModalDialog>
-
-        <ModalDialog
-          open={Boolean(resetPasswordUserId)}
-          preventClose={patchUserMutation.isPending || resetPasswordLock.locked}
-          onOpenChange={(v) => {
-            if (!v && (patchUserMutation.isPending || resetPasswordLock.locked)) return;
-            if (!v) {
-              setResetPasswordUserId(null);
-              setResetPasswordFieldError(undefined);
-              setResetPasswordFormError(undefined);
-            }
-          }}
-          title="重置账号密码"
-          description="重置后该用户所有现有登录会话将立即失效。"
-          footer={
-            <DialogActionBar error={resetPasswordFormError}>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={patchUserMutation.isPending || resetPasswordLock.locked}
-                onClick={() => {
-                  setResetPasswordUserId(null);
-                  setResetPasswordFieldError(undefined);
-                  setResetPasswordFormError(undefined);
-                }}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                form="admin-reset-password-form"
-                variant="primary"
-                loading={patchUserMutation.isPending || resetPasswordLock.locked}
-              >
-                确认重置
-              </Button>
-            </DialogActionBar>
-          }
-        >
-          <form
-            id="admin-reset-password-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!resetPasswordUserId || resetPasswordLock.lockedRef.current) return;
-              if (!newUser.shape.password.safeParse(resetPasswordText).success) {
-                setResetPasswordFieldError('新密码长度必须为 12–256 位');
-                setResetPasswordFormError(undefined);
-                window.setTimeout(() => document.getElementById('admin-reset-password-input')?.focus(), 0);
-                return;
-              }
-              setResetPasswordFieldError(undefined);
-              setResetPasswordFormError(undefined);
-              resetPasswordLock.trigger(() => {
-                patchUserMutation.mutate({
-                  id: resetPasswordUserId,
-                  body: { password: resetPasswordText },
-                  source: 'resetPassword',
-                });
-              });
-            }}
-            className="space-y-3"
-          >
-            <Field
-              id="admin-reset-password-input"
-              label="新密码（12–256 位）"
-              required
-              error={resetPasswordFieldError}
-            >
-              <Input
-                type="password"
-                value={resetPasswordText}
-                onChange={(e) => {
-                  setResetPasswordText(e.target.value);
-                  if (resetPasswordFieldError) setResetPasswordFieldError(undefined);
-                }}
-                placeholder="请输入新密码（12–256 位）"
-                autoFocus
-              />
-            </Field>
-          </form>
-        </ModalDialog>
-
-        <ConfirmDialog
-          open={Boolean(pendingUserAction)}
-          onOpenChange={(v) => {
-            if (!v && (patchUserMutation.isPending || pendingUserActionLock.locked)) return;
-            if (!v) {
-              setPendingUserAction(null);
-              setPendingUserActionError(undefined);
-            }
-          }}
-          title={pendingUserAction?.title ?? ''}
-          description={pendingUserAction?.description}
-          confirmLabel="确认变更"
-          loading={patchUserMutation.isPending || pendingUserActionLock.locked}
-          error={pendingUserActionError}
-          onConfirm={() => {
-            if (!pendingUserAction) return;
-            setPendingUserActionError(undefined);
-            pendingUserActionLock.trigger(() => {
-              patchUserMutation.mutate({
-                id: pendingUserAction.id,
-                body: pendingUserAction.body,
-                source: 'confirmAction',
-              });
-            });
-          }}
-        />
-      </div>
-    );
-  }
-
   const providers = providersQuery.data ?? [];
+  const hasSchoolSharedEngine = providers.some((p) => p.shared && me && p.ownerId !== me.id);
   const isSingleProvider = providers.length === 1;
 
   const renderProviderBadges = (p: Provider, isDefault: boolean, isMine: boolean) => (
@@ -1296,9 +683,9 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
       <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-4 lg:px-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">模型与设置</h1>
+            <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">教学偏好</h1>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              管理 AI 引擎、批改偏好、Prompt 口径模板与账户安全
+              面向日常教学的 AI 引擎选用、批改风格、口径模板与账号安全
             </p>
           </div>
           {!isDesktopLayout && (
@@ -1384,6 +771,23 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
               {/* 分区 A：AI 引擎 */}
               {activeSection === 'models' && (
                 <>
+                  {hasSchoolSharedEngine && (
+                    <div
+                      data-slot="school-shared-engine-banner"
+                      className="flex items-start gap-3 rounded-[10px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-3 text-xs text-[var(--brand-ink)]"
+                    >
+                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-[var(--brand-ink)]">
+                          已启用全校共享 AI 引擎 · 老师开箱即用
+                        </p>
+                        <p className="leading-relaxed text-[var(--brand-ink)]/85">
+                          管理员已为全校配置好可用的批改模型，您无需申请或填写密钥即可直接阅卷与提取试卷；也可以在下方按教学场景切换默认模型或按需接入个人引擎。
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   <section className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
@@ -2130,7 +1534,7 @@ export function SettingsPage({ mode }: { mode: 'settings' | 'admin' }) {
             </Field>
           </div>
 
-          <Field id="provider-base-url" label="Base URL" required error={providerFieldErrors.baseUrl}>
+          <Field id="provider-base-url" label="服务地址（Base URL）" required error={providerFieldErrors.baseUrl}>
             <Input
               value={form.baseUrl}
               onChange={(e) => {

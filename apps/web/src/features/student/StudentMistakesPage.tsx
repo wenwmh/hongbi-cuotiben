@@ -124,7 +124,7 @@ export function StudentMistakesPage() {
 
   return (
     <div className="space-y-4">
-      <div className={cn('sr-only md:not-sr-only', mobileDetailOpen && 'hidden lg:block')}>
+      <div className={cn(mobileDetailOpen && 'hidden lg:block')}>
         <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
           个人错题本
         </h1>
@@ -233,7 +233,7 @@ export function StudentMistakesPage() {
                   type="button"
                   onClick={() => openMistake(m.id)}
                   className={cn(
-                    'w-full rounded-2xl border bg-[var(--bg-surface)] p-4 text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
+                    'w-full rounded-[10px] border bg-[var(--bg-surface)] p-4 text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
                     isSelected
                       ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25'
                       : 'border-[var(--border-default)] hover:border-[var(--border-strong)]',
@@ -245,7 +245,7 @@ export function StudentMistakesPage() {
                         {m.corrected ? (
                           <Badge tone="correct">已订正 {m.correctionCount} 次</Badge>
                         ) : (
-                          <Badge tone="brand">待订正</Badge>
+                          <Badge tone="wrong">待订正</Badge>
                         )}
                         {m.mastered && <Badge tone="info">已掌握</Badge>}
                         {m.favorite && (
@@ -463,7 +463,7 @@ function MistakeDetailPanel({
       </div>
 
       {/* 错题主体卡片 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
             {mistake.source && (
@@ -555,7 +555,7 @@ function MistakeDetailPanel({
       </Card>
 
       {/* 拍照 + 文字订正表单 */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <form onSubmit={handleSubmitCorrection} className="space-y-3.5">
           <div>
             <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
@@ -699,7 +699,7 @@ function MistakeDetailPanel({
       </Card>
 
       {/* 订正历程时间轴（倒序：最新在前） */}
-      <Card className="rounded-2xl p-4 sm:p-5">
+      <Card className="p-4 sm:p-5">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
             订正历程
