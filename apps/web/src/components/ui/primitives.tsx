@@ -28,7 +28,7 @@ export function Spinner({ className }: { className?: string }) {
 }
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none active:scale-[0.98]',
+  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-[background-color,border-color,color,transform,scale,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:pointer-events-none disabled:active:scale-100 cursor-pointer select-none active:scale-[0.98]',
   {
     variants: {
       variant: {
@@ -36,7 +36,7 @@ export const buttonVariants = cva(
         brand: 'bg-[var(--brand)] text-white hover:bg-[var(--brand-hover)] shadow-2xs',
         secondary:
           'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]',
-        ghost: 'text-[var(--ink-secondary)] hover:bg-black/[0.045] hover:text-[var(--ink-primary)]',
+        ghost: 'text-[var(--ink-secondary)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)]',
         danger:
           'border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white',
       },
@@ -94,7 +94,7 @@ const badgeVariants = cva(
         review:
           'bg-[var(--verdict-review-tint)] text-[var(--verdict-review)] border-[var(--verdict-review-border)]',
         info: 'bg-[var(--verdict-info-tint)] text-[var(--verdict-info)] border-[var(--verdict-info-border)]',
-        brand: 'bg-[var(--brand-tint)] text-[var(--brand)] border-[var(--brand-border)]',
+        brand: 'bg-[var(--brand-tint)] text-[var(--brand-ink)] border-[var(--brand-border)]',
       },
     },
     defaultVariants: {
@@ -137,7 +137,7 @@ export function Card({ className, children, ...props }: React.HTMLAttributes<HTM
 }
 
 const fieldBase =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
+  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
 
 interface FieldCtxValue {
   controlId: string;

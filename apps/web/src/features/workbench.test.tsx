@@ -840,10 +840,10 @@ describe('v3 极简工作台端到端交互测试', () => {
     // 3. 设置页：主流服务商一键预设 & 个人自主改密
     mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
     renderAt('/settings');
-    expect(await screen.findByRole('heading', { name: 'AI 模型接口' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /新增 AI 接口/ }));
+    expect(await screen.findByRole('heading', { name: 'AI 引擎' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /接入 AI 引擎/ }));
     const providerDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(providerDialog).getByRole('button', { name: '新增接口' }));
+    fireEvent.click(within(providerDialog).getByRole('button', { name: '接入引擎' }));
     expect(await within(providerDialog).findByText('请填写主模型 ID')).toBeInTheDocument();
     fireEvent.click(await within(providerDialog).findByRole('button', { name: 'DeepSeek 官方' }));
     expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
@@ -852,7 +852,7 @@ describe('v3 极简工作台端到端交互测试', () => {
     expect(document.getElementById('provider-model')).not.toHaveAttribute('aria-invalid', 'true');
     expect(within(providerDialog).queryByText('请填写主模型 ID')).toBeNull();
     expect(document.getElementById('provider-api-key')).toHaveAttribute('aria-invalid', 'true');
-    expect(within(providerDialog).getByText('新建接口时 API Key 为必填项')).toBeInTheDocument();
+    expect(within(providerDialog).getByText('新增引擎时 API Key 为必填项')).toBeInTheDocument();
   });
 
   it('双栏工作台防误操作：筛选后绝不隔题合并也不改判隐藏题、regrading 未完不显示已核清、同 callId 不重复计 Token', async () => {

@@ -885,7 +885,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(within(dialogReopened).getByText(/2400px 高清原图直批 · 每窗 4 页/)).toBeInTheDocument();
     fireEvent.change(instructionsInput2, { target: { value: '修改后的口径' } });
     fireEvent.change(titleInput, { target: { value: '更正卷名' } });
-    await selectRadixOption(within(dialogReopened).getByRole('combobox', { name: '使用模型接口' }), /备用模型/);
+    await selectRadixOption(within(dialogReopened).getByRole('combobox', { name: '批改模型' }), /备用模型/);
 
     // 第 2 次提交（重试）：先 updateBatch 再 createSubmission，不重复 createBatch
     fireEvent.click(within(dialogReopened).getByRole('button', { name: /立即整卷批改/ }));

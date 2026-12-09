@@ -365,8 +365,8 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
   it('SettingsPage 提供「模力方舟（免费 BGE-M3 向量）」预设，并在检索设置页展示内置本地语义模型说明', async () => {
     renderRouterAt('/settings?section=models');
 
-    // 打开新增接口弹窗并点击「模力方舟（免费 BGE-M3 向量）」预设
-    fireEvent.click(await screen.findByRole('button', { name: '新增 AI 接口' }));
+    // 打开接入引擎弹窗并点击「模力方舟（免费 BGE-M3 向量）」预设
+    fireEvent.click(await screen.findByRole('button', { name: '接入 AI 引擎' }));
     const presetBtn = await screen.findByRole('button', { name: '模力方舟（免费 BGE-M3 向量）' });
     fireEvent.click(presetBtn);
 

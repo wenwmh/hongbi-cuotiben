@@ -655,7 +655,7 @@ export function BatchesPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
             <div className="flex min-w-0 items-center gap-2.5">
               <Sparkles className="h-4 w-4 shrink-0" />
-              <span>尚未配置 AI 模型接口。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
+              <span>尚未配置 AI 引擎。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
@@ -694,14 +694,14 @@ export function BatchesPage() {
           }}
           className={`flex flex-col gap-3 rounded-xl border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
             quickDragOver
-              ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
+              ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--verdict-wrong-tint)] text-[var(--brand)] transition-transform duration-150 ${
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-tint)] text-[var(--brand)] transition-transform duration-150 ${
                   quickDragOver ? '-translate-y-0.5' : ''
                 }`}
               >
@@ -1127,9 +1127,9 @@ export function BatchesPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="AI 模型接口（可选）">
-              <Select aria-label="AI 模型接口" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-                <option value="">沿用我的默认模型接口</option>
+            <Field label="批改模型（可选）">
+              <Select aria-label="批改模型" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+                <option value="">沿用默认批改模型</option>
                 {usableProviders.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}（{p.model}）
@@ -1367,9 +1367,9 @@ export function BatchesPage() {
                 placeholder="例如：八年级数学期中卷"
               />
             </div>
-            <Field label="使用模型接口">
+            <Field label="批改模型">
               <Select
-                aria-label="使用模型接口"
+                aria-label="批改模型"
                 value={quickProviderId}
                 disabled={quickGradeMutation.isPending}
                 onChange={(e) => setQuickProviderId(e.target.value)}

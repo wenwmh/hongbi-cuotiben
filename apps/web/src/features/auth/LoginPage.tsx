@@ -18,6 +18,7 @@ import { resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, Input } from '@/components/ui/primitives';
+import { BrandLockup } from '@/components/BrandLockup';
 import { useToast } from '@/app/providers';
 
 type AuthMode = 'login' | 'register';
@@ -166,35 +167,22 @@ export function LoginPage() {
   return (
     <div className="flex min-h-screen w-full flex-col justify-center bg-[var(--bg-canvas)] px-4 py-6 sm:px-6 md:items-center md:py-12">
       {/* 手机竖屏顶部统一品牌标头 */}
-      <div className="mx-auto mb-5 flex w-full max-w-[440px] items-center gap-3 md:hidden">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--brand)] font-display text-lg font-bold text-white shadow-xs">
-          {brand.mark}
-        </div>
-        <div className="min-w-0">
-          <p className="truncate font-display text-lg font-bold tracking-tight text-[var(--ink-primary)]">
-            {brand.name}
-          </p>
-          <p className="truncate text-xs text-[var(--ink-secondary)]">{brand.slogan}</p>
-        </div>
-      </div>
+      <BrandLockup
+        size="md"
+        showSlogan
+        className="mx-auto mb-5 w-full max-w-[440px] md:hidden"
+      />
 
       <div className="mx-auto grid w-full max-w-[440px] grid-cols-1 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-sm md:min-h-[560px] md:max-w-[920px] md:grid-cols-[1.05fr_1fr]">
-        {/* 桌面端左侧纸墨品牌理念栏 */}
+        {/* 桌面端左侧青瓷研墨品牌理念栏 */}
         <div className="hidden flex-col justify-between border-r border-[var(--border-default)] bg-[var(--bg-sidebar)] p-9 md:flex">
           <div>
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--brand)] font-display text-lg font-bold text-white shadow-xs">
-                {brand.mark}
-              </div>
-              <div className="min-w-0">
-                <h1 className="truncate font-display text-xl font-bold tracking-tight text-[var(--ink-primary)]">
-                  {brand.name}
-                </h1>
-                <p className="truncate text-xs text-[var(--ink-secondary)]">{brand.subtitle}</p>
-              </div>
-            </div>
+            <BrandLockup size="lg" />
+            {brand.subtitle && (
+              <p className="mt-2.5 text-xs font-medium text-[var(--ink-secondary)]">{brand.subtitle}</p>
+            )}
 
-            <p className="mt-9 font-display text-[24px] font-semibold leading-snug text-[var(--ink-primary)]">
+            <p className="mt-8 font-display text-[24px] font-semibold leading-snug text-[var(--ink-primary)]">
               {brand.slogan}
             </p>
             <p className="mt-3 text-sm leading-relaxed text-[var(--ink-secondary)]">
@@ -204,15 +192,15 @@ export function LoginPage() {
 
           <ul className="mt-8 space-y-2.5 text-xs text-[var(--ink-secondary)]">
             <li className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               整卷直批与可核验采分点，一键导出清晰红笔批注 PDF
             </li>
             <li className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               试卷结构化 LaTeX 提取与语义检索，沉淀可复用电子题库
             </li>
             <li className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               自动归集个人错题本，支持文字与拍照订正留痕复盘
             </li>
           </ul>

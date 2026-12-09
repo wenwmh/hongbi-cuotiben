@@ -1,46 +1,49 @@
 :root {
-  /* 纸墨编辑室（Editorial Grading Desk） */
-  --bg-canvas: #F6F5F1;
-  --bg-sidebar: #EFECE6;
+  /* 青瓷研墨 · 学术工坊（Porcelain Blue & Academic Ink） */
+  --bg-canvas: #F5F7FA;
+  --bg-sidebar: #EDF1F7;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F9F8F5;
-  --bg-stage: #23252A;
+  --bg-subtle: #F8FAFD;
+  --bg-stage: #1E293B;
 
-  --border-default: #E4E1D9;
-  --border-strong: #CFCBC0;
+  --border-default: #DCE3EE;
+  --border-strong: #C2CEE0;
 
-  --ink-primary: #18181B;
-  --ink-secondary: #52525B;
-  --ink-muted: #71717A;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+  --ink-muted: #516075;
 
-  --brand: #C83E2B;
-  --brand-hover: #AD3221;
-  --brand-accent: #C83E2B;
-  --brand-tint: #FDF2F0;
-  --brand-border: #F3C4BC;
+  /* 钴青蓝主品牌色（与错题朱红彻底解耦） */
+  --brand: #1D4ED8;
+  --brand-hover: #1E40AF;
+  --brand-accent: #1D4ED8;
+  --brand-tint: #EFF5FF;
+  --brand-ink: #1E3A8A;
+  --brand-border: #BFDBFE;
 
-  --action-primary: #18181B;
-  --action-primary-hover: #27272A;
+  --action-primary: #1D4ED8;
+  --action-primary-hover: #1E40AF;
 
-  --verdict-correct: #1D7A4D;
-  --verdict-correct-tint: #ECF7F1;
-  --verdict-correct-bg: #ECF7F1;
-  --verdict-correct-border: #B8E0CB;
+  /* 批改语义色（朱红仅用于错题批改标记、得分印章与危险操作） */
+  --verdict-correct: #15803D;
+  --verdict-correct-tint: #ECFDF3;
+  --verdict-correct-bg: #ECFDF3;
+  --verdict-correct-border: #BBF7D0;
 
   --verdict-wrong: #C83E2B;
-  --verdict-wrong-tint: #FDF2F0;
-  --verdict-wrong-bg: #FDF2F0;
-  --verdict-wrong-border: #F3C4BC;
+  --verdict-wrong-tint: #FEF2F2;
+  --verdict-wrong-bg: #FEF2F2;
+  --verdict-wrong-border: #FECACA;
 
-  --verdict-review: #B4690E;
+  --verdict-review: #B45309;
   --verdict-review-tint: #FEF7E8;
   --verdict-review-bg: #FEF7E8;
-  --verdict-review-border: #F2D49B;
+  --verdict-review-border: #FDE68A;
 
-  --verdict-info: #2459A8;
-  --verdict-info-tint: #EFF5FD;
-  --verdict-info-bg: #EFF5FD;
-  --verdict-info-border: #C3D7F5;
+  --verdict-info: #1D4ED8;
+  --verdict-info-tint: #EFF5FF;
+  --verdict-info-bg: #EFF5FF;
+  --verdict-info-border: #BFDBFE;
 
   --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-display: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -51,7 +54,7 @@
   --duration-normal: 180ms;
   --duration-slow: 220ms;
 
-  --shadow-popover: 0 10px 28px -8px rgba(24, 24, 27, 0.14), 0 2px 8px -2px rgba(24, 24, 27, 0.06);
-  --shadow-dialog: 0 24px 64px -20px rgba(24, 24, 27, 0.28), 0 8px 24px -12px rgba(24, 24, 27, 0.12);
-  --shadow-sheet: -18px 0 48px -24px rgba(24, 24, 27, 0.32);
+  --shadow-popover: 0 10px 28px -8px rgba(15, 23, 42, 0.14), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+  --shadow-dialog: 0 24px 64px -20px rgba(15, 23, 42, 0.28), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  --shadow-sheet: -18px 0 48px -24px rgba(15, 23, 42, 0.32);
 }

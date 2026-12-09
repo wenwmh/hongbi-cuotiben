@@ -500,7 +500,7 @@ export function PapersPage() {
 
             {searchResults === null ? (
               <p className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                输入题目文本、公式片段或知识点并点击「检索题库」开始查重与相似题搜索（智能语义默认使用本地免配置向量 + 中文模糊检索；无需单独配置 Embedding 接口）。
+                输入题目文本、公式片段或知识点并点击「检索题库」开始查重与相似题搜索（智能语义默认使用本地免配置向量 + 中文模糊检索；无需单独配置外接向量引擎）。
               </p>
             ) : searchResults.length === 0 ? (
               <p className="py-12 text-center text-xs text-[var(--ink-muted)]">未检索到匹配的题目。</p>
