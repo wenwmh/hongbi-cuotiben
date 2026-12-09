@@ -11,6 +11,7 @@ import type {
   BatchDetail,
   BatchPatch,
   BatchSummary,
+  BrandConfig,
   CalibrateQuestionInput,
   CalibrationExample,
   ClassRoom,
@@ -355,6 +356,7 @@ export function clearUndoTokens(): void {
 
 export const api = {
   health: () => requestJson<{ ok: boolean }>('/health', { skipUnauthorizedRedirect: true, ignoreSessionEpoch: true }),
+  brand: () => requestJson<BrandConfig>('/brand', { skipUnauthorizedRedirect: true, ignoreSessionEpoch: true }),
 
   // Auth & Profile
   me: () => requestJson<User>('/me', { skipUnauthorizedRedirect: true }),

@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { naturalQuestionCompare, normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
+import {
+  LOCAL_EMBEDDING_SPACE,
+  localTextEmbedding1536,
+  naturalQuestionCompare,
+  normalizeLatexForSearch,
+  pageKey,
+} from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
@@ -56,6 +62,20 @@ export async function cleanupRetiredMistakeCorrectionKeys(
   }
 }
 
+async function shouldAutoLocalEmbed(db: Repositories, ownerId: string): Promise<boolean> {
+  const owner = await db.get('users', ownerId);
+  const mode = owner?.prefs.embeddingMode ?? 'auto';
+  if (mode === 'off' || mode === 'provider') return false;
+  if (mode === 'local') return true;
+  const providers = (await db.list('providers')).filter(
+    (p) => p.ownerId === ownerId || p.shared || owner?.role === 'admin',
+  );
+  const preferredId = owner?.prefs.embeddingProviderId ?? owner?.prefs.providerId;
+  const preferred = preferredId ? providers.find((p) => p.id === preferredId) : undefined;
+  const candidate = preferred ?? providers.find((p) => Boolean(p.embeddingModel)) ?? providers[0];
+  return !candidate?.embeddingModel;
+}
+
 export async function syncMistake(
   db: Repositories,
   ownerId: string,
@@ -63,6 +83,7 @@ export async function syncMistake(
   question?: PaperQuestion,
   retiredFigureKeys?: string[],
   retiredCorrectionKeys?: string[],
+  autoLocalEmbed?: boolean,
 ) {
   const found = (await db.list('mistakes', { ownerId, questionResultId: result.id }))[0];
   const previous = found && (await db.lock('mistakes', found.id));
@@ -86,6 +107,20 @@ export async function syncMistake(
     original?.analysisLatex || previous?.analysisLatex || result.comment;
   const figureSvg = original ? original.figureSvg : (previous?.figureSvg ?? null);
   const normalizedText = normalizeLatexForSearch(stem, original?.knowledgePoints);
+  const textUnchanged = previous?.normalizedText === normalizedText;
+  const useLocal = !textUnchanged
+    ? (autoLocalEmbed ?? (await shouldAutoLocalEmbed(db, ownerId)))
+    : false;
+  const embedding = textUnchanged
+    ? previous.embedding
+    : useLocal
+      ? localTextEmbedding1536(normalizedText || stem)
+      : null;
+  const embeddingSpace = textUnchanged
+    ? previous.embeddingSpace
+    : useLocal
+      ? LOCAL_EMBEDDING_SPACE
+      : '';
   return db.put('mistakes', {
     ...previous,
     id: previous?.id ?? randomUUID(),
@@ -98,8 +133,8 @@ export async function syncMistake(
     analysisLatex,
     figureSvg,
     normalizedText,
-    embedding: previous?.normalizedText === normalizedText ? previous.embedding : null,
-    embeddingSpace: previous?.normalizedText === normalizedText ? previous.embeddingSpace : '',
+    embedding,
+    embeddingSpace,
     createdAt: previous?.createdAt ?? now(),
     updatedAt: now(),
   });

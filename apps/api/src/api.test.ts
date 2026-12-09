@@ -4320,3 +4320,76 @@ it('PR #8 拆包 4：真实 HTTP 连接上正常 POST 不误判断连，且客�
     await liveApp.close();
   }
 });
+
+it('serves public /api/v2/brand with default config and runtime env overrides without exposing secrets', async () => {
+  const keys = ['APP_BRAND_NAME', 'APP_BRAND_MARK', 'APP_BRAND_SLOGAN', 'APP_BRAND_SUBTITLE'] as const;
+  const savedEnv = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    // 未登录可直接读取默认品牌配置
+    const defRes = await f.app.inject({ method: 'GET', url: '/api/v2/brand' });
+    expect(defRes.statusCode).toBe(200);
+    expect(defRes.json()).toEqual({
+      name: '唯智学鉴工坊',
+      mark: '唯',
+      slogan: '错题有章法，学习更轻松',
+      subtitle: '智能整卷阅卷 · 电子题库 · 个人错题本',
+    });
+
+    // 运行时环境变量覆盖 + trim + 空值回退 + 超长截断，且不泄露其他敏感字段
+    process.env.APP_BRAND_NAME = '  星辰书院  ';
+    process.env.APP_BRAND_MARK = '星辰一二三四五六七八九十';
+    process.env.APP_BRAND_SLOGAN = '   ';
+    process.env.APP_BRAND_SUBTITLE = '  数学与物理智能空间\u0000  ';
+    const customRes = await f.app.inject({ method: 'GET', url: '/api/v2/brand' });
+    expect(customRes.statusCode).toBe(200);
+    const body = customRes.json();
+    expect(Object.keys(body).sort()).toEqual(['mark', 'name', 'slogan', 'subtitle']);
+    expect(body).toEqual({
+      name: '星辰书院',
+      mark: '星辰一二三四五六',
+      slogan: '错题有章法，学习更轻松',
+      subtitle: '数学与物理智能空间',
+    });
+  } finally {
+    for (const k of keys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  }
+});
+
+it('silently writes local 1536-dim embeddings on manual mistake create/edit when not using external embedding', async () => {
+  const { request } = f;
+  // 切换至内置本地语义模式（不消耗外部向量通道）
+  expect((await request('PATCH', '/me/prefs', { embeddingMode: 'local' })).statusCode).toBe(200);
+
+  const created = await request('POST', '/mistakes', {
+    title: '二次函数最值',
+    stemLatex: '求 $f(x) = x^2 - 4x + 5$ 的最小值。',
+  });
+  expect(created.statusCode).toBe(201);
+  const m1 = created.json();
+  expect(m1.embedding).toHaveLength(1536);
+  expect(m1.embeddingSpace).toBe('local-sha256-1536');
+
+  // 编辑题干后自动更新为新的本地向量
+  const patched = await request('PATCH', `/mistakes/${m1.id}`, {
+    stemLatex: '求 $g(x) = 2x^2 + 8x + 1$ 的顶点坐标。',
+  });
+  expect(patched.statusCode).toBe(200);
+  const m2 = patched.json();
+  expect(m2.embedding).toHaveLength(1536);
+  expect(m2.embeddingSpace).toBe('local-sha256-1536');
+  expect(m2.embedding).not.toEqual(m1.embedding);
+
+  // 关闭向量检索后，新错题不再写入向量
+  expect((await request('PATCH', '/me/prefs', { embeddingMode: 'off' })).statusCode).toBe(200);
+  const offCreated = await request('POST', '/mistakes', {
+    title: '关闭检索测试',
+    stemLatex: '计算 $1 + 1$',
+  });
+  expect(offCreated.statusCode).toBe(201);
+  expect(offCreated.json().embedding).toBeNull();
+  expect(offCreated.json().embeddingSpace).toBe('');
+});

@@ -260,6 +260,7 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
     createdAt: at,
     updatedAt: at,
   });
+  const embed = vi.spyOn(wf, 'embed');
   await wf.run({ type: 'extract_paper', id: 'p' });
   await wf.run({ type: 'extract_paper', id: 'p' });
   unsubPaper();
@@ -270,7 +271,7 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
   const [q] = await db.list('paperQuestions');
   expect(q.figureSvg).not.toContain('bad');
   expect((await db.get('papers', 'p'))?.fullLatex).toContain(q.figureTikz);
-  const embed = vi.spyOn(wf, 'embed');
+  expect(q.embedding).toHaveLength(1536);
   await wf.run({ type: 'index_vectors', id: 'p' });
   await wf.run({ type: 'index_vectors', id: 'p' });
   expect(embed).toHaveBeenCalledOnce();
@@ -2666,4 +2667,185 @@ it('keeps assignmentSubmission in grading state when grading fails so teacher ca
   await expect(wf.run({ type: 'grade_submission', id: 'sub-fail' })).rejects.toThrow();
   expect((await db.get('submissions', 'sub-fail'))?.status).toBe('failed');
   expect((await db.get('assignmentSubmissions', 'as-fail'))?.state).toBe('grading');
+});
+
+it('auto-indexes extracted paper questions locally by default and isolates external embedding failures from paper done state', async () => {
+  const db = new MemoryRepositories();
+  const at = now();
+  const data = new Map<string, Buffer>([['original', Buffer.alloc(8)]]);
+  const py = new PyToolsClient('http://unused');
+  vi.spyOn(py, 'render').mockResolvedValue({
+    page_count: 1,
+    pages: [
+      {
+        page: 1,
+        width: 5,
+        height: 5,
+        rotation: 0,
+        matrix: [1, 0, 0, 1, 0, 0],
+        preview: 'aW1n',
+        full: 'aW1n',
+      },
+    ],
+  });
+  vi.spyOn(py, 'localEmbed').mockRejectedValue(new Error('py-tools local embed offline'));
+
+  const ask: AskModel = vi.fn(async () => ({
+    questions: [{ no: '1', stemLatex: '解方程 $x^2 - 9 = 0$' }],
+  }));
+
+  // 1. 默认 auto 且未配置外部向量模型：试卷提取后自动静默写入本地 1536 维向量
+  const localWf = new Workflow({
+    db,
+    py,
+    storage: {
+      get: async (k) => data.get(k)!,
+      put: async (k, v) => {
+        data.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        data.delete(k);
+      },
+    },
+    events: new LocalEvents(),
+    resolveModel: async () => ({
+      provider: 'test',
+      api: 'openai-completions',
+      model: 'fixture',
+      key: '',
+      admin: false,
+      baseUrl: 'https://fixture.invalid',
+      embeddingModel: null,
+      inputCost: 0,
+      outputCost: 0,
+    }),
+    client: () => ask,
+  });
+
+  await db.put('users', {
+    id: 'owner-local',
+    username: 'owner_local',
+    role: 'teacher',
+    passwordHash: '',
+    prefs: { embeddingMode: 'auto' },
+    createdAt: at,
+  });
+  await db.put('papers', {
+    id: 'p-local-auto',
+    ownerId: 'owner-local',
+    title: '本地静默索引测试卷',
+    sourceFiles: [file],
+    answerFiles: [],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  await localWf.run({ type: 'extract_paper', id: 'p-local-auto' });
+  expect((await db.get('papers', 'p-local-auto'))?.status).toBe('done');
+  const [localQ] = await db.list('paperQuestions', { paperId: 'p-local-auto' });
+  expect(localQ.embedding).toHaveLength(1536);
+  expect(localQ.embeddingSpace).toBe('local-sha256-1536');
+
+  // 2. 用户显式配置了失效的外部 Embedding 通道：异常彻底隔离，试卷仍为 done
+  const brokenExtWf = new Workflow({
+    db,
+    py,
+    storage: {
+      get: async (k) => data.get(k)!,
+      put: async (k, v) => {
+        data.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        data.delete(k);
+      },
+    },
+    events: new LocalEvents(),
+    resolveModel: async () => ({
+      provider: 'broken-ext',
+      api: 'openai-completions',
+      model: 'fixture',
+      key: '',
+      admin: false,
+      baseUrl: 'https://fixture.invalid',
+      embeddingModel: 'BAAI/bge-m3',
+      inputCost: 0,
+      outputCost: 0,
+    }),
+    client: () => ask,
+    embed: async () => {
+      throw new Error('external embedding service down');
+    },
+  });
+  await db.put('users', {
+    id: 'owner-ext-down',
+    username: 'owner_ext_down',
+    role: 'teacher',
+    passwordHash: '',
+    prefs: { embeddingMode: 'provider' },
+    createdAt: at,
+  });
+  await db.put('papers', {
+    id: 'p-ext-down',
+    ownerId: 'owner-ext-down',
+    title: '外部向量故障容错测试卷',
+    sourceFiles: [file],
+    answerFiles: [],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  await brokenExtWf.run({ type: 'extract_paper', id: 'p-ext-down' });
+  expect((await db.get('papers', 'p-ext-down'))?.status).toBe('done');
+  const [extQ] = await db.list('paperQuestions', { paperId: 'p-ext-down' });
+  expect(extQ.embedding).toBeNull();
+});
+
+it('auto-populates local 1536-dim embedding on synced mistakes when using local mode', async () => {
+  const db = new MemoryRepositories();
+  const at = now();
+  await db.put('users', {
+    id: 'owner-m',
+    username: 'owner_m',
+    role: 'teacher',
+    passwordHash: '',
+    prefs: { embeddingMode: 'auto' },
+    createdAt: at,
+  });
+  await db.put('batches', { id: 'b-m1', ownerId: 'owner-m', title: 'B', createdAt: at });
+  await db.put('submissions', {
+    id: 'sub-m1',
+    batchId: 'b-m1',
+    label: 'S',
+    sourceFiles: [file],
+    createdAt: at,
+    updatedAt: at,
+  });
+  const qr = await db.put('questionResults', {
+    id: 'qr-m1',
+    submissionId: 'sub-m1',
+    paperQuestionId: null,
+    orderIndex: 0,
+    questionNo: '3',
+    page: 1,
+    pages: [1],
+    anchorY: 120,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    studentAnswerLatex: '$x = 1$',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: 'calculation',
+    comment: '符号错误',
+    wrongExcerptLatex: '解方程 $2x + 4 = 0$',
+    teacherOverridden: false,
+    aiMeta: null,
+    recheck: null,
+    updatedAt: at,
+  });
+  const saved = await syncMistake(db, 'owner-m', qr);
+  expect(saved?.embedding).toHaveLength(1536);
+  expect(saved?.embeddingSpace).toBe('local-sha256-1536');
 });

@@ -65,6 +65,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
@@ -1356,11 +1357,11 @@ export function PaperEditorPage() {
                 <DropdownMenuTrigger asChild>
                   <Button size="sm" variant="secondary">
                     <Download className="h-3.5 w-3.5" />
-                    导出
+                    导出 / 更多
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" className="w-64">
                   <DropdownMenuItem
                     onSelect={() =>
                       void api
@@ -1388,17 +1389,22 @@ export function PaperEditorPage() {
                   >
                     导出结构化数据 (.json)
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={indexMutation.isPending}
+                    onSelect={() => indexMutation.mutate()}
+                    className="flex-col items-start gap-0.5 py-2"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--verdict-info)]" />
+                      {indexMutation.isPending ? '正在提交检索索引任务…' : '重建检索索引'}
+                    </span>
+                    <span className="text-[11px] font-normal leading-snug text-[var(--ink-muted)] whitespace-normal">
+                      系统已自动建立本地索引，更换外部向量模型后可手动重建
+                    </span>
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={indexMutation.isPending}
-                onClick={() => indexMutation.mutate()}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--verdict-info)]" />
-                建立向量索引
-              </Button>
               <Button
                 size="sm"
                 variant="brand"

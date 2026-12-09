@@ -14,6 +14,8 @@ import {
 import { EmbeddingConfigurationError, ProviderRequestError, connectionTest } from '@hongbi/pi-grader';
 import {
   aiMeta,
+  brandConfig,
+  DEFAULT_BRAND_CONFIG,
   id,
   login,
   newUser,
@@ -28,7 +30,7 @@ import {
   user,
   z,
 } from '@hongbi/schema';
-import type { Entities } from '@hongbi/schema';
+import type { BrandConfig, Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
 import type { ApiOptions, Context } from './context.js';
@@ -51,6 +53,24 @@ const address = async (raw: string, admin: boolean) => {
     return bad('AI 接口地址不可用或不符合网络安全规则');
   }
 };
+function readBrandField(raw: string | undefined, fallback: string, maxChars: number): string {
+  const cleaned = (raw ?? '').replace(/\u0000/g, '').trim();
+  if (!cleaned) return fallback;
+  let out = '';
+  for (const ch of cleaned) {
+    if (out.length + ch.length > maxChars) break;
+    out += ch;
+  }
+  return out.trim() || fallback;
+}
+export function resolveBrandConfig(env: NodeJS.ProcessEnv = process.env): BrandConfig {
+  return brandConfig.parse({
+    name: readBrandField(env.APP_BRAND_NAME, DEFAULT_BRAND_CONFIG.name, 64),
+    mark: readBrandField(env.APP_BRAND_MARK, DEFAULT_BRAND_CONFIG.mark, 8),
+    slogan: readBrandField(env.APP_BRAND_SLOGAN, DEFAULT_BRAND_CONFIG.slogan, 120),
+    subtitle: readBrandField(env.APP_BRAND_SUBTITLE, DEFAULT_BRAND_CONFIG.subtitle, 160),
+  });
+}
 export async function buildApi(opts: ApiOptions) {
   const { workflow, dispatcher, box, secureCookie = true, origin, passwordVerifier = verifyPassword } = opts;
   const { db } = workflow.deps,
@@ -174,6 +194,9 @@ export async function buildApi(opts: ApiOptions) {
     return m;
   }
   app.get(prefix + '/health', async () => ({ ok: true }));
+  app.get(prefix + '/brand', { schema: { response: { 200: brandConfig } } }, async () =>
+    resolveBrandConfig(),
+  );
   app.post(prefix + '/auth/login', { schema: { body: login } }, async (req, reply) => {
     if (!limiter.take('ip:' + req.ip) || !limiter.take('user:' + req.body.username))
       throw new HttpError(429, '登录尝试太多');

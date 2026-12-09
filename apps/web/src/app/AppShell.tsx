@@ -16,6 +16,7 @@ import {
   Keyboard,
 } from 'lucide-react';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
+import { useBrand } from '@/lib/brand';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn, Badge } from '@/components/ui/primitives';
@@ -39,6 +40,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const brand = useBrand();
   const reducedMotion = useReducedMotion();
   const {
     sidebarCollapsed,
@@ -137,19 +139,24 @@ export function AppShell() {
                 onClick={expandSidebar}
                 className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
               >
-                题
+                {brand.mark}
               </IconButton>
             ) : (
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs">
-                题
+                {brand.mark}
               </div>
             )}
             {!effectiveCollapsed && (
               <div className="min-w-0">
-                <p className="font-display text-[15px] font-semibold leading-tight tracking-tight text-[var(--ink-primary)]">
-                  题迹 <span className="font-sans text-[11px] font-normal text-[var(--ink-muted)]">Tiji</span>
+                <p
+                  title={brand.name}
+                  className="truncate font-display text-[15px] font-semibold leading-tight tracking-tight text-[var(--ink-primary)]"
+                >
+                  {brand.name}
                 </p>
-                <p className="truncate text-[11px] text-[var(--ink-muted)]">整卷直批 · 试卷 LaTeX 题库</p>
+                <p title={brand.slogan} className="truncate text-[11px] text-[var(--ink-muted)]">
+                  {brand.slogan}
+                </p>
               </div>
             )}
           </div>

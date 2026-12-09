@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
+import {
+  LOCAL_EMBEDDING_SPACE,
+  localTextEmbedding1536,
+  normalizeLatexForSearch,
+  sanitizeSvg,
+} from '@hongbi/grading-core';
 import { deadline } from '@hongbi/pi-grader';
 import type { PageImage } from '@hongbi/pi-grader';
 import {
@@ -324,6 +329,18 @@ export function mistakeRoutes(ctx: Context) {
     return { updated };
   });
   async function edit(a: Actor, id: string | undefined, fields: Partial<z.infer<typeof mistakeFields>>) {
+    let preOwnerId = a.id;
+    if (id) {
+      const existing = await db.get('mistakes', id);
+      if (existing) preOwnerId = existing.ownerId;
+    }
+    let autoLocalEmbed = false;
+    try {
+      const target = await workflow.resolveEmbeddingTarget(preOwnerId);
+      autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+    } catch {
+      autoLocalEmbed = false;
+    }
     return db.transaction(async (tx) => {
       const old = id ? exists(await tx.lock('mistakes', id)) : undefined,
         ownerId = old?.ownerId ?? a.id;
@@ -339,6 +356,8 @@ export function mistakeRoutes(ctx: Context) {
           fields.stemLatex !== undefined || fields.paperQuestionId !== undefined || !old
             ? normalizeLatexForSearch(stem, original?.knowledgePoints)
             : old.normalizedText;
+      const textUnchanged = old?.normalizedText === normalizedText;
+      const useLocal = !textUnchanged && autoLocalEmbed && ownerId === preOwnerId;
       return tx.put('mistakes', {
         ...old,
         ...fields,
@@ -353,8 +372,16 @@ export function mistakeRoutes(ctx: Context) {
             : old?.figureSvg,
         analysisLatex: fields.analysisLatex ?? original?.analysisLatex ?? old?.analysisLatex,
         normalizedText,
-        embedding: old?.normalizedText === normalizedText ? old.embedding : null,
-        embeddingSpace: old?.normalizedText === normalizedText ? old.embeddingSpace : '',
+        embedding: textUnchanged
+          ? old.embedding
+          : useLocal
+            ? localTextEmbedding1536(normalizedText || stem)
+            : null,
+        embeddingSpace: textUnchanged
+          ? old.embeddingSpace
+          : useLocal
+            ? LOCAL_EMBEDDING_SPACE
+            : '',
         createdAt: old?.createdAt ?? now(),
         updatedAt: now(),
       });
