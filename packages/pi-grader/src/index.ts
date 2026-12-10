@@ -1,5 +1,5 @@
-export { normalizeVisionImage } from '@hongbi/grading-mcp';
-export type { NormalizedVisionImage, NormalizeVisionImageOptions } from '@hongbi/grading-mcp';
+export { computeFigureCropRect, cropPageFigure, normalizeVisionImage } from '@hongbi/grading-mcp';
+export type { CropRect, NormalizedVisionImage, NormalizeVisionImageOptions } from '@hongbi/grading-mcp';
 export * from './catalog.js';
 export * from './client.js';
 export * from './discovery.js';

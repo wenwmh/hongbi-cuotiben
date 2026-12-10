@@ -139,6 +139,7 @@ const sampleBatch: BatchDetail = {
       needsReviewCount: 1,
       exportKey: null,
       exportDetailedKey: null,
+      answerSheetWarning: null,
       progressText: '批改完成',
       error: null,
       createdAt: '2026-04-04T00:00:00.000Z',

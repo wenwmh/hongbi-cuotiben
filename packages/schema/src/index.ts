@@ -41,6 +41,15 @@ export function allocateUniqueIds(
 export const page = z.number().int().min(1).max(200);
 const coord = z.number().min(0).max(1000);
 export const bbox = z.tuple([coord, coord, coord, coord]).refine(([x, y, r, b]) => x < r && y < b);
+export const figureBbox = z
+  .tuple([
+    z.number().min(0).max(1000),
+    z.number().min(0).max(1000),
+    z.number().min(0).max(1000),
+    z.number().min(0).max(1000),
+  ])
+  .refine(([x1, y1, x2, y2]) => x2 > x1 + 10 && y2 > y1 + 10, '裁剪框宽高过小');
+export type FigureBbox = z.output<typeof figureBbox>;
 const date = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const score = z.number().nonnegative().max(100000);
@@ -298,6 +307,10 @@ const progress = {
   updatedAt: date,
 };
 export const paperStatus = z.enum(['queued', 'extracting', 'done', 'failed']);
+export const paperSourceKind = z.enum(['library', 'draft']);
+export type PaperSourceKind = z.output<typeof paperSourceKind>;
+export const mistakeFigureMode = z.enum(['auto', 'image', 'svg']);
+export type MistakeFigureMode = z.output<typeof mistakeFigureMode>;
 export const submissionStatus = z.enum(['queued', 'grading', 'done', 'failed']);
 export const resultStatus = z.enum(['ok', 'needs_review', 'regrading']);
 export const verdict = z.enum(['correct', 'partial', 'wrong', 'blank', 'review']);
@@ -353,6 +366,7 @@ export const paper = z.object({
   ownerId: id,
   title,
   subject: empty,
+  sourceKind: paperSourceKind.default('library'),
   promptTemplateId: optionalId,
   sourceFiles: sources,
   answerFiles: optionalSources,
@@ -380,6 +394,7 @@ export const questionFields = z.object({
   figureSvg: latex.nullable(),
   figureTikz: latex.nullable(),
   figureCaption: latex.nullable(),
+  figureMode: mistakeFigureMode,
   knowledgePoints: z.array(title).max(100),
   rubric: rubricList,
 });
@@ -392,6 +407,7 @@ export const questionInput = questionFields.extend({
   figureSvg: latex.nullable().default(null),
   figureTikz: latex.nullable().default(null),
   figureCaption: latex.nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
   knowledgePoints: questionFields.shape.knowledgePoints.default([]),
   rubric: rubricList.default([]),
 });
@@ -400,6 +416,7 @@ export const paperQuestion = questionInput.extend({
   paperId: id,
   ownerId: id,
   orderIndex: count,
+  figureImageKey: z.string().nullable().default(null),
   ...searchable,
   createdAt: date,
   updatedAt: date,
@@ -554,6 +571,7 @@ export const paperPatch = z
   .strictObject({
     title: title.optional(),
     subject: safeText(200).optional(),
+    sourceKind: paperSourceKind.optional(),
     promptTemplateId: id.nullable().optional(),
   })
   .refine((v) => Object.keys(v).length > 0);
@@ -606,6 +624,7 @@ export const submission = z.object({
   needsReviewCount: count.default(0),
   exportKey: z.string().nullable().default(null),
   exportDetailedKey: z.string().nullable().default(null),
+  answerSheetWarning: z.string().nullable().default(null),
   ...progress,
 });
 export const createSubmission = submission
@@ -766,8 +785,14 @@ export const promotePaperInput = z
     fromDraft: z.boolean().optional(),
     title: title.optional(),
     subject: latex.max(200).optional(),
+    extractWithAi: z.boolean().optional().default(false),
+    sourceKind: paperSourceKind.optional().default('library'),
+    overrideSourceFiles: z.array(uploadFile).max(40).optional(),
   })
-  .refine((v) => Boolean(v.submissionId || v.fromDraft), '请指定源答卷或选择从草稿标准固化');
+  .refine(
+    (v) => Boolean(v.submissionId || v.fromDraft || v.extractWithAi),
+    '请指定源答卷、选择从草稿标准固化，或启用高保真提取入库',
+  );
 export const sortPagesInput = z.strictObject({
   pages: z
     .array(
@@ -833,8 +858,6 @@ export const similarItem = z.object({
   analysisLatex: empty,
 });
 export type SimilarItem = z.output<typeof similarItem>;
-export const mistakeFigureMode = z.enum(['auto', 'image', 'svg']);
-export type MistakeFigureMode = z.output<typeof mistakeFigureMode>;
 export const mistakeFields = z.object({
   title,
   stemLatex: latex,
@@ -1258,6 +1281,8 @@ export const studentMistakeView = z.object({
   studentWrongLatex: latex,
   analysisLatex: latex,
   figureSvg: latex.nullable(),
+  hasFigureImage: z.boolean().optional(),
+  figureMode: mistakeFigureMode.optional(),
   favorite: z.boolean(),
   mastered: z.boolean(),
   correctionCount: count,
@@ -1386,7 +1411,10 @@ export type Topic = z.output<typeof topic>;
 export type BatchSummary = z.output<typeof batchSummary>;
 export const paperDetail = paper.extend({ questions: z.array(paperQuestion) });
 export const batchDetail = batch.extend({
-  paper: paper.pick({ id: true, title: true, subject: true, status: true }).nullable(),
+  paper: paper
+    .pick({ id: true, title: true, subject: true, status: true })
+    .extend({ sourceKind: paperSourceKind.optional() })
+    .nullable(),
   submissions: z.array(submission),
 });
 export const submissionDetail = submission.extend({

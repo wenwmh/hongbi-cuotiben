@@ -5,6 +5,8 @@ import { createAssistantMessageEventStream, type ToolCall } from '@earendil-work
 import { z } from '@hongbi/schema';
 import { expect, it, vi } from 'vitest';
 import {
+  computeFigureCropRect,
+  cropPageFigure,
   normalizeVisionImage,
   gradeSubmission,
   gradeWindows,
@@ -3952,4 +3954,197 @@ it('keeps non-retryable and retryable pre-connect classification intact for deta
     cause: Object.assign(new Error('getaddrinfo EAI_AGAIN api.example.com'), { code: 'EAI_AGAIN' }),
   });
   expect(isRetryablePreConnectError(wrappedDns)).toBe(true);
+});
+
+function createSyntheticPng(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rowLen = 1 + width * 3;
+  const raw = Buffer.alloc(rowLen * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * rowLen] = 0;
+    for (let x = 0; x < width; x++) {
+      const idx = y * rowLen + 1 + x * 3;
+      raw[idx] = (x * 2) & 0xff;
+      raw[idx + 1] = (y * 2) & 0xff;
+      raw[idx + 2] = 180;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+it('enforces bound-paper SSOT zero-duplication, free-grading figure_bbox + answer-sheet detection, and extractPaper figure_bbox passthrough', async () => {
+  // 1. 绑卷（hasStandards=true）提示词严禁重复摘录 wrong_excerpt_latex 与 figure_bbox，且运行时兜底清空
+  const standards = [
+    {
+      no: '1',
+      maxScore: 5,
+      stemLatex: '已知 $\\triangle ABC$ 中 $AB=AC$，求 $\\angle B$。',
+      answerLatex: '$60^\\circ$',
+      analysisLatex: '等边三角形性质',
+    },
+  ];
+  const boundPrompt = composeGradingPrompt({ standards });
+  expect(boundPrompt).toContain('绑卷零重复提取（SSOT）');
+  expect(boundPrompt).toContain('严禁在结果中重复抄写 wrong_excerpt_latex');
+  expect(boundPrompt).not.toContain('纯答题卡防呆识别');
+
+  let detectedInBound = '';
+  const boundRows = await gradeSubmission({
+    pages: pages(1),
+    questions: standards,
+    onAnswerSheetDetected: (n) => {
+      detectedInBound = n;
+    },
+    ask: async () => ({
+      answer_sheet_without_stems: true,
+      answer_sheet_notice: 'should be ignored when bound',
+      results: [
+        {
+          ...row(1),
+          verdict: 'wrong',
+          score: 0,
+          max_score: 5,
+          wrong_excerpt_latex: 'redundant stem',
+          figure_bbox: [100, 200, 500, 600],
+          figure_page: 1,
+        },
+      ],
+    }),
+  });
+  expect(boundRows[0].wrongExcerptLatex).toBeNull();
+  expect(boundRows[0].figureBbox).toBeUndefined();
+  expect(detectedInBound).toBe('');
+
+  // 2. 自由批改（hasStandards=false）要求输出 figure_bbox/figure_page 与纯答题卡识别，宽容解析畸形 bbox
+  const freePrompt = composeGradingPrompt();
+  expect(freePrompt).toContain('figure_bbox');
+  expect(freePrompt).toContain('answer_sheet_without_stems');
+
+  let answerSheetNotice = '';
+  const freeRows = await gradeSubmission({
+    pages: pages(2),
+    onAnswerSheetDetected: (n) => {
+      answerSheetNotice = n;
+    },
+    ask: async () => ({
+      answer_sheet_without_stems: true,
+      answer_sheet_notice: '检测到上传答卷为纯答题卡，仅有选项填涂与解答过程',
+      results: [
+        {
+          ...row(1),
+          question_no: '12',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 5,
+          wrong_excerpt_latex: '如图，求阴影面积',
+          figure_bbox: [120, 240, 680, 720],
+          figure_page: 2,
+        },
+        {
+          ...row(2),
+          question_no: '13',
+          page: 2,
+          verdict: 'partial',
+          score: 2,
+          max_score: 5,
+          wrong_excerpt_latex: '求函数最值',
+          // 畸形过小框：宽容解析降级为 null，不打挂整卷
+          figure_bbox: [100, 100, 104, 104],
+          figure_page: 2,
+        },
+      ],
+    }),
+  });
+  expect(answerSheetNotice).toContain('纯答题卡');
+  expect(freeRows[0].figureBbox).toEqual([120, 240, 680, 720]);
+  expect(freeRows[0].figurePage).toBe(2);
+  expect(freeRows[1].figureBbox).toBeUndefined();
+
+  // 3. 试卷提取提示词与 extractPaper 透传 figureBbox / figurePage（越界页码自动回落窗口首页）
+  const extractPrompt = composeExtractPrompt();
+  expect(extractPrompt).toContain('figure_bbox');
+  expect(extractPrompt).toContain('figure_page');
+  expect(extractPrompt).toContain('高清原图');
+
+  const extracted = await extractPaper({
+    pages: pages(2),
+    ask: async () => ({
+      questions: [
+        {
+          no: '8',
+          kind: 'written',
+          maxScore: 8,
+          stemLatex: '如图，在 $\\triangle ABC$ 中求高。',
+          optionsJson: [],
+          answerLatex: '$h=4$',
+          analysisLatex: '勾股定理',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: '图 8',
+          knowledgePoints: ['勾股定理'],
+          rubric: [],
+          figure_bbox: [150, 300, 820, 760],
+          figure_page: 2,
+        },
+        {
+          no: '9',
+          kind: 'written',
+          maxScore: 5,
+          stemLatex: '复杂统计图题',
+          figure_bbox: [200, 200, 600, 600],
+          figure_page: 99,
+        },
+      ],
+    }),
+  });
+  expect(extracted[0]).toMatchObject({
+    no: '8',
+    figureBbox: [150, 300, 820, 760],
+    figurePage: 2,
+  });
+  expect(extracted[1]).toMatchObject({
+    no: '9',
+    figureBbox: [200, 200, 600, 600],
+    figurePage: 1,
+  });
+
+  // 4. computeFigureCropRect & cropPageFigure 实测裁剪高清 JPEG 与容错跳过
+  const rect = computeFigureCropRect(1000, 1000, [100, 200, 500, 600]);
+  expect(rect).toEqual({ left: 80, top: 180, width: 440, height: 440 });
+  const pngBuf = createSyntheticPng(400, 400);
+  const croppedJpeg = await cropPageFigure(pngBuf, [100, 100, 600, 600]);
+  expect(croppedJpeg).not.toBeNull();
+  expect(croppedJpeg![0]).toBe(0xff);
+  expect(croppedJpeg![1]).toBe(0xd8);
+  expect(await cropPageFigure(Buffer.from('not-an-image'), [100, 100, 600, 600])).toBeNull();
+  expect(await cropPageFigure(createSyntheticPng(20, 20), [0, 0, 1000, 1000])).toBeNull();
 });

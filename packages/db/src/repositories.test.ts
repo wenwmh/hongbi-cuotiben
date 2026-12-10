@@ -54,6 +54,10 @@ async function contract(db: Repositories) {
       updatedAt: at,
     });
     expect(p.promptTemplateId).toBe('builtin-extract-fidelity');
+    expect(p.sourceKind).toBe('library');
+    const pDraft = await db.put('papers', { ...p, sourceKind: 'draft' });
+    expect((await db.get('papers', p.id))?.sourceKind).toBe('draft');
+    expect((await db.put('papers', { ...pDraft, sourceKind: 'library' })).sourceKind).toBe('library');
     const b = await db.put('batches', {
       id: randomUUID(),
       ownerId: owner,
@@ -114,7 +118,17 @@ async function contract(db: Repositories) {
     expect(await db.get('submissions', s.id)).toMatchObject({
       exportKey: 'exports/compact.pdf',
       exportDetailedKey: 'exports/detailed.pdf',
+      answerSheetWarning: null,
     });
+    await db.put('submissions', {
+      ...s,
+      answerSheetWarning: '检测到当前答卷为纯答题卡，缺少原题题干与配图',
+    });
+    expect((await db.get('submissions', s.id))?.answerSheetWarning).toBe(
+      '检测到当前答卷为纯答题卡，缺少原题题干与配图',
+    );
+    await db.put('submissions', { ...s, answerSheetWarning: null });
+    expect((await db.get('submissions', s.id))?.answerSheetWarning).toBeNull();
     await db.put('submissions', { ...s, id: randomUUID(), status: 'queued', needsReviewCount: 0 });
     const qr = await db.put('questionResults', {
       id: randomUUID(),
@@ -231,6 +245,17 @@ async function contract(db: Repositories) {
       { id: 'r-1', step: '设未知数并列方程', points: 2, rule: '方程等价即可' },
       { id: 'r-2', step: '解得正确结果', points: 3, rule: '' },
     ]);
+    expect(q.figureImageKey).toBeNull();
+    expect(q.figureMode).toBe('auto');
+    await db.put('paperQuestions', {
+      ...q,
+      figureImageKey: `papers/${p.id}/figures/${q.id}.jpg`,
+      figureMode: 'image',
+    });
+    expect(await db.get('paperQuestions', q.id)).toMatchObject({
+      figureImageKey: `papers/${p.id}/figures/${q.id}.jpg`,
+      figureMode: 'image',
+    });
     const other = await db.put('paperQuestions', {
       ...q,
       id: randomUUID(),
@@ -745,6 +770,11 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         'utf8',
       );
       await pool.query(sql0011);
+      const sql0012 = await readFile(
+        new URL('../migrations/0012_paper_figure_and_ssot.sql', import.meta.url),
+        'utf8',
+      );
+      await pool.query(sql0012);
       await contract(db);
     } finally {
       await db.close();

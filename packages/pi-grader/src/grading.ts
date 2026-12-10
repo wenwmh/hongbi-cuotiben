@@ -1,5 +1,6 @@
 import {
   errorTag,
+  figureBbox,
   id,
   normalizeQuestionNo,
   questionNo,
@@ -10,6 +11,7 @@ import {
 import type {
   CalibrationExample,
   ErrorTag,
+  FigureBbox,
   PaperQuestion,
   QuestionRecheck,
   QuestionResult,
@@ -40,6 +42,7 @@ export interface GradingInput extends EngineInput {
   instructions?: string;
   highRes?: boolean;
   tools?: ToolContext;
+  onAnswerSheetDetected?: (notice: string) => void;
 }
 
 export interface WindowOptions {
@@ -89,6 +92,16 @@ const aiStepScoreSchema = z.object({
   note: z.string().max(1000).optional().default(''),
 });
 
+const lenientFigureBbox = z
+  .array(z.number())
+  .nullish()
+  .catch(null)
+  .transform((val): FigureBbox | null => {
+    if (!Array.isArray(val)) return null;
+    const parsed = figureBbox.safeParse(val);
+    return parsed.success ? parsed.data : null;
+  });
+
 // 宽容 Schema：自动剥离模型顺手输出的多余字段；page/pages 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
@@ -105,6 +118,8 @@ const rowSchema = z.object({
   error_tag: errorTag.nullish(),
   comment: z.string().max(12000).optional().default(''),
   wrong_excerpt_latex: z.string().max(100000).nullish(),
+  figure_bbox: lenientFigureBbox,
+  figure_page: z.number().int().nullish().catch(null),
 });
 
 interface RubricMatchResult {
@@ -201,7 +216,11 @@ function matchStepScoresToRubric(
 
 const gradesSchema = (minResults: number, standards?: readonly Standard[]) =>
   z
-    .object({ results: z.array(rowSchema).min(minResults).max(500) })
+    .object({
+      results: z.array(rowSchema).min(minResults).max(500),
+      answer_sheet_without_stems: z.boolean().optional().default(false),
+      answer_sheet_notice: z.string().max(400).optional().default(''),
+    })
     .superRefine((data, ctx) => {
       data.results.forEach((r, idx) => {
         // 1. 清洗并校验 student_steps（单条 <= 4000，逐题总字符 <= 24000）
@@ -426,7 +445,14 @@ async function gradeWindow(
   });
   signal.throwIfAborted();
 
-  const { results } = schema.parse(raw);
+  const { results, answer_sheet_without_stems, answer_sheet_notice } = schema.parse(raw);
+  const hasStandards = Boolean(standards?.length);
+  if (answer_sheet_without_stems && !hasStandards) {
+    const notice =
+      stripNul(answer_sheet_notice).trim() ||
+      '检测到上传图片疑似为纯答题卡或纯答题纸，缺少原题题干与图形条件，建议先关联题库试卷后再重新批改。';
+    input.onAnswerSheetDetected?.(notice);
+  }
   const rows = results.map((r) => {
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
@@ -466,10 +492,20 @@ async function gradeWindow(
     }));
 
     const rawExcerpt = r.wrong_excerpt_latex?.trim() || null;
+    // 绑卷 SSOT：已绑定标准卷时严禁重复抄写题干或裁图，统一从题库取题干与配图
     const excerpt =
-      finalVerdict !== 'correct' || needsReview
-        ? rawExcerpt || (!standard ? r.comment.trim() || r.student_answer_latex.trim() || `第 ${r.question_no} 题` : null)
+      !hasStandards && !standard && (finalVerdict !== 'correct' || needsReview)
+        ? rawExcerpt || (r.comment.trim() || r.student_answer_latex.trim() || `第 ${r.question_no} 题`)
         : null;
+    const resolvedFigureBbox: FigureBbox | null =
+      !hasStandards && !standard && (finalVerdict !== 'correct' || needsReview)
+        ? (r.figure_bbox ?? null)
+        : null;
+    const resolvedFigurePage: number | null = resolvedFigureBbox
+      ? r.figure_page != null && allowedSet.has(r.figure_page)
+        ? r.figure_page
+        : safePage
+      : null;
 
     // 保留模型原始题号，交由 reconcileGrades 按写入时最新标准卷统一归并
     return {
@@ -498,6 +534,7 @@ async function gradeWindow(
         .filter(Boolean)
         .join('\n'),
       wrongExcerptLatex: excerpt ? stripNul(excerpt) : null,
+      ...(resolvedFigureBbox ? { figureBbox: resolvedFigureBbox, figurePage: resolvedFigurePage } : {}),
       ...(hasIncompletePages ? { hasIncompletePages: true, droppedPages } : {}),
     };
   });
@@ -521,6 +558,8 @@ export interface GradedQuestion {
   errorTag?: ErrorTag | null;
   comment: string;
   wrongExcerptLatex: string | null;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
   recheck?: QuestionRecheck | null;
   /** 非持久化内部标记：主审曾报告越界/溢出被截断页码，复核阶段须据此跳过防残页误判 */
   hasIncompletePages?: boolean;
@@ -591,6 +630,13 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
       ...preferred,
       pages: mergedPages,
       aiMeta: mergedMeta,
+      ...(preferred.figureBbox
+        ? { figureBbox: preferred.figureBbox, figurePage: preferred.figurePage }
+        : existing.figureBbox
+          ? { figureBbox: existing.figureBbox, figurePage: existing.figurePage }
+          : incoming.figureBbox
+            ? { figureBbox: incoming.figureBbox, figurePage: incoming.figurePage }
+            : {}),
       hasIncompletePages: mergedIncomplete || undefined,
       pageOverflowed: stickyOverflow || undefined,
       droppedPages: remainingDropped.length > 0 ? remainingDropped : undefined,
@@ -635,6 +681,13 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
+    ...(chosen.figureBbox
+      ? { figureBbox: chosen.figureBbox, figurePage: chosen.figurePage }
+      : existing.figureBbox
+        ? { figureBbox: existing.figureBbox, figurePage: existing.figurePage }
+        : incoming.figureBbox
+          ? { figureBbox: incoming.figureBbox, figurePage: incoming.figurePage }
+          : {}),
     hasIncompletePages: finalOverflowed || finalDropped.length > 0 || mergedIncomplete || undefined,
     pageOverflowed: finalOverflowed || undefined,
     droppedPages: finalDropped.length > 0 ? finalDropped : undefined,

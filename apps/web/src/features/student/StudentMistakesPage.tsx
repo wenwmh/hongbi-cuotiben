@@ -32,7 +32,7 @@ import {
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Badge, Button, Card, EmptyState, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
 
@@ -769,7 +769,14 @@ function MistakeDetailPanel({
             </div>
           </div>
 
-          {mistake.figureSvg && <SvgFigure svg={mistake.figureSvg} className="w-full" />}
+          {(mistake.hasFigureImage || mistake.figureSvg) && (
+            <QuestionFigure
+              imageUrl={mistake.hasFigureImage ? studentApi.myMistakeFigureUrl(mistake.id) : null}
+              svg={mistake.figureSvg}
+              mode={mistake.figureMode ?? 'auto'}
+              className="w-full"
+            />
+          )}
 
           {/* 当时错解 */}
           {mistake.studentWrongLatex && (

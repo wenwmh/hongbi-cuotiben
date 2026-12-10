@@ -15,6 +15,7 @@ const MIGRATIONS = [
   '0009_mistake_figure_columns',
   '0010_submission_grading_runs',
   '0011_class_assignments_and_student_portal',
+  '0012_paper_figure_and_ssot',
 ] as const;
 const KNOWN_MIGRATIONS = new Set<string>(MIGRATIONS);
 

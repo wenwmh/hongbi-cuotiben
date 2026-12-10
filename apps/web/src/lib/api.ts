@@ -35,7 +35,9 @@ import type {
   ModelCatalogSnapshot,
   Paper,
   PaperDetail,
+  PaperPatch,
   PaperQuestion,
+  PaperSourceKind,
   PricingCatalogSource,
   PromptPreviewInput,
   PromptScope,
@@ -502,12 +504,18 @@ export const api = {
 
   // Papers (独立试卷 LaTeX 结构化提取 & 题库)
   listPapers: () => requestJson<Paper[]>('/papers'),
+  listPapersBySourceKind: (sourceKind?: PaperSourceKind | 'all') =>
+    requestJson<Paper[]>(
+      sourceKind && sourceKind !== 'all'
+        ? `/papers?sourceKind=${encodeURIComponent(sourceKind)}`
+        : '/papers',
+    ),
   createPaper: (body: CreatePaper) =>
     requestJson<Paper>('/papers', { method: 'POST', body: JSON.stringify(body) }),
   getPaper: (id: string) => requestJson<PaperDetail>(`/papers/${encodeURIComponent(id)}`),
   runPaper: (id: string) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}/run`, { method: 'POST' }),
-  updatePaper: (id: string, body: { title?: string; subject?: string; promptTemplateId?: string | null }) =>
+  updatePaper: (id: string, body: PaperPatch) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -547,6 +555,10 @@ export const api = {
     }),
   paperPageUrl: (paperId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
     `/api/papers/${encodeURIComponent(paperId)}/pages/${pageNum}?resolution=${resolution}`,
+  paperQuestionFigureUrl: (paperId: string, questionId: string) =>
+    `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure`,
+  mistakeFigureUrl: (mistakeId: string) =>
+    `/api/mistakes/${encodeURIComponent(mistakeId)}/figure`,
   downloadPaperExport: (paperId: string, format: 'tex' | 'md' | 'json', title?: string) =>
     downloadEndpoint(
       `/papers/${encodeURIComponent(paperId)}/export?format=${format}`,

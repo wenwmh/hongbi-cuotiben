@@ -157,6 +157,8 @@ export function studentRoutes(ctx: Context) {
         studentWrongLatex: m.studentWrongLatex,
         analysisLatex: showAnswers ? m.analysisLatex : '',
         figureSvg: m.figureSvg,
+        hasFigureImage: Boolean(m.figureImageKey),
+        figureMode: m.figureMode,
         favorite: m.favorite,
         mastered: m.mastered,
         correctionCount: m.corrections.length,
@@ -662,6 +664,20 @@ export function studentRoutes(ctx: Context) {
       };
     },
   );
+
+  app.get(prefix + '/student/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {
+    const a = await student(req);
+    const m = exists(await db.get('mistakes', req.params.id));
+    if (m.ownerId !== a.id) deny();
+    if (!m.figureImageKey) throw new HttpError(404, '该错题没有原图配图');
+    const buf = await storage.get(m.figureImageKey).catch(() => undefined);
+    if (!buf) throw new HttpError(404, '原图配图不存在');
+    return reply
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'private, max-age=300')
+      .type(detectCorrectionImageMime(buf) ?? 'image/jpeg')
+      .send(buf);
+  });
 
   app.get(prefix + '/student/mistakes/:id', { schema: { params: one } }, async (req) => {
     const a = await student(req);

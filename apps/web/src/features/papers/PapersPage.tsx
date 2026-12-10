@@ -14,6 +14,7 @@ import {
   Trash2,
   ClipboardCheck,
   AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import type { Paper } from '@hongbi/schema';
 import { api, type SearchMode } from '@/lib/api';
@@ -26,7 +27,7 @@ import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } f
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { StaggerItem, StaggerList } from '@/components/ui/motion';
 import {
@@ -75,6 +76,7 @@ export function PapersPage() {
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
   const [sourceDragOver, setSourceDragOver] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'library' | 'draft'>('all');
 
   // 题库检索状态（支持零配置智能语义 / 聊天模型 AI 精排 / 中文模糊关键词）
   const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
@@ -211,6 +213,18 @@ export function PapersPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
+  const promoteToLibraryMutation = useMutation({
+    mutationFn: (id: string) => api.updatePaper(id, { sourceKind: 'library' }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Paper[]>(['papers'], (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? { ...item, ...updated, sourceKind: 'library' } : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      push(`「${updated.title}」已转正入正式题库`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
   const searchMutation = useMutation({
     mutationFn: () =>
       api.searchQuestions({
@@ -258,6 +272,14 @@ export function PapersPage() {
     () => [...(papersQuery.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [papersQuery.data],
   );
+  const draftPapersCount = useMemo(
+    () => papers.filter((p) => p.sourceKind === 'draft').length,
+    [papers],
+  );
+  const visiblePapers = useMemo(() => {
+    if (draftPapersCount === 0 || sourceFilter === 'all') return papers;
+    return papers.filter((p) => (sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft'));
+  }, [papers, draftPapersCount, sourceFilter]);
   const paperTitleMap = useMemo(() => new Map(papers.map((p) => [p.id, p.title])), [papers]);
 
   return (
@@ -341,15 +363,36 @@ export function PapersPage() {
               }
             />
           ) : (
-            <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-              {papers.map((p, index) => {
+            <div className="space-y-4">
+              {draftPapersCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SegmentedControl
+                    aria-label="试卷类型筛选"
+                    size="xs"
+                    value={sourceFilter}
+                    onValueChange={(v) => setSourceFilter(v as 'all' | 'library' | 'draft')}
+                    options={[
+                      { value: 'all', label: `全部 (${papers.length})` },
+                      { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
+                      { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
+                    ]}
+                  />
+                </div>
+              )}
+              <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+              {visiblePapers.map((p, index) => {
                 const meta = PAPER_STATUS_META[p.status];
                 const isRunning = p.status === 'queued' || p.status === 'extracting';
+                const isDraft = p.sourceKind === 'draft';
                 return (
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
                       className={`group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
-                        isRunning ? 'border-[var(--verdict-info-border)]/80' : ''
+                        isRunning
+                          ? 'border-[var(--verdict-info-border)]/80'
+                          : isDraft
+                            ? 'border-[var(--verdict-review-border)]/80'
+                            : ''
                       }`}
                     >
                       <div>
@@ -362,9 +405,12 @@ export function PapersPage() {
                               {p.title}
                             </Link>
                           </h2>
-                          <Badge tone={meta.tone} pulse={meta.pulse}>
-                            {meta.label}
-                          </Badge>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isDraft && <Badge tone="review">草稿卷</Badge>}
+                            <Badge tone={meta.tone} pulse={meta.pulse}>
+                              {meta.label}
+                            </Badge>
+                          </div>
                         </div>
 
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
@@ -401,6 +447,19 @@ export function PapersPage() {
                           {formatDateTime(p.createdAt)}
                         </span>
                         <div className="flex items-center gap-1.5">
+                          {isDraft && p.status === 'done' && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              title="将草稿卷转正纳入正式题库"
+                              className="relative z-10"
+                              loading={promoteToLibraryMutation.isPending && promoteToLibraryMutation.variables === p.id}
+                              onClick={() => promoteToLibraryMutation.mutate(p.id)}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--brand)]" />
+                              转正入库
+                            </Button>
+                          )}
                           {p.status === 'done' && (
                             <Button
                               size="sm"
@@ -452,7 +511,8 @@ export function PapersPage() {
                   </StaggerItem>
                 );
               })}
-            </StaggerList>
+              </StaggerList>
+            </div>
           )
         ) : (
           <div className="mx-auto max-w-4xl space-y-4">
@@ -536,7 +596,12 @@ export function PapersPage() {
                     <div className="text-sm text-[var(--ink-primary)]">
                       <MathText text={q.stemLatex} />
                     </div>
-                    <SvgFigure svg={q.figureSvg} caption={q.figureCaption} />
+                    <QuestionFigure
+                      imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
+                      svg={q.figureSvg}
+                      mode={q.figureMode}
+                      caption={q.figureCaption}
+                    />
                     {q.knowledgePoints.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-1">
                         {q.knowledgePoints.map((kp) => (

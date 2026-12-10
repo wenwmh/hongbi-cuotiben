@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { toolInputs } from '@hongbi/schema';
+import { figureBbox, toolInputs } from '@hongbi/schema';
+import type { FigureBbox } from '@hongbi/schema';
 import type { PyToolsClient } from '@hongbi/grading-core';
 
 export interface ToolContext {
@@ -56,6 +57,75 @@ export async function normalizeVisionImage(
     height: info.height,
     bytes: data.length,
   };
+}
+
+export interface CropRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 将 0..1000 归一化坐标 [x1, y1, x2, y2] 换算为像素矩形，四周自动增加约 2% 安全留白并严格 clamp 到页面边界。
+ * 若裁剪区小于 24x24px 或参数不合法则返回 null。
+ */
+export function computeFigureCropRect(
+  pageWidth: number,
+  pageHeight: number,
+  bbox: FigureBbox,
+): CropRect | null {
+  if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth < 24 || pageHeight < 24) {
+    return null;
+  }
+  const parsed = figureBbox.safeParse(bbox);
+  if (!parsed.success) return null;
+  const [x1, y1, x2, y2] = parsed.data;
+  const padX = Math.round(pageWidth * 0.02);
+  const padY = Math.round(pageHeight * 0.02);
+  const left = Math.max(0, Math.min(pageWidth - 1, Math.floor((x1 * pageWidth) / 1000) - padX));
+  const top = Math.max(0, Math.min(pageHeight - 1, Math.floor((y1 * pageHeight) / 1000) - padY));
+  const right = Math.max(left, Math.min(pageWidth, Math.ceil((x2 * pageWidth) / 1000) + padX));
+  const bottom = Math.max(top, Math.min(pageHeight, Math.ceil((y2 * pageHeight) / 1000) + padY));
+  const width = right - left;
+  const height = bottom - top;
+  if (width < 24 || height < 24) return null;
+  return { left, top, width, height };
+}
+
+/**
+ * 高清原图配图裁剪默认保底：
+ * - 读取真实像素宽高并加约 2% 安全留白，过小或损坏安全返回 null，绝不拖垮整卷批改/提取；
+ * - 铺白底、最长边不超过 1280px（绝不插值放大）、输出 quality=88 mozjpeg 高清 JPEG。
+ */
+export async function cropPageFigure(
+  pageBuf: Buffer,
+  bbox: FigureBbox,
+): Promise<Buffer | null> {
+  if (!Buffer.isBuffer(pageBuf) || pageBuf.length === 0) return null;
+  const parsed = figureBbox.safeParse(bbox);
+  if (!parsed.success) return null;
+  try {
+    const image = sharp(pageBuf, { limitInputPixels: 30_000_000 });
+    const meta = await image.metadata();
+    const w = meta.width ?? 0;
+    const h = meta.height ?? 0;
+    const rect = computeFigureCropRect(w, h, parsed.data);
+    if (!rect) return null;
+    return await sharp(pageBuf, { limitInputPixels: 30_000_000 })
+      .extract(rect)
+      .flatten({ background: '#ffffff' })
+      .resize({
+        width: 1280,
+        height: 1280,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: 88, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    return null;
+  }
 }
 
 export async function executeTool(
