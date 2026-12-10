@@ -42,6 +42,18 @@ export interface Repositories {
     vector: number[],
     limit: number,
   ): Promise<Entities[K][]>;
+  keywordScored<K extends SearchTable>(
+    table: K,
+    filter: SearchFilter,
+    text: string,
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; score: number }>>;
+  nearestScored<K extends SearchTable>(
+    table: K,
+    filter: SearchFilter,
+    vector: number[],
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; similarity: number }>>;
   insertUserIfAbsent(value: EntityInput<'users'>): Promise<boolean>;
 }
 export class Conflict extends Error {}

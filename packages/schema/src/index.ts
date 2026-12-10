@@ -724,17 +724,34 @@ export const sortPagesOutput = z.object({
 });
 export type SortPagesOutput = z.output<typeof sortPagesOutput>;
 export const topic = z.object({ id, ownerId: id, title, createdAt: date });
+const correctionImageMime = z.enum(['image/jpeg', 'image/png', 'image/webp']);
+export const correctionAiReview = z.object({
+  verdict: z.enum(['correct', 'partial', 'wrong']),
+  summary: safeText(2000),
+  missingPoints: z.array(safeText(400)).max(6).default([]),
+  suggestMastered: z.boolean().default(false),
+  model: z.string().default(''),
+  checkedAt: date,
+});
+export type CorrectionAiReview = z.output<typeof correctionAiReview>;
 export const correction = z.object({
   createdAt: date,
   answer: empty,
   note: latex.optional(),
   imageKey: z.string().nullable().optional(),
   imageMime: z.string().nullable().optional(),
+  aiReview: correctionAiReview.nullable().optional(),
 });
-export const teacherCorrectionInput = z.strictObject({
-  answer: latex.min(1),
-  note: latex.optional(),
-});
+export const teacherCorrectionInput = z
+  .strictObject({
+    answer: safeText(100000).default(''),
+    note: latex.optional(),
+    imageData: z.base64().min(4).max(12_000_000).optional(),
+    imageMime: correctionImageMime.optional(),
+  })
+  .refine((v) => !v.imageData || Boolean(v.imageMime), '上传订正图片时必须提供图片类型')
+  .refine((v) => !v.imageMime || Boolean(v.imageData), '提供图片类型时必须上传订正图片')
+  .refine((v) => v.answer.trim().length > 0 || Boolean(v.imageData && v.imageMime), '请填写订正内容或上传订正图片');
 export const similarItem = z.object({
   createdAt: date,
   stemLatex: latex,
@@ -784,9 +801,55 @@ export const mistakeSource = z.object({
   questionNo: z.string().default(''),
   page: z.number().int().min(1).nullable().default(null),
 });
+export const mistakeMatchMeta = z.object({
+  score: z.number().min(0).max(100),
+  tier: z.enum(['exact', 'high', 'medium', 'low']),
+  label: z.string().max(40),
+  channels: z.array(z.enum(['keyword', 'semantic', 'ai_rerank', 'image'])).default([]),
+  matchedTerms: z.array(z.string().max(60)).max(8).default([]),
+  reason: z.string().max(300).optional(),
+});
+export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
 export const mistakeView = mistake.extend({
   source: mistakeSource.nullable().optional(),
+  matchMeta: mistakeMatchMeta.nullable().optional(),
 });
+export const correctionCheckInput = z
+  .strictObject({
+    correctionIndex: z.number().int().min(0).optional(),
+    answer: safeText(100000).optional(),
+    note: safeText(4000).optional(),
+    imageData: z.base64().min(4).max(12_000_000).optional(),
+    imageMime: correctionImageMime.optional(),
+    saveCorrection: z.boolean().default(true),
+  })
+  .refine((v) => !v.imageData || Boolean(v.imageMime), '上传订正图片时必须提供图片类型')
+  .refine((v) => !v.imageMime || Boolean(v.imageData), '提供图片类型时必须上传订正图片')
+  .refine(
+    (v) =>
+      v.correctionIndex !== undefined ||
+      Boolean(v.answer && v.answer.trim().length > 0) ||
+      Boolean(v.imageData && v.imageMime),
+    '请指定待复批的订正记录，或提供订正答案/照片',
+  );
+export type CorrectionCheckInput = z.input<typeof correctionCheckInput>;
+export const correctionCheckResult = z.object({
+  review: correctionAiReview,
+  mistake: mistakeView,
+});
+export type CorrectionCheckResult = z.output<typeof correctionCheckResult>;
+export const mistakeImageSearchInput = z.strictObject({
+  imageData: z.base64().min(4).max(12_000_000),
+  imageMime: correctionImageMime,
+  limit: z.number().int().min(1).max(40).default(20),
+});
+export type MistakeImageSearchInput = z.input<typeof mistakeImageSearchInput>;
+export const mistakeImageSearchResult = z.object({
+  extractedQuery: z.string(),
+  extractedSummary: z.string(),
+  items: z.array(mistakeView),
+});
+export type MistakeImageSearchResult = z.output<typeof mistakeImageSearchResult>;
 export const mistakeHintTurn = z.strictObject({
   role: z.enum(['student', 'tutor']),
   text: safeTrimmed(1, 4000),
@@ -1102,6 +1165,7 @@ export const studentMistakeCorrectionView = z.object({
   note: latex.optional(),
   hasImage: z.boolean(),
   imageMime: z.string().nullable(),
+  aiReview: correctionAiReview.nullable().optional(),
 });
 export const studentMistakeSource = z.object({
   classId: id.nullable(),
@@ -1126,6 +1190,7 @@ export const studentMistakeView = z.object({
   corrected: z.boolean(),
   corrections: z.array(studentMistakeCorrectionView),
   source: studentMistakeSource.nullable(),
+  matchMeta: mistakeMatchMeta.nullable().optional(),
   createdAt: date,
   updatedAt: date,
 });

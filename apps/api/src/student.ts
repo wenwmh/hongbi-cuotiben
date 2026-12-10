@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
 import {
+  correctionCheckInput,
   joinClassInput,
+  mistakeImageSearchInput,
   normalizeQuestionNo,
   studentCorrectionInput,
   studentMistakePatch,
@@ -14,6 +16,7 @@ import type {
   AssignmentSubmission,
   Batch,
   Mistake,
+  MistakeMatchMeta,
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentMistakeView,
@@ -23,6 +26,8 @@ import { removeFiles, saveUploads } from './assets.js';
 import type { Context } from './context.js';
 import { bad, deny, exists, HttpError, one, prefix, requireState } from './context.js';
 import { exportPdf } from './exports.js';
+import { reviewMistakeCorrection, searchMistakesByImage } from './mistakes.js';
+import { searchScored } from './search.js';
 
 const CORRECTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 type CorrectionImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
@@ -77,7 +82,11 @@ export function studentRoutes(ctx: Context) {
     return asgn;
   }
 
-  async function enrichStudentMistakes(studentId: string, rows: Mistake[]): Promise<StudentMistakeView[]> {
+  async function enrichStudentMistakes(
+    studentId: string,
+    rows: Mistake[],
+    matchMetaById?: Map<string, MistakeMatchMeta>,
+  ): Promise<StudentMistakeView[]> {
     if (rows.length === 0) return [];
     const resultIds = [...new Set(rows.map((m) => m.questionResultId).filter((v): v is string => Boolean(v)))];
     const qrById = new Map<string, NonNullable<Awaited<ReturnType<typeof db.get<'questionResults'>>>>>();
@@ -159,8 +168,10 @@ export function studentRoutes(ctx: Context) {
           ...(c.note !== undefined ? { note: c.note } : {}),
           hasImage: Boolean(c.imageKey),
           imageMime: c.imageMime ?? null,
+          ...(c.aiReview ? { aiReview: c.aiReview } : {}),
         })),
         source,
+        ...(matchMetaById?.get(m.id) ? { matchMeta: matchMetaById.get(m.id) } : {}),
         createdAt: m.createdAt,
         updatedAt: m.updatedAt,
       };
@@ -605,16 +616,50 @@ export function studentRoutes(ctx: Context) {
       const a = await student(req);
       const { favorite, corrected, q } = req.query;
       const cleaned = normalizeLatexForSearch(q ?? '');
-      let rows = cleaned
-        ? await db.keyword('mistakes', { ownerId: a.id, favorite }, cleaned, 200)
-        : await db.list('mistakes', { ownerId: a.id, favorite });
+      let rows: Mistake[];
+      let matchMetaById: Map<string, MistakeMatchMeta> | undefined;
+      if (cleaned) {
+        const scored = await searchScored(
+          ctx,
+          'mistakes',
+          { ownerId: a.id, favorite },
+          { q: (q ?? '').trim(), mode: 'keyword', limit: 200 },
+        );
+        rows = scored.map((x) => x.row);
+        matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
+      } else {
+        rows = await db.list('mistakes', { ownerId: a.id, favorite });
+      }
       if (corrected !== undefined) {
         rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));
       }
       if (!cleaned) {
         rows = [...rows].sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
       }
-      return enrichStudentMistakes(a.id, rows);
+      return enrichStudentMistakes(a.id, rows, matchMetaById);
+    },
+  );
+
+  app.post(
+    prefix + '/student/mistakes/search-by-image',
+    { schema: { body: mistakeImageSearchInput } },
+    async (req) => {
+      const a = await student(req);
+      const res = await searchMistakesByImage(ctx, {
+        actorId: a.id,
+        ownerId: a.id,
+        input: req.body,
+      });
+      const items = await enrichStudentMistakes(
+        a.id,
+        res.scored.map((x) => x.row),
+        new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+      );
+      return {
+        extractedQuery: res.extractedQuery,
+        extractedSummary: res.extractedSummary,
+        items,
+      };
     },
   );
 
@@ -711,8 +756,33 @@ export function studentRoutes(ctx: Context) {
       if (!buf) throw new HttpError(404, '订正图片不存在');
       return reply
         .header('X-Content-Type-Options', 'nosniff')
+        .header('Cache-Control', 'private, max-age=300')
         .type(corr.imageMime ?? 'image/jpeg')
         .send(buf);
+    },
+  );
+
+  app.post(
+    prefix + '/student/mistakes/:id/corrections/check',
+    { schema: { params: one, body: correctionCheckInput } },
+    async (req) => {
+      const a = await student(req);
+      const m = exists(await db.get('mistakes', req.params.id));
+      if (m.ownerId !== a.id) deny();
+      const [preEnriched] = await enrichStudentMistakes(a.id, [m]);
+      const hideReferenceAnswer = preEnriched?.source ? !preEnriched.source.showAnswers : false;
+      const res = await reviewMistakeCorrection(ctx, {
+        actorId: a.id,
+        modelOwnerId: a.id,
+        mistake: m,
+        input: req.body,
+        hideReferenceAnswer,
+      });
+      const [enriched] = await enrichStudentMistakes(a.id, [res.mistake]);
+      return {
+        review: res.review,
+        mistake: enriched,
+      };
     },
   );
 }
