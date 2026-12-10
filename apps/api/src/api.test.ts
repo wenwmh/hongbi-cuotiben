@@ -4600,3 +4600,85 @@ it('Token/Vision/Cost Guardrails: normalizes /tools/sort-pages images to <=768px
   expect(ownerStats?.totalTokens).toBe(1450);
   expect(ownerStats?.estimatedCostUsd).toBeCloseTo(0.0075, 6);
 });
+
+it('returns clear Chinese ProviderUrlError reasons for teacher Fake-IP/private/localhost URLs without leaking legacy 接口 wording', async () => {
+  const { app, db, at, request } = f;
+  const teacherPass = randomUUID();
+  await db.put('users', {
+    id: 'teacher-url-check',
+    username: 'teacher_url_check',
+    role: 'teacher',
+    passwordHash: await hashPassword(teacherPass),
+    prefs: {},
+    createdAt: at,
+  });
+  const login = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    headers: { origin: 'https://hongbi.test' },
+    payload: { username: 'teacher_url_check', password: teacherPass },
+  });
+  expect(login.statusCode).toBe(200);
+  const teacherHeaders = {
+    cookie: 'hongbi_session=' + login.cookies[0].value,
+    origin: 'https://hongbi.test',
+  };
+
+  const postTeacherProvider = (baseUrl: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/providers',
+      headers: teacherHeaders,
+      payload: {
+        name: '测试引擎',
+        api: 'openai-completions',
+        baseUrl,
+        model: 'gpt-4o-mini',
+        apiKey: 'sk-test-key',
+      },
+    });
+
+  // 1. 普通教师触发 Fake-IP（198.18.0.36）返回明确 400 原因，且不含旧文案「AI 接口地址」
+  const fakeIpRes = await postTeacherProvider('https://198.18.0.36/v1');
+  expect(fakeIpRes.statusCode).toBe(400);
+  expect(fakeIpRes.json().error).toContain('禁止访问非公网模型地址');
+  expect(fakeIpRes.json().error).toContain('198.18.x.x / Fake-IP');
+  expect(fakeIpRes.json().error).not.toContain('AI 接口地址');
+
+  // 2. 普通教师触发内网 IP（192.168.1.1）返回明确 400 原因
+  const privateRes = await postTeacherProvider('https://192.168.1.1/v1');
+  expect(privateRes.statusCode).toBe(400);
+  expect(privateRes.json().error).toContain('禁止访问非公网模型地址');
+  expect(privateRes.json().error).toContain('内网或保留网段');
+  expect(privateRes.json().error).not.toContain('AI 接口地址');
+
+  // 3. 普通教师触发 localhost 与 http 协议均返回明确原因
+  const localRes = await postTeacherProvider('https://localhost:8080/v1');
+  expect(localRes.statusCode).toBe(400);
+  expect(localRes.json().error).toContain('禁止访问内网模型地址');
+
+  const httpRes = await postTeacherProvider('http://8.8.8.8/v1');
+  expect(httpRes.statusCode).toBe(400);
+  expect(httpRes.json().error).toContain('模型地址协议或格式不安全');
+
+  // 4. 管理员允许接入 198.18.0.36（本机代理 Fake-IP）
+  const adminFakeIp = await request('POST', '/providers', {
+    name: '管理员代理引擎',
+    api: 'openai-completions',
+    baseUrl: 'https://198.18.0.36/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test-key',
+  });
+  expect(adminFakeIp.statusCode).toBe(201);
+
+  // 5. 无可用引擎时返回「没有可用的 AI 引擎」而非旧文案「没有可用的 AI 接口」
+  vi.spyOn(f.wf.deps, 'resolveModel').mockResolvedValueOnce(undefined);
+  const prefsRes = await app.inject({
+    method: 'PATCH',
+    url: '/api/me/prefs',
+    headers: teacherHeaders,
+    payload: { providerId: 'missing-engine' },
+  });
+  expect(prefsRes.statusCode).toBe(409);
+  expect(prefsRes.json().error).toBe('没有可用的 AI 引擎');
+});

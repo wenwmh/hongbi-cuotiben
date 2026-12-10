@@ -3894,3 +3894,62 @@ it('Token/Vision/Cost Guardrails: imageDetail onPayload, maxCropCalls quota, max
   expect(jsonLine).toBeTruthy();
   expect(() => JSON.parse(jsonLine!)).not.toThrow();
 });
+
+it('enforces erasure tolerance, anti-presumption-of-guilt, and anti-concept-misclassification across prompts and recheck', () => {
+  const gradePrompt = composeGradingPrompt();
+  expect(gradePrompt).toContain('合法涂改与善意判分');
+  expect(gradePrompt).toContain('不得因卷面有涂改痕迹扣分');
+  expect(gradePrompt).toContain('crop_and_zoom');
+  expect(gradePrompt).toContain('有罪推定');
+  expect(gradePrompt).toContain('needs_review: true');
+  expect(gradePrompt).toContain('严禁误标为 concept');
+  expect(gradePrompt).toContain('reading');
+
+  const strictTpl = getBuiltinPromptTemplate('builtin-grade-strict')!;
+  expect(strictTpl.body).toContain('实质性数学错误与合法涂改');
+  expect(strictTpl.body).toContain('严禁因正常涂改痕迹扣分');
+  expect(strictTpl.body).toContain('有罪推定');
+  expect(strictTpl.body).toContain('crop_and_zoom');
+
+  const homeworkTpl = getBuiltinPromptTemplate('builtin-grade-homework')!;
+  expect(homeworkTpl.body).toContain('涂改宽容');
+  expect(homeworkTpl.body).toContain('不得因涂改痕迹扣分');
+  expect(homeworkTpl.body).toContain('以评语温和提醒为主，不因此扣分');
+
+  const recheckPrompt = composeRecheckPrompt({
+    questionNo: '14',
+    expectedMaxScore: 5,
+    primary: {
+      questionNo: '14',
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'ok',
+      studentAnswerLatex: '32%',
+      errorTag: 'concept',
+      comment: '多写百分号判0分',
+    },
+  });
+  expect(recheckPrompt).toContain('正常涂改痕迹');
+  expect(recheckPrompt).toContain('有罪推定');
+  expect(recheckPrompt).toContain('误标 concept');
+  expect(recheckPrompt).toContain('agreed=false');
+});
+
+it('keeps non-retryable and retryable pre-connect classification intact for detailed ProviderUrlError messages', () => {
+  for (const msg of [
+    '禁止访问非公网模型地址：域名解析到了本机代理虚拟网段（198.18.x.x / Fake-IP），请改由管理员接入，或将域名加入代理 fake-ip-filter 后重试',
+    '禁止访问非公网模型地址：目标域名指向内网或保留网段，普通教师账号无法接入',
+    '禁止访问内网模型地址：普通教师不可接入 localhost 或局域网地址（本机服务请由管理员接入）',
+    '无效的模型地址：请填写合法的 http(s):// 服务地址',
+    '模型地址协议或格式不安全：普通教师仅支持 https:// 服务地址，且不可包含账号密码、查询参数或锚点',
+    '模型地址解析超时',
+  ]) {
+    expect(isRetryablePreConnectError(new Error(msg))).toBe(false);
+  }
+
+  const wrappedDns = new Error('模型地址域名解析失败（请检查服务地址拼写或当前网络 DNS 设置）', {
+    cause: Object.assign(new Error('getaddrinfo EAI_AGAIN api.example.com'), { code: 'EAI_AGAIN' }),
+  });
+  expect(isRetryablePreConnectError(wrappedDns)).toBe(true);
+});

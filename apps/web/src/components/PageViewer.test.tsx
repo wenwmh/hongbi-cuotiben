@@ -3,7 +3,14 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { TooltipProvider } from '@/components/ui/controls';
-import { PageViewer, computeFittedPageSize, type PageViewerProps } from './PageViewer';
+import {
+  PageViewer,
+  computeAnchorFocusOffset,
+  computeFittedPageSize,
+  layoutPageAnchors,
+  type PageAnchorItem,
+  type PageViewerProps,
+} from './PageViewer';
 
 function renderViewer(overrides: Partial<PageViewerProps> = {}) {
   const onPageChange = vi.fn();
@@ -286,5 +293,223 @@ describe('PageViewer 旋转 90°/270° 自适应视口与题号锚点水平保�
     fireEvent.click(screen.getByRole('button', { name: '顺时针旋转 90°' }));
     expect(screen.getByTestId('page-transform-layer').style.transform).toContain('rotate(90deg)');
     expect(screen.getByTestId('page-anchor-badge').style.transform).toBe('rotate(-90deg)');
+  });
+});
+
+describe('PageViewer 智能跟焦、多题双向锚点与相邻页预加载', () => {
+  it('computeAnchorFocusOffset 在未放大或缺少尺寸时归零，放大态精准定位至舒适阅读区并严守边界 clamp', () => {
+    // 1. scale <= 1.02 或缺少尺寸/锚点均返回 { x: 0, y: 0 }
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: { width: 800, height: 600 },
+        fittedSize: { width: 420, height: 600 },
+        scale: 1,
+        rotation: 0,
+        anchorY: 750,
+      }),
+    ).toEqual({ x: 0, y: 0 });
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: null,
+        fittedSize: { width: 420, height: 600 },
+        scale: 1.6,
+        rotation: 0,
+        anchorY: 500,
+      }),
+    ).toEqual({ x: 0, y: 0 });
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: { width: 800, height: 600 },
+        fittedSize: { width: 420, height: 600 },
+        scale: 1.6,
+        rotation: 0,
+        anchorY: null,
+      }),
+    ).toEqual({ x: 0, y: 0 });
+
+    // 2. 0° 放大 1.6×：舞台高 600，缩放后页高 960，允许平移范围 [-180, 180]
+    // anchorY=500（页中）应定位到距顶 40%（距舞台中心 -60px）
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: { width: 800, height: 600 },
+        fittedSize: { width: 420, height: 600 },
+        scale: 1.6,
+        rotation: 0,
+        anchorY: 500,
+      }),
+    ).toEqual({ x: 0, y: -60 });
+
+    // anchorY=80（顶部附近）向下平移并 clamp 到 +180，防止顶部露黑边
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: { width: 800, height: 600 },
+        fittedSize: { width: 420, height: 600 },
+        scale: 1.6,
+        rotation: 0,
+        anchorY: 80,
+      }),
+    ).toEqual({ x: 0, y: 180 });
+
+    // anchorY=950（底部附近）向上平移并 clamp 到 -180，防止底部露黑边
+    expect(
+      computeAnchorFocusOffset({
+        stageSize: { width: 800, height: 600 },
+        fittedSize: { width: 420, height: 600 },
+        scale: 1.6,
+        rotation: 0,
+        anchorY: 950,
+      }),
+    ).toEqual({ x: 0, y: -180 });
+
+    // 3. 90° 旋转时沿水平轴映射并 clamp
+    const rot90 = computeAnchorFocusOffset({
+      stageSize: { width: 500, height: 600 },
+      fittedSize: { width: 400, height: 500 },
+      scale: 1.6,
+      rotation: 90,
+      anchorY: 100,
+    });
+    expect(rot90?.y).toBe(0);
+    expect(rot90?.x).toBeLessThanOrEqual(150);
+    expect(rot90?.x).toBeGreaterThanOrEqual(-150);
+  });
+
+  it('layoutPageAnchors 对相近锚点做轻量视觉错峰且不修改原始数据', () => {
+    const raw: PageAnchorItem[] = [
+      { id: 'q1', y: 300, label: '第 1 题', selected: true },
+      { id: 'q2', y: 310, label: '第 2 题' },
+      { id: 'q3', y: 320, label: '第 3 题' },
+    ];
+    const laidOut = layoutPageAnchors(raw, 45);
+    expect(raw.map((a) => a.y)).toEqual([300, 310, 320]);
+    expect(laidOut[1].displayY - laidOut[0].displayY).toBeGreaterThanOrEqual(45);
+    expect(laidOut[2].displayY - laidOut[1].displayY).toBeGreaterThanOrEqual(45);
+  });
+
+  it('放大态下切题与锁定缩放切页加载后自动平滑平移对准 anchorY，且定位当前题按钮支持放大对准与二次点击复位', () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    window.ResizeObserver = class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+
+    const { rerenderWith } = renderViewer({
+      anchor: { y: 820, label: '第 8 题' },
+      focusAnchorSeq: 1,
+    });
+    const img1 = screen.getByAltText('原卷第 1 页');
+    loadImageWithNaturalSize(img1, 1000, 1400);
+    act(() => {
+      resizeCallback?.(
+        [{ contentRect: { width: 800, height: 600 } as DOMRectReadOnly } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    });
+
+    // 1. 点击「定位当前题」按钮：100% 时自动放大至 155% 并平滑对准 anchorY=820
+    const locateBtn = screen.getByRole('button', { name: '定位当前题' });
+    fireEvent.click(locateBtn);
+    expect(screen.getByText('155%')).toBeInTheDocument();
+    const layer = screen.getByTestId('page-transform-layer');
+    expect(layer.style.transform).toContain('scale(1.55)');
+    expect(layer.style.transform).toContain('translate3d(0px, -165px, 0)');
+    expect(layer.style.transition).toContain('transform');
+
+    // 2. 同页切换到上方题目（anchorY=120）：放大态自动平滑平移至顶部边界 +165px
+    rerenderWith({ anchor: { y: 120, label: '第 2 题' }, focusAnchorSeq: 2 });
+    expect(layer.style.transform).toContain('translate3d(0px, 165px, 0)');
+
+    // 3. 再次点击「定位当前题」：已对准时复位回 100% / (0, 0)
+    fireEvent.click(screen.getByRole('button', { name: '定位当前题' }));
+    expect(screen.getByText('100%')).toBeInTheDocument();
+    expect(layer.style.transform).toBe('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
+
+    // 4. 开启锁定缩放 + 放大至 155% 后切到第 2 页：首帧归零，新图 onLoad 后自动平滑对准第 2 页 anchorY=880
+    fireEvent.click(screen.getByRole('button', { name: '锁定缩放' }));
+    fireEvent.click(screen.getByRole('button', { name: '定位当前题' }));
+    expect(screen.getByText('155%')).toBeInTheDocument();
+
+    rerenderWith({
+      imageUrl: '/page-2.png',
+      page: 2,
+      anchor: { y: 880, label: '第 15 题' },
+      focusAnchorSeq: 3,
+    });
+    const page2Layer = screen.getByTestId('page-transform-layer');
+    expect(page2Layer.style.transform).toBe('translate3d(0px, 0px, 0) scale(1.55) rotate(0deg)');
+    expect(page2Layer.style.transition).toBe('none');
+
+    const img2 = screen.getByAltText('原卷第 2 页');
+    loadImageWithNaturalSize(img2, 1000, 1400);
+    expect(page2Layer.style.transform).toBe('translate3d(0px, -165px, 0) scale(1.55) rotate(0deg)');
+    expect(page2Layer.style.transition).toContain('transform');
+  });
+
+  it('pageAnchors 渲染多题锚点并支持点击反选且不触发拖拽或双击缩放', () => {
+    const onSelectAnchor = vi.fn();
+    renderViewer({
+      anchor: { y: 200, label: '第 1 题' },
+      pageAnchors: [
+        { id: 'r1', y: 200, label: '第 1 题', selected: true, tone: 'correct' },
+        { id: 'r2', y: 215, label: '第 2 题', selected: false, tone: 'review' },
+        { id: 'r3', y: 650, label: '第 3 题', selected: false, tone: 'wrong' },
+      ],
+      onSelectAnchor,
+    });
+    const img = screen.getByAltText('原卷第 1 页');
+    loadImageWithNaturalSize(img, 1000, 1400);
+
+    const selectedAnchor = screen.getByTestId('page-anchor');
+    const siblingAnchor = screen.getByTestId('page-anchor-r2');
+    expect(selectedAnchor).toHaveAttribute('data-selected', 'true');
+    // r1 与 r2 纵坐标仅差 15，渲染时自动错峰防止遮挡
+    const top1 = parseFloat(selectedAnchor.style.top);
+    const top2 = parseFloat(siblingAnchor.style.top);
+    expect(top2 - top1).toBeGreaterThanOrEqual(4.5);
+
+    const btn2 = screen.getByRole('button', { name: '定位到第 2 题' });
+    fireEvent.pointerDown(btn2);
+    fireEvent.click(btn2);
+    fireEvent.doubleClick(btn2);
+    expect(onSelectAnchor).toHaveBeenCalledTimes(1);
+    expect(onSelectAnchor).toHaveBeenCalledWith('r2');
+    // 双击锚点不应触发画布双击放大
+    expect(screen.getByText('100%')).toBeInTheDocument();
+  });
+
+  it('preloadUrls 静默预加载相邻页原图并对重复 URL 去重', () => {
+    const createdSrcs: string[] = [];
+    const OriginalImage = window.Image;
+    class MockImage {
+      decoding = '';
+      private _src = '';
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        createdSrcs.push(v);
+      }
+    }
+    window.Image = MockImage as unknown as typeof Image;
+    try {
+      const { rerenderWith } = renderViewer({
+        preloadUrls: ['/page-2.png', '/page-2.png'],
+      });
+      expect(createdSrcs).toEqual(['/page-2.png']);
+
+      rerenderWith({
+        page: 2,
+        imageUrl: '/page-2.png',
+        preloadUrls: ['/page-1.png', '/page-3.png', '/page-2.png'],
+      });
+      expect(createdSrcs).toEqual(['/page-2.png', '/page-1.png', '/page-3.png']);
+    } finally {
+      window.Image = OriginalImage;
+    }
   });
 });

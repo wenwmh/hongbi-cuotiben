@@ -62,6 +62,24 @@ export class LoginLimiter {
     return b.count++ < this.max;
   }
 }
+export class ProviderUrlError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ProviderUrlError';
+  }
+}
+
+const FAKE_IP_CIDR = ipaddr.parseCIDR('198.18.0.0/15');
+
+function isFakeIpAddress(ip: string): boolean {
+  try {
+    const a = ipaddr.process(ip);
+    return a.kind() === 'ipv4' && a.match(FAKE_IP_CIDR);
+  } catch {
+    return false;
+  }
+}
+
 const host = (url: URL) => url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
 async function boundedLookup(hostname: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -69,9 +87,14 @@ async function boundedLookup(hostname: string) {
     return await Promise.race([
       lookup(hostname, { all: true }),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('模型地址解析超时')), 5000);
+        timer = setTimeout(() => reject(new ProviderUrlError('模型地址解析超时')), 5000);
       }),
     ]);
+  } catch (err) {
+    if (err instanceof ProviderUrlError) throw err;
+    throw new ProviderUrlError('模型地址域名解析失败（请检查服务地址拼写或当前网络 DNS 设置）', {
+      cause: err,
+    });
   } finally {
     clearTimeout(timer);
   }
@@ -89,7 +112,7 @@ export async function checkProviderUrl(raw: string, admin = false) {
   try {
     u = new URL(raw);
   } catch {
-    throw new Error('无效的模型地址');
+    throw new ProviderUrlError('无效的模型地址：请填写合法的 http(s):// 服务地址');
   }
   if (
     !(admin ? ['https:', 'http:'] : ['https:']).includes(u.protocol) ||
@@ -98,7 +121,11 @@ export async function checkProviderUrl(raw: string, admin = false) {
     u.search ||
     u.hash
   )
-    throw new Error('模型地址协议或格式不安全');
+    throw new ProviderUrlError(
+      admin
+        ? '模型地址协议或格式不安全：仅支持 http:// 或 https:// 服务地址，且不可包含账号密码、查询参数或锚点'
+        : '模型地址协议或格式不安全：普通教师仅支持 https:// 服务地址，且不可包含账号密码、查询参数或锚点',
+    );
   const h = host(u);
   if (
     !admin &&
@@ -107,21 +134,34 @@ export async function checkProviderUrl(raw: string, admin = false) {
       h.endsWith('.local') ||
       (!h.includes('.') && !ipaddr.isValid(h)))
   )
-    throw new Error('禁止访问内网模型地址');
+    throw new ProviderUrlError(
+      '禁止访问内网模型地址：普通教师不可接入 localhost 或局域网地址（本机服务请由管理员接入）',
+    );
   const records = ipaddr.isValid(h)
     ? [{ address: h, family: ipaddr.parse(h).kind() === 'ipv4' ? 4 : 6 }]
     : await boundedLookup(h);
-  if (
-    !records.length ||
-    records.some((r) => {
-      const range = ipaddr.process(r.address).range();
-      return (
-        ['linkLocal', 'multicast', 'unspecified', 'broadcast', 'carrierGradeNat'].includes(range) ||
-        (!admin && !publicIp(r.address))
+  if (!records.length) {
+    throw new ProviderUrlError('模型地址域名解析失败（请检查服务地址拼写或当前网络 DNS 设置）');
+  }
+  const blocked = records.filter((r) => {
+    const range = ipaddr.process(r.address).range();
+    return (
+      ['linkLocal', 'multicast', 'unspecified', 'broadcast', 'carrierGradeNat'].includes(range) ||
+      (!admin && !publicIp(r.address))
+    );
+  });
+  if (blocked.length > 0) {
+    if (!admin && blocked.some((r) => isFakeIpAddress(r.address))) {
+      throw new ProviderUrlError(
+        '禁止访问非公网模型地址：域名解析到了本机代理虚拟网段（198.18.x.x / Fake-IP），请改由管理员接入，或将域名加入代理 fake-ip-filter 后重试',
       );
-    })
-  )
-    throw new Error('禁止访问非公网模型地址');
+    }
+    throw new ProviderUrlError(
+      admin
+        ? '禁止访问非公网模型地址：目标地址属于链路本地、组播或保留网段，无法接入'
+        : '禁止访问非公网模型地址：目标域名指向内网或保留网段，普通教师账号无法接入',
+    );
+  }
   return { url: u, records };
 }
 /** Pin resolved addresses to this connection (no redirect or DNS re-resolution). */

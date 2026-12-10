@@ -280,6 +280,40 @@
   animation: hb-score-flash 650ms var(--ease-editorial);
 }
 
+/* 原卷锚点切换一次性克制脉冲（受 prefers-reduced-motion 严格约束） */
+@keyframes hb-anchor-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(29, 78, 216, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
+  }
+}
+
+.hb-anchor-pulse {
+  animation: hb-anchor-pulse 450ms var(--ease-editorial) 1;
+}
+
+/* 错题本深链目标一次性柔和提示脉冲（受 prefers-reduced-motion 严格约束） */
+@keyframes hb-deeplink-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.34);
+  }
+  55% {
+    box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.16);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
+  }
+}
+
+.hb-deeplink-pulse {
+  animation: hb-deeplink-pulse 680ms var(--ease-editorial) 1;
+}
+
 /* 瑞士活版 1px 建筑发丝线进场动效（克制一次延展，严格受 prefers-reduced-motion 约束） */
 @keyframes swiss-rule-x {
   from {
@@ -434,7 +468,9 @@
     opacity: 0 !important;
   }
 
-  .hb-score-flash {
+  .hb-score-flash,
+  .hb-anchor-pulse,
+  .hb-deeplink-pulse {
     animation: none !important;
   }
 

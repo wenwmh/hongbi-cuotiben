@@ -8,6 +8,7 @@ import {
   hashPassword,
   LoginLimiter,
   newSessionToken,
+  ProviderUrlError,
   sessionId,
   verifyPassword,
 } from '@hongbi/grading-core';
@@ -56,8 +57,11 @@ const sessionCookie = 'hongbi_session',
 const address = async (raw: string, admin: boolean) => {
   try {
     await checkProviderUrl(raw, admin);
-  } catch {
-    return bad('AI 接口地址不可用或不符合网络安全规则');
+  } catch (err) {
+    if (err instanceof ProviderUrlError) {
+      return bad(err.message);
+    }
+    return bad('AI 引擎服务地址不可用或不符合网络安全规则');
   }
 };
 function readBrandField(raw: string | undefined, fallback: string, maxChars: number): string {
@@ -197,7 +201,7 @@ export async function buildApi(opts: ApiOptions) {
   };
   async function model(a: Entities['users'], pid?: string) {
     const m = await workflow.deps.resolveModel(a.id, pid);
-    if (!m) throw new HttpError(409, '没有可用的 AI 接口');
+    if (!m) throw new HttpError(409, '没有可用的 AI 引擎');
     return m;
   }
   app.get(prefix + '/health', async () => ({ ok: true }));

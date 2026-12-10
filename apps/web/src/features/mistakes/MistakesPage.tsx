@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useReducedMotion } from 'framer-motion';
 import type { MistakeView, PaperQuestion, Topic } from '@hongbi/schema';
 import {
   ArrowLeft,
@@ -1303,12 +1304,17 @@ export function MistakesPage() {
   } | null>(null);
   const [searchDragOver, setSearchDragOver] = useState(false);
   const [selectedMistakeId, setSelectedMistakeId] = useState<string | null>(() => urlMistakeId);
-  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>('list');
+  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>(() => (urlMistakeId ? 'detail' : 'list'));
+  const [deepLinkFlashId, setDeepLinkFlashId] = useState<string | null>(null);
+  const prefersReducedMotion = useReducedMotion();
   const listScrollRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const pendingDeepLinkIdRef = useRef<string | null>(urlMistakeId);
   const imageSearchInputRef = useRef<HTMLInputElement>(null);
   const prevUrlIdRef = useRef<string | null>(urlMistakeId);
 
   const resetFocusAndScroll = () => {
+    pendingDeepLinkIdRef.current = null;
     setSelectedMistakeId(null);
     if (listScrollRef.current) {
       listScrollRef.current.scrollTop = 0;
@@ -1322,6 +1328,8 @@ export function MistakesPage() {
   useEffect(() => {
     if (urlMistakeId && urlMistakeId !== prevUrlIdRef.current) {
       setSelectedMistakeId(urlMistakeId);
+      setNarrowPane('detail');
+      pendingDeepLinkIdRef.current = urlMistakeId;
     }
     prevUrlIdRef.current = urlMistakeId;
   }, [urlMistakeId]);
@@ -1602,6 +1610,31 @@ export function MistakesPage() {
     () => renderedList.find((m) => m.id === selectedMistakeId) ?? renderedList[0] ?? null,
     [renderedList, selectedMistakeId],
   );
+
+  // 通过 /mistakes?id=<mistakeId> 深链进入且目标错题渲染到列表后，自动平滑滚入视野并短暂高亮脉冲
+  useEffect(() => {
+    const targetId = pendingDeepLinkIdRef.current;
+    if (!targetId) return;
+    if (!renderedList.some((m) => m.id === targetId)) return;
+    const el = itemRefs.current.get(targetId);
+    if (!el) return;
+    pendingDeepLinkIdRef.current = null;
+    const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior });
+    }
+    if (!prefersReducedMotion) {
+      setDeepLinkFlashId(targetId);
+    }
+  }, [renderedList, prefersReducedMotion, urlMistakeId]);
+
+  useEffect(() => {
+    if (!deepLinkFlashId) return;
+    const timer = window.setTimeout(() => {
+      setDeepLinkFlashId((cur) => (cur === deepLinkFlashId ? null : cur));
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [deepLinkFlashId]);
 
   const createTopicMutation = useMutation({
     mutationFn: (title: string) => api.createTopic(title),
@@ -2043,6 +2076,12 @@ export function MistakesPage() {
                 return (
                   <li
                     key={m.id}
+                    ref={(node) => {
+                      if (node) itemRefs.current.set(m.id, node);
+                      else itemRefs.current.delete(m.id);
+                    }}
+                    data-mistake-id={m.id}
+                    data-deeplink-flash={deepLinkFlashId === m.id ? 'true' : undefined}
                     onClick={() => {
                       setSelectedMistakeId(m.id);
                       setNarrowPane('detail');
@@ -2052,6 +2091,7 @@ export function MistakesPage() {
                       active
                         ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
                         : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
+                      deepLinkFlashId === m.id && 'hb-deeplink-pulse',
                     )}
                   >
                     {active && (
