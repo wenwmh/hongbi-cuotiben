@@ -143,10 +143,20 @@ def test_chinese_visible_annotation_uses_display_coordinates(rotation, offset):
         p = doc[0];assert p.rect.br == dimensions
         assert 'Original' in p.get_text()
         if offset: assert 'Outside crop' not in p.get_text()
-        hits=[line for block in p.get_text('dict')['blocks'] for line in block.get('lines',[]) if '待核对' in ''.join(x['text'] for x in line['spans'])]
-        assert len(hits)==1 and hits[0]['dir']==(1.0,0.0)
-        assert ''.join(s['text'] for s in hits[0]['spans']) == text
-        assert p.rect.contains(pdf.Rect(hits[0]['bbox']))
+        annot_lines = [
+            line
+            for block in p.get_text('dict')['blocks']
+            for line in block.get('lines', [])
+            if ''.join(x['text'] for x in line['spans']).strip() not in ('Original', 'Outside crop')
+        ]
+        assert len(annot_lines) >= 2
+        for line in annot_lines:
+            assert line['dir'] == (1.0, 0.0)
+            assert p.rect.contains(pdf.Rect(line['bbox']))
+            for span in line['spans']:
+                assert span['size'] >= 8.0
+        combined = ''.join(s['text'] for line in annot_lines for s in line['spans'])
+        assert combined == text
 
 
 def test_annotations_rebuild_without_active_objects():
@@ -701,9 +711,9 @@ def test_step_chain_subscript_and_declared_implicit_mul():
     assert unicode_res['transitions'][-1]['equivalent'] is True
 
 
-def test_legal_scan_upload_can_export_pdf_more_than_32_decimal_mb():
-    # Two noisy scans fit the advertised 32 MiB upload budget, but their vector
-    # annotated PDF exceeds the old 32,000,000-byte export budget.
+def test_legal_scan_upload_exports_compact_a4_jpeg_and_merge_still_supports_large_pdfs():
+    # Two noisy scans fit the advertised 32 MiB upload budget; bitmap /pdf/annotate
+    # now normalizes them to A4 coordinates with quality=86 JPEG so output stays compact.
     import os
     documents = []
     original_bytes = 0
@@ -721,11 +731,153 @@ def test_legal_scan_upload_can_export_pdf_more_than_32_decimal_mb():
         documents.append(result['pdf'])
     assert original_bytes <= 32 * 1024 * 1024
     merged = base64.b64decode(post('/pdf/merge', {'documents': documents})['pdf'])
-    assert len(merged) > 32_000_000
+    # Compact JPEG export stays far below the old 32MB lossless-PNG blowup.
+    assert len(merged) < 12_000_000
     with pdf.open(stream=merged, filetype='pdf') as result:
         assert len(result) == 2
+        assert max(result[0].rect.width, result[0].rect.height) <= 842.5
         assert 'Scan 1' in result[0].get_text()
         assert 'Scan 2' in result[1].get_text()
+
+
+def test_pdf_render_segmented_page_range_and_over_budget_detail(monkeypatch):
+    import app as module
+
+    with pdf.open() as doc:
+        for idx in range(5):
+            p = doc.new_page(width=200, height=260)
+            p.insert_text((30, 50), f'Page {idx + 1}')
+        raw = doc.tobytes()
+    b64 = base64.b64encode(raw).decode()
+
+    seg = post('/pdf/render', {'data': b64, 'mime': 'application/pdf', 'start_page': 2, 'end_page': 4})
+    assert seg['page_count'] == 5
+    assert [p['page'] for p in seg['pages']] == [2, 3, 4]
+
+    tail = post('/pdf/render', {'data': b64, 'mime': 'application/pdf', 'start_page': 4, 'end_page': 10})
+    assert tail['page_count'] == 5
+    assert [p['page'] for p in tail['pages']] == [4, 5]
+
+    assert client.post('/pdf/render', json={'data': b64, 'mime': 'application/pdf', 'start_page': 6, 'end_page': 7}).status_code == 422
+    assert client.post('/pdf/render', json={'data': b64, 'mime': 'application/pdf', 'start_page': 4, 'end_page': 2}).status_code == 422
+
+    monkeypatch.setattr(module, 'RENDER_BYTES', 1024)
+    over = client.post('/pdf/render', json={'data': b64, 'mime': 'application/pdf'})
+    assert over.status_code == 422
+    assert over.json()['detail'] == 'render output exceeds limit'
+
+
+def test_pdf_with_bom_and_pjl_preamble_opens_cleanly():
+    with pdf.open() as doc:
+        doc.new_page(width=300, height=400).insert_text((40, 60), 'Scanner PDF')
+        raw = doc.tobytes()
+
+    bom_pdf = b'\xef\xbb\xbf' + raw
+    pjl_pdf = b'\x1b%-12345X@PJL ENTER LANGUAGE=PDF\r\n' + raw
+    for variant in (bom_pdf, pjl_pdf):
+        b64 = base64.b64encode(variant).decode()
+        assert post('/pdf/info', {'data': b64, 'mime': 'application/pdf'})['page_count'] == 1
+        rendered = post('/pdf/render', {'data': b64, 'mime': 'application/pdf'})
+        assert rendered['page_count'] == 1
+        annotated = post('/pdf/annotate', {'data': b64, 'mime': 'application/pdf', 'annotations': [{'page': 1, 'text': '✓ 5/5'}]})
+        with pdf.open(stream=base64.b64decode(annotated['pdf']), filetype='pdf') as out:
+            assert 'Scanner PDF' in out[0].get_text()
+            assert '5/5' in out[0].get_text()
+
+    too_far = b' ' * 1025 + raw
+    res = client.post('/pdf/info', json={'data': base64.b64encode(too_far).decode(), 'mime': 'application/pdf'})
+    assert res.status_code == 422
+    assert res.json()['detail'] == 'invalid PDF header'
+
+
+def test_detailed_long_chinese_annotation_wraps_with_readable_font_on_a4_page():
+    with pdf.open() as src:
+        src.new_page(width=595, height=842)
+        b64 = base64.b64encode(src.tobytes()).decode()
+
+    long_mark = '× 12：0/8｜[计算错误] 移项化简过程中符号处理失误导致后续联立方程组解集完全偏离，请重新核对移项变号并完整补写分类讨论步骤，最终检验增根情况。'
+    assert len(long_mark) <= 150
+    out = post(
+        '/pdf/annotate',
+        {
+            'data': b64,
+            'mime': 'application/pdf',
+            'header': '总分：72/100',
+            'annotations': [{'page': 1, 'anchorY': 450, 'text': long_mark}],
+        },
+    )
+    with pdf.open(stream=base64.b64decode(out['pdf']), filetype='pdf') as doc:
+        p = doc[0]
+        annot_lines = [
+            line
+            for block in p.get_text('dict')['blocks']
+            for line in block.get('lines', [])
+            if '总分' not in ''.join(x['text'] for x in line['spans'])
+        ]
+        assert len(annot_lines) >= 3
+        for line in annot_lines:
+            assert line['dir'] == (1.0, 0.0)
+            assert p.rect.contains(pdf.Rect(line['bbox']))
+            for span in line['spans']:
+                assert span['size'] >= 8.0
+        assert ''.join(s['text'] for line in annot_lines for s in line['spans']) == long_mark[1:]
+        # Wrapped detailed comment draws a light callout box + red cross vector strokes.
+        assert len(p.get_drawings()) >= 3
+
+
+def test_pdf_queue_admits_more_than_five_and_docx_uses_independent_slot(monkeypatch):
+    import asyncio
+    import io
+    from threading import Event
+    import zipfile
+    import httpx
+    import app as module
+
+    with pdf.open() as doc:
+        doc.new_page(width=80, height=100).insert_text((10, 30), 'Queued')
+        pdf_body = {'data': base64.b64encode(doc.tobytes()).decode(), 'mime': 'application/pdf'}
+
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, 'w') as zf:
+        zf.writestr(
+            'word/document.xml',
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>独立并发队列测试</w:t></w:r></w:p></w:body></w:document>',
+        )
+    docx_body = {'data': base64.b64encode(docx_buf.getvalue()).decode()}
+
+    entered, release = Event(), Event()
+    original_open = module.open_document
+
+    def slow_first(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(module, 'open_document', slow_first)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+            # Launch 8 concurrent PDF requests (> old limit of 5, well within new limit of 24).
+            first = asyncio.create_task(c.post('/pdf/info', json=pdf_body))
+            assert await asyncio.to_thread(entered.wait, 2)
+            queued = [asyncio.create_task(c.post('/pdf/info', json=pdf_body)) for _ in range(7)]
+            await asyncio.sleep(0.05)
+
+            # While PDF slot is blocked, /docx/extract must complete immediately on its independent slot!
+            docx_res = await asyncio.wait_for(c.post('/docx/extract', json=docx_body), timeout=2.0)
+            assert docx_res.status_code == 200
+            assert '独立并发队列测试' in docx_res.json()['text']
+
+            release.set()
+            results = await asyncio.gather(first, *queued)
+            for r in results:
+                assert r.status_code == 200, r.text
+                assert r.json()['page_count'] == 1
+
+    asyncio.run(exercise())
 
 
 def test_pdf_render_never_enlarges_low_res_bitmaps_while_scaling_vector_pdfs():

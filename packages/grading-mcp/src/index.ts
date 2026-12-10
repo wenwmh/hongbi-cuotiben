@@ -32,6 +32,21 @@ export interface NormalizedVisionImage {
   bytes: number;
 }
 
+export const MAX_SHARP_INPUT_PIXELS = 220_000_000;
+
+function getOrientedDimensions(meta: sharp.Metadata): { width: number; height: number } {
+  const auto = meta.autoOrient;
+  if (auto && auto.width > 0 && auto.height > 0) {
+    return { width: auto.width, height: auto.height };
+  }
+  const rawW = meta.width ?? 0;
+  const rawH = meta.height ?? 0;
+  if (meta.orientation && meta.orientation >= 5 && meta.orientation <= 8) {
+    return { width: rawH, height: rawW };
+  }
+  return { width: rawW, height: rawH };
+}
+
 /**
  * 通用视觉图片规范化工具：
  * - 自动按 EXIF 旋转扶正并铺白底去透明通道；
@@ -44,7 +59,7 @@ export async function normalizeVisionImage(
 ): Promise<NormalizedVisionImage> {
   const maxEdge = Math.max(1, Math.trunc(options.maxEdge));
   const quality = Math.max(1, Math.min(100, Math.trunc(options.quality ?? 82)));
-  const { data, info } = await sharp(buffer, { limitInputPixels: 30_000_000 })
+  const { data, info } = await sharp(buffer, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
     .rotate()
     .flatten({ background: '#ffffff' })
     .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
@@ -106,13 +121,12 @@ export async function cropPageFigure(
   const parsed = figureBbox.safeParse(bbox);
   if (!parsed.success) return null;
   try {
-    const image = sharp(pageBuf, { limitInputPixels: 30_000_000 });
-    const meta = await image.metadata();
-    const w = meta.width ?? 0;
-    const h = meta.height ?? 0;
+    const meta = await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
+    const { width: w, height: h } = getOrientedDimensions(meta);
     const rect = computeFigureCropRect(w, h, parsed.data);
     if (!rect) return null;
-    return await sharp(pageBuf, { limitInputPixels: 30_000_000 })
+    return await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+      .rotate()
       .extract(rect)
       .flatten({ background: '#ffffff' })
       .resize({
@@ -143,15 +157,17 @@ export async function executeTool(
     } = toolInputs.crop_and_zoom.parse(args);
     void _compatScale;
     const full = await ctx.readPage(page, signal);
-    const image = sharp(full, { limitInputPixels: 12_000_000 });
-    const { width: w, height: h } = await image.metadata();
+    const meta = await sharp(full, { limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
+    const { width: w, height: h } = getOrientedDimensions(meta);
     if (!w || !h) throw new Error('Invalid page image dimensions');
     const left = Math.min(w - 1, Math.max(0, Math.floor((x * w) / 1000)));
     const top = Math.min(h - 1, Math.max(0, Math.floor((y * h) / 1000)));
     const width = Math.max(1, Math.min(w - left, Math.ceil((r * w) / 1000) - left));
     const height = Math.max(1, Math.min(h - top, Math.ceil((b * h) / 1000) - top));
-    const data = await image
+    const data = await sharp(full, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+      .rotate()
       .extract({ left, top, width, height })
+      .flatten({ background: '#ffffff' })
       .resize({
         width: 1280,
         height: 1280,

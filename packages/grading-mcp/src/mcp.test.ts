@@ -1,6 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { createGradingMcp, executeTool, normalizeVisionImage } from './index.js';
+import {
+  cropPageFigure,
+  createGradingMcp,
+  executeTool,
+  MAX_SHARP_INPUT_PIXELS,
+  normalizeVisionImage,
+} from './index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 it('advertises four stateless tools including verify_step_chain; crops only host-authorized pages', async () => {
@@ -137,4 +143,68 @@ it('caps large crop_and_zoom regions at 1280px and normalizes vision images with
   expect(kept.width).toBe(400);
   expect(kept.height).toBe(300);
   expect(kept.mimeType).toBe('image/jpeg');
+});
+
+it('allows >30MP phone photos under 220MP sharp limit and rotates EXIF orientation before cropping', async () => {
+  expect(MAX_SHARP_INPUT_PIXELS).toBe(220_000_000);
+
+  // 1. 48MP (6000x8000) image must pass normalizeVisionImage instead of failing 30MP limit.
+  const img48mp = await sharp({
+    create: { width: 6000, height: 8000, channels: 3, background: { r: 245, g: 245, b: 245 } },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  const normalized = await normalizeVisionImage(img48mp, { maxEdge: 1280, quality: 80 });
+  expect(normalized.width).toBe(960);
+  expect(normalized.height).toBe(1280);
+  expect(normalized.mimeType).toBe('image/jpeg');
+
+  // 2. EXIF Orientation=6 (90° CW): raw 400x200 with top half red (y < 100) and bottom half blue (y >= 100)
+  // rotates to 200x400 where right half (x >= 100) is red and left half (x < 100) is blue.
+  const raw = Buffer.alloc(400 * 200 * 3);
+  for (let y = 0; y < 200; y++) {
+    for (let x = 0; x < 400; x++) {
+      const i = (y * 400 + x) * 3;
+      if (y < 100) {
+        raw[i] = 240;
+        raw[i + 1] = 20;
+        raw[i + 2] = 20;
+      } else {
+        raw[i] = 20;
+        raw[i + 1] = 20;
+        raw[i + 2] = 240;
+      }
+    }
+  }
+  const rotatedJpg = await sharp(raw, { raw: { width: 400, height: 200, channels: 3 } })
+    .withMetadata({ orientation: 6 })
+    .jpeg({ quality: 95 })
+    .toBuffer();
+
+  // Crop right half [550, 100, 950, 900] in oriented 200x400 coordinates -> must be red!
+  const cropRes = await executeTool(
+    {
+      readPage: async () => rotatedJpg,
+      py: { equivalence: vi.fn(), sympy: vi.fn() },
+    },
+    'crop_and_zoom',
+    { page: 1, bbox: [550, 100, 950, 900] },
+  );
+  expect(cropRes.type).toBe('image');
+  if (cropRes.type !== 'image') throw new Error('Expected image');
+  const cropBuf = Buffer.from(cropRes.data, 'base64');
+  const cropRaw = await sharp(cropBuf).raw().toBuffer({ resolveWithObject: true });
+  expect(cropRaw.info.height).toBeGreaterThan(cropRaw.info.width);
+  const mid = (Math.floor(cropRaw.info.height / 2) * cropRaw.info.width + Math.floor(cropRaw.info.width / 2)) * 3;
+  expect(cropRaw.data[mid]).toBeGreaterThan(200);
+  expect(cropRaw.data[mid + 2]).toBeLessThan(60);
+
+  // cropPageFigure on left half [50, 100, 450, 900] in oriented 200x400 coordinates -> must be blue!
+  const figBuf = await cropPageFigure(rotatedJpg, [50, 100, 450, 900]);
+  expect(figBuf).not.toBeNull();
+  const figRaw = await sharp(figBuf!).raw().toBuffer({ resolveWithObject: true });
+  expect(figRaw.info.height).toBeGreaterThan(figRaw.info.width);
+  const fMid = (Math.floor(figRaw.info.height / 2) * figRaw.info.width + Math.floor(figRaw.info.width / 2)) * 3;
+  expect(figRaw.data[fMid + 2]).toBeGreaterThan(200);
+  expect(figRaw.data[fMid]).toBeLessThan(60);
 });

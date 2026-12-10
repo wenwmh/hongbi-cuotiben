@@ -226,3 +226,87 @@ def test_mpo_primary_frame_with_exif_orientation_transposes_correctly():
     with Image.open(BytesIO(base64.b64decode(enhanced['data']))) as out_img:
         assert out_img.size == (160, 320)
         assert all(c > 235 for c in out_img.getpixel((130, 160)))
+
+
+def test_transparent_png_composites_onto_white_background_not_black():
+    # Transparent RGBA PNG with dark ink strokes (GoodNotes / GeoGebra export pattern).
+    rgba = Image.new('RGBA', (240, 160), (0, 0, 0, 0))
+    for x in range(100, 140):
+        for y in range(60, 100):
+            rgba.putpixel((x, y), (20, 20, 20, 255))
+    rgba_buf = BytesIO()
+    rgba.save(rgba_buf, 'PNG')
+
+    # Also test palette PNG with transparency chunk (mode 'P' with 'transparency' in info).
+    pal = Image.new('P', (120, 80), 0)
+    pal.putpalette([0, 0, 0, 10, 10, 200] + [0] * (254 * 3))
+    for x in range(40, 80):
+        for y in range(20, 60):
+            pal.putpixel((x, y), 1)
+    pal_buf = BytesIO()
+    pal.save(pal_buf, 'PNG', transparency=0)
+
+    for raw in (rgba_buf.getvalue(), pal_buf.getvalue()):
+        payload = {'data': _b64(raw), 'mime': 'image/png'}
+        render_res = client.post('/pdf/render', json=payload)
+        assert render_res.status_code == 200, render_res.text
+        with Image.open(BytesIO(base64.b64decode(render_res.json()['pages'][0]['full']))) as rendered:
+            # Corner pixel (was transparent) must be pure white, not black.
+            assert all(c > 245 for c in rendered.getpixel((5, 5)))
+
+        annot_res = client.post('/pdf/annotate', json={**payload, 'annotations': [{'page': 1, 'text': '✓ 5/5'}]})
+        assert annot_res.status_code == 200, annot_res.text
+        with pdf.open(stream=base64.b64decode(annot_res.json()['pdf']), filetype='pdf') as doc:
+            pix = doc[0].get_pixmap(colorspace=pdf.csRGB, alpha=False)
+            assert all(c > 245 for c in pix.pixel(5, 5))
+
+        enh_res = client.post('/image/enhance', json={'data': _b64(raw), 'mode': 'grayscale'})
+        assert enh_res.status_code == 200, enh_res.text
+        with Image.open(BytesIO(base64.b64decode(enh_res.json()['data']))) as enh_img:
+            assert enh_img.getpixel((5, 5)) > 245
+
+
+def test_phone_12mp_photo_annotate_maps_to_a4_compact_jpeg_with_visible_red_pen():
+    # 12MP phone portrait photo (3024x4032) with subtle texture.
+    photo = Image.new('RGB', (3024, 4032), (248, 246, 240))
+    for y in range(200, 3800, 120):
+        for x in range(200, 2800, 4):
+            photo.putpixel((x, y), (45, 45, 55))
+    jpg_buf = BytesIO()
+    photo.save(jpg_buf, 'JPEG', quality=90)
+    raw = jpg_buf.getvalue()
+
+    annot_res = client.post(
+        '/pdf/annotate',
+        json={
+            'data': _b64(raw),
+            'mime': 'image/jpeg',
+            'header': '总分：92/100',
+            'annotations': [{'page': 1, 'anchorY': 300, 'text': '✓ 1：5/5'}],
+        },
+    )
+    assert annot_res.status_code == 200, annot_res.text
+    pdf_bytes = base64.b64decode(annot_res.json()['pdf'])
+    # Must stay compact (< 1MB for a single 12MP photo, instead of 15-30MB lossless PNG PDF).
+    assert len(pdf_bytes) < 1_000_000
+
+    with pdf.open(stream=pdf_bytes, filetype='pdf') as doc:
+        page = doc[0]
+        # Page mapped proportionally to A4 print coordinates (short=595, long<=842).
+        assert abs(page.rect.width - 595.0) < 1.0
+        assert abs(page.rect.height - (595.0 * 4032 / 3024)) < 1.0
+        # Embedded raster image downscaled to <= 2400px long edge and stored as JPEG (DCTDecode).
+        images = page.get_images(full=True)
+        assert len(images) == 1
+        img_info = doc.extract_image(images[0][0])
+        assert img_info['ext'] == 'jpeg'
+        assert max(img_info['width'], img_info['height']) == 2400
+        # Red-pen annotation font size is readable (~12pt on 595pt-wide A4 page, ~2% of width instead of 0.3%).
+        spans = [
+            span
+            for block in page.get_text('dict')['blocks']
+            for line in block.get('lines', [])
+            for span in line.get('spans', [])
+        ]
+        assert any('92/100' in s['text'] and s['size'] >= 10.0 for s in spans)
+        assert any('5/5' in s['text'] and s['size'] >= 10.0 for s in spans)

@@ -57,85 +57,127 @@ export const docxExtractResultSchema = z.object({
 });
 export type DocxExtractResult = z.output<typeof docxExtractResultSchema>;
 export type DocxExtractedImage = z.output<typeof docxImageSchema>;
+export const PY_RETRY_503_DELAYS_MS = [400, 1000, 2200] as const;
+const PY_RENDER_BATCH_PAGES = 15;
+const PDF_PRECHECK_BYTES = 4_000_000;
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isRenderBudgetOverflowError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const status = (err as { status?: number }).status;
+  return (
+    (status === 422 && err.message.includes('render output exceeds limit')) ||
+    err.message.includes('result exceeds byte budget')
+  );
+}
+
 export class PyToolsClient {
-  constructor(readonly url: string) {}
+  constructor(
+    readonly url: string,
+    private readonly retry503DelaysMs: readonly number[] = PY_RETRY_503_DELAYS_MS,
+  ) {}
   async call<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
-    const timeout = AbortSignal.timeout(path.startsWith('/math') ? 6000 : 90000);
-    const res = await fetch(new URL(path, this.url), {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-    });
-    if (!res.ok) {
-      let detail = '';
-      const errReader = res.body?.getReader();
-      if (errReader) {
-        const errChunks: Uint8Array[] = [];
-        let errSize = 0;
-        let overflow = false;
-        try {
-          for (;;) {
-            const { value, done } = await errReader.read();
-            if (done) break;
-            errSize += value.length;
-            if (errSize > 1024) {
-              overflow = true;
-              break;
+    const payload = JSON.stringify(body);
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(path.startsWith('/math') ? 6000 : 90000);
+      const res = await fetch(new URL(path, this.url), {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      });
+      if (!res.ok) {
+        if (res.status === 503 && attempt < this.retry503DelaysMs.length && !signal?.aborted) {
+          await res.body?.cancel().catch(() => {});
+          await sleepWithAbort(this.retry503DelaysMs[attempt], signal);
+          continue;
+        }
+        let detail = '';
+        const errReader = res.body?.getReader();
+        if (errReader) {
+          const errChunks: Uint8Array[] = [];
+          let errSize = 0;
+          let overflow = false;
+          try {
+            for (;;) {
+              const { value, done } = await errReader.read();
+              if (done) break;
+              errSize += value.length;
+              if (errSize > 1024) {
+                overflow = true;
+                break;
+              }
+              errChunks.push(value);
             }
-            errChunks.push(value);
-          }
-          if (!overflow && errSize > 0) {
-            const parsed: unknown = JSON.parse(Buffer.concat(errChunks, errSize).toString('utf8'));
-            if (
-              parsed &&
-              typeof parsed === 'object' &&
-              'detail' in parsed &&
-              typeof (parsed as { detail?: unknown }).detail === 'string'
-            ) {
-              const trimmed = (parsed as { detail: string }).detail.trim();
-              const hasControl = [...trimmed].some((ch) => {
-                const code = ch.charCodeAt(0);
-                return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
-              });
-              if (trimmed.length >= 1 && trimmed.length <= 200 && !hasControl) {
-                detail = trimmed;
+            if (!overflow && errSize > 0) {
+              const parsed: unknown = JSON.parse(Buffer.concat(errChunks, errSize).toString('utf8'));
+              if (
+                parsed &&
+                typeof parsed === 'object' &&
+                'detail' in parsed &&
+                typeof (parsed as { detail?: unknown }).detail === 'string'
+              ) {
+                const trimmed = (parsed as { detail: string }).detail.trim();
+                const hasControl = [...trimmed].some((ch) => {
+                  const code = ch.charCodeAt(0);
+                  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+                });
+                if (trimmed.length >= 1 && trimmed.length <= 200 && !hasControl) {
+                  detail = trimmed;
+                }
               }
             }
+          } catch {
+            // Ignore unreadable or non-JSON error responses
+          } finally {
+            await errReader.cancel().catch(() => {});
           }
-        } catch {
-          // Ignore unreadable or non-JSON error responses
-        } finally {
-          await errReader.cancel().catch(() => {});
+        } else {
+          await res.body?.cancel().catch(() => {});
         }
-      } else {
-        await res.body?.cancel().catch(() => {});
+        const message = detail
+          ? `py-tools ${path} HTTP ${res.status}: ${detail}`
+          : `py-tools ${path} HTTP ${res.status}`;
+        throw Object.assign(new Error(message), { status: res.status });
       }
-      const message = detail
-        ? `py-tools ${path} HTTP ${res.status}: ${detail}`
-        : `py-tools ${path} HTTP ${res.status}`;
-      throw Object.assign(new Error(message), { status: res.status });
-    }
-    const limit =
-      path === '/pdf/render' || path === '/pdf/annotate' || path === '/pdf/merge'
-        ? 90_000_000
-        : 44_000_000;
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    const reader = res.body?.getReader();
-    if (!reader) throw new Error('Missing py-tools body');
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > limit) throw new Error('py-tools result exceeds byte budget');
-        chunks.push(value);
+      const limit =
+        path === '/pdf/render' || path === '/pdf/annotate' || path === '/pdf/merge'
+          ? 90_000_000
+          : 44_000_000;
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('Missing py-tools body');
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > limit) throw new Error('py-tools result exceeds byte budget');
+          chunks.push(value);
+        }
+        return schema.parse(JSON.parse(Buffer.concat(chunks, size).toString()));
+      } finally {
+        await reader.cancel().catch(() => {});
       }
-      return schema.parse(JSON.parse(Buffer.concat(chunks, size).toString()));
-    } finally {
-      await reader.cancel().catch(() => {});
     }
   }
   equivalence(input: z.infer<typeof mathInput>, signal?: AbortSignal) {
@@ -147,14 +189,71 @@ export class PyToolsClient {
   sympy(script: string, signal?: AbortSignal) {
     return this.call('/math/script', toolInputs.run_python_math.parse({ script }), scriptOutput, signal);
   }
-  async pageCount(input: Buffer, mime: string) {
+  async pageCount(input: Buffer, mime: string, signal?: AbortSignal) {
     return (
-      await this.call('/pdf/info', { data: input.toString('base64'), mime }, z.object({ page_count: page }))
+      await this.call(
+        '/pdf/info',
+        { data: input.toString('base64'), mime },
+        z.object({ page_count: page }),
+        signal,
+      )
     ).page_count;
   }
-  render(input: Buffer, mime: string, signal?: AbortSignal) {
+  private async renderPdfInChunks(
+    data: string,
+    totalPages: number,
+    signal?: AbortSignal,
+    initialChunkSize = PY_RENDER_BATCH_PAGES,
+  ): Promise<z.infer<typeof rendered>> {
+    const pages: z.infer<typeof rendered>['pages'] = [];
+    let start = 1;
+    let chunkSize = Math.max(1, initialChunkSize);
+    while (start <= totalPages) {
+      const end = Math.min(totalPages, start + chunkSize - 1);
+      try {
+        const chunk = await this.call(
+          '/pdf/render',
+          { data, mime: 'application/pdf', start_page: start, end_page: end },
+          rendered,
+          signal,
+        );
+        pages.push(...chunk.pages);
+        start = end + 1;
+      } catch (err) {
+        if (chunkSize > 1 && isRenderBudgetOverflowError(err)) {
+          chunkSize = Math.max(1, Math.floor(chunkSize / 2));
+          continue;
+        }
+        throw err;
+      }
+    }
+    pages.sort((a, b) => a.page - b.page);
+    return { page_count: totalPages, pages };
+  }
+  async render(input: Buffer, mime: string, signal?: AbortSignal) {
     if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
-    return this.call('/pdf/render', { data: input.toString('base64'), mime }, rendered, signal);
+    const data = input.toString('base64');
+    if (mime === 'application/pdf' && input.length > PDF_PRECHECK_BYTES) {
+      const totalPages = (
+        await this.call('/pdf/info', { data, mime }, z.object({ page_count: page }), signal)
+      ).page_count;
+      if (totalPages > PY_RENDER_BATCH_PAGES) {
+        return this.renderPdfInChunks(data, totalPages, signal);
+      }
+    }
+    try {
+      return await this.call('/pdf/render', { data, mime }, rendered, signal);
+    } catch (err) {
+      if (mime === 'application/pdf' && isRenderBudgetOverflowError(err)) {
+        const totalPages = (
+          await this.call('/pdf/info', { data, mime }, z.object({ page_count: page }), signal)
+        ).page_count;
+        if (totalPages > 1) {
+          return this.renderPdfInChunks(data, totalPages, signal);
+        }
+      }
+      throw err;
+    }
   }
   async annotate(input: Buffer, mime: string, annotations: Annotation[], header?: string) {
     if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
