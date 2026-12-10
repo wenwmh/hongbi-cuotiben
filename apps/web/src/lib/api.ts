@@ -18,6 +18,9 @@ import type {
   CreateBatch,
   CreatePaper,
   CreateSubmission,
+  DiscoveredModel,
+  DiscoverModelsInput,
+  DiscoverModelsResponse,
   DraftStandard,
   DraftStandardPatch,
   DraftStandardQuestion,
@@ -28,9 +31,12 @@ import type {
   MistakeHintResult,
   MistakeIndexResult,
   MistakeView,
+  ModelCatalogEntry,
+  ModelCatalogSnapshot,
   Paper,
   PaperDetail,
   PaperQuestion,
+  PricingCatalogSource,
   PromptPreviewInput,
   PromptScope,
   PromptTemplateCloneInput,
@@ -88,10 +94,16 @@ export type {
   BatchPatch,
   CalibrateQuestionInput,
   CalibrationExample,
+  DiscoveredModel,
+  DiscoverModelsInput,
+  DiscoverModelsResponse,
   DraftStandard,
   DraftStandardPatch,
   DraftStandardQuestion,
   ErrorTag,
+  ModelCatalogEntry,
+  ModelCatalogSnapshot,
+  PricingCatalogSource,
   PromptPreviewInput,
   PromptScope,
   PromptTemplateCloneInput,
@@ -430,6 +442,18 @@ export const api = {
     requestJson<void>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   testProvider: (id: string) =>
     requestJson<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  getModelCatalog: (params?: { q?: string; provider?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.provider) sp.set('provider', params.provider);
+    const qs = sp.toString();
+    return requestJson<ModelCatalogSnapshot>(`/model-catalog${qs ? `?${qs}` : ''}`);
+  },
+  discoverModels: (body: DiscoverModelsInput) =>
+    requestJson<DiscoverModelsResponse>('/providers/discover-models', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   // Prompt Templates (批改口径 / 试卷提取模板库)
   listPromptTemplates: (scope?: PromptScope) =>

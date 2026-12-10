@@ -1,6 +1,8 @@
 export { normalizeVisionImage } from '@hongbi/grading-mcp';
 export type { NormalizedVisionImage, NormalizeVisionImageOptions } from '@hongbi/grading-mcp';
+export * from './catalog.js';
 export * from './client.js';
+export * from './discovery.js';
 export * from './grading.js';
 export * from './paper.js';
 export * from './prompts.js';

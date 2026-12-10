@@ -163,9 +163,15 @@ export const account = user.extend({
 });
 export const session = z.object({ id, userId: id, authVersion: account.shape.authVersion, expiresAt: date });
 export const thinkingLevel = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+export const modelApi = z.enum([
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+]);
 const providerFields = z.object({
   name: title,
-  api: z.enum(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']),
+  api: modelApi,
   baseUrl: z.url(),
   model: title,
   thinking: thinkingLevel,
@@ -196,6 +202,74 @@ export const storedProvider = providerFields.extend({
 export const provider = storedProvider
   .omit({ encryptedKey: true })
   .extend({ hasApiKey: z.boolean().default(true) });
+export const pricingCatalogSource = z.enum(['models_dev', 'openrouter', 'litellm', 'custom']);
+export const modelCatalogEntry = z.object({
+  id: z.string().min(1),
+  name: z.string().default(''),
+  provider: z.string().default(''),
+  inputCost: score,
+  outputCost: score,
+  cacheReadCost: score.optional(),
+  supportsVision: z.boolean().optional(),
+  supportsReasoning: z.boolean().optional(),
+  isEmbedding: z.boolean().optional(),
+  contextWindow: count.optional(),
+  source: z.string().default(''),
+});
+export const modelCatalogSnapshot = z.object({
+  source: pricingCatalogSource,
+  sourceUrl: z.string(),
+  updatedAt: date,
+  modelCount: count,
+  fallbackUsed: z.boolean().default(false),
+  entries: z.array(modelCatalogEntry),
+});
+export const syncModelCatalogInput = z.strictObject({
+  source: pricingCatalogSource.default('models_dev'),
+  customUrl: z.string().trim().url().max(1000).optional(),
+});
+export const discoverModelsInput = z.strictObject({
+  api: modelApi,
+  baseUrl: z.string().trim().url().max(1000),
+  apiKey: z.string().trim().max(2000).optional(),
+  providerId: id.optional(),
+});
+export const discoveredModel = z.object({
+  id: z.string().min(1),
+  name: z.string().default(''),
+  ownedBy: z.string().optional(),
+  isEmbedding: z.boolean().default(false),
+  supportsVision: z.boolean().optional(),
+  supportsReasoning: z.boolean().optional(),
+  inputCost: score.optional(),
+  outputCost: score.optional(),
+  cacheReadCost: score.optional(),
+  priceSource: z.string().optional(),
+  priceMatched: z.boolean().default(false),
+});
+export const discoverModelsResponse = z.object({
+  models: z.array(discoveredModel),
+  source: z.enum(['upstream', 'catalog_fallback']),
+  warning: z.string().optional(),
+});
+export const syncEnginesPricingInput = z.strictObject({
+  onlyZeroCost: z.boolean().default(false),
+});
+export const syncEnginesPricingResponse = z.object({
+  checked: count,
+  updated: count,
+  unmatched: z.array(z.string()),
+});
+export type ModelApi = z.output<typeof modelApi>;
+export type PricingCatalogSource = z.output<typeof pricingCatalogSource>;
+export type ModelCatalogEntry = z.output<typeof modelCatalogEntry>;
+export type ModelCatalogSnapshot = z.output<typeof modelCatalogSnapshot>;
+export type SyncModelCatalogInput = z.input<typeof syncModelCatalogInput>;
+export type DiscoverModelsInput = z.input<typeof discoverModelsInput>;
+export type DiscoveredModel = z.output<typeof discoveredModel>;
+export type DiscoverModelsResponse = z.output<typeof discoverModelsResponse>;
+export type SyncEnginesPricingInput = z.input<typeof syncEnginesPricingInput>;
+export type SyncEnginesPricingResponse = z.output<typeof syncEnginesPricingResponse>;
 export const classRoom = z.object({
   id,
   ownerId: id,

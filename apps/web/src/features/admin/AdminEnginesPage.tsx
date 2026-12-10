@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AdminEngineSummary, Provider } from '@hongbi/schema';
+import type { AdminEngineSummary, PricingCatalogSource } from '@hongbi/schema';
 import {
-  Check,
   CheckCircle2,
+  Coins,
   Cpu,
+  Database,
   Edit3,
-  Eye,
-  EyeOff,
   Globe,
   Lock,
   PlugZap,
   Plus,
+  RefreshCw,
   Search,
+  Settings2,
   Trash2,
   User as UserIcon,
   X,
@@ -22,36 +23,38 @@ import { api } from '@/lib/api';
 import { adminApi } from '@/lib/adminApi';
 import {
   API_PROTOCOL_LABELS,
-  EMPTY_PROVIDER,
-  PROVIDER_PRESETS,
-  THINKING_LABELS,
-  type ProviderFormState,
+  PRICING_CATALOG_SOURCE_LABELS,
+  PRICING_CATALOG_SOURCE_OPTIONS,
 } from '@/lib/providerPresets';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import {
   Badge,
   Button,
   Card,
-  DialogActionBar,
   EmptyState,
-  Field,
   Input,
-  ModalDialog,
   Select,
   Spinner,
   cn,
 } from '@/components/ui/primitives';
-import { Checkbox, Switch } from '@/components/ui/controls';
+import { Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { EngineFormModal } from '@/components/EngineFormModal';
 import { useToast } from '@/app/providers';
 
 type ShareFilter = 'all' | 'shared' | 'private';
 
-const ADMIN_DEFAULT_PROVIDER: ProviderFormState = {
-  ...EMPTY_PROVIDER,
-  shared: true,
-};
+function formatCatalogTimestamp(iso?: string): string {
+  if (!iso) return '未同步';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '未知';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${min}`;
+}
 
 export function AdminEnginesPage() {
   const queryClient = useQueryClient();
@@ -63,15 +66,14 @@ export function AdminEnginesPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEngine, setEditingEngine] = useState<AdminEngineSummary | null>(null);
-  const [form, setForm] = useState<ProviderFormState>(ADMIN_DEFAULT_PROVIDER);
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<
-    Partial<Record<'name' | 'baseUrl' | 'model' | 'apiKey', string>>
-  >({});
-  const [formError, setFormError] = useState<string>();
-  const saveLock = useSubmitLock();
+
+  // 定价目录同步条状态
+  const [catalogConfigOpen, setCatalogConfigOpen] = useState(false);
+  const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
+  const [selectedCatalogSource, setSelectedCatalogSource] =
+    useState<PricingCatalogSource>('models_dev');
+  const [customCatalogUrl, setCustomCatalogUrl] = useState('');
+  const [catalogConfigError, setCatalogConfigError] = useState<string>();
 
   const [testingId, setTestingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -88,14 +90,22 @@ export function AdminEnginesPage() {
     queryFn: adminApi.listEngines,
   });
 
+  const catalogQuery = useQuery({
+    queryKey: ['model-catalog'],
+    queryFn: () => api.getModelCatalog(),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  useEffect(() => {
+    if (!catalogQuery.data) return;
+    setSelectedCatalogSource(catalogQuery.data.source);
+    if (catalogQuery.data.source === 'custom' && catalogQuery.data.sourceUrl) {
+      setCustomCatalogUrl(catalogQuery.data.sourceUrl);
+    }
+  }, [catalogQuery.data]);
+
   const openCreateModal = () => {
     setEditingEngine(null);
-    setForm(ADMIN_DEFAULT_PROVIDER);
-    setSelectedPresetId(null);
-    setNameManuallyEdited(false);
-    setShowApiKey(false);
-    setFieldErrors({});
-    setFormError(undefined);
     setModalOpen(true);
   };
 
@@ -110,23 +120,6 @@ export function AdminEnginesPage() {
 
   const openEditModal = (eng: AdminEngineSummary) => {
     setEditingEngine(eng);
-    setSelectedPresetId(null);
-    setNameManuallyEdited(true);
-    setShowApiKey(false);
-    setForm({
-      name: eng.name,
-      api: eng.api,
-      baseUrl: eng.baseUrl,
-      model: eng.model,
-      thinking: eng.thinking ?? 'off',
-      embeddingModel: eng.embeddingModel ?? '',
-      apiKey: '',
-      shared: eng.shared,
-      inputCost: String(eng.inputCost),
-      outputCost: String(eng.outputCost),
-    });
-    setFieldErrors({});
-    setFormError(undefined);
     setModalOpen(true);
   };
 
@@ -136,47 +129,64 @@ export function AdminEnginesPage() {
     void queryClient.invalidateQueries({ queryKey: ['providers'] });
   };
 
-  const saveMutation = useMutation({
-    mutationFn: async () => {
-      const inputCost = Number(form.inputCost || 0);
-      const outputCost = Number(form.outputCost || 0);
-      if (editingEngine) {
-        const patch: Record<string, unknown> = {};
-        if (form.name.trim() !== editingEngine.name) patch.name = form.name.trim();
-        if (form.api !== editingEngine.api) patch.api = form.api;
-        if (form.baseUrl.trim() !== editingEngine.baseUrl) patch.baseUrl = form.baseUrl.trim();
-        if (form.model.trim() !== editingEngine.model) patch.model = form.model.trim();
-        if (form.thinking !== (editingEngine.thinking ?? 'off')) patch.thinking = form.thinking;
-        const nextEmbed = form.embeddingModel.trim();
-        const prevEmbed = editingEngine.embeddingModel ?? '';
-        if (nextEmbed !== prevEmbed) patch.embeddingModel = nextEmbed ? nextEmbed : null;
-        if (form.apiKey.trim()) patch.apiKey = form.apiKey.trim();
-        if (form.shared !== editingEngine.shared) patch.shared = form.shared;
-        if (inputCost !== editingEngine.inputCost) patch.inputCost = inputCost;
-        if (outputCost !== editingEngine.outputCost) patch.outputCost = outputCost;
-        return api.updateProvider(editingEngine.id, patch);
-      }
-      return api.createProvider({
-        name: form.name.trim(),
-        api: form.api,
-        baseUrl: form.baseUrl.trim(),
-        model: form.model.trim(),
-        thinking: form.thinking,
-        embeddingModel: form.embeddingModel.trim() || null,
-        apiKey: form.apiKey.trim(),
-        shared: form.shared,
-        inputCost,
-        outputCost,
-      });
+  const syncCatalogMutation = useMutation({
+    mutationFn: (payload: { source: PricingCatalogSource; customUrl?: string }) =>
+      adminApi.syncModelCatalog(payload),
+    onSuccess: (summary) => {
+      setCatalogConfigError(undefined);
+      setCatalogConfigOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['model-catalog'] });
+      const label = PRICING_CATALOG_SOURCE_LABELS[summary.source] ?? summary.source;
+      push(`定价目录同步完成（${label} · 收录 ${summary.modelCount} 个模型）`, 'success');
     },
-    onSuccess: () => {
-      invalidateAdminEngineCaches();
-      setModalOpen(false);
-      push(editingEngine ? 'AI 引擎配置已更新' : '已接入新 AI 引擎', 'success');
+    onError: (err) => {
+      const msg = (err as Error).message;
+      setCatalogConfigError(msg);
+      push(`同步定价目录失败：${msg}`, 'error');
     },
-    onError: (err) => setFormError((err as Error).message),
-    onSettled: () => saveLock.release(),
   });
+
+  const syncPricingMutation = useMutation({
+    mutationFn: (onlyZeroCost: boolean) => adminApi.syncEnginesPricing({ onlyZeroCost }),
+    onSuccess: (res, onlyZeroCost) => {
+      setRefreshMenuOpen(false);
+      invalidateAdminEngineCaches();
+      const scope = onlyZeroCost ? '零单价引擎' : '全站引擎';
+      if (res.checked === 0) {
+        push(`当前没有需要刷新的${scope}`, 'info');
+        return;
+      }
+      const unmatchedNote =
+        res.unmatched.length > 0 ? `，${res.unmatched.length} 个未命中目录` : '';
+      push(
+        `已完成${scope}单价刷新：更新 ${res.updated} / ${res.checked} 个引擎${unmatchedNote}`,
+        res.updated > 0 ? 'success' : 'info',
+      );
+    },
+    onError: (err) => push(`刷新引擎单价失败：${(err as Error).message}`, 'error'),
+  });
+
+  const triggerCatalogSync = (source: PricingCatalogSource, url: string) => {
+    setCatalogConfigError(undefined);
+    if (source === 'custom') {
+      const trimmed = url.trim();
+      if (!trimmed) {
+        setCatalogConfigOpen(true);
+        setCatalogConfigError('请填写自定义定价 JSON 地址（如 https://你的中转站/api/pricing）');
+        return;
+      }
+      try {
+        new URL(trimmed);
+      } catch {
+        setCatalogConfigOpen(true);
+        setCatalogConfigError('请输入合法的 http:// 或 https:// 地址');
+        return;
+      }
+      syncCatalogMutation.mutate({ source: 'custom', customUrl: trimmed });
+      return;
+    }
+    syncCatalogMutation.mutate({ source });
+  };
 
   const toggleShareMutation = useMutation({
     mutationFn: async ({ id, shared }: { id: string; shared: boolean }) => {
@@ -235,22 +245,6 @@ export function AdminEnginesPage() {
     onSettled: () => deleteLock.release(),
   });
 
-  const closeModal = () => {
-    if (saveMutation.isPending || saveLock.locked) return;
-    setModalOpen(false);
-    setFieldErrors({});
-    setFormError(undefined);
-  };
-
-  const clearFieldError = (field: 'name' | 'baseUrl' | 'model' | 'apiKey') => {
-    setFieldErrors((prev) => {
-      if (!prev[field]) return prev;
-      const next = { ...prev };
-      delete next[field];
-      return next;
-    });
-  };
-
   const engines = enginesQuery.data ?? [];
   const counts = useMemo(() => {
     let shared = 0;
@@ -277,6 +271,13 @@ export function AdminEnginesPage() {
     });
   }, [engines, shareFilter, searchQuery]);
 
+  const catalog = catalogQuery.data;
+  const catalogSourceLabel = catalog
+    ? catalog.fallbackUsed
+      ? '内置目录（待同步）'
+      : PRICING_CATALOG_SOURCE_LABELS[catalog.source] ?? catalog.source
+    : 'models.dev';
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
@@ -296,6 +297,163 @@ export function AdminEnginesPage() {
 
       <div className="flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto w-full max-w-6xl space-y-5">
+          {/* 模型定价目录轻工具条 */}
+          <section
+            aria-label="模型定价目录"
+            data-testid="pricing-catalog-bar"
+            className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
+                  <Database className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  定价目录
+                </span>
+                <span className="text-[var(--border-strong)]">·</span>
+                <span className="text-[var(--ink-secondary)]">来源 {catalogSourceLabel}</span>
+                <span className="text-[var(--border-strong)]">·</span>
+                <span className="font-mono-data text-[var(--ink-secondary)]">
+                  {catalog ? `收录 ${catalog.modelCount} 个模型` : '加载中…'}
+                </span>
+                {catalog && (
+                  <>
+                    <span className="text-[var(--border-strong)]">·</span>
+                    <span className="font-mono-data text-[var(--ink-muted)]">
+                      更新于 {formatCatalogTimestamp(catalog.updatedAt)}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={catalogConfigOpen}
+                  onClick={() => {
+                    setCatalogConfigOpen((v) => !v);
+                    setRefreshMenuOpen(false);
+                    setCatalogConfigError(undefined);
+                  }}
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  配置来源
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={syncCatalogMutation.isPending}
+                  onClick={() => triggerCatalogSync(selectedCatalogSource, customCatalogUrl)}
+                >
+                  {!syncCatalogMutation.isPending && <RefreshCw className="h-3.5 w-3.5" />}
+                  立即同步
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  aria-expanded={refreshMenuOpen}
+                  loading={syncPricingMutation.isPending}
+                  onClick={() => {
+                    setRefreshMenuOpen((v) => !v);
+                    setCatalogConfigOpen(false);
+                  }}
+                >
+                  {!syncPricingMutation.isPending && <Coins className="h-3.5 w-3.5" />}
+                  刷新引擎单价
+                </Button>
+              </div>
+            </div>
+
+            {catalogConfigOpen && (
+              <div className="space-y-2.5 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3">
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="min-w-[240px] flex-1 space-y-1">
+                    <label className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      公开定价目录来源
+                    </label>
+                    <Select
+                      aria-label="定价目录来源"
+                      size="sm"
+                      value={selectedCatalogSource}
+                      onValueChange={(val) => {
+                        setSelectedCatalogSource(val as PricingCatalogSource);
+                        setCatalogConfigError(undefined);
+                      }}
+                    >
+                      {PRICING_CATALOG_SOURCE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  {selectedCatalogSource === 'custom' && (
+                    <div className="min-w-[260px] flex-[1.4] space-y-1">
+                      <label
+                        htmlFor="catalog-custom-url"
+                        className="block text-[11px] font-medium text-[var(--ink-secondary)]"
+                      >
+                        自定义 JSON 地址
+                      </label>
+                      <Input
+                        id="catalog-custom-url"
+                        value={customCatalogUrl}
+                        onChange={(e) => {
+                          setCustomCatalogUrl(e.target.value);
+                          setCatalogConfigError(undefined);
+                        }}
+                        placeholder="https://你的中转站/api/pricing"
+                        className="h-8 font-mono-data text-xs"
+                      />
+                    </div>
+                  )}
+
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={syncCatalogMutation.isPending}
+                    onClick={() => triggerCatalogSync(selectedCatalogSource, customCatalogUrl)}
+                  >
+                    保存并同步
+                  </Button>
+                </div>
+
+                {catalogConfigError && (
+                  <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                    {catalogConfigError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {refreshMenuOpen && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs">
+                <span className="text-[var(--ink-secondary)]">
+                  按当前已缓存目录批量匹配并更新全站 AI 引擎单价：
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={syncPricingMutation.isPending}
+                    onClick={() => syncPricingMutation.mutate(true)}
+                  >
+                    仅补全单价为 0 的引擎
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={syncPricingMutation.isPending}
+                    onClick={() => syncPricingMutation.mutate(false)}
+                  >
+                    覆盖刷新全部可匹配引擎
+                  </Button>
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* 筛选与搜索栏 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl<ShareFilter>
@@ -324,7 +482,7 @@ export function AdminEnginesPage() {
                   type="button"
                   aria-label="清空引擎搜索"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -422,7 +580,7 @@ export function AdminEnginesPage() {
                         </div>
                       </div>
 
-                      <div className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[11px] text-[var(--ink-secondary)]">
+                      <div className="space-y-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[11px] text-[var(--ink-secondary)]">
                         <p className="flex items-center gap-1.5">
                           <UserIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                           <span className="text-[var(--ink-muted)]">所属账号：</span>
@@ -435,7 +593,9 @@ export function AdminEnginesPage() {
                           {eng.baseUrl}
                         </p>
                         <p className="font-mono-data">
-                          <span className="font-sans text-[var(--ink-muted)]">计费单价（$/1M Token）：</span>
+                          <span className="font-sans text-[var(--ink-muted)]">
+                            计费单价（$/1M Token）：
+                          </span>
                           输入 ${eng.inputCost} / 输出 ${eng.outputCost}
                         </p>
                         {eng.embeddingModel && (
@@ -449,7 +609,7 @@ export function AdminEnginesPage() {
                       {result && (
                         <div
                           className={cn(
-                            'inline-flex items-center gap-2 rounded-md border px-2.5 py-1 font-mono-data text-[11px]',
+                            'inline-flex items-center gap-2 rounded-[4px] border px-2.5 py-1 font-mono-data text-[11px]',
                             result.ok
                               ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
                               : 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]',
@@ -511,247 +671,14 @@ export function AdminEnginesPage() {
         </div>
       </div>
 
-      {/* 接入 / 编辑 AI 引擎弹窗 */}
-      <ModalDialog
+      {/* 共享 AI 引擎接入 / 编辑弹窗 */}
+      <EngineFormModal
         open={modalOpen}
-        preventClose={saveMutation.isPending || saveLock.locked}
-        onOpenChange={(open) => {
-          if (open) setModalOpen(true);
-          else closeModal();
-        }}
-        title={editingEngine ? `编辑 AI 引擎 · ${editingEngine.name}` : '接入 AI 引擎'}
-        description="支持主流服务商预设及本机 Ollama；管理员新增引擎默认开启全校共享，方便教师开箱即用。"
-        widthClass="max-w-xl"
-        footer={
-          <DialogActionBar error={formError}>
-            <Button
-              variant="secondary"
-              disabled={saveMutation.isPending || saveLock.locked}
-              onClick={closeModal}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="admin-engine-form"
-              variant="primary"
-              loading={saveMutation.isPending || saveLock.locked}
-            >
-              {editingEngine ? '保存修改' : '接入引擎'}
-            </Button>
-          </DialogActionBar>
-        }
-      >
-        <form
-          id="admin-engine-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (saveLock.lockedRef.current) return;
-            const errors: typeof fieldErrors = {};
-            if (!form.name.trim()) errors.name = '请填写引擎显示名称';
-            if (!form.baseUrl.trim()) errors.baseUrl = '请填写服务地址';
-            if (!form.model.trim()) errors.model = '请填写批改模型标识';
-            if (!editingEngine && !form.apiKey.trim()) errors.apiKey = '新增引擎时访问密钥为必填项';
-            setFieldErrors(errors);
-            setFormError(undefined);
-            const firstField = (['name', 'baseUrl', 'model', 'apiKey'] as const).find(
-              (f) => errors[f],
-            );
-            if (firstField) {
-              const ids = {
-                name: 'admin-engine-name',
-                baseUrl: 'admin-engine-base-url',
-                model: 'admin-engine-model',
-                apiKey: 'admin-engine-api-key',
-              } as const;
-              window.setTimeout(() => document.getElementById(ids[firstField])?.focus(), 0);
-              return;
-            }
-            saveLock.trigger(() => saveMutation.mutate());
-          }}
-          className="space-y-3"
-        >
-          {!editingEngine && (
-            <div className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3">
-              <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                一键填充主流服务商预设（含管理员专属本机 Ollama）：
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {PROVIDER_PRESETS.map((preset) => {
-                  const active = selectedPresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setSelectedPresetId(preset.id);
-                        setForm((prev) => ({
-                          ...prev,
-                          name: nameManuallyEdited ? prev.name : preset.label,
-                          api: preset.api,
-                          baseUrl: preset.baseUrl,
-                          model: preset.modelHint,
-                          thinking: preset.thinking,
-                          embeddingModel: preset.embeddingHint ?? '',
-                        }));
-                        clearFieldError('name');
-                        clearFieldError('baseUrl');
-                        clearFieldError('model');
-                      }}
-                      className={cn(
-                        'inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                        active
-                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]',
-                      )}
-                    >
-                      {active && <Check className="h-3 w-3" />}
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field id="admin-engine-name" label="显示名称" required error={fieldErrors.name}>
-              <Input
-                value={form.name}
-                onChange={(e) => {
-                  setNameManuallyEdited(Boolean(e.target.value.trim()));
-                  setForm({ ...form, name: e.target.value });
-                  clearFieldError('name');
-                }}
-                placeholder="如：全校主阅卷引擎"
-              />
-            </Field>
-            <Field label="协议类型">
-              <Select
-                aria-label="协议类型"
-                value={form.api}
-                onChange={(e) => setForm({ ...form, api: e.target.value as Provider['api'] })}
-              >
-                <option value="openai-completions">OpenAI Chat Completions</option>
-                <option value="openai-responses">OpenAI Responses</option>
-                <option value="anthropic-messages">Anthropic Messages</option>
-                <option value="google-generative-ai">Google Generative AI</option>
-              </Select>
-            </Field>
-          </div>
-
-          <Field id="admin-engine-base-url" label="服务地址" required error={fieldErrors.baseUrl}>
-            <Input
-              value={form.baseUrl}
-              onChange={(e) => {
-                setForm({ ...form, baseUrl: e.target.value });
-                clearFieldError('baseUrl');
-              }}
-              placeholder="https://api.openai.com/v1"
-              className="font-mono-data"
-            />
-          </Field>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field id="admin-engine-model" label="批改模型标识" required error={fieldErrors.model}>
-              <Input
-                value={form.model}
-                onChange={(e) => {
-                  setForm({ ...form, model: e.target.value });
-                  clearFieldError('model');
-                }}
-                placeholder="gpt-5 / claude-sonnet-4-6 / gemini-2.5-pro"
-                className="font-mono-data"
-              />
-            </Field>
-            <Field label="推理强度（Thinking / Effort）">
-              <Select
-                aria-label="推理强度"
-                value={form.thinking}
-                onChange={(e) =>
-                  setForm({ ...form, thinking: e.target.value as Provider['thinking'] })
-                }
-              >
-                {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {THINKING_LABELS[lvl]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
-
-          <Field label="向量模型（可选，留空自动使用内置语义检索）">
-            <Input
-              value={form.embeddingModel}
-              onChange={(e) => setForm({ ...form, embeddingModel: e.target.value })}
-              placeholder="text-embedding-3-small / BAAI/bge-m3"
-              className="font-mono-data"
-            />
-          </Field>
-
-          <Field
-            id="admin-engine-api-key"
-            label={`访问密钥${editingEngine ? '（留空保留原密钥）' : ''}`}
-            required={!editingEngine}
-            error={fieldErrors.apiKey}
-          >
-            <div className="relative">
-              <Input
-                type={showApiKey ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={form.apiKey}
-                onChange={(e) => {
-                  setForm({ ...form, apiKey: e.target.value });
-                  clearFieldError('apiKey');
-                }}
-                placeholder={editingEngine ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
-                className="pr-9 font-mono-data"
-              />
-              <button
-                type="button"
-                aria-label={showApiKey ? '隐藏访问密钥' : '显示访问密钥'}
-                onClick={() => setShowApiKey((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </Field>
-
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="输入单价（$/1M Token）">
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.inputCost}
-                onChange={(e) => setForm({ ...form, inputCost: e.target.value })}
-                className="font-mono-data text-right"
-              />
-            </Field>
-            <Field label="输出单价（$/1M Token）">
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.outputCost}
-                onChange={(e) => setForm({ ...form, outputCost: e.target.value })}
-                className="font-mono-data text-right"
-              />
-            </Field>
-          </div>
-
-          <label className="flex items-center gap-2 rounded-lg border border-[var(--brand-border)]/70 bg-[var(--brand-tint)]/50 px-3 py-2.5 text-xs text-[var(--brand-ink)] cursor-pointer select-none">
-            <Checkbox
-              checked={form.shared}
-              onCheckedChange={(v) => setForm({ ...form, shared: Boolean(v) })}
-            />
-            <span>全校共享此 AI 引擎（所有教师可直接选用，无法查看密钥）</span>
-          </label>
-        </form>
-      </ModalDialog>
+        onOpenChange={setModalOpen}
+        editingEngine={editingEngine}
+        isAdmin
+        defaultShared
+      />
 
       <ConfirmDialog
         open={Boolean(deletingEngine)}

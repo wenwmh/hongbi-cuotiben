@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { RouterProvider } from 'react-router-dom';
+import { QueryClient } from '@tanstack/react-query';
+import {
+  DEFAULT_BRAND_CONFIG,
+  type AdminEngineSummary,
+  type ModelCatalogSnapshot,
+  type User,
+} from '@hongbi/schema';
+import { AppProviders } from '@/app/providers';
+import { createAppRouter } from '@/app/router';
+
+const mockApi = vi.hoisted(() => ({
+  brand: vi.fn(),
+  me: vi.fn(),
+  listProviders: vi.fn(),
+  createProvider: vi.fn(),
+  updateProvider: vi.fn(),
+  deleteProvider: vi.fn(),
+  testProvider: vi.fn(),
+  getModelCatalog: vi.fn(),
+  discoverModels: vi.fn(),
+  listPromptTemplates: vi.fn(),
+  listBatches: vi.fn(),
+  listClasses: vi.fn(),
+  listPapers: vi.fn(),
+  listTopics: vi.fn(),
+  listMistakes: vi.fn(),
+  updatePrefs: vi.fn(),
+}));
+
+const mockAdminApi = vi.hoisted(() => ({
+  getOverview: vi.fn(),
+  listClasses: vi.fn(),
+  listEngines: vi.fn(),
+  syncModelCatalog: vi.fn(),
+  syncEnginesPricing: vi.fn(),
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return {
+    ...actual,
+    api: { ...actual.api, ...mockApi },
+  };
+});
+
+vi.mock('@/lib/adminApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/adminApi')>();
+  return {
+    ...actual,
+    ...mockAdminApi,
+    adminApi: { ...actual.adminApi, ...mockAdminApi },
+  };
+});
+
+const basePrefs: User['prefs'] = {
+  locale: 'zh-CN',
+  embeddingMode: 'auto',
+  defaultHighRes: false,
+  defaultSolveBeforeGrade: false,
+  defaultRecheckMode: 'off',
+};
+
+const adminUser: User = {
+  id: 'u-admin',
+  username: 'sys_admin',
+  role: 'admin',
+  disabled: false,
+  prefs: basePrefs,
+  createdAt: '2026-04-01T00:00:00.000Z',
+};
+
+const teacherUser: User = {
+  id: 'u-teacher',
+  username: 'teacher_zhou',
+  role: 'teacher',
+  disabled: false,
+  prefs: basePrefs,
+  createdAt: '2026-04-02T00:00:00.000Z',
+};
+
+const sampleCatalog: ModelCatalogSnapshot = {
+  source: 'models_dev',
+  sourceUrl: 'https://models.dev/api.json',
+  updatedAt: '2026-04-12T06:30:00.000Z',
+  modelCount: 3,
+  fallbackUsed: false,
+  entries: [
+    {
+      id: 'gpt-5',
+      name: 'GPT-5',
+      provider: 'openai',
+      inputCost: 1.25,
+      outputCost: 10,
+      cacheReadCost: 0.125,
+      supportsVision: true,
+      supportsReasoning: true,
+      source: 'models.dev',
+    },
+    {
+      id: 'claude-sonnet-4-6',
+      name: 'Claude Sonnet 4.6',
+      provider: 'anthropic',
+      inputCost: 3,
+      outputCost: 15,
+      supportsVision: true,
+      supportsReasoning: true,
+      source: 'models.dev',
+    },
+    {
+      id: 'deepseek-chat',
+      name: 'DeepSeek Chat',
+      provider: 'deepseek',
+      inputCost: 0.27,
+      outputCost: 1.1,
+      supportsVision: false,
+      supportsReasoning: false,
+      source: 'models.dev',
+    },
+  ],
+};
+
+const sampleEngines: AdminEngineSummary[] = [
+  {
+    id: 'eng-1',
+    ownerId: 'u-admin',
+    ownerUsername: 'sys_admin',
+    name: '全校主阅卷引擎',
+    api: 'openai-responses',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5',
+    thinking: 'medium',
+    embeddingModel: null,
+    shared: true,
+    inputCost: 0,
+    outputCost: 0,
+    hasApiKey: true,
+    createdAt: '2026-04-01T08:00:00.000Z',
+  },
+];
+
+function renderAt(path: string) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const router = createAppRouter([path]);
+  return render(
+    <AppProviders client={client}>
+      <RouterProvider router={router} />
+    </AppProviders>,
+  );
+}
+
+async function selectRadixOption(trigger: HTMLElement, optionText: RegExp | string) {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name: optionText });
+  fireEvent.click(option);
+}
+
+describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目录同步套件', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    mockApi.brand.mockResolvedValue(DEFAULT_BRAND_CONFIG);
+    mockApi.me.mockResolvedValue(adminUser);
+    mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue(sampleCatalog);
+    mockApi.listPromptTemplates.mockResolvedValue([]);
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listClasses.mockResolvedValue([]);
+    mockApi.listPapers.mockResolvedValue([]);
+    mockApi.listTopics.mockResolvedValue([]);
+    mockApi.listMistakes.mockResolvedValue([]);
+    mockAdminApi.listEngines.mockResolvedValue(sampleEngines);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('分组预设下拉仅填协议/地址/默认名而不硬塞旧模型 ID，且教师不可见本机 Ollama 预设', async () => {
+    mockApi.me.mockResolvedValue(teacherUser);
+    renderAt('/settings');
+
+    fireEvent.click(await screen.findByRole('button', { name: /接入 AI 引擎/ }));
+    const dialog = await screen.findByRole('dialog');
+    const presetSelect = within(dialog).getByLabelText(/接入方式 \/ 服务商预设/) as HTMLSelectElement;
+
+    // 教师端看不到本机 Ollama 分组
+    expect(within(presetSelect).queryByRole('option', { name: '本机 Ollama' })).toBeNull();
+    expect(within(presetSelect).getByRole('option', { name: '自定义中转站（OpenAI Chat）' })).toBeInTheDocument();
+    expect(within(presetSelect).getByRole('option', { name: 'Anthropic Claude' })).toBeInTheDocument();
+
+    // 选择 Anthropic Claude：只填充名称/协议/地址，批改模型保持空白
+    fireEvent.change(presetSelect, { target: { value: 'anthropic' } });
+    expect((within(dialog).getByLabelText(/显示名称/) as HTMLInputElement).value).toBe('Anthropic Claude');
+    expect((within(dialog).getByLabelText(/服务地址/) as HTMLInputElement).value).toBe('https://api.anthropic.com');
+    expect((within(dialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
+
+    // 默认折叠高级选项，保持主表单极简
+    expect(within(dialog).getByRole('button', { name: /高级选项：向量模型与计费覆写/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(within(dialog).queryByLabelText(/输入单价/)).toBeNull();
+  });
+
+  it('点击「获取模型」搜索选择模型、自动回填目录定价，并在高级选项按 0.2× 倍率实时折算与点选向量模型', async () => {
+    mockApi.discoverModels.mockResolvedValueOnce({
+      source: 'upstream',
+      models: [
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          ownedBy: 'openai',
+          isEmbedding: false,
+          supportsVision: true,
+          supportsReasoning: true,
+          inputCost: 1.25,
+          outputCost: 10,
+          priceSource: 'models.dev',
+          priceMatched: true,
+        },
+        {
+          id: 'claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          ownedBy: 'anthropic',
+          isEmbedding: false,
+          supportsVision: true,
+          supportsReasoning: true,
+          inputCost: 3,
+          outputCost: 15,
+          priceSource: 'models.dev',
+          priceMatched: true,
+        },
+        {
+          id: 'BAAI/bge-m3',
+          name: 'BGE M3',
+          ownedBy: 'baai',
+          isEmbedding: true,
+          priceMatched: false,
+        },
+      ],
+    });
+    mockApi.createProvider.mockResolvedValueOnce({
+      ...sampleEngines[0],
+      id: 'eng-relay',
+      name: '自建中转站',
+      model: 'claude-sonnet-4-6',
+      embeddingModel: 'BAAI/bge-m3',
+      inputCost: 0.6,
+      outputCost: 3,
+    });
+
+    renderAt('/admin/engines');
+    fireEvent.click(await screen.findByRole('button', { name: '接入 AI 引擎' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.change(within(dialog).getByLabelText(/显示名称/), {
+      target: { value: '自建中转站' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/服务地址/), {
+      target: { value: 'https://relay.example.com/v1' },
+    });
+    fireEvent.change(within(dialog).getByPlaceholderText('sk-...'), {
+      target: { value: 'sk-relay-token-001' },
+    });
+
+    // 点击「获取模型」
+    fireEvent.click(within(dialog).getByRole('button', { name: '获取模型' }));
+    await waitFor(() => {
+      expect(mockApi.discoverModels).toHaveBeenCalledWith({
+        api: 'openai-completions',
+        baseUrl: 'https://relay.example.com/v1',
+        apiKey: 'sk-relay-token-001',
+      });
+    });
+
+    const panel = await within(dialog).findByTestId('discovered-models-panel');
+    expect(within(panel).getByText('gpt-5')).toBeInTheDocument();
+    expect(within(panel).getByText('claude-sonnet-4-6')).toBeInTheDocument();
+    expect(within(panel).getAllByText('视觉').length).toBeGreaterThanOrEqual(2);
+    expect(within(panel).getByText('$3 / $15')).toBeInTheDocument();
+
+    // 搜索过滤并选中 claude-sonnet-4-6
+    fireEvent.change(within(panel).getByLabelText('筛选模型列表'), {
+      target: { value: 'claude' },
+    });
+    expect(within(panel).queryByText('gpt-5')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: /claude-sonnet-4-6/ }));
+
+    expect((within(dialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('claude-sonnet-4-6');
+    expect(within(dialog).getByTestId('model-pricing-hint')).toHaveTextContent('$3 / $15');
+
+    // 展开高级选项：一键点选已发现的向量模型 BAAI/bge-m3，并点选 0.2× 计费倍率即时折算为 0.6 / 3
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级选项：向量模型与计费覆写/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'BAAI/bge-m3' }));
+    expect((within(dialog).getByLabelText(/向量模型/) as HTMLInputElement).value).toBe('BAAI/bge-m3');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '0.2×' }));
+    expect((within(dialog).getByLabelText(/输入单价/) as HTMLInputElement).value).toBe('0.6');
+    expect((within(dialog).getByLabelText(/输出单价/) as HTMLInputElement).value).toBe('3');
+    expect(within(dialog).getByTestId('model-pricing-hint')).toHaveTextContent('0.2× 折算为');
+
+    // 提交接入引擎
+    fireEvent.click(within(dialog).getByRole('button', { name: '接入引擎' }));
+    await waitFor(() => {
+      expect(mockApi.createProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: '自建中转站',
+          baseUrl: 'https://relay.example.com/v1',
+          model: 'claude-sonnet-4-6',
+          embeddingModel: 'BAAI/bge-m3',
+          inputCost: 0.6,
+          outputCost: 3,
+          shared: true,
+        }),
+      );
+    });
+  });
+
+  it('管理员端「模型定价目录」工具条支持自定义 JSON 来源同步与一键批量刷新引擎单价', async () => {
+    mockAdminApi.syncModelCatalog.mockResolvedValueOnce({
+      source: 'custom',
+      sourceUrl: 'https://relay.example.com/api/pricing',
+      updatedAt: '2026-04-12T08:00:00.000Z',
+      modelCount: 42,
+      fallbackUsed: false,
+    });
+    mockAdminApi.syncEnginesPricing.mockResolvedValueOnce({
+      checked: 1,
+      updated: 1,
+      unmatched: [],
+    });
+
+    renderAt('/admin/engines');
+    const bar = await screen.findByTestId('pricing-catalog-bar');
+    expect(await within(bar).findByText('收录 3 个模型')).toBeInTheDocument();
+    expect(within(bar).getByText(/来源 models\.dev/)).toBeInTheDocument();
+
+    // 1. 打开配置来源 -> 选自定义 JSON 地址 -> 保存并同步
+    fireEvent.click(within(bar).getByRole('button', { name: '配置来源' }));
+    const sourceSelect = within(bar).getByRole('combobox', { name: '定价目录来源' });
+    await selectRadixOption(sourceSelect, /自定义 JSON 地址/);
+
+    const customUrlInput = await within(bar).findByLabelText('自定义 JSON 地址');
+    fireEvent.change(customUrlInput, {
+      target: { value: 'https://relay.example.com/api/pricing' },
+    });
+    fireEvent.click(within(bar).getByRole('button', { name: '保存并同步' }));
+
+    await waitFor(() => {
+      expect(mockAdminApi.syncModelCatalog).toHaveBeenCalledWith({
+        source: 'custom',
+        customUrl: 'https://relay.example.com/api/pricing',
+      });
+    });
+
+    // 2. 点击「刷新引擎单价」 -> 「仅补全单价为 0 的引擎」
+    fireEvent.click(within(bar).getByRole('button', { name: '刷新引擎单价' }));
+    fireEvent.click(within(bar).getByRole('button', { name: '仅补全单价为 0 的引擎' }));
+
+    await waitFor(() => {
+      expect(mockAdminApi.syncEnginesPricing).toHaveBeenCalledWith({ onlyZeroCost: true });
+    });
+  });
+});

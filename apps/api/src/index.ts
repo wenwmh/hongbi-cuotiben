@@ -41,6 +41,7 @@ import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.
 import type { ApiOptions, Context } from './context.js';
 import { adminRoutes, aggregateAiUsage } from './admin.js';
 import { assignmentRoutes } from './assignments.js';
+import { catalogRoutes } from './catalog.js';
 import { paperRoutes } from './papers.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
@@ -742,5 +743,11 @@ export async function buildApi(opts: ApiOptions) {
   assignmentRoutes(ctx);
   studentRoutes(ctx);
   adminRoutes(ctx, { auxAiUsageByUser, resolveBrandConfig });
+  catalogRoutes(ctx, {
+    address,
+    catalogFetcher: opts.catalogFetcher,
+    modelDiscoverer: opts.modelDiscoverer,
+    disableBackgroundSync: opts.disableCatalogBackgroundSync,
+  });
   return app;
 }
