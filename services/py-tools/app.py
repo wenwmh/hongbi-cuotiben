@@ -7,6 +7,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -662,59 +663,367 @@ def local_embed(body: LocalEmbedInput):
 
 DOCX_MAX_BYTES = 15_000_000
 DOCX_XML_MAX_BYTES = 15_000_000
+DOCX_RELS_MAX_BYTES = 2_000_000
 DOCX_MAX_ELEMENTS = 200_000
 DOCX_MAX_TEXT_CHARS = 2_000_000
+DOCX_MAX_IMAGES = 60
+DOCX_SINGLE_IMAGE_MAX_BYTES = 5_000_000
+DOCX_TOTAL_IMAGES_MAX_BYTES = 25_000_000
+
+_OMML_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+_REL_IMAGE_SUFFIX = '/relationships/image'
+
+_OMML_UNICODE_MAP: dict[str, str] = {
+    '×': r'\times ',
+    '÷': r'\div ',
+    '·': r'\cdot ',
+    '⋅': r'\cdot ',
+    '±': r'\pm ',
+    '∓': r'\mp ',
+    '≤': r'\le ',
+    '⩽': r'\le ',
+    '≥': r'\ge ',
+    '⩾': r'\ge ',
+    '≠': r'\ne ',
+    '≈': r'\approx ',
+    '≡': r'\equiv ',
+    '∝': r'\propto ',
+    '∞': r'\infty ',
+    '°': r'^\circ ',
+    '′': "'",
+    '″': "''",
+    '−': '-',
+    '＋': '+',
+    '＝': '=',
+    '＜': '<',
+    '＞': '>',
+    '∠': r'\angle ',
+    '⊥': r'\perp ',
+    '∥': r'\parallel ',
+    '≌': r'\cong ',
+    '≅': r'\cong ',
+    '∽': r'\sim ',
+    '∼': r'\sim ',
+    '△': r'\triangle ',
+    '∵': r'\because ',
+    '∴': r'\therefore ',
+    '⊙': r'\odot ',
+    '∈': r'\in ',
+    '∉': r'\notin ',
+    '⊂': r'\subset ',
+    '⊃': r'\supset ',
+    '⊆': r'\subseteq ',
+    '⊇': r'\supseteq ',
+    '∪': r'\cup ',
+    '∩': r'\cap ',
+    '∅': r'\emptyset ',
+    '∀': r'\forall ',
+    '∃': r'\exists ',
+    '→': r'\to ',
+    '←': r'\leftarrow ',
+    '↔': r'\leftrightarrow ',
+    '⇒': r'\Rightarrow ',
+    '⇐': r'\Leftarrow ',
+    '⇔': r'\Leftrightarrow ',
+    'ℝ': r'\mathbb{R}',
+    'ℤ': r'\mathbb{Z}',
+    'ℕ': r'\mathbb{N}',
+    'ℚ': r'\mathbb{Q}',
+    'ℂ': r'\mathbb{C}',
+    'α': r'\alpha ',
+    'β': r'\beta ',
+    'γ': r'\gamma ',
+    'δ': r'\delta ',
+    'ε': r'\varepsilon ',
+    'ϵ': r'\varepsilon ',
+    'ζ': r'\zeta ',
+    'η': r'\eta ',
+    'θ': r'\theta ',
+    'ι': r'\iota ',
+    'κ': r'\kappa ',
+    'λ': r'\lambda ',
+    'μ': r'\mu ',
+    'ν': r'\nu ',
+    'ξ': r'\xi ',
+    'π': r'\pi ',
+    'ρ': r'\rho ',
+    'σ': r'\sigma ',
+    'τ': r'\tau ',
+    'υ': r'\upsilon ',
+    'φ': r'\varphi ',
+    'ϕ': r'\varphi ',
+    'χ': r'\chi ',
+    'ψ': r'\psi ',
+    'ω': r'\omega ',
+    'Γ': r'\Gamma ',
+    'Δ': r'\Delta ',
+    'Θ': r'\Theta ',
+    'Λ': r'\Lambda ',
+    'Ξ': r'\Xi ',
+    'Π': r'\Pi ',
+    'Σ': r'\Sigma ',
+    'Φ': r'\Phi ',
+    'Ψ': r'\Psi ',
+    'Ω': r'\Omega ',
+    '∂': r'\partial ',
+    '∇': r'\nabla ',
+}
+
+_OMML_NARY_MAP: dict[str, str] = {
+    '∑': r'\sum',
+    '∏': r'\prod',
+    '∐': r'\coprod',
+    '∫': r'\int',
+    '∬': r'\iint',
+    '∭': r'\iiint',
+    '∮': r'\oint',
+    '⋃': r'\bigcup',
+    '⋂': r'\bigcap',
+    '⋁': r'\bigvee',
+    '⋀': r'\bigwedge',
+}
+
+_OMML_ACCENT_MAP: dict[str, str] = {
+    '\u0302': r'\hat',
+    '^': r'\hat',
+    'ˆ': r'\hat',
+    '\u20d7': r'\vec',
+    '→': r'\vec',
+    '\u0303': r'\tilde',
+    '~': r'\tilde',
+    '˜': r'\tilde',
+    '\u0304': r'\bar',
+    '\u0305': r'\bar',
+    '¯': r'\bar',
+    '-': r'\bar',
+    '\u0307': r'\dot',
+    '˙': r'\dot',
+    '.': r'\dot',
+    '\u0308': r'\ddot',
+    '¨': r'\ddot',
+    '\u030c': r'\check',
+    'ˇ': r'\check',
+    '\u0301': r'\acute',
+    '´': r'\acute',
+    '\u0300': r'\grave',
+    '`': r'\grave',
+    '\u0306': r'\breve',
+    '˘': r'\breve',
+}
+
+_OMML_KNOWN_FUNCS = frozenset({
+    'sin', 'cos', 'tan', 'cot', 'sec', 'csc',
+    'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
+    'log', 'ln', 'lg', 'lim', 'max', 'min', 'exp', 'det', 'gcd', 'sup', 'inf',
+})
+
+_OMML_DELIM_MAP: dict[str, str] = {
+    '': '.',
+    '(': '(',
+    ')': ')',
+    '[': '[',
+    ']': ']',
+    '{': r'\{',
+    '}': r'\}',
+    '|': '|',
+    '‖': r'\|',
+    '⟨': r'\langle ',
+    '⟩': r'\rangle ',
+    '⌈': r'\lceil ',
+    '⌉': r'\rceil ',
+    '⌊': r'\lfloor ',
+    '⌋': r'\rfloor ',
+}
 
 
-class DocxInput(BaseModel):
-    data: str = Field(min_length=4, max_length=((DOCX_MAX_BYTES + 2) // 3) * 4)
+class _OmmlNode:
+    __slots__ = ('tag', 'attrs', 'children', 'text')
+
+    def __init__(self, tag: str, attrs: dict[str, str]):
+        self.tag = tag
+        self.attrs = attrs
+        self.children: list[_OmmlNode] = []
+        self.text: list[str] = []
 
 
-def _parse_docx_xml_safe(xml_bytes: bytes) -> tuple[str, int]:
-    """Parser-level DTD/entity rejection independent of XML character encoding (UTF-8/UTF-16/etc.)."""
-    lines: list[str] = []
-    para_parts: list[str] | None = None
-    in_text = False
-    elements = 0
-    total_chars = 0
+def _omml_child(node: _OmmlNode, tag: str) -> _OmmlNode | None:
+    for ch in node.children:
+        if ch.tag == tag:
+            return ch
+    return None
 
+
+def _omml_prop_val(node: _OmmlNode, pr_tag: str, prop_tag: str, default: str | None = None) -> str | None:
+    pr = _omml_child(node, pr_tag)
+    if pr is None:
+        return default
+    prop = _omml_child(pr, prop_tag)
+    if prop is None:
+        return default
+    return prop.attrs.get('val', default)
+
+
+def _omml_normalize_text(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        mapped = _OMML_UNICODE_MAP.get(ch)
+        if mapped is not None:
+            out.append(mapped)
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def _omml_format_base(base: str) -> str:
+    s = base.strip()
+    if not s:
+        return '{}'
+    if len(s) == 1 or (s.startswith('{') and s.endswith('}')):
+        return s
+    if re.fullmatch(r'\\[A-Za-z]+', s):
+        return s
+    return '{' + s + '}'
+
+
+def _omml_clean_latex(raw: str) -> str:
+    s = re.sub(r'[ \t]{2,}', ' ', raw).strip()
+    s = re.sub(r'\s+([}\]),;:])', r'\1', s)
+    s = re.sub(r'([(\[{])\s+', r'\1', s)
+    return s.strip()
+
+
+def _omml_to_latex(node: _OmmlNode) -> str:
+    tag = node.tag
+    if tag in ('t',):
+        return _omml_normalize_text(''.join(node.text))
+    if tag == 'r':
+        parts = [_omml_to_latex(ch) for ch in node.children if ch.tag == 't']
+        if not parts and node.text:
+            parts.append(_omml_normalize_text(''.join(node.text)))
+        return ''.join(parts)
+    if tag == 'f':
+        num = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'num')) else ''
+        den = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'den')) else ''
+        ftype = _omml_prop_val(node, 'fPr', 'type', 'bar')
+        if ftype == 'lin':
+            return f'{num}/{den}'
+        if ftype == 'noBar':
+            return rf'\binom{{{num}}}{{{den}}}'
+        return rf'\frac{{{num}}}{{{den}}}'
+    if tag == 'rad':
+        deg_node = _omml_child(node, 'deg')
+        e_node = _omml_child(node, 'e')
+        deg = _omml_clean_latex(_omml_to_latex(deg_node)) if deg_node else ''
+        body = _omml_clean_latex(_omml_to_latex(e_node)) if e_node else ''
+        deg_hide = _omml_prop_val(node, 'radPr', 'degHide', None)
+        if deg and deg_hide not in ('1', 'true', 'on'):
+            return rf'\sqrt[{deg}]{{{body}}}'
+        return rf'\sqrt{{{body}}}'
+    if tag == 'sSup':
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        sup = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sup')) else ''
+        return f'{_omml_format_base(base)}^{{{sup}}}'
+    if tag == 'sSub':
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        sub = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sub')) else ''
+        return f'{_omml_format_base(base)}_{{{sub}}}'
+    if tag == 'sSubSup':
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        sub = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sub')) else ''
+        sup = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sup')) else ''
+        out = _omml_format_base(base)
+        if sub:
+            out += f'_{{{sub}}}'
+        if sup:
+            out += f'^{{{sup}}}'
+        return out
+    if tag == 'sPre':
+        sub = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sub')) else ''
+        sup = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sup')) else ''
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        prefix = '{}'
+        if sub:
+            prefix += f'_{{{sub}}}'
+        if sup:
+            prefix += f'^{{{sup}}}'
+        return f'{prefix}{_omml_format_base(base)}'
+    if tag == 'd':
+        beg_raw = _omml_prop_val(node, 'dPr', 'begChr', '(')
+        end_raw = _omml_prop_val(node, 'dPr', 'endChr', ')')
+        sep_raw = _omml_prop_val(node, 'dPr', 'sepChr', '|')
+        beg = _OMML_DELIM_MAP.get(beg_raw if beg_raw is not None else '(', beg_raw or '.')
+        end = _OMML_DELIM_MAP.get(end_raw if end_raw is not None else ')', end_raw or '.')
+        sep = _omml_normalize_text(sep_raw) if sep_raw is not None else '|'
+        items = [_omml_clean_latex(_omml_to_latex(ch)) for ch in node.children if ch.tag == 'e']
+        inner = (f' {sep} ' if sep else ' ').join(items)
+        return rf'\left{beg}{inner}\right{end}'
+    if tag == 'nary':
+        chr_val = _omml_prop_val(node, 'naryPr', 'chr', '∫') or '∫'
+        op = _OMML_NARY_MAP.get(chr_val, _omml_normalize_text(chr_val).strip() or r'\int')
+        sub = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sub')) else ''
+        sup = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'sup')) else ''
+        body = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        out = op
+        if sub:
+            out += f'_{{{sub}}}'
+        if sup:
+            out += f'^{{{sup}}}'
+        if body:
+            out += ' ' + body
+        return out
+    if tag == 'm':
+        rows: list[str] = []
+        for mr in node.children:
+            if mr.tag == 'mr':
+                cells = [_omml_clean_latex(_omml_to_latex(cell)) for cell in mr.children if cell.tag == 'e']
+                rows.append(' & '.join(cells))
+        return r'\begin{matrix}' + r' \\ '.join(rows) + r'\end{matrix}'
+    if tag == 'eqArr':
+        rows = [_omml_clean_latex(_omml_to_latex(ch)) for ch in node.children if ch.tag == 'e']
+        return r'\begin{aligned}' + r' \\ '.join(rows) + r'\end{aligned}'
+    if tag == 'bar':
+        pos = _omml_prop_val(node, 'barPr', 'pos', 'top')
+        body = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        cmd = r'\underline' if pos == 'bot' else r'\overline'
+        return f'{cmd}{{{body}}}'
+    if tag == 'acc':
+        chr_val = _omml_prop_val(node, 'accPr', 'chr', '\u0302') or '\u0302'
+        cmd = _OMML_ACCENT_MAP.get(chr_val, r'\hat')
+        body = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        return f'{cmd}{{{body}}}'
+    if tag == 'groupChr':
+        pos = _omml_prop_val(node, 'groupChrPr', 'pos', 'bot')
+        body = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        cmd = r'\overbrace' if pos == 'top' else r'\underbrace'
+        return f'{cmd}{{{body}}}'
+    if tag == 'limLow':
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        lim = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'lim')) else ''
+        if base in ('lim', r'\lim'):
+            return rf'\lim_{{{lim}}}'
+        if base in _OMML_KNOWN_FUNCS:
+            return rf'\{base}_{{{lim}}}'
+        return rf'\underset{{{lim}}}{{{base}}}'
+    if tag == 'limUpp':
+        base = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        lim = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'lim')) else ''
+        return rf'\overset{{{lim}}}{{{base}}}'
+    if tag == 'func':
+        fname = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'fName')) else ''
+        body = _omml_clean_latex(_omml_to_latex(c)) if (c := _omml_child(node, 'e')) else ''
+        if fname in _OMML_KNOWN_FUNCS:
+            fname = '\\' + fname
+        return f'{fname} {body}'.strip()
+    if tag in ('fPr', 'radPr', 'sSupPr', 'sSubPr', 'sSubSupPr', 'sPrePr', 'dPr', 'naryPr', 'mPr', 'eqArrPr',
+               'barPr', 'accPr', 'groupChrPr', 'limLowPr', 'limUppPr', 'funcPr', 'boxPr', 'borderBoxPr',
+               'rPr', 'ctrlPr', 'oMathParaPr', 'argPr'):
+        return ''
+    return ''.join(_omml_to_latex(ch) for ch in node.children)
+
+
+def _create_safe_expat_parser():
     def forbid(*_args):
         raise ValueError('DTD or entity declarations are forbidden in docx XML')
-
-    def start_el(name: str, _attrs):
-        nonlocal para_parts, in_text, elements
-        elements += 1
-        if elements > DOCX_MAX_ELEMENTS:
-            raise ValueError('docx XML element budget exceeded')
-        local = name.rsplit(' ', 1)[-1]
-        if local == 'p':
-            para_parts = []
-        elif para_parts is not None:
-            if local == 't':
-                in_text = True
-            elif local == 'tab':
-                para_parts.append('\t')
-            elif local == 'br':
-                para_parts.append('\n')
-
-    def end_el(name: str):
-        nonlocal para_parts, in_text
-        local = name.rsplit(' ', 1)[-1]
-        if local == 't':
-            in_text = False
-        elif local == 'p' and para_parts is not None:
-            line = ''.join(para_parts).strip()
-            if line:
-                lines.append(line)
-            para_parts = None
-
-    def char_data(data: str):
-        nonlocal total_chars
-        if in_text and para_parts is not None:
-            total_chars += len(data)
-            if total_chars > DOCX_MAX_TEXT_CHARS:
-                raise ValueError('docx text budget exceeded')
-            para_parts.append(data)
 
     parser = expat.ParserCreate(namespace_separator=' ')
     parser.StartDoctypeDeclHandler = forbid
@@ -722,11 +1031,346 @@ def _parse_docx_xml_safe(xml_bytes: bytes) -> tuple[str, int]:
     parser.UnparsedEntityDeclHandler = forbid
     parser.NotationDeclHandler = forbid
     parser.ExternalEntityRefHandler = lambda *_a: (_ for _ in ()).throw(ValueError('external entity forbidden'))
+    return parser
+
+
+def _normalize_docx_rel_target(target: str) -> str:
+    raw = target.strip()
+    if not raw or '\\' in raw or '\x00' in raw:
+        raise ValueError('invalid docx relationship target')
+    if raw.startswith('/'):
+        norm = posixpath.normpath(raw.lstrip('/'))
+    else:
+        norm = posixpath.normpath(posixpath.join('word', raw))
+    if norm == '..' or norm.startswith('../') or '/../' in norm or not norm.startswith('word/'):
+        raise ValueError('docx relationship target escapes word/ directory')
+    return norm
+
+
+def _parse_docx_rels_safe(rels_bytes: bytes) -> dict[str, tuple[str, bool]]:
+    """Return mapping rId -> (raw_target, is_image_rel). Validates image targets strictly."""
+    rels: dict[str, tuple[str, bool]] = {}
+    elements = 0
+
+    def start_el(name: str, attrs: dict[str, str]):
+        nonlocal elements
+        elements += 1
+        if elements > DOCX_MAX_ELEMENTS:
+            raise ValueError('docx rels element budget exceeded')
+        local = name.rsplit(' ', 1)[-1]
+        if local != 'Relationship':
+            return
+        local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+        rid = local_attrs.get('Id', '').strip()
+        target = local_attrs.get('Target', '').strip()
+        rel_type = local_attrs.get('Type', '').strip()
+        target_mode = local_attrs.get('TargetMode', '').strip().lower()
+        if not rid or not target or target_mode == 'external':
+            return
+        is_image = rel_type.endswith(_REL_IMAGE_SUFFIX) or rel_type == ''
+        if is_image:
+            # 严格拦截任何通过图片关系越出 word/ 目录的路径穿越
+            norm = _normalize_docx_rel_target(target)
+            rels[rid] = (norm, True)
+        else:
+            rels[rid] = (target, False)
+
+    parser = _create_safe_expat_parser()
+    parser.StartElementHandler = start_el
+    parser.Parse(rels_bytes, True)
+    return rels
+
+
+def _detect_raster_magic(data: bytes) -> str | None:
+    if len(data) >= 8 and data[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'PNG'
+    if len(data) >= 3 and data[:3] == b'\xff\xd8\xff':
+        return 'JPEG'
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'WEBP'
+    return None
+
+
+def _extract_docx_image(
+    zf: zipfile.ZipFile,
+    zip_path: str,
+    next_idx: int,
+    total_bytes: int,
+) -> tuple[dict | None, int, bool]:
+    """Extract and validate a single embedded image. Returns (image_dict_or_none, added_bytes, skipped_unsupported)."""
+    try:
+        info = zf.getinfo(zip_path)
+    except KeyError:
+        return None, 0, True
+    if info.file_size > DOCX_SINGLE_IMAGE_MAX_BYTES:
+        return None, 0, True
+    if total_bytes + info.file_size > DOCX_TOTAL_IMAGES_MAX_BYTES:
+        return None, 0, True
+    with zf.open(info) as fp:
+        raw = fp.read(DOCX_SINGLE_IMAGE_MAX_BYTES + 1)
+    if len(raw) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(raw) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+        return None, 0, True
+
+    lower_ext = posixpath.splitext(zip_path)[1].lower()
+    if lower_ext in ('.wmf', '.emf', '.svg', '.eps'):
+        return None, 0, True
+
+    try:
+        with Image.open(BytesIO(raw)) as src:
+            raw_fmt = (src.format or '').upper()
+            fmt = 'JPEG' if raw_fmt == 'MPO' else raw_fmt
+            if raw_fmt == 'MPO':
+                src.seek(0)
+            width, height = src.size
+            if width <= 0 or height <= 0 or width * height > Image.MAX_IMAGE_PIXELS:
+                return None, 0, True
+            src.verify()
+        with Image.open(BytesIO(raw)) as src:
+            if raw_fmt == 'MPO':
+                src.seek(0)
+            exif_orientation = src.getexif().get(274, 1)
+    except Exception:
+        return None, 0, True
+
+    magic = _detect_raster_magic(raw)
+    needs_transpose = exif_orientation not in (None, 1)
+    if fmt in ('PNG', 'JPEG', 'WEBP') and magic == fmt and raw_fmt != 'MPO' and not needs_transpose:
+        mime_map = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'WEBP': 'image/webp'}
+        out_bytes = raw
+        out_mime = mime_map[fmt]
+    elif fmt == 'JPEG':
+        try:
+            with Image.open(BytesIO(raw)) as src:
+                if raw_fmt == 'MPO':
+                    src.seek(0)
+                transposed = ImageOps.exif_transpose(src)
+                rgb = transposed.convert('RGB')
+                buf = BytesIO()
+                rgb.save(buf, format='JPEG', quality=92)
+                out_bytes = buf.getvalue()
+                width, height = rgb.size
+        except Exception:
+            return None, 0, True
+        if len(out_bytes) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(out_bytes) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+            return None, 0, True
+        out_mime = 'image/jpeg'
+    elif fmt in ('PNG', 'WEBP') and magic == fmt and needs_transpose:
+        try:
+            with Image.open(BytesIO(raw)) as src:
+                transposed = ImageOps.exif_transpose(src)
+                buf = BytesIO()
+                if fmt == 'WEBP':
+                    transposed.save(buf, format='WEBP', quality=92)
+                    out_mime = 'image/webp'
+                else:
+                    transposed.save(buf, format='PNG')
+                    out_mime = 'image/png'
+                out_bytes = buf.getvalue()
+                width, height = transposed.size
+        except Exception:
+            return None, 0, True
+        if len(out_bytes) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(out_bytes) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+            return None, 0, True
+    elif fmt in ('GIF', 'BMP', 'TIFF', 'PNG', 'WEBP'):
+        try:
+            with Image.open(BytesIO(raw)) as src:
+                transposed = ImageOps.exif_transpose(src)
+                converted = transposed.convert('RGBA') if transposed.mode in ('RGBA', 'LA', 'P') else transposed.convert('RGB')
+                buf = BytesIO()
+                converted.save(buf, format='PNG')
+                out_bytes = buf.getvalue()
+                width, height = converted.size
+        except Exception:
+            return None, 0, True
+        if len(out_bytes) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(out_bytes) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+            return None, 0, True
+        out_mime = 'image/png'
+    else:
+        return None, 0, True
+
+    return (
+        {
+            'id': f'img_{next_idx}',
+            'mime': out_mime,
+            'data': encode(out_bytes),
+            'width': width,
+            'height': height,
+            'filename': posixpath.basename(zip_path),
+        },
+        len(out_bytes),
+        False,
+    )
+
+
+class DocxInput(BaseModel):
+    data: str = Field(min_length=4, max_length=((DOCX_MAX_BYTES + 2) // 3) * 4)
+
+
+def _parse_docx_xml_safe(
+    xml_bytes: bytes,
+    zf: zipfile.ZipFile | None = None,
+    rels: dict[str, tuple[str, bool]] | None = None,
+) -> tuple[str, int, list[dict], dict[str, int]]:
+    """Parser-level DTD/entity rejection independent of XML character encoding (UTF-8/UTF-16/etc.).
+    Converts OMML math to LaTeX and extracts embedded images with strict security and resource budgets."""
+    lines: list[str] = []
+    para_stack: list[list[str]] = []
+    in_text = False
+    elements = 0
+    total_chars = 0
+
+    omml_stack: list[_OmmlNode] = []
+    omml_para_depth = 0
+    math_count = 0
+
+    images: list[dict] = []
+    path_to_image_id: dict[str, str] = {}
+    skipped_paths: set[str] = set()
+    skipped_unsupported_images = 0
+    total_image_bytes = 0
+
+    def append_text_budget(chunk: str):
+        nonlocal total_chars
+        if not chunk:
+            return
+        total_chars += len(chunk)
+        if total_chars > DOCX_MAX_TEXT_CHARS:
+            raise ValueError('docx text budget exceeded')
+        if para_stack:
+            para_stack[-1].append(chunk)
+        else:
+            lines.append(chunk)
+
+    def resolve_embedded_image(rid: str):
+        nonlocal skipped_unsupported_images, total_image_bytes
+        if not rid or not rels or zf is None:
+            return
+        entry = rels.get(rid)
+        if not entry:
+            return
+        raw_target, is_image_rel = entry
+        zip_path = raw_target if is_image_rel else _normalize_docx_rel_target(raw_target)
+        existing_id = path_to_image_id.get(zip_path)
+        if existing_id:
+            append_text_budget(f'[IMG:{existing_id}]')
+            return
+        if zip_path in skipped_paths:
+            return
+        if len(images) >= DOCX_MAX_IMAGES:
+            skipped_paths.add(zip_path)
+            skipped_unsupported_images += 1
+            return
+        img_obj, added_bytes, skipped = _extract_docx_image(zf, zip_path, len(images) + 1, total_image_bytes)
+        if skipped or img_obj is None:
+            skipped_paths.add(zip_path)
+            skipped_unsupported_images += 1
+            return
+        total_image_bytes += added_bytes
+        images.append(img_obj)
+        path_to_image_id[zip_path] = img_obj['id']
+        append_text_budget(f"[IMG:{img_obj['id']}]")
+
+    def start_el(name: str, attrs: dict[str, str]):
+        nonlocal in_text, elements, omml_para_depth
+        elements += 1
+        if elements > DOCX_MAX_ELEMENTS:
+            raise ValueError('docx XML element budget exceeded')
+        ns, local = name.rsplit(' ', 1) if ' ' in name else ('', name)
+
+        if omml_stack:
+            local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+            node = _OmmlNode(local, local_attrs)
+            omml_stack[-1].children.append(node)
+            omml_stack.append(node)
+            return
+
+        if ns == _OMML_NS and local == 'oMathPara':
+            omml_para_depth += 1
+            local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+            omml_stack.append(_OmmlNode('oMathPara', local_attrs))
+            return
+
+        if ns == _OMML_NS and local == 'oMath':
+            local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+            omml_stack.append(_OmmlNode('oMath', local_attrs))
+            return
+
+        if local == 'p':
+            para_stack.append([])
+        elif para_stack:
+            if local == 't':
+                in_text = True
+            elif local == 'tab':
+                append_text_budget('\t')
+            elif local == 'br':
+                append_text_budget('\n')
+            elif local == 'blip':
+                local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+                rid = local_attrs.get('embed', '').strip()
+                if rid:
+                    resolve_embedded_image(rid)
+            elif local == 'imagedata':
+                local_attrs = {k.rsplit(' ', 1)[-1]: v for k, v in attrs.items()}
+                rid = local_attrs.get('id', '').strip()
+                if rid:
+                    resolve_embedded_image(rid)
+
+    def end_el(name: str):
+        nonlocal in_text, omml_para_depth, math_count
+        ns, local = name.rsplit(' ', 1) if ' ' in name else ('', name)
+
+        if omml_stack:
+            finished = omml_stack.pop()
+            if not omml_stack:
+                if finished.tag == 'oMathPara':
+                    omml_para_depth = max(0, omml_para_depth - 1)
+                    math_nodes = [ch for ch in finished.children if ch.tag == 'oMath']
+                    rendered_parts = [
+                        _omml_clean_latex(_omml_to_latex(m))
+                        for m in (math_nodes or [finished])
+                    ]
+                    rendered_parts = [p for p in rendered_parts if p]
+                    if rendered_parts:
+                        math_count += len(rendered_parts)
+                        joined = r' \\ '.join(rendered_parts)
+                        append_text_budget(f'$${joined}$$')
+                elif finished.tag == 'oMath':
+                    latex = _omml_clean_latex(_omml_to_latex(finished))
+                    if latex:
+                        math_count += 1
+                        append_text_budget(f'${latex}$')
+            return
+
+        if local == 't':
+            in_text = False
+        elif local == 'p' and para_stack:
+            parts = para_stack.pop()
+            line = ''.join(parts).strip()
+            if line:
+                lines.append(line)
+
+    def char_data(data: str):
+        nonlocal total_chars
+        if omml_stack:
+            total_chars += len(data)
+            if total_chars > DOCX_MAX_TEXT_CHARS:
+                raise ValueError('docx text budget exceeded')
+            omml_stack[-1].text.append(data)
+            return
+        if in_text and para_stack:
+            append_text_budget(data)
+
+    parser = _create_safe_expat_parser()
     parser.StartElementHandler = start_el
     parser.EndElementHandler = end_el
     parser.CharacterDataHandler = char_data
     parser.Parse(xml_bytes, True)
-    return '\n'.join(lines), len(lines)
+    stats = {
+        'mathCount': math_count,
+        'imageCount': len(images),
+        'skippedUnsupportedImages': skipped_unsupported_images,
+    }
+    return '\n'.join(lines), len(lines), images, stats
 
 
 @app.post('/docx/extract')
@@ -736,7 +1380,8 @@ def extract_docx(body: DocxInput):
         if len(raw) > DOCX_MAX_BYTES:
             raise ValueError('docx exceeds byte budget')
         with zipfile.ZipFile(BytesIO(raw)) as zf:
-            if 'word/document.xml' not in zf.namelist():
+            names = set(zf.namelist())
+            if 'word/document.xml' not in names:
                 raise ValueError('missing word/document.xml')
             info = zf.getinfo('word/document.xml')
             if info.file_size > DOCX_XML_MAX_BYTES:
@@ -745,7 +1390,19 @@ def extract_docx(body: DocxInput):
                 xml_bytes = fp.read(DOCX_XML_MAX_BYTES + 1)
             if len(xml_bytes) > DOCX_XML_MAX_BYTES:
                 raise ValueError('document.xml too large')
-        text, paragraphs = _parse_docx_xml_safe(xml_bytes)
-        return {'text': text, 'paragraphs': paragraphs}
+
+            rels: dict[str, tuple[str, bool]] = {}
+            if 'word/_rels/document.xml.rels' in names:
+                rels_info = zf.getinfo('word/_rels/document.xml.rels')
+                if rels_info.file_size > DOCX_RELS_MAX_BYTES:
+                    raise ValueError('document.xml.rels too large')
+                with zf.open(rels_info) as fp:
+                    rels_bytes = fp.read(DOCX_RELS_MAX_BYTES + 1)
+                if len(rels_bytes) > DOCX_RELS_MAX_BYTES:
+                    raise ValueError('document.xml.rels too large')
+                rels = _parse_docx_rels_safe(rels_bytes)
+
+            text, paragraphs, images, stats = _parse_docx_xml_safe(xml_bytes, zf=zf, rels=rels)
+        return {'text': text, 'paragraphs': paragraphs, 'images': images, 'stats': stats}
     except Exception as e:
         raise HTTPException(422, 'cannot parse docx file') from e

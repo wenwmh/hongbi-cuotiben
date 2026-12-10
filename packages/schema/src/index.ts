@@ -287,18 +287,52 @@ export const classRoom = z.object({
   createdAt: date,
 });
 export const membership = z.object({ id, classId: id, studentId: id, joinedAt: date });
+export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' as const;
 export const sourceAsset = z.object({
   key: z.string().min(1),
   mime: z.enum(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic']),
   name: title,
   bytes: count.positive(),
 });
+export const paperSourceAsset = z.object({
+  key: z.string().min(1),
+  mime: z.enum(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic', DOCX_MIME]),
+  name: title,
+  bytes: count.positive(),
+});
+export type PaperSourceAsset = z.output<typeof paperSourceAsset>;
 export const uploadFile = sourceAsset
   .pick({ mime: true, name: true })
   .extend({ data: z.base64().min(4).max(28_000_000) })
   .strict();
+export const inlineFigureImageInput = z.strictObject({
+  mime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  data: z.base64().min(4).max(8_000_000),
+});
+export type InlineFigureImageInput = z.input<typeof inlineFigureImageInput>;
+export const docxFileUpload = z.strictObject({
+  name: title,
+  data: z.base64().min(4).max(20_000_000),
+});
+export type DocxFileUpload = z.input<typeof docxFileUpload>;
+export const importDocxPaperInput = z.strictObject({
+  title: title.optional(),
+  subject: safeText(200).default(''),
+  docx: docxFileUpload,
+  answerDocx: docxFileUpload.nullable().optional(),
+  useAi: z.boolean().default(true),
+  promptTemplateId: id.nullable().optional(),
+});
+export type ImportDocxPaperInput = z.input<typeof importDocxPaperInput>;
+export const recognizeQuestionInput = z.strictObject({
+  image: inlineFigureImageInput,
+  checkDuplicates: z.boolean().default(true),
+});
+export type RecognizeQuestionInput = z.input<typeof recognizeQuestionInput>;
 const sources = z.array(sourceAsset).min(1).max(40);
 const optionalSources = z.array(sourceAsset).max(40).default([]);
+const paperSources = z.array(paperSourceAsset).min(1).max(40);
+const optionalPaperSources = z.array(paperSourceAsset).max(40).default([]);
 const progress = {
   pageCount: count.max(200).default(0),
   progressText: z.string().default(''),
@@ -368,8 +402,8 @@ export const paper = z.object({
   subject: empty,
   sourceKind: paperSourceKind.default('library'),
   promptTemplateId: optionalId,
-  sourceFiles: sources,
-  answerFiles: optionalSources,
+  sourceFiles: paperSources,
+  answerFiles: optionalPaperSources,
   status: paperStatus.default('queued'),
   fullLatex: z.string().default(''),
   ...progress,

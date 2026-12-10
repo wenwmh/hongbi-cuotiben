@@ -44,7 +44,7 @@ export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof
     throw e;
   }
 }
-export const removeFiles = (storage: StorageAdapter, files: Submission['sourceFiles']) =>
+export const removeFiles = (storage: StorageAdapter, files: readonly { key: string }[]) =>
   Promise.allSettled(files.map((f) => storage.delete(f.key)));
 export async function streamEvents(
   req: FastifyRequest,

@@ -1,30 +1,68 @@
 import { randomUUID } from 'node:crypto';
-import { naturalQuestionCompare, pageKey } from '@hongbi/grading-core';
-import { isBuiltinPromptId, paperMarkdown, paperTex, prepareQuestion } from '@hongbi/pi-grader';
+import {
+  LOCAL_EMBEDDING_SPACE,
+  localTextEmbedding1536,
+  naturalQuestionCompare,
+  pageKey,
+} from '@hongbi/grading-core';
+import {
+  extractPaperFromDocxText,
+  extractSingleQuestion,
+  getBuiltinPromptTemplate,
+  isBuiltinPromptId,
+  normalizeVisionImage,
+  paperMarkdown,
+  paperTex,
+  parseDocxQuestionsLocally,
+  prepareQuestion,
+} from '@hongbi/pi-grader';
+import type { PreparedDocxQuestion } from '@hongbi/pi-grader';
 import {
   allocateUniqueIds,
   createPaper,
+  DOCX_MIME,
   id,
+  importDocxPaperInput,
+  inlineFigureImageInput,
   mergePaperQuestionsInput,
   normalizeQuestionNo,
   paperPatch,
   questionFields,
   questionInput,
+  recognizeQuestionInput,
   splitPaperQuestionInput,
   z,
 } from '@hongbi/schema';
-import { byOrder, cleanupRetiredMistakeFigureKeys, now } from '@hongbi/worker';
+import type { PaperSourceAsset } from '@hongbi/schema';
+import {
+  byOrder,
+  cleanupRetiredMistakeFigureKeys,
+  cropPageFigure,
+  ModelConfigurationError,
+  now,
+} from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import { bad, exists, HttpError, one, prefix, requireState } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
+import { createInteractiveAbortSignal, decodeValidatedImageBuffer } from './mistakes.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
   withLockedDefaultPrompt,
 } from './prompts.js';
-import { search, searchBody } from './search.js';
+import { buildHybridScored, search, searchBody } from './search.js';
+
+const RECOGNIZE_QUESTION_TIMEOUT_MS = 60_000;
+const RECOGNIZE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+const DOCX_IMPORT_MAX_BYTES = 15_000_000;
+const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
 export function paperRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi } = ctx,
+  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, storage, events } = workflow.deps;
   async function read(a: Actor, id: string) {
     const p = exists(await db.get('papers', id));
@@ -110,6 +148,401 @@ export function paperRoutes(ctx: Context) {
     await enqueue({ type: 'extract_paper', id: pid });
     return reply.code(201).send(p);
   });
+  app.post(
+    prefix + '/papers/import-docx',
+    { schema: { body: importDocxPaperInput } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      limitUpload(a.id);
+
+      const docxBuf = Buffer.from(req.body.docx.data, 'base64');
+      if (docxBuf.length === 0 || docxBuf.length > DOCX_IMPORT_MAX_BYTES) {
+        bad('Word (.docx) 文件为空或超过 15 MB 大小限制');
+      }
+      let answerBuf: Buffer | null = null;
+      if (req.body.answerDocx) {
+        answerBuf = Buffer.from(req.body.answerDocx.data, 'base64');
+        if (answerBuf.length === 0 || answerBuf.length > DOCX_IMPORT_MAX_BYTES) {
+          bad('参考答案 Word (.docx) 文件为空或超过 15 MB 大小限制');
+        }
+      }
+
+      if (req.body.promptTemplateId !== undefined && req.body.promptTemplateId !== null) {
+        await validatePromptTemplateId(db, a.id, 'extract_paper', req.body.promptTemplateId);
+      }
+
+      const extracted = await workflow.deps.py.extractDocx(docxBuf).catch(() => {
+        throw new HttpError(400, '无法解析该 Word (.docx) 文件，请确认文件完整未加密');
+      });
+      if (!extracted.text.trim() && extracted.images.length === 0) {
+        bad('Word 文件内容为空，未识别到可导入的题目文本');
+      }
+
+      let answerExtractedText: string | undefined;
+      if (answerBuf) {
+        const ansOut = await workflow.deps.py.extractDocx(answerBuf).catch(() => {
+          throw new HttpError(400, '无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密');
+        });
+        answerExtractedText = ansOut.text;
+      }
+
+      const availableImageIds = extracted.images.map((img) => img.id);
+      const imageById = new Map(extracted.images.map((img) => [img.id, img]));
+
+      let mode: 'ai' | 'local' = 'local';
+      let notice: string | null = null;
+      let parsedQuestions: PreparedDocxQuestion[];
+
+      if (req.body.useAi) {
+        let modelCfg: Awaited<ReturnType<typeof workflow.model>> | null = null;
+        try {
+          modelCfg = await workflow.model(a.id, null, 'paper');
+        } catch (err) {
+          if (err instanceof ModelConfigurationError) {
+            modelCfg = null;
+          } else {
+            throw err;
+          }
+        }
+        if (!modelCfg) {
+          mode = 'local';
+          notice = '当前未配置 AI 引擎，已使用本地规则零 Token 自动拆题';
+          parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
+        } else {
+          limitAi(a.id);
+          let promptBody: string | undefined;
+          const requestedPromptId = req.body.promptTemplateId ?? a.prefs.defaultExtractPromptId ?? null;
+          if (requestedPromptId) {
+            const builtin = getBuiltinPromptTemplate(requestedPromptId);
+            if (builtin && builtin.scope === 'extract_paper') {
+              promptBody = builtin.body;
+            } else {
+              const custom = await db.get('promptTemplates', requestedPromptId);
+              if (custom && custom.ownerId === a.id && custom.scope === 'extract_paper') {
+                promptBody = custom.body;
+              }
+            }
+          }
+          parsedQuestions = await extractPaperFromDocxText({
+            ask: workflow.client(modelCfg),
+            text: extracted.text,
+            answerText: answerExtractedText,
+            availableImageIds,
+            promptBody,
+            onMeta: (meta) => {
+              recordAiUsage(a.id, meta);
+              workflow.deps.onAiUsage?.(a.id, meta, 'extract_paper');
+            },
+          });
+          mode = 'ai';
+        }
+      } else {
+        mode = 'local';
+        parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
+      }
+
+      if (!parsedQuestions.length) {
+        bad('Word 文件未解析出有效题目');
+      }
+
+      let autoLocalEmbed = false;
+      try {
+        const target = await workflow.resolveEmbeddingTarget(a.id);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
+
+      const pid = randomUUID();
+      const at = now();
+      const resolvedTitle = (
+        req.body.title?.trim() ||
+        req.body.docx.name.replace(/\.docx$/i, '').trim() ||
+        'Word 导入试卷'
+      ).slice(0, 200);
+      const writtenKeys: string[] = [];
+
+      try {
+        const docxKey = `originals/paper/${pid}/${randomUUID()}.docx`;
+        await storage.put(docxKey, docxBuf);
+        writtenKeys.push(docxKey);
+        const sourceFiles: PaperSourceAsset[] = [
+          { key: docxKey, mime: DOCX_MIME, name: req.body.docx.name, bytes: docxBuf.length },
+        ];
+
+        const answerFiles: PaperSourceAsset[] = [];
+        if (answerBuf && req.body.answerDocx) {
+          const ansKey = `originals/paper/${pid}/${randomUUID()}.docx`;
+          await storage.put(ansKey, answerBuf);
+          writtenKeys.push(ansKey);
+          answerFiles.push({
+            key: ansKey,
+            mime: DOCX_MIME,
+            name: req.body.answerDocx.name,
+            bytes: answerBuf.length,
+          });
+        }
+
+        // 仅落盘被结果题目实际引用的提取原图
+        const figureKeyByImgId = new Map<string, string>();
+        for (const q of parsedQuestions) {
+          const imgId = q.figureImageId;
+          if (!imgId || figureKeyByImgId.has(imgId)) continue;
+          const img = imageById.get(imgId);
+          if (!img) continue;
+          const imgBuf = decodeValidatedImageBuffer(img.data, img.mime, 5_500_000);
+          const ext = IMAGE_MIME_EXT[img.mime];
+          const safeId = imgId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'img';
+          const figKey = `papers/${pid}/figures/docx-${safeId}-${randomUUID()}.${ext}`;
+          await storage.put(figKey, imgBuf);
+          writtenKeys.push(figKey);
+          figureKeyByImgId.set(imgId, figKey);
+        }
+
+        const persist = async (
+          tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+          resolvedPromptTemplateId: string | null,
+        ) => {
+          const savedPaper = await tx.put('papers', {
+            id: pid,
+            ownerId: a.id,
+            title: resolvedTitle,
+            subject: req.body.subject.trim(),
+            sourceKind: 'library',
+            promptTemplateId: resolvedPromptTemplateId,
+            sourceFiles,
+            answerFiles,
+            status: 'done',
+            pageCount: 0,
+            progressText: 'Word 导入完成',
+            fullLatex: paperTex(resolvedTitle, parsedQuestions),
+            createdAt: at,
+            updatedAt: at,
+          });
+          const savedQuestions = [];
+          for (let idx = 0; idx < parsedQuestions.length; idx++) {
+            const { figureImageId, ...rest } = parsedQuestions[idx];
+            const boundKey = figureImageId ? (figureKeyByImgId.get(figureImageId) ?? null) : null;
+            savedQuestions.push(
+              await tx.put('paperQuestions', {
+                ...rest,
+                id: randomUUID(),
+                paperId: pid,
+                ownerId: a.id,
+                orderIndex: idx,
+                figureImageKey: boundKey,
+                figureMode: 'auto',
+                embedding: autoLocalEmbed
+                  ? localTextEmbedding1536(rest.normalizedText || rest.stemLatex)
+                  : null,
+                embeddingSpace: autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '',
+                createdAt: at,
+                updatedAt: at,
+              }),
+            );
+          }
+          return { savedPaper, savedQuestions };
+        };
+
+        const reqPromptTemplateId = req.body.promptTemplateId;
+        const { savedPaper, savedQuestions } =
+          reqPromptTemplateId !== undefined
+            ? await db.transaction(async (tx) => {
+                if (reqPromptTemplateId !== null) {
+                  await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', reqPromptTemplateId);
+                }
+                return persist(tx, reqPromptTemplateId);
+              })
+            : await withLockedDefaultPrompt(
+                db,
+                a.id,
+                'extract_paper',
+                a.prefs.defaultExtractPromptId,
+                persist,
+              );
+
+        void workflow.indexPaper(pid, false).catch(() => {});
+
+        return reply.code(201).send({
+          paper: savedPaper,
+          questions: savedQuestions,
+          stats: {
+            questionCount: savedQuestions.length,
+            mathCount: extracted.stats?.mathCount ?? 0,
+            imageCount: figureKeyByImgId.size,
+            skippedUnsupportedImages: extracted.stats?.skippedUnsupportedImages ?? 0,
+            mode,
+            notice,
+          },
+        });
+      } catch (err) {
+        await Promise.allSettled(writtenKeys.map((k) => storage.delete(k)));
+        throw err;
+      }
+    },
+  );
+  app.post(
+    prefix + '/tools/recognize-question',
+    { schema: { body: recognizeQuestionInput } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      limitUpload(a.id);
+
+      const origBuf = decodeValidatedImageBuffer(
+        req.body.image.data,
+        req.body.image.mime,
+        RECOGNIZE_IMAGE_MAX_BYTES,
+      );
+      const normalized = await normalizeVisionImage(origBuf, { maxEdge: 1280, quality: 86 }).catch(() => {
+        throw new HttpError(400, '图片文件已损坏或无法解析，请重新上传有效的 JPEG / PNG / WebP 图片');
+      });
+
+      const modelCfg = await workflow.model(a.id, null, 'paper');
+      limitAi(a.id);
+
+      const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
+        req,
+        reply,
+        RECOGNIZE_QUESTION_TIMEOUT_MS,
+      );
+
+      let recognized: Awaited<ReturnType<typeof extractSingleQuestion>>;
+      try {
+        recognized = await extractSingleQuestion({
+          ask: workflow.client(modelCfg),
+          page: {
+            page: 1,
+            data: normalized.data,
+            mimeType: normalized.mimeType,
+            label: '单题拍照图片',
+          },
+          signal,
+          onMeta: (meta) => {
+            recordAiUsage(a.id, meta);
+            workflow.deps.onAiUsage?.(a.id, meta, 'extract_paper');
+          },
+        });
+      } catch (err) {
+        if (timeoutSignal.aborted) throw new HttpError(504, '拍照识别超时，请重试');
+        if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
+        throw err;
+      } finally {
+        cleanup();
+      }
+
+      let croppedFigure: { mime: 'image/jpeg'; data: string } | null = null;
+      if (recognized.figure_bbox) {
+        const cropped = await cropPageFigure(origBuf, recognized.figure_bbox).catch(() => null);
+        if (cropped && cropped.length > 0) {
+          croppedFigure = { mime: 'image/jpeg', data: cropped.toString('base64') };
+        }
+      }
+
+      const similarPaperQuestions: Array<{
+        id: string;
+        paperId: string;
+        paperTitle: string;
+        no: string;
+        stemLatex: string;
+        score: number;
+        matchLevel: 'exact' | 'high' | 'medium' | 'low';
+      }> = [];
+      const similarMistakes: Array<{
+        id: string;
+        title: string;
+        stemLatex: string;
+        score: number;
+        matchLevel: 'exact' | 'high' | 'medium' | 'low';
+      }> = [];
+
+      if (req.body.checkDuplicates && recognized.normalizedText) {
+        const normQ = recognized.normalizedText;
+        const localVec = localTextEmbedding1536(normQ || recognized.stemLatex);
+        const [pqKw, pqNear, mKw, mNear] = await Promise.all([
+          db.keywordScored('paperQuestions', { ownerId: a.id }, normQ, 10),
+          db.nearestScored(
+            'paperQuestions',
+            { ownerId: a.id, embeddingSpace: LOCAL_EMBEDDING_SPACE },
+            localVec,
+            10,
+          ),
+          db.keywordScored('mistakes', { ownerId: a.id }, normQ, 10),
+          db.nearestScored(
+            'mistakes',
+            { ownerId: a.id, embeddingSpace: LOCAL_EMBEDDING_SPACE },
+            localVec,
+            10,
+          ),
+        ]);
+
+        const scoredPq = buildHybridScored<'paperQuestions'>(
+          pqKw,
+          pqNear,
+          LOCAL_EMBEDDING_SPACE,
+          recognized.stemLatex,
+          normQ,
+          3,
+        ).filter((item) => item.matchMeta.score >= 55 && item.matchMeta.tier !== 'low');
+
+        const paperIds = [...new Set(scoredPq.map((item) => item.row.paperId))];
+        const paperTitleById = new Map<string, string>();
+        await Promise.all(
+          paperIds.map(async (pid) => {
+            const p = await db.get('papers', pid);
+            if (p) paperTitleById.set(pid, p.title);
+          }),
+        );
+        for (const item of scoredPq) {
+          similarPaperQuestions.push({
+            id: item.row.id,
+            paperId: item.row.paperId,
+            paperTitle: paperTitleById.get(item.row.paperId) ?? '未命名试卷',
+            no: item.row.no,
+            stemLatex: item.row.stemLatex,
+            score: item.matchMeta.score,
+            matchLevel: item.matchMeta.tier,
+          });
+        }
+
+        const scoredMistakes = buildHybridScored<'mistakes'>(
+          mKw,
+          mNear,
+          LOCAL_EMBEDDING_SPACE,
+          recognized.stemLatex,
+          normQ,
+          3,
+        ).filter((item) => item.matchMeta.score >= 55 && item.matchMeta.tier !== 'low');
+        for (const item of scoredMistakes) {
+          similarMistakes.push({
+            id: item.row.id,
+            title: item.row.title,
+            stemLatex: item.row.stemLatex,
+            score: item.matchMeta.score,
+            matchLevel: item.matchMeta.tier,
+          });
+        }
+      }
+
+      return {
+        question: {
+          title: recognized.title,
+          no: recognized.no,
+          kind: recognized.kind,
+          maxScore: recognized.maxScore,
+          stemLatex: recognized.stemLatex,
+          optionsJson: recognized.optionsJson,
+          answerLatex: recognized.answerLatex,
+          analysisLatex: recognized.analysisLatex,
+          knowledgePoints: recognized.knowledgePoints,
+          figure_bbox: recognized.figure_bbox,
+          figureCaption: recognized.figureCaption,
+        },
+        croppedFigure,
+        similarPaperQuestions,
+        similarMistakes,
+      };
+    },
+  );
   app.get(prefix + '/papers/:id', { schema: { params: one } }, async (req) => {
     const p = await read(await teacher(req), req.params.id);
     return { ...p, questions: await questions(p.id) };
@@ -117,9 +550,17 @@ export function paperRoutes(ctx: Context) {
   app.post(prefix + '/papers/:id/run', { schema: { params: one } }, async (req) => {
     const a = await teacher(req),
       p = await read(a, req.params.id);
+    requireState(
+      p.sourceFiles.length > 0 && !p.sourceFiles.every((f) => f.mime === DOCX_MIME),
+      '该试卷由 Word (.docx) 直接导入，无需视觉重提；如需更新请重新导入或直接编辑题目',
+    );
     limitAi(a.id);
     const saved = await db.transaction(async (tx) => {
       const live = exists(await tx.lock('papers', p.id));
+      requireState(
+        live.sourceFiles.length > 0 && !live.sourceFiles.every((f) => f.mime === DOCX_MIME),
+        '该试卷由 Word (.docx) 直接导入，无需视觉重提；如需更新请重新导入或直接编辑题目',
+      );
       requireState(['done', 'failed'].includes(live.status), '试卷正在处理中');
       return tx.put('papers', { ...live, status: 'queued', error: null, progressText: '', updatedAt: now() });
     });
@@ -187,7 +628,19 @@ export function paperRoutes(ctx: Context) {
     pid: string,
     qid: string | undefined,
     fields: Partial<z.infer<typeof questionFields>> | null,
+    uploadedFigureImageKey?: string | null,
   ) {
+    let autoLocalEmbed = false;
+    if (fields) {
+      const prePaper = await db.get('papers', pid);
+      const targetOwnerId = prePaper?.ownerId ?? a.id;
+      try {
+        const target = await workflow.resolveEmbeddingTarget(targetOwnerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
+    }
     return db.transaction(async (tx) => {
       const p = exists(await tx.lock('papers', pid));
       own(a, p.ownerId);
@@ -201,15 +654,24 @@ export function paperRoutes(ctx: Context) {
           !qs.some((q) => q.id !== qid && normalizeQuestionNo(q.no) === normalizeQuestionNo(next.no)),
           '题号重复',
         );
+        const textUnchanged = old?.normalizedText === next.normalizedText;
         saved = await tx.put('paperQuestions', {
           ...next,
           id: qid ?? randomUUID(),
           ownerId: p.ownerId,
           paperId: pid,
           orderIndex: old?.orderIndex ?? Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1,
-          figureImageKey: old?.figureImageKey ?? null,
-          embedding: old?.normalizedText === next.normalizedText ? old.embedding : null,
-          embeddingSpace: old?.normalizedText === next.normalizedText ? old.embeddingSpace : '',
+          figureImageKey: uploadedFigureImageKey ?? old?.figureImageKey ?? null,
+          embedding: textUnchanged
+            ? old.embedding
+            : autoLocalEmbed
+              ? localTextEmbedding1536(next.normalizedText || next.stemLatex)
+              : null,
+          embeddingSpace: textUnchanged
+            ? old.embeddingSpace
+            : autoLocalEmbed
+              ? LOCAL_EMBEDDING_SPACE
+              : '',
           createdAt: old?.createdAt ?? now(),
           updatedAt: now(),
         });
@@ -232,11 +694,38 @@ export function paperRoutes(ctx: Context) {
     });
   }
   const params = z.object({ qid: id });
+  const createPaperQuestionBody = questionInput
+    .extend({ figureImage: inlineFigureImageInput.nullable().optional() })
+    .strict();
   app.post(
     prefix + '/papers/:id/questions',
-    { schema: { params: one, body: questionInput.strict() } },
-    async (req, reply) =>
-      reply.code(201).send(await editQuestion(await teacher(req), req.params.id, undefined, req.body)),
+    { schema: { params: one, body: createPaperQuestionBody } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const { figureImage, ...fields } = req.body;
+      let uploadedFigureKey: string | null = null;
+      if (figureImage) {
+        await read(a, req.params.id);
+        limitUpload(a.id);
+        const buf = decodeValidatedImageBuffer(
+          figureImage.data,
+          figureImage.mime,
+          RECOGNIZE_IMAGE_MAX_BYTES,
+        );
+        const ext = IMAGE_MIME_EXT[figureImage.mime];
+        uploadedFigureKey = `papers/${req.params.id}/figures/photo-${randomUUID()}.${ext}`;
+        await storage.put(uploadedFigureKey, buf);
+      }
+      try {
+        const saved = await editQuestion(a, req.params.id, undefined, fields, uploadedFigureKey);
+        return reply.code(201).send(saved);
+      } catch (err) {
+        if (uploadedFigureKey) {
+          await storage.delete(uploadedFigureKey).catch(() => {});
+        }
+        throw err;
+      }
+    },
   );
   app.patch(
     prefix + '/paper-questions/:qid',

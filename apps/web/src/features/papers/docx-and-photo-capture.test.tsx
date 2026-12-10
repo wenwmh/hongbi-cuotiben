@@ -1,0 +1,345 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { DOCX_MIME, type MistakeView, type PaperDetail, type User } from '@hongbi/schema';
+import { AppProviders } from '@/app/providers';
+import { PapersPage } from '@/features/papers/PapersPage';
+import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
+import { MistakesPage } from '@/features/mistakes/MistakesPage';
+
+const mockApi = vi.hoisted(() => ({
+  me: vi.fn(),
+  listPapers: vi.fn(),
+  getPaper: vi.fn(),
+  importDocxPaper: vi.fn(),
+  recognizeQuestion: vi.fn(),
+  addPaperQuestion: vi.fn(),
+  listPromptTemplates: vi.fn(),
+  listTopics: vi.fn(),
+  listMistakes: vi.fn(),
+  createMistake: vi.fn(),
+  paperPageUrl: vi.fn((pid: string, page: number) => `/api/papers/${pid}/pages/${page}`),
+  paperQuestionFigureUrl: vi.fn((pid: string, qid: string) => `/api/papers/${pid}/questions/${qid}/figure`),
+  mistakeFigureUrl: vi.fn((mid: string) => `/api/mistakes/${mid}/figure`),
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      ...mockApi,
+    },
+  };
+});
+
+vi.mock('@/lib/sse', () => ({
+  connectSse: vi.fn(() => ({ close: vi.fn() })),
+  usePaperEvents: vi.fn(() => ({ connection: 'connected' })),
+}));
+
+const sampleTeacher: User = {
+  id: 'u1',
+  username: 'teacher_docx',
+  role: 'teacher',
+  disabled: false,
+  prefs: {
+    locale: 'zh-CN',
+    embeddingMode: 'auto',
+    defaultHighRes: false,
+    defaultSolveBeforeGrade: false,
+    defaultRecheckMode: 'off',
+  },
+  createdAt: '2026-04-01T00:00:00.000Z',
+};
+
+const sampleDocxPaperDetail: PaperDetail = {
+  id: 'paper-docx-1',
+  ownerId: 'u1',
+  title: '八年级期中数学Word卷',
+  subject: '数学',
+  sourceKind: 'library',
+  promptTemplateId: null,
+  sourceFiles: [{ key: 'k-docx', mime: DOCX_MIME, name: '八年级期中数学Word卷.docx', bytes: 2048 }],
+  answerFiles: [],
+  status: 'done',
+  fullLatex: '',
+  pageCount: 0,
+  progressText: 'Word 导入完成',
+  error: null,
+  createdAt: '2026-04-02T00:00:00.000Z',
+  updatedAt: '2026-04-02T00:00:00.000Z',
+  questions: [
+    {
+      id: 'pq-1',
+      paperId: 'paper-docx-1',
+      ownerId: 'u1',
+      orderIndex: 0,
+      no: '1',
+      kind: 'choice',
+      maxScore: 3,
+      stemLatex: '已知 $x^2=4$，求 $x$。',
+      optionsJson: ['A. 2', 'B. -2', 'C. $\\pm 2$', 'D. 4'],
+      answerLatex: 'C',
+      analysisLatex: '平方根有两个。',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureImageKey: null,
+      figureMode: 'auto',
+      knowledgePoints: ['平方根'],
+      rubric: [],
+      normalizedText: '已知 x^2=4 求 x',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: '2026-04-02T00:00:00.000Z',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+    },
+  ],
+};
+
+const sampleMistake: MistakeView = {
+  id: 'm-existing-1',
+  ownerId: 'u1',
+  questionResultId: null,
+  paperQuestionId: null,
+  title: '二次函数顶点坐标易错题',
+  stemLatex: '已知二次函数 $y = x^2 - 4x + 3$，求顶点坐标。',
+  studentWrongLatex: '',
+  analysisLatex: '配方得 $y = (x-2)^2 - 1$。',
+  figureSvg: null,
+  figureImageKey: null,
+  figureMode: 'auto',
+  topicIds: [],
+  favorite: false,
+  mastered: false,
+  corrections: [],
+  similarItems: [],
+  normalizedText: '二次函数 y=x^2-4x+3 顶点坐标',
+  embedding: null,
+  embeddingSpace: '',
+  createdAt: '2026-04-01T00:00:00.000Z',
+  updatedAt: '2026-04-01T00:00:00.000Z',
+  source: null,
+};
+
+const sampleRecognizeResult = {
+  question: {
+    title: '二次函数图像与最值',
+    no: '1',
+    kind: 'written' as const,
+    maxScore: 8,
+    stemLatex: '如图，已知抛物线 $y = x^2 - 4x + 3$，求顶点坐标与最小值。',
+    optionsJson: [],
+    answerLatex: '顶点 $(2,-1)$，最小值 $-1$',
+    analysisLatex: '配方得 $y = (x-2)^2 - 1$。',
+    knowledgePoints: ['二次函数', '配方法'],
+    figure_bbox: [100, 120, 720, 680] as [number, number, number, number],
+    figureCaption: '抛物线示意图',
+  },
+  croppedFigure: { mime: 'image/jpeg' as const, data: 'LzlqLzRBQVM=' },
+  similarPaperQuestions: [
+    {
+      id: 'pq-dup-9',
+      paperId: 'paper-old-1',
+      paperTitle: '九年级二次函数专练',
+      no: '5',
+      stemLatex: '已知抛物线 $y = x^2 - 4x + 3$，求顶点坐标。',
+      score: 91,
+      matchLevel: 'exact' as const,
+    },
+  ],
+  similarMistakes: [
+    {
+      id: 'm-existing-1',
+      title: '二次函数顶点坐标易错题',
+      stemLatex: '已知二次函数 $y = x^2 - 4x + 3$，求顶点坐标。',
+      score: 88,
+      matchLevel: 'exact' as const,
+    },
+  ],
+};
+
+function makeQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApi.me.mockResolvedValue(sampleTeacher);
+    mockApi.listPapers.mockResolvedValue([]);
+    mockApi.listPromptTemplates.mockResolvedValue([]);
+    mockApi.getPaper.mockResolvedValue(sampleDocxPaperDetail);
+    mockApi.listTopics.mockResolvedValue([]);
+    mockApi.listMistakes.mockResolvedValue([sampleMistake]);
+    mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('PapersPage：选入 .docx 文件自动切换至 Word 直导模式并提交 importDocxPaper', async () => {
+    mockApi.importDocxPaper.mockResolvedValueOnce({
+      paper: sampleDocxPaperDetail,
+      questions: sampleDocxPaperDetail.questions,
+      stats: {
+        questionCount: 10,
+        mathCount: 6,
+        imageCount: 2,
+        skippedUnsupportedImages: 0,
+        mode: 'ai',
+        notice: null,
+      },
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers']}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+            <Route path="/papers/:id" element={<div data-testid="paper-detail-landed">paper-landed</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /提取新试卷/ }));
+    expect(screen.getByText('Word (.docx) 直导')).toBeTruthy();
+
+    // 在默认的 PDF/图片模式下直接选入 .docx 文件 -> 自动切到 Word 直导模式并回填标题
+    const visualFileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    const docxFile = new File(['PK\x03\x04fake-docx'], '初二数学期中.docx', { type: DOCX_MIME });
+    fireEvent.change(visualFileInput, { target: { files: [docxFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Word (.docx) 原生直导试卷')).toBeTruthy();
+    });
+    const titleInput = screen.getByDisplayValue('初二数学期中') as HTMLInputElement;
+    expect(titleInput.value).toBe('初二数学期中');
+
+    fireEvent.click(screen.getByRole('button', { name: '一键解析并导入题库' }));
+
+    await waitFor(() => {
+      expect(mockApi.importDocxPaper).toHaveBeenCalledTimes(1);
+    });
+    expect(mockApi.importDocxPaper).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '初二数学期中',
+        docx: expect.objectContaining({ name: '初二数学期中.docx' }),
+        useAi: true,
+      }),
+    );
+    expect(await screen.findByTestId('paper-detail-landed')).toBeTruthy();
+  });
+
+  it('PaperEditorPage：纯 Word 卷隐藏重新提取，拍照录题支持预览配图、查重提示与带图入卷', async () => {
+    mockApi.addPaperQuestion.mockResolvedValueOnce({
+      ...sampleDocxPaperDetail.questions[0],
+      id: 'pq-photo-2',
+      no: '2',
+      stemLatex: sampleRecognizeResult.question.stemLatex,
+      figureImageKey: 'papers/paper-docx-1/figures/photo-1.jpg',
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers/paper-docx-1']}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/Word 原生导入试卷/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新提取整卷' })).toBeNull();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);
+    expect(await screen.findByText('单题拍照识别录题')).toBeTruthy();
+
+    const fileInput = document.querySelector('input[type="file"][accept="image/jpeg,image/png,image/webp"]') as HTMLInputElement;
+    const photoFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], 'q.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(fileInput, { target: { files: [photoFile] } });
+
+    await waitFor(() => {
+      expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText(/九年级二次函数专练/)).toBeTruthy();
+    expect(screen.getByText('保留自动裁剪原图配图')).toBeTruthy();
+    // 原卷已有第 1 题，自动顺延到第 2 题避免冲突
+    expect((screen.getByDisplayValue('2') as HTMLInputElement).value).toBe('2');
+
+    fireEvent.click(screen.getByRole('button', { name: '加入当前试卷' }));
+    await waitFor(() => {
+      expect(mockApi.addPaperQuestion).toHaveBeenCalledWith(
+        'paper-docx-1',
+        expect.objectContaining({
+          no: '2',
+          figureImage: sampleRecognizeResult.croppedFigure,
+        }),
+      );
+    });
+  });
+
+  it('MistakesPage：+ 录入弹窗支持拍照识别、查重提醒、关联题库原题并携带配图保存', async () => {
+    mockApi.createMistake.mockResolvedValueOnce({
+      ...sampleMistake,
+      id: 'm-new-photo',
+      title: sampleRecognizeResult.question.title,
+      figureImageKey: 'mistakes/manual/photo-1.jpg',
+      paperQuestionId: 'pq-dup-9',
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/mistakes']}>
+          <Routes>
+            <Route path="/mistakes" element={<MistakesPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const openBtn = await screen.findByRole('button', { name: /录入/ });
+    fireEvent.click(openBtn);
+    expect(await screen.findByText('拍照识别录入')).toBeTruthy();
+    expect(screen.getByText('手动填写')).toBeTruthy();
+
+    const dialog = screen.getByRole('dialog');
+    const fileInput = dialog.querySelector('input[type="file"][accept="image/jpeg,image/png,image/webp"]') as HTMLInputElement;
+    const photoFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], 'mistake.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(fileInput, { target: { files: [photoFile] } });
+
+    await waitFor(() => {
+      expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByDisplayValue('二次函数图像与最值')).toBeTruthy();
+    expect(screen.getByText('跳转查看已有错题')).toBeTruthy();
+    expect(screen.getByText('保留原图配图')).toBeTruthy();
+
+    // 点击关联题库原题
+    fireEvent.click(screen.getByRole('button', { name: /关联题库原题/ }));
+    expect(screen.getByText('已关联题库原题')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存错题' }));
+    await waitFor(() => {
+      expect(mockApi.createMistake).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '二次函数图像与最值',
+          paperQuestionId: 'pq-dup-9',
+          figureImage: sampleRecognizeResult.croppedFigure,
+        }),
+      );
+    });
+  });
+});

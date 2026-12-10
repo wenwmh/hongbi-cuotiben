@@ -12,6 +12,7 @@ import {
   correctionAiReview,
   correctionCheckInput,
   id,
+  inlineFigureImageInput,
   mistakeBulkPatch,
   mistakeFields,
   mistakeHintInput,
@@ -117,7 +118,7 @@ async function decodeStudentHintImage(rawInput: string): Promise<{
   }
 }
 
-function createInteractiveAbortSignal(req: FastifyRequest, reply: FastifyReply, timeoutMs: number) {
+export function createInteractiveAbortSignal(req: FastifyRequest, reply: FastifyReply, timeoutMs: number) {
   const clientController = new AbortController();
   const abortByClient = (reason: string) => {
     if (!reply.raw.writableEnded && !clientController.signal.aborted) {
@@ -740,7 +741,12 @@ export function mistakeRoutes(ctx: Context) {
     await cleanupRetiredMistakeCorrectionKeys(storage, retiredCorrectionKeys);
     return { updated };
   });
-  async function edit(a: Actor, id: string | undefined, fields: Partial<z.infer<typeof mistakeFields>>) {
+  async function edit(
+    a: Actor,
+    id: string | undefined,
+    fields: Partial<z.infer<typeof mistakeFields>>,
+    uploadedFigureImageKey?: string | null,
+  ) {
     let preOwnerId = a.id;
     if (id) {
       const existing = await db.get('mistakes', id);
@@ -770,6 +776,9 @@ export function mistakeRoutes(ctx: Context) {
             : old.normalizedText;
       const textUnchanged = old?.normalizedText === normalizedText;
       const useLocal = !textUnchanged && autoLocalEmbed && ownerId === preOwnerId;
+      const resolvedFigureImageKey = original
+        ? (original.figureImageKey ?? uploadedFigureImageKey ?? old?.figureImageKey ?? null)
+        : (uploadedFigureImageKey ?? old?.figureImageKey ?? null);
       return tx.put('mistakes', {
         ...old,
         ...fields,
@@ -782,7 +791,7 @@ export function mistakeRoutes(ctx: Context) {
           : fields.figureSvg !== undefined
             ? sanitizeSvg(fields.figureSvg)
             : old?.figureSvg,
-        figureImageKey: original ? (original.figureImageKey ?? old?.figureImageKey ?? null) : (old?.figureImageKey ?? null),
+        figureImageKey: resolvedFigureImageKey,
         figureMode: fields.figureMode ?? (original ? original.figureMode : (old?.figureMode ?? 'auto')),
         analysisLatex: fields.analysisLatex ?? original?.analysisLatex ?? old?.analysisLatex,
         normalizedText,
@@ -802,14 +811,42 @@ export function mistakeRoutes(ctx: Context) {
     });
   }
   const patch = mistakeFields.partial().strict();
+  const createMistakeBody = patch.extend({
+    title: mistakeFields.shape.title,
+    stemLatex: mistakeFields.shape.stemLatex,
+    figureImage: inlineFigureImageInput.nullable().optional(),
+  });
   app.post(
     prefix + '/mistakes',
     {
       schema: {
-        body: patch.extend({ title: mistakeFields.shape.title, stemLatex: mistakeFields.shape.stemLatex }),
+        body: createMistakeBody,
       },
     },
-    async (req, reply) => reply.code(201).send(await attachSource(await edit(await teacher(req), undefined, req.body))),
+    async (req, reply) => {
+      const a = await teacher(req);
+      const { figureImage, ...fields } = req.body;
+      let uploadedFigureKey: string | null = null;
+      if (figureImage) {
+        limitUpload(a.id);
+        const buf = decodeValidatedImageBuffer(figureImage.data, figureImage.mime, 6 * 1024 * 1024);
+        const ext = CORRECTION_IMAGE_EXT[figureImage.mime];
+        uploadedFigureKey = `mistakes/manual/photo-${randomUUID()}.${ext}`;
+        await storage.put(uploadedFigureKey, buf);
+      }
+      try {
+        const saved = await edit(a, undefined, fields, uploadedFigureKey);
+        if (uploadedFigureKey && saved.figureImageKey !== uploadedFigureKey) {
+          await storage.delete(uploadedFigureKey).catch(() => {});
+        }
+        return reply.code(201).send(await attachSource(saved));
+      } catch (err) {
+        if (uploadedFigureKey) {
+          await storage.delete(uploadedFigureKey).catch(() => {});
+        }
+        throw err;
+      }
+    },
   );
   app.get(prefix + '/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);

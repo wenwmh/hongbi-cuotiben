@@ -4,11 +4,14 @@ import { render, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   computeNaturalFileOrder,
+  computeSafePhotoTargetSize,
   matchStudentFromFilename,
   mergeReorderedItems,
+  prepareSingleQuestionPhoto,
   validateUploadFile,
   validateFileGroup,
   resolveAllowedMime,
+  IOS_SAFARI_CANVAS_MAX_PIXELS,
   MAX_SINGLE_FILE_BYTES,
   MAX_SUBMISSION_BYTES,
 } from './files';
@@ -261,5 +264,111 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
       extra: '【本次补充要求】\n保留几何图',
       finalDirectives: AGENT_FINAL_DIRECTIVES,
     });
+  });
+});
+
+describe('prepareSingleQuestionPhoto 手机大照片自动压缩与安全回退', () => {
+  it('computeSafePhotoTargetSize 按 2400px 上限缩放，并严守 iOS Safari 16MP Canvas 像素上限', () => {
+    expect(computeSafePhotoTargetSize(4000, 3000)).toEqual({ width: 2400, height: 1800, resized: true });
+    expect(computeSafePhotoTargetSize(1200, 900)).toEqual({ width: 1200, height: 900, resized: false });
+    const capped = computeSafePhotoTargetSize(6000, 6000, 5000);
+    expect(capped.width * capped.height).toBeLessThanOrEqual(IOS_SAFARI_CANVAS_MAX_PIXELS);
+    expect(capped.resized).toBe(true);
+  });
+
+  it('超过 4 MB / 2400px 的 10 MB 手机原图通过 Canvas 缩放到 <= 2400px JPEG(0.88) 并顺利输出', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origImage = globalThis.Image;
+    const origCreateElement = document.createElement.bind(document);
+
+    const canvasDims: Array<{ w: number; h: number; quality: number }> = [];
+    const createUrlMock = vi.fn(() => 'blob:mock-photo');
+    const revokeUrlMock = vi.fn();
+    URL.createObjectURL = createUrlMock;
+    URL.revokeObjectURL = revokeUrlMock;
+
+    class MockImage {
+      naturalWidth = 4032;
+      naturalHeight = 3024;
+      width = 4032;
+      height = 3024;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image;
+
+    const createElSpy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      if (tag === 'canvas') {
+        const fakeCanvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            fillStyle: '',
+            fillRect: vi.fn(),
+            drawImage: vi.fn(),
+          }),
+          toDataURL: (_mime: string, q: number) => {
+            canvasDims.push({ w: fakeCanvas.width, h: fakeCanvas.height, quality: q });
+            return 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+          },
+        };
+        return fakeCanvas as unknown as HTMLCanvasElement;
+      }
+      return origCreateElement(tag);
+    }) as typeof document.createElement);
+
+    try {
+      const bigPhonePhoto = new File([new Uint8Array(10 * 1024 * 1024)], 'IMG_10MB.jpg', {
+        type: 'image/jpeg',
+      });
+      const prepared = await prepareSingleQuestionPhoto(bigPhonePhoto);
+      expect(prepared).toEqual({ mime: 'image/jpeg', data: '/9j/4AAQSkZJRg==' });
+      expect(canvasDims).toEqual([{ w: 2400, h: 1800, quality: 0.88 }]);
+      expect(revokeUrlMock).toHaveBeenCalledWith('blob:mock-photo');
+    } finally {
+      createElSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      globalThis.Image = origImage;
+    }
+  });
+
+  it('Canvas 失败时回退原图并执行最终 <= 6 MB 校验（放行小图、拒绝超限原图）', async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origImage = globalThis.Image;
+    URL.createObjectURL = vi.fn(() => 'blob:fail');
+    URL.revokeObjectURL = vi.fn();
+
+    class FailingImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_v: string) {
+        queueMicrotask(() => this.onerror?.());
+      }
+    }
+    globalThis.Image = FailingImage as unknown as typeof Image;
+
+    try {
+      const small = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2])], 'small.jpg', {
+        type: 'image/jpeg',
+      });
+      const ok = await prepareSingleQuestionPhoto(small);
+      expect(ok.mime).toBe('image/jpeg');
+      expect(ok.data.length).toBeGreaterThan(4);
+
+      const oversized = new File([new Uint8Array(7 * 1024 * 1024)], 'too_big.jpg', {
+        type: 'image/jpeg',
+      });
+      await expect(prepareSingleQuestionPhoto(oversized)).rejects.toThrow('超过 6 MB');
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      globalThis.Image = origImage;
+    }
   });
 });

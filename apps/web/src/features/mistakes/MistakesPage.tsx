@@ -22,6 +22,7 @@ import {
   Save,
   X,
   AlertCircle,
+  AlertTriangle,
   Link2,
   Printer,
   Download,
@@ -30,9 +31,10 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Maximize2,
+  Upload,
 } from 'lucide-react';
-import { api, type SearchMode } from '@/lib/api';
-import { fileToBase64 } from '@/lib/files';
+import { api, type RecognizeQuestionResponse, type SearchMode } from '@/lib/api';
+import { extractClipboardImageFiles, fileToBase64, prepareSingleQuestionPhoto } from '@/lib/files';
 import {
   formatDeduplicatedMistakeSource,
   getReviewReminder,
@@ -1379,12 +1381,19 @@ export function MistakesPage() {
 
   // 弹窗状态
   const [newMistakeOpen, setNewMistakeOpen] = useState(false);
+  const [newMistakeMode, setNewMistakeMode] = useState<'photo' | 'manual'>('photo');
   const [mTitle, setMTitle] = useState('');
   const [mStem, setMStem] = useState('');
+  const [mAnalysis, setMAnalysis] = useState('');
   const [mTopicId, setMTopicId] = useState('');
+  const [mLinkedPaperQuestionId, setMLinkedPaperQuestionId] = useState<string | null>(null);
+  const [mRecognized, setMRecognized] = useState<RecognizeQuestionResponse | null>(null);
+  const [mKeepFigure, setMKeepFigure] = useState(true);
+  const [mPhotoDragOver, setMPhotoDragOver] = useState(false);
   const [newMistakeFieldErrors, setNewMistakeFieldErrors] = useState<{ title?: string; stem?: string }>({});
   const [newMistakeFormError, setNewMistakeFormError] = useState<string>();
   const newMistakeLock = useSubmitLock();
+  const newMistakePhotoInputRef = useRef<HTMLInputElement>(null);
 
   const [newTopicOpen, setNewTopicOpen] = useState(false);
   const [tTitle, setTTitle] = useState('');
@@ -1689,22 +1698,84 @@ export function MistakesPage() {
     onSettled: () => deleteLock.release(),
   });
 
+  const resetNewMistakeDraft = () => {
+    setMTitle('');
+    setMStem('');
+    setMAnalysis('');
+    setMLinkedPaperQuestionId(null);
+    setMRecognized(null);
+    setMKeepFigure(true);
+    setNewMistakeFieldErrors({});
+    setNewMistakeFormError(undefined);
+  };
+
+  const recognizeNewMistakeMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const prepared = await prepareSingleQuestionPhoto(file);
+      return api.recognizeQuestion({ image: prepared, checkDuplicates: true });
+    },
+    onSuccess: (res) => {
+      setMRecognized(res);
+      setMTitle(res.question.title);
+      const opts = res.question.optionsJson.length ? `\n${res.question.optionsJson.join('\n')}` : '';
+      setMStem(`${res.question.stemLatex}${opts}`);
+      const analysisParts = [
+        res.question.answerLatex ? `参考答案：${res.question.answerLatex}` : '',
+        res.question.analysisLatex,
+      ].filter(Boolean);
+      setMAnalysis(analysisParts.join('\n\n'));
+      setMKeepFigure(Boolean(res.croppedFigure));
+      setMLinkedPaperQuestionId(null);
+      setNewMistakeFieldErrors({});
+      setNewMistakeFormError(undefined);
+    },
+    onError: (err) => setNewMistakeFormError((err as Error).message),
+  });
+
+  const handleNewMistakePhotoFile = (file: File | undefined) => {
+    if (!file || recognizeNewMistakeMutation.isPending) return;
+    setNewMistakeMode('photo');
+    setNewMistakeFormError(undefined);
+    recognizeNewMistakeMutation.mutate(file);
+  };
+
+  // 「录入新错题」弹窗打开期间支持 Ctrl/⌘+V 直接粘贴单题截图并自动切到拍照识别模式
+  useEffect(() => {
+    if (!newMistakeOpen) return;
+    const onPaste = (e: ClipboardEvent) => {
+      if (recognizeNewMistakeMutation.isPending || newMistakeLock.lockedRef.current) return;
+      const imgs = extractClipboardImageFiles(e.clipboardData);
+      if (!imgs.length) return;
+      e.preventDefault();
+      handleNewMistakePhotoFile(imgs[0]);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
   const createMistakeMutation = useMutation({
-    mutationFn: (vars: { title: string; stemLatex: string; topicIds: string[] }) =>
+    mutationFn: (vars: {
+      title: string;
+      stemLatex: string;
+      analysisLatex?: string;
+      topicIds: string[];
+      paperQuestionId?: string | null;
+      figureImage?: { mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string } | null;
+    }) =>
       api.createMistake({
         title: vars.title,
         stemLatex: vars.stemLatex,
+        ...(vars.analysisLatex ? { analysisLatex: vars.analysisLatex } : {}),
         topicIds: vars.topicIds,
+        ...(vars.paperQuestionId ? { paperQuestionId: vars.paperQuestionId } : {}),
+        ...(vars.figureImage ? { figureImage: vars.figureImage } : {}),
         favorite: false,
       }),
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ['mistakes', 'list'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes', 'overview'] });
       setNewMistakeOpen(false);
-      setMTitle('');
-      setMStem('');
-      setNewMistakeFieldErrors({});
-      setNewMistakeFormError(undefined);
+      resetNewMistakeDraft();
       setSearchMode('keyword');
       setSelectedMistakeId(created.id);
       setNarrowPane('detail');
@@ -2526,29 +2597,41 @@ export function MistakesPage() {
         </SheetContent>
       </Sheet>
 
-      {/* 手动录入错题弹窗 */}
+      {/* 录入新错题弹窗（支持拍照识别录入 + 手动填写 + 相似题查重与关联） */}
       <ModalDialog
         open={newMistakeOpen}
-        preventClose={createMistakeMutation.isPending || newMistakeLock.locked}
+        preventClose={
+          createMistakeMutation.isPending ||
+          recognizeNewMistakeMutation.isPending ||
+          newMistakeLock.locked
+        }
         onOpenChange={(open) => {
-          if (!open && (createMistakeMutation.isPending || newMistakeLock.locked)) return;
+          const busy =
+            createMistakeMutation.isPending ||
+            recognizeNewMistakeMutation.isPending ||
+            newMistakeLock.locked;
+          if (!open && busy) return;
           setNewMistakeOpen(open);
           if (!open) {
-            setNewMistakeFieldErrors({});
-            setNewMistakeFormError(undefined);
+            resetNewMistakeDraft();
           }
         }}
         title="录入新错题"
+        description="支持拍照 / Ctrl+V 贴图识别自动填充公式、裁剪原图配图与撞题提醒，或手动输入 LaTeX 录入。"
+        widthClass="max-w-2xl"
         footer={
           <DialogActionBar error={newMistakeFormError}>
             <Button
               type="button"
               variant="secondary"
-              disabled={createMistakeMutation.isPending || newMistakeLock.locked}
+              disabled={
+                createMistakeMutation.isPending ||
+                recognizeNewMistakeMutation.isPending ||
+                newMistakeLock.locked
+              }
               onClick={() => {
                 setNewMistakeOpen(false);
-                setNewMistakeFieldErrors({});
-                setNewMistakeFormError(undefined);
+                resetNewMistakeDraft();
               }}
             >
               取消
@@ -2557,6 +2640,7 @@ export function MistakesPage() {
               type="submit"
               form="new-mistake-form"
               variant="primary"
+              disabled={recognizeNewMistakeMutation.isPending}
               loading={createMistakeMutation.isPending || newMistakeLock.locked}
             >
               保存错题
@@ -2568,7 +2652,7 @@ export function MistakesPage() {
           id="new-mistake-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (newMistakeLock.lockedRef.current) return;
+            if (newMistakeLock.lockedRef.current || recognizeNewMistakeMutation.isPending) return;
             const trimmedTitle = mTitle.trim();
             const trimmedStem = mStem.trim();
             const errors: { title?: string; stem?: string } = {};
@@ -2585,12 +2669,181 @@ export function MistakesPage() {
               createMistakeMutation.mutate({
                 title: trimmedTitle,
                 stemLatex: trimmedStem,
+                analysisLatex: mAnalysis.trim() || undefined,
                 topicIds: mTopicId ? [mTopicId] : [],
+                paperQuestionId: mLinkedPaperQuestionId,
+                figureImage:
+                  mKeepFigure && mRecognized?.croppedFigure ? mRecognized.croppedFigure : undefined,
               });
             });
           }}
           className="space-y-3"
         >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2.5">
+            <SegmentedControl
+              aria-label="错题录入方式"
+              size="sm"
+              value={newMistakeMode}
+              onValueChange={(next) => setNewMistakeMode(next as 'photo' | 'manual')}
+              options={[
+                { value: 'photo', label: '拍照识别录入' },
+                { value: 'manual', label: '手动填写' },
+              ]}
+            />
+            <span className="text-[11px] text-[var(--ink-muted)]">支持 Ctrl/⌘+V 粘贴单题截图</span>
+          </div>
+
+          {newMistakeMode === 'photo' && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setMPhotoDragOver(true);
+              }}
+              onDragLeave={() => setMPhotoDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setMPhotoDragOver(false);
+                handleNewMistakePhotoFile(e.dataTransfer.files?.[0]);
+              }}
+              className={`rounded-lg border border-dashed p-3 space-y-2 transition-colors ${
+                mPhotoDragOver
+                  ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-[var(--ink-primary)]">
+                  <Camera className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                  <span className="font-medium">
+                    {recognizeNewMistakeMutation.isPending
+                      ? '正在识别题目与裁剪原图配图…'
+                      : mRecognized
+                        ? '已识别填充下方内容，可直接微调或保存'
+                        : '拍照、选图、拖入或直接 Ctrl/⌘+V 粘贴单题图片'}
+                  </span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={recognizeNewMistakeMutation.isPending || createMistakeMutation.isPending}
+                  onClick={() => newMistakePhotoInputRef.current?.click()}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {mRecognized ? '重新拍照 / 换图' : '拍照 / 选图'}
+                </Button>
+                <input
+                  ref={newMistakePhotoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleNewMistakePhotoFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+
+              {recognizeNewMistakeMutation.isPending && (
+                <div className="flex items-center gap-2 rounded-md border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/55 px-2.5 py-2 text-xs text-[var(--verdict-info)]">
+                  <Spinner className="h-3.5 w-3.5" />
+                  <span>AI 正在识别题干、公式、参考解析并检测错题本/题库相似题…</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 相似错题防重提醒：支持一键跳转查看已有错题 */}
+          {mRecognized && mRecognized.similarMistakes.length > 0 && (
+            <div
+              role="status"
+              data-slot="mistake-duplicate-warning"
+              className="rounded-md border border-amber-300 bg-amber-50/85 p-3 text-xs text-amber-950 space-y-1.5"
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>错题本已有 {mRecognized.similarMistakes.length} 道相似错题，可直接查看避免重复录入</span>
+              </div>
+              <ul className="space-y-1.5">
+                {mRecognized.similarMistakes.map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-white/85 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold text-amber-950">{item.title}</span>
+                      <span className="ml-2 inline-block whitespace-nowrap font-mono-data text-[10px] text-amber-700">
+                        相似度 {item.score}%
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-[var(--brand)]"
+                      onClick={() => {
+                        setNewMistakeOpen(false);
+                        resetNewMistakeDraft();
+                        setSearchMode('keyword');
+                        setSelectedMistakeId(item.id);
+                        setNarrowPane('detail');
+                        push(`已跳转到已有错题「${item.title}」`, 'info');
+                      }}
+                    >
+                      跳转查看已有错题
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* 命中题库原题提示：支持一键关联 paperQuestionId */}
+          {mRecognized && mRecognized.similarPaperQuestions.length > 0 && (
+            <div
+              role="status"
+              data-slot="mistake-paper-match-bar"
+              className="rounded-md border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/55 p-3 text-xs space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--verdict-info)]">
+                  命中 {mRecognized.similarPaperQuestions.length} 道题库原题，可一键关联
+                </span>
+                {mLinkedPaperQuestionId && <Badge tone="info">已关联题库原题</Badge>}
+              </div>
+              <ul className="space-y-1.5">
+                {mRecognized.similarPaperQuestions.map((item) => {
+                  const linked = mLinkedPaperQuestionId === item.id;
+                  return (
+                    <li
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="min-w-0 flex-1 truncate">
+                        <span className="font-semibold text-[var(--ink-primary)]">
+                          {item.paperTitle} · 第 {item.no} 题
+                        </span>
+                        <span className="ml-2 inline-block whitespace-nowrap font-mono-data text-[10px] text-[var(--ink-muted)]">
+                          相似度 {item.score}%
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={linked ? 'secondary' : 'ghost'}
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() =>
+                          setMLinkedPaperQuestionId((cur) => (cur === item.id ? null : item.id))
+                        }
+                      >
+                        <Link2 className="h-3 w-3" />
+                        {linked ? '已关联（点击取消）' : '关联题库原题'}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
           <Field id="new-mistake-title" label="错题标题" required error={newMistakeFieldErrors.title}>
             <Input
               value={mTitle}
@@ -2601,12 +2854,12 @@ export function MistakesPage() {
                 }
               }}
               placeholder="如：二次根式开方符号易错题"
-              autoFocus
+              autoFocus={newMistakeMode === 'manual'}
             />
           </Field>
           <Field id="new-mistake-stem" label="原题题干（LaTeX）" required error={newMistakeFieldErrors.stem}>
             <Textarea
-              rows={5}
+              rows={4}
               value={mStem}
               onChange={(e) => {
                 setMStem(e.target.value);
@@ -2617,6 +2870,44 @@ export function MistakesPage() {
               placeholder="输入原题题干与公式…"
             />
           </Field>
+          {mStem.trim().length > 0 && (
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+              <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">公式渲染预览</p>
+              <MathText text={mStem} />
+            </div>
+          )}
+
+          {mRecognized?.croppedFigure && (
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
+                  <Checkbox
+                    checked={mKeepFigure}
+                    onCheckedChange={(v) => setMKeepFigure(Boolean(v))}
+                  />
+                  <span>保留原图配图</span>
+                </label>
+                <Badge tone="info">自动裁剪高清配图</Badge>
+              </div>
+              {mKeepFigure && (
+                <img
+                  src={`data:${mRecognized.croppedFigure.mime};base64,${mRecognized.croppedFigure.data}`}
+                  alt="自动裁剪错题配图"
+                  className="max-h-36 rounded-[4px] border border-[var(--border-default)] bg-white object-contain"
+                />
+              )}
+            </div>
+          )}
+
+          <Field label="参考答案与解析（可选）">
+            <Textarea
+              rows={2}
+              value={mAnalysis}
+              onChange={(e) => setMAnalysis(e.target.value)}
+              placeholder="拍照识别后自动填充，也可手动补充复盘要点…"
+            />
+          </Field>
+
           {topics.length > 0 && (
             <Field label="归属专题（可选）">
               <Select

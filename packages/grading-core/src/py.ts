@@ -36,6 +36,27 @@ export interface Annotation {
   anchorY?: number;
   text: string;
 }
+const docxImageSchema = z.object({
+  id: z.string(),
+  mime: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+  data: bytes,
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  filename: z.string(),
+});
+const docxStatsSchema = z.object({
+  mathCount: z.number().int().nonnegative(),
+  imageCount: z.number().int().nonnegative(),
+  skippedUnsupportedImages: z.number().int().nonnegative(),
+});
+export const docxExtractResultSchema = z.object({
+  text: z.string(),
+  paragraphs: z.number().int().nonnegative(),
+  images: z.array(docxImageSchema).default([]),
+  stats: docxStatsSchema.optional(),
+});
+export type DocxExtractResult = z.output<typeof docxExtractResultSchema>;
+export type DocxExtractedImage = z.output<typeof docxImageSchema>;
 export class PyToolsClient {
   constructor(readonly url: string) {}
   async call<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
@@ -170,13 +191,8 @@ export class PyToolsClient {
       signal,
     );
   }
-  async extractDocx(input: Buffer, signal?: AbortSignal) {
+  async extractDocx(input: Buffer, signal?: AbortSignal): Promise<DocxExtractResult> {
     if (input.length > 15_000_000) throw new Error('Word 文件超过 15 MB 限制');
-    return this.call(
-      '/docx/extract',
-      { data: input.toString('base64') },
-      z.object({ text: z.string(), paragraphs: z.number().int().nonnegative() }),
-      signal,
-    );
+    return this.call('/docx/extract', { data: input.toString('base64') }, docxExtractResultSchema, signal);
   }
 }

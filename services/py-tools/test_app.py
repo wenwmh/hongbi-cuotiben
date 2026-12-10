@@ -268,6 +268,194 @@ def test_docx_extract_parses_paragraphs_and_rejects_dtd_including_utf16():
     assert client.post('/docx/extract', json={'data': base64.b64encode(bad_utf16.getvalue()).decode()}).status_code == 422
 
 
+def test_docx_extract_omml_math_images_wmf_skip_and_rels_security():
+    import io
+    import zipfile
+
+    png_buf = io.BytesIO()
+    Image.new('RGB', (64, 48), 'blue').save(png_buf, 'PNG')
+    png_bytes = png_buf.getvalue()
+
+    bmp_buf = io.BytesIO()
+    Image.new('RGB', (32, 24), 'green').save(bmp_buf, 'BMP')
+    bmp_bytes = bmp_buf.getvalue()
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document '
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:v="urn:schemas-microsoft-com:vml">'
+        '<w:body>'
+        '<w:p><w:r><w:t>1. 计算 </w:t></w:r>'
+        '<m:oMath>'
+        '<m:f><m:num><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup><m:r><m:t>+1</m:t></m:r></m:num>'
+        '<m:den><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>8</m:t></m:r></m:e></m:rad></m:den></m:f>'
+        '<m:r><m:t>≤π</m:t></m:r>'
+        '</m:oMath>'
+        '<w:r><w:t> 如图</w:t></w:r>'
+        '<w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r>'
+        '<w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r>'
+        '</w:p>'
+        '<w:p>'
+        '<m:oMathPara><m:oMath>'
+        '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+        '<m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup>'
+        '<m:e><m:sSub><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub></m:e></m:nary>'
+        '<m:r><m:t>=</m:t></m:r>'
+        '<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr>'
+        '<m:e><m:m><m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>2</m:t></m:r></m:e></m:mr>'
+        '<m:mr><m:e><m:r><m:t>3</m:t></m:r></m:e><m:e><m:r><m:t>4</m:t></m:r></m:e></m:mr></m:m></m:e></m:d>'
+        '</m:oMath></m:oMathPara>'
+        '</w:p>'
+        '<w:p><w:r><w:t>2. 含矢量OLE与BMP转换</w:t></w:r>'
+        '<w:r><w:pict><v:shape><v:imagedata r:id="rId2"/></v:shape></w:pict></w:r>'
+        '<w:r><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r>'
+        '</w:p>'
+        '</w:body></w:document>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/fig1.png"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ole.wmf"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/fig2.bmp"/>'
+        '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>'
+        '</Relationships>'
+    )
+
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, 'w') as zf:
+        zf.writestr('word/document.xml', doc_xml)
+        zf.writestr('word/_rels/document.xml.rels', rels_xml)
+        zf.writestr('word/media/fig1.png', png_bytes)
+        zf.writestr('word/media/ole.wmf', b'\xd7\xcd\xc6\x9a' + b'\x00' * 32)
+        zf.writestr('word/media/fig2.bmp', bmp_bytes)
+
+    res = post('/docx/extract', {'data': base64.b64encode(docx_buf.getvalue()).decode()})
+    assert res['paragraphs'] == 3
+    assert r'\frac{x^{2}+1}{\sqrt[3]{8}}' in res['text']
+    assert r'\le' in res['text'] and r'\pi' in res['text']
+    assert r'$$\sum_{i=1}^{n} a_{i}=\left\{\begin{matrix}1 & 2 \\ 3 & 4\end{matrix}\right.$$' in res['text']
+    assert '[IMG:img_1]' in res['text']
+    assert '[IMG:img_2]' in res['text']
+    assert res['stats'] == {'mathCount': 2, 'imageCount': 2, 'skippedUnsupportedImages': 1}
+    assert len(res['images']) == 2
+    assert res['images'][0]['id'] == 'img_1'
+    assert res['images'][0]['mime'] == 'image/png'
+    assert res['images'][0]['width'] == 64 and res['images'][0]['height'] == 48
+    assert res['images'][0]['filename'] == 'fig1.png'
+    assert res['images'][1]['id'] == 'img_2'
+    assert res['images'][1]['mime'] == 'image/png'
+    assert res['images'][1]['width'] == 32 and res['images'][1]['height'] == 24
+
+    # rels 路径穿越（../secret.png）必须被硬拒绝
+    traversal_buf = io.BytesIO()
+    with zipfile.ZipFile(traversal_buf, 'w') as zf:
+        zf.writestr(
+            'word/document.xml',
+            '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>',
+        )
+        zf.writestr(
+            'word/_rels/document.xml.rels',
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../secret.png"/>'
+            '</Relationships>',
+        )
+    assert client.post('/docx/extract', json={'data': base64.b64encode(traversal_buf.getvalue()).decode()}).status_code == 422
+
+    # rels XML 中包含 DTD 也必须硬拒绝
+    bad_rels_dtd = io.BytesIO()
+    with zipfile.ZipFile(bad_rels_dtd, 'w') as zf:
+        zf.writestr(
+            'word/document.xml',
+            '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>',
+        )
+        zf.writestr('word/_rels/document.xml.rels', '<!DOCTYPE rels [<!ENTITY a "b">]><Relationships/>')
+    assert client.post('/docx/extract', json={'data': base64.b64encode(bad_rels_dtd.getvalue()).decode()}).status_code == 422
+
+
+def test_docx_extract_supports_phone_mpo_jpeg_and_exif_orientation():
+    import io
+    import struct
+    import zipfile
+
+    # 构造真实手机 HDR/Gainmap MPO JPEG（含 APP2 MPF 头 + 第二帧 + EXIF Orientation=6 竖拍旋转）
+    primary_img = Image.new('RGB', (80, 40), 'navy')
+    exif = primary_img.getexif()
+    exif[274] = 6  # Rotate 90 CW -> 期望转正为 40x80
+    primary_buf = io.BytesIO()
+    primary_img.save(primary_buf, format='JPEG', exif=exif.tobytes())
+    primary_jpg = primary_buf.getvalue()
+
+    secondary_buf = io.BytesIO()
+    Image.new('RGB', (40, 20), 'gray').save(secondary_buf, format='JPEG')
+    secondary_jpg = secondary_buf.getvalue()
+
+    # 在 SOI (FF D8) 之后注入标准 MPF APP2 段，确保 Pillow 识别为 format == 'MPO'
+    # MPF TIFF header (little-endian): II, 42, offset=8, 2 entries (MPFVersion 0xB000, NumberOfImages 0xB001, MPEntry 0xB002)
+    mp_entries_offset = 8 + 2 + 3 * 12 + 4
+    mpf_tiff_prefix_len = mp_entries_offset + 2 * 16
+    app2_payload_len = 4 + mpf_tiff_prefix_len  # 'MPF\0' + TIFF
+    app2_segment_len = 2 + 2 + app2_payload_len  # marker + len + payload
+    # 估算第二帧相对 TIFF 头起始位置的偏移：主图长度 + 插入的 APP2 段长度 - (SOI 2 + APP2 marker/len/MPF\0 8)
+    primary_total_size = len(primary_jpg) + app2_segment_len
+    second_offset_from_tiff = primary_total_size - 10
+    mp_entry_1 = struct.pack('<IIII', 0x00030000, primary_total_size, 0, 0)
+    mp_entry_2 = struct.pack('<IIII', 0x00000000, len(secondary_jpg), second_offset_from_tiff, 0)
+    tiff = (
+        b'II'
+        + struct.pack('<HIH', 42, 8, 3)
+        + struct.pack('<HHII', 0xB000, 7, 4, int.from_bytes(b'0100', 'little'))
+        + struct.pack('<HHII', 0xB001, 4, 1, 2)
+        + struct.pack('<HHII', 0xB002, 7, 32, mp_entries_offset)
+        + struct.pack('<I', 0)
+        + mp_entry_1
+        + mp_entry_2
+    )
+    mpf_payload = b'MPF\x00' + tiff
+    app2 = b'\xff\xe2' + struct.pack('>H', len(mpf_payload) + 2) + mpf_payload
+    mpo_bytes = primary_jpg[:2] + app2 + primary_jpg[2:] + secondary_jpg
+
+    with Image.open(io.BytesIO(mpo_bytes)) as check_im:
+        assert check_im.format == 'MPO'
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document '
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<w:body><w:p><w:r><w:t>1. 手机竖拍配图题</w:t></w:r>'
+        '<w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r>'
+        '</w:p></w:body></w:document>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/iphone_hdr.jpg"/>'
+        '</Relationships>'
+    )
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, 'w') as zf:
+        zf.writestr('word/document.xml', doc_xml)
+        zf.writestr('word/_rels/document.xml.rels', rels_xml)
+        zf.writestr('word/media/iphone_hdr.jpg', mpo_bytes)
+
+    res = post('/docx/extract', {'data': base64.b64encode(docx_buf.getvalue()).decode()})
+    assert '[IMG:img_1]' in res['text']
+    assert res['stats'] == {'mathCount': 0, 'imageCount': 1, 'skippedUnsupportedImages': 0}
+    assert len(res['images']) == 1
+    out_img = res['images'][0]
+    assert out_img['mime'] == 'image/jpeg'
+    assert out_img['width'] == 40 and out_img['height'] == 80
+    with Image.open(io.BytesIO(base64.b64decode(out_img['data']))) as decoded:
+        assert decoded.format == 'JPEG'
+        assert decoded.size == (40, 80)
+
+
 def test_step_chain_algebraic_simplification():
     res = post('/math/step-chain', {
         'steps': ['(x+1)^2 - 1', 'x^2 + 2x + 1 - 1', 'x^2 + 2x'],

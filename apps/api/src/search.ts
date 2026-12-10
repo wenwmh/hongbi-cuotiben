@@ -141,7 +141,7 @@ function scoreKeywordItem<K extends SearchTable>(
   };
 }
 
-function buildHybridScored<K extends SearchTable>(
+export function buildHybridScored<K extends SearchTable>(
   kwRows: Array<{ row: Entities[K]; score: number }>,
   nearRows: Array<{ row: Entities[K]; similarity: number }>,
   space: string,

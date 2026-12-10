@@ -35,7 +35,7 @@ import type {
   RerankCandidate,
   SortPageItem,
 } from '@hongbi/pi-grader';
-import { normalizeQuestionNo, sanitizeDiagnosticText } from '@hongbi/schema';
+import { DOCX_MIME, normalizeQuestionNo, sanitizeDiagnosticText } from '@hongbi/schema';
 import type {
   Batch,
   CalibrationExample,
@@ -1661,7 +1661,16 @@ export class Workflow {
     const writtenFigureKeys: string[] = [];
     try {
       await this.paperState(id, { status: 'extracting', progressText: '正在渲染原卷', error: null });
-      const pages = await this.render(p.sourceFiles, { type: 'paper', id });
+      const visualSources = p.sourceFiles.filter(
+        (f): f is Submission['sourceFiles'][number] => f.mime !== DOCX_MIME,
+      );
+      if (!visualSources.length) {
+        throw new Error('该试卷由 Word (.docx) 直接导入，无需视觉重提');
+      }
+      const visualAnswers = p.answerFiles.filter(
+        (f): f is Submission['sourceFiles'][number] => f.mime !== DOCX_MIME,
+      );
+      const pages = await this.render(visualSources, { type: 'paper', id });
       await this.paperState(id, {
         pageCount: pages.length,
         progressText: `原卷渲染完成（共 ${pages.length} 页），准备 AI 提取`,
@@ -1670,7 +1679,7 @@ export class Workflow {
       const rows = await extractPaper({
         ask: this.client(await this.model(p.ownerId, null, 'paper')),
         pages,
-        references: await this.render(p.answerFiles),
+        references: await this.render(visualAnswers),
         promptBody,
         onMeta: (m) => {
           this.deps.onAiUsage?.(p.ownerId, sanitizeWorkflowAiMeta(m), 'extract_paper');

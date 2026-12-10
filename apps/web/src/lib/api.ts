@@ -25,6 +25,8 @@ import type {
   DraftStandardPatch,
   DraftStandardQuestion,
   ErrorTag,
+  ImportDocxPaperInput,
+  InlineFigureImageInput,
   LinkPaperResult,
   Mistake,
   MistakeHintInput,
@@ -48,6 +50,7 @@ import type {
   Provider,
   QuestionResult,
   RecheckMode,
+  RecognizeQuestionInput,
   RegradeInput,
   ResolveRecheckInput,
   ResultPatch,
@@ -81,7 +84,9 @@ import type {
 
 export type ProviderCreateInput = z.input<typeof providerInput>;
 export type ProviderPatchInput = z.input<typeof providerPatch>;
-export type QuestionCreateInput = z.input<typeof questionInput>;
+export type QuestionCreateInput = z.input<typeof questionInput> & {
+  figureImage?: InlineFigureImageInput | null;
+};
 export type QuestionPatchInput = Partial<z.input<typeof questionFields>>;
 export type MistakePatchInput = Partial<z.input<typeof mistakeFields>>;
 export type PrefsPatchInput = z.input<typeof prefsPatch>;
@@ -187,6 +192,56 @@ export type LinkPaperResponse = LinkPaperResult;
 export type SimilarPracticeResponse = SimilarItem;
 
 export type SearchMode = 'keyword' | 'hybrid' | 'rerank';
+
+export interface DocxImportResponse {
+  paper: Paper;
+  questions: PaperQuestion[];
+  stats: {
+    questionCount: number;
+    mathCount: number;
+    imageCount: number;
+    skippedUnsupportedImages: number;
+    mode: 'ai' | 'local';
+    notice: string | null;
+  };
+}
+
+export interface SimilarPaperQuestionMatch {
+  id: string;
+  paperId: string;
+  paperTitle: string;
+  no: string;
+  stemLatex: string;
+  score: number;
+  matchLevel: 'exact' | 'high' | 'medium' | 'low';
+}
+
+export interface SimilarMistakeMatch {
+  id: string;
+  title: string;
+  stemLatex: string;
+  score: number;
+  matchLevel: 'exact' | 'high' | 'medium' | 'low';
+}
+
+export interface RecognizeQuestionResponse {
+  question: {
+    title: string;
+    no: string;
+    kind: PaperQuestion['kind'];
+    maxScore: number;
+    stemLatex: string;
+    optionsJson: string[];
+    answerLatex: string;
+    analysisLatex: string;
+    knowledgePoints: string[];
+    figure_bbox: [number, number, number, number] | null;
+    figureCaption: string | null;
+  };
+  croppedFigure: { mime: 'image/jpeg'; data: string } | null;
+  similarPaperQuestions: SimilarPaperQuestionMatch[];
+  similarMistakes: SimilarMistakeMatch[];
+}
 
 /** 严格校验登录后回跳地址：只允许站内相对路径，且对归一化后的最终路径复验 */
 export function safeRedirectTarget(raw: string | null | undefined, fallback = '/batches'): string {
@@ -416,9 +471,20 @@ export const api = {
       body: JSON.stringify({ pages }),
     }),
   parseDocx: (data: string) =>
-    requestJson<{ text: string; paragraphs: number }>('/tools/parse-docx', {
+    requestJson<{
+      text: string;
+      paragraphs: number;
+      images?: Array<{ id: string; mime: string; data: string; width: number; height: number; filename: string }>;
+      stats?: { mathCount: number; imageCount: number; skippedUnsupportedImages: number };
+    }>('/tools/parse-docx', {
       method: 'POST',
       body: JSON.stringify({ data }),
+    }),
+  recognizeQuestion: (body: RecognizeQuestionInput, options?: { signal?: AbortSignal }) =>
+    requestJson<RecognizeQuestionResponse>('/tools/recognize-question', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      ...(options?.signal ? { signal: options.signal } : {}),
     }),
 
   // Admin Users
@@ -512,6 +578,11 @@ export const api = {
     ),
   createPaper: (body: CreatePaper) =>
     requestJson<Paper>('/papers', { method: 'POST', body: JSON.stringify(body) }),
+  importDocxPaper: (body: ImportDocxPaperInput) =>
+    requestJson<DocxImportResponse>('/papers/import-docx', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getPaper: (id: string) => requestJson<PaperDetail>(`/papers/${encodeURIComponent(id)}`),
   runPaper: (id: string) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}/run`, { method: 'POST' }),
@@ -772,8 +843,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  createMistake: (body: MistakePatchInput & { title: string; stemLatex: string }) =>
-    requestJson<MistakeView>('/mistakes', { method: 'POST', body: JSON.stringify(body) }),
+  createMistake: (
+    body: MistakePatchInput & {
+      title: string;
+      stemLatex: string;
+      figureImage?: InlineFigureImageInput | null;
+    },
+  ) => requestJson<MistakeView>('/mistakes', { method: 'POST', body: JSON.stringify(body) }),
   updateMistake: (id: string, body: MistakePatchInput) =>
     requestJson<MistakeView>(`/mistakes/${encodeURIComponent(id)}`, {
       method: 'PATCH',

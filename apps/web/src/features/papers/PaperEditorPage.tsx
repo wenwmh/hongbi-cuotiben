@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import type { MistakeFigureMode, PaperDetail, PaperQuestion, RubricItem } from '@hongbi/schema';
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { DOCX_MIME, normalizeQuestionNo } from '@hongbi/schema';
 import {
   ArrowLeft,
   Save,
@@ -18,6 +18,8 @@ import {
   Copy,
   Check,
   AlertCircle,
+  AlertTriangle,
+  Camera,
   FileCode2,
   Scissors,
   Merge,
@@ -28,8 +30,15 @@ import {
   PanelLeft,
   BookOpenText,
   ListChecks,
+  Upload,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, type RecognizeQuestionResponse } from '@/lib/api';
+import {
+  extractClipboardImageFiles,
+  prepareSingleQuestionPhoto,
+  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+} from '@/lib/files';
+import { resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import {
   buildPromptSelectOptions,
   DEFAULT_EXTRACT_PROMPT_ID,
@@ -57,6 +66,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { Checkbox } from '@/components/ui/controls';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { IconButton } from '@/components/ui/icon-button';
@@ -1087,6 +1097,426 @@ function QuestionEditorPane({
   );
 }
 
+function computeNextAvailableQuestionNo(existing: readonly PaperQuestion[], preferred?: string): string {
+  const used = new Set(existing.map((q) => normalizeQuestionNo(q.no)));
+  const trimmed = preferred?.trim();
+  if (trimmed && !used.has(normalizeQuestionNo(trimmed))) {
+    return trimmed;
+  }
+  let candidate = 1;
+  while (used.has(normalizeQuestionNo(String(candidate)))) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
+function PaperPhotoCaptureDialog({
+  open,
+  onOpenChange,
+  paperId,
+  existingQuestions,
+  onAdded,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  paperId: string;
+  existingQuestions: readonly PaperQuestion[];
+  onAdded: (created: PaperQuestion) => void;
+}) {
+  const { push } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const saveLock = useSubmitLock();
+  const [dragOver, setDragOver] = useState(false);
+  const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string | null>(null);
+  const [recognized, setRecognized] = useState<RecognizeQuestionResponse | null>(null);
+  const [no, setNo] = useState('');
+  const [kind, setKind] = useState<PaperQuestion['kind']>('written');
+  const [maxScoreText, setMaxScoreText] = useState('5');
+  const [stemLatex, setStemLatex] = useState('');
+  const [optionsText, setOptionsText] = useState('');
+  const [answerLatex, setAnswerLatex] = useState('');
+  const [analysisLatex, setAnalysisLatex] = useState('');
+  const [kpText, setKpText] = useState('');
+  const [figureCaption, setFigureCaption] = useState('');
+  const [keepCroppedFigure, setKeepCroppedFigure] = useState(true);
+  const [formError, setFormError] = useState<string>();
+
+  const resetState = () => {
+    setSourcePreviewUrl((prev) => {
+      if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRecognized(null);
+    setNo('');
+    setKind('written');
+    setMaxScoreText('5');
+    setStemLatex('');
+    setOptionsText('');
+    setAnswerLatex('');
+    setAnalysisLatex('');
+    setKpText('');
+    setFigureCaption('');
+    setKeepCroppedFigure(true);
+    setFormError(undefined);
+  };
+
+  useEffect(() => {
+    if (!open) resetState();
+  }, [open]);
+
+  const recognizeMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const prepared = await prepareSingleQuestionPhoto(file);
+      return api.recognizeQuestion({ image: prepared, checkDuplicates: true });
+    },
+    onSuccess: (res) => {
+      setRecognized(res);
+      setNo(computeNextAvailableQuestionNo(existingQuestions, res.question.no));
+      setKind(res.question.kind);
+      setMaxScoreText(String(res.question.maxScore));
+      setStemLatex(res.question.stemLatex);
+      setOptionsText(res.question.optionsJson.join('\n'));
+      setAnswerLatex(res.question.answerLatex);
+      setAnalysisLatex(res.question.analysisLatex);
+      setKpText(res.question.knowledgePoints.join(', '));
+      setFigureCaption(res.question.figureCaption ?? '');
+      setKeepCroppedFigure(Boolean(res.croppedFigure));
+      setFormError(undefined);
+    },
+    onError: (err) => setFormError((err as Error).message),
+  });
+
+  const handleImageFile = (file: File | undefined) => {
+    if (!file || recognizeMutation.isPending) return;
+    const mime = resolveCorrectionImageMime(file);
+    if (!mime) {
+      setFormError('仅支持 JPEG、PNG 或 WebP 格式图片');
+      return;
+    }
+    if (file.size === 0 || file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      setFormError('单题图片为空或超过 30 MB 上限，请适当裁剪后重试');
+      return;
+    }
+    setFormError(undefined);
+    setSourcePreviewUrl((prev) => {
+      if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
+      return typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+    });
+    recognizeMutation.mutate(file);
+  };
+
+  // 弹窗打开时支持 Ctrl/⌘+V 粘贴单题截图
+  useEffect(() => {
+    if (!open) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const imgs = extractClipboardImageFiles(e.clipboardData);
+      if (!imgs.length) return;
+      e.preventDefault();
+      handleImageFile(imgs[0]);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const trimmedNo = no.trim();
+      const trimmedStem = stemLatex.trim();
+      const maxScore = Number(maxScoreText);
+      if (!trimmedNo || !trimmedStem) throw new Error('题号与题干不能为空');
+      if (!Number.isFinite(maxScore) || maxScore < 0) throw new Error('分值必须为非负数字');
+      const optionsJson = optionsText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const knowledgePoints = kpText
+        .split(/[,，、\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return api.addPaperQuestion(paperId, {
+        no: trimmedNo,
+        kind,
+        maxScore,
+        stemLatex: trimmedStem,
+        optionsJson,
+        answerLatex: answerLatex.trim(),
+        analysisLatex: analysisLatex.trim(),
+        figureCaption: figureCaption.trim() || null,
+        knowledgePoints,
+        figureImage:
+          keepCroppedFigure && recognized?.croppedFigure ? recognized.croppedFigure : undefined,
+      });
+    },
+    onSuccess: (created) => {
+      onAdded(created);
+      onOpenChange(false);
+      push(`已将第 ${created.no} 题加入当前试卷`, 'success');
+    },
+    onError: (err) => setFormError((err as Error).message),
+    onSettled: () => saveLock.release(),
+  });
+
+  const busy = recognizeMutation.isPending || saveMutation.isPending || saveLock.locked;
+  const similarList = recognized?.similarPaperQuestions ?? [];
+
+  return (
+    <ModalDialog
+      open={open}
+      preventClose={busy}
+      onOpenChange={(next) => {
+        if (!next && busy) return;
+        onOpenChange(next);
+      }}
+      title="单题拍照识别录题"
+      description="支持点击拍照、拖入图片或 Ctrl/⌘+V 贴入单题截图；自动还原 LaTeX 公式、裁剪高清原图配图并提醒题库撞题。"
+      widthClass="max-w-3xl"
+      footer={
+        <DialogActionBar error={formError}>
+          <Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form="paper-photo-capture-form"
+            variant="primary"
+            disabled={!recognized || recognizeMutation.isPending}
+            loading={saveMutation.isPending || saveLock.locked}
+          >
+            加入当前试卷
+          </Button>
+        </DialogActionBar>
+      }
+    >
+      <form
+        id="paper-photo-capture-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!recognized || saveLock.lockedRef.current) return;
+          setFormError(undefined);
+          saveLock.trigger(() => saveMutation.mutate());
+        }}
+        className="space-y-3.5"
+      >
+        {/* 选图 / 拍照 / 贴图区 */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            handleImageFile(e.dataTransfer.files?.[0]);
+          }}
+          className={`rounded-lg border border-dashed p-3 transition-colors ${
+            dragOver
+              ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+              : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-[var(--ink-primary)]">
+              <Camera className="h-4 w-4 text-[var(--brand)]" />
+              <span className="font-medium">
+                {recognizeMutation.isPending
+                  ? '正在识别题目公式与配图…'
+                  : recognized
+                    ? '识别完成，可核对微调后加入试卷'
+                    : '选择单题照片、拖拽图片，或直接 Ctrl/⌘+V 粘贴截图'}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {recognized ? '重新拍照 / 换图' : '拍照 / 选图'}
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                handleImageFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {recognizeMutation.isPending && (
+            <div className="mt-2.5 flex items-center gap-2 rounded-md border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/55 px-3 py-2 text-xs text-[var(--verdict-info)]">
+              <Spinner className="h-3.5 w-3.5" />
+              <span>AI 正在识别题干公式、求解参考答案并定位配图区域…</span>
+            </div>
+          )}
+
+          {sourcePreviewUrl && !recognized && !recognizeMutation.isPending && (
+            <img
+              src={sourcePreviewUrl}
+              alt="待识别单题预览"
+              className="mt-2.5 max-h-40 rounded-md border border-[var(--border-default)] object-contain"
+            />
+          )}
+        </div>
+
+        {/* 题库相似题防重提醒 */}
+        {similarList.length > 0 && (
+          <div
+            role="status"
+            data-slot="photo-duplicate-warning"
+            className="rounded-md border border-amber-300 bg-amber-50/85 p-3 text-xs text-amber-950 space-y-1.5"
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>题库中发现 {similarList.length} 道高度相似原题，请注意避免重复录入</span>
+            </div>
+            <ul className="space-y-1">
+              {similarList.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0 flex-1 truncate">
+                    <span className="font-semibold text-amber-900">
+                      {item.paperTitle} · 第 {item.no} 题
+                    </span>
+                    <span className="ml-2 text-[var(--ink-secondary)]">
+                      {item.stemLatex.replace(/\s+/g, ' ').slice(0, 60)}
+                    </span>
+                  </div>
+                  <Badge tone="review">相似度 {item.score}%</Badge>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* 识别结果核对与微调表单 */}
+        {recognized && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-2.5">
+              <Field label="题号" required>
+                <Input value={no} onChange={(e) => setNo(e.target.value)} className="h-8 font-mono-data text-xs" />
+              </Field>
+              <Field label="题型">
+                <Select
+                  aria-label="识别题型"
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value as PaperQuestion['kind'])}
+                  className="h-8 text-xs"
+                >
+                  {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="满分">
+                <Input
+                  value={maxScoreText}
+                  onChange={(e) => setMaxScoreText(e.target.value)}
+                  className="h-8 font-mono-data text-xs"
+                />
+              </Field>
+            </div>
+
+            <Field label="题干 LaTeX" required>
+              <Textarea
+                rows={3}
+                value={stemLatex}
+                onChange={(e) => setStemLatex(e.target.value)}
+                className="font-mono-data text-xs"
+              />
+            </Field>
+            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+              <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">公式实时渲染预览</p>
+              <MathText text={stemLatex} emptyFallback="题干预览…" />
+            </div>
+
+            {(kind === 'choice' || optionsText.trim().length > 0) && (
+              <Field label="选项（每行一个）">
+                <Textarea
+                  rows={2}
+                  value={optionsText}
+                  onChange={(e) => setOptionsText(e.target.value)}
+                  className="font-mono-data text-xs"
+                />
+              </Field>
+            )}
+
+            {recognized.croppedFigure && (
+              <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
+                    <Checkbox
+                      checked={keepCroppedFigure}
+                      onCheckedChange={(v) => setKeepCroppedFigure(Boolean(v))}
+                    />
+                    <span>保留自动裁剪原图配图</span>
+                  </label>
+                  <Badge tone="info">高清原图裁剪</Badge>
+                </div>
+                {keepCroppedFigure && (
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                    <img
+                      src={`data:${recognized.croppedFigure.mime};base64,${recognized.croppedFigure.data}`}
+                      alt="自动裁剪题目配图"
+                      className="max-h-36 rounded-[4px] border border-[var(--border-default)] bg-white object-contain"
+                    />
+                    <div className="flex-1">
+                      <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">图注（可选）</label>
+                      <Input
+                        value={figureCaption}
+                        onChange={(e) => setFigureCaption(e.target.value)}
+                        placeholder="如：几何示意图"
+                        className="h-8 bg-white text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Field label="参考答案">
+                <Textarea
+                  rows={2}
+                  value={answerLatex}
+                  onChange={(e) => setAnswerLatex(e.target.value)}
+                  className="font-mono-data text-xs"
+                />
+              </Field>
+              <Field label="解题解析">
+                <Textarea
+                  rows={2}
+                  value={analysisLatex}
+                  onChange={(e) => setAnalysisLatex(e.target.value)}
+                  className="font-mono-data text-xs"
+                />
+              </Field>
+            </div>
+
+            <Field label="知识点标签（逗号分隔）">
+              <Input
+                value={kpText}
+                onChange={(e) => setKpText(e.target.value)}
+                placeholder="二次函数, 配方法"
+                className="h-8 text-xs"
+              />
+            </Field>
+          </div>
+        )}
+      </form>
+    </ModalDialog>
+  );
+}
+
 export function PaperEditorPage() {
   const { paperId } = useParams<{ paperId: string }>();
   const [searchParams] = useSearchParams();
@@ -1112,6 +1542,7 @@ export function PaperEditorPage() {
   const [editingMeta, setEditingMeta] = useState(false);
   const [metaTitle, setMetaTitle] = useState('');
   const [metaSubject, setMetaSubject] = useState('');
+  const [photoCaptureOpen, setPhotoCaptureOpen] = useState(false);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const paperQuery = useQuery({
@@ -1280,6 +1711,11 @@ export function PaperEditorPage() {
   const meta = PAPER_STATUS_META[paper.status];
   const activeQ = questions.find((q) => q.id === selectedQid) ?? questions[0] ?? null;
   const pageUrl = paper.pageCount > 0 ? api.paperPageUrl(paper.id, page, 'full') : null;
+  const isDocxOnly =
+    paper.sourceFiles.length > 0 &&
+    paper.sourceFiles.every((f) => f.mime === DOCX_MIME) &&
+    paper.pageCount === 0;
+  const effectiveShowSourceViewer = !isDocxOnly && showSourceViewer;
 
   const copyFullLatex = async () => {
     try {
@@ -1352,46 +1788,54 @@ export function PaperEditorPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1.5">
-            <BookOpenText className="hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
-            <Select
-              aria-label="试卷提取口径模板"
-              size="sm"
-              value={currentPaperTemplateId}
-              options={extractPromptOptions}
-              disabled={
-                updateTemplateMutation.isPending ||
-                retryMutation.isPending ||
-                ['queued', 'extracting'].includes(paper.status)
-              }
-              onValueChange={(val) => {
-                if (val === currentPaperTemplateId) return;
-                updateTemplateMutation.mutate(val);
-              }}
-              className="w-44"
-            />
-            {extractTemplatesQuery.isError && (
-              <Button
+          {!isDocxOnly && (
+            <div className="flex items-center gap-1.5">
+              <BookOpenText className="hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
+              <Select
+                aria-label="试卷提取口径模板"
                 size="sm"
-                variant="ghost"
-                className="text-[11px] text-[var(--verdict-wrong)]"
-                onClick={() => void extractTemplatesQuery.refetch()}
-              >
-                重试
-              </Button>
-            )}
-          </div>
+                value={currentPaperTemplateId}
+                options={extractPromptOptions}
+                disabled={
+                  updateTemplateMutation.isPending ||
+                  retryMutation.isPending ||
+                  ['queued', 'extracting'].includes(paper.status)
+                }
+                onValueChange={(val) => {
+                  if (val === currentPaperTemplateId) return;
+                  updateTemplateMutation.mutate(val);
+                }}
+                className="w-44"
+              />
+              {extractTemplatesQuery.isError && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-[11px] text-[var(--verdict-wrong)]"
+                  onClick={() => void extractTemplatesQuery.refetch()}
+                >
+                  重试
+                </Button>
+              )}
+            </div>
+          )}
           {paper.status === 'done' && (
             <>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setShowSourceViewer((v) => !v)}
-                className="hidden lg:inline-flex"
-              >
-                <PanelLeft className="h-3.5 w-3.5" />
-                {showSourceViewer ? '收起原卷' : '展开原卷'}
+              <Button size="sm" variant="secondary" onClick={() => setPhotoCaptureOpen(true)}>
+                <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
+                拍照录题
               </Button>
+              {!isDocxOnly && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setShowSourceViewer((v) => !v)}
+                  className="hidden lg:inline-flex"
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                  {showSourceViewer ? '收起原卷' : '展开原卷'}
+                </Button>
+              )}
               <Button size="sm" variant="secondary" onClick={() => setShowFullLatex(true)}>
                 <Code2 className="h-3.5 w-3.5" />
                 整卷 LaTeX
@@ -1458,7 +1902,7 @@ export function PaperEditorPage() {
               </Button>
             </>
           )}
-          {(paper.status === 'failed' || paper.status === 'done') && (
+          {!isDocxOnly && (paper.status === 'failed' || paper.status === 'done') && (
             <Button
               size="sm"
               variant="ghost"
@@ -1473,6 +1917,18 @@ export function PaperEditorPage() {
           )}
         </div>
       </header>
+
+      {isDocxOnly && paper.status === 'done' && (
+        <div
+          data-slot="docx-paper-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-5 py-1.5 text-xs text-[var(--ink-secondary)]"
+        >
+          <div className="flex items-center gap-2">
+            <Badge tone="info">Word 原生直导</Badge>
+            <span>Word 原生导入试卷，可直接编辑题目或拍照补录新题。</span>
+          </div>
+        </div>
+      )}
 
       {paper.sourceKind === 'draft' && (
         <div
@@ -1601,45 +2057,47 @@ export function PaperEditorPage() {
         )
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-narrow-pane={narrowPane}>
-          {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；宽屏保持原有左右并排双栏不变 */}
-          <div
-            data-slot="paper-narrow-switcher"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-4 py-2 lg:hidden"
-          >
-            <SegmentedControl
-              aria-label="窄屏原卷与编辑切换"
-              size="xs"
-              value={narrowPane}
-              onValueChange={setNarrowPane}
-              options={[
-                { value: 'editor', label: '题目编辑' },
-                { value: 'viewer', label: `原卷对照（${Math.max(1, paper.pageCount)} 页）` },
-              ]}
-            />
-            {activeQ && (
-              <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
-                当前：第 {activeQ.no} 题
-              </span>
-            )}
-          </div>
+          {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；纯 Word 卷无视觉原卷页图时自动隐藏 */}
+          {!isDocxOnly && (
+            <div
+              data-slot="paper-narrow-switcher"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-4 py-2 lg:hidden"
+            >
+              <SegmentedControl
+                aria-label="窄屏原卷与编辑切换"
+                size="xs"
+                value={narrowPane}
+                onValueChange={setNarrowPane}
+                options={[
+                  { value: 'editor', label: '题目编辑' },
+                  { value: 'viewer', label: `原卷对照（${Math.max(1, paper.pageCount)} 页）` },
+                ]}
+              />
+              {activeQ && (
+                <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
+                  当前：第 {activeQ.no} 题
+                </span>
+              )}
+            </div>
+          )}
 
           <Group
             data-slot="paper-split-group"
             orientation="horizontal"
-            defaultLayout={showSourceViewer ? editorLayout.defaultLayout : undefined}
-            onLayoutChanged={showSourceViewer ? editorLayout.onLayoutChanged : undefined}
+            defaultLayout={effectiveShowSourceViewer ? editorLayout.defaultLayout : undefined}
+            onLayoutChanged={effectiveShowSourceViewer ? editorLayout.onLayoutChanged : undefined}
             className={cn(
               'min-h-0 flex-1 overflow-hidden',
               // react-resizable-panels v4 会把 Panel 的 className 挂在内层 div 上，外层 [data-panel] 仍占 flex-grow；
               // 在 <1024px 下直接控制外层 #paper-viewer / #paper-editor 的显隐，彻底避免出现空白分栏占位。
-              narrowPane === 'viewer'
+              !isDocxOnly && narrowPane === 'viewer'
                 ? 'max-lg:[&>#paper-editor]:!hidden max-lg:[&>#paper-viewer]:!flex'
                 : 'max-lg:[&>#paper-viewer]:!hidden max-lg:[&>#paper-editor]:!flex',
-              !showSourceViewer && narrowPane === 'viewer' && 'lg:[&>#paper-viewer]:!hidden',
+              !effectiveShowSourceViewer && narrowPane === 'viewer' && 'lg:[&>#paper-viewer]:!hidden',
             )}
           >
             {/* 左：原试卷高清阅读（宽屏可一键收起，窄屏可通过顶部分段条切至原卷对照） */}
-            {(showSourceViewer || narrowPane === 'viewer') && (
+            {!isDocxOnly && (effectiveShowSourceViewer || narrowPane === 'viewer') && (
               <>
                 <Panel
                   id="paper-viewer"
@@ -1655,7 +2113,7 @@ export function PaperEditorPage() {
                     onPageChange={setPage}
                   />
                 </Panel>
-                {showSourceViewer && (
+                {effectiveShowSourceViewer && (
                   <Separator className="hb-resize-handle hidden lg:block" aria-label="拖拽调节原卷与编辑区宽度" />
                 )}
               </>
@@ -1664,7 +2122,7 @@ export function PaperEditorPage() {
             {/* 题号目录条 + 编辑预览区 */}
             <Panel
               id="paper-editor"
-              defaultSize={showSourceViewer ? '66%' : '100%'}
+              defaultSize={effectiveShowSourceViewer ? '66%' : '100%'}
               minSize="40%"
               className="flex min-w-0 overflow-hidden"
             >
@@ -1685,6 +2143,14 @@ export function PaperEditorPage() {
                         <ArrowDownAZ className="h-3.5 w-3.5" />
                       </IconButton>
                     )}
+                    <IconButton
+                      aria-label="拍照录题"
+                      tooltip="拍照识别单题录入"
+                      onClick={() => setPhotoCaptureOpen(true)}
+                      className="h-6 w-6 text-[var(--brand)]"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                    </IconButton>
                     <IconButton
                       aria-label="手动加题"
                       tooltip="新增一道题目"
@@ -1739,10 +2205,16 @@ export function PaperEditorPage() {
                     icon={<FileCode2 className="h-6 w-6" />}
                     title="试卷中暂无题目"
                     action={
-                      <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
-                        <Plus className="h-4 w-4" />
-                        添加第一道题
-                      </Button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button variant="secondary" onClick={() => setPhotoCaptureOpen(true)}>
+                          <Camera className="h-4 w-4 text-[var(--brand)]" />
+                          拍照录题
+                        </Button>
+                        <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
+                          <Plus className="h-4 w-4" />
+                          添加第一道题
+                        </Button>
+                      </div>
                     }
                   />
                 </div>
@@ -1751,6 +2223,17 @@ export function PaperEditorPage() {
           </Group>
         </div>
       )}
+
+      <PaperPhotoCaptureDialog
+        open={photoCaptureOpen}
+        onOpenChange={setPhotoCaptureOpen}
+        paperId={paper.id}
+        existingQuestions={questions}
+        onAdded={(created) => {
+          void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+          setSelectedQid(created.id);
+        }}
+      />
 
       {/* 整卷 LaTeX 源码查看与复制弹窗 */}
       <ModalDialog
