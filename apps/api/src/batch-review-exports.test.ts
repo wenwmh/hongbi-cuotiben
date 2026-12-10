@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import { hashPassword, PyToolsClient, SecretBox } from '@hongbi/grading-core';
@@ -7,25 +8,35 @@ import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
 import { sanitizeZipEntrySegment } from './exports.js';
 
-/** 解析 level=0（STORE）ZIP 缓冲中的全部条目名称与内容，无需额外依赖 */
-function readStoredZipEntries(buf: Buffer): Record<string, Buffer> {
+/** 解析 STORE(0) / DEFLATE(8) ZIP 缓冲中的全部条目名称、内容与压缩方式 */
+function readZipWithMeta(buf: Buffer): {
+  entries: Record<string, Buffer>;
+  methods: Record<string, number>;
+} {
   const entries: Record<string, Buffer> = {};
+  const methods: Record<string, number> = {};
   let offset = 0;
   while (offset + 30 <= buf.length) {
     const sig = buf.readUInt32LE(offset);
     if (sig !== 0x04034b50) break;
     const method = buf.readUInt16LE(offset + 8);
-    expect(method).toBe(0);
+    expect([0, 8]).toContain(method);
     const compSize = buf.readUInt32LE(offset + 18);
     const nameLen = buf.readUInt16LE(offset + 26);
     const extraLen = buf.readUInt16LE(offset + 28);
     const nameStart = offset + 30;
     const name = buf.subarray(nameStart, nameStart + nameLen).toString('utf8');
     const dataStart = nameStart + nameLen + extraLen;
-    entries[name] = Buffer.from(buf.subarray(dataStart, dataStart + compSize));
+    const payload = buf.subarray(dataStart, dataStart + compSize);
+    entries[name] = method === 8 ? inflateRawSync(payload) : Buffer.from(payload);
+    methods[name] = method;
     offset = dataStart + compSize;
   }
-  return entries;
+  return { entries, methods };
+}
+
+function readStoredZipEntries(buf: Buffer): Record<string, Buffer> {
+  return readZipWithMeta(buf).entries;
 }
 
 async function createFixture() {
@@ -728,9 +739,15 @@ describe('批次讲评富化接口、成绩表升级与学生个人错题巩固�
     expect(zipRes.statusCode).toBe(200);
     expect(zipRes.headers['content-type']).toContain('application/zip');
 
-    const entries = readStoredZipEntries(zipRes.rawPayload);
+    const { entries, methods } = readZipWithMeta(zipRes.rawPayload);
     const names = Object.keys(entries);
     expect(names).toContain('00_全班错题汇总说明.txt');
+    // HTML / MD 文本启用 level=6 (DEFLATE, method=8) 压缩显著缩小下载包体积
+    const htmlEntryName = names.find((n) => n.endsWith('.html'))!;
+    const mdEntryName = names.find((n) => n.endsWith('.md'))!;
+    expect(methods[htmlEntryName]).toBe(8);
+    expect(methods[mdEntryName]).toBe(8);
+    expect(methods['00_全班错题汇总说明.txt']).toBe(8);
     // 全对同学不生成错题巩固卷，仅李明生成 html + md
     expect(names.filter((n) => n.endsWith('.html'))).toHaveLength(1);
     expect(names.filter((n) => n.endsWith('.md'))).toHaveLength(1);

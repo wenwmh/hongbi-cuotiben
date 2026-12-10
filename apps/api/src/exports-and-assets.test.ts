@@ -7,9 +7,9 @@ import type { Annotation, StorageAdapter } from '@hongbi/grading-core';
 import type { EntityInput, ProgressEvent } from '@hongbi/schema';
 import { LocalEvents, Workflow } from '@hongbi/worker';
 import type { Events } from '@hongbi/worker';
-import { streamEvents } from './assets.js';
+import { closeAllSseStreams, decodeValidatedUploads, saveUploads, streamEvents } from './assets.js';
 import { HttpError } from './context.js';
-import { exportPdf } from './exports.js';
+import { exportBatch, exportPdf } from './exports.js';
 
 const FIXED_TIME = '2026-04-10T08:00:00.000Z';
 
@@ -372,9 +372,10 @@ describe('exportPdf 并发一致性与批注边界', () => {
 
     fx.backing.set(legacyKey, Buffer.from('%PDF-legacy-incompatible'));
 
-    // 构造超过 150 个码点、包含孤立高低代理项和合法代理对（📐 = \uD83D\uDCD0）的评语
+    // 构造超过 150 个码点、包含孤立高低代理项、SMP Emoji（📐）、缺失数学符号（ℝ/ℤ/ℕ/⟹/⟺/∉）和换行制表符的评语
     const longCommentWithLoneSurrogates =
-      '解方程步骤缺失\uD800前半孤立代理项与\uDC00后半孤立代理项，' + '📐步骤说明'.repeat(40);
+      '解方程步骤缺失\r\n\t\uD800前半孤立代理项与\uDC00后半孤立代理项，x∈ℝ, y∈ℤ, n∈ℕ, A⟹B⟺C, 0∉S，' +
+      '📐步骤说明'.repeat(40);
 
     await fx.seedSubmission({
       exportDetailedKey: legacyKey,
@@ -448,14 +449,179 @@ describe('exportPdf 并发一致性与批注边界', () => {
     expect(mark1).toContain('移项化简（符号变错）');
     expect(mark1).not.toContain('后续沿用错值');
 
-    // 第 2 题：孤立代理项替换为 \uFFFD、合法代理对完整、总码点长度 <= 150 且以省略号结尾、UTF-16 合法
+    // 第 2 题：孤立代理项替换为 \uFFFD、SMP Emoji 剥离、缺字数学符号替换、空白折叠、总码点长度 <= 150 且以省略号结尾、UTF-16 合法
     const mark2 = capturedMarks[1].text;
     expect(mark2).toContain('[概念/公式错误]');
     expect(mark2).toContain('\uFFFD');
-    expect(mark2).toContain('📐');
+    expect(mark2).not.toContain('📐');
+    expect(mark2).not.toMatch(/[\r\n\t]/);
+    expect(mark2).toContain('x∈R');
+    expect(mark2).toContain('y∈Z');
+    expect(mark2).toContain('n∈N');
+    expect(mark2).toContain('A=>B<=>C');
+    expect(mark2).toContain('0不属于S');
     expect(mark2.endsWith('…')).toBe(true);
     expect([...mark2].length).toBeLessThanOrEqual(150);
     expect(mark2).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  it('场景 F：多文件非 PDF 答卷跳过无效 py.pageCount，exportBatch 受控并发（并发度=2）并保持确定性顺序', async () => {
+    const fx = createExportFixture();
+    await fx.seedSubmission();
+    const pageCountSpy = vi.spyOn(fx.py, 'pageCount').mockResolvedValue(1);
+    const mergeSpy = vi.spyOn(fx.py, 'merge').mockResolvedValue(Buffer.from('%PDF-merged-images'));
+
+    fx.backing.set('uploads/sub-img/1.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+    fx.backing.set('uploads/sub-img/2.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await fx.db.put('submissions', {
+      id: 'sub-img',
+      batchId: 'batch-1',
+      label: '多图答卷',
+      sourceFiles: [
+        { key: 'uploads/sub-img/1.jpg', mime: 'image/jpeg', name: '1.jpg', bytes: 4 },
+        { key: 'uploads/sub-img/2.png', mime: 'image/png', name: '2.png', bytes: 4 },
+      ],
+      pageCount: 2,
+      status: 'done',
+      totalScore: 10,
+      maxScore: 10,
+      needsReviewCount: 0,
+      createdAt: FIXED_TIME,
+      updatedAt: FIXED_TIME,
+    });
+
+    const merged = await exportPdf(fx.workflow, 'sub-img', 'compact');
+    expect(merged.toString()).toBe('%PDF-merged-images');
+    expect(pageCountSpy).not.toHaveBeenCalled();
+    expect(fx.annotateSpy).toHaveBeenCalledTimes(2);
+    expect(mergeSpy).toHaveBeenCalledTimes(1);
+
+    // 验证 exportBatch 受控并发（并发度 2）且保持确定性顺序
+    let active = 0;
+    let peak = 0;
+    const fx2 = createExportFixture({
+      annotate: async (_input, _mime, _marks, header) => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 20));
+        active--;
+        return Buffer.from(`%PDF-${header ?? ''}`);
+      },
+    });
+    await fx2.seedSubmission();
+    for (let i = 2; i <= 4; i++) {
+      const k = `uploads/sub-${i}/source.pdf`;
+      fx2.backing.set(k, Buffer.from(`%PDF-source-${i}`));
+      await fx2.db.put('submissions', {
+        id: `sub-${i}`,
+        batchId: 'batch-1',
+        label: `学生${i}`,
+        sourceFiles: [{ key: k, mime: 'application/pdf', name: `${i}.pdf`, bytes: 13 }],
+        pageCount: 1,
+        status: 'done',
+        totalScore: i,
+        maxScore: 10,
+        needsReviewCount: 0,
+        createdAt: `2026-04-10T08:00:0${i}.000Z`,
+        updatedAt: FIXED_TIME,
+      });
+    }
+    const batch = (await fx2.db.get('batches', 'batch-1'))!;
+    const archive = await exportBatch(fx2.workflow, batch, 'zip', 'compact');
+    expect(Buffer.isBuffer(archive)).toBe(true);
+    expect(peak).toBe(2);
+  });
+});
+
+describe('上传魔数优先自动纠 MIME、BOM/PJL PDF 裁切与 Live Photo HEIF 兼容', () => {
+  it('按真实文件内容自动纠正 MIME，自动裁切 PDF 前置 BOM/PJL，兼容 msf1 与 compatible_brands HEIF，并严格拦截非法格式', async () => {
+    const pngBytes = Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      Buffer.from('synthetic-png-body'),
+    ]);
+    const webpBytes = Buffer.concat([
+      Buffer.from('RIFF', 'latin1'),
+      Buffer.alloc(4),
+      Buffer.from('WEBP', 'latin1'),
+      Buffer.from('VP8 '),
+    ]);
+    const bomPdf = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('%PDF-1.7\nbody')]);
+    const pjlPdf = Buffer.from('\x1b%-12345X@PJL ENTER LANGUAGE=PDF\r\n%PDF-1.4\nscan');
+    const heifMsf1 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypmsf1\x00\x00\x00\x00mif1heic', 'latin1'),
+    ]);
+    const heifCompat = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x1c]),
+      Buffer.from('ftypisom\x00\x00\x00\x00iso2hevxmp41', 'latin1'),
+    ]);
+
+    const decoded = decodeValidatedUploads([
+      // WebP 伪报 image/jpeg、PNG 伪报 image/jpeg -> 自动以真实 MIME 纠正
+      { name: 'misnamed.jpg', mime: 'image/jpeg', data: webpBytes.toString('base64') },
+      { name: 'renamed.jpg', mime: 'image/jpeg', data: pngBytes.toString('base64') },
+      { name: 'bom.pdf', mime: 'application/pdf', data: bomPdf.toString('base64') },
+      { name: 'scanner.pdf', mime: 'application/pdf', data: pjlPdf.toString('base64') },
+      { name: 'live.heic', mime: 'image/jpeg', data: heifMsf1.toString('base64') },
+      { name: 'compat.heif', mime: 'image/heic', data: heifCompat.toString('base64') },
+    ]);
+
+    expect(decoded.map((d) => d.mime)).toEqual([
+      'image/webp',
+      'image/png',
+      'application/pdf',
+      'application/pdf',
+      'image/heic',
+      'image/heic',
+    ]);
+    expect(decoded[2].data.toString('latin1')).toBe('%PDF-1.7\nbody');
+    expect(decoded[3].data.toString('latin1')).toBe('%PDF-1.4\nscan');
+
+    // saveUploads 落盘字节与 meta.mime 均使用纠正后的数据与 MIME
+    const stored = new Map<string, Buffer>();
+    const storage: StorageAdapter = {
+      get: async (k) => stored.get(k)!,
+      put: async (k, v) => {
+        stored.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        stored.delete(k);
+      },
+    };
+    const saved = await saveUploads(
+      storage,
+      [
+        { name: 'photo.jpg', mime: 'image/jpeg', data: webpBytes.toString('base64') },
+        { name: 'bom.pdf', mime: 'application/pdf', data: bomPdf.toString('base64') },
+      ],
+      'uploads/test',
+    );
+    expect(saved[0].mime).toBe('image/webp');
+    expect(saved[1].mime).toBe('application/pdf');
+    expect(stored.get(saved[1].key)!.toString('latin1').startsWith('%PDF-')).toBe(true);
+    expect(saved[1].bytes).toBe('%PDF-1.7\nbody'.length);
+
+    // 严格拦截 HTML / SVG / 可执行文件 / 纯 MP4（非 HEIF）
+    const illegalSamples = [
+      Buffer.from('<html><script>alert(1)</script></html>'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
+      Buffer.concat([
+        Buffer.from([0x00, 0x00, 0x00, 0x18]),
+        Buffer.from('ftypisom\x00\x00\x00\x00iso2mp41', 'latin1'),
+      ]),
+    ];
+    for (const badBuf of illegalSamples) {
+      expect(() =>
+        decodeValidatedUploads([{ name: 'bad.jpg', mime: 'image/jpeg', data: badBuf.toString('base64') }]),
+      ).toThrowError(HttpError);
+    }
+    // 跨文档类型伪装（PDF 冒充 image/png）仍严格拒绝
+    expect(() =>
+      decodeValidatedUploads([
+        { name: 'fake.png', mime: 'image/png', data: Buffer.from('%PDF-1.7\n').toString('base64') },
+      ]),
+    ).toThrowError(HttpError);
   });
 });
 
@@ -546,7 +712,7 @@ describe('streamEvents SSE 鉴权、快照、积压、心跳与清理边界', ()
     expect(unsubSpies[0]).toHaveBeenCalledTimes(1);
   });
 
-  it('场景 C：15 秒普通心跳不重复鉴权，达到 300 秒定期复查鉴权失败时立即关闭并清理定时器与订阅', async () => {
+  it('场景 C：15 秒普通心跳不重复鉴权，达到 60 秒定期复查鉴权失败时立即关闭并清理定时器与订阅', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-10T08:00:00.000Z'));
     const { events, unsubSpies, res, req, reply } = createSseHarness();
@@ -563,18 +729,18 @@ describe('streamEvents SSE 鉴权、快照、积压、心跳与清理边界', ()
     expect(res.chunks).toHaveLength(2);
     expect(res.chunks[1]).toBe('event: heartbeat\ndata: {}\n\n');
 
-    // 继续推进至 285 秒（累计 19 次普通心跳）：仍不重复调用 authorize
-    await vi.advanceTimersByTimeAsync(270_000);
+    // 继续推进至 45 秒（累计 3 次普通心跳）：仍不重复调用 authorize
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(authorize).toHaveBeenCalledTimes(1);
-    expect(res.chunks).toHaveLength(20);
+    expect(res.chunks).toHaveLength(4);
 
-    // 下一次（累计 300 秒 = 5 分钟）触发定期鉴权复查，模拟权限已被撤销
+    // 下一次（累计 60 秒）触发定期鉴权复查，模拟权限已被撤销
     authorize.mockRejectedValueOnce(new HttpError(403, '权限已撤销'));
     await vi.advanceTimersByTimeAsync(15_000);
     await flushMicrotasks();
 
     expect(authorize).toHaveBeenCalledTimes(2);
-    expect(res.chunks).toHaveLength(20);
+    expect(res.chunks).toHaveLength(4);
     expect(res.end).toHaveBeenCalledTimes(1);
     expect(res.writableEnded).toBe(true);
     expect(unsubSpies[0]).toHaveBeenCalledTimes(1);
@@ -644,5 +810,44 @@ describe('streamEvents SSE 鉴权、快照、积压、心跳与清理边界', ()
     // 后续即使底层终于触发 close，也保持幂等
     res.emit('close');
     expect(unsubSpies[0]).toHaveBeenCalledTimes(1);
+  });
+
+  it('场景 F：closeAllSseStreams() 立即优雅关闭全部活跃 SSE 流并释放定时器与订阅', async () => {
+    vi.useFakeTimers();
+    const h1 = createSseHarness();
+    const h2 = createSseHarness();
+
+    await streamEvents(
+      h1.req,
+      h1.reply,
+      h1.events,
+      'batch-1',
+      async () => ({ id: 'teacher-1' }),
+      async () => ({ ok: 1 }),
+    );
+    await streamEvents(
+      h2.req,
+      h2.reply,
+      h2.events,
+      'batch-2',
+      async () => ({ id: 'teacher-1' }),
+      async () => ({ ok: 2 }),
+    );
+    expect(vi.getTimerCount()).toBe(2);
+
+    closeAllSseStreams();
+
+    expect(h1.res.end).toHaveBeenCalledTimes(1);
+    expect(h2.res.end).toHaveBeenCalledTimes(1);
+    expect(h1.res.writableEnded).toBe(true);
+    expect(h2.res.writableEnded).toBe(true);
+    expect(h1.unsubSpies[0]).toHaveBeenCalledTimes(1);
+    expect(h2.unsubSpies[0]).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 幂等重复调用无副作用
+    closeAllSseStreams();
+    expect(h1.unsubSpies[0]).toHaveBeenCalledTimes(1);
+    expect(h2.unsubSpies[0]).toHaveBeenCalledTimes(1);
   });
 });

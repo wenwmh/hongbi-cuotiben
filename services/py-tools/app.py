@@ -208,11 +208,29 @@ def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False):
     return StreamingResponse(chunks(), media_type='application/json', headers={'Content-Length': str(size)}, background=BackgroundTask(output.close))
 
 
+PDF_QUEUE_MAX = 24
+PDF_QUEUE_WAIT_SECONDS = 60
+DOCX_QUEUE_MAX = 24
+DOCX_QUEUE_WAIT_SECONDS = 60
+
+
 class PdfBodyBudget:
     def __init__(self, app):
         self.app = app
+        self._loop: asyncio.AbstractEventLoop | None = None
         self.slots = asyncio.Semaphore(1)
         self.admitted = 0
+        self.docx_slots = asyncio.Semaphore(2)
+        self.docx_admitted = 0
+
+    def _ensure_loop_slots(self):
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop = loop
+            self.slots = asyncio.Semaphore(1)
+            self.admitted = 0
+            self.docx_slots = asyncio.Semaphore(2)
+            self.docx_admitted = 0
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
@@ -221,12 +239,14 @@ class PdfBodyBudget:
             or scope['path'] == '/docx/extract'
         ):
             return await self.app(scope, receive, send)
+        self._ensure_loop_slots()
+        is_docx = scope['path'] == '/docx/extract'
         length = dict(scope['headers']).get(b'content-length', b'0')
         budget = (
             PDF_BYTES
             if scope['path'] == '/pdf/merge'
             else DOCX_MAX_BYTES
-            if scope['path'] == '/docx/extract'
+            if is_docx
             else DOCUMENT_BYTES
         )
         limit = ((budget + 2)//3)*4 + 1_000_000
@@ -234,20 +254,33 @@ class PdfBodyBudget:
             await JSONResponse({'detail': message}, code)(scope, receive, send)
         if not length.isdigit() or int(length) > limit:
             return await reject(413, 'PDF request exceeds byte budget')
-        if self.admitted >= 5:
-            return await reject(503, 'PDF tools queue full; retry later')
-        self.admitted += 1
+        if is_docx:
+            if self.docx_admitted >= DOCX_QUEUE_MAX:
+                return await reject(503, 'DOCX tools queue full; retry later')
+            self.docx_admitted += 1
+            slots = self.docx_slots
+            wait_timeout = DOCX_QUEUE_WAIT_SECONDS
+        else:
+            if self.admitted >= PDF_QUEUE_MAX:
+                return await reject(503, 'PDF tools queue full; retry later')
+            self.admitted += 1
+            slots = self.slots
+            wait_timeout = PDF_QUEUE_WAIT_SECONDS
         acquired = False
         try:
             try:
-                await asyncio.wait_for(self.slots.acquire(), timeout=15)
+                await asyncio.wait_for(slots.acquire(), timeout=wait_timeout)
                 acquired = True
             except TimeoutError:
-                return await reject(503, 'PDF tools queue timed out; retry later')
+                msg = 'DOCX tools queue timed out; retry later' if is_docx else 'PDF tools queue timed out; retry later'
+                return await reject(503, msg)
             return await self.read_body(scope, receive, send, reject, limit)
         finally:
-            if acquired: self.slots.release()
-            self.admitted -= 1
+            if acquired: slots.release()
+            if is_docx:
+                self.docx_admitted -= 1
+            else:
+                self.admitted -= 1
 
     async def read_body(self, scope, receive, send, reject, limit):
         data = bytearray()
@@ -278,6 +311,11 @@ class Document(BaseModel):
     mime: Literal['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic']
 
 
+class RenderDocument(Document):
+    start_page: int | None = Field(default=None, ge=1, le=200)
+    end_page: int | None = Field(default=None, ge=1, le=200)
+
+
 def decode(data):
     return base64.b64decode(data, validate=True)
 
@@ -293,19 +331,51 @@ ALLOWED_IMAGE_FORMATS = {
     'image/heic': {'HEIF'},
 }
 MAX_BITMAP_LONG_EDGE = 3600
+ANNOTATE_BITMAP_LONG_EDGE = 2400
+ANNOTATE_BITMAP_JPEG_QUALITY = 86
+A4_SHORT_PT = 595.0
+A4_LONG_PT = 842.0
+PDF_HEADER_SCAN_BYTES = 1024
 
 
 class DocumentError(ValueError):
     pass
 
 
-def open_document(body, limit=DOCUMENT_BYTES):
+def _prepare_rgb_image(src: Image.Image) -> Image.Image:
+    """Normalize frame-0 EXIF orientation and composite any alpha/transparency onto pure white RGB."""
+    src.seek(0)
+    transposed = ImageOps.exif_transpose(src)
+    has_alpha = (
+        transposed.mode in ('RGBA', 'LA', 'PA')
+        or (transposed.mode == 'P' and 'transparency' in transposed.info)
+        or (transposed.mode in ('RGB', 'L') and 'transparency' in transposed.info)
+    )
+    if has_alpha:
+        rgba = transposed.convert('RGBA')
+        bg = Image.new('RGB', rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel('A'))
+        if rgba is not transposed:
+            rgba.close()
+        if transposed is not src:
+            transposed.close()
+        return bg
+    rgb = transposed.convert('RGB')
+    if transposed is not src and rgb is not transposed:
+        transposed.close()
+    return rgb
+
+
+def open_document(body, limit=DOCUMENT_BYTES, *, for_annotate=False):
     raw = decode(body.data)
     if len(raw) > limit:
         raise DocumentError('source exceeds byte budget')
     if body.mime == 'application/pdf':
-        if not raw.startswith(b'%PDF-'):
+        pdf_idx = raw.find(b'%PDF-', 0, PDF_HEADER_SCAN_BYTES)
+        if pdf_idx < 0:
             raise DocumentError('invalid PDF header')
+        if pdf_idx > 0:
+            raw = raw[pdf_idx:]
         doc = pdf.open(stream=raw, filetype='pdf')
         if doc.needs_pass or not 1 <= len(doc) <= 200:
             doc.close()
@@ -317,10 +387,28 @@ def open_document(body, limit=DOCUMENT_BYTES):
                 raise DocumentError('mismatched or unsupported image format')
             if src.width * src.height > Image.MAX_IMAGE_PIXELS:
                 raise DocumentError('image resolution exceeds 65MP limit')
-            src.seek(0)
-            img = ImageOps.exif_transpose(src).convert('RGB')
+            img = _prepare_rgb_image(src)
     except Image.DecompressionBombError as e:
         raise DocumentError('image resolution exceeds 65MP limit') from e
+    if for_annotate:
+        try:
+            if max(img.width, img.height) > ANNOTATE_BITMAP_LONG_EDGE:
+                img.thumbnail(
+                    (ANNOTATE_BITMAP_LONG_EDGE, ANNOTATE_BITMAP_LONG_EDGE),
+                    Image.Resampling.LANCZOS,
+                )
+            w, h = img.width, img.height
+            scale = min(A4_SHORT_PT / min(w, h), A4_LONG_PT / max(w, h))
+            page_w, page_h = w * scale, h * scale
+            jpg = BytesIO()
+            img.save(jpg, 'JPEG', quality=ANNOTATE_BITMAP_JPEG_QUALITY, optimize=True)
+            jpg_bytes = jpg.getvalue()
+        finally:
+            img.close()
+        doc = pdf.open()
+        page = doc.new_page(width=page_w, height=page_h)
+        page.insert_image(page.rect, stream=jpg_bytes)
+        return doc
     try:
         if max(img.width, img.height) > MAX_BITMAP_LONG_EDGE:
             img.thumbnail((MAX_BITMAP_LONG_EDGE, MAX_BITMAP_LONG_EDGE), Image.Resampling.LANCZOS)
@@ -352,12 +440,19 @@ def document_info(body: Document):
 
 
 @app.post('/pdf/render')
-def render(body: Document):
+def render(body: RenderDocument):
     output = TemporaryFile()
     try:
         with pdf_lock, open_document(body) as doc:
-            output.write(f'{{"page_count":{len(doc)},"pages":['.encode())
-            for i, p in enumerate(doc, 1):
+            total_pages = len(doc)
+            start = body.start_page if body.start_page is not None else 1
+            end = body.end_page if body.end_page is not None else total_pages
+            if start > total_pages or start > end:
+                raise DocumentError('invalid page range')
+            end = min(end, total_pages)
+            output.write(f'{{"page_count":{total_pages},"pages":['.encode())
+            for idx, i in enumerate(range(start, end + 1)):
+                p = doc[i - 1]
                 longest = max(p.rect.width, p.rect.height)
                 if longest <= 0:
                     raise ValueError('invalid rectangle')
@@ -371,8 +466,8 @@ def render(body: Document):
                 prev = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
                 f, v = full.tobytes('jpeg', jpg_quality=87), prev.tobytes('jpeg', jpg_quality=78)
                 if output.tell()+4*((len(f)+2)//3+(len(v)+2)//3)+1024 > RENDER_BYTES:
-                    raise ValueError('render output exceeds limit')
-                if i != 1: output.write(b',')
+                    raise DocumentError('render output exceeds limit')
+                if idx != 0: output.write(b',')
                 output.write(json.dumps(dict(page=i, width=full.width, height=full.height, rotation=p.rotation,
                                   matrix=list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
             output.write(b']}')
@@ -453,45 +548,178 @@ def encode_pdf(doc):
         raise
 
 
+def _wrap_annotation_lines(
+    font: pdf.Font,
+    text: str,
+    fontsize: float,
+    max_width: float,
+    first_line_indent: float,
+) -> list[str]:
+    if not text:
+        return []
+    lines: list[str] = []
+    cur = ''
+    for ch in text:
+        indent = first_line_indent if not lines else 0.0
+        avail = max(fontsize, max_width - indent)
+        candidate = cur + ch
+        if cur and font.text_length(candidate, fontsize=fontsize) > avail:
+            lines.append(cur)
+            cur = ch
+        else:
+            cur = candidate
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _layout_annotation(
+    font: pdf.Font,
+    text: str,
+    has_symbol: bool,
+    avail_w: float,
+    avail_h: float,
+    preferred_max_w: float,
+) -> tuple[float, list[str], float, float]:
+    font_height = font.ascender - font.descender
+    symbol_base = 13.0 if has_symbol else 0.0
+
+    # Short annotations that fit comfortably on one line keep clean 12pt red-pen rendering.
+    single_w_12 = font.text_length(text, fontsize=12.0) + symbol_base
+    if single_w_12 <= preferred_max_w and font_height * 12.0 <= avail_h:
+        return 12.0, ([text] if text else []), single_w_12, font_height * 12.0
+
+    # Long annotations wrap at readable font sizes (>= 8pt whenever page height permits).
+    width_caps = [preferred_max_w]
+    if avail_w > preferred_max_w + 1.0:
+        width_caps.append(avail_w)
+
+    for width_cap in width_caps:
+        for candidate_size in (10.5, 10.0, 9.5, 9.0, 8.5, 8.0):
+            symbol_w = symbol_base * candidate_size / 12.0
+            wrapped = _wrap_annotation_lines(font, text, candidate_size, width_cap, symbol_w)
+            if not wrapped:
+                return candidate_size, [], symbol_w, font_height * candidate_size
+            line_step = candidate_size * (font_height + 0.25)
+            block_h = font_height * candidate_size + max(0, len(wrapped) - 1) * line_step
+            block_w = max(
+                (symbol_w if idx == 0 else 0.0) + font.text_length(line, fontsize=candidate_size)
+                for idx, line in enumerate(wrapped)
+            )
+            if block_h <= avail_h and block_w <= avail_w:
+                return candidate_size, wrapped, block_w, block_h
+
+    # Extremely tiny pages: shrink below 8pt only as a last resort so content stays strictly inside page bounds.
+    unit_width = font.text_length(text, fontsize=1.0) + symbol_base / 12.0
+    fallback_size = max(1.0, min(8.0, avail_w / max(1.0, unit_width), avail_h / max(0.1, font_height)))
+    symbol_w = symbol_base * fallback_size / 12.0
+    wrapped = _wrap_annotation_lines(font, text, fallback_size, avail_w, symbol_w)
+    line_step = fallback_size * (font_height + 0.25)
+    block_h = font_height * fallback_size + max(0, len(wrapped) - 1) * line_step
+    if block_h > avail_h and wrapped:
+        # Collapse to single line scaled to fit tiny page.
+        wrapped = [text] if text else []
+        fallback_size = max(1.0, min(fallback_size, avail_h / max(0.1, font_height)))
+        symbol_w = symbol_base * fallback_size / 12.0
+        block_h = font_height * fallback_size
+    block_w = (
+        max(
+            (symbol_w if idx == 0 else 0.0) + font.text_length(line, fontsize=fallback_size)
+            for idx, line in enumerate(wrapped)
+        )
+        if wrapped
+        else symbol_w
+    )
+    return fallback_size, wrapped, block_w, block_h
+
+
 @app.post('/annotate')
 @app.post('/pdf/annotate')
 def annotate(body: Annotated):
     try:
-        with pdf_lock, open_document(body) as src, pdf.open() as doc:
+        with pdf_lock, open_document(body, for_annotate=True) as src, pdf.open() as doc:
             clean_pages(src, doc)
             font = pdf.Font('cjk')
             red = (0.85, 0.04, 0.10)
             glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
             marks = ([Mark(page=1, text=body.header)] if body.header else []) + body.annotations
-            margin_rows = {}
+            margin_next_y: dict[int, float] = {}
             for i, mark in enumerate(marks):
                 p = doc[mark.page-1]
-                lines = glyphs.get(mark.text[0], [])
-                text = mark.text[1:] if lines else mark.text
-                x, y = 12, 24
+                cleaned_text = re.sub(r'[\r\n\t]+', ' ', mark.text).strip()
+                if not cleaned_text:
+                    continue
+                lines = glyphs.get(cleaned_text[0], [])
+                text = cleaned_text[1:] if lines else cleaned_text
+                is_header = bool(body.header and i == 0)
+                margin = min(8.0, p.rect.width / 12.0, p.rect.height / 12.0)
+                avail_w = max(1.0, p.rect.width - 2 * margin)
+                avail_h = max(1.0, p.rect.height - 2 * margin)
+                preferred_max_w = avail_w if is_header else min(avail_w, max(180.0, p.rect.width * 0.44))
+                size, wrapped, block_w, block_h = _layout_annotation(
+                    font,
+                    text,
+                    bool(lines),
+                    avail_w,
+                    avail_h,
+                    preferred_max_w,
+                )
+                font_height = font.ascender - font.descender
+                line_step = size * (font_height + 0.25)
+                is_multiline = len(wrapped) > 1
+                pad_x = 4.0 if is_multiline else 0.0
+                pad_y = 2.5 if is_multiline else 0.0
+                if is_multiline and (block_w + 2 * pad_x > avail_w or block_h + 2 * pad_y > avail_h):
+                    pad_x, pad_y = 0.0, 0.0
+
+                x, y = 12.0, 24.0
                 if mark.anchorY is not None:
-                    x, y = p.rect.width - 8, mark.anchorY * p.rect.height / 1000
-                elif not (body.header and i == 0):
-                    row = margin_rows.get(mark.page, 0)
-                    x, y = p.rect.width - 8, 42 + row * 18
-                    margin_rows[mark.page] = row + 1
+                    x, y = p.rect.width - margin - block_w - pad_x, mark.anchorY * p.rect.height / 1000
+                elif not is_header:
+                    next_y = margin_next_y.get(mark.page, 42.0)
+                    x, y = p.rect.width - margin - block_w - pad_x, next_y
+                    margin_next_y[mark.page] = next_y + max(18.0, block_h + 2 * pad_y + 6.0)
                 if mark.bbox is not None:
                     x1, y1, x2, y2 = mark.bbox
                     if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
                         raise ValueError('invalid bbox')
                     x, y = x2*p.rect.width/1000, y1*p.rect.height/1000
-                margin = min(8, p.rect.width/12, p.rect.height/12)
-                symbol_space = 13 if lines else 0
-                unit_width = font.text_length(text, fontsize=1) + symbol_space/12
-                font_height = font.ascender - font.descender
-                size = min(12, (p.rect.width-2*margin)/max(1,unit_width), (p.rect.height-2*margin)/font_height)
-                x = max(margin, min(x, p.rect.width-margin-unit_width*size))
-                y = max(margin+font.ascender*size, min(y, p.rect.height-margin+font.descender*size))
+
+                min_x = margin + pad_x
+                max_x = max(min_x, p.rect.width - margin - pad_x - block_w)
+                x = max(min_x, min(x, max_x))
+
+                tail_height = max(0, len(wrapped) - 1) * line_step - font.descender * size
+                min_y = margin + pad_y + font.ascender * size
+                max_y = max(min_y, p.rect.height - margin - pad_y - tail_height)
+                y = max(min_y, min(y, max_y))
+
+                if is_multiline:
+                    box_rect = pdf.Rect(
+                        max(margin, x - pad_x),
+                        max(margin, y - font.ascender * size - pad_y),
+                        min(p.rect.width - margin, x + block_w + pad_x),
+                        min(p.rect.height - margin, y + tail_height + pad_y),
+                    )
+                    p.draw_rect(
+                        box_rect,
+                        color=(0.94, 0.72, 0.72),
+                        fill=(1.0, 0.97, 0.97),
+                        fill_opacity=0.86,
+                        stroke_opacity=0.75,
+                        width=0.6,
+                        overlay=True,
+                    )
+
+                symbol_space = 13.0 if lines else 0.0
                 for a,b,c,d in lines:
                     p.draw_line((x+a*size/12,y+b*size/12),(x+c*size/12,y+d*size/12),color=red,width=size/9,overlay=True)
-                if text:
+                if wrapped:
                     writer = pdf.TextWriter(p.rect)
-                    writer.append((x+symbol_space*size/12,y), text, font=font, fontsize=size)
+                    for line_idx, line_text in enumerate(wrapped):
+                        lx = x + (symbol_space * size / 12.0 if line_idx == 0 else 0.0)
+                        ly = y + line_idx * line_step
+                        writer.append((lx, ly), line_text, font=font, fontsize=size)
                     writer.write_text(p, color=red, overlay=True)
             doc.subset_fonts()
             return encode_pdf(doc)
@@ -536,21 +764,23 @@ def enhance(body: Enhancement):
         with Image.open(BytesIO(decode(body.data))) as src:
             if src.width * src.height > Image.MAX_IMAGE_PIXELS:
                 raise DocumentError('image resolution exceeds 65MP limit')
-            src.seek(0)
-            img = ImageOps.exif_transpose(src).convert('RGB')
-            if body.mode == 'remove_red':
-                # Preserve dark handwriting; neutralize only strongly red pixels.
-                r, g, b = img.split()
-                from PIL import ImageChops
-                high = ImageChops.subtract(r, ImageChops.lighter(g,b)).point(lambda x: 255 if x >= 50 else 0)
-                img.paste('white', mask=high)
-            elif body.mode == 'high_contrast':
-                img = ImageOps.autocontrast(ImageOps.grayscale(img), cutoff=1)
-            else:
-                img = ImageOps.grayscale(img)
-            out = BytesIO()
-            img.save(out, format='JPEG', quality=94)
-            return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
+            img = _prepare_rgb_image(src)
+            try:
+                if body.mode == 'remove_red':
+                    # Preserve dark handwriting; neutralize only strongly red pixels.
+                    r, g, b = img.split()
+                    from PIL import ImageChops
+                    high = ImageChops.subtract(r, ImageChops.lighter(g,b)).point(lambda x: 255 if x >= 50 else 0)
+                    img.paste('white', mask=high)
+                elif body.mode == 'high_contrast':
+                    img = ImageOps.autocontrast(ImageOps.grayscale(img), cutoff=1)
+                else:
+                    img = ImageOps.grayscale(img)
+                out = BytesIO()
+                img.save(out, format='JPEG', quality=94)
+                return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
+            finally:
+                img.close()
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:

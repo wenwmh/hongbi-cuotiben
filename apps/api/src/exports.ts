@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isUnlocatedMissedResult } from '@hongbi/pi-grader';
-import { csv, naturalQuestionCompare, PDF_BYTES, sanitizeSvg, zip } from '@hongbi/grading-core';
+import {
+  csv,
+  naturalQuestionCompare,
+  PDF_BYTES,
+  sanitizeSvg,
+  zip,
+  type ZipEntryValue,
+} from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
 import { byOrder } from '@hongbi/worker';
 import { normalizeQuestionNo } from '@hongbi/schema';
@@ -35,10 +42,33 @@ const ERROR_TAG_LABEL: Record<ErrorTag, string> = {
   other: '其他问题',
 };
 
+const CJK_MISSING_SYMBOL_MAP: Record<string, string> = {
+  'ℝ': 'R',
+  'ℤ': 'Z',
+  'ℕ': 'N',
+  'ℚ': 'Q',
+  'ℂ': 'C',
+  '⟹': '=>',
+  '⟺': '<=>',
+  '⟸': '<=',
+  '∉': '不属于',
+};
+
+const CJK_MISSING_SYMBOL_RE = new RegExp(Object.keys(CJK_MISSING_SYMBOL_MAP).join('|'), 'g');
+const SMP_EMOJI_RE = /[\u{1F000}-\u{1FFFF}\uFE0E\uFE0F\u200D\u20E3]/gu;
+
+function sanitizeAnnotationSegment(raw: string): string {
+  return toWellFormedString(raw)
+    .replace(CJK_MISSING_SYMBOL_RE, (ch) => CJK_MISSING_SYMBOL_MAP[ch] ?? ch)
+    .replace(SMP_EMOJI_RE, '')
+    .replace(/[\r\n\t\s]+/g, ' ')
+    .trim();
+}
+
 function firstSentence(text: string): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
+  const cleaned = sanitizeAnnotationSegment(text);
   if (!cleaned) return '';
-  const seg = cleaned.split(/[。！？\n;；]/).find((s) => s.trim().length > 0);
+  const seg = cleaned.split(/[。！？;；]/).find((s) => s.trim().length > 0);
   return (seg ?? cleaned).trim();
 }
 
@@ -57,7 +87,8 @@ function truncateCodePoints(text: string, maxChars: number, ellipsis = false): s
 }
 
 function formatAnnotationText(r: QuestionResult, mode: ExportPdfMode): string {
-  const head = `${VERDICT_SYMBOL[r.verdict]} ${r.questionNo}：${r.score ?? '待核'}/${r.maxScore}`;
+  const qNo = sanitizeAnnotationSegment(r.questionNo) || r.questionNo.trim();
+  const head = `${VERDICT_SYMBOL[r.verdict]} ${qNo}：${r.score ?? '待核'}/${r.maxScore}`;
   if (mode === 'compact' || r.verdict === 'correct') {
     return truncateCodePoints(head, 150);
   }
@@ -67,8 +98,9 @@ function formatAnnotationText(r: QuestionResult, mode: ExportPdfMode): string {
   let reason = '';
   if (lostSteps.length > 0) {
     const firstLost = lostSteps[0];
+    const step = sanitizeAnnotationSegment(firstLost.step);
     const note = firstSentence(firstLost.note);
-    reason = note ? `${firstLost.step}（${note}）` : `${firstLost.step}（${firstLost.score}/${firstLost.maxScore}）`;
+    reason = note ? `${step}（${note}）` : `${step}（${firstLost.score}/${firstLost.maxScore}）`;
   } else {
     reason = firstSentence(r.comment);
   }
@@ -114,7 +146,12 @@ export async function exportPdf(workflow: Workflow, id: string, mode: ExportPdfM
     annotatedBytes = 0;
   for (const file of sub.sourceFiles) {
     const input = await storage.get(file.key),
-      pages = sub.sourceFiles.length === 1 ? sub.pageCount : await py.pageCount(input, file.mime);
+      pages =
+        sub.sourceFiles.length === 1
+          ? sub.pageCount
+          : file.mime !== 'application/pdf'
+            ? 1
+            : await py.pageCount(input, file.mime);
     const marks = results
       .filter((r) => !isUnlocatedMissedResult(r) && r.page > offset && r.page <= offset + pages)
       .map((r) => ({
@@ -194,7 +231,7 @@ export function sanitizeZipEntrySegment(raw: string, fallback: string): string {
   return truncateCodePoints(cleaned, 60);
 }
 
-function allocateZipKey(entries: Record<string, Buffer>, base: string, ext: string): string {
+function allocateZipKey(entries: Record<string, unknown>, base: string, ext: string): string {
   const candidate = `${base}${ext}`;
   if (!(candidate in entries)) return candidate;
   let seq = 2;
@@ -301,16 +338,40 @@ export async function exportBatch(
   const entries: Record<string, Buffer> = { 'grades.csv': Buffer.from(summary, 'utf8') };
   const doneSubs = subs.filter((s: Submission) => s.status === 'done');
   const padWidth = Math.max(2, String(doneSubs.length).length);
-  let size = entries['grades.csv'].length;
+  const EXPORT_BATCH_CONCURRENCY = 2;
+  const pdfs: Array<Buffer | undefined> = new Array(doneSubs.length);
+  let nextIndex = 0;
+  let totalSize = entries['grades.csv'].length;
+  let failed: unknown = null;
+
+  const runWorker = async () => {
+    while (!failed) {
+      const i = nextIndex++;
+      if (i >= doneSubs.length) break;
+      try {
+        const pdf = await exportPdf(workflow, doneSubs[i].id, mode);
+        if (failed) break;
+        totalSize += pdf.length;
+        requireState(totalSize < 128_000_000, '批量导出超出大小限制，请分卷下载');
+        pdfs[i] = pdf;
+      } catch (err) {
+        if (!failed) failed = err;
+        break;
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(EXPORT_BATCH_CONCURRENCY, doneSubs.length) }, () => runWorker()),
+  );
+  if (failed) throw failed;
+
   for (let i = 0; i < doneSubs.length; i++) {
     const s = doneSubs[i];
-    const pdf = await exportPdf(workflow, s.id, mode);
-    size += pdf.length;
-    requireState(size < 128_000_000, '批量导出超出大小限制，请分卷下载');
     const idx = String(i + 1).padStart(padWidth, '0');
     const safeName = sanitizeZipEntrySegment(s.label, s.id);
     const filename = allocateZipKey(entries, `${idx}_${safeName}`, '.pdf');
-    entries[filename] = pdf;
+    entries[filename] = pdfs[i]!;
   }
   return zip(entries);
 }
@@ -1044,14 +1105,15 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     '',
   ];
 
-  const entries: Record<string, Buffer> = {
+  const entries: Record<string, ZipEntryValue> = {
     '00_全班错题汇总说明.txt': Buffer.from(summaryLines.join('\r\n'), 'utf8'),
   };
-  let totalBytes = entries['00_全班错题汇总说明.txt'].length;
+  let totalBytes = Buffer.byteLength(summaryLines.join('\r\n'), 'utf8');
   for (const [figPath, figBuf] of Object.entries(figureEntries)) {
     totalBytes += figBuf.length;
     requireState(totalBytes < 128_000_000, '错题巩固卷批量导出超出大小限制，请分批下载');
-    entries[figPath] = figBuf;
+    // Already-compressed raster figures stay stored (level 0); SVG text compresses at level 6.
+    entries[figPath] = figPath.endsWith('.svg') ? figBuf : [figBuf, { level: 0 }];
   }
   const padWidth = Math.max(2, String(studentBundles.length).length);
 
@@ -1072,5 +1134,5 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     entries[`${mdBase}.md`] = mdBuf;
   }
 
-  return zip(entries);
+  return zip(entries, { level: 6 });
 }
