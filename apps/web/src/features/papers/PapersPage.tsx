@@ -24,6 +24,7 @@ import {
 import { extractClipboardImageFiles, mergeReorderedItems, prepareUploadPayloads } from '@/lib/files';
 import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
+import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
@@ -383,8 +384,14 @@ export function PapersPage() {
                             className="mt-3 rounded-lg border border-[var(--verdict-info-border)]/70 bg-[var(--verdict-info-tint)]/35 px-3 py-2"
                           />
                         )}
-                        {p.error && (
-                          <p className="mt-2 line-clamp-2 text-xs text-[var(--verdict-wrong)]">{p.error}</p>
+                        {(p.status === 'failed' || p.error) && (
+                          <div className="relative z-10 mt-2.5" onClick={(e) => e.stopPropagation()}>
+                            <ErrorDiagnosticPanel
+                              error={p.error}
+                              submissionLabel={p.title}
+                              variant="inline"
+                            />
+                          </div>
                         )}
                       </div>
 

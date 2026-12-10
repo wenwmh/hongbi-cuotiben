@@ -1669,13 +1669,19 @@ export function BatchDetailPage() {
                   )}
               </div>
             </div>
-            <p className="text-[11px] text-[var(--ink-secondary)]">
-              {batch.draftStandard?.status === 'failed' && batch.draftStandard.error
-                ? `定锚失败：${batch.draftStandard.error}`
-                : batch.draftStandard?.status === 'ready'
+            {batch.draftStandard?.status === 'failed' && batch.draftStandard.error ? (
+              <ErrorDiagnosticPanel
+                error={batch.draftStandard.error}
+                submissionLabel={`${batch.title} · 共享标准`}
+                variant="inline"
+              />
+            ) : (
+              <p className="text-[11px] text-[var(--ink-secondary)]">
+                {batch.draftStandard?.status === 'ready'
                   ? '全班后续答卷与单题重批均将复用这份共享答案与采分点；你可随时微调或一键固化进试卷库。'
                   : '上传首份答卷时将自动忽略学生笔迹独立求解建立共享标准，避免不同学生答卷尺度漂移。'}
-            </p>
+              </p>
+            )}
           </Card>
         )}
 

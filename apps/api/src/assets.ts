@@ -51,10 +51,19 @@ export async function streamEvents(
   let closed = false,
     ready = false,
     chain = Promise.resolve();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let unsub: (() => void) | undefined;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    unsub?.();
+  };
   const pending: ProgressEvent[] = [];
   const send = (event: string, v: unknown) => {
     if (closed || res.writableEnded) return;
     if (res.writableLength > 256_000) {
+      close();
       res.end();
       return;
     }
@@ -69,19 +78,14 @@ export async function streamEvents(
         }
       })
       .catch(() => {
+        close();
         res.end();
       });
   };
-  const unsub = await events.subscribe(key, (e) => {
+  unsub = await events.subscribe(key, (e) => {
     if (ready) verifyAndSend('progress', e);
     else if (pending.length < 200) pending.push(e);
   });
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const close = () => {
-    closed = true;
-    clearInterval(timer);
-    unsub();
-  };
   res.once('close', close);
   try {
     const state = await snapshot();

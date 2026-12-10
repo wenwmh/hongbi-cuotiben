@@ -6,8 +6,12 @@ import { useToast } from '@/app/providers';
 
 async function copyTextToClipboard(text: string): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fallback to execCommand below when Clipboard API rejects
+    }
   }
   if (typeof document !== 'undefined') {
     const textarea = document.createElement('textarea');
@@ -26,6 +30,7 @@ async function copyTextToClipboard(text: string): Promise<void> {
 
 export interface ErrorDiagnosticPanelProps {
   error: string | null | undefined;
+  title?: string;
   submissionLabel?: string;
   variant?: 'inline' | 'card';
   defaultExpanded?: boolean;
@@ -34,6 +39,7 @@ export interface ErrorDiagnosticPanelProps {
 
 export function ErrorDiagnosticPanel({
   error,
+  title = '本卷批改未能完成',
   submissionLabel,
   variant = 'inline',
   defaultExpanded = variant === 'card',
@@ -87,7 +93,7 @@ export function ErrorDiagnosticPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className={`flex items-center gap-2 text-sm font-semibold ${toneHeading}`}>
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>本卷批改未能完成</span>
+            <span>{title}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone={diagnostic.tone}>{diagnostic.label}</Badge>
