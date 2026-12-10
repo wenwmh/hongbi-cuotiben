@@ -112,7 +112,7 @@ function normalizeResultPages(
   return { page: unique[0], pages: unique, anchorY: null };
 }
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
-import { exportBatch, exportPdf } from './exports.js';
+import { exportBatch, exportBatchMistakeWorksheets, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, events, storage } = workflow.deps;
@@ -548,6 +548,12 @@ export function gradingRoutes(ctx: Context) {
   });
   app.get(prefix + '/batches/:id/stats', { schema: { params: one } }, async (req) => {
     const b = await readBatch(await teacher(req), req.params.id);
+    const paperQuestions = b.paperId ? await db.list('paperQuestions', { paperId: b.paperId }) : [];
+    const paperQuestionById = new Map(paperQuestions.map((q) => [q.id, q]));
+    const paperQuestionByNo = new Map(paperQuestions.map((q) => [normalizeQuestionNo(q.no), q]));
+    const draftQuestionByNo = new Map(
+      (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
+    );
     type BatchStatRow = {
       questionNo: string;
       paperQuestionId: string | null;
@@ -556,6 +562,8 @@ export function gradingRoutes(ctx: Context) {
       sum: number;
       maxSum: number;
       wrong: number;
+      wrongCount: number;
+      firstWrongExcerpt: string;
       errorTagCounts: Partial<Record<ErrorTag, number>>;
       stepBuckets: Map<string, { step: string; scoreSum: number; maxScoreSum: number; count: number }>;
       overriddenCount: number;
@@ -573,6 +581,11 @@ export function gradingRoutes(ctx: Context) {
         updatedAt: string;
         studentAnswerLatex: string;
         comment: string;
+        page: number;
+        anchorY: number | null;
+        errorTag: ErrorTag | null;
+        studentSteps: QuestionResult['studentSteps'];
+        stepScores: QuestionResult['stepScores'];
       }>;
     };
     const rows = new Map<string, BatchStatRow>();
@@ -587,6 +600,8 @@ export function gradingRoutes(ctx: Context) {
           sum: 0,
           maxSum: 0,
           wrong: 0,
+          wrongCount: 0,
+          firstWrongExcerpt: '',
           errorTagCounts: {},
           stepBuckets: new Map(),
           overriddenCount: 0,
@@ -596,6 +611,9 @@ export function gradingRoutes(ctx: Context) {
         };
         v.count++;
         v.maxSum += r.maxScore;
+        if (!v.firstWrongExcerpt && r.wrongExcerptLatex?.trim()) {
+          v.firstWrongExcerpt = r.wrongExcerptLatex.trim();
+        }
         if (r.teacherOverridden) {
           if (r.status === 'ok' && r.score !== null) {
             v.overriddenCount++;
@@ -629,6 +647,7 @@ export function gradingRoutes(ctx: Context) {
           v.errorTagCounts[r.errorTag] = (v.errorTagCounts[r.errorTag] ?? 0) + 1;
         }
         v.wrong += Number(['wrong', 'partial', 'blank'].includes(r.verdict));
+        v.wrongCount += Number(r.verdict !== 'correct');
         v.samples.push({
           resultId: r.id,
           submissionId: s.id,
@@ -641,41 +660,57 @@ export function gradingRoutes(ctx: Context) {
           updatedAt: r.updatedAt,
           studentAnswerLatex: r.studentAnswerLatex,
           comment: r.comment,
+          page: r.page,
+          anchorY: r.anchorY,
+          errorTag: r.errorTag,
+          studentSteps: r.studentSteps,
+          stepScores: r.stepScores,
         });
         rows.set(key, v);
       }
     return [...rows.values()]
       .sort((a, b) => naturalQuestionCompare(a.questionNo, b.questionNo))
-      .map((v) => ({
-        questionNo: v.questionNo,
-        paperQuestionId: v.paperQuestionId,
-        count: v.count,
-        averageScore: v.scored ? v.sum / v.scored : null,
-        maxScore: v.count ? v.maxSum / v.count : null,
-        errorRate: v.wrong / v.count,
-        errorTagCounts: v.errorTagCounts,
-        overriddenCount: v.overriddenCount,
-        overriddenTargetCount: v.overriddenTargetCount,
-        calibratableCount: v.calibratableCount,
-        stepStats: [...v.stepBuckets.values()].map((st) => ({
-          step: st.step,
-          avgScore: Number((st.scoreSum / st.count).toFixed(2)),
-          maxScore: Number((st.maxScoreSum / st.count).toFixed(2)),
-          lossRate:
-            st.maxScoreSum > 0
-              ? Number(Math.max(0, Math.min(1, 1 - st.scoreSum / st.maxScoreSum)).toFixed(3))
-              : 0,
-          count: st.count,
-        })),
-        samples: v.samples
-          .sort((a, b) => {
-            const aAnchor = a.teacherOverridden && a.status === 'ok' && a.score !== null ? 0 : 1;
-            const bAnchor = b.teacherOverridden && b.status === 'ok' && b.score !== null ? 0 : 1;
-            if (aAnchor !== bAnchor) return aAnchor - bAnchor;
-            return b.updatedAt.localeCompare(a.updatedAt) || a.resultId.localeCompare(b.resultId);
-          })
-          .slice(0, 50),
-      }));
+      .map((v) => {
+        const normNo = normalizeQuestionNo(v.questionNo);
+        const pq = (v.paperQuestionId ? paperQuestionById.get(v.paperQuestionId) : undefined) ?? paperQuestionByNo.get(normNo) ?? null;
+        const dq = draftQuestionByNo.get(normNo) ?? null;
+        const stemLatex = pq?.stemLatex?.trim() || v.firstWrongExcerpt || dq?.stemLatex?.trim() || '';
+        const referenceAnswerLatex = pq?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
+        return {
+          questionNo: v.questionNo,
+          paperQuestionId: v.paperQuestionId,
+          count: v.count,
+          wrongCount: v.wrongCount,
+          averageScore: v.scored ? v.sum / v.scored : null,
+          maxScore: v.count ? v.maxSum / v.count : null,
+          errorRate: v.wrong / v.count,
+          errorTagCounts: v.errorTagCounts,
+          overriddenCount: v.overriddenCount,
+          overriddenTargetCount: v.overriddenTargetCount,
+          calibratableCount: v.calibratableCount,
+          stemLatex,
+          referenceAnswerLatex,
+          figureSvg: pq?.figureSvg ?? null,
+          stepStats: [...v.stepBuckets.values()].map((st) => ({
+            step: st.step,
+            avgScore: Number((st.scoreSum / st.count).toFixed(2)),
+            maxScore: Number((st.maxScoreSum / st.count).toFixed(2)),
+            lossRate:
+              st.maxScoreSum > 0
+                ? Number(Math.max(0, Math.min(1, 1 - st.scoreSum / st.maxScoreSum)).toFixed(3))
+                : 0,
+            count: st.count,
+          })),
+          samples: v.samples
+            .sort((a, b) => {
+              const aAnchor = a.teacherOverridden && a.status === 'ok' && a.score !== null ? 0 : 1;
+              const bAnchor = b.teacherOverridden && b.status === 'ok' && b.score !== null ? 0 : 1;
+              if (aAnchor !== bAnchor) return aAnchor - bAnchor;
+              return b.updatedAt.localeCompare(a.updatedAt) || a.resultId.localeCompare(b.resultId);
+            })
+            .slice(0, 50),
+        };
+      });
   });
   app.post(prefix + '/batches/:id/solve-anchor', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
@@ -1067,17 +1102,69 @@ export function gradingRoutes(ctx: Context) {
         .send(await exportBatch(workflow, b, f, req.query.mode));
     },
   );
+  app.get(prefix + '/batches/:id/export-mistakes.zip', { schema: { params: one } }, async (req, reply) => {
+    const a = await teacher(req);
+    const b = await readBatch(a, req.params.id);
+    limitUpload(a.id);
+    const archive = await exportBatchMistakeWorksheets(workflow, b);
+    return reply
+      .header('Content-Disposition', 'attachment; filename="mistake-worksheets.zip"')
+      .type('application/zip')
+      .send(archive);
+  });
   app.get(prefix + '/submissions/:id', { schema: { params: one } }, async (req) => {
-    const { sub, b } = await readSub(await teacher(req), req.params.id),
-      qs = new Map(
-        (b.paperId ? await db.list('paperQuestions', { paperId: b.paperId }) : []).map((q) => [q.id, q]),
-      );
+    const { sub, b } = await readSub(await teacher(req), req.params.id);
+    const qs = new Map(
+      (b.paperId ? await db.list('paperQuestions', { paperId: b.paperId }) : []).map((q) => [q.id, q]),
+    );
+    const draftByNo = new Map(
+      (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
+    );
+    const ownerMistakes = await db.list('mistakes', { ownerId: b.ownerId });
+    const mistakeIdByResultId = new Map<string, string>();
+    for (const m of ownerMistakes) {
+      if (m.questionResultId && !mistakeIdByResultId.has(m.questionResultId)) {
+        mistakeIdByResultId.set(m.questionResultId, m.id);
+      }
+    }
     return {
       ...sub,
-      results: (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder).map((r) => ({
-        ...r,
-        paperQuestion: r.paperQuestionId ? (qs.get(r.paperQuestionId) ?? null) : null,
-      })),
+      results: (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder).map((r) => {
+        const paperQuestion = r.paperQuestionId ? (qs.get(r.paperQuestionId) ?? null) : null;
+        const matchedDraft =
+          !paperQuestion && draftByNo.size > 0
+            ? (draftByNo.get(normalizeQuestionNo(r.questionNo)) ?? null)
+            : null;
+        const draftQuestion = matchedDraft
+          ? {
+              no: matchedDraft.no,
+              maxScore: matchedDraft.maxScore,
+              stemLatex: matchedDraft.stemLatex,
+              answerLatex: matchedDraft.answerLatex,
+              analysisLatex: matchedDraft.analysisLatex,
+              keySteps:
+                matchedDraft.rubric.length > 0
+                  ? matchedDraft.rubric.map((rb) =>
+                      rb.rule.trim()
+                        ? `${rb.step}（${rb.points} 分 · ${rb.rule.trim()}）`
+                        : `${rb.step}（${rb.points} 分）`,
+                    )
+                  : matchedDraft.analysisLatex.trim()
+                    ? matchedDraft.analysisLatex
+                        .split(/\r?\n+/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                    : [],
+              rubric: matchedDraft.rubric,
+            }
+          : null;
+        return {
+          ...r,
+          paperQuestion,
+          draftQuestion,
+          mistakeId: mistakeIdByResultId.get(r.id) ?? null,
+        };
+      }),
     };
   });
   app.post(prefix + '/submissions/:id/run', { schema: { params: one } }, async (req) => {
