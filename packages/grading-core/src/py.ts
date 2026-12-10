@@ -48,8 +48,53 @@ export class PyToolsClient {
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw Object.assign(new Error('py-tools ' + path + ' HTTP ' + res.status), { status: res.status });
+      let detail = '';
+      const errReader = res.body?.getReader();
+      if (errReader) {
+        const errChunks: Uint8Array[] = [];
+        let errSize = 0;
+        let overflow = false;
+        try {
+          for (;;) {
+            const { value, done } = await errReader.read();
+            if (done) break;
+            errSize += value.length;
+            if (errSize > 1024) {
+              overflow = true;
+              break;
+            }
+            errChunks.push(value);
+          }
+          if (!overflow && errSize > 0) {
+            const parsed: unknown = JSON.parse(Buffer.concat(errChunks, errSize).toString('utf8'));
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              'detail' in parsed &&
+              typeof (parsed as { detail?: unknown }).detail === 'string'
+            ) {
+              const trimmed = (parsed as { detail: string }).detail.trim();
+              const hasControl = [...trimmed].some((ch) => {
+                const code = ch.charCodeAt(0);
+                return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+              });
+              if (trimmed.length >= 1 && trimmed.length <= 200 && !hasControl) {
+                detail = trimmed;
+              }
+            }
+          }
+        } catch {
+          // Ignore unreadable or non-JSON error responses
+        } finally {
+          await errReader.cancel().catch(() => {});
+        }
+      } else {
+        await res.body?.cancel().catch(() => {});
+      }
+      const message = detail
+        ? `py-tools ${path} HTTP ${res.status}: ${detail}`
+        : `py-tools ${path} HTTP ${res.status}`;
+      throw Object.assign(new Error(message), { status: res.status });
     }
     const limit =
       path === '/pdf/render' || path === '/pdf/annotate' || path === '/pdf/merge'

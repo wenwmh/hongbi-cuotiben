@@ -1,0 +1,228 @@
+import base64
+from io import BytesIO
+import struct
+
+from fastapi.testclient import TestClient
+from PIL import Image
+import pymupdf as pdf
+
+import app as app_module
+from app import MAX_BITMAP_LONG_EDGE, app
+
+client = TestClient(app)
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode('ascii')
+
+
+def _build_mpo(
+    primary: Image.Image,
+    secondary: Image.Image,
+    *,
+    exif_orientation: int | None = None,
+) -> bytes:
+    """Construct a spec-compliant CIPA DC-007 MPO binary (APP2 MPF + 2 JPEG frames)."""
+    p_buf = BytesIO()
+    save_kwargs: dict[str, object] = {'format': 'JPEG', 'quality': 92}
+    if exif_orientation is not None:
+        exif = Image.Exif()
+        exif[0x0112] = exif_orientation
+        save_kwargs['exif'] = exif.tobytes()
+    primary.save(p_buf, **save_kwargs)
+    primary_jpg = p_buf.getvalue()
+    assert primary_jpg[:2] == b'\xff\xd8'
+
+    s_buf = BytesIO()
+    secondary.save(s_buf, format='JPEG', quality=80)
+    secondary_jpg = s_buf.getvalue()
+
+    # APP2 segment = 2 (0xFFE2) + 2 (len=88) + 4 ('MPF\0') + 82 (TIFF + IFD + 2 MP entries) = 90 bytes.
+    # TIFF header starts at byte offset 10 (SOI 2 + APP2 marker 2 + APP2 length 2 + 'MPF\0' 4).
+    app2_total_len = 90
+    primary_total_size = len(primary_jpg) + app2_total_len
+    secondary_rel_offset = primary_total_size - 10
+    ifd_entry_table_offset = 8 + 2 + 3 * 12 + 4
+
+    mp_entries = (
+        struct.pack('>IIIHH', 0x00030000, primary_total_size, 0, 0, 0)
+        + struct.pack('>IIIHH', 0x00000000, len(secondary_jpg), secondary_rel_offset, 0, 0)
+    )
+    tiff_body = (
+        b'MM'
+        + struct.pack('>HI', 42, 8)
+        + struct.pack('>H', 3)
+        + struct.pack('>HHI4s', 0xB000, 7, 4, b'0100')
+        + struct.pack('>HHII', 0xB001, 4, 1, 2)
+        + struct.pack('>HHII', 0xB002, 7, len(mp_entries), ifd_entry_table_offset)
+        + struct.pack('>I', 0)
+        + mp_entries
+    )
+    mpf_payload = b'MPF\x00' + tiff_body
+    app2 = b'\xff\xe2' + struct.pack('>H', len(mpf_payload) + 2) + mpf_payload
+    assert len(app2) == app2_total_len
+    return primary_jpg[:2] + app2 + primary_jpg[2:] + secondary_jpg
+
+
+def test_real_mpo_accepted_as_jpeg_across_all_image_routes_and_rejected_for_wrong_mime():
+    primary = Image.new('RGB', (200, 120), (235, 25, 25))
+    secondary = Image.new('RGB', (64, 48), (20, 40, 220))
+    mpo_bytes = _build_mpo(primary, secondary)
+
+    # Confirm Pillow genuinely identifies this fixture as MPO (reproducing phone HDR/Gainmap uploads).
+    with Image.open(BytesIO(mpo_bytes)) as opened:
+        assert opened.format == 'MPO'
+        assert opened.n_frames == 2
+
+    payload = {'data': _b64(mpo_bytes), 'mime': 'image/jpeg'}
+
+    info_res = client.post('/pdf/info', json=payload)
+    assert info_res.status_code == 200, info_res.text
+    assert info_res.json()['page_count'] == 1
+
+    render_res = client.post('/pdf/render', json=payload)
+    assert render_res.status_code == 200, render_res.text
+    rendered = render_res.json()
+    assert rendered['page_count'] == 1
+    page = rendered['pages'][0]
+    assert page['width'] == 200 and page['height'] == 120
+    with Image.open(BytesIO(base64.b64decode(page['full']))) as full_img:
+        assert full_img.format == 'JPEG'
+        assert full_img.size == (200, 120)
+    with Image.open(BytesIO(base64.b64decode(page['preview']))) as prev_img:
+        assert prev_img.format == 'JPEG'
+        assert prev_img.size == (200, 120)
+
+    annot_res = client.post(
+        '/pdf/annotate',
+        json={**payload, 'annotations': [{'page': 1, 'text': '✓ 10/10'}]},
+    )
+    assert annot_res.status_code == 200, annot_res.text
+    with pdf.open(stream=base64.b64decode(annot_res.json()['pdf']), filetype='pdf') as doc:
+        assert len(doc) == 1
+        assert '10/10' in doc[0].get_text()
+
+    enhance_res = client.post('/image/enhance', json={'data': _b64(mpo_bytes), 'mode': 'remove_red'})
+    assert enhance_res.status_code == 200, enhance_res.text
+    enhanced = enhance_res.json()
+    assert enhanced['width'] == 200 and enhanced['height'] == 120
+    with Image.open(BytesIO(base64.b64decode(enhanced['data']))) as out_img:
+        assert out_img.format == 'JPEG'
+        assert all(c > 235 for c in out_img.getpixel((100, 60)))
+
+    wrong_mime_res = client.post('/pdf/render', json={'data': _b64(mpo_bytes), 'mime': 'image/png'})
+    assert wrong_mime_res.status_code == 422
+    assert 'mismatched' in wrong_mime_res.json()['detail'].lower()
+
+
+def test_high_res_portrait_phone_photo_renders_and_annotates_within_bounds():
+    # Simulate a 3213x5712 (18.3MP) WeChat original portrait phone photo (as MPO).
+    primary = Image.new('RGB', (3213, 5712), (245, 245, 245))
+    secondary = Image.new('RGB', (160, 284), (128, 128, 128))
+    mpo_bytes = _build_mpo(primary, secondary)
+
+    with Image.open(BytesIO(mpo_bytes)) as opened:
+        assert opened.format == 'MPO'
+        assert opened.size == (3213, 5712)
+
+    payload = {'data': _b64(mpo_bytes), 'mime': 'image/jpeg'}
+
+    render_res = client.post('/pdf/render', json=payload)
+    assert render_res.status_code == 200, render_res.text
+    page = render_res.json()['pages'][0]
+    assert max(page['width'], page['height']) == 2400
+    assert page['width'] < page['height']
+    assert page['height'] == 2400
+    assert abs(page['width'] / page['height'] - 3213 / 5712) < 0.01
+
+    with Image.open(BytesIO(base64.b64decode(page['full']))) as full_img:
+        assert full_img.size == (page['width'], page['height'])
+    with Image.open(BytesIO(base64.b64decode(page['preview']))) as prev_img:
+        assert max(prev_img.size) == 1600
+        assert prev_img.width < prev_img.height
+
+    annot_res = client.post(
+        '/pdf/annotate',
+        json={**payload, 'header': '总分 95/100', 'annotations': [{'page': 1, 'text': '✓ 正确'}]},
+    )
+    assert annot_res.status_code == 200, annot_res.text
+    with pdf.open(stream=base64.b64decode(annot_res.json()['pdf']), filetype='pdf') as doc:
+        assert len(doc) == 1
+        assert max(doc[0].rect.width, doc[0].rect.height) <= MAX_BITMAP_LONG_EDGE
+        assert doc[0].rect.width < doc[0].rect.height
+
+
+def test_max_image_pixels_supports_48mp_and_rejects_above_65mp(monkeypatch):
+    assert Image.MAX_IMAGE_PIXELS == 65_000_000
+
+    # Verify a 48MP (6000x8000) image is accepted under the 65MP ceiling.
+    buf_48mp = BytesIO()
+    Image.new('1', (6000, 8000), 1).save(buf_48mp, 'PNG')
+    ok_res = client.post('/pdf/info', json={'data': _b64(buf_48mp.getvalue()), 'mime': 'image/png'})
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()['page_count'] == 1
+
+    # Verify pixel-budget rejection (both explicit > MAX_IMAGE_PIXELS check and DecompressionBombError).
+    buf_small = BytesIO()
+    Image.new('RGB', (200, 200), 'white').save(buf_small, 'PNG')
+    small_b64 = _b64(buf_small.getvalue())
+
+    # 40_000 pixels > 30_000 (hits explicit guard without Pillow raising DecompressionBombError at 2x).
+    monkeypatch.setattr(app_module.Image, 'MAX_IMAGE_PIXELS', 30_000)
+    for route, body in (
+        ('/pdf/info', {'data': small_b64, 'mime': 'image/png'}),
+        ('/pdf/render', {'data': small_b64, 'mime': 'image/png'}),
+        ('/pdf/annotate', {'data': small_b64, 'mime': 'image/png', 'annotations': []}),
+        ('/image/enhance', {'data': small_b64, 'mode': 'grayscale'}),
+    ):
+        res = client.post(route, json=body)
+        assert res.status_code == 422, f'{route}: {res.text}'
+        assert res.json()['detail'] == 'image resolution exceeds 65MP limit'
+
+    # 40_000 pixels > 2 * 10_000 (triggers Pillow Image.DecompressionBombError inside Image.open).
+    monkeypatch.setattr(app_module.Image, 'MAX_IMAGE_PIXELS', 10_000)
+    for route, body in (
+        ('/pdf/info', {'data': small_b64, 'mime': 'image/png'}),
+        ('/pdf/render', {'data': small_b64, 'mime': 'image/png'}),
+        ('/pdf/annotate', {'data': small_b64, 'mime': 'image/png', 'annotations': []}),
+        ('/image/enhance', {'data': small_b64, 'mode': 'grayscale'}),
+    ):
+        res = client.post(route, json=body)
+        assert res.status_code == 422, f'{route}: {res.text}'
+        assert res.json()['detail'] == 'image resolution exceeds 65MP limit'
+
+
+def test_mpo_primary_frame_with_exif_orientation_transposes_correctly():
+    # Landscape primary frame (320x160) with EXIF Orientation=6 (rotate 90 deg CW -> 160x320 portrait).
+    # Paint top half red and bottom half white so orientation and frame-0 selection are verifiable.
+    primary = Image.new('RGB', (320, 160), (255, 255, 255))
+    for x in range(320):
+        for y in range(80):
+            primary.putpixel((x, y), (235, 20, 20))
+    secondary = Image.new('RGB', (60, 40), (10, 200, 10))
+    mpo_bytes = _build_mpo(primary, secondary, exif_orientation=6)
+
+    with Image.open(BytesIO(mpo_bytes)) as opened:
+        assert opened.format == 'MPO'
+        assert opened.n_frames == 2
+
+    render_res = client.post('/pdf/render', json={'data': _b64(mpo_bytes), 'mime': 'image/jpeg'})
+    assert render_res.status_code == 200, render_res.text
+    page = render_res.json()['pages'][0]
+    assert (page['width'], page['height']) == (160, 320)
+
+    # After 90 deg CW rotation, original top half (red) moves to the right half (x >= 80).
+    with Image.open(BytesIO(base64.b64decode(page['full']))) as full_img:
+        assert full_img.size == (160, 320)
+        right_pixel = full_img.getpixel((130, 160))
+        left_pixel = full_img.getpixel((30, 160))
+        assert right_pixel[0] > 200 and right_pixel[1] < 60
+        assert all(c > 230 for c in left_pixel)
+
+    enhance_res = client.post('/image/enhance', json={'data': _b64(mpo_bytes), 'mode': 'remove_red'})
+    assert enhance_res.status_code == 200, enhance_res.text
+    enhanced = enhance_res.json()
+    assert (enhanced['width'], enhanced['height']) == (160, 320)
+    with Image.open(BytesIO(base64.b64decode(enhanced['data']))) as out_img:
+        assert out_img.size == (160, 320)
+        assert all(c > 235 for c in out_img.getpixel((130, 160)))
