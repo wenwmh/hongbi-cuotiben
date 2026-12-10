@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 import pymupdf as pdf
 
 app = FastAPI(title='Hongbi lightweight tools')
-Image.MAX_IMAGE_PIXELS = 30_000_000
+Image.MAX_IMAGE_PIXELS = 65_000_000
 register_heif_opener()
 log = logging.getLogger(__name__)
 # PyMuPDF does not support concurrent use from multiple threads in one process.
@@ -285,25 +285,49 @@ def encode(data):
     return base64.b64encode(data).decode('ascii')
 
 
+ALLOWED_IMAGE_FORMATS = {
+    'image/png': {'PNG'},
+    'image/jpeg': {'JPEG', 'MPO'},
+    'image/webp': {'WEBP'},
+    'image/heic': {'HEIF'},
+}
+MAX_BITMAP_LONG_EDGE = 3600
+
+
+class DocumentError(ValueError):
+    pass
+
+
 def open_document(body, limit=DOCUMENT_BYTES):
     raw = decode(body.data)
-    if len(raw)>limit: raise ValueError('Source exceeds byte budget')
+    if len(raw) > limit:
+        raise DocumentError('source exceeds byte budget')
     if body.mime == 'application/pdf':
         if not raw.startswith(b'%PDF-'):
-            raise ValueError('not PDF')
+            raise DocumentError('invalid PDF header')
         doc = pdf.open(stream=raw, filetype='pdf')
         if doc.needs_pass or not 1 <= len(doc) <= 200:
             doc.close()
-            raise ValueError('encrypted PDF or invalid page count')
+            raise DocumentError('encrypted PDF or invalid page count')
         return doc
-    with Image.open(BytesIO(raw)) as src:
-        formats = {'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WEBP', 'image/heic': 'HEIF'}
-        if src.format != formats[body.mime] or src.width * src.height > Image.MAX_IMAGE_PIXELS:
-            raise ValueError('image too large')
-        img = ImageOps.exif_transpose(src).convert('RGB')
+    try:
+        with Image.open(BytesIO(raw)) as src:
+            if src.format not in ALLOWED_IMAGE_FORMATS[body.mime]:
+                raise DocumentError('mismatched or unsupported image format')
+            if src.width * src.height > Image.MAX_IMAGE_PIXELS:
+                raise DocumentError('image resolution exceeds 65MP limit')
+            src.seek(0)
+            img = ImageOps.exif_transpose(src).convert('RGB')
+    except Image.DecompressionBombError as e:
+        raise DocumentError('image resolution exceeds 65MP limit') from e
+    try:
+        if max(img.width, img.height) > MAX_BITMAP_LONG_EDGE:
+            img.thumbnail((MAX_BITMAP_LONG_EDGE, MAX_BITMAP_LONG_EDGE), Image.Resampling.LANCZOS)
         rgb = BytesIO()
         # 显式写入 72 DPI 使 PyMuPDF convert_to_pdf 保持 1 pt == 1 px，确保位图不缩放时保留 100% 原生像素
         img.save(rgb, 'PNG', dpi=(72, 72))
+    finally:
+        img.close()
     with pdf.open(stream=rgb.getvalue(), filetype='png') as src:
         return pdf.open(stream=src.convert_to_pdf(), filetype='pdf')
 
@@ -318,6 +342,10 @@ def document_info(body: Document):
     try:
         with pdf_lock, open_document(body) as doc:
             return {'page_count': len(doc)}
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Image.DecompressionBombError as e:
+        raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
         raise HTTPException(422, 'cannot open source') from e
 
@@ -348,6 +376,12 @@ def render(body: Document):
                                   matrix=list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
             output.write(b']}')
         return stream_file(output)
+    except DocumentError as e:
+        output.close()
+        raise HTTPException(422, str(e)) from e
+    except Image.DecompressionBombError as e:
+        output.close()
+        raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
         output.close()
         raise HTTPException(422, 'cannot render source') from e
@@ -460,6 +494,10 @@ def annotate(body: Annotated):
                     writer.write_text(p, color=red, overlay=True)
             doc.subset_fonts()
             return encode_pdf(doc)
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Image.DecompressionBombError as e:
+        raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
         raise HTTPException(422, 'cannot annotate source') from e
 
@@ -496,8 +534,9 @@ def enhance(body: Enhancement):
     try:
         with Image.open(BytesIO(decode(body.data))) as src:
             if src.width * src.height > Image.MAX_IMAGE_PIXELS:
-                raise ValueError('image too large')
-            img = src.convert('RGB')
+                raise DocumentError('image resolution exceeds 65MP limit')
+            src.seek(0)
+            img = ImageOps.exif_transpose(src).convert('RGB')
             if body.mode == 'remove_red':
                 # Preserve dark handwriting; neutralize only strongly red pixels.
                 r, g, b = img.split()
@@ -511,6 +550,10 @@ def enhance(body: Enhancement):
             out = BytesIO()
             img.save(out, format='JPEG', quality=94)
             return {'data': encode(out.getvalue()), 'width': img.width, 'height': img.height}
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Image.DecompressionBombError as e:
+        raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
         raise HTTPException(422, 'cannot enhance image') from e
 
