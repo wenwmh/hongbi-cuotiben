@@ -31,10 +31,13 @@ import {
   Pencil,
   FileCode2,
   Scale,
+  Presentation,
+  BookMarked,
 } from 'lucide-react';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
 import type { DraftStandardQuestion, ErrorTag, PaperQuestion } from '@hongbi/schema';
 import { api, type BatchQuestionStat, type ExportPdfMode } from '@/lib/api';
+import { batchReviewApi, type EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
 import {
   buildPromptSelectOptions,
   DEFAULT_GRADE_PROMPT_ID,
@@ -94,6 +97,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
 import { useBatchStream } from './BatchLayout';
+import { QuestionLectureDrawer } from './QuestionLectureDrawer';
 
 interface DraftFileEntry {
   sourceId: string;
@@ -249,6 +253,8 @@ export function BatchDetailPage() {
   const [calibrateFieldError, setCalibrateFieldError] = useState<string>();
   const [calibrateFormError, setCalibrateFormError] = useState<string>();
   const calibrateLock = useSubmitLock();
+  const [lectureOpen, setLectureOpen] = useState(false);
+  const [lectureInitialKey, setLectureInitialKey] = useState<string | null>(null);
   const activeBatchIdRef = useRef<string | undefined>(batchId);
   activeBatchIdRef.current = batchId;
 
@@ -277,6 +283,8 @@ export function BatchDetailPage() {
     setCalibrateIncludeOverridden(false);
     setCalibrateFieldError(undefined);
     setCalibrateFormError(undefined);
+    setLectureOpen(false);
+    setLectureInitialKey(null);
   }, [batchId]);
 
   // 删除确认弹窗
@@ -668,6 +676,7 @@ export function BatchDetailPage() {
       deleteBatchOpen ||
       Boolean(deleteSubTarget) ||
       exportMenuOpen ||
+      lectureOpen ||
       hasBlockingShortcutOverlay()
     ) {
       return;
@@ -1320,6 +1329,19 @@ export function BatchDetailPage() {
     setCalibrateFormError(undefined);
   };
 
+  const handleExportMistakeWorksheets = async () => {
+    if (!batch) return;
+    setExporting('mistakes-zip');
+    try {
+      await batchReviewApi.downloadMistakeWorksheetsZip(batch.id, batch.title);
+      push('已开始下载个人错题巩固卷 ZIP', 'success');
+    } catch (err) {
+      push((err as Error).message, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const handleExport = async (kind: 'csv' | 'zip', mode: ExportPdfMode = 'compact') => {
     if (!batch) return;
     const key = kind === 'csv' ? 'csv' : mode === 'detailed' ? 'zip-detailed' : 'zip';
@@ -1484,12 +1506,14 @@ export function BatchDetailPage() {
                     ? '导出 CSV…'
                     : exporting === 'zip-detailed'
                       ? '打包讲评 ZIP…'
-                      : '打包 ZIP…'
+                      : exporting === 'mistakes-zip'
+                        ? '打包错题巩固卷…'
+                        : '打包 ZIP…'
                   : '导出成绩与批注'}
                 <ChevronDown className="h-3 w-3 opacity-70" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[240px]">
+            <DropdownMenuContent align="end" className="min-w-[260px]">
               <DropdownMenuLabel>全班成绩与红笔卷导出</DropdownMenuLabel>
               <DropdownMenuItem asChild>
                 <a
@@ -1528,6 +1552,20 @@ export function BatchDetailPage() {
                 >
                   <FolderArchive className="h-3.5 w-3.5 text-[var(--brand)]" />
                   导出讲评批注卷 ZIP（附扣分理由）
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild>
+                <a
+                  href={batchReviewApi.mistakeWorksheetsZipUrl(batch.id)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setExportMenuOpen(false);
+                    void handleExportMistakeWorksheets();
+                  }}
+                >
+                  <BookMarked className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  批量导出个人错题巩固卷 (.zip)
                 </a>
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -2106,6 +2144,28 @@ export function BatchDetailPage() {
             </div>
 
             <Card className="overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                    班级逐题错率与讲评清单
+                  </h3>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    按失分率从高到低排序，点击任意题号展开对比，或直接进入大屏课堂讲评
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="brand"
+                  disabled={!(statsQuery.data?.length)}
+                  onClick={() => {
+                    setLectureInitialKey(null);
+                    setLectureOpen(true);
+                  }}
+                >
+                  <Presentation className="h-3.5 w-3.5" />
+                  进入课堂讲评模式
+                </Button>
+              </div>
               {statsQuery.isLoading ? (
                 <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-muted)]">
                   <Spinner className="mr-2" />
@@ -2120,6 +2180,7 @@ export function BatchDetailPage() {
                   尚无已完成批改的答卷统计数据。
                 </div>
               ) : (
+                <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
                     <tr>
@@ -2129,7 +2190,7 @@ export function BatchDetailPage() {
                       <th className="px-4 py-2.5">平均得分</th>
                       <th className="px-4 py-2.5">失分率</th>
                       <th className="px-4 py-2.5">高频错因分布</th>
-                      <th className="px-4 py-2.5 text-right">同题校准</th>
+                      <th className="px-4 py-2.5 text-right">课堂讲评与校准</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
@@ -2208,20 +2269,35 @@ export function BatchDetailPage() {
                                 )}
                               </td>
                               <td className="px-4 py-2.5 text-right">
-                                {(row.overriddenCount ?? 0) > 0 ? (
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    aria-label={`第 ${row.questionNo} 题尺度校准`}
-                                    onClick={() => openCalibrateModal(row)}
+                                    aria-label={`讲评第 ${row.questionNo} 题`}
+                                    onClick={() => {
+                                      setLectureInitialKey(rowKey);
+                                      setLectureOpen(true);
+                                    }}
                                     className="h-7 px-2 text-[11px]"
                                   >
-                                    <Scale className="h-3 w-3" />
-                                    尺度校准（{Math.min(3, row.overriddenCount ?? 0)} 判例）
+                                    <Presentation className="h-3 w-3 text-[var(--brand)]" />
+                                    讲评此题
                                   </Button>
-                                ) : (
-                                  <span className="text-[11px] text-[var(--ink-muted)]">先人工改判 1 份</span>
-                                )}
+                                  {(row.overriddenCount ?? 0) > 0 ? (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      aria-label={`第 ${row.questionNo} 题尺度校准`}
+                                      onClick={() => openCalibrateModal(row)}
+                                      className="h-7 px-2 text-[11px]"
+                                    >
+                                      <Scale className="h-3 w-3" />
+                                      尺度校准（{Math.min(3, row.overriddenCount ?? 0)} 判例）
+                                    </Button>
+                                  ) : (
+                                    <span className="text-[11px] text-[var(--ink-muted)]">先人工改判 1 份</span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                             {sortedStepStats.length > 0 && (
@@ -2306,6 +2382,7 @@ export function BatchDetailPage() {
                       })}
                   </tbody>
                 </table>
+                </div>
               )}
             </Card>
           </div>
@@ -3384,6 +3461,15 @@ export function BatchDetailPage() {
           setDeleteBatchError(undefined);
           deleteBatchLock.trigger(() => deleteBatchMutation.mutate());
         }}
+      />
+      {/* 课堂讲评模式抽屉 */}
+      <QuestionLectureDrawer
+        open={lectureOpen}
+        onOpenChange={setLectureOpen}
+        batchId={batch.id}
+        batchTitle={batch.title}
+        stats={(statsQuery.data ?? []) as EnrichedBatchQuestionStat[]}
+        initialQuestionKey={lectureInitialKey}
       />
     </div>
   );
