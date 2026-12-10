@@ -269,6 +269,10 @@ export function myCorrectionImageUrl(mistakeId: string, index: number): string {
   return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
 }
 
+export function myMistakeFigureUrl(mistakeId: string): string {
+  return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/figure`;
+}
+
 export function downloadMyAssignmentPdf(
   assignmentId: string,
   title?: string,
@@ -298,5 +302,6 @@ export const studentApi = {
   myAssignmentPageUrl,
   myAssignmentPdfUrl,
   myCorrectionImageUrl,
+  myMistakeFigureUrl,
   downloadMyAssignmentPdf,
 };

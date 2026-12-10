@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
+import { api } from '@/lib/api';
 import { Badge, Button, Spinner, Textarea } from '@/components/ui/primitives';
 
 export const MAX_HINT_IMAGES = 3;
@@ -331,16 +332,15 @@ export function MistakeHintChatModal({
               >
                 <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3.5 text-sm leading-relaxed break-words sm:p-4">
                   <MathText text={mistake.stemLatex} />
-                  {mistake.figureSvg && (
+                  {(mistake.figureImageKey || mistake.figureSvg) && (
                     <div className="mt-3">
-                      <SvgFigure svg={mistake.figureSvg} />
+                      <QuestionFigure
+                        imageUrl={mistake.figureImageKey ? api.mistakeFigureUrl(mistake.id) : null}
+                        svg={mistake.figureSvg}
+                        mode={mistake.figureMode}
+                        compact
+                      />
                     </div>
-                  )}
-                  {!mistake.figureSvg && mistake.figureImageKey && (
-                    <p className="mt-2.5 flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-                      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-info)]" aria-hidden="true" />
-                      <span>原题包含答卷截图配图，AI 辅导时会自动结合原题配图进行识图分析。</span>
-                    </p>
                   )}
                 </div>
 

@@ -36,6 +36,7 @@ import {
   Rows3,
   BookOpen,
   ExternalLink,
+  Link2,
   Pencil,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
@@ -68,7 +69,8 @@ import {
 import { PageViewer, type PageAnchorItem } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
+import { PromotePaperModal } from './PromotePaperModal';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
   Badge,
@@ -1164,11 +1166,18 @@ function QuestionResultCard({
               <div>
                 <MathText text={item.paperQuestion.stemLatex} />
               </div>
-              {item.paperQuestion.figureSvg && (
+              {(item.paperQuestion.figureImageKey || item.paperQuestion.figureSvg) && (
                 <div className="block">
-                  <SvgFigure
+                  <QuestionFigure
+                    imageUrl={
+                      item.paperQuestion.figureImageKey
+                        ? api.paperQuestionFigureUrl(item.paperQuestion.paperId, item.paperQuestion.id)
+                        : null
+                    }
                     svg={item.paperQuestion.figureSvg}
+                    mode={item.paperQuestion.figureMode}
                     caption={item.paperQuestion.figureCaption}
+                    compact
                     className="w-full"
                   />
                 </div>
@@ -2001,11 +2010,10 @@ export function SubmissionGradePage() {
   const deleteLock = useSubmitLock();
 
   const [promoteOpen, setPromoteOpen] = useState(false);
-  const [promoteTitle, setPromoteTitle] = useState('');
-  const [promoteSubject, setPromoteSubject] = useState('数学');
-  const [promoteTitleError, setPromoteTitleError] = useState<string>();
-  const [promoteFormError, setPromoteFormError] = useState<string>();
-  const promoteLock = useSubmitLock();
+  const [linkPaperOpen, setLinkPaperOpen] = useState(false);
+  const [linkPaperId, setLinkPaperId] = useState('');
+  const [linkPaperFormError, setLinkPaperFormError] = useState<string>();
+  const linkPaperLock = useSubmitLock();
   const [calibrateItem, setCalibrateItem] = useState<ResultItem | null>(null);
   const [calibrateInstructions, setCalibrateInstructions] = useState('');
   const [calibrateIncludeOverridden, setCalibrateIncludeOverridden] = useState(false);
@@ -2513,6 +2521,7 @@ export function SubmissionGradePage() {
         addOpen ||
         deleteTarget ||
         promoteOpen ||
+        linkPaperOpen ||
         calibrateItem ||
         pdfPreviewOpen ||
         shouldIgnoreGlobalShortcut(e, { allowTextEntry: true })
@@ -2615,6 +2624,7 @@ export function SubmissionGradePage() {
     addOpen,
     deleteTarget,
     promoteOpen,
+    linkPaperOpen,
     calibrateItem,
     pdfPreviewOpen,
     pendingRegradeIds,
@@ -2763,24 +2773,27 @@ export function SubmissionGradePage() {
     onSettled: () => deleteLock.release(),
   });
 
-  const promotePaperMutation = useMutation({
-    mutationFn: (vars: { batchId: string; submissionId: string; title: string; subject: string }) =>
-      api.promoteBatchPaper(vars.batchId, {
-        submissionId: vars.submissionId,
-        title: vars.title,
-        subject: vars.subject,
-      }),
+  const linkPapersQuery = useQuery({
+    queryKey: ['papers'],
+    queryFn: () => api.listPapers(),
+    enabled: linkPaperOpen,
+  });
+  const linkablePapers = useMemo(
+    () => (linkPapersQuery.data ?? []).filter((p) => p.status === 'done'),
+    [linkPapersQuery.data],
+  );
+  const linkPaperMutation = useMutation({
+    mutationFn: () => api.linkBatchPaper(batchId!, linkPaperId),
     onSuccess: (res) => {
-      setPromoteOpen(false);
-      setPromoteTitleError(undefined);
-      setPromoteFormError(undefined);
+      setLinkPaperOpen(false);
+      setLinkPaperFormError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      push(`已固化为标准试卷（共 ${res.questionCount} 题）并关联本批答卷`, 'success');
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      push(`已关联题库试卷并回绑 ${res.matched} 条题次，可直接重批实现零重复提取`, 'success');
     },
-    onError: (err) => setPromoteFormError((err as Error).message),
-    onSettled: () => promoteLock.release(),
+    onError: (err) => setLinkPaperFormError((err as Error).message),
+    onSettled: () => linkPaperLock.release(),
   });
 
   const calibrateQuestionMutation = useMutation({
@@ -3059,15 +3072,10 @@ export function SubmissionGradePage() {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => {
-                setPromoteTitle(`${batch?.title ?? '阅卷任务'} · 标准卷`);
-                setPromoteTitleError(undefined);
-                setPromoteFormError(undefined);
-                setPromoteOpen(true);
-              }}
+              onClick={() => setPromoteOpen(true)}
             >
               <FileCode2 className="h-3.5 w-3.5" />
-              固化为标准卷
+              沉淀进题库
             </Button>
           )}
 
@@ -3137,6 +3145,32 @@ export function SubmissionGradePage() {
           </IconButton>
         </div>
       </header>
+
+      {submission.answerSheetWarning && !batch?.paperId && (
+        <div
+          role="alert"
+          data-slot="answer-sheet-warning-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-5 py-2.5 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-[var(--ink-primary)]">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
+            <span className="font-semibold text-[var(--verdict-review)]">检测到纯答题卡：</span>
+            <span className="text-[var(--ink-primary)]">{submission.answerSheetWarning}</span>
+          </div>
+          <Button
+            size="sm"
+            variant="brand"
+            onClick={() => {
+              setLinkPaperId('');
+              setLinkPaperFormError(undefined);
+              setLinkPaperOpen(true);
+            }}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            关联题库试卷
+          </Button>
+        </div>
+      )}
 
       {/* 主舞台：批改中且尚无已渲染页图时居中展示 4 阶段进度台；其余保持左原卷 + 右进度/得分卡双栏 */}
       {isLiveGrading && results.length === 0 && submission.pageCount === 0 ? (
@@ -4129,85 +4163,107 @@ export function SubmissionGradePage() {
         }}
       />
 
-      {/* 自由批改一键固化为标准试卷 */}
-      <ModalDialog
-        open={promoteOpen}
-        preventClose={promotePaperMutation.isPending || promoteLock.locked}
-        onClose={() => {
-          if (promotePaperMutation.isPending || promoteLock.locked) return;
-          setPromoteOpen(false);
-          setPromoteTitleError(undefined);
-          setPromoteFormError(undefined);
-        }}
-        title="固化为本批标准试卷"
-        description="无需跳去试卷库重传：直接将当前答卷整理好的题号与满分沉淀为结构化试卷并关联本批次全部答卷。"
-        footer={
-          <DialogActionBar error={promoteFormError}>
-            <Button
-              variant="secondary"
-              disabled={promotePaperMutation.isPending || promoteLock.locked}
-              onClick={() => {
-                setPromoteOpen(false);
-                setPromoteTitleError(undefined);
-                setPromoteFormError(undefined);
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="promote-paper-form"
-              variant="brand"
-              loading={promotePaperMutation.isPending || promoteLock.locked}
-            >
-              确认固化并关联
-            </Button>
-          </DialogActionBar>
-        }
-      >
-        <form
-          id="promote-paper-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!batch || !submission || promoteLock.lockedRef.current) return;
-            const trimmedTitle = promoteTitle.trim();
-            if (!trimmedTitle) {
-              setPromoteTitleError('请填写标准试卷名称');
-              setPromoteFormError(undefined);
-              window.setTimeout(() => document.getElementById('promote-paper-title')?.focus(), 0);
-              return;
-            }
-            setPromoteTitleError(undefined);
-            setPromoteFormError(undefined);
-            promoteLock.trigger(() => {
-              promotePaperMutation.mutate({
-                batchId: batch.id,
-                submissionId: submission.id,
-                title: trimmedTitle,
-                subject: promoteSubject.trim(),
+      {/* 沉淀进题库（高保真提取入库 / 快速存为待入库草稿卷） */}
+      {batch && promoteOpen && (
+        <PromotePaperModal
+          open={promoteOpen}
+          onOpenChange={setPromoteOpen}
+          batchId={batch.id}
+          batchTitle={batch.title}
+          submissionId={submission.id}
+          hasDraftStandard={Boolean(
+            batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0,
+          )}
+          questionCountHint={results.length}
+          onPromoted={(res) => {
+            if (res.mode === 'extract') {
+              push(`已启动「${res.paper.title}」高保真结构化提取，完成后将自动回绑升级全部错题`, 'success', {
+                action: {
+                  label: '查看提取进度',
+                  onClick: () => navigate(`/papers/${res.paper.id}`),
+                },
               });
-            });
+            } else {
+              push(`已存为待入库草稿卷（共 ${res.questionCount} 题）并关联本批次`, 'success', {
+                action: {
+                  label: '去校对转正',
+                  onClick: () => navigate(`/papers/${res.paper.id}`),
+                },
+              });
+            }
           }}
-          className="space-y-3"
+        />
+      )}
+
+      {/* 纯答题卡一键关联题库试卷弹窗 */}
+      {linkPaperOpen && (
+        <ModalDialog
+          open={linkPaperOpen}
+          preventClose={linkPaperMutation.isPending || linkPaperLock.locked}
+          onOpenChange={(open) => {
+            if (!open && (linkPaperMutation.isPending || linkPaperLock.locked)) return;
+            setLinkPaperOpen(open);
+            if (!open) setLinkPaperFormError(undefined);
+          }}
+          title="关联题库试卷"
+          description="关联原卷后系统将直接复用题库题干与高清配图，并支持一键重批提升纯答题卡判分精度。"
+          footer={
+            <DialogActionBar error={linkPaperFormError}>
+              <Button
+                variant="secondary"
+                disabled={linkPaperMutation.isPending || linkPaperLock.locked}
+                onClick={() => setLinkPaperOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="brand"
+                disabled={!linkPaperId || linkPapersQuery.isLoading || linkablePapers.length === 0}
+                loading={linkPaperMutation.isPending || linkPaperLock.locked}
+                onClick={() => {
+                  if (!linkPaperId) return;
+                  setLinkPaperFormError(undefined);
+                  linkPaperLock.trigger(() => linkPaperMutation.mutate());
+                }}
+              >
+                确认关联试卷
+              </Button>
+            </DialogActionBar>
+          }
         >
-          <Field id="promote-paper-title" label="标准试卷名称" required error={promoteTitleError}>
-            <Input
-              value={promoteTitle}
-              onChange={(e) => {
-                setPromoteTitle(e.target.value);
-                if (promoteTitleError) setPromoteTitleError(undefined);
-              }}
-              autoFocus
-            />
-          </Field>
-          <Field label="学科">
-            <Input value={promoteSubject} onChange={(e) => setPromoteSubject(e.target.value)} placeholder="如：数学" />
-          </Field>
-          <p className="text-xs text-[var(--ink-muted)]">
-            固化后将生成包含当前 {results.length} 道题的试卷记录，后续可随时进入「试卷与题库」补全题干与标准答案。
-          </p>
-        </form>
-      </ModalDialog>
+          <div className="space-y-3">
+            {linkPapersQuery.isLoading ? (
+              <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
+                <Spinner />
+                正在加载试卷库…
+              </div>
+            ) : linkablePapers.length === 0 ? (
+              <div className="space-y-2 text-xs text-[var(--ink-secondary)]">
+                <p>当前暂无已提取完成的题库试卷，请先前往「试卷与题库」上传空白原卷。</p>
+                <Button size="sm" variant="secondary" onClick={() => navigate('/papers')}>
+                  前往试卷与题库
+                </Button>
+              </div>
+            ) : (
+              <Field label="选择目标试卷" required>
+                <Select
+                  aria-label="选择目标试卷"
+                  value={linkPaperId}
+                  onChange={(e) => setLinkPaperId(e.target.value)}
+                >
+                  <option value="">请选择已完成的试卷…</option>
+                  {linkablePapers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                      {p.sourceKind === 'draft' ? '（草稿卷）' : ''}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+          </div>
+        </ModalDialog>
+      )}
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}
       <Sheet

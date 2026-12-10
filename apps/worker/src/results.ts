@@ -9,7 +9,7 @@ import {
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, Mistake, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
+import type { Batch, Mistake, PaperQuestion, PaperSourceKind, QuestionResult, Submission } from '@hongbi/schema';
 import { Conflict } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
@@ -37,6 +37,7 @@ export async function cleanupRetiredMistakeFigureKeys(
   if (!uniqueKeys.length) return;
   for (const key of uniqueKeys) {
     if ((await db.list('mistakes', { figureImageKey: key })).length > 0) continue;
+    if ((await db.list('paperQuestions', { figureImageKey: key })).length > 0) continue;
     await storage.delete(key).catch(() => {});
   }
 }
@@ -84,6 +85,7 @@ export async function syncMistake(
   retiredFigureKeys?: string[],
   retiredCorrectionKeys?: string[],
   autoLocalEmbed?: boolean,
+  croppedFigureKey?: string | null,
 ) {
   const found = (await db.list('mistakes', { ownerId, questionResultId: result.id }))[0];
   const previous = found && (await db.lock('mistakes', found.id));
@@ -106,6 +108,26 @@ export async function syncMistake(
   const analysisLatex =
     original?.analysisLatex || previous?.analysisLatex || result.comment;
   const figureSvg = original ? original.figureSvg : (previous?.figureSvg ?? null);
+  let figureImageKey: string | null;
+  let figureMode: Mistake['figureMode'];
+  if (original) {
+    // 已绑定结构化标准题（严格 SSOT）：配图与展示模式直接继承题库原题
+    figureImageKey = original.figureImageKey ?? null;
+    figureMode = original.figureMode ?? 'auto';
+    if (previous?.figureImageKey && previous.figureImageKey !== figureImageKey) {
+      retiredFigureKeys?.push(previous.figureImageKey);
+    }
+  } else if (croppedFigureKey) {
+    // 自由批改新裁剪的高清原图：写入并回收旧图
+    if (previous?.figureImageKey && previous.figureImageKey !== croppedFigureKey) {
+      retiredFigureKeys?.push(previous.figureImageKey);
+    }
+    figureImageKey = croppedFigureKey;
+    figureMode = 'image';
+  } else {
+    figureImageKey = previous?.figureImageKey ?? null;
+    figureMode = previous?.figureMode ?? 'auto';
+  }
   const normalizedText = normalizeLatexForSearch(stem, original?.knowledgePoints);
   const textUnchanged = previous?.normalizedText === normalizedText;
   const useLocal = !textUnchanged
@@ -132,6 +154,8 @@ export async function syncMistake(
     studentWrongLatex: result.studentAnswerLatex,
     analysisLatex,
     figureSvg,
+    figureImageKey,
+    figureMode,
     normalizedText,
     embedding,
     embeddingSpace,
@@ -172,7 +196,14 @@ export async function linkPaper(
     const map = questionMap(await tx.list('paperQuestions', { paperId }));
     let matched = 0;
     for (const sub of await tx.list('submissions', { batchId: live.id })) {
-      await tx.lock('submissions', sub.id);
+      const lockedSub = await tx.lock('submissions', sub.id);
+      if (lockedSub && lockedSub.answerSheetWarning) {
+        await tx.put('submissions', {
+          ...lockedSub,
+          answerSheetWarning: null,
+          updatedAt: now(),
+        });
+      }
       for (const row of await tx.list('questionResults', { submissionId: sub.id })) {
         const q = map.get(normalizeQuestionNo(row.questionNo));
         const saved = await tx.put('questionResults', {
@@ -201,11 +232,30 @@ export async function linkPaper(
   return res;
 }
 
+export interface PromoteOverrideFile {
+  data: Buffer;
+  mime: Submission['sourceFiles'][number]['mime'];
+  name: string;
+}
+
+export interface PromoteBatchPaperOptions {
+  extractWithAi?: boolean;
+  sourceKind?: PaperSourceKind;
+  overrideSourceFiles?: readonly PromoteOverrideFile[];
+}
+
+const MIME_EXT: Record<Submission['sourceFiles'][number]['mime'], string> = {
+  'application/pdf': '.pdf',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/heic': '.heic',
+};
+
 /**
- * 自由批改一键固化为本批标准试卷：
- * 1) 先独立复制原答卷的 sourceFiles 与已渲染页图到 paper 独立命名空间（删试卷绝不影响原答卷，且新试卷可立即预览原图）；
- * 2) 在单一数据库事务内锁 batch + sub 校验状态仍有效，原子创建 paper / paperQuestions 并回绑本批全部答卷与错题；
- * 3) 若中途任一步失败或并发冲突，清理全部已复制的独立存储文件。
+ * 自由批改一键固化/沉淀进题库：
+ * - extractWithAi=true：使用补传的空白原卷（overrideSourceFiles）或本批最干净答卷创建 queued 试卷并绑定批次，交由后台 AI 全卷高保真提取+裁图并在完成后自动回绑升级全部错题；
+ * - extractWithAi=false（默认）：秒级将当前定锚标准或批改结果固化为试卷（支持 sourceKind='draft' 存为待入库草稿卷）。
  */
 export async function promoteBatchPaper(
   db: Repositories,
@@ -215,11 +265,19 @@ export async function promoteBatchPaper(
   title?: string,
   subject = '',
   fromDraft = false,
+  options?: PromoteBatchPaperOptions,
 ) {
+  const extractWithAi = Boolean(options?.extractWithAi);
+  const sourceKind: PaperSourceKind = options?.sourceKind ?? 'library';
+  const overrideSourceFiles =
+    options?.overrideSourceFiles && options.overrideSourceFiles.length > 0
+      ? options.overrideSourceFiles
+      : undefined;
+
   const livePreBatch = await db.get('batches', batch.id);
   if (!livePreBatch) throw new Conflict('批次不存在');
   if (livePreBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
-  if (fromDraft) {
+  if (!extractWithAi && fromDraft) {
     if (
       livePreBatch.draftStandard?.status !== 'ready' ||
       livePreBatch.draftStandard.questions.length === 0
@@ -227,24 +285,48 @@ export async function promoteBatchPaper(
       throw new Conflict('请先生成或编辑好批次共享草稿标准后再固化为标准试卷');
     }
   }
+
   let preSub: Submission | undefined;
-  if (submissionId) {
-    preSub = await db.get('submissions', submissionId);
-    if (!preSub || preSub.batchId !== livePreBatch.id) throw new Conflict('答卷不存在或不属于当前批次');
-    if (preSub.status !== 'done') throw new Conflict('请等待该答卷批改完成后再固化为标准试卷');
-  } else {
-    const draftSrcId = livePreBatch.draftStandard?.sourceSubmissionId;
-    const draftSrc = draftSrcId ? await db.get('submissions', draftSrcId) : undefined;
-    if (draftSrc && draftSrc.batchId === livePreBatch.id && draftSrc.status === 'done') {
-      preSub = draftSrc;
+  if (!overrideSourceFiles) {
+    if (submissionId) {
+      preSub = await db.get('submissions', submissionId);
+      if (!preSub || preSub.batchId !== livePreBatch.id) throw new Conflict('答卷不存在或不属于当前批次');
+      if (!extractWithAi && preSub.status !== 'done') {
+        throw new Conflict('请等待该答卷批改完成后再固化为标准试卷');
+      }
+      if (preSub.sourceFiles.length === 0) throw new Conflict('所选答卷缺少原卷文件');
     } else {
-      preSub = (await db.list('submissions', { batchId: livePreBatch.id, status: 'done' })).sort(
-        (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-      )[0];
+      const draftSrcId = livePreBatch.draftStandard?.sourceSubmissionId;
+      const draftSrc = draftSrcId ? await db.get('submissions', draftSrcId) : undefined;
+      if (draftSrc && draftSrc.batchId === livePreBatch.id && draftSrc.status === 'done') {
+        preSub = draftSrc;
+      } else {
+        const doneSubs = await db.list('submissions', { batchId: livePreBatch.id, status: 'done' });
+        if (doneSubs.length > 0) {
+          preSub = doneSubs.sort((a, b) =>
+            extractWithAi
+              ? a.needsReviewCount - b.needsReviewCount ||
+                (b.totalScore ?? -1) - (a.totalScore ?? -1) ||
+                a.createdAt.localeCompare(b.createdAt) ||
+                a.id.localeCompare(b.id)
+              : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+          )[0];
+        } else if (extractWithAi) {
+          const anySubs = (await db.list('submissions', { batchId: livePreBatch.id }))
+            .filter((s) => s.sourceFiles.length > 0)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+          preSub = anySubs[0];
+        }
+      }
+      if (!preSub) {
+        throw new Conflict(
+          extractWithAi
+            ? '请先上传空白原卷或至少 1 份答卷后再发起高保真提取入库'
+            : '请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷',
+        );
+      }
     }
-    if (!preSub) throw new Conflict('请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷');
   }
-  const resolvedSubId = preSub.id;
 
   const paperId = randomUUID();
   const writtenKeys: string[] = [];
@@ -252,30 +334,83 @@ export async function promoteBatchPaper(
   let copiedPageCount = 0;
 
   try {
-    // 1. 独立复制全部原文件至 originals/paper/{paperId}/...（写入前即登记目标键，防止 put 落盘后回执丢失遗留孤儿对象）
-    for (let i = 0; i < preSub.sourceFiles.length; i++) {
-      const f = preSub.sourceFiles[i];
-      const ext = f.key.includes('.') ? f.key.slice(f.key.lastIndexOf('.')) : '';
-      const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
-      const data = await storage.get(f.key, 21_000_000);
-      writtenKeys.push(destKey);
-      await storage.put(destKey, data);
-      copiedSources.push({ ...f, key: destKey });
-    }
-
-    // 2. 独立复制全部已渲染的高清与预览页图至 pages/paper/{paperId}/...；写入前即登记目标键，任一失败立即抛错并全量清理
-    for (let p = 1; p <= preSub.pageCount; p++) {
-      for (const res of ['preview', 'full'] as const) {
-        const srcKey = pageKey('submission', preSub.renderedPageSetId ?? preSub.id, p, res);
-        const dstKey = pageKey('paper', paperId, p, res);
-        const buf = await storage.get(srcKey, 16_000_000);
-        writtenKeys.push(dstKey);
-        await storage.put(dstKey, buf);
+    if (overrideSourceFiles) {
+      for (let i = 0; i < overrideSourceFiles.length; i++) {
+        const f = overrideSourceFiles[i];
+        const ext = MIME_EXT[f.mime] ?? '';
+        const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
+        writtenKeys.push(destKey);
+        await storage.put(destKey, f.data);
+        copiedSources.push({ key: destKey, mime: f.mime, name: f.name, bytes: f.data.length });
       }
-      copiedPageCount = p;
+    } else if (preSub) {
+      // 1. 独立复制全部原文件至 originals/paper/{paperId}/...（写入前即登记目标键，防止 put 落盘后回执丢失遗留孤儿对象）
+      for (let i = 0; i < preSub.sourceFiles.length; i++) {
+        const f = preSub.sourceFiles[i];
+        const ext = f.key.includes('.') ? f.key.slice(f.key.lastIndexOf('.')) : '';
+        const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
+        const data = await storage.get(f.key, 21_000_000);
+        writtenKeys.push(destKey);
+        await storage.put(destKey, data);
+        copiedSources.push({ ...f, key: destKey });
+      }
+
+      // 2. 独立复制全部已渲染的高清与预览页图至 pages/paper/{paperId}/...
+      for (let p = 1; p <= preSub.pageCount; p++) {
+        try {
+          for (const res of ['preview', 'full'] as const) {
+            const srcKey = pageKey('submission', preSub.renderedPageSetId ?? preSub.id, p, res);
+            const dstKey = pageKey('paper', paperId, p, res);
+            const buf = await storage.get(srcKey, 16_000_000);
+            writtenKeys.push(dstKey);
+            await storage.put(dstKey, buf);
+          }
+          copiedPageCount = p;
+        } catch (err) {
+          if (!extractWithAi) throw err;
+          copiedPageCount = 0;
+          break;
+        }
+      }
     }
 
-    // 3. 单事务原子校验、创建试卷并绑定全批答卷与错题
+    // 3A. 高保真提取入库分支：创建 queued 试卷并绑定批次（保留已有 draftStandard 直至提取完成），由调用方入队 extract_paper
+    if (extractWithAi) {
+      const queued = await db.transaction(async (tx) => {
+        const liveBatch = await tx.lock('batches', batch.id);
+        if (!liveBatch) throw new Conflict('批次不存在');
+        if (liveBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+        const paperTitle = title?.trim() || `${liveBatch.title}`;
+        const ts = now();
+        const paper = await tx.put('papers', {
+          id: paperId,
+          ownerId: liveBatch.ownerId,
+          title: paperTitle,
+          subject,
+          sourceKind,
+          sourceFiles: copiedSources,
+          answerFiles: [],
+          pageCount: copiedPageCount,
+          status: 'queued',
+          progressText: overrideSourceFiles ? '已上传空白原卷，等待高保真提取' : '等待高保真提取',
+          error: null,
+          fullLatex: '',
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        const nextDraft = liveBatch.draftStandard?.status === 'solving' ? null : liveBatch.draftStandard;
+        const updatedBatch = await tx.put('batches', {
+          ...liveBatch,
+          paperId: paper.id,
+          draftStandard: nextDraft,
+        });
+        return { paper, questionCount: 0, batch: updatedBatch, matched: 0 };
+      });
+      return queued;
+    }
+
+    // 3B. 快速固化/草稿卷分支：单事务原子校验、创建试卷并绑定全批答卷与错题
+    const resolvedSubId = preSub!.id;
     const retiredFigureKeys: string[] = [];
     const promoted = await db.transaction(async (tx) => {
       const liveBatch = await tx.lock('batches', batch.id);
@@ -287,9 +422,17 @@ export async function promoteBatchPaper(
         throw new Conflict('源答卷状态已变更，请刷新后重试');
       }
 
-      const paperTitle = title?.trim() || `${liveBatch.title} · 固化标准卷`;
+      const paperTitle =
+        title?.trim() ||
+        (sourceKind === 'draft' ? `${liveBatch.title} · 草稿卷` : `${liveBatch.title} · 固化标准卷`);
       const ts = now();
       const backfilledStepScoresByResultId = new Map<string, QuestionResult['stepScores']>();
+      const ownerMistakes = await tx.list('mistakes', { ownerId: liveBatch.ownerId });
+      const mistakeByResultId = new Map(
+        ownerMistakes
+          .filter((m): m is Mistake & { questionResultId: string } => Boolean(m.questionResultId))
+          .map((m) => [m.questionResultId, m]),
+      );
       let questionsDraft: PaperQuestion[];
 
       if (fromDraft) {
@@ -299,12 +442,19 @@ export async function promoteBatchPaper(
         ) {
           throw new Conflict('批次草稿标准已变更或尚未就绪，请刷新后重试');
         }
+        const subRows = await tx.list('questionResults', { submissionId: liveSub.id });
+        const mistakeByNormNo = new Map<string, Mistake>();
+        for (const r of subRows) {
+          const m = mistakeByResultId.get(r.id);
+          if (m?.figureImageKey) mistakeByNormNo.set(normalizeQuestionNo(r.questionNo), m);
+        }
         questionsDraft = liveBatch.draftStandard.questions.map((dq, idx) => {
           const allocatedIds = allocateUniqueIds(dq.rubric.map((r) => r.id));
           const rubric = dq.rubric.map((r, i) => ({ ...r, id: allocatedIds[i] }));
           const stemLatex =
             dq.stemLatex.trim() ||
             `第 ${dq.no} 题（从批次草稿标准固化，可在试卷校对台补全原题干）`;
+          const linkedMistake = mistakeByNormNo.get(normalizeQuestionNo(dq.no));
           return {
             id: randomUUID(),
             paperId,
@@ -320,6 +470,8 @@ export async function promoteBatchPaper(
             figureSvg: null,
             figureTikz: null,
             figureCaption: null,
+            figureImageKey: linkedMistake?.figureImageKey ?? null,
+            figureMode: linkedMistake?.figureImageKey ? 'auto' : 'auto',
             knowledgePoints: [] as string[],
             rubric,
             normalizedText: normalizeLatexForSearch(stemLatex),
@@ -361,6 +513,7 @@ export async function promoteBatchPaper(
               backfilledStepScoresByResultId.set(r.id, nextStepScores);
             }
           }
+          const linkedMistake = mistakeByResultId.get(r.id);
           return {
             id: randomUUID(),
             paperId,
@@ -376,6 +529,8 @@ export async function promoteBatchPaper(
             figureSvg: null,
             figureTikz: null,
             figureCaption: null,
+            figureImageKey: linkedMistake?.figureImageKey ?? null,
+            figureMode: 'auto',
             knowledgePoints: [] as string[],
             rubric: promotedRubric,
             normalizedText: normalizeLatexForSearch(stemLatex),
@@ -392,11 +547,12 @@ export async function promoteBatchPaper(
         ownerId: liveBatch.ownerId,
         title: paperTitle,
         subject,
+        sourceKind,
         sourceFiles: copiedSources,
         answerFiles: [],
         pageCount: copiedPageCount,
         status: 'done',
-        progressText: '已从批改结果固化',
+        progressText: sourceKind === 'draft' ? '已存为待入库草稿卷' : '已从批改结果固化',
         error: null,
         fullLatex: paperTex(paperTitle, questionsDraft),
         createdAt: ts,
@@ -411,7 +567,10 @@ export async function promoteBatchPaper(
         a.id.localeCompare(b.id),
       );
       for (const s of allSubs) {
-        if (s.id !== liveSub.id) await tx.lock('submissions', s.id);
+        const lockedSub = s.id !== liveSub.id ? await tx.lock('submissions', s.id) : liveSub;
+        if (lockedSub && lockedSub.answerSheetWarning) {
+          await tx.put('submissions', { ...lockedSub, answerSheetWarning: null, updatedAt: now() });
+        }
         for (const row of await tx.list('questionResults', { submissionId: s.id })) {
           const q = map.get(normalizeQuestionNo(row.questionNo));
           const backfilledSteps = backfilledStepScoresByResultId.get(row.id);

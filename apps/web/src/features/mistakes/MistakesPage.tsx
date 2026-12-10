@@ -47,7 +47,7 @@ import {
 import { StaleSessionError } from '@/lib/sessionChanges';
 import { formatDateTime } from '@/lib/format';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
 import {
   Badge,
   Button,
@@ -331,6 +331,7 @@ function MistakeDetailPane({
       mastered?: boolean;
       topicIds?: string[];
       paperQuestionId?: string | null;
+      figureMode?: MistakeView['figureMode'];
     }) => api.updateMistake(mistake.id, body),
     onSuccess: (updated, vars) => {
       onUpdated(updated);
@@ -855,9 +856,16 @@ function MistakeDetailPane({
           <div className="space-y-3">
             <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 text-sm leading-relaxed">
               <MathText text={mistake.stemLatex} />
-              <div className="mt-2">
-                <SvgFigure svg={mistake.figureSvg} />
-              </div>
+              {(mistake.figureImageKey || mistake.figureSvg) && (
+                <div className="mt-2.5">
+                  <QuestionFigure
+                    imageUrl={mistake.figureImageKey ? api.mistakeFigureUrl(mistake.id) : null}
+                    svg={mistake.figureSvg}
+                    mode={mistake.figureMode}
+                    onModeChange={(nextMode) => patchMetaMutation.mutate({ figureMode: nextMode })}
+                  />
+                </div>
+              )}
             </div>
 
             {mistake.studentWrongLatex && (
@@ -2374,7 +2382,11 @@ export function MistakesPage() {
                   <div className="text-sm leading-relaxed">
                     <MathText text={m.stemLatex} />
                   </div>
-                  <SvgFigure svg={m.figureSvg} />
+                  <QuestionFigure
+                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id) : null}
+                    svg={m.figureSvg}
+                    mode={m.figureMode}
+                  />
                   {printWithAnswers ? (
                     <div className="mt-2 space-y-1.5 rounded-md bg-[#F9F8F5] p-3 text-xs">
                       {m.studentWrongLatex && (
@@ -2484,7 +2496,11 @@ export function MistakesPage() {
                   <div className="text-sm leading-relaxed">
                     <MathText text={m.stemLatex} />
                   </div>
-                  <SvgFigure svg={m.figureSvg} />
+                  <QuestionFigure
+                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id) : null}
+                    svg={m.figureSvg}
+                    mode={m.figureMode}
+                  />
                   {printWithAnswers ? (
                     <div className="mt-2 space-y-1.5 rounded-md bg-[var(--bg-subtle)] p-3 text-xs">
                       {m.studentWrongLatex && (

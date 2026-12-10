@@ -98,6 +98,7 @@ import {
 import { useToast } from '@/app/providers';
 import { useBatchStream } from './BatchLayout';
 import { QuestionLectureDrawer } from './QuestionLectureDrawer';
+import { PromotePaperModal } from './PromotePaperModal';
 
 interface DraftFileEntry {
   sourceId: string;
@@ -205,6 +206,7 @@ export function BatchDetailPage() {
   // 事后回绑结构化试卷弹窗
   const [expandedStatKey, setExpandedStatKey] = useState<string | null>(null);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
   const [linkPaperFieldError, setLinkPaperFieldError] = useState<string>();
   const [linkPaperFormError, setLinkPaperFormError] = useState<string>();
@@ -672,6 +674,7 @@ export function BatchDetailPage() {
       strategyOpen ||
       draftEditorOpen ||
       linkPaperOpen ||
+      promoteModalOpen ||
       Boolean(calibrateTarget) ||
       deleteBatchOpen ||
       Boolean(deleteSubTarget) ||
@@ -1492,6 +1495,16 @@ export function BatchDetailPage() {
             <Link2 className="h-3.5 w-3.5" />
             {batch.paper ? '切换关联试卷' : '关联结构化试卷'}
           </Button>
+          {!batch.paperId && summary.done > 0 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setPromoteModalOpen(true)}
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              沉淀进题库
+            </Button>
+          )}
           <DropdownMenu open={exportMenuOpen} onOpenChange={setExportMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1584,6 +1597,42 @@ export function BatchDetailPage() {
 
       {/* 主体 */}
       <div className="flex-1 overflow-y-auto px-7 py-5 space-y-5">
+        {!batch.paperId &&
+          (() => {
+            const warnedSubs = batch.submissions.filter((s) => Boolean(s.answerSheetWarning));
+            if (warnedSubs.length === 0) return null;
+            return (
+              <div
+                role="alert"
+                data-slot="batch-answer-sheet-warning-banner"
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-4 py-3 text-xs"
+              >
+                <div className="flex min-w-0 items-start gap-2 text-[var(--ink-primary)]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-[var(--verdict-review)]">
+                      检测到 {warnedSubs.length} 份答卷疑似为纯答题卡（缺少原题题干与配图）
+                    </p>
+                    <p className="text-[var(--ink-secondary)]">{warnedSubs[0].answerSheetWarning}</p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="brand"
+                  onClick={() => {
+                    setLinkPaperId(batch.paperId ?? '');
+                    setLinkPaperFieldError(undefined);
+                    setLinkPaperFormError(undefined);
+                    setLinkPaperOpen(true);
+                  }}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  关联题库试卷
+                </Button>
+              </div>
+            );
+          })()}
+
         {/* 概览指标（班级模式显示发布控制，自由模式保持清爽 4 列） */}
         <div className={`grid grid-cols-2 gap-3 ${batch.classId ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
           <Card className="p-3.5">
@@ -2789,6 +2838,34 @@ export function BatchDetailPage() {
           </Field>
         </form>
       </ModalDialog>
+
+      {/* 沉淀进题库（高保真结构化提取入库 / 快速存为待入库草稿卷） */}
+      <PromotePaperModal
+        open={promoteModalOpen}
+        onOpenChange={setPromoteModalOpen}
+        batchId={batch.id}
+        batchTitle={batch.title}
+        hasDraftStandard={Boolean(
+          batch.draftStandard?.status === 'ready' && batch.draftStandard.questions.length > 0,
+        )}
+        onPromoted={(res) => {
+          if (res.mode === 'extract') {
+            push(`已启动「${res.paper.title}」高保真结构化提取，完成后将自动回绑升级全批错题`, 'success', {
+              action: {
+                label: '查看提取进度',
+                onClick: () => navigate(`/papers/${res.paper.id}`),
+              },
+            });
+          } else {
+            push(`已存为待入库草稿卷（共 ${res.questionCount} 题）并回绑 ${res.matched} 条题次结果`, 'success', {
+              action: {
+                label: '去校对转正',
+                onClick: () => navigate(`/papers/${res.paper.id}`),
+              },
+            });
+          }
+        }}
+      />
 
       {/* 事后一键回绑结构化试卷 */}
       <ModalDialog

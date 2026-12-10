@@ -111,7 +111,7 @@ function normalizeResultPages(
   // 主锚点页变更时清空原页纵坐标，避免旧页 anchorY 漂移到新页
   return { page: unique[0], pages: unique, anchorY: null };
 }
-import { removeFiles, saveUploads, streamEvents } from './assets.js';
+import { decodeValidatedUploads, removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportBatchMistakeWorksheets, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
@@ -335,7 +335,9 @@ export function gradingRoutes(ctx: Context) {
       p = b.paperId ? await db.get('papers', b.paperId) : null;
     return {
       ...b,
-      paper: p ? { id: p.id, title: p.title, subject: p.subject, status: p.status } : null,
+      paper: p
+        ? { id: p.id, title: p.title, subject: p.subject, status: p.status, sourceKind: p.sourceKind }
+        : null,
       submissions: await db.list('submissions', { batchId: b.id }),
     };
   });
@@ -1001,7 +1003,14 @@ export function gradingRoutes(ctx: Context) {
     prefix + '/batches/:id/promote-paper',
     { schema: { params: one, body: promotePaperInput } },
     async (req, reply) => {
-      const b = await readBatch(await teacher(req), req.params.id);
+      const a = await teacher(req);
+      const b = await readBatch(a, req.params.id);
+      const extractWithAi = Boolean(req.body.extractWithAi);
+      const rawOverrides = req.body.overrideSourceFiles;
+      if (extractWithAi) limitAi(a.id);
+      if (rawOverrides && rawOverrides.length > 0) limitUpload(a.id);
+      const overrideSourceFiles =
+        rawOverrides && rawOverrides.length > 0 ? decodeValidatedUploads(rawOverrides) : undefined;
       const promoted = await promoteBatchPaper(
         db,
         storage,
@@ -1010,7 +1019,16 @@ export function gradingRoutes(ctx: Context) {
         req.body.title,
         req.body.subject ?? '',
         Boolean(req.body.fromDraft),
+        {
+          extractWithAi,
+          sourceKind: req.body.sourceKind ?? 'library',
+          overrideSourceFiles,
+        },
       );
+      if (extractWithAi) {
+        await workflow.paperEvent(promoted.paper);
+        await enqueue({ type: 'extract_paper', id: promoted.paper.id });
+      }
       return reply.code(201).send(promoted);
     },
   );

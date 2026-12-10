@@ -13,9 +13,9 @@ import {
   splitPaperQuestionInput,
   z,
 } from '@hongbi/schema';
-import { byOrder, now } from '@hongbi/worker';
+import { byOrder, cleanupRetiredMistakeFigureKeys, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { bad, exists, one, prefix, requireState } from './context.js';
+import { bad, exists, HttpError, one, prefix, requireState } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import {
   lockAndValidatePromptTemplateId,
@@ -32,10 +32,25 @@ export function paperRoutes(ctx: Context) {
     return p;
   }
   const questions = async (paperId: string) => (await db.list('paperQuestions', { paperId })).sort(byOrder);
-  app.get(prefix + '/papers', async (req) => {
-    const a = await teacher(req);
-    return db.list('papers', a.role === 'admin' ? {} : { ownerId: a.id });
-  });
+  app.get(
+    prefix + '/papers',
+    {
+      schema: {
+        querystring: z.object({
+          sourceKind: z.enum(['library', 'draft', 'all']).optional(),
+        }),
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const { sourceKind } = req.query;
+      const filter = {
+        ...(a.role === 'admin' ? {} : { ownerId: a.id }),
+        ...(sourceKind && sourceKind !== 'all' ? { sourceKind } : {}),
+      };
+      return db.list('papers', filter);
+    },
+  );
   app.post(prefix + '/papers', { schema: { body: createPaper } }, async (req, reply) => {
     const a = await teacher(req);
     const { title, subject, promptTemplateId } = req.body;
@@ -156,10 +171,15 @@ export function paperRoutes(ctx: Context) {
   app.delete(prefix + '/papers/:id', { schema: { params: one } }, async (req, reply) => {
     const p = await read(await teacher(req), req.params.id);
     requireState(!['extracting', 'queued'].includes(p.status), '请等待提取完成');
+    const qs = await db.list('paperQuestions', { paperId: p.id });
+    const retiredFigureKeys = qs.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
     await db.remove('papers', p.id);
     await removeFiles(storage, [...p.sourceFiles, ...p.answerFiles]);
     for (let i = 1; i <= p.pageCount; i++)
       for (const r of ['preview', 'full'] as const) await storage.delete(pageKey('paper', p.id, i, r));
+    if (retiredFigureKeys.length) {
+      await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+    }
     return reply.code(204).send();
   });
   async function editQuestion(
@@ -187,6 +207,7 @@ export function paperRoutes(ctx: Context) {
           ownerId: p.ownerId,
           paperId: pid,
           orderIndex: old?.orderIndex ?? Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1,
+          figureImageKey: old?.figureImageKey ?? null,
           embedding: old?.normalizedText === next.normalizedText ? old.embedding : null,
           embeddingSpace: old?.normalizedText === next.normalizedText ? old.embeddingSpace : '',
           createdAt: old?.createdAt ?? now(),
@@ -226,10 +247,49 @@ export function paperRoutes(ctx: Context) {
       return editQuestion(a, q.paperId, q.id, req.body);
     },
   );
+  app.patch(
+    prefix + '/papers/:id/questions/:qid',
+    { schema: { params: one.extend({ qid: id }), body: questionFields.partial().strict() } },
+    async (req) => {
+      const a = await teacher(req);
+      const p = await read(a, req.params.id);
+      const q = exists(await db.get('paperQuestions', req.params.qid));
+      if (q.paperId !== p.id) throw new HttpError(404, '题目不存在');
+      return editQuestion(a, p.id, q.id, req.body);
+    },
+  );
+  app.get(
+    prefix + '/papers/:id/questions/:qid/figure',
+    { schema: { params: one.extend({ qid: id }) } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const p = await read(a, req.params.id);
+      const q = exists(await db.get('paperQuestions', req.params.qid));
+      if (q.paperId !== p.id || !q.figureImageKey) throw new HttpError(404, '该题目没有原图配图');
+      const buf = await storage.get(q.figureImageKey).catch(() => undefined);
+      if (!buf) throw new HttpError(404, '原图配图不存在');
+      const mime =
+        buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50
+          ? 'image/png'
+          : buf.length >= 12 &&
+              buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+              buf.subarray(8, 12).toString('ascii') === 'WEBP'
+            ? 'image/webp'
+            : 'image/jpeg';
+      return reply
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Cache-Control', 'private, max-age=300')
+        .type(mime)
+        .send(buf);
+    },
+  );
   app.delete(prefix + '/paper-questions/:qid', { schema: { params } }, async (req, reply) => {
     const a = await teacher(req),
       q = exists(await db.get('paperQuestions', req.params.qid));
     await editQuestion(a, q.paperId, q.id, null);
+    if (q.figureImageKey) {
+      await cleanupRetiredMistakeFigureKeys(db, storage, [q.figureImageKey]);
+    }
     return reply.code(204).send();
   });
   app.post(
@@ -294,6 +354,8 @@ export function paperRoutes(ctx: Context) {
               figureSvg: isFirst ? live.figureSvg : null,
               figureTikz: isFirst ? live.figureTikz : null,
               figureCaption: isFirst ? live.figureCaption : null,
+              figureImageKey: isFirst ? live.figureImageKey : null,
+              figureMode: isFirst ? live.figureMode : 'auto',
               embedding: null,
               embeddingSpace: '',
               createdAt: isFirst ? live.createdAt : now(),
@@ -372,6 +434,10 @@ export function paperRoutes(ctx: Context) {
             rubric: mergedRubric,
           }),
         );
+        const figureHolder = picked.find((q) => q.figureImageKey);
+        const retiredMergeFigureKeys = picked
+          .map((q) => q.figureImageKey)
+          .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
         for (const r of rest) await tx.remove('paperQuestions', r.id);
         const saved = await tx.put('paperQuestions', {
           ...merged,
@@ -379,6 +445,8 @@ export function paperRoutes(ctx: Context) {
           ownerId: p.ownerId,
           paperId: p.id,
           orderIndex: first.orderIndex,
+          figureImageKey: figureHolder?.figureImageKey ?? null,
+          figureMode: figureHolder?.figureMode ?? first.figureMode,
           embedding: null,
           createdAt: first.createdAt,
           updatedAt: now(),
@@ -389,6 +457,11 @@ export function paperRoutes(ctx: Context) {
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
+        return { saved, retiredMergeFigureKeys };
+      }).then(async ({ saved, retiredMergeFigureKeys }) => {
+        if (retiredMergeFigureKeys.length) {
+          await cleanupRetiredMistakeFigureKeys(db, storage, retiredMergeFigureKeys);
+        }
         return saved;
       });
     },

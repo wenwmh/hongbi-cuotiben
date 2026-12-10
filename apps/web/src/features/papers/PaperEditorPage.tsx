@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { PaperDetail, PaperQuestion, RubricItem } from '@hongbi/schema';
+import type { MistakeFigureMode, PaperDetail, PaperQuestion, RubricItem } from '@hongbi/schema';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import {
   ArrowLeft,
@@ -41,7 +41,7 @@ import { formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/forma
 import { PageViewer } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
-import { SvgFigure } from '@/components/SvgFigure';
+import { QuestionFigure } from '@/components/QuestionFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
   Badge,
@@ -183,6 +183,7 @@ function QuestionEditorPane({
   const [figureSvg, setFigureSvg] = useState(question.figureSvg ?? '');
   const [figureTikz, setFigureTikz] = useState(question.figureTikz ?? '');
   const [figureCaption, setFigureCaption] = useState(question.figureCaption ?? '');
+  const [figureMode, setFigureMode] = useState<MistakeFigureMode>(question.figureMode ?? 'auto');
   const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
   const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() =>
     (question.rubric ?? []).map((item, idx) => ({
@@ -241,6 +242,7 @@ function QuestionEditorPane({
         figureSvg: figureSvg.trim() || null,
         figureTikz: figureTikz.trim() || null,
         figureCaption: figureCaption.trim() || null,
+        figureMode,
         knowledgePoints,
         rubric: rubricAnalysis.normalized,
       });
@@ -248,6 +250,24 @@ function QuestionEditorPane({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       push(`第 ${no.trim()} 题已保存并同步整卷 LaTeX`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const figureModeMutation = useMutation({
+    mutationFn: (nextMode: 'image' | 'svg') =>
+      api.updatePaperQuestion(question.id, { figureMode: nextMode }),
+    onSuccess: (updated) => {
+      setFigureMode(updated.figureMode);
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            }
+          : prev,
+      );
+      push(updated.figureMode === 'svg' ? '已切换为矢量配图显示' : '已切换为高清原图显示', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -701,7 +721,16 @@ function QuestionEditorPane({
             <MathText text={stemLatex} emptyFallback="在左侧输入题干 LaTeX 即时渲染…" />
           </div>
 
-          <SvgFigure svg={figureSvg} caption={figureCaption} />
+          <QuestionFigure
+            imageUrl={question.figureImageKey ? api.paperQuestionFigureUrl(paperId, question.id) : null}
+            svg={figureSvg}
+            mode={figureMode}
+            caption={figureCaption}
+            onModeChange={(nextMode) => {
+              setFigureMode(nextMode);
+              figureModeMutation.mutate(nextMode);
+            }}
+          />
 
           {previewOptions.length > 0 && (
             <ul className="space-y-1.5 pl-1 text-sm">
@@ -1136,6 +1165,19 @@ export function PaperEditorPage() {
     setSelectedQid(questions[0].id);
   }, [questions, selectedQid]);
 
+  const promoteDraftToLibraryMutation = useMutation({
+    mutationFn: () => api.updatePaper(paperId!, { sourceKind: 'library' }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<PaperDetail | undefined>(['paper', paperId], (prev) =>
+        prev ? { ...prev, ...updated, sourceKind: 'library' } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      push('已转正入正式题库', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
   const updateMetaMutation = useMutation({
     mutationFn: () => api.updatePaper(paperId!, { title: metaTitle.trim(), subject: metaSubject.trim() }),
     onSuccess: () => {
@@ -1431,6 +1473,27 @@ export function PaperEditorPage() {
           )}
         </div>
       </header>
+
+      {paper.sourceKind === 'draft' && (
+        <div
+          data-slot="draft-paper-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/75 px-5 py-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-[var(--ink-primary)]">
+            <Badge tone="review">待入库草稿试卷</Badge>
+            <span>当前试卷暂存为草稿，核对补全题干与答案后可一键转正纳入正式题库。</span>
+          </div>
+          <Button
+            size="sm"
+            variant="brand"
+            loading={promoteDraftToLibraryMutation.isPending}
+            onClick={() => promoteDraftToLibraryMutation.mutate()}
+          >
+            <Check className="h-3.5 w-3.5" />
+            转正入题库
+          </Button>
+        </div>
+      )}
 
       {/* 主体：左原卷图 + 题号索引条 + 中 LaTeX 编辑 + 右 KaTeX/SVG 预览 */}
       {paper.status === 'failed' ? (

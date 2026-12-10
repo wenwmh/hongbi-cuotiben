@@ -674,6 +674,9 @@ export function assignmentRoutes(ctx: Context) {
 
           for (const qr of results) {
             const pq = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
+            const teacherMistake = !pq
+              ? (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: qr.id }))[0]
+              : undefined;
             const synced = await syncMistake(
               tx,
               studentId,
@@ -681,20 +684,31 @@ export function assignmentRoutes(ctx: Context) {
               pq,
               retiredFigureKeys,
               retiredCorrectionKeys,
+              undefined,
+              teacherMistake?.figureImageKey ?? undefined,
             );
             if (synced && !pq) {
               const dq = draftByNo.get(normalizeQuestionNo(qr.questionNo));
-              if (dq) {
-                const nextStem = synced.stemLatex || dq.stemLatex;
-                const nextAnalysis = synced.analysisLatex || dq.analysisLatex;
-                if (nextStem !== synced.stemLatex || nextAnalysis !== synced.analysisLatex) {
-                  await tx.put('mistakes', {
-                    ...synced,
-                    stemLatex: nextStem,
-                    analysisLatex: nextAnalysis,
-                    updatedAt: ts,
-                  });
-                }
+              const nextStem = synced.stemLatex || dq?.stemLatex || '';
+              const nextAnalysis = synced.analysisLatex || dq?.analysisLatex || '';
+              const nextFigureSvg = synced.figureSvg ?? teacherMistake?.figureSvg ?? null;
+              const nextFigureMode = teacherMistake?.figureImageKey
+                ? teacherMistake.figureMode
+                : synced.figureMode;
+              if (
+                nextStem !== synced.stemLatex ||
+                nextAnalysis !== synced.analysisLatex ||
+                nextFigureSvg !== synced.figureSvg ||
+                nextFigureMode !== synced.figureMode
+              ) {
+                await tx.put('mistakes', {
+                  ...synced,
+                  stemLatex: nextStem,
+                  analysisLatex: nextAnalysis,
+                  figureSvg: nextFigureSvg,
+                  figureMode: nextFigureMode,
+                  updatedAt: ts,
+                });
               }
             }
           }

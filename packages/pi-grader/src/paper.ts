@@ -1,4 +1,5 @@
-import { allocateUniqueIds, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
+import { allocateUniqueIds, figureBbox, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
+import type { FigureBbox } from '@hongbi/schema';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline } from './client.js';
 import { windows } from './grading.js';
@@ -23,8 +24,20 @@ const extractedRubricItem = z.object({
     .default(''),
 });
 
+const lenientFigureBbox = z
+  .array(z.number())
+  .nullish()
+  .catch(null)
+  .transform((val): FigureBbox | null => {
+    if (!Array.isArray(val)) return null;
+    const parsed = figureBbox.safeParse(val);
+    return parsed.success ? parsed.data : null;
+  });
+
 const extractedQuestionSchema = questionInput.extend({
   rubric: z.array(extractedRubricItem).max(30).default([]),
+  figure_bbox: lenientFigureBbox,
+  figure_page: z.number().int().nullish().catch(null),
 });
 
 // 宽容解析：自动剥离模型附带的多余元信息字段，并对缺失/重复的 rubric.id 自动补齐，不因单题小瑕疵作废整份试卷
@@ -42,11 +55,22 @@ function normalizeRubric(items: z.output<typeof extractedRubricItem>[]): Extract
   }));
 }
 
-export function prepareQuestion(q: ExtractedQuestion) {
+export interface ExtractedQuestionFigureMeta {
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+}
+
+export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQuestionFigureMeta) {
   return {
     ...q,
     figureSvg: sanitizeSvg(q.figureSvg),
     normalizedText: normalizeLatexForSearch([q.stemLatex, ...q.optionsJson].join(' '), q.knowledgePoints),
+    ...(figureMeta?.figureBbox
+      ? {
+          figureBbox: figureMeta.figureBbox,
+          figurePage: figureMeta.figurePage ?? null,
+        }
+      : {}),
   };
 }
 
@@ -72,13 +96,25 @@ export async function extractPaper(input: EngineInput) {
       onMeta: input.onMeta,
       onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
     });
+    const allowedPages = new Set(pages.map((p) => p.page));
     for (const rawQ of extractedSchema.parse(raw).questions) {
       const q = questionInput.parse({
         ...rawQ,
         rubric: normalizeRubric(rawQ.rubric),
       });
       const key = normalizeQuestionNo(q.no);
-      if (!rows.has(key)) rows.set(key, prepareQuestion(q));
+      const resolvedBbox = rawQ.figure_bbox ?? null;
+      const resolvedPage = resolvedBbox
+        ? rawQ.figure_page != null && allowedPages.has(rawQ.figure_page)
+          ? rawQ.figure_page
+          : pages[0].page
+        : null;
+      if (!rows.has(key)) {
+        rows.set(
+          key,
+          prepareQuestion(q, resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : undefined),
+        );
+      }
     }
   }
   return [...rows.values()];

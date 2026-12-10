@@ -5,9 +5,9 @@ import type { StorageAdapter } from '@hongbi/grading-core';
 import { uploadFile, z } from '@hongbi/schema';
 import type { ProgressEvent, Submission } from '@hongbi/schema';
 import { bad } from './context.js';
-export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof uploadFile>[], dir: string) {
+export function decodeValidatedUploads(files: z.infer<typeof uploadFile>[]) {
   let total = 0;
-  const objects = files.map((f) => {
+  return files.map((f) => {
     const data = Buffer.from(f.data, 'base64');
     total += data.length;
     if (data.length > 20 * 1024 * 1024 || files.length > 40 || total > 32 * 1024 * 1024)
@@ -23,8 +23,15 @@ export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof
         ['heic', 'heix', 'hevc', 'hevx', 'mif1'].includes(signature.slice(8, 12)),
     };
     if (!valid[f.mime]) bad('文件内容与 MIME 不匹配');
-    return { data, meta: { key: dir + '/' + randomUUID(), mime: f.mime, name: f.name, bytes: data.length } };
+    return { data, mime: f.mime, name: f.name };
   });
+}
+
+export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof uploadFile>[], dir: string) {
+  const objects = decodeValidatedUploads(files).map((f) => ({
+    data: f.data,
+    meta: { key: dir + '/' + randomUUID(), mime: f.mime, name: f.name, bytes: f.data.length },
+  }));
   const saved: Submission['sourceFiles'] = [];
   try {
     for (const obj of objects) {

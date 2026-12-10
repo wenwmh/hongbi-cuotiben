@@ -1,3 +1,4 @@
+import { deflateSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { Conflict, MemoryRepositories } from '@hongbi/db';
 import { PyToolsClient, SecretBox, pageKey } from '@hongbi/grading-core';
@@ -2969,4 +2970,229 @@ it('Token/Vision Guardrails: non-highRes recheck & regrade prefer preview for no
       expect.objectContaining({ ownerId: 'owner', source: 'solve_anchor', cachedInputTokens: 500 }),
     ]),
   );
+});
+
+function buildTestPng(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rowLen = 1 + width * 3;
+  const raw = Buffer.alloc(rowLen * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * rowLen + 1 + x * 3;
+      raw[i] = (x + 40) & 0xff;
+      raw[i + 1] = (y + 80) & 0xff;
+      raw[i + 2] = 200;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+it('crops free-grading figures into mistakes, persists answerSheetWarning, extracts paper figures & auto-rebinds linked batches, and supports promoteBatchPaper extractWithAi & draft modes', async () => {
+  const realPng = buildTestPng(320, 320);
+  const realPngB64 = realPng.toString('base64');
+
+  let mode: 'free_grade' | 'bound_grade' | 'extract' = 'free_grade';
+  const ask = vi.fn<AskModel>(async () => {
+    if (mode === 'free_grade') {
+      return {
+        answer_sheet_without_stems: true,
+        answer_sheet_notice: '检测到纯答题卡，缺少原题题干与图形条件',
+        results: [
+          {
+            question_no: '14',
+            page: 1,
+            verdict: 'wrong',
+            score: 0,
+            max_score: 5,
+            needs_review: false,
+            student_answer_latex: 'x=1',
+            comment: '符号错误',
+            wrong_excerpt_latex: '如图，求 $\\triangle ABC$ 面积',
+            figure_bbox: [100, 120, 700, 680],
+            figure_page: 1,
+          },
+        ],
+      };
+    }
+    if (mode === 'bound_grade') {
+      return {
+        results: [
+          {
+            question_no: '14',
+            page: 1,
+            verdict: 'wrong',
+            score: 0,
+            max_score: 5,
+            needs_review: false,
+            student_answer_latex: 'x=2',
+            comment: '计算有误',
+          },
+        ],
+      };
+    }
+    return {
+      questions: [
+        {
+          no: '14',
+          kind: 'written',
+          maxScore: 5,
+          stemLatex: '【正式高保真题干】如图，在 $\\triangle ABC$ 中，$AB=5, AC=12, \\angle A=90^\\circ$，求面积。',
+          optionsJson: [],
+          answerLatex: '$30$',
+          analysisLatex: '直角三角形面积为 $\\frac{1}{2} \\times 5 \\times 12 = 30$。',
+          figureSvg: '<svg viewBox="0 0 100 100"><polygon points="10,90 90,90 10,10" fill="none" stroke="black"/></svg>',
+          figureTikz: null,
+          figureCaption: '图 14',
+          knowledgePoints: ['勾股定理'],
+          rubric: [],
+          figure_bbox: [150, 150, 750, 750],
+          figure_page: 1,
+        },
+      ],
+    };
+  });
+
+  const fx = await fixture(ask);
+  fx.data.set('original', realPng);
+  vi.spyOn(fx.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 1,
+    pages: [
+      {
+        page: 1,
+        width: 320,
+        height: 320,
+        rotation: 0,
+        matrix: [1, 0, 0, 1, 0, 0],
+        preview: realPngB64,
+        full: realPngB64,
+      },
+    ],
+  });
+
+  // 1. 自由批改：自动裁剪高清原图落盘 mistake.figureImageKey，并持久化 answerSheetWarning
+  await fx.db.put('batches', { id: 'b-free', ownerId: 'owner', title: '高二周测', createdAt: fx.at });
+  await fx.db.put('submissions', {
+    id: 's-free',
+    batchId: 'b-free',
+    label: '张三',
+    sourceFiles: [file],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.wf.run({ type: 'grade_submission', id: 's-free' });
+
+  const gradedSub = (await fx.db.get('submissions', 's-free'))!;
+  expect(gradedSub.answerSheetWarning).toContain('纯答题卡');
+  const [freeMistake] = await fx.db.list('mistakes', { ownerId: 'owner' });
+  expect(freeMistake.figureImageKey).toMatch(/^mistakes\/cropped\/s-free-14-/);
+  expect(freeMistake.figureMode).toBe('image');
+  expect(fx.data.has(freeMistake.figureImageKey!)).toBe(true);
+  const oldFreeCropKey = freeMistake.figureImageKey!;
+
+  // 2. promoteBatchPaper(extractWithAi: true) + overrideSourceFiles 创建 queued 试卷并绑定批次
+  const promoted = await promoteBatchPaper(
+    fx.db,
+    fx.wf.deps.storage,
+    (await fx.db.get('batches', 'b-free'))!,
+    undefined,
+    '高二周测 · 正式原卷',
+    '数学',
+    false,
+    {
+      extractWithAi: true,
+      sourceKind: 'library',
+      overrideSourceFiles: [{ data: realPng, mime: 'image/png', name: 'blank.png' }],
+    },
+  );
+  expect(promoted.paper.status).toBe('queued');
+  expect(promoted.paper.sourceKind).toBe('library');
+  expect(promoted.batch.paperId).toBe(promoted.paper.id);
+
+  // 3. 运行 extract_paper：裁剪 paperQuestion.figureImageKey 并自动回绑升级关联批次的答卷与错题（清除纯答题卡警告）
+  mode = 'extract';
+  await fx.wf.run({ type: 'extract_paper', id: promoted.paper.id });
+
+  const [pq] = await fx.db.list('paperQuestions', { paperId: promoted.paper.id });
+  expect(pq.figureImageKey).toMatch(new RegExp(`^papers/${promoted.paper.id}/figures/14-`));
+  expect(pq.figureMode).toBe('auto');
+  expect(fx.data.has(pq.figureImageKey!)).toBe(true);
+
+  const upgradedSub = (await fx.db.get('submissions', 's-free'))!;
+  expect(upgradedSub.answerSheetWarning).toBeNull();
+  const [upgradedMistake] = await fx.db.list('mistakes', { ownerId: 'owner' });
+  expect(upgradedMistake.paperQuestionId).toBe(pq.id);
+  expect(upgradedMistake.stemLatex).toContain('【正式高保真题干】');
+  expect(upgradedMistake.figureImageKey).toBe(pq.figureImageKey);
+  expect(upgradedMistake.figureSvg).toContain('<svg');
+  // 旧的自由批改裁图应已被回收
+  expect(fx.data.has(oldFreeCropKey)).toBe(false);
+
+  // 4. 绑卷批改 SSOT：新答卷错题直接继承 paperQuestion.figureImageKey，不重复裁图
+  mode = 'bound_grade';
+  await fx.db.put('submissions', {
+    id: 's-bound-2',
+    batchId: 'b-free',
+    label: '李四',
+    sourceFiles: [file],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.wf.run({ type: 'grade_submission', id: 's-bound-2' });
+  const allMistakes = await fx.db.list('mistakes', { ownerId: 'owner' });
+  expect(allMistakes).toHaveLength(2);
+  expect(allMistakes.every((m) => m.figureImageKey === pq.figureImageKey)).toBe(true);
+
+  // 5. promoteBatchPaper(extractWithAi: false, sourceKind: 'draft') 秒级存为待入库草稿卷
+  mode = 'free_grade';
+  await fx.db.put('batches', { id: 'b-draft', ownerId: 'owner', title: '小测草稿', createdAt: fx.at });
+  await fx.db.put('submissions', {
+    id: 's-draft',
+    batchId: 'b-draft',
+    label: '王五',
+    sourceFiles: [file],
+    createdAt: fx.at,
+    updatedAt: fx.at,
+  });
+  await fx.wf.run({ type: 'grade_submission', id: 's-draft' });
+  const draftPromoted = await promoteBatchPaper(
+    fx.db,
+    fx.wf.deps.storage,
+    (await fx.db.get('batches', 'b-draft'))!,
+    's-draft',
+    '小测待入库草稿卷',
+    '数学',
+    false,
+    { extractWithAi: false, sourceKind: 'draft' },
+  );
+  expect(draftPromoted.paper.status).toBe('done');
+  expect(draftPromoted.paper.sourceKind).toBe('draft');
+  expect(draftPromoted.questionCount).toBe(1);
 });

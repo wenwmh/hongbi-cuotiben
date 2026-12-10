@@ -782,6 +782,8 @@ export function mistakeRoutes(ctx: Context) {
           : fields.figureSvg !== undefined
             ? sanitizeSvg(fields.figureSvg)
             : old?.figureSvg,
+        figureImageKey: original ? (original.figureImageKey ?? old?.figureImageKey ?? null) : (old?.figureImageKey ?? null),
+        figureMode: fields.figureMode ?? (original ? original.figureMode : (old?.figureMode ?? 'auto')),
         analysisLatex: fields.analysisLatex ?? original?.analysisLatex ?? old?.analysisLatex,
         normalizedText,
         embedding: textUnchanged
@@ -809,6 +811,18 @@ export function mistakeRoutes(ctx: Context) {
     },
     async (req, reply) => reply.code(201).send(await attachSource(await edit(await teacher(req), undefined, req.body))),
   );
+  app.get(prefix + '/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {
+    const a = await teacher(req);
+    const m = await read(a, req.params.id);
+    if (!m.figureImageKey) throw new HttpError(404, '该错题没有原图配图');
+    const buf = await storage.get(m.figureImageKey).catch(() => undefined);
+    if (!buf) throw new HttpError(404, '原图配图不存在');
+    return reply
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'private, max-age=300')
+      .type(detectImageMime(buf) ?? 'image/jpeg')
+      .send(buf);
+  });
   app.patch(prefix + '/mistakes/:id', { schema: { params: one, body: patch } }, async (req) =>
     attachSource(await edit(await teacher(req), req.params.id, req.body)),
   );
