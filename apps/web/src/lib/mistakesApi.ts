@@ -10,27 +10,27 @@ import type {
   StudentMistakeView,
 } from '@hongbi/schema';
 import { ApiError } from './api';
+import { resolveAllowedMime, resolveAllowedMimeAsync } from './files';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
 
 export type CorrectionImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
 
 export const MISTAKE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
-const EXT_TO_MIME: Record<string, CorrectionImageMime> = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-};
-
-export function resolveCorrectionImageMime(file: File): CorrectionImageMime | null {
-  const raw = (file.type || '').trim().toLowerCase();
-  if (raw === 'image/jpeg' || raw === 'image/png' || raw === 'image/webp') {
-    return raw;
+export function resolveCorrectionImageMime(file: Pick<File, 'name' | 'type'>): CorrectionImageMime | null {
+  const mime = resolveAllowedMime(file);
+  if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') {
+    return mime;
   }
-  if (!raw || raw === 'application/octet-stream') {
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    return EXT_TO_MIME[ext] ?? null;
+  return null;
+}
+
+export async function resolveCorrectionImageMimeAsync(
+  file: File,
+): Promise<CorrectionImageMime | null> {
+  const mime = await resolveAllowedMimeAsync(file);
+  if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') {
+    return mime;
   }
   return null;
 }

@@ -92,7 +92,7 @@ export function StudentShell() {
   /* ==================== 桌面端（>= 1024px）：与教师端/管理员端同源 228px 雾蓝左侧栏 ==================== */
   if (viewport === 'desktop') {
     return (
-      <div className="print-flow flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div className="print-flow flex h-dvh w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
         <aside className="no-print flex h-full w-[228px] shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]">
           <div className="flex h-14 items-center border-b border-[var(--border-default)] px-3">
             <BrandLockup roleLabel="学生端" size="sm" className="min-w-0 flex-1" />
@@ -182,7 +182,7 @@ export function StudentShell() {
   /* ==================== 平板竖屏（768px–1023px）：清爽吸顶顶栏 ==================== */
   if (viewport === 'tablet') {
     return (
-      <div className="flex min-h-screen w-full flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
         <header className="sticky top-0 z-30 flex h-14 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
           <div className="mx-auto flex h-full w-full max-w-4xl items-center justify-between gap-4 px-5">
             <BrandLockup roleLabel="学生端" size="sm" className="shrink-0" />
@@ -240,8 +240,8 @@ export function StudentShell() {
 
   /* ==================== 手机竖屏（< 768px）：吸顶顶栏 + 底部 3 栏 Tab ==================== */
   return (
-    <div className="flex min-h-screen w-full flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-3.5 backdrop-blur-md">
+    <div className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <header className="sticky top-0 z-30 flex min-h-14 items-center justify-between gap-2.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-3.5 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         {mobileMeta.isDetail ? (
           <div className="flex min-w-0 items-center gap-2">
             <button

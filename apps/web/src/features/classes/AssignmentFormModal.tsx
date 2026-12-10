@@ -504,7 +504,7 @@ export function AssignmentFormModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,image/jpeg,image/png,image/webp,image/heic"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
               multiple
               className="hidden"
               onChange={(e) => handlePickAttachments(e.target.files)}

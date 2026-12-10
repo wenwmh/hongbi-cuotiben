@@ -289,7 +289,7 @@ export function PromotePaperModal({
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="application/pdf,image/png,image/jpeg,image/webp"
+                accept="application/pdf,image/png,image/jpeg,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
                 className="hidden"
                 aria-label="补传空白原卷文件"
                 onChange={(e) => {

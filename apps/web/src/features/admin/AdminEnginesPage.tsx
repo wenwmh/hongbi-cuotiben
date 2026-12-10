@@ -75,8 +75,8 @@ export function AdminEnginesPage() {
   const [customCatalogUrl, setCustomCatalogUrl] = useState('');
   const [catalogConfigError, setCatalogConfigError] = useState<string>();
 
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [testingIds, setTestingIds] = useState<Set<string>>(() => new Set());
+  const [togglingIds, setTogglingIds] = useState<Set<string>>(() => new Set());
   const [testResults, setTestResults] = useState<
     Record<string, { ok: boolean; durationMs: number; at: string }>
   >({});
@@ -190,7 +190,11 @@ export function AdminEnginesPage() {
 
   const toggleShareMutation = useMutation({
     mutationFn: async ({ id, shared }: { id: string; shared: boolean }) => {
-      setTogglingId(id);
+      setTogglingIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
       return api.updateProvider(id, { shared });
     },
     onSuccess: (_res, vars) => {
@@ -198,12 +202,23 @@ export function AdminEnginesPage() {
       push(vars.shared ? '已设为全校共享，所有教师开箱即用' : '已切换为仅创建者私有', 'success');
     },
     onError: (err) => push(`切换共享状态失败：${(err as Error).message}`, 'error'),
-    onSettled: () => setTogglingId(null),
+    onSettled: (_data, _err, vars) => {
+      setTogglingIds((prev) => {
+        if (!prev.has(vars.id)) return prev;
+        const next = new Set(prev);
+        next.delete(vars.id);
+        return next;
+      });
+    },
   });
 
   const testMutation = useMutation({
     mutationFn: async (id: string) => {
-      setTestingId(id);
+      setTestingIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
       const started = performance.now();
       const res = await api.testProvider(id);
       return { id, res, durationMs: Math.round(performance.now() - started) };
@@ -230,7 +245,14 @@ export function AdminEnginesPage() {
       }));
       push(`连通测试失败：${(err as Error).message}`, 'error');
     },
-    onSettled: () => setTestingId(null),
+    onSettled: (_data, _err, id) => {
+      setTestingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -540,7 +562,8 @@ export function AdminEnginesPage() {
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {filteredEngines.map((eng) => {
                 const result = testResults[eng.id];
-                const isToggling = togglingId === eng.id;
+                const isToggling = togglingIds.has(eng.id);
+                const isTesting = testingIds.has(eng.id);
                 return (
                   <Card key={eng.id} className="flex flex-col justify-between gap-4 p-5">
                     <div className="space-y-3">
@@ -639,7 +662,8 @@ export function AdminEnginesPage() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          loading={testingId === eng.id}
+                          loading={isTesting}
+                          disabled={isTesting}
                           onClick={() => testMutation.mutate(eng.id)}
                         >
                           <PlugZap className="h-3.5 w-3.5" />

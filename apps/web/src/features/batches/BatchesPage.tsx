@@ -477,7 +477,7 @@ export function BatchesPage() {
       quickCreatedStrategyRef.current = null;
       quickUploadedFiles.current.clear();
       setQuickFormError(undefined);
-      push('整卷已提交，Agent 正在后台一次性整卷批改', 'success');
+      push('整卷已提交，AI 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
     onError: (err) => setQuickFormError((err as Error).message),
@@ -1231,11 +1231,31 @@ export function BatchesPage() {
                   const mediaFiles: File[] = [];
                   for (const f of picked) {
                     if (isDocxFile(f)) {
+                      if (f.size === 0 || f.size > 15_000_000) {
+                        push(`Word 参考文档「${f.name}」为空或超过 15 MB 大小上限`, 'error');
+                        continue;
+                      }
                       try {
                         const res = await api.parseDocx(await fileToBase64(f));
                         if (res.text.trim()) {
-                          setReferenceText((prev) => (prev.trim() ? `${prev}\n\n${res.text}` : res.text));
-                          push(`已从 Word 文档「${f.name}」导入 ${res.paragraphs} 段参考文本`, 'success');
+                          const MAX_REF_TEXT_LEN = 100_000;
+                          let truncated = false;
+                          setReferenceText((prev) => {
+                            const merged = prev.trim() ? `${prev}\n\n${res.text}` : res.text;
+                            if (merged.length > MAX_REF_TEXT_LEN) {
+                              truncated = true;
+                              return merged.slice(0, MAX_REF_TEXT_LEN);
+                            }
+                            return merged;
+                          });
+                          if (truncated) {
+                            push(
+                              `已从 Word 文档「${f.name}」导入参考文本，总字数超过 100,000 字上限，已自动保留前 100,000 字`,
+                              'info',
+                            );
+                          } else {
+                            push(`已从 Word 文档「${f.name}」导入 ${res.paragraphs} 段参考文本`, 'success');
+                          }
                         }
                       } catch (err) {
                         push((err as Error).message, 'error');
@@ -1301,8 +1321,8 @@ export function BatchesPage() {
         title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
         description={
           quickHighRes
-            ? '全部页面将作为一个整体送入 Pi Agent（2400px 高清原图直批 · 每窗 4 页）；可先预览并调整页序。'
-            : '全部页面将作为一个整体送入 Pi Agent（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
+            ? '全部页面将作为一个整体送入 AI 批改引擎（2400px 高清原图直批 · 每窗 4 页）；可先预览并调整页序。'
+            : '全部页面将作为一个整体送入 AI 批改引擎（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
         }
         widthClass="max-w-3xl"
         footer={

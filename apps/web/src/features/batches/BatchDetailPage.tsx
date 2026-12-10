@@ -59,8 +59,8 @@ import {
   formatDateTime,
   formatPercent,
   formatScore,
+  getSubmissionStatusMeta,
   QUESTION_KIND_LABEL,
-  SUBMISSION_STATUS_META,
   VERDICT_META,
 } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
@@ -296,6 +296,11 @@ export function BatchDetailPage() {
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false);
   const [deleteBatchError, setDeleteBatchError] = useState<string>();
   const deleteBatchLock = useSubmitLock();
+  const retryFailedLock = useSubmitLock();
+  const retrySubLock = useSubmitLock();
+  const solveAnchorLock = useSubmitLock();
+  const summaryLock = useSubmitLock();
+  const promoteDraftLock = useSubmitLock();
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [reportDismissed, setReportDismissed] = useState(false);
@@ -886,6 +891,7 @@ export function BatchDetailPage() {
       push(`已将 ${res.queued} 份失败答卷重新加入批改队列`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => retryFailedLock.release(),
   });
 
   const retrySubMutation = useMutation({
@@ -895,6 +901,7 @@ export function BatchDetailPage() {
       push('已重新启动该答卷的整卷批改', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => retrySubLock.release(),
   });
 
   const deleteSubMutation = useMutation({
@@ -939,6 +946,7 @@ export function BatchDetailPage() {
       push('AI 全班讲评总结已生成', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => summaryLock.release(),
   });
 
   const scoreDistribution = useMemo(() => {
@@ -1057,6 +1065,7 @@ export function BatchDetailPage() {
       push('已启动批次独立求解定锚，完成后将自动同步标准答案与采分点', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => solveAnchorLock.release(),
   });
 
   const saveDraftStandardMutation = useMutation({
@@ -1239,6 +1248,7 @@ export function BatchDetailPage() {
       push(`已从草稿标准固化为正式试卷（共 ${res.questionCount} 题）并回绑 ${res.matched} 条题次结果`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => promoteDraftLock.release(),
   });
 
   const calibrateMutation = useMutation({
@@ -1383,9 +1393,15 @@ export function BatchDetailPage() {
           title="无法加载阅卷任务"
           description={(batchQuery.error as Error)?.message ?? '任务不存在或无访问权限'}
           action={
-            <Button variant="secondary" onClick={() => navigate('/batches')}>
-              返回阅卷台
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => void batchQuery.refetch()}>
+                <RotateCw className="h-3.5 w-3.5" />
+                重新加载
+              </Button>
+              <Button variant="secondary" onClick={() => navigate('/batches')}>
+                返回阅卷台
+              </Button>
+            </div>
           }
         />
       </div>
@@ -1421,10 +1437,25 @@ export function BatchDetailPage() {
                 </Badge>
               )}
               {connection === 'reconnecting' && (
-                <Badge tone="review">
-                  <WifiOff className="h-3 w-3" />
-                  重连中…
-                </Badge>
+                <div className="inline-flex items-center gap-1.5">
+                  <Badge tone="review">
+                    <WifiOff className="h-3 w-3" />
+                    重连中…
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={batchQuery.isFetching}
+                    onClick={() => {
+                      void batchQuery.refetch();
+                      void statsQuery.refetch();
+                    }}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    刷新状态
+                  </Button>
+                </div>
               )}
               <Badge tone="neutral">
                 <BookOpenText className="h-3 w-3" />
@@ -1457,8 +1488,9 @@ export function BatchDetailPage() {
             <Button
               size="sm"
               variant="secondary"
-              loading={retryFailedBatchMutation.isPending}
-              onClick={() => retryFailedBatchMutation.mutate()}
+              disabled={retryFailedBatchMutation.isPending || retryFailedLock.locked}
+              loading={retryFailedBatchMutation.isPending || retryFailedLock.locked}
+              onClick={() => retryFailedLock.trigger(() => retryFailedBatchMutation.mutate())}
             >
               <RotateCw className="h-3.5 w-3.5" />
               重试失败卷（{summary.failed}）
@@ -1719,10 +1751,13 @@ export function BatchDetailPage() {
                   size="sm"
                   variant="secondary"
                   disabled={
-                    batch.draftStandard?.status === 'solving' || batch.submissions.length === 0
+                    batch.draftStandard?.status === 'solving' ||
+                    batch.submissions.length === 0 ||
+                    solveAnchorMutation.isPending ||
+                    solveAnchorLock.locked
                   }
-                  loading={solveAnchorMutation.isPending}
-                  onClick={() => solveAnchorMutation.mutate(batch.id)}
+                  loading={solveAnchorMutation.isPending || solveAnchorLock.locked}
+                  onClick={() => solveAnchorLock.trigger(() => solveAnchorMutation.mutate(batch.id))}
                 >
                   <RotateCw className="h-3.5 w-3.5" />
                   {batch.draftStandard?.status === 'ready' ? '重新定锚求解' : '立即独立求解定锚'}
@@ -1742,12 +1777,15 @@ export function BatchDetailPage() {
                     <Button
                       size="sm"
                       variant="primary"
-                      loading={promoteDraftPaperMutation.isPending}
+                      disabled={promoteDraftPaperMutation.isPending || promoteDraftLock.locked}
+                      loading={promoteDraftPaperMutation.isPending || promoteDraftLock.locked}
                       onClick={() =>
-                        promoteDraftPaperMutation.mutate({
-                          targetBatchId: batch.id,
-                          title: `${batch.title} · 标准试卷`,
-                        })
+                        promoteDraftLock.trigger(() =>
+                          promoteDraftPaperMutation.mutate({
+                            targetBatchId: batch.id,
+                            title: `${batch.title} · 标准试卷`,
+                          }),
+                        )
                       }
                     >
                       <FileCode2 className="h-3.5 w-3.5" />
@@ -1930,7 +1968,7 @@ export function BatchDetailPage() {
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
                     {submissions.map((sub) => {
-                      const meta = SUBMISSION_STATUS_META[sub.status];
+                      const meta = getSubmissionStatusMeta(sub.status);
                       const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
                       return (
                         <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
@@ -2033,8 +2071,8 @@ export function BatchDetailPage() {
                                   size="sm"
                                   variant="ghost"
                                   title="整卷重新批改"
-                                  disabled={retrySubMutation.isPending}
-                                  onClick={() => retrySubMutation.mutate(sub.id)}
+                                  disabled={retrySubMutation.isPending || retrySubLock.locked}
+                                  onClick={() => retrySubLock.trigger(() => retrySubMutation.mutate(sub.id))}
                                 >
                                   <RotateCw className="h-3.5 w-3.5" />
                                   {sub.status === 'failed' ? '重试' : ''}
@@ -2122,9 +2160,13 @@ export function BatchDetailPage() {
                     <Button
                       size="sm"
                       variant="brand"
-                      disabled={summary.done === 0}
-                      loading={generateSummaryMutation.isPending}
-                      onClick={() => generateSummaryMutation.mutate()}
+                      disabled={
+                        summary.done === 0 ||
+                        generateSummaryMutation.isPending ||
+                        summaryLock.locked
+                      }
+                      loading={generateSummaryMutation.isPending || summaryLock.locked}
+                      onClick={() => summaryLock.trigger(() => generateSummaryMutation.mutate())}
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {batch.aiSummary ? '重新生成总结' : 'AI 总结全班'}
@@ -2221,8 +2263,12 @@ export function BatchDetailPage() {
                   正在汇总逐题数据…
                 </div>
               ) : statsQuery.isError ? (
-                <div className="p-6 text-center text-xs text-[var(--verdict-wrong)]">
-                  加载统计失败：{(statsQuery.error as Error).message}
+                <div className="flex flex-col items-center justify-center gap-2.5 p-6 text-center text-xs text-[var(--verdict-wrong)]">
+                  <p>加载统计失败：{(statsQuery.error as Error).message}</p>
+                  <Button size="sm" variant="secondary" onClick={() => void statsQuery.refetch()}>
+                    <RotateCw className="h-3.5 w-3.5" />
+                    重新加载
+                  </Button>
                 </div>
               ) : !(statsQuery.data?.length) ? (
                 <div className="py-12 text-center text-xs text-[var(--ink-muted)]">

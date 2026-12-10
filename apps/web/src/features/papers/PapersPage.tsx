@@ -31,7 +31,12 @@ import {
   prepareUploadPayloads,
   stripExtension,
 } from '@/lib/files';
-import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
+import {
+  formatDateTime,
+  formatScore,
+  getPaperStatusMeta,
+  getQuestionKindLabel,
+} from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
@@ -191,8 +196,10 @@ export function PapersPage() {
   const createMutation = useMutation({
     mutationFn: async () => {
       if (!sourceFiles.length) throw new Error('请上传至少 1 份空白试卷 PDF 或图片');
-      const sources = await prepareUploadPayloads(sourceFiles);
-      const answers = answerFiles.length ? await prepareUploadPayloads(answerFiles) : [];
+      const combinedFiles = [...sourceFiles, ...answerFiles];
+      const combinedPayloads = await prepareUploadPayloads(combinedFiles);
+      const sources = combinedPayloads.slice(0, sourceFiles.length);
+      const answers = combinedPayloads.slice(sourceFiles.length);
       const omitPromptTemplate = extractTemplatesQuery.isError && promptTemplateOverride === null;
       return api.createPaper({
         title: title.trim(),
@@ -490,7 +497,7 @@ export function PapersPage() {
               )}
               <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {visiblePapers.map((p, index) => {
-                const meta = PAPER_STATUS_META[p.status];
+                const meta = getPaperStatusMeta(p.status);
                 const isRunning = p.status === 'queued' || p.status === 'extracting';
                 const isDraft = p.sourceKind === 'draft';
                 return (
@@ -691,7 +698,7 @@ export function PapersPage() {
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-data font-bold">第 {q.no} 题</span>
-                        <Badge tone="neutral">{QUESTION_KIND_LABEL[q.kind]}</Badge>
+                        <Badge tone="neutral">{getQuestionKindLabel(q.kind)}</Badge>
                         <Badge tone="neutral">{formatScore(q.maxScore)} 分</Badge>
                         {paperTitleMap.get(q.paperId) && (
                           <Badge tone="info">{paperTitleMap.get(q.paperId)}</Badge>

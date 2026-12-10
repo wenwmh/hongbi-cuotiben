@@ -21,7 +21,7 @@ import { formatDateTime, formatScore } from '@/lib/format';
 import { Badge, Button, Card, EmptyState, FormError, Input, Spinner, cn } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useToast } from '@/app/providers';
-import { formatDueBadge, STUDENT_ASSIGNMENT_STATE_META } from './studentUi';
+import { formatDueBadge, getStudentAssignmentStateMeta } from './studentUi';
 
 const CLASS_CODE_RE = /^\d{6}$/;
 
@@ -190,16 +190,20 @@ export function StudentAssignmentsPage() {
           <Spinner className="mr-2" />
           正在加载作业列表…
         </div>
-      ) : assignmentsQuery.isError ? (
+      ) : assignmentsQuery.isError || classesQuery.isError ? (
         <Card className="p-6 text-center">
           <p className="text-sm text-[var(--verdict-wrong)]">
-            加载作业失败：{(assignmentsQuery.error as Error).message}
+            加载作业或班级失败：
+            {((assignmentsQuery.error ?? classesQuery.error) as Error).message}
           </p>
           <Button
             variant="secondary"
             size="sm"
             className="mt-3"
-            onClick={() => void assignmentsQuery.refetch()}
+            onClick={() => {
+              void assignmentsQuery.refetch();
+              void classesQuery.refetch();
+            }}
           >
             重新加载
           </Button>
@@ -305,7 +309,7 @@ export function StudentAssignmentsPage() {
       ) : (
         <div className="space-y-3">
           {filteredItems.map((item) => {
-            const stateMeta = STUDENT_ASSIGNMENT_STATE_META[item.state];
+            const stateMeta = getStudentAssignmentStateMeta(item.state);
             const dueMeta = formatDueBadge(item.dueAt, item.state);
             const isReturned = item.state === 'returned';
             const isTodo = item.state === 'not_submitted';

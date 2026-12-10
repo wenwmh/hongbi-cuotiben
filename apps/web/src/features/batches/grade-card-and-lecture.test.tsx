@@ -428,7 +428,7 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
     fireEvent.change(customInput, { target: { value: '请用红笔订正' } });
     fireEvent.click(within(chipsBox).getByRole('button', { name: '添加' }));
     expect(within(chipsBox).getByRole('button', { name: '+ 请用红笔订正' })).toBeInTheDocument();
-    expect(window.localStorage.getItem('hb.quickCommentPhrases.v1')).toContain('请用红笔订正');
+    expect(window.localStorage.getItem('hb.quickCommentPhrases.v1.u-t1')).toContain('请用红笔订正');
 
     fireEvent.click(within(chipsBox).getByRole('button', { name: '删除常用短语 请用红笔订正' }));
     expect(within(chipsBox).queryByRole('button', { name: '+ 请用红笔订正' })).toBeNull();

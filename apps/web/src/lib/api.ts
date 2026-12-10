@@ -383,7 +383,97 @@ export async function requestJson<T>(
   return payload as T;
 }
 
+export const WECHAT_DOWNLOAD_GUIDE =
+  '微信内置浏览器不支持直接下载文件，请点击右上角「…」选择「在默认浏览器中打开」后再下载';
+
+export const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
+
+export function isWeChatBrowser(ua?: string): boolean {
+  const agent = ua ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  return /MicroMessenger/i.test(agent);
+}
+
+function sanitizeDownloadFilename(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f/\\]+/g, '_')
+    .trim()
+    .replace(/^\.+/, '');
+}
+
+function isGenericAsciiFilename(name: string): boolean {
+  if (/[^\x20-\x7e]/.test(name)) return false;
+  return /^(?:export|download|file|report|paper|batch|submission|grades|worksheet|document|archive|_+)(?:[-_][a-z0-9]+)?(?:\.[a-z0-9]{1,8})?$/i.test(
+    name.trim(),
+  );
+}
+
+/**
+ * 解析 HTTP Content-Disposition 文件名：
+ * 1) 优先 RFC 5987 `filename*=UTF-8''...` 并 decodeURIComponent；
+ * 2) 其次普通 `filename="..."`；
+ * 3) 若仅有通用英文占位名且调用方提供了中文 fallbackName，则优先展示更具辨识度的中文名；
+ * 4) 均无效时回退 fallbackName。
+ */
+export function parseContentDispositionFilename(
+  contentDisposition: string | null | undefined,
+  fallbackName: string,
+): string {
+  const safeFallback = sanitizeDownloadFilename(fallbackName) || 'download';
+  const cd = contentDisposition ?? '';
+  if (!cd) return safeFallback;
+
+  // RFC 5987: filename*=charset'lang'encoded-value
+  const rfc5987Match = cd.match(/filename\*\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i);
+  if (rfc5987Match) {
+    const rawVal = (rfc5987Match[1] ?? rfc5987Match[2] ?? '').trim();
+    const parts = rawVal.split("'");
+    const encoded = parts.length >= 3 ? parts.slice(2).join("'") : rawVal;
+    try {
+      const decoded = sanitizeDownloadFilename(decodeURIComponent(encoded));
+      if (decoded) return decoded;
+    } catch {
+      const cleaned = sanitizeDownloadFilename(encoded);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // Standard filename="..." or filename=token
+  const plainMatch = cd.match(/(?:^|[;\s])filename\s*=\s*(?:"([^"]*)"|([^;\r\n]+))/i);
+  if (plainMatch) {
+    const rawName = (plainMatch[1] ?? plainMatch[2] ?? '').trim();
+    const cleaned = sanitizeDownloadFilename(rawName);
+    if (cleaned) {
+      const fallbackHasNonAscii = /[^\x00-\x7f]/.test(safeFallback);
+      if (fallbackHasNonAscii && isGenericAsciiFilename(cleaned)) {
+        return safeFallback;
+      }
+      return cleaned;
+    }
+  }
+
+  return safeFallback;
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (isWeChatBrowser()) {
+    throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = sanitizeDownloadFilename(filename) || 'download';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, DOWNLOAD_REVOKE_DELAY_MS);
+}
+
 export async function downloadEndpoint(path: string, fallbackName: string): Promise<void> {
+  if (isWeChatBrowser()) {
+    throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
+  }
   let response: Response;
   try {
     response = await fetch('/api' + path, { credentials: 'include' });
@@ -402,19 +492,11 @@ export async function downloadEndpoint(path: string, fallbackName: string): Prom
     throw new ApiError(response.status, message);
   }
   const blob = await response.blob();
-  const cd = response.headers.get('content-disposition') ?? '';
-  const match = cd.match(/filename="?([^"]+)"?/i);
-  const filename = match?.[1] || fallbackName;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-    a.remove();
-  }, 1500);
+  const filename = parseContentDispositionFilename(
+    response.headers.get('content-disposition'),
+    fallbackName,
+  );
+  triggerBlobDownload(blob, filename);
 }
 
 const lastUndoTokens = new Map<string, string>();
@@ -746,6 +828,9 @@ export const api = {
       credentials: 'include',
       signal,
     });
+    if (res.status === 401) {
+      unauthorizedHandler?.();
+    }
     if (!res.ok) throw new ApiError(res.status, `加载批注 PDF 失败（HTTP ${res.status}）`);
     return res.blob();
   },

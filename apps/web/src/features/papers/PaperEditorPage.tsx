@@ -31,6 +31,7 @@ import {
   BookOpenText,
   ListChecks,
   Upload,
+  WifiOff,
 } from 'lucide-react';
 import { api, type RecognizeQuestionResponse } from '@/lib/api';
 import {
@@ -46,7 +47,12 @@ import {
   resolveEffectiveDefaultPromptId,
 } from '@/lib/prompts';
 import { usePaperEvents } from '@/lib/sse';
-import { formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
+import {
+  formatScore,
+  getPaperStatusMeta,
+  getQuestionKindLabel,
+  QUESTION_KIND_LABEL,
+} from '@/lib/format';
 import { PageViewer } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
@@ -724,7 +730,7 @@ function QuestionEditorPane({
             <span className="font-mono-data text-sm font-bold text-[var(--ink-primary)]">
               第 {no || '?'} 题（{formatScore(Number(maxScoreText))} 分）
             </span>
-            <Badge tone="neutral">{QUESTION_KIND_LABEL[kind]}</Badge>
+            <Badge tone="neutral">{getQuestionKindLabel(kind)}</Badge>
           </div>
 
           <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
@@ -1338,8 +1344,7 @@ function PaperPhotoCaptureDialog({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
-              capture="environment"
+              accept="image/*"
               className="hidden"
               onChange={(e) => {
                 handleImageFile(e.target.files?.[0]);
@@ -1529,7 +1534,8 @@ export function PaperEditorPage() {
       : undefined;
   const editorLayout = useDefaultLayout({ id: 'hb-paper-editor-split', storage: safeStorage });
 
-  usePaperEvents(paperId);
+  const { connection } = usePaperEvents(paperId);
+  const addQuestionLock = useSubmitLock();
 
   const [page, setPage] = useState(1);
   const [showSourceViewer, setShowSourceViewer] = useState(true);
@@ -1652,6 +1658,7 @@ export function PaperEditorPage() {
       push(`已新增第 ${created.no} 题`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => addQuestionLock.release(),
   });
 
   const indexMutation = useMutation({
@@ -1699,16 +1706,22 @@ export function PaperEditorPage() {
           title="无法加载试卷"
           description={(paperQuery.error as Error)?.message ?? '试卷不存在'}
           action={
-            <Button variant="secondary" onClick={() => navigate('/papers')}>
-              返回试卷与题库
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => void paperQuery.refetch()}>
+                <RotateCw className="h-3.5 w-3.5" />
+                重新加载
+              </Button>
+              <Button variant="secondary" onClick={() => navigate('/papers')}>
+                返回试卷与题库
+              </Button>
+            </div>
           }
         />
       </div>
     );
   }
 
-  const meta = PAPER_STATUS_META[paper.status];
+  const meta = getPaperStatusMeta(paper.status);
   const activeQ = questions.find((q) => q.id === selectedQid) ?? questions[0] ?? null;
   const pageUrl = paper.pageCount > 0 ? api.paperPageUrl(paper.id, page, 'full') : null;
   const isDocxOnly =
@@ -1777,6 +1790,24 @@ export function PaperEditorPage() {
                 <Badge tone={meta.tone} pulse={meta.pulse}>
                   {meta.label}
                 </Badge>
+                {connection === 'reconnecting' && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <Badge tone="review">
+                      <WifiOff className="h-3 w-3" />
+                      连接恢复中…
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={paperQuery.isFetching}
+                      onClick={() => void paperQuery.refetch()}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                      刷新状态
+                    </Button>
+                  </div>
+                )}
               </div>
               <p className="text-[11px] text-[var(--ink-muted)]">
                 {paper.status === 'done'
@@ -2154,8 +2185,8 @@ export function PaperEditorPage() {
                     <IconButton
                       aria-label="手动加题"
                       tooltip="新增一道题目"
-                      disabled={addQuestionMutation.isPending}
-                      onClick={() => addQuestionMutation.mutate()}
+                      disabled={addQuestionMutation.isPending || addQuestionLock.locked}
+                      onClick={() => addQuestionLock.trigger(() => addQuestionMutation.mutate())}
                       className="h-6 w-6 text-[var(--verdict-info)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -2210,7 +2241,12 @@ export function PaperEditorPage() {
                           <Camera className="h-4 w-4 text-[var(--brand)]" />
                           拍照录题
                         </Button>
-                        <Button variant="primary" onClick={() => addQuestionMutation.mutate()}>
+                        <Button
+                          variant="primary"
+                          loading={addQuestionMutation.isPending || addQuestionLock.locked}
+                          disabled={addQuestionMutation.isPending || addQuestionLock.locked}
+                          onClick={() => addQuestionLock.trigger(() => addQuestionMutation.mutate())}
+                        >
                           <Plus className="h-4 w-4" />
                           添加第一道题
                         </Button>

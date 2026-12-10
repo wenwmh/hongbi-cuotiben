@@ -26,18 +26,30 @@ type StudentAssignmentFeedbackResult = NonNullable<
   StudentAssignmentDetailView['feedback']
 >['results'][number];
 import { studentApi, type StudentPdfMode } from '@/lib/studentApi';
-import { MAX_SUBMISSION_BYTES, prepareUploadPayloads, validateUploadFile } from '@/lib/files';
-import { ERROR_TAG_META, formatDateTime, formatScore, VERDICT_META } from '@/lib/format';
+import {
+  MAX_SINGLE_FILE_BYTES,
+  prepareUploadPayloads,
+  resolveAllowedMime,
+  resolveAllowedMimeAsync,
+  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+} from '@/lib/files';
+import {
+  formatDateTime,
+  formatScore,
+  getErrorTagMeta,
+  getVerdictMeta,
+} from '@/lib/format';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Badge, Button, Card, FormError, Spinner, Textarea, cn } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { MathText } from '@/components/MathText';
+import { SafeImage } from '@/components/SafeImage';
 import { SvgFigure } from '@/components/SvgFigure';
 import { useToast } from '@/app/providers';
 import {
   formatDueBadge,
   formatFileSize,
-  STUDENT_ASSIGNMENT_STATE_META,
+  getStudentAssignmentStateMeta,
   StudentImageLightbox,
   StudentUploadThumbList,
   type LightboxImageItem,
@@ -56,11 +68,17 @@ export function StudentAssignmentDetailPage() {
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const albumInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
 
   const [draftFiles, setDraftFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [resubmitExpanded, setResubmitExpanded] = useState(false);
+  const [uploadStage, setUploadStage] = useState<
+    | { phase: 'compressing'; done: number; total: number }
+    | { phase: 'uploading'; percent: number }
+    | null
+  >(null);
 
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
   const [paperViewerOpen, setPaperViewerOpen] = useState(false);
@@ -75,6 +93,10 @@ export function StudentAssignmentDetailPage() {
     queryKey: ['student', 'assignment', assignmentId],
     queryFn: () => studentApi.getMyAssignment(assignmentId),
     enabled: Boolean(assignmentId),
+    refetchInterval: (query) => {
+      const st = query.state.data?.state;
+      return st === 'submitted' || st === 'grading' || st === 'graded' ? 10_000 : false;
+    },
   });
 
   const submitMutation = useMutation({
@@ -85,11 +107,22 @@ export function StudentAssignmentDetailPage() {
       if (draftFiles.length > MAX_STUDENT_FILES) {
         throw new Error(`单次提交最多包含 ${MAX_STUDENT_FILES} 个文件`);
       }
-      const payloads = await prepareUploadPayloads(draftFiles);
-      return studentApi.submitMyAssignment(assignmentId, {
-        files: payloads,
-        note: note.trim(),
+      setUploadStage({ phase: 'compressing', done: 0, total: draftFiles.length });
+      const payloads = await prepareUploadPayloads(draftFiles, {
+        maxFiles: MAX_STUDENT_FILES,
+        onProgress: (done, total) => setUploadStage({ phase: 'compressing', done, total }),
       });
+      setUploadStage({ phase: 'uploading', percent: 0 });
+      return studentApi.submitMyAssignment(
+        assignmentId,
+        {
+          files: payloads,
+          note: note.trim(),
+        },
+        {
+          onUploadProgress: (percent) => setUploadStage({ phase: 'uploading', percent }),
+        },
+      );
     },
     onSuccess: (res) => {
       setDraftFiles([]);
@@ -107,6 +140,7 @@ export function StudentAssignmentDetailPage() {
       setFormError((err as Error).message || '提交失败，请重试');
     },
     onSettled: () => {
+      setUploadStage(null);
       submitLock.release();
     },
   });
@@ -117,31 +151,59 @@ export function StudentAssignmentDetailPage() {
     setLightboxOpen(true);
   };
 
+  const commitValidatedFiles = (validated: Array<{ file: File; mime: string }>) => {
+    const accepted: File[] = [];
+    for (const { file, mime } of validated) {
+      if (file.size === 0) {
+        setFormError(`文件「${file.name || '未命名文件'}」为空`);
+        return;
+      }
+      const isCompressible =
+        mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+      const maxRawBytes = isCompressible
+        ? SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES
+        : MAX_SINGLE_FILE_BYTES;
+      if (file.size > maxRawBytes) {
+        setFormError(
+          `文件「${file.name || '未命名文件'}」超过 ${Math.round(maxRawBytes / (1024 * 1024))} MB 单文件限制`,
+        );
+        return;
+      }
+      accepted.push(file);
+    }
+
+    setDraftFiles((prev) => {
+      if (prev.length + accepted.length > MAX_STUDENT_FILES) {
+        setFormError(`单次提交最多支持 ${MAX_STUDENT_FILES} 个文件`);
+        return prev;
+      }
+      return [...prev, ...accepted];
+    });
+  };
+
   const appendFiles = (incoming: FileList | null) => {
     if (!incoming || incoming.length === 0) return;
     setFormError(null);
     const selected = Array.from(incoming);
-    const next = [...draftFiles];
-    let totalBytes = next.reduce((acc, f) => acc + f.size, 0);
-
-    for (const file of selected) {
-      const check = validateUploadFile(file);
-      if (!check.ok) {
-        setFormError(check.error);
-        return;
-      }
-      if (next.length >= MAX_STUDENT_FILES) {
-        setFormError(`单次提交最多支持 ${MAX_STUDENT_FILES} 个文件`);
-        return;
-      }
-      if (totalBytes + file.size > MAX_SUBMISSION_BYTES) {
-        setFormError('所选文件总大小超过 32 MB 限制，请减少页数或压缩后再提交');
-        return;
-      }
-      next.push(file);
-      totalBytes += file.size;
+    const syncResolved = selected.map((file) => ({ file, mime: resolveAllowedMime(file) }));
+    if (syncResolved.every((item) => item.mime !== null)) {
+      commitValidatedFiles(syncResolved as Array<{ file: File; mime: string }>);
+      return;
     }
-    setDraftFiles(next);
+    void (async () => {
+      const resolved: Array<{ file: File; mime: string }> = [];
+      for (const item of syncResolved) {
+        const mime = item.mime ?? (await resolveAllowedMimeAsync(item.file));
+        if (!mime) {
+          setFormError(
+            `不支持的文件格式「${item.file.name || '未命名文件'}」，仅支持 PDF、JPG、PNG、WebP、HEIC`,
+          );
+          return;
+        }
+        resolved.push({ file: item.file, mime });
+      }
+      commitValidatedFiles(resolved);
+    })();
   };
 
   const moveDraftFile = (index: number, delta: -1 | 1) => {
@@ -234,7 +296,7 @@ export function StudentAssignmentDetailPage() {
     );
   }
 
-  const stateMeta = STUDENT_ASSIGNMENT_STATE_META[detail.state];
+  const stateMeta = getStudentAssignmentStateMeta(detail.state);
   const dueMeta = formatDueBadge(detail.dueAt, detail.state);
 
   const attachmentImageItems: LightboxImageItem[] = detail.attachments
@@ -322,28 +384,36 @@ export function StudentAssignmentDetailPage() {
                     if (isImage) {
                       const imgIdx = attachmentImageItems.findIndex((x) => x.url === url);
                       return (
-                        <button
+                        <div
                           key={att.index}
-                          type="button"
-                          onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
-                          className="group overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left transition-colors hover:border-[var(--brand)] cursor-pointer"
+                          className="group overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left transition-colors hover:border-[var(--brand)]"
                         >
-                          <div className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-canvas)]">
-                            <img
+                          <div
+                            onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
+                            className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-canvas)] cursor-zoom-in"
+                          >
+                            <SafeImage
                               src={url}
                               alt={att.name}
+                              compact
+                              fallbackLabel="附件加载失败"
+                              fallbackClassName="h-full w-full rounded-none border-0"
                               className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                             />
                           </div>
-                          <div className="px-2.5 py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
+                            className="block w-full px-2.5 py-1.5 text-left cursor-pointer"
+                          >
                             <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
                               {att.name}
                             </p>
                             <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
                               {formatFileSize(att.bytes)} · 点击查看大图
                             </p>
-                          </div>
-                        </button>
+                          </button>
+                        </div>
                       );
                     }
                     return (
@@ -412,19 +482,31 @@ export function StudentAssignmentDetailPage() {
                   if (isImage) {
                     const imgIdx = submittedImageItems.findIndex((x) => x.url === url);
                     return (
-                      <button
+                      <div
                         key={f.index}
-                        type="button"
-                        onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                        className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
+                        className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left"
                       >
-                        <div className="aspect-[4/3] w-full bg-[var(--bg-canvas)]">
-                          <img src={url} alt={f.name} className="h-full w-full object-cover" />
+                        <div
+                          onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
+                          className="aspect-[4/3] w-full bg-[var(--bg-canvas)] cursor-zoom-in"
+                        >
+                          <SafeImage
+                            src={url}
+                            alt={f.name}
+                            compact
+                            fallbackLabel="原卷加载失败"
+                            fallbackClassName="h-full w-full rounded-none border-0"
+                            className="h-full w-full object-cover"
+                          />
                         </div>
-                        <p className="truncate px-2 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+                        <button
+                          type="button"
+                          onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
+                          className="block w-full truncate px-2 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] cursor-pointer"
+                        >
                           {f.name}
-                        </p>
-                      </button>
+                        </button>
+                      </div>
                     );
                   }
                   return (
@@ -458,7 +540,7 @@ export function StudentAssignmentDetailPage() {
                   </p>
                 </div>
 
-                {/* 隐藏文件选择控件：拍照 + 相册/PDF */}
+                {/* 隐藏文件选择控件：拍照 + 相册多选 + PDF（拆分 accept 兼容安卓微信相册多选） */}
                 <input
                   ref={cameraInputRef}
                   type="file"
@@ -468,45 +550,68 @@ export function StudentAssignmentDetailPage() {
                   aria-label="拍照上传文件选择"
                   className="hidden"
                   onChange={(e) => {
-                    appendFiles(e.target.files);
+                    void appendFiles(e.target.files);
                     e.target.value = '';
                   }}
                 />
                 <input
                   ref={albumInputRef}
                   type="file"
-                  accept="image/*,application/pdf"
+                  accept="image/*"
                   multiple
-                  aria-label="相册或PDF文件选择"
+                  aria-label="相册选图文件选择"
                   className="hidden"
                   onChange={(e) => {
-                    appendFiles(e.target.files);
+                    void appendFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  multiple
+                  aria-label="上传PDF文件选择"
+                  className="hidden"
+                  onChange={(e) => {
+                    void appendFiles(e.target.files);
                     e.target.value = '';
                   }}
                 />
 
-                {/* 专为手机打磨的双入口大按钮 */}
-                <div className="grid grid-cols-2 gap-3">
+                {/* 专为手机与微信打磨的独立入口按钮：拍照 + 相册选图 + 上传 PDF */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                   <button
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => cameraInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3.5 text-[var(--brand-ink)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-3 text-[var(--brand-ink)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--brand)]/10 disabled:opacity-50 cursor-pointer"
                   >
-                    <Camera className="h-6 w-6 text-[var(--brand)]" />
+                    <Camera className="h-5 w-5 text-[var(--brand)]" />
                     <span className="text-sm font-semibold">拍照上传</span>
-                    <span className="text-[11px] text-[var(--brand-ink)]/75">调用手机后置相机</span>
+                    <span className="text-[11px] text-[var(--brand-ink)]/75">调用后置相机</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => albumInputRef.current?.click()}
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-3 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.97] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
                   >
-                    <ImagePlus className="h-6 w-6 text-[var(--ink-secondary)]" />
-                    <span className="text-sm font-semibold">相册 / PDF 选图</span>
-                    <span className="text-[11px] text-[var(--ink-muted)]">JPG / PNG / PDF</span>
+                    <ImagePlus className="h-5 w-5 text-[var(--ink-secondary)]" />
+                    <span className="text-sm font-semibold">相册选图</span>
+                    <span className="text-[11px] text-[var(--ink-muted)]">支持多选自动压缩</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => pdfInputRef.current?.click()}
+                    className="col-span-2 flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2.5 text-[var(--ink-primary)] transition-[transform,background-color] active:scale-[0.98] hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer sm:col-span-1 sm:min-h-[76px] sm:flex-col sm:gap-1.5 sm:py-3"
+                  >
+                    <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
+                    <span className="text-sm font-semibold">上传 PDF</span>
+                    <span className="text-[11px] text-[var(--ink-muted)]">单文件 ≤ 20 MB</span>
                   </button>
                 </div>
 
@@ -538,6 +643,49 @@ export function StudentAssignmentDetailPage() {
 
                 <FormError>{formError}</FormError>
 
+                {uploadStage && (
+                  <div
+                    data-slot="student-upload-progress"
+                    className="space-y-1.5 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--brand-ink)]">
+                      <span>
+                        {uploadStage.phase === 'compressing'
+                          ? `正在处理图片（${uploadStage.done}/${uploadStage.total}）…`
+                          : `正在上传 ${uploadStage.percent}%`}
+                      </span>
+                      <span className="font-mono-data text-[11px]">
+                        {uploadStage.phase === 'compressing'
+                          ? `${Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)}%`
+                          : `${uploadStage.percent}%`}
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="作业上传进度"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={
+                        uploadStage.phase === 'compressing'
+                          ? Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)
+                          : uploadStage.percent
+                      }
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-white/80 ring-1 ring-inset ring-[var(--brand-border)]"
+                    >
+                      <div
+                        className="h-full rounded-full bg-[var(--brand)] transition-[width] duration-150"
+                        style={{
+                          width: `${
+                            uploadStage.phase === 'compressing'
+                              ? Math.max(8, Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100))
+                              : Math.max(4, uploadStage.percent)
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <Button
                   type="submit"
                   variant="brand"
@@ -547,9 +695,13 @@ export function StudentAssignmentDetailPage() {
                   className="h-11 w-full rounded-[4px] text-sm font-semibold"
                 >
                   <Upload className="h-4 w-4" />
-                  {isResubmitMode
-                    ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
-                    : '提交作业'}
+                  {uploadStage
+                    ? uploadStage.phase === 'compressing'
+                      ? '正在处理图片…'
+                      : `正在上传 ${uploadStage.percent}%`
+                    : isResubmitMode
+                      ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
+                      : '提交作业'}
                 </Button>
               </form>
             </Card>
@@ -572,22 +724,35 @@ export function StudentAssignmentDetailPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex items-start gap-3 rounded-[6px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] p-4">
-                <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-[var(--verdict-info)]" />
-                <div>
-                  <p className="text-sm font-semibold text-[var(--verdict-info)]">
-                    {detail.state === 'submitted'
-                      ? '已提交，等待老师送批'
-                      : detail.state === 'grading'
-                        ? '老师正在批改中'
-                        : '批改已完成，等待老师核对发还'}
-                  </p>
-                  <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                    {detail.submission
-                      ? `第 ${detail.submission.revision} 次提交 · 交卷时间 ${formatDateTime(detail.submission.submittedAt)}。老师核对发还后即可查看得分与红笔批注。`
-                      : '老师核对发还后即可查看得分与红笔批注。'}
-                  </p>
+              <div className="flex flex-wrap items-start justify-between gap-3 rounded-[6px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] p-4">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-[var(--verdict-info)]" />
+                  <div>
+                    <p className="text-sm font-semibold text-[var(--verdict-info)]">
+                      {detail.state === 'submitted'
+                        ? '已提交，等待老师送批'
+                        : detail.state === 'grading'
+                          ? '老师正在批改中'
+                          : '批改已完成，等待老师核对发还'}
+                    </p>
+                    <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                      {detail.submission
+                        ? `第 ${detail.submission.revision} 次提交 · 交卷时间 ${formatDateTime(detail.submission.submittedAt)}。页面每 10 秒自动检查发还进度，老师发还后即可查看得分与红笔批注。`
+                        : '页面每 10 秒自动检查发还进度，老师核对发还后即可查看得分与红笔批注。'}
+                    </p>
+                  </div>
                 </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={detailQuery.isFetching}
+                  onClick={() => void detailQuery.refetch()}
+                  className="shrink-0 rounded-[4px]"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', detailQuery.isFetching && 'animate-spin')} />
+                  刷新状态
+                </Button>
               </div>
 
               {detail.submission && (
@@ -607,19 +772,31 @@ export function StudentAssignmentDetailPage() {
                       if (isImage) {
                         const imgIdx = submittedImageItems.findIndex((x) => x.url === url);
                         return (
-                          <button
+                          <div
                             key={f.index}
-                            type="button"
-                            onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                            className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left cursor-pointer"
+                            className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left"
                           >
-                            <div className="aspect-[4/3] w-full bg-[var(--bg-canvas)]">
-                              <img src={url} alt={f.name} className="h-full w-full object-cover" />
+                            <div
+                              onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
+                              className="aspect-[4/3] w-full bg-[var(--bg-canvas)] cursor-zoom-in"
+                            >
+                              <SafeImage
+                                src={url}
+                                alt={f.name}
+                                compact
+                                fallbackLabel="原卷加载失败"
+                                fallbackClassName="h-full w-full rounded-none border-0"
+                                className="h-full w-full object-cover"
+                              />
                             </div>
-                            <p className="truncate px-2 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+                            <button
+                              type="button"
+                              onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
+                              className="block w-full truncate px-2 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] cursor-pointer"
+                            >
                               {f.name}
-                            </p>
-                          </button>
+                            </button>
+                          </div>
                         );
                       }
                       return (
@@ -778,8 +955,7 @@ export function StudentAssignmentDetailPage() {
                     </Button>
                   </div>
 
-                  <button
-                    type="button"
+                  <div
                     onClick={() => {
                       const pages: LightboxImageItem[] = Array.from(
                         { length: feedback.pageCount },
@@ -792,12 +968,14 @@ export function StudentAssignmentDetailPage() {
                     }}
                     className="block w-full overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-white cursor-zoom-in"
                   >
-                    <img
+                    <SafeImage
                       src={studentApi.myAssignmentPageUrl(detail.id, currentPage, 'preview')}
                       alt={`答卷原卷 第 ${currentPage} 页`}
+                      fallbackLabel={`第 ${currentPage} 页原卷加载失败`}
+                      fallbackClassName="min-h-[220px] rounded-none border-0"
                       className="mx-auto max-h-[420px] w-full object-contain"
                     />
-                  </button>
+                  </div>
                   <p className="mt-2 text-center text-[11px] text-[var(--ink-muted)]">
                     轻触图片可全屏放大查看高清原卷
                   </p>
@@ -868,8 +1046,8 @@ function FeedbackQuestionCard({
   showAnswers: boolean;
 }) {
   const [answerOpen, setAnswerOpen] = useState(false);
-  const verdictMeta = VERDICT_META[item.verdict];
-  const errorTagMeta = item.errorTag ? ERROR_TAG_META[item.errorTag] : null;
+  const verdictMeta = getVerdictMeta(item.verdict);
+  const errorTagMeta = getErrorTagMeta(item.errorTag);
   const hasReferenceContent =
     showAnswers &&
     (Boolean(item.answerLatex.trim()) ||

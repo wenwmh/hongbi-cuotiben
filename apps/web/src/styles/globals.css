@@ -45,14 +45,16 @@
   font-family: var(--font-serif);
 }
 
-/* KaTeX 混排防上下分式裁切 */
+/* KaTeX 混排防上下分式裁切与窄屏长公式横向安全滚动 */
 .math-text {
   line-height: 1.75;
   overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .math-text .katex {
   font-size: 1.04em;
+  max-width: 100%;
 }
 
 .math-text .katex-display {
@@ -60,6 +62,23 @@
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.25rem 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 640px) {
+  .math-text {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .math-text .katex {
+    display: inline-block;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    vertical-align: middle;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 
 /* 精致克制的 Radix 弹层进场与退场动画（统一 editorial easing，无弹跳、退场更干脆） */

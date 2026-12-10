@@ -18,6 +18,7 @@ import {
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
 import { api } from '@/lib/api';
+import { computeSafePhotoTargetSize, IOS_SAFARI_CANVAS_MAX_PIXELS } from '@/lib/files';
 import { Badge, Button, Spinner, Textarea } from '@/components/ui/primitives';
 
 export const MAX_HINT_IMAGES = 3;
@@ -56,9 +57,10 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 将任意浏览器可读图片缩放至最长边 ≤1280px 并铺白底转为标准 JPEG，确保透明截图不黑底且与后端视觉接口一致 */
+/** 将任意浏览器可读图片缩放至最长边 ≤1280px 并铺白底转为标准 JPEG，确保透明截图不黑底且严格释放画布内存 */
 export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachment> {
   const objectUrl = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -66,11 +68,17 @@ export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachm
       el.onerror = () => reject(new Error(`无法读取图片「${file.name || '粘贴图片'}」`));
       el.src = objectUrl;
     });
-    const maxEdge = 1280;
-    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-    const canvas = document.createElement('canvas');
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) {
+      throw new Error(`无法读取图片尺寸「${file.name || '粘贴图片'}」`);
+    }
+    const { width, height } = computeSafePhotoTargetSize(
+      natW,
+      natH,
+      1280,
+      IOS_SAFARI_CANVAS_MAX_PIXELS,
+    );
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
@@ -79,8 +87,11 @@ export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachm
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-    const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/i, '');
-    if (!base64) throw new Error('图片编码失败');
+    if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,')) {
+      throw new Error('图片编码失败，请重试或换一张图片');
+    }
+    const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+    if (!base64) throw new Error('图片编码失败，请重试或换一张图片');
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: file.name || '草稿截图.jpg',
@@ -88,6 +99,8 @@ export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachm
       base64,
     };
   } finally {
+    canvas.width = 0;
+    canvas.height = 0;
     URL.revokeObjectURL(objectUrl);
   }
 }
@@ -516,9 +529,7 @@ export function MistakeHintChatModal({
                     onDrop={(e) => {
                       e.preventDefault();
                       setDragActive(false);
-                      const dropped = Array.from(e.dataTransfer.files).filter((f) =>
-                        f.type.startsWith('image/'),
-                      );
+                      const dropped = Array.from(e.dataTransfer.files);
                       if (dropped.length > 0) void onAddImageFiles(dropped);
                     }}
                     className={`rounded-[6px] border bg-white p-2.5 shadow-xs motion-safe:transition-all ${
@@ -584,7 +595,13 @@ export function MistakeHintChatModal({
                       onChange={(e) => onInputChange(e.target.value)}
                       onPaste={(e) => {
                         const pastedImages = Array.from(e.clipboardData?.items ?? [])
-                          .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                          .filter(
+                            (item) =>
+                              item.kind === 'file' &&
+                              (!item.type ||
+                                item.type === 'application/octet-stream' ||
+                                item.type.startsWith('image/')),
+                          )
                           .map((item) => item.getAsFile())
                           .filter((f): f is File => Boolean(f));
                         if (pastedImages.length > 0) {
