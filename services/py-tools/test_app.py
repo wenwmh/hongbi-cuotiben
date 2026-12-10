@@ -377,6 +377,85 @@ def test_docx_extract_omml_math_images_wmf_skip_and_rels_security():
     assert client.post('/docx/extract', json={'data': base64.b64encode(bad_rels_dtd.getvalue()).decode()}).status_code == 422
 
 
+def test_docx_extract_supports_phone_mpo_jpeg_and_exif_orientation():
+    import io
+    import struct
+    import zipfile
+
+    # 构造真实手机 HDR/Gainmap MPO JPEG（含 APP2 MPF 头 + 第二帧 + EXIF Orientation=6 竖拍旋转）
+    primary_img = Image.new('RGB', (80, 40), 'navy')
+    exif = primary_img.getexif()
+    exif[274] = 6  # Rotate 90 CW -> 期望转正为 40x80
+    primary_buf = io.BytesIO()
+    primary_img.save(primary_buf, format='JPEG', exif=exif.tobytes())
+    primary_jpg = primary_buf.getvalue()
+
+    secondary_buf = io.BytesIO()
+    Image.new('RGB', (40, 20), 'gray').save(secondary_buf, format='JPEG')
+    secondary_jpg = secondary_buf.getvalue()
+
+    # 在 SOI (FF D8) 之后注入标准 MPF APP2 段，确保 Pillow 识别为 format == 'MPO'
+    # MPF TIFF header (little-endian): II, 42, offset=8, 2 entries (MPFVersion 0xB000, NumberOfImages 0xB001, MPEntry 0xB002)
+    mp_entries_offset = 8 + 2 + 3 * 12 + 4
+    mpf_tiff_prefix_len = mp_entries_offset + 2 * 16
+    app2_payload_len = 4 + mpf_tiff_prefix_len  # 'MPF\0' + TIFF
+    app2_segment_len = 2 + 2 + app2_payload_len  # marker + len + payload
+    # 估算第二帧相对 TIFF 头起始位置的偏移：主图长度 + 插入的 APP2 段长度 - (SOI 2 + APP2 marker/len/MPF\0 8)
+    primary_total_size = len(primary_jpg) + app2_segment_len
+    second_offset_from_tiff = primary_total_size - 10
+    mp_entry_1 = struct.pack('<IIII', 0x00030000, primary_total_size, 0, 0)
+    mp_entry_2 = struct.pack('<IIII', 0x00000000, len(secondary_jpg), second_offset_from_tiff, 0)
+    tiff = (
+        b'II'
+        + struct.pack('<HIH', 42, 8, 3)
+        + struct.pack('<HHII', 0xB000, 7, 4, int.from_bytes(b'0100', 'little'))
+        + struct.pack('<HHII', 0xB001, 4, 1, 2)
+        + struct.pack('<HHII', 0xB002, 7, 32, mp_entries_offset)
+        + struct.pack('<I', 0)
+        + mp_entry_1
+        + mp_entry_2
+    )
+    mpf_payload = b'MPF\x00' + tiff
+    app2 = b'\xff\xe2' + struct.pack('>H', len(mpf_payload) + 2) + mpf_payload
+    mpo_bytes = primary_jpg[:2] + app2 + primary_jpg[2:] + secondary_jpg
+
+    with Image.open(io.BytesIO(mpo_bytes)) as check_im:
+        assert check_im.format == 'MPO'
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document '
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<w:body><w:p><w:r><w:t>1. 手机竖拍配图题</w:t></w:r>'
+        '<w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r>'
+        '</w:p></w:body></w:document>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/iphone_hdr.jpg"/>'
+        '</Relationships>'
+    )
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, 'w') as zf:
+        zf.writestr('word/document.xml', doc_xml)
+        zf.writestr('word/_rels/document.xml.rels', rels_xml)
+        zf.writestr('word/media/iphone_hdr.jpg', mpo_bytes)
+
+    res = post('/docx/extract', {'data': base64.b64encode(docx_buf.getvalue()).decode()})
+    assert '[IMG:img_1]' in res['text']
+    assert res['stats'] == {'mathCount': 0, 'imageCount': 1, 'skippedUnsupportedImages': 0}
+    assert len(res['images']) == 1
+    out_img = res['images'][0]
+    assert out_img['mime'] == 'image/jpeg'
+    assert out_img['width'] == 40 and out_img['height'] == 80
+    with Image.open(io.BytesIO(base64.b64decode(out_img['data']))) as decoded:
+        assert decoded.format == 'JPEG'
+        assert decoded.size == (40, 80)
+
+
 def test_step_chain_algebraic_simplification():
     res = post('/math/step-chain', {
         'steps': ['(x+1)^2 - 1', 'x^2 + 2x + 1 - 1', 'x^2 + 2x'],

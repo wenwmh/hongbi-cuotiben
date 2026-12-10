@@ -33,7 +33,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { api, type RecognizeQuestionResponse } from '@/lib/api';
-import { extractClipboardImageFiles, fileToBase64 } from '@/lib/files';
+import {
+  extractClipboardImageFiles,
+  prepareSingleQuestionPhoto,
+  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+} from '@/lib/files';
 import { resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import {
   buildPromptSelectOptions,
@@ -1093,8 +1097,6 @@ function QuestionEditorPane({
   );
 }
 
-const PHOTO_CAPTURE_MAX_BYTES = 6 * 1024 * 1024;
-
 function computeNextAvailableQuestionNo(existing: readonly PaperQuestion[], preferred?: string): string {
   const used = new Set(existing.map((q) => normalizeQuestionNo(q.no)));
   const trimmed = preferred?.trim();
@@ -1164,13 +1166,8 @@ function PaperPhotoCaptureDialog({
 
   const recognizeMutation = useMutation({
     mutationFn: async (file: File) => {
-      const mime = resolveCorrectionImageMime(file);
-      if (!mime) throw new Error('仅支持 JPEG、PNG 或 WebP 格式图片');
-      if (file.size === 0 || file.size > PHOTO_CAPTURE_MAX_BYTES) {
-        throw new Error('单题图片不能为空且不能超过 6 MB');
-      }
-      const data = await fileToBase64(file);
-      return api.recognizeQuestion({ image: { mime, data }, checkDuplicates: true });
+      const prepared = await prepareSingleQuestionPhoto(file);
+      return api.recognizeQuestion({ image: prepared, checkDuplicates: true });
     },
     onSuccess: (res) => {
       setRecognized(res);
@@ -1196,8 +1193,8 @@ function PaperPhotoCaptureDialog({
       setFormError('仅支持 JPEG、PNG 或 WebP 格式图片');
       return;
     }
-    if (file.size === 0 || file.size > PHOTO_CAPTURE_MAX_BYTES) {
-      setFormError('单题图片不能为空且不能超过 6 MB');
+    if (file.size === 0 || file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      setFormError('单题图片为空或超过 30 MB 上限，请适当裁剪后重试');
       return;
     }
     setFormError(undefined);

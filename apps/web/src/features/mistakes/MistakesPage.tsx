@@ -34,7 +34,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api, type RecognizeQuestionResponse, type SearchMode } from '@/lib/api';
-import { extractClipboardImageFiles, fileToBase64 } from '@/lib/files';
+import { extractClipboardImageFiles, fileToBase64, prepareSingleQuestionPhoto } from '@/lib/files';
 import {
   formatDeduplicatedMistakeSource,
   getReviewReminder,
@@ -1711,13 +1711,8 @@ export function MistakesPage() {
 
   const recognizeNewMistakeMutation = useMutation({
     mutationFn: async (file: File) => {
-      const mime = resolveCorrectionImageMime(file);
-      if (!mime) throw new Error('仅支持 JPEG、PNG 或 WebP 格式图片');
-      if (file.size === 0 || file.size > 6 * 1024 * 1024) {
-        throw new Error('单题照片不能为空且不能超过 6 MB');
-      }
-      const data = await fileToBase64(file);
-      return api.recognizeQuestion({ image: { mime, data }, checkDuplicates: true });
+      const prepared = await prepareSingleQuestionPhoto(file);
+      return api.recognizeQuestion({ image: prepared, checkDuplicates: true });
     },
     onSuccess: (res) => {
       setMRecognized(res);

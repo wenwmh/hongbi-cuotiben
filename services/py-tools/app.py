@@ -1074,23 +1074,65 @@ def _extract_docx_image(
 
     try:
         with Image.open(BytesIO(raw)) as src:
-            fmt = (src.format or '').upper()
+            raw_fmt = (src.format or '').upper()
+            fmt = 'JPEG' if raw_fmt == 'MPO' else raw_fmt
+            if raw_fmt == 'MPO':
+                src.seek(0)
             width, height = src.size
             if width <= 0 or height <= 0 or width * height > Image.MAX_IMAGE_PIXELS:
                 return None, 0, True
             src.verify()
+        with Image.open(BytesIO(raw)) as src:
+            if raw_fmt == 'MPO':
+                src.seek(0)
+            exif_orientation = src.getexif().get(274, 1)
     except Exception:
         return None, 0, True
 
     magic = _detect_raster_magic(raw)
-    if fmt in ('PNG', 'JPEG', 'WEBP') and magic == fmt:
+    needs_transpose = exif_orientation not in (None, 1)
+    if fmt in ('PNG', 'JPEG', 'WEBP') and magic == fmt and raw_fmt != 'MPO' and not needs_transpose:
         mime_map = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'WEBP': 'image/webp'}
         out_bytes = raw
         out_mime = mime_map[fmt]
-    elif fmt in ('GIF', 'BMP', 'TIFF', 'PNG', 'JPEG', 'WEBP'):
+    elif fmt == 'JPEG':
         try:
             with Image.open(BytesIO(raw)) as src:
-                converted = src.convert('RGBA') if src.mode in ('RGBA', 'LA', 'P') else src.convert('RGB')
+                if raw_fmt == 'MPO':
+                    src.seek(0)
+                transposed = ImageOps.exif_transpose(src)
+                rgb = transposed.convert('RGB')
+                buf = BytesIO()
+                rgb.save(buf, format='JPEG', quality=92)
+                out_bytes = buf.getvalue()
+                width, height = rgb.size
+        except Exception:
+            return None, 0, True
+        if len(out_bytes) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(out_bytes) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+            return None, 0, True
+        out_mime = 'image/jpeg'
+    elif fmt in ('PNG', 'WEBP') and magic == fmt and needs_transpose:
+        try:
+            with Image.open(BytesIO(raw)) as src:
+                transposed = ImageOps.exif_transpose(src)
+                buf = BytesIO()
+                if fmt == 'WEBP':
+                    transposed.save(buf, format='WEBP', quality=92)
+                    out_mime = 'image/webp'
+                else:
+                    transposed.save(buf, format='PNG')
+                    out_mime = 'image/png'
+                out_bytes = buf.getvalue()
+                width, height = transposed.size
+        except Exception:
+            return None, 0, True
+        if len(out_bytes) > DOCX_SINGLE_IMAGE_MAX_BYTES or total_bytes + len(out_bytes) > DOCX_TOTAL_IMAGES_MAX_BYTES:
+            return None, 0, True
+    elif fmt in ('GIF', 'BMP', 'TIFF', 'PNG', 'WEBP'):
+        try:
+            with Image.open(BytesIO(raw)) as src:
+                transposed = ImageOps.exif_transpose(src)
+                converted = transposed.convert('RGBA') if transposed.mode in ('RGBA', 'LA', 'P') else transposed.convert('RGB')
                 buf = BytesIO()
                 converted.save(buf, format='PNG')
                 out_bytes = buf.getvalue()

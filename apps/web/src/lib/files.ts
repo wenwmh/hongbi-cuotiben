@@ -324,3 +324,135 @@ export async function compressImageForSort(
     URL.revokeObjectURL(url);
   }
 }
+
+export type SingleQuestionPhotoMime = 'image/jpeg' | 'image/png' | 'image/webp';
+export const SINGLE_QUESTION_PHOTO_MAX_BYTES = 6 * 1024 * 1024;
+export const SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES = 30 * 1024 * 1024;
+export const SINGLE_QUESTION_PHOTO_COMPRESS_THRESHOLD = 4 * 1024 * 1024;
+export const SINGLE_QUESTION_PHOTO_MAX_EDGE = 2400;
+export const IOS_SAFARI_CANVAS_MAX_PIXELS = 16_000_000;
+
+/** 计算兼顾清晰度与 iOS Safari 16.7MP Canvas 像素上限的安全目标尺寸 */
+export function computeSafePhotoTargetSize(
+  width: number,
+  height: number,
+  maxEdge = SINGLE_QUESTION_PHOTO_MAX_EDGE,
+  maxPixels = IOS_SAFARI_CANVAS_MAX_PIXELS,
+): { width: number; height: number; resized: boolean } {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+  const scale = Math.min(1, maxEdge / Math.max(safeW, safeH));
+  let targetW = Math.max(1, Math.round(safeW * scale));
+  let targetH = Math.max(1, Math.round(safeH * scale));
+  if (targetW * targetH > maxPixels) {
+    const pixelScale = Math.sqrt(maxPixels / (targetW * targetH));
+    targetW = Math.max(1, Math.floor(targetW * pixelScale));
+    targetH = Math.max(1, Math.floor(targetH * pixelScale));
+  }
+  return { width: targetW, height: targetH, resized: targetW < safeW || targetH < safeH };
+}
+
+function estimateBase64Bytes(b64: string): number {
+  const trimmed = b64.trim();
+  const padding = trimmed.endsWith('==') ? 2 : trimmed.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
+}
+
+/**
+ * 预处理单题拍照原图：
+ * - 当体积 > 4 MB 或最长边 > 2400px 时，按安全 Canvas 尺寸（<= 2400px 且 <= 16MP）压缩为 JPEG(0.88)；
+ * - 压缩失败时自动回退原图并执行最终 <= 6 MB 校验，兼容现代手机 6–12 MB 直拍原图。
+ */
+export async function prepareSingleQuestionPhoto(
+  file: File,
+  options?: {
+    maxBytes?: number;
+    compressOverBytes?: number;
+    maxEdge?: number;
+    quality?: number;
+  },
+): Promise<{ mime: SingleQuestionPhotoMime; data: string }> {
+  const maxBytes = options?.maxBytes ?? SINGLE_QUESTION_PHOTO_MAX_BYTES;
+  const compressOverBytes = options?.compressOverBytes ?? SINGLE_QUESTION_PHOTO_COMPRESS_THRESHOLD;
+  const maxEdge = options?.maxEdge ?? SINGLE_QUESTION_PHOTO_MAX_EDGE;
+  const quality = options?.quality ?? 0.88;
+
+  const allowed = resolveAllowedMime(file);
+  if (allowed !== 'image/jpeg' && allowed !== 'image/png' && allowed !== 'image/webp') {
+    throw new Error('仅支持 JPEG、PNG 或 WebP 格式图片');
+  }
+  if (file.size === 0) {
+    throw new Error('单题照片不能为空，请重新选择');
+  }
+  if (file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+    throw new Error('图片文件超过 30 MB 上限，请先裁剪后再上传');
+  }
+
+  const fallbackOriginal = async (): Promise<{ mime: SingleQuestionPhotoMime; data: string }> => {
+    if (file.size > maxBytes) {
+      throw new Error(`单题图片超过 ${Math.round(maxBytes / (1024 * 1024))} MB 限制，请适当裁剪后重试`);
+    }
+    return { mime: allowed, data: await fileToBase64(file) };
+  };
+
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return fallbackOriginal();
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode failed'));
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) {
+      return fallbackOriginal();
+    }
+
+    const needCompress = file.size > compressOverBytes || Math.max(w, h) > maxEdge;
+    if (!needCompress && file.size <= maxBytes) {
+      return { mime: allowed, data: await fileToBase64(file) };
+    }
+
+    const encodeAt = (edge: number, q: number): string | null => {
+      const target = computeSafePhotoTargetSize(w, h, edge);
+      const canvas = document.createElement('canvas');
+      canvas.width = target.width;
+      canvas.height = target.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', q);
+      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,')) return null;
+      return dataUrl.slice('data:image/jpeg;base64,'.length);
+    };
+
+    const firstPass = encodeAt(maxEdge, quality);
+    if (firstPass && estimateBase64Bytes(firstPass) <= maxBytes) {
+      return { mime: 'image/jpeg', data: firstPass };
+    }
+
+    const secondPass = encodeAt(Math.min(maxEdge, 1920), Math.min(quality, 0.8));
+    if (secondPass && estimateBase64Bytes(secondPass) <= maxBytes) {
+      return { mime: 'image/jpeg', data: secondPass };
+    }
+
+    if (firstPass || secondPass) {
+      throw new Error(`单题图片压缩后仍超过 ${Math.round(maxBytes / (1024 * 1024))} MB，请适当裁剪后重试`);
+    }
+    return fallbackOriginal();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('压缩后仍超过')) {
+      throw err;
+    }
+    return fallbackOriginal();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
