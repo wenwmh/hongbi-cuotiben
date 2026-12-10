@@ -263,7 +263,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);
     expect(await screen.findByText('单题拍照识别录题')).toBeTruthy();
 
-    const fileInput = document.querySelector('input[type="file"][accept="image/jpeg,image/png,image/webp"]') as HTMLInputElement;
+    const fileInput = document.querySelector('input[type="file"][accept^="image/"]') as HTMLInputElement;
     const photoFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], 'q.jpg', {
       type: 'image/jpeg',
     });
@@ -314,7 +314,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(screen.getByText('手动填写')).toBeTruthy();
 
     const dialog = screen.getByRole('dialog');
-    const fileInput = dialog.querySelector('input[type="file"][accept="image/jpeg,image/png,image/webp"]') as HTMLInputElement;
+    const fileInput = dialog.querySelector('input[type="file"][accept^="image/"]') as HTMLInputElement;
     const photoFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], 'mistake.jpg', {
       type: 'image/jpeg',
     });

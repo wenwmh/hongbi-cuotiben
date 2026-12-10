@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
 import { defaultHomeForRole, resolvePostAuthPath } from '@/lib/authRouting';
 import { Button, Spinner } from '@/components/ui/primitives';
+import { RouteErrorFallback } from '@/components/AppErrorBoundary';
 import { AppShell } from './AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { BatchesPage } from '@/features/batches/BatchesPage';
@@ -28,7 +29,7 @@ import { AdminSystemPage } from '@/features/admin/AdminSystemPage';
 
 function AuthLoadingScreen() {
   return (
-    <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--ink-secondary)]">
+    <div className="flex h-dvh items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--ink-secondary)]">
       <Spinner className="mr-2" />
       正在校验登录态…
     </div>
@@ -37,8 +38,8 @@ function AuthLoadingScreen() {
 
 function AuthErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6 text-center">
-      <p className="text-sm text-[var(--ink-primary)]">暂时无法连接服务端：{message}</p>
+    <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] p-6 text-center">
+      <p className="text-sm text-[var(--ink-primary)]">暂时无法连接服务器：{message}</p>
       <Button variant="secondary" onClick={onRetry}>
         重试连接
       </Button>
@@ -159,13 +160,15 @@ function PublicLoginRoute() {
 }
 
 export const routes = [
-  { path: '/login', element: <PublicLoginRoute /> },
+  { path: '/login', element: <PublicLoginRoute />, errorElement: <RouteErrorFallback /> },
   {
     path: '/admin',
     element: <AdminAuthGate />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         element: <AdminShell />,
+        errorElement: <RouteErrorFallback />,
         children: [
           { index: true, element: <Navigate to="/admin/overview" replace /> },
           { path: 'overview', element: <AdminOverviewPage /> },
@@ -181,9 +184,11 @@ export const routes = [
   {
     path: '/student',
     element: <StudentAuthGate />,
+    errorElement: <RouteErrorFallback />,
     children: [
       {
         element: <StudentShell />,
+        errorElement: <RouteErrorFallback />,
         children: [
           { index: true, element: <Navigate to="/student/assignments" replace /> },
           { path: 'assignments', element: <StudentAssignmentsPage /> },
@@ -197,15 +202,18 @@ export const routes = [
   },
   {
     element: <TeacherAuthGate />,
+    errorElement: <RouteErrorFallback />,
     children: [
       { path: '/', element: <RoleHomeRedirect /> },
       {
         element: <AppShell />,
+        errorElement: <RouteErrorFallback />,
         children: [
           { path: '/batches', element: <BatchesPage /> },
           {
             path: '/batches/:batchId',
             element: <BatchLayout />,
+            errorElement: <RouteErrorFallback />,
             children: [
               { index: true, element: <BatchDetailPage /> },
               { path: 'submissions/:submissionId', element: <SubmissionGradePage /> },

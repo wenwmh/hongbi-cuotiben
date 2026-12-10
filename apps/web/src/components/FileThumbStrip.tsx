@@ -54,6 +54,7 @@ export function FileThumbStrip({
   const { push } = useToast();
   const urlCacheRef = useRef<Map<File, string>>(new Map());
   const [urlSnapshot, setUrlSnapshot] = useState<Map<File, string>>(() => new Map());
+  const [failedPreviewFiles, setFailedPreviewFiles] = useState<Set<File>>(() => new Set());
   const [sortingAi, setSortingAi] = useState(false);
   const [hints, setHints] = useState<Map<File, PageHint>>(() => new Map());
   const [sortNote, setSortNote] = useState<string | null>(null);
@@ -91,12 +92,22 @@ export function FileThumbStrip({
       for (const f of files) {
         if (cache.has(f)) continue;
         const mime = resolveAllowedMime(f);
-        if (mime && mime !== 'application/pdf') {
+        if (mime && mime !== 'application/pdf' && mime !== 'image/heic') {
           cache.set(f, URL.createObjectURL(f));
           changed = true;
         }
       }
     }
+    setFailedPreviewFiles((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Set<File>();
+      for (const f of prev) {
+        if (active.has(f)) next.add(f);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
     if (changed || urlSnapshot.size !== cache.size) {
       setUrlSnapshot(new Map(cache));
     }
@@ -281,7 +292,8 @@ export function FileThumbStrip({
       <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5">
         <AnimatePresence initial={false}>
           {files.map((file, idx) => {
-            const url = urlSnapshot.get(file) ?? null;
+            const url = failedPreviewFiles.has(file) ? null : (urlSnapshot.get(file) ?? null);
+            const mime = resolveAllowedMime(file);
             const hint = hints.get(file);
             const k = fileKey(file);
             const highlighted = highlightKey === k;
@@ -304,18 +316,33 @@ export function FileThumbStrip({
                     <img
                       src={url}
                       alt={`第 ${idx + 1} 页`}
+                      onError={() =>
+                        setFailedPreviewFiles((prev) => {
+                          if (prev.has(file)) return prev;
+                          const next = new Set(prev);
+                          next.add(file);
+                          return next;
+                        })
+                      }
                       className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                     />
                   ) : (
                     <div className="flex flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
                       <FileText className="h-6 w-6 text-[var(--brand)]" />
+                      <span className="font-medium text-[var(--ink-secondary)]">
+                        {mime === 'application/pdf'
+                          ? 'PDF 文档'
+                          : mime === 'image/heic'
+                            ? 'HEIC 照片'
+                            : '图片文件'}
+                      </span>
                       <span className="line-clamp-2 break-all">{file.name}</span>
                     </div>
                   )}
                   <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
                     P{idx + 1}
                   </span>
-                  <div className="absolute right-1 top-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                  <div className="absolute right-1 top-1 flex items-center gap-1 transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100">
                     {onDetachPage && files.length > 1 && (
                       <IconButton
                         aria-label={`将第 ${idx + 1} 页拆出为独立答卷`}

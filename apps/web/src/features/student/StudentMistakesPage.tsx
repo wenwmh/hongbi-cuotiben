@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
 import { studentApi } from '@/lib/studentApi';
-import { fileToBase64 } from '@/lib/files';
+import {
+  prepareSingleQuestionPhoto,
+  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+  UPLOAD_COMPRESS_THRESHOLD_BYTES,
+} from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
 import {
   getReviewReminder,
@@ -25,14 +29,15 @@ import {
   MISTAKE_IMAGE_MAX_BYTES,
   mistakesApi,
   resolveCorrectionImageMime,
+  resolveCorrectionImageMimeAsync,
   reviewVerdictMeta,
   splitHighlightSegments,
-  type CorrectionImageMime,
 } from '@/lib/mistakesApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Badge, Button, Card, EmptyState, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
+import { SafeImage } from '@/components/SafeImage';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
 
@@ -103,15 +108,15 @@ export function StudentMistakesPage() {
 
   const imageSearchMutation = useMutation({
     mutationFn: async (file: File) => {
-      const mime = resolveCorrectionImageMime(file);
-      if (!mime) {
-        throw new Error('拍照搜题仅支持 JPEG、PNG 或 WebP 图片');
-      }
-      if (file.size === 0 || file.size > MISTAKE_IMAGE_MAX_BYTES) {
-        throw new Error('照片不能为空且不能超过 8 MB');
-      }
-      const imageData = await fileToBase64(file);
-      return mistakesApi.searchStudentMistakesByImage({ imageData, imageMime: mime, limit: 20 });
+      const prepared = await prepareSingleQuestionPhoto(file, {
+        maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+        compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+      });
+      return mistakesApi.searchStudentMistakesByImage({
+        imageData: prepared.data,
+        imageMime: prepared.mime,
+        limit: 20,
+      });
     },
     onSuccess: (res) => {
       setImageSearchState(res);
@@ -225,8 +230,7 @@ export function StudentMistakesPage() {
           <input
             ref={imageSearchInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
-            capture="environment"
+            accept="image/*"
             aria-label="拍照找同类错题文件选择"
             className="hidden"
             onChange={(e) => {
@@ -512,13 +516,13 @@ function MistakeDetailPanel({
 }) {
   const { push } = useToast();
   const submitLock = useSubmitLock();
+  const recheckLock = useSubmitLock();
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
 
   const [answer, setAnswer] = useState('');
   const [note, setNote] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imageMime, setImageMime] = useState<CorrectionImageMime | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [checkingIndex, setCheckingIndex] = useState<number | null>(null);
@@ -539,36 +543,44 @@ function MistakeDetailPanel({
       URL.revokeObjectURL(imagePreviewUrl);
     }
     setImageFile(null);
-    setImageMime(null);
     setImagePreviewUrl(null);
   };
 
-  const handleSelectImage = (file: File | undefined) => {
-    if (!file) return;
-    setFormError(null);
-    const mime = resolveCorrectionImageMime(file);
-    if (!mime) {
-      setFormError('订正照片仅支持 JPEG、PNG 或 WebP 格式');
-      return;
-    }
+  const applySelectedImage = (file: File) => {
     if (file.size === 0) {
       setFormError('所选图片为空文件');
       return;
     }
-    if (file.size > MISTAKE_IMAGE_MAX_BYTES) {
-      setFormError('订正照片不能超过 8 MB，请压缩后重试');
+    if (file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      setFormError('订正照片超过 30 MB 上限，请先裁剪后重试');
       return;
     }
     if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(imagePreviewUrl);
     }
     setImageFile(file);
-    setImageMime(mime);
     if (typeof URL.createObjectURL === 'function') {
       setImagePreviewUrl(URL.createObjectURL(file));
     } else {
       setImagePreviewUrl(null);
     }
+  };
+
+  const handleSelectImage = (file: File | undefined) => {
+    if (!file) return;
+    setFormError(null);
+    const syncMime = resolveCorrectionImageMime(file);
+    if (syncMime) {
+      applySelectedImage(file);
+      return;
+    }
+    void resolveCorrectionImageMimeAsync(file).then((asyncMime) => {
+      if (!asyncMime) {
+        setFormError('订正照片仅支持 JPEG、PNG 或 WebP 格式');
+        return;
+      }
+      applySelectedImage(file);
+    });
   };
 
   const correctionMutation = useMutation({
@@ -578,13 +590,12 @@ function MistakeDetailPanel({
       if (!trimmedAnswer && !imageFile) {
         throw new Error('请填写订正答案或拍摄上传订正照片');
       }
-      let imagePayload: { mime: CorrectionImageMime; data: string } | undefined;
-      if (imageFile && imageMime) {
-        imagePayload = {
-          mime: imageMime,
-          data: await fileToBase64(imageFile),
-        };
-      }
+      const imagePayload = imageFile
+        ? await prepareSingleQuestionPhoto(imageFile, {
+            maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+            compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+          })
+        : undefined;
       return studentApi.addMyMistakeCorrection(mistake.id, {
         answer: trimmedAnswer,
         ...(trimmedNote ? { note: trimmedNote } : {}),
@@ -614,16 +625,16 @@ function MistakeDetailPanel({
       if (!trimmedAnswer && !imageFile) {
         throw new Error('请填写订正答案或拍摄上传订正照片');
       }
-      let imageData: string | undefined;
-      let mime: CorrectionImageMime | undefined;
-      if (imageFile && imageMime) {
-        imageData = await fileToBase64(imageFile);
-        mime = imageMime;
-      }
+      const prepared = imageFile
+        ? await prepareSingleQuestionPhoto(imageFile, {
+            maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+            compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+          })
+        : undefined;
       return mistakesApi.checkStudentMistakeCorrection(mistake.id, {
         answer: trimmedAnswer || undefined,
         ...(trimmedNote ? { note: trimmedNote } : {}),
-        ...(imageData && mime ? { imageData, imageMime: mime } : {}),
+        ...(prepared ? { imageData: prepared.data, imageMime: prepared.mime } : {}),
         saveCorrection: true,
       });
     },
@@ -660,8 +671,13 @@ function MistakeDetailPanel({
     },
     onSettled: () => {
       setCheckingIndex(null);
+      recheckLock.release();
     },
   });
+
+  const triggerRecheckExisting = (index: number) => {
+    recheckLock.trigger(() => recheckExistingMutation.mutate(index));
+  };
 
   const handleSubmitCorrection = (e: React.FormEvent) => {
     e.preventDefault();
@@ -840,23 +856,23 @@ function MistakeDetailPanel({
           <input
             ref={cameraRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/*"
             capture="environment"
             aria-label="拍订正照片"
             className="hidden"
             onChange={(e) => {
-              handleSelectImage(e.target.files?.[0]);
+              void handleSelectImage(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
           <input
             ref={albumRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/*"
             aria-label="选择订正照片"
             className="hidden"
             onChange={(e) => {
-              handleSelectImage(e.target.files?.[0]);
+              void handleSelectImage(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
@@ -1005,8 +1021,8 @@ function MistakeDetailPanel({
                         variant="secondary"
                         className="h-7 rounded-[4px] px-2.5 text-[11px]"
                         loading={checkingIndex === corr.index}
-                        disabled={checkingIndex !== null}
-                        onClick={() => recheckExistingMutation.mutate(corr.index)}
+                        disabled={checkingIndex !== null || recheckLock.locked}
+                        onClick={() => triggerRecheckExisting(corr.index)}
                       >
                         <Sparkles className="h-3 w-3 text-[var(--brand)]" />
                         AI 复批
@@ -1027,8 +1043,7 @@ function MistakeDetailPanel({
                   )}
 
                   {imgUrl && (
-                    <button
-                      type="button"
+                    <div
                       onClick={() => {
                         setLightboxItems([
                           {
@@ -1038,14 +1053,17 @@ function MistakeDetailPanel({
                         ]);
                         setLightboxOpen(true);
                       }}
-                      className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] cursor-zoom-in"
+                      className="group inline-block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] cursor-zoom-in"
                     >
-                      <img
+                      <SafeImage
                         src={imgUrl}
                         alt={`第 ${corr.index + 1} 次订正照片`}
+                        compact
+                        fallbackLabel="订正照片加载失败"
+                        fallbackClassName="min-w-[160px] rounded-none border-0"
                         className="max-h-48 w-auto max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
                       />
-                    </button>
+                    </div>
                   )}
 
                   {corr.aiReview && verdictUi && (
@@ -1080,8 +1098,8 @@ function MistakeDetailPanel({
                           )}
                           <button
                             type="button"
-                            disabled={checkingIndex !== null}
-                            onClick={() => recheckExistingMutation.mutate(corr.index)}
+                            disabled={checkingIndex !== null || recheckLock.locked}
+                            onClick={() => triggerRecheckExisting(corr.index)}
                             className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
                           >
                             {checkingIndex === corr.index ? '复批中…' : '重新复批'}

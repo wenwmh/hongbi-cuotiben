@@ -115,6 +115,8 @@ export function AssignmentWorkspace({
   const [returnModalError, setReturnModalError] = useState<string>();
   const batchReturnLock = useSubmitLock();
   const batchGradeLock = useSubmitLock();
+  const singleGradeLock = useSubmitLock();
+  const singleReturnLock = useSubmitLock();
 
   // 单人操作 pending 跟踪
   const [gradingStudentId, setGradingStudentId] = useState<string | null>(null);
@@ -223,7 +225,10 @@ export function AssignmentWorkspace({
     },
     onSuccess: (res) => handleGradeSuccess(res, true),
     onError: (err) => push(`送批失败：${(err as Error).message}`, 'error'),
-    onSettled: () => setGradingStudentId(null),
+    onSettled: () => {
+      setGradingStudentId(null);
+      singleGradeLock.release();
+    },
   });
 
   const handleReturnSuccess = (res: ReturnAssignmentResult, isUpdate: boolean) => {
@@ -272,7 +277,10 @@ export function AssignmentWorkspace({
     },
     onSuccess: ({ res, isUpdate }) => handleReturnSuccess(res, isUpdate),
     onError: (err) => push(`发还失败：${(err as Error).message}`, 'error'),
-    onSettled: () => setReturningStudentId(null),
+    onSettled: () => {
+      setReturningStudentId(null);
+      singleReturnLock.release();
+    },
   });
 
   const rosterStats = useMemo(() => {
@@ -695,15 +703,41 @@ export function AssignmentWorkspace({
                 batchId={detail.batchId}
                 grading={gradingStudentId === row.studentId && singleGradeMutation.isPending}
                 returning={returningStudentId === row.studentId && singleReturnMutation.isPending}
-                disableGrade={singleGradeMutation.isPending || batchGradeMutation.isPending}
-                disableReturn={singleReturnMutation.isPending || batchReturnMutation.isPending}
+                disableGrade={
+                  singleGradeLock.locked ||
+                  singleGradeMutation.isPending ||
+                  batchGradeLock.locked ||
+                  batchGradeMutation.isPending
+                }
+                disableReturn={
+                  singleReturnLock.locked ||
+                  singleReturnMutation.isPending ||
+                  batchReturnLock.locked ||
+                  batchReturnMutation.isPending
+                }
                 onGrade={() => {
-                  if (singleGradeMutation.isPending || batchGradeMutation.isPending) return;
-                  singleGradeMutation.mutate(row.studentId);
+                  if (
+                    singleGradeLock.lockedRef.current ||
+                    singleGradeMutation.isPending ||
+                    batchGradeLock.lockedRef.current ||
+                    batchGradeMutation.isPending
+                  ) {
+                    return;
+                  }
+                  singleGradeLock.trigger(() => singleGradeMutation.mutate(row.studentId));
                 }}
                 onReturn={(isUpdate) => {
-                  if (singleReturnMutation.isPending || batchReturnMutation.isPending) return;
-                  singleReturnMutation.mutate({ studentId: row.studentId, isUpdate });
+                  if (
+                    singleReturnLock.lockedRef.current ||
+                    singleReturnMutation.isPending ||
+                    batchReturnLock.lockedRef.current ||
+                    batchReturnMutation.isPending
+                  ) {
+                    return;
+                  }
+                  singleReturnLock.trigger(() =>
+                    singleReturnMutation.mutate({ studentId: row.studentId, isUpdate }),
+                  );
                 }}
               />
             ))}

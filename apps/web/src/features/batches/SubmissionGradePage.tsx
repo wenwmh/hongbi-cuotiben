@@ -49,14 +49,14 @@ import {
   resolvePromptTemplateName,
 } from '@/lib/prompts';
 import {
-  ERROR_TAG_META,
   ERROR_TAG_OPTIONS,
   formatDuration,
   formatScore,
   formatUsd,
-  RESULT_STATUS_META,
-  SUBMISSION_STATUS_META,
-  VERDICT_META,
+  getErrorTagMeta,
+  getResultStatusMeta,
+  getSubmissionStatusMeta,
+  getVerdictMeta,
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
@@ -613,8 +613,8 @@ function QuestionResultCard({
     !submissionDone;
   const hasUnsavedEdits =
     scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
-  const vMeta = VERDICT_META[item.verdict];
-  const sMeta = RESULT_STATUS_META[item.status];
+  const vMeta = getVerdictMeta(item.verdict);
+  const sMeta = getResultStatusMeta(item.status);
   const showCompactRow =
     compact &&
     !hasUnsavedEdits &&
@@ -1030,7 +1030,7 @@ function QuestionResultCard({
                     body: { errorTag: nextTag },
                     allowUndo: true,
                     label: nextTag
-                      ? `第 ${item.questionNo} 题错因已标为「${ERROR_TAG_META[nextTag].label}」`
+                      ? `第 ${item.questionNo} 题错因已标为「${getErrorTagMeta(nextTag)?.label ?? nextTag}」`
                       : `已清除第 ${item.questionNo} 题错因标签`,
                   });
                 }}
@@ -1580,8 +1580,8 @@ function QuestionResultCard({
                 · {item.recheck.model}
               </span>
             </div>
-            <Badge tone={VERDICT_META[item.recheck.verdict].tone}>
-              建议 {VERDICT_META[item.recheck.verdict].label} ·{' '}
+            <Badge tone={getVerdictMeta(item.recheck.verdict).tone}>
+              建议 {getVerdictMeta(item.recheck.verdict).label} ·{' '}
               {item.recheck.score !== null
                 ? `${formatScore(item.recheck.score)} / ${formatScore(item.recheck.maxScore)} 分`
                 : '待人工判分'}
@@ -2935,9 +2935,23 @@ export function SubmissionGradePage() {
           title={batchMismatch ? '答卷不属于当前阅卷任务' : '无法加载答卷详情'}
           description={batchMismatch ? '请从任务详情页重新进入对应答卷。' : (subQuery.error as Error)?.message}
           action={
-            <Button variant="secondary" onClick={() => navigate(`/batches/${batchId ?? ''}`)}>
-              返回任务详情
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {!batchMismatch && (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    void subQuery.refetch();
+                    void batchQuery.refetch();
+                  }}
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  重新加载
+                </Button>
+              )}
+              <Button variant="secondary" onClick={() => navigate(`/batches/${batchId ?? ''}`)}>
+                返回任务详情
+              </Button>
+            </div>
           }
         />
       </div>
@@ -2947,7 +2961,7 @@ export function SubmissionGradePage() {
   const selectedResult = results.find((r) => r.id === selectedResultId) ?? null;
   const imageUrl =
     submission.pageCount > 0 ? api.submissionPageUrl(submission.id, page, 'full') : null;
-  const subMeta = SUBMISSION_STATUS_META[submission.status];
+  const subMeta = getSubmissionStatusMeta(submission.status);
   const anchor =
     selectedResult && selectedResult.page === page && selectedResult.anchorY !== null
       ? { y: selectedResult.anchorY, label: `第 ${selectedResult.questionNo} 题` }
@@ -3027,6 +3041,27 @@ export function SubmissionGradePage() {
               <Radio className="h-3 w-3" />
               实时同步中
             </Badge>
+          )}
+          {connection === 'reconnecting' && (
+            <div className="inline-flex items-center gap-1.5">
+              <Badge tone="review">
+                <Radio className="h-3 w-3" />
+                连接恢复中…
+              </Badge>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={subQuery.isFetching}
+                onClick={() => {
+                  void subQuery.refetch();
+                  void batchQuery.refetch();
+                }}
+                className="h-7 px-2 text-xs"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                刷新状态
+              </Button>
+            </div>
           )}
 
           {isVerifiedClear && nextReviewSub && (

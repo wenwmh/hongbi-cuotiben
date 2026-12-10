@@ -11,26 +11,193 @@ export type AllowedMime = (typeof ALLOWED_MIMES)[number];
 export const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_SUBMISSION_BYTES = 32 * 1024 * 1024;
 export const MAX_SUBMISSION_FILES = 40;
+export const MAX_UPLOAD_FILENAME_LENGTH = 200;
+export const UPLOAD_COMPRESS_THRESHOLD_BYTES = Math.round(1.5 * 1024 * 1024);
+export const UPLOAD_COMPRESS_MAX_EDGE = 2400;
+export const UPLOAD_COMPRESS_QUALITY = 0.86;
+export const SORT_IMAGE_FALLBACK_MAX_BYTES = Math.round(2.2 * 1024 * 1024);
 
 const EXT_TO_MIME: Record<string, AllowedMime> = {
   pdf: 'application/pdf',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
   heic: 'image/heic',
   heif: 'image/heic',
 };
 
+const MIME_TO_DEFAULT_EXT: Record<AllowedMime, string> = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/heic': 'heic',
+};
+
+const MIME_ALIASES: Record<string, AllowedMime> = {
+  'application/pdf': 'application/pdf',
+  'application/x-pdf': 'application/pdf',
+  'image/jpeg': 'image/jpeg',
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'image/jfif': 'image/jpeg',
+  'image/png': 'image/png',
+  'image/x-png': 'image/png',
+  'image/webp': 'image/webp',
+  'image/heic': 'image/heic',
+  'image/heif': 'image/heic',
+  'image/heic-sequence': 'image/heic',
+  'image/heif-sequence': 'image/heic',
+};
+
+function normalizeRawMime(raw: string): AllowedMime | null {
+  const clean = raw.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!clean) return null;
+  if (MIME_ALIASES[clean]) return MIME_ALIASES[clean];
+  if (clean.startsWith('image/heif') || clean.startsWith('image/heic')) {
+    return 'image/heic';
+  }
+  return null;
+}
+
+function isGenericBinaryMime(raw: string): boolean {
+  const clean = raw.split(';')[0]?.trim().toLowerCase() ?? '';
+  return (
+    !clean ||
+    clean === 'application/octet-stream' ||
+    clean === 'binary/octet-stream' ||
+    clean === 'image/*'
+  );
+}
+
+/** 根据文件头魔数兜底识别真实格式（兼容微信/安卓相册无扩展名或空 MIME 文件） */
+export function detectMimeFromHeaderBytes(bytes: Uint8Array): AllowedMime | null {
+  if (bytes.length < 4) return null;
+  // PDF: %PDF-
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  ) {
+    return 'application/pdf';
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  // HEIC/HEIF: ISO BMFF ....ftyp(heic|heix|hevc|hevx|mif1|msf1|heif)
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heif'].includes(brand)) {
+      return 'image/heic';
+    }
+  }
+  return null;
+}
+
 export function resolveAllowedMime(file: Pick<File, 'name' | 'type'>): AllowedMime | null {
   const raw = (file.type || '').trim().toLowerCase();
   if (raw) {
-    if ((ALLOWED_MIMES as readonly string[]).includes(raw)) return raw as AllowedMime;
-    if (raw === 'image/heif') return 'image/heic';
-    if (raw !== 'application/octet-stream') return null;
+    const normalized = normalizeRawMime(raw);
+    if (normalized) return normalized;
+    if (!isGenericBinaryMime(raw)) return null;
   }
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const dotIdx = file.name.lastIndexOf('.');
+  if (dotIdx < 0) return null;
+  const ext = file.name.slice(dotIdx + 1).toLowerCase();
   return EXT_TO_MIME[ext] ?? null;
+}
+
+/** 异步 MIME 解析：先按规范化 MIME 与扩展名识别，未知/无扩展名时读前 1024 字节魔数兜底 */
+export async function resolveAllowedMimeAsync(file: File): Promise<AllowedMime | null> {
+  const syncMime = resolveAllowedMime(file);
+  if (syncMime) return syncMime;
+  const raw = (file.type || '').trim().toLowerCase();
+  // 显式非二进制安全拒绝（如 text/html、application/javascript），避免绕过校验
+  if (raw && !isGenericBinaryMime(raw)) {
+    return null;
+  }
+  if (file.size === 0 || typeof file.slice !== 'function') return null;
+  try {
+    const headerSlice = file.slice(0, 1024);
+    let buf: ArrayBuffer;
+    if (typeof headerSlice.arrayBuffer === 'function') {
+      buf = await headerSlice.arrayBuffer();
+    } else {
+      buf = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = () => reject(new Error('read header failed'));
+        reader.readAsArrayBuffer(headerSlice);
+      });
+    }
+    return detectMimeFromHeaderBytes(new Uint8Array(buf));
+  } catch {
+    return null;
+  }
+}
+
+/** 规范化上传文件名：空文件名补默认名，超过 200 字符截断并保留扩展名 */
+export function sanitizeUploadFilename(
+  rawName: string | undefined | null,
+  mime: AllowedMime,
+  fallbackIndex = 1,
+): string {
+  const cleaned = (rawName ?? '')
+    .replace(/[\u0000-\u001f\u007f/\\]+/g, '_')
+    .trim();
+  const defaultExt = MIME_TO_DEFAULT_EXT[mime];
+  if (!cleaned) {
+    return `file_${fallbackIndex}.${defaultExt}`;
+  }
+  if (cleaned.length <= MAX_UPLOAD_FILENAME_LENGTH) {
+    return cleaned;
+  }
+  const dotIdx = cleaned.lastIndexOf('.');
+  const rawExt = dotIdx > 0 ? cleaned.slice(dotIdx) : '';
+  const ext = rawExt.length >= 2 && rawExt.length <= 16 ? rawExt : `.${defaultExt}`;
+  const maxStemLen = Math.max(1, MAX_UPLOAD_FILENAME_LENGTH - ext.length);
+  return `${cleaned.slice(0, maxStemLen)}${ext}`;
 }
 
 export function validateUploadFile(
@@ -40,14 +207,14 @@ export function validateUploadFile(
   if (!mime) {
     return {
       ok: false,
-      error: `不支持的文件格式「${file.name}」，仅支持 PDF、JPG、PNG、WebP、HEIC`,
+      error: `不支持的文件格式「${file.name || '未命名文件'}」，仅支持 PDF、JPG、PNG、WebP、HEIC`,
     };
   }
   if (file.size === 0) {
-    return { ok: false, error: `文件「${file.name}」为空` };
+    return { ok: false, error: `文件「${file.name || '未命名文件'}」为空` };
   }
   if (file.size > MAX_SINGLE_FILE_BYTES) {
-    return { ok: false, error: `文件「${file.name}」超过 20 MB 单文件限制` };
+    return { ok: false, error: `文件「${file.name || '未命名文件'}」超过 20 MB 单文件限制` };
   }
   return { ok: true, mime };
 }
@@ -158,14 +325,148 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function encodeImageWithCanvas(
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  quality: number,
+): string | null {
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,')) return null;
+    const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+    return base64 || null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+async function compressUploadImageIfNeeded(
+  file: File,
+  mime: 'image/jpeg' | 'image/png' | 'image/webp',
+): Promise<{ mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string; bytes: number }> {
+  const fallbackOriginal = async () => {
+    const data = await fileToBase64(file);
+    return { mime, data, bytes: file.size };
+  };
+
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return fallbackOriginal();
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode failed'));
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return fallbackOriginal();
+
+    const needCompress =
+      file.size > UPLOAD_COMPRESS_THRESHOLD_BYTES || Math.max(w, h) > UPLOAD_COMPRESS_MAX_EDGE;
+    if (!needCompress) {
+      return fallbackOriginal();
+    }
+
+    const target = computeSafePhotoTargetSize(
+      w,
+      h,
+      UPLOAD_COMPRESS_MAX_EDGE,
+      IOS_SAFARI_CANVAS_MAX_PIXELS,
+    );
+    const compressed = encodeImageWithCanvas(img, target.width, target.height, UPLOAD_COMPRESS_QUALITY);
+    if (!compressed) return fallbackOriginal();
+    const compressedBytes = estimateBase64Bytes(compressed);
+    // 仅在压缩确实缩小体积或原图超尺寸时采用压缩结果
+    if (compressedBytes < file.size || Math.max(w, h) > UPLOAD_COMPRESS_MAX_EDGE) {
+      return { mime: 'image/jpeg', data: compressed, bytes: compressedBytes };
+    }
+    return fallbackOriginal();
+  } catch {
+    return fallbackOriginal();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function prepareUploadPayloads(
   files: File[],
+  options?: {
+    onProgress?: (processed: number, total: number) => void;
+    maxTotalBytes?: number;
+    maxFiles?: number;
+  },
 ): Promise<Array<{ mime: AllowedMime; name: string; data: string }>> {
-  const checked = validateFileGroup(files);
-  if (!checked.ok) throw new Error(checked.error);
+  const maxFiles = options?.maxFiles ?? MAX_SUBMISSION_FILES;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_SUBMISSION_BYTES;
+  if (!files.length) throw new Error('请至少选择一个文件');
+  if (files.length > maxFiles) {
+    throw new Error(`单次上传最多包含 ${maxFiles} 个文件`);
+  }
+
   const out: Array<{ mime: AllowedMime; name: string; data: string }> = [];
-  for (const { file, mime } of checked.items) {
-    out.push({ mime, name: file.name, data: await fileToBase64(file) });
+  let totalBytes = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const displayName = file.name || `文件 ${i + 1}`;
+    const mime = await resolveAllowedMimeAsync(file);
+    if (!mime) {
+      throw new Error(`不支持的文件格式「${displayName}」，仅支持 PDF、JPG、PNG、WebP、HEIC`);
+    }
+    if (file.size === 0) {
+      throw new Error(`文件「${displayName}」为空`);
+    }
+
+    const isCompressibleImage = mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+    const rawLimit = isCompressibleImage ? SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES : MAX_SINGLE_FILE_BYTES;
+    if (file.size > rawLimit) {
+      throw new Error(
+        `文件「${displayName}」超过 ${Math.round(rawLimit / (1024 * 1024))} MB 单文件限制`,
+      );
+    }
+
+    let finalMime: AllowedMime = mime;
+    let data: string;
+    let finalBytes: number;
+
+    if (isCompressibleImage) {
+      const prepared = await compressUploadImageIfNeeded(file, mime);
+      finalMime = prepared.mime;
+      data = prepared.data;
+      finalBytes = prepared.bytes;
+    } else {
+      data = await fileToBase64(file);
+      finalBytes = file.size;
+    }
+
+    if (finalBytes > MAX_SINGLE_FILE_BYTES) {
+      throw new Error(`文件「${displayName}」超过 20 MB 单文件限制`);
+    }
+    totalBytes += finalBytes;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error('所选文件总大小超过 32 MB 限制，请压缩或拆分后上传');
+    }
+
+    out.push({
+      mime: finalMime,
+      name: sanitizeUploadFilename(file.name, finalMime, i + 1),
+      data,
+    });
+    options?.onProgress?.(i + 1, files.length);
   }
   return out;
 }
@@ -290,10 +591,17 @@ export async function compressImageForSort(
   file: File,
   maxDim = 768,
 ): Promise<{ mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string } | null> {
-  const mime = resolveAllowedMime(file);
+  const mime = await resolveAllowedMimeAsync(file);
   if (!mime || mime === 'application/pdf' || mime === 'image/heic') return null;
-  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+  const safeFallback = async (): Promise<{
+    mime: 'image/jpeg' | 'image/png' | 'image/webp';
+    data: string;
+  } | null> => {
+    if (file.size > SORT_IMAGE_FALLBACK_MAX_BYTES) return null;
     return { mime, data: await fileToBase64(file) };
+  };
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return safeFallback();
   }
   const url = URL.createObjectURL(file);
   try {
@@ -305,21 +613,13 @@ export async function compressImageForSort(
     });
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
-    if (!w || !h) return { mime, data: await fileToBase64(file) };
-    const scale = Math.min(1, maxDim / Math.max(w, h));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return { mime, data: await fileToBase64(file) };
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-    const comma = dataUrl.indexOf(',');
-    return { mime: 'image/jpeg', data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl };
+    if (!w || !h) return safeFallback();
+    const target = computeSafePhotoTargetSize(w, h, maxDim, IOS_SAFARI_CANVAS_MAX_PIXELS);
+    const b64 = encodeImageWithCanvas(img, target.width, target.height, 0.72);
+    if (!b64) return safeFallback();
+    return { mime: 'image/jpeg', data: b64 };
   } catch {
-    return { mime, data: await fileToBase64(file) };
+    return safeFallback();
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -377,7 +677,7 @@ export async function prepareSingleQuestionPhoto(
   const maxEdge = options?.maxEdge ?? SINGLE_QUESTION_PHOTO_MAX_EDGE;
   const quality = options?.quality ?? 0.88;
 
-  const allowed = resolveAllowedMime(file);
+  const allowed = await resolveAllowedMimeAsync(file);
   if (allowed !== 'image/jpeg' && allowed !== 'image/png' && allowed !== 'image/webp') {
     throw new Error('仅支持 JPEG、PNG 或 WebP 格式图片');
   }
@@ -420,17 +720,7 @@ export async function prepareSingleQuestionPhoto(
 
     const encodeAt = (edge: number, q: number): string | null => {
       const target = computeSafePhotoTargetSize(w, h, edge);
-      const canvas = document.createElement('canvas');
-      canvas.width = target.width;
-      canvas.height = target.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', q);
-      if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,')) return null;
-      return dataUrl.slice('data:image/jpeg;base64,'.length);
+      return encodeImageWithCanvas(img, target.width, target.height, q);
     };
 
     const firstPass = encodeAt(maxEdge, quality);

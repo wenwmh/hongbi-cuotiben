@@ -19,11 +19,11 @@ function clearTransientSessionState() {
 }
 
 function handleUnauthorized(queryClient: QueryClient, isMeQuery: boolean) {
-  if (isMeQuery) {
+  const hadSession = Boolean(queryClient.getQueryData(['me']));
+  if (isMeQuery && !hadSession) {
     queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
     return;
   }
-  const hadSession = Boolean(queryClient.getQueryData(['me']));
   if (queryClient.getQueryData(['me']) !== null) {
     resetQueryClientForSession(queryClient, null, clearTransientSessionState);
   }

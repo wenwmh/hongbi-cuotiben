@@ -230,9 +230,17 @@ export function StudentProfilePage() {
               正在加载班级列表…
             </div>
           ) : classesQuery.isError ? (
-            <p className="px-4 py-4 text-xs text-[var(--verdict-wrong)] sm:px-5">
-              加载班级失败：{(classesQuery.error as Error).message}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--verdict-wrong)] sm:px-5">
+              <span>加载班级失败：{(classesQuery.error as Error).message}</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void classesQuery.refetch()}
+              >
+                重新加载
+              </Button>
+            </div>
           ) : classes.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--ink-muted)] sm:px-5">
               还没有加入班级，请在下方输入老师提供的 6 位班级码。

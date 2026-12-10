@@ -10,6 +10,7 @@ import {
 import type { AssignmentRosterState } from '@hongbi/schema';
 import { resolveAllowedMime } from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
+import { SafeImage } from '@/components/SafeImage';
 import { cn } from '@/components/ui/primitives';
 
 export const STUDENT_ASSIGNMENT_STATE_META: Record<
@@ -22,6 +23,17 @@ export const STUDENT_ASSIGNMENT_STATE_META: Record<
   graded: { label: '待发还', tone: 'review' },
   returned: { label: '已发还', tone: 'correct' },
 };
+
+export function getStudentAssignmentStateMeta(state: string | null | undefined): {
+  label: string;
+  tone: 'neutral' | 'info' | 'review' | 'correct' | 'wrong' | 'brand';
+  pulse?: boolean;
+} {
+  if (state && Object.prototype.hasOwnProperty.call(STUDENT_ASSIGNMENT_STATE_META, state)) {
+    return STUDENT_ASSIGNMENT_STATE_META[state as AssignmentRosterState];
+  }
+  return { label: state || '未知状态', tone: 'neutral' };
+}
 
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
@@ -147,15 +159,17 @@ export function StudentImageLightbox({
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <img
+        <SafeImage
           src={current.url}
           alt={current.title || '大图预览'}
+          dark
+          fallbackLabel="图片加载失败"
           onClick={cycleZoom}
           style={{
             transform: `scale(${zoom})`,
             transformOrigin: 'center center',
           }}
-          className="max-h-full max-w-full rounded object-contain transition-transform duration-150 cursor-zoom-in"
+          className="max-h-full max-w-full rounded-[4px] object-contain transition-transform duration-150 cursor-zoom-in"
         />
       </div>
 
@@ -205,6 +219,7 @@ export function StudentUploadThumbList({
 }) {
   const urlCacheRef = useRef<Map<File, string>>(new Map());
   const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
+  const [failedFiles, setFailedFiles] = useState<Set<File>>(() => new Set());
 
   useEffect(() => {
     const canBlob = typeof URL.createObjectURL === 'function';
@@ -224,12 +239,22 @@ export function StudentUploadThumbList({
       for (const f of files) {
         if (cache.has(f)) continue;
         const mime = resolveAllowedMime(f);
-        if (mime && mime !== 'application/pdf') {
+        if (mime && mime !== 'application/pdf' && mime !== 'image/heic') {
           cache.set(f, URL.createObjectURL(f));
           changed = true;
         }
       }
     }
+    setFailedFiles((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Set<File>();
+      for (const f of prev) {
+        if (active.has(f)) next.add(f);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
     if (changed || urlMap.size !== cache.size) {
       setUrlMap(new Map(cache));
     }
@@ -260,9 +285,10 @@ export function StudentUploadThumbList({
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
         {files.map((file, idx) => {
-          const previewUrl = urlMap.get(file);
+          const previewUrl = failedFiles.has(file) ? undefined : urlMap.get(file);
           const mime = resolveAllowedMime(file);
           const isPdf = mime === 'application/pdf';
+          const isHeic = mime === 'image/heic';
 
           return (
             <div
@@ -274,12 +300,22 @@ export function StudentUploadThumbList({
                   <img
                     src={previewUrl}
                     alt={`第 ${idx + 1} 页：${file.name}`}
+                    onError={() =>
+                      setFailedFiles((prev) => {
+                        if (prev.has(file)) return prev;
+                        const next = new Set(prev);
+                        next.add(file);
+                        return next;
+                      })
+                    }
                     className="h-full w-full object-cover"
                   />
                 ) : (
                   <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
                     <FileText className="h-7 w-7 text-[var(--brand)]/80" />
-                    <span className="text-[11px] font-medium">{isPdf ? 'PDF 文档' : '图片文件'}</span>
+                    <span className="text-[11px] font-medium">
+                      {isPdf ? 'PDF 文档' : isHeic ? 'HEIC 照片' : '图片文件'}
+                    </span>
                   </div>
                 )}
                 <span className="font-mono-data absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">

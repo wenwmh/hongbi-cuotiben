@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Maximize2 } from 'lucide-react';
+import { ImageOff, Maximize2, RotateCw } from 'lucide-react';
 import type { MistakeFigureMode } from '@hongbi/schema';
 import { sanitizeSvgClient } from './SvgFigure';
+import { appendImageRetryParam, SafeImage } from './SafeImage';
 import { ModalDialog, cn } from './ui/primitives';
 
 export interface QuestionFigureProps {
@@ -25,16 +26,19 @@ export function QuestionFigure({
 }: QuestionFigureProps) {
   const [expanded, setExpanded] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg) : ''), [svg]);
 
   useEffect(() => {
     setImgFailed(false);
+    setRetrySeq(0);
   }, [imageUrl]);
 
-  const hasImage = Boolean(imageUrl) && !imgFailed;
+  const hasImageSource = Boolean(imageUrl);
+  const hasHealthyImage = hasImageSource && !imgFailed;
   const hasSvg = Boolean(safeSvg);
 
-  if (!hasImage && !hasSvg) return null;
+  if (!hasImageSource && !hasSvg) return null;
 
   const activeKind: 'image' | 'svg' =
     mode === 'svg'
@@ -42,16 +46,20 @@ export function QuestionFigure({
         ? 'svg'
         : 'image'
       : mode === 'image'
-        ? hasImage
+        ? hasImageSource
           ? 'image'
           : 'svg'
-        : hasImage
+        : hasHealthyImage
           ? 'image'
-          : 'svg';
+          : hasSvg
+            ? 'svg'
+            : 'image';
 
-  const canSwitch = hasImage && hasSvg && Boolean(onModeChange);
+  const isImageErrorOnly = activeKind === 'image' && imgFailed;
+  const canSwitch = hasImageSource && hasSvg && Boolean(onModeChange);
   const boxHeightClass = compact ? 'max-h-36' : 'max-h-60';
   const innerHeightClass = compact ? 'max-h-32' : 'max-h-56';
+  const resolvedImageUrl = imageUrl ? appendImageRetryParam(imageUrl, retrySeq) : null;
 
   return (
     <>
@@ -104,46 +112,84 @@ export function QuestionFigure({
           </div>
         )}
 
-        {activeKind === 'image' && imageUrl ? (
+        {activeKind === 'image' && resolvedImageUrl ? (
+          isImageErrorOnly ? (
+            <div
+              role="img"
+              aria-label={caption ? `${caption}（配图加载失败）` : '原题配图加载失败'}
+              data-slot="question-figure-error"
+              className={cn(
+                'flex w-full min-w-[200px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-4 text-center text-xs text-[var(--ink-secondary)]',
+                compact ? 'py-4' : 'py-6',
+              )}
+            >
+              <ImageOff className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
+              <p className="font-medium text-[var(--ink-primary)]">原题配图加载失败</p>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                可能是网络波动或登录态刷新导致，请点击重新加载
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setImgFailed(false);
+                  setRetrySeq((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
+              >
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                重新加载
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              aria-label={caption ? `放大查看配图：${caption}` : '放大查看原题配图'}
+              className={cn(
+                'flex w-full items-center justify-center overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in',
+                boxHeightClass,
+              )}
+            >
+              <img
+                src={resolvedImageUrl}
+                alt={caption || '原题高清配图'}
+                onError={() => setImgFailed(true)}
+                className={cn('mx-auto w-auto max-w-full object-contain', innerHeightClass)}
+              />
+            </button>
+          )
+        ) : (
           <button
             type="button"
             onClick={() => setExpanded(true)}
-            aria-label={caption ? `放大查看配图：${caption}` : '放大查看原题配图'}
-            className={cn(
-              'flex w-full items-center justify-center overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in',
-              boxHeightClass,
-            )}
+            aria-label={caption ? `放大查看矢量配图：${caption}` : '放大查看矢量配图'}
+            className="block w-full overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
           >
-            <img
-              src={imageUrl}
-              alt={caption || '原题高清配图'}
-              onError={() => setImgFailed(true)}
-              className={cn('mx-auto w-auto max-w-full object-contain', innerHeightClass)}
+            <div
+              className={cn(
+                'w-full overflow-hidden [&>svg]:mx-auto [&>svg]:max-w-full [&>svg]:h-auto',
+                compact ? 'max-h-36 [&>svg]:max-h-32' : 'max-h-56 [&>svg]:max-h-52',
+              )}
+              dangerouslySetInnerHTML={{ __html: safeSvg }}
             />
           </button>
-        ) : (
-          <div
-            className={cn(
-              'w-full overflow-hidden [&>svg]:mx-auto [&>svg]:max-w-full [&>svg]:h-auto',
-              compact ? 'max-h-36 [&>svg]:max-h-32' : 'max-h-56 [&>svg]:max-h-52',
-            )}
-            dangerouslySetInnerHTML={{ __html: safeSvg }}
-          />
         )}
 
         {caption && <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">{caption}</p>}
 
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
-          className={cn(
-            'absolute rounded-[4px] bg-black/60 p-1.5 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
-            canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
-          )}
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
+        {!isImageErrorOnly && (
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
+            className={cn(
+              'absolute rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+              canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
+            )}
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       <ModalDialog
@@ -152,17 +198,18 @@ export function QuestionFigure({
         title={caption || (activeKind === 'image' ? '原题高清配图预览' : '矢量配图预览')}
         widthClass="max-w-3xl"
       >
-        {activeKind === 'image' && imageUrl ? (
+        {activeKind === 'image' && resolvedImageUrl ? (
           <div className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-4">
-            <img
-              src={imageUrl}
+            <SafeImage
+              src={resolvedImageUrl}
               alt={caption || '原题高清配图'}
-              className="max-h-[72vh] w-auto max-w-full object-contain"
+              fallbackLabel="原题配图加载失败"
+              className="max-h-[72dvh] w-auto max-w-full object-contain"
             />
           </div>
         ) : (
           <div
-            className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65vh] [&>svg]:max-w-full [&>svg]:h-auto"
+            className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65dvh] [&>svg]:max-w-full [&>svg]:h-auto"
             dangerouslySetInnerHTML={{ __html: safeSvg }}
           />
         )}

@@ -140,20 +140,27 @@ export function SvgFigure({
     <>
       <div
         className={cn(
-          'group relative inline-flex max-w-full flex-col items-center rounded-lg border border-[var(--border-default)] bg-white p-3',
+          'group relative inline-flex max-w-full flex-col items-center rounded-[6px] border border-[var(--border-default)] bg-white p-3',
           className,
         )}
       >
-        <div
-          className="max-h-56 w-full overflow-hidden [&>svg]:mx-auto [&>svg]:max-h-52 [&>svg]:max-w-full [&>svg]:h-auto"
-          dangerouslySetInnerHTML={{ __html: safeSvg }}
-        />
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          aria-label={caption ? `放大查看矢量配图：${caption}` : '放大查看矢量配图'}
+          className="block w-full overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+        >
+          <div
+            className="max-h-56 w-full overflow-hidden [&>svg]:mx-auto [&>svg]:max-h-52 [&>svg]:max-w-full [&>svg]:h-auto"
+            dangerouslySetInnerHTML={{ __html: safeSvg }}
+          />
+        </button>
         {caption && <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">{caption}</p>}
         <button
           type="button"
           onClick={() => setExpanded(true)}
           aria-label="放大矢量配图"
-          className="absolute right-2 top-2 rounded bg-black/60 p-1.5 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+          className="absolute right-2 top-2 rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -166,7 +173,7 @@ export function SvgFigure({
         widthClass="max-w-2xl"
       >
         <div
-          className="flex justify-center rounded-lg border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65vh] [&>svg]:max-w-full [&>svg]:h-auto"
+          className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65dvh] [&>svg]:max-w-full [&>svg]:h-auto"
           dangerouslySetInnerHTML={{ __html: safeSvg }}
         />
       </ModalDialog>

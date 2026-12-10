@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import type { User } from '@hongbi/schema';
 import { Plus, Sparkles, X } from 'lucide-react';
 
 export const DEFAULT_QUICK_COMMENT_PHRASES = [
@@ -10,13 +12,18 @@ export const DEFAULT_QUICK_COMMENT_PHRASES = [
   '辅助线说明不全',
 ] as const;
 
-const STORAGE_KEY = 'hb.quickCommentPhrases.v1';
+const STORAGE_KEY_PREFIX = 'hb.quickCommentPhrases.v1';
 const CUSTOM_CHANGE_EVENT = 'hb-quick-comment-phrases-changed';
 
-function loadCustomPhrases(): string[] {
+export function getQuickCommentStorageKey(userId?: string | null): string {
+  const clean = (userId ?? '').trim();
+  return clean ? `${STORAGE_KEY_PREFIX}.${clean}` : STORAGE_KEY_PREFIX;
+}
+
+function loadCustomPhrases(storageKey: string): string[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -30,10 +37,10 @@ function loadCustomPhrases(): string[] {
   }
 }
 
-function saveCustomPhrases(phrases: string[]): void {
+function saveCustomPhrases(storageKey: string, phrases: string[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(phrases));
+    window.localStorage.setItem(storageKey, JSON.stringify(phrases));
     window.dispatchEvent(new Event(CUSTOM_CHANGE_EVENT));
   } catch {
     // ignore storage quota errors
@@ -51,24 +58,32 @@ export function appendQuickCommentPhrase(current: string, phrase: string): strin
 
 export function QuickCommentChips({
   disabled,
+  userId,
   onPick,
 }: {
   disabled?: boolean;
+  userId?: string | null;
   onPick: (phrase: string) => void;
 }) {
-  const [customPhrases, setCustomPhrases] = useState<string[]>(() => loadCustomPhrases());
+  const queryClient = useContext(QueryClientContext);
+  const cachedUserId = queryClient?.getQueryData<User | null>(['me'])?.id ?? null;
+  const effectiveUserId = userId !== undefined ? userId : cachedUserId;
+  const storageKey = getQuickCommentStorageKey(effectiveUserId);
+
+  const [customPhrases, setCustomPhrases] = useState<string[]>(() => loadCustomPhrases(storageKey));
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
 
   useEffect(() => {
-    const sync = () => setCustomPhrases(loadCustomPhrases());
+    setCustomPhrases(loadCustomPhrases(storageKey));
+    const sync = () => setCustomPhrases(loadCustomPhrases(storageKey));
     window.addEventListener(CUSTOM_CHANGE_EVENT, sync);
     window.addEventListener('storage', sync);
     return () => {
       window.removeEventListener(CUSTOM_CHANGE_EVENT, sync);
       window.removeEventListener('storage', sync);
     };
-  }, []);
+  }, [storageKey]);
 
   const handleAdd = () => {
     const clean = draft.trim().slice(0, 40);
@@ -84,7 +99,7 @@ export function QuickCommentChips({
     }
     const next = [...customPhrases, clean].slice(0, 20);
     setCustomPhrases(next);
-    saveCustomPhrases(next);
+    saveCustomPhrases(storageKey, next);
     setDraft('');
     setAdding(false);
   };
@@ -92,7 +107,7 @@ export function QuickCommentChips({
   const handleRemoveCustom = (target: string) => {
     const next = customPhrases.filter((p) => p !== target);
     setCustomPhrases(next);
-    saveCustomPhrases(next);
+    saveCustomPhrases(storageKey, next);
   };
 
   return (

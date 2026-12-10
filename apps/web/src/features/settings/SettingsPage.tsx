@@ -184,7 +184,7 @@ export function SettingsPage() {
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
-  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingIds, setTestingIds] = useState<Set<string>>(() => new Set());
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
   const [deleteProviderError, setDeleteProviderError] = useState<string>();
@@ -294,7 +294,11 @@ export function SettingsPage() {
 
   const testProviderMutation = useMutation({
     mutationFn: async (id: string) => {
-      setTestingId(id);
+      setTestingIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
       const started = performance.now();
       const res = await api.testProvider(id);
       return { id, res, durationMs: Math.round(performance.now() - started) };
@@ -313,7 +317,14 @@ export function SettingsPage() {
       }));
       push(`连通测试失败：${(err as Error).message}`, 'error');
     },
-    onSettled: () => setTestingId(null),
+    onSettled: (_data, _err, id) => {
+      setTestingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    },
   });
 
   const updatePrefsMutation = useMutation({
@@ -438,7 +449,8 @@ export function SettingsPage() {
             <Button
               size="sm"
               variant="secondary"
-              loading={testingId === p.id}
+              loading={testingIds.has(p.id)}
+              disabled={testingIds.has(p.id)}
               onClick={() => testProviderMutation.mutate(p.id)}
               className="whitespace-nowrap md:w-full"
             >
@@ -539,7 +551,8 @@ export function SettingsPage() {
             <Button
               size="sm"
               variant="secondary"
-              loading={testingId === p.id}
+              loading={testingIds.has(p.id)}
+              disabled={testingIds.has(p.id)}
               onClick={() => testProviderMutation.mutate(p.id)}
             >
               <PlugZap className="h-3.5 w-3.5" />
@@ -1180,7 +1193,7 @@ export function SettingsPage() {
                     </div>
 
                     <p className="border-t border-[var(--border-default)] pt-3 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                      技术说明：默认免配置模式结合 PostgreSQL pg_trgm 中文模糊匹配与本地 1536 维语义投影；如已在 AI 引擎中填写 Embedding 模型，也可在此指定独立外部向量通道。
+                      说明：默认免配置模式融合中文关键词模糊匹配与内置语义检索；如已在 AI 引擎中填写向量模型，也可在此指定独立外部向量通道。
                     </p>
                   </Card>
 

@@ -105,3 +105,65 @@ export const ROLE_LABEL: Record<User['role'], string> = {
   teacher: '教师',
   student: '学生',
 };
+
+const FALLBACK_SUBMISSION_STATUS_META: {
+  label: string;
+  tone: 'neutral' | 'info' | 'review' | 'correct' | 'wrong';
+  pulse?: boolean;
+} = { label: '处理中', tone: 'neutral' };
+
+export function getSubmissionStatusMeta(status: string | null | undefined) {
+  if (status && Object.prototype.hasOwnProperty.call(SUBMISSION_STATUS_META, status)) {
+    return SUBMISSION_STATUS_META[status as Submission['status']];
+  }
+  return status ? { label: status, tone: 'neutral' as const } : FALLBACK_SUBMISSION_STATUS_META;
+}
+
+const FALLBACK_PAPER_STATUS_META: {
+  label: string;
+  tone: 'neutral' | 'info' | 'review' | 'correct' | 'wrong';
+  pulse?: boolean;
+} = { label: '状态未知', tone: 'neutral' };
+
+export function getPaperStatusMeta(status: string | null | undefined) {
+  if (status && Object.prototype.hasOwnProperty.call(PAPER_STATUS_META, status)) {
+    return PAPER_STATUS_META[status as Paper['status']];
+  }
+  return status ? { label: status, tone: 'neutral' as const } : FALLBACK_PAPER_STATUS_META;
+}
+
+export function getResultStatusMeta(status: string | null | undefined): {
+  label: string;
+  tone: 'correct' | 'review' | 'info';
+  pulse?: boolean;
+} {
+  if (status && Object.prototype.hasOwnProperty.call(RESULT_STATUS_META, status)) {
+    return RESULT_STATUS_META[status as QuestionResult['status']];
+  }
+  return { label: status || '待确认', tone: 'review' };
+}
+
+export function getVerdictMeta(verdict: string | null | undefined): {
+  label: string;
+  symbol: string;
+  tone: 'correct' | 'wrong' | 'review';
+} {
+  if (verdict && Object.prototype.hasOwnProperty.call(VERDICT_META, verdict)) {
+    return VERDICT_META[verdict as QuestionResult['verdict']];
+  }
+  return VERDICT_META.review;
+}
+
+export function getQuestionKindLabel(kind: string | null | undefined): string {
+  if (kind && Object.prototype.hasOwnProperty.call(QUESTION_KIND_LABEL, kind)) {
+    return QUESTION_KIND_LABEL[kind as PaperQuestion['kind']];
+  }
+  return '综合题';
+}
+
+export function getErrorTagMeta(tag: string | null | undefined) {
+  if (tag && Object.prototype.hasOwnProperty.call(ERROR_TAG_META, tag)) {
+    return ERROR_TAG_META[tag as ErrorTag];
+  }
+  return null;
+}

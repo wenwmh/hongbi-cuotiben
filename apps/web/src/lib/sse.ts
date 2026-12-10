@@ -7,12 +7,14 @@ export type SseConnectionState = 'idle' | 'connected' | 'reconnecting';
 
 const BACKOFF_MS = [1000, 2000, 5000, 10000];
 const RECONNECT_WARNING_MS = 10_000;
+export const SSE_WATCHDOG_MS = 35_000;
 
 function useSseChannel(
   url: string | null,
   handlers: {
     onSnapshot: (data: unknown, wasReconnect: boolean) => void;
     onProgress: (ev: ProgressEvent) => void;
+    onRecover?: () => void;
   },
 ) {
   const queryClient = useQueryClient();
@@ -28,8 +30,16 @@ function useSseChannel(
     let source: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let warningTimer: ReturnType<typeof setTimeout> | null = null;
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let hasConnectedOnce = false;
+
+    const clearRetry = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
 
     const clearWarning = () => {
       if (warningTimer) {
@@ -38,18 +48,78 @@ function useSseChannel(
       }
     };
 
+    const clearWatchdog = () => {
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
+    };
+
+    const handleDisconnect = (es: EventSource) => {
+      if (source !== es) return;
+      clearWatchdog();
+      es.close();
+      source = null;
+      if (closed) return;
+      if (!warningTimer) {
+        warningTimer = setTimeout(() => {
+          if (!closed) setConnection('reconnecting');
+        }, RECONNECT_WARNING_MS);
+      }
+      const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+      attempt += 1;
+      const schedule = () => {
+        if (!closed) {
+          clearRetry();
+          retryTimer = setTimeout(connect, delay);
+        }
+      };
+      if (attempt >= 2) {
+        void api
+          .me()
+          .then(() => schedule())
+          .catch((err) => {
+            if (closed) return;
+            if (err instanceof ApiError && err.status === 401) {
+              void queryClient.invalidateQueries({ queryKey: ['me'] });
+              return;
+            }
+            schedule();
+          });
+      } else {
+        schedule();
+      }
+    };
+
+    const resetWatchdog = (es: EventSource) => {
+      clearWatchdog();
+      if (closed) return;
+      watchdogTimer = setTimeout(() => {
+        if (closed || source !== es) return;
+        handleDisconnect(es);
+      }, SSE_WATCHDOG_MS);
+    };
+
     const connect = () => {
       if (closed) return;
+      clearRetry();
+      clearWatchdog();
       source?.close();
       const es = new EventSource(url, { withCredentials: true });
       source = es;
+      resetWatchdog(es);
+
+      const markAlive = () => {
+        attempt = 0;
+        clearWarning();
+        setConnection('connected');
+        resetWatchdog(es);
+      };
 
       es.addEventListener('snapshot', (ev) => {
         const wasReconnect = hasConnectedOnce;
         hasConnectedOnce = true;
-        attempt = 0;
-        clearWarning();
-        setConnection('connected');
+        markAlive();
         try {
           handlers.onSnapshot(JSON.parse((ev as MessageEvent).data), wasReconnect);
         } catch {
@@ -58,9 +128,7 @@ function useSseChannel(
       });
 
       es.addEventListener('progress', (ev) => {
-        attempt = 0;
-        clearWarning();
-        setConnection('connected');
+        markAlive();
         try {
           handlers.onProgress(JSON.parse((ev as MessageEvent).data) as ProgressEvent);
         } catch {
@@ -68,44 +136,62 @@ function useSseChannel(
         }
       });
 
+      es.addEventListener('heartbeat', () => {
+        markAlive();
+      });
+
+      es.addEventListener('message', () => {
+        markAlive();
+      });
+
       es.onerror = () => {
-        es.close();
-        if (closed) return;
-        if (!warningTimer) {
-          warningTimer = setTimeout(() => {
-            if (!closed) setConnection('reconnecting');
-          }, RECONNECT_WARNING_MS);
-        }
-        const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
-        attempt += 1;
-        const schedule = () => {
-          if (!closed) retryTimer = setTimeout(connect, delay);
-        };
-        if (attempt >= 2) {
-          void api
-            .me()
-            .then(() => schedule())
-            .catch((err) => {
-              if (closed) return;
-              if (err instanceof ApiError && err.status === 401) {
-                void queryClient.invalidateQueries({ queryKey: ['me'] });
-                return;
-              }
-              schedule();
-            });
-        } else {
-          schedule();
-        }
+        handleDisconnect(es);
       };
     };
+
+    const reconnectAndSync = () => {
+      if (closed) return;
+      attempt = 0;
+      clearRetry();
+      clearWatchdog();
+      source?.close();
+      source = null;
+      handlers.onRecover?.();
+      connect();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconnectAndSync();
+      }
+    };
+
+    const handleOnline = () => {
+      reconnectAndSync();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
 
     connect();
 
     return () => {
       closed = true;
       source?.close();
-      if (retryTimer) clearTimeout(retryTimer);
+      source = null;
+      clearRetry();
       clearWarning();
+      clearWatchdog();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, queryClient]);
@@ -219,6 +305,13 @@ export function useBatchEvents(batchId: string | undefined) {
         refreshQuery(queryClient, ['batches']);
       }
     },
+    onRecover: () => {
+      if (!batchId) return;
+      refreshQuery(queryClient, ['batch', batchId]);
+      refreshQuery(queryClient, ['batch', batchId, 'stats']);
+      refreshQuery(queryClient, ['batches']);
+      refreshQuery(queryClient, ['submission']);
+    },
   });
 }
 
@@ -268,6 +361,11 @@ export function usePaperEvents(paperId: string | undefined) {
       } else if (queryClient.isFetching({ queryKey: paperKey }) > 0) {
         refreshQuery(queryClient, paperKey);
       }
+    },
+    onRecover: () => {
+      if (!paperId) return;
+      refreshQuery(queryClient, ['paper', paperId]);
+      refreshQuery(queryClient, ['papers']);
     },
   });
 }

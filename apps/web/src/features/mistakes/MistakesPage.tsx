@@ -33,8 +33,21 @@ import {
   Maximize2,
   Upload,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse, type SearchMode } from '@/lib/api';
-import { extractClipboardImageFiles, fileToBase64, prepareSingleQuestionPhoto } from '@/lib/files';
+import {
+  api,
+  isWeChatBrowser,
+  triggerBlobDownload,
+  WECHAT_DOWNLOAD_GUIDE,
+  type RecognizeQuestionResponse,
+  type SearchMode,
+} from '@/lib/api';
+import {
+  extractClipboardImageFiles,
+  prepareSingleQuestionPhoto,
+  resolveAllowedMimeAsync,
+  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+  UPLOAD_COMPRESS_THRESHOLD_BYTES,
+} from '@/lib/files';
 import {
   formatDeduplicatedMistakeSource,
   getReviewReminder,
@@ -42,14 +55,15 @@ import {
   MISTAKE_IMAGE_MAX_BYTES,
   mistakesApi,
   resolveCorrectionImageMime,
+  resolveCorrectionImageMimeAsync,
   reviewVerdictMeta,
   splitHighlightSegments,
-  type CorrectionImageMime,
 } from '@/lib/mistakesApi';
 import { StaleSessionError } from '@/lib/sessionChanges';
 import { formatDateTime } from '@/lib/format';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
+import { SafeImage } from '@/components/SafeImage';
 import {
   Badge,
   Button,
@@ -105,18 +119,17 @@ type MasteredFilter = 'all' | 'active' | 'mastered';
 const MISTAKE_SEARCH_MODES: readonly SearchMode[] = ['keyword', 'hybrid', 'rerank'];
 const MASTERED_FILTERS: readonly MasteredFilter[] = ['all', 'active', 'mastered'];
 
-function downloadTextFile(filename: string, content: string) {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-    a.remove();
-  }, 1500);
+function downloadTextFile(filename: string, content: string): { ok: true } | { ok: false; error: string } {
+  if (isWeChatBrowser()) {
+    return { ok: false, error: WECHAT_DOWNLOAD_GUIDE };
+  }
+  try {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    triggerBlobDownload(blob, filename);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || '下载失败，请稍后重试' };
+  }
 }
 
 export function hasMistakeFigure(m: Pick<MistakeView, 'figureSvg' | 'figureImageKey'>): boolean {
@@ -234,12 +247,15 @@ function MistakeDetailPane({
   const hintImagesRef = useRef<HintImageAttachment[]>(hintImages);
   hintImagesRef.current = hintImages;
   const hintAbortRef = useRef<AbortController | null>(null);
+  const hintPendingRef = useRef(false);
   const hintSeqRef = useRef(0);
+  const similarLock = useSubmitLock();
+  const correctionLock = useSubmitLock();
+  const recheckLock = useSubmitLock();
   const [candidates, setCandidates] = useState<PaperQuestion[] | null>(null);
   const [correctionAnswer, setCorrectionAnswer] = useState('');
   const [correctionNote, setCorrectionNote] = useState('');
   const [correctionImageFile, setCorrectionImageFile] = useState<File | null>(null);
-  const [correctionImageMime, setCorrectionImageMime] = useState<CorrectionImageMime | null>(null);
   const [correctionImagePreview, setCorrectionImagePreview] = useState<string | null>(null);
   const [checkingIndex, setCheckingIndex] = useState<number | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
@@ -258,33 +274,41 @@ function MistakeDetailPane({
       URL.revokeObjectURL(correctionImagePreview);
     }
     setCorrectionImageFile(null);
-    setCorrectionImageMime(null);
     setCorrectionImagePreview(null);
   };
 
-  const handleSelectCorrectionImage = (file: File | undefined) => {
-    if (!file) return;
-    const mime = resolveCorrectionImageMime(file);
-    if (!mime) {
-      push('手写订正图仅支持 JPEG、PNG 或 WebP 格式', 'error');
-      return;
-    }
-    if (file.size === 0 || file.size > MISTAKE_IMAGE_MAX_BYTES) {
-      push('订正图片不能为空且不能超过 8 MB', 'error');
+  const applyCorrectionImage = (file: File) => {
+    if (file.size === 0 || file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      push('订正图片不能为空且不能超过 30 MB', 'error');
       return;
     }
     if (correctionImagePreview && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(correctionImagePreview);
     }
     setCorrectionImageFile(file);
-    setCorrectionImageMime(mime);
     setCorrectionImagePreview(
       typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null,
     );
   };
 
+  const handleSelectCorrectionImage = (file: File | undefined) => {
+    if (!file) return;
+    if (resolveCorrectionImageMime(file)) {
+      applyCorrectionImage(file);
+      return;
+    }
+    void resolveCorrectionImageMimeAsync(file).then((mime) => {
+      if (!mime) {
+        push('手写订正图仅支持 JPEG、PNG 或 WebP 格式', 'error');
+        return;
+      }
+      applyCorrectionImage(file);
+    });
+  };
+
   const abortActiveHint = () => {
     hintSeqRef.current += 1;
+    hintPendingRef.current = false;
     if (hintAbortRef.current) {
       hintAbortRef.current.abort();
       hintAbortRef.current = null;
@@ -376,6 +400,8 @@ function MistakeDetailPane({
     rollbackImages?: HintImageAttachment[];
     history: { role: 'student' | 'tutor'; text: string }[];
   }) => {
+    if (hintPendingRef.current) return;
+    hintPendingRef.current = true;
     hintAbortRef.current?.abort();
     const controller = new AbortController();
     hintAbortRef.current = controller;
@@ -429,6 +455,7 @@ function MistakeDetailPane({
         hintAbortRef.current = null;
       }
       if (hintSeqRef.current === seq) {
+        hintPendingRef.current = false;
         setHintPending(false);
       }
     }
@@ -460,7 +487,7 @@ function MistakeDetailPane({
   };
 
   const requestNextHint = () => {
-    if (hintPending) return;
+    if (hintPending || hintPendingRef.current) return;
     const nextLevel = Math.min(3, guidanceCount + 1) as 1 | 2 | 3;
     const { history, previousHints } = serializeHistoryAndOlderHints(hintTurns);
     void runHintRequest({
@@ -472,7 +499,17 @@ function MistakeDetailPane({
 
   const handleAddHintImageFiles = async (files: File[]) => {
     const reqMistakeId = mistake.id;
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    const imageFiles: File[] = [];
+    for (const f of files) {
+      if (f.type && f.type.startsWith('image/')) {
+        imageFiles.push(f);
+        continue;
+      }
+      const detected = await resolveAllowedMimeAsync(f);
+      if (detected && detected !== 'application/pdf') {
+        imageFiles.push(f);
+      }
+    }
     if (imageFiles.length === 0) {
       push('仅支持上传图片格式（JPG / PNG / WebP 等）', 'error');
       return;
@@ -504,7 +541,7 @@ function MistakeDetailPane({
   const submitHintAttempt = () => {
     const attempt = hintInput.trim().slice(0, 4000);
     const attached = hintImages;
-    if ((!attempt && attached.length === 0) || hintPending) return;
+    if ((!attempt && attached.length === 0) || hintPending || hintPendingRef.current) return;
     const { history, previousHints } = serializeHistoryAndOlderHints(hintTurns);
     const currentLevel = Math.max(1, Math.min(3, guidanceCount || 1)) as 1 | 2 | 3;
     setHintInput('');
@@ -576,19 +613,23 @@ function MistakeDetailPane({
       if (isSilentRequestError(err)) return;
       push((err as Error).message, 'error');
     },
+    onSettled: () => similarLock.release(),
   });
 
   const correctionMutation = useMutation({
     mutationFn: async () => {
       const trimmedAnswer = correctionAnswer.trim();
       const trimmedNote = correctionNote.trim() || undefined;
-      if (correctionImageFile && correctionImageMime) {
-        const imageData = await fileToBase64(correctionImageFile);
+      if (correctionImageFile) {
+        const prepared = await prepareSingleQuestionPhoto(correctionImageFile, {
+          maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+          compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+        });
         return mistakesApi.addTeacherCorrectionWithImage(mistake.id, {
           answer: trimmedAnswer,
           ...(trimmedNote ? { note: trimmedNote } : {}),
-          imageData,
-          imageMime: correctionImageMime,
+          imageData: prepared.data,
+          imageMime: prepared.mime,
         });
       }
       return api.addMistakeCorrection(mistake.id, {
@@ -611,23 +652,24 @@ function MistakeDetailPane({
       if (isSilentRequestError(err)) return;
       push((err as Error).message, 'error');
     },
+    onSettled: () => correctionLock.release(),
   });
 
   const submitAndCheckMutation = useMutation({
     mutationFn: async () => {
       const trimmedAnswer = correctionAnswer.trim();
       const trimmedNote = correctionNote.trim() || undefined;
-      let imageData: string | undefined;
-      let imageMime: CorrectionImageMime | undefined;
-      if (correctionImageFile && correctionImageMime) {
-        imageData = await fileToBase64(correctionImageFile);
-        imageMime = correctionImageMime;
-      }
+      const prepared = correctionImageFile
+        ? await prepareSingleQuestionPhoto(correctionImageFile, {
+            maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+            compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+          })
+        : undefined;
       return mistakesApi.checkMistakeCorrection(mistake.id, {
         answer: trimmedAnswer || undefined,
         note: trimmedNote,
-        imageData,
-        imageMime,
+        imageData: prepared?.data,
+        imageMime: prepared?.mime,
         saveCorrection: true,
       });
     },
@@ -647,6 +689,7 @@ function MistakeDetailPane({
       if (isSilentRequestError(err)) return;
       push((err as Error).message, 'error');
     },
+    onSettled: () => correctionLock.release(),
   });
 
   const recheckExistingMutation = useMutation({
@@ -669,6 +712,7 @@ function MistakeDetailPane({
     },
     onSettled: () => {
       setCheckingIndex(null);
+      recheckLock.release();
     },
   });
 
@@ -697,7 +741,8 @@ function MistakeDetailPane({
   const sourceHref = buildMistakeSourceHref(mistake);
   const sourceSummary = formatDeduplicatedMistakeSource(mistake.source);
   const canSubmitCorrection = Boolean(correctionAnswer.trim() || correctionImageFile);
-  const correctionBusy = correctionMutation.isPending || submitAndCheckMutation.isPending;
+  const correctionBusy =
+    correctionLock.locked || correctionMutation.isPending || submitAndCheckMutation.isPending;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -908,8 +953,9 @@ function MistakeDetailPane({
           <Button
             size="sm"
             variant="secondary"
-            loading={similarMutation.isPending}
-            onClick={() => similarMutation.mutate()}
+            loading={similarMutation.isPending || similarLock.locked}
+            disabled={similarMutation.isPending || similarLock.locked}
+            onClick={() => similarLock.trigger(() => similarMutation.mutate())}
           >
             <BookCopy className="h-3.5 w-3.5 text-[var(--verdict-info)]" />
             生成同型变式题
@@ -1081,8 +1127,8 @@ function MistakeDetailPane({
                           variant="secondary"
                           className="h-6 rounded-[4px] px-2 text-[11px]"
                           loading={checkingIndex === idx}
-                          disabled={checkingIndex !== null}
-                          onClick={() => recheckExistingMutation.mutate(idx)}
+                          disabled={checkingIndex !== null || recheckLock.locked}
+                          onClick={() => recheckLock.trigger(() => recheckExistingMutation.mutate(idx))}
                         >
                           <Sparkles className="h-3 w-3 text-[var(--brand)]" />
                           AI 复批
@@ -1098,17 +1144,19 @@ function MistakeDetailPane({
                   )}
 
                   {imgUrl && (
-                    <button
-                      type="button"
+                    <div
                       onClick={() => setPreviewImageUrl(imgUrl)}
-                      className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] cursor-zoom-in"
+                      className="group inline-block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] cursor-zoom-in"
                     >
-                      <img
+                      <SafeImage
                         src={imgUrl}
                         alt={`第 ${idx + 1} 次订正手写图`}
+                        compact
+                        fallbackLabel="订正手写图加载失败"
+                        fallbackClassName="min-w-[160px] rounded-none border-0"
                         className="max-h-44 w-auto max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
                       />
-                    </button>
+                    </div>
                   )}
 
                   {c.note && <p className="text-[11px] text-[var(--ink-secondary)]">备注：{c.note}</p>}
@@ -1144,8 +1192,8 @@ function MistakeDetailPane({
                           )}
                           <button
                             type="button"
-                            disabled={checkingIndex !== null}
-                            onClick={() => recheckExistingMutation.mutate(idx)}
+                            disabled={checkingIndex !== null || recheckLock.locked}
+                            onClick={() => recheckLock.trigger(() => recheckExistingMutation.mutate(idx))}
                             className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
                           >
                             {checkingIndex === idx ? '复批中…' : '重新复批'}
@@ -1191,12 +1239,11 @@ function MistakeDetailPane({
           <input
             ref={correctionPhotoInputRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
-            capture="environment"
+            accept="image/*"
             aria-label="上传手写订正图"
             className="hidden"
             onChange={(e) => {
-              handleSelectCorrectionImage(e.target.files?.[0]);
+              void handleSelectCorrectionImage(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
@@ -1256,7 +1303,7 @@ function MistakeDetailPane({
               variant="secondary"
               disabled={!canSubmitCorrection || correctionBusy}
               loading={correctionMutation.isPending}
-              onClick={() => correctionMutation.mutate()}
+              onClick={() => correctionLock.trigger(() => correctionMutation.mutate())}
             >
               仅保存订正
             </Button>
@@ -1265,7 +1312,7 @@ function MistakeDetailPane({
               variant="brand"
               disabled={!canSubmitCorrection || correctionBusy}
               loading={submitAndCheckMutation.isPending}
-              onClick={() => submitAndCheckMutation.mutate()}
+              onClick={() => correctionLock.trigger(() => submitAndCheckMutation.mutate())}
             >
               <Sparkles className="h-3.5 w-3.5" />
               提交并 AI 复批
@@ -1282,10 +1329,11 @@ function MistakeDetailPane({
         title="手写订正图预览"
       >
         {previewImageUrl && (
-          <img
+          <SafeImage
             src={previewImageUrl}
             alt="手写订正大图"
-            className="mx-auto max-h-[70vh] w-auto max-w-full rounded-[4px] object-contain"
+            fallbackLabel="手写订正图加载失败"
+            className="mx-auto max-h-[70dvh] w-auto max-w-full rounded-[4px] object-contain"
           />
         )}
       </ModalDialog>
@@ -1473,15 +1521,15 @@ export function MistakesPage() {
 
   const imageSearchMutation = useMutation({
     mutationFn: async (file: File) => {
-      const mime = resolveCorrectionImageMime(file);
-      if (!mime) {
-        throw new Error('拍照搜题仅支持 JPEG、PNG 或 WebP 格式图片');
-      }
-      if (file.size === 0 || file.size > MISTAKE_IMAGE_MAX_BYTES) {
-        throw new Error('图片大小无效，单张不能超过 8 MB');
-      }
-      const imageData = await fileToBase64(file);
-      return mistakesApi.searchMistakesByImage({ imageData, imageMime: mime, limit: 20 });
+      const prepared = await prepareSingleQuestionPhoto(file, {
+        maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+        compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+      });
+      return mistakesApi.searchMistakesByImage({
+        imageData: prepared.data,
+        imageMime: prepared.mime,
+        limit: 20,
+      });
     },
     onSuccess: (res) => {
       setImageSearchState(res);
@@ -1949,8 +1997,7 @@ export function MistakesPage() {
             <input
               ref={imageSearchInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
-              capture="environment"
+              accept="image/*"
               aria-label="上传拍照搜题图片"
               className="hidden"
               onChange={(e) => {
@@ -2526,16 +2573,24 @@ export function MistakesPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem
-                    onSelect={() =>
-                      downloadTextFile('错题练习卷.tex', buildWorksheetTex(worksheetItems, printWithAnswers))
-                    }
+                    onSelect={() => {
+                      const res = downloadTextFile(
+                        '错题练习卷.tex',
+                        buildWorksheetTex(worksheetItems, printWithAnswers),
+                      );
+                      if (!res.ok) push(res.error, 'error');
+                    }}
                   >
                     导出 LaTeX (.tex)
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onSelect={() =>
-                      downloadTextFile('错题练习卷.md', buildWorksheetMarkdown(worksheetItems, printWithAnswers))
-                    }
+                    onSelect={() => {
+                      const res = downloadTextFile(
+                        '错题练习卷.md',
+                        buildWorksheetMarkdown(worksheetItems, printWithAnswers),
+                      );
+                      if (!res.ok) push(res.error, 'error');
+                    }}
                   >
                     导出 Markdown (.md)
                   </DropdownMenuItem>
@@ -2734,8 +2789,7 @@ export function MistakesPage() {
                 <input
                   ref={newMistakePhotoInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
+                  accept="image/*"
                   className="hidden"
                   onChange={(e) => {
                     handleNewMistakePhotoFile(e.target.files?.[0]);
