@@ -154,7 +154,7 @@ async function setupApi(opts?: {
 
 it('POST /api/papers/import-docx supports AI mode with figures, local mode with answers, error handling, and blocks /run with 409', async () => {
   let aiCalledPages = -1;
-  const { storage, extractDocxSpy, createTeacher } = await setupApi({
+  const { db, storage, extractDocxSpy, createTeacher } = await setupApi({
     clientHandler: async (req) => {
       aiCalledPages = req.pages.length;
       return {
@@ -216,7 +216,9 @@ it('POST /api/papers/import-docx supports AI mode with figures, local mode with 
   const q1 = aiBody.questions[0];
   expect(q1.stemLatex).not.toContain('[IMG:img_1]');
   expect(q1.figureImageKey).toContain(`papers/${aiBody.paper.id}/figures/docx-img_1-`);
-  expect(q1.embedding).toHaveLength(1536);
+  expect(q1.embedding).toBeUndefined();
+  expect(q1.hasEmbedding).toBe(true);
+  expect((await db.get('paperQuestions', q1.id))?.embedding).toHaveLength(1536);
 
   // 鉴权拉取 Word 内嵌原图 + 跨用户 403 隔离
   const figOk = await teacherA.req('GET', `/api/papers/${aiBody.paper.id}/questions/${q1.id}/figure`);
@@ -444,7 +446,9 @@ it('persists figureImage on POST /papers/:id/questions and POST /mistakes, serve
   expect(addQRes.statusCode).toBe(201);
   const createdQ = addQRes.json();
   expect(createdQ.figureImageKey).toContain('papers/paper-photo-1/figures/photo-');
-  expect(createdQ.embedding).toHaveLength(1536);
+  expect(createdQ.embedding).toBeUndefined();
+  expect(createdQ.hasEmbedding).toBe(true);
+  expect((await db.get('paperQuestions', createdQ.id))?.embedding).toHaveLength(1536);
 
   const qFig = await teacher.req('GET', `/api/papers/paper-photo-1/questions/${createdQ.id}/figure`);
   expect(qFig.statusCode).toBe(200);

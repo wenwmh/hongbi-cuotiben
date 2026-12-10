@@ -834,7 +834,7 @@ export const sortPagesInput = z.strictObject({
         index: count,
         name: title,
         mime: z.enum(['image/jpeg', 'image/png', 'image/webp']),
-        data: z.base64().min(4).max(3_000_000),
+        data: z.base64().min(4).max(4_000_000),
       }),
     )
     .min(2)
@@ -941,7 +941,12 @@ export const mistakeMatchMeta = z.object({
   reason: z.string().max(300).optional(),
 });
 export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
+export const paperQuestionView = paperQuestion.extend({
+  hasEmbedding: z.boolean().optional(),
+});
+export type PaperQuestionView = z.output<typeof paperQuestionView>;
 export const mistakeView = mistake.extend({
+  hasEmbedding: z.boolean().optional(),
   source: mistakeSource.nullable().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
 });
@@ -1017,7 +1022,10 @@ export const mistakeBulkPatch = z.strictObject({
   action: z.enum(['master', 'unmaster', 'favorite', 'unfavorite', 'add_topic', 'remove_topic', 'delete']),
   topicId: id.optional(),
 });
-export const mistakeIndexResult = z.object({ mistake: mistakeView, candidates: z.array(paperQuestion) });
+export const mistakeIndexResult = z.object({
+  mistake: mistakeView,
+  candidates: z.array(paperQuestionView),
+});
 export const linkPaperResult = z.object({ batch, matched: count });
 export type MistakeSource = z.output<typeof mistakeSource>;
 export type MistakeView = z.output<typeof mistakeView>;

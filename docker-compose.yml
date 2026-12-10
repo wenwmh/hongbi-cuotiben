@@ -29,6 +29,7 @@ x-node: &node
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_DB: hongbi
       POSTGRES_USER: hongbi
@@ -41,6 +42,7 @@ services:
       retries: 20
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     command: [redis-server, --appendonly, 'yes']
     volumes: [redis_data:/data]
     healthcheck:
@@ -50,6 +52,7 @@ services:
       retries: 20
   py-tools:
     build: { context: ./services/py-tools }
+    restart: unless-stopped
     networks: [tools]
     read_only: true
     cap_drop: [ALL]
@@ -68,6 +71,7 @@ services:
     command: [node, packages/db/dist/migrate.js]
   api:
     <<: *node
+    stop_grace_period: 30s
     networks: [default, tools, edge]
     ports: ['127.0.0.1:${PORT:-8082}:8082']
     environment:
@@ -76,7 +80,7 @@ services:
       PORT: 8082
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      TRUST_PROXY: '172.30.0.0/24'
+      TRUST_PROXY: ${TRUST_PROXY:-172.30.0.0/24}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       APP_BRAND_NAME: ${APP_BRAND_NAME:-}
@@ -89,6 +93,7 @@ services:
       py-tools: { condition: service_healthy }
   worker:
     <<: *node
+    stop_grace_period: 120s
     networks: [default, tools]
     command: [node, apps/worker/dist/main.js]
     depends_on:

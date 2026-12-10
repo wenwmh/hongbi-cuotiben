@@ -3,9 +3,16 @@ import { PyToolsClient, storageFromEnv, SecretBox } from '@hongbi/grading-core';
 import { BullDispatcher, modelFor, RedisEvents, Workflow } from '@hongbi/worker';
 import { bootstrapAdmin } from './bootstrap.js';
 import { buildApi } from './index.js';
-import { parseTrustProxy } from './context.js';
+import { normalizePublicOrigin, parseTrustProxy } from './context.js';
 const { REDIS_URL, KEY_ENCRYPTION_KEY, BOOTSTRAP_ADMIN_USERNAME, BOOTSTRAP_ADMIN_PASSWORD } = process.env;
 if (!REDIS_URL || !KEY_ENCRYPTION_KEY) throw new Error('REDIS_URL and KEY_ENCRYPTION_KEY are required');
+const publicOrigin = normalizePublicOrigin(process.env.PUBLIC_ORIGIN);
+const secureCookie = process.env.COOKIE_SECURE !== 'false';
+if (publicOrigin?.startsWith('https://') && !secureCookie) {
+  console.warn(
+    `[WARN] PUBLIC_ORIGIN uses https:// (${publicOrigin}) while COOKIE_SECURE=false — session cookies will be sent without the Secure flag!`,
+  );
+}
 const db = pgFromEnv(),
   storage = storageFromEnv(),
   box = new SecretBox(KEY_ENCRYPTION_KEY),
@@ -23,8 +30,8 @@ const app = await buildApi({
   workflow,
   dispatcher,
   box,
-  secureCookie: process.env.COOKIE_SECURE !== 'false',
-  origin: process.env.PUBLIC_ORIGIN?.trim() || undefined,
+  secureCookie,
+  origin: publicOrigin,
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   logger: true,
 });

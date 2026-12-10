@@ -37,6 +37,7 @@ import {
   questionResult,
   regradeInput,
   registerStudentInput,
+  sortPagesInput,
   questionRecheck,
   recheckMode,
   resolveRecheckInput,
@@ -754,4 +755,23 @@ it('validates registerStudentInput with optional classCode (omitted, undefined, 
     aiCallUsage.parse({ callId: 'c-legacy', durationMs: 100, inputTokens: 200, outputTokens: 50 })
       .cachedInputTokens,
   ).toBeUndefined();
+
+  // sortPagesInput aligns base64 max (4_000_000) with 3MB raw binary limit
+  const b643_5M = 'A'.repeat(3_500_000);
+  expect(
+    sortPagesInput.safeParse({
+      pages: [
+        { index: 0, name: 'p1.jpg', mime: 'image/jpeg', data: b643_5M },
+        { index: 1, name: 'p2.jpg', mime: 'image/jpeg', data: 'AAAA' },
+      ],
+    }).success,
+  ).toBe(true);
+  expect(
+    sortPagesInput.safeParse({
+      pages: [
+        { index: 0, name: 'p1.jpg', mime: 'image/jpeg', data: 'A'.repeat(4_000_004) },
+        { index: 1, name: 'p2.jpg', mime: 'image/jpeg', data: 'AAAA' },
+      ],
+    }).success,
+  ).toBe(false);
 });

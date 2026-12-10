@@ -1,3 +1,4 @@
+import { listLite } from '@hongbi/db';
 import type { Filter, SearchFilter, SearchTable } from '@hongbi/db';
 import { LOCAL_EMBEDDING_SPACE, normalizeLatexForSearch, reciprocalRankFusion } from '@hongbi/grading-core';
 import type { Entities, MistakeMatchMeta } from '@hongbi/schema';
@@ -316,7 +317,7 @@ export async function searchScored<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      const extra = (await db.list(k, listFilter as Filter<K>)).filter(
+      const extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
         (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
       );
       const seen = new Set(pool.map((r) => r.id));
@@ -424,7 +425,7 @@ export async function search<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      const extra = (await db.list(k, listFilter as Filter<K>)).filter(
+      const extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
         (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
       );
       const seen = new Set(pool.map((r) => r.id));

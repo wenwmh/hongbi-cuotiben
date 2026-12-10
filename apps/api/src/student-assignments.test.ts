@@ -225,10 +225,10 @@ it('handles student self-registration, validation, rate limiting, joining anothe
   expect(badCode.statusCode).toBe(400);
   expect(badCode.json().error).toContain('班级码无效');
 
-  // Valid self-registration -> 201 + HttpOnly SameSite=Strict cookie + auto-joined class
+  // Valid self-registration -> 201 + HttpOnly SameSite=Lax cookie + auto-joined class
   const reg1 = await registerStudent('alice_01', cls1.code, 'AlicePass123456');
   expect(reg1.res.statusCode).toBe(201);
-  expect(reg1.res.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
+  expect(reg1.res.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Lax/);
   expect(reg1.res.json()).toMatchObject({
     user: { username: 'alice_01', role: 'student' },
     joinedClass: { id: cls1.id, name: '高一（1）班', code: cls1.code },
@@ -717,7 +717,7 @@ it('enforces teacher/student mistake isolation, photo corrections, and cross-rol
     (
       await stuA.req('POST', `/student/mistakes/${stuMistakeId}/corrections`, {
         answer: 'fake image',
-        image: { mime: 'image/jpeg', data: PNG_BYTES.toString('base64') },
+        image: { mime: 'image/jpeg', data: Buffer.from('NOT_A_REAL_IMAGE_12345').toString('base64') },
       })
     ).statusCode,
   ).toBe(400);
@@ -761,20 +761,20 @@ it('enforces teacher/student mistake isolation, photo corrections, and cross-rol
   expect((await stuA.req('GET', '/student/mistakes?favorite=1&corrected=1')).json()).toHaveLength(1);
   expect((await stuA.req('GET', '/student/mistakes?corrected=0')).json()).toHaveLength(0);
 
-  // Teacher overrides q1 to correct & then undoes -> Student A's mistake & corrections are 100% untouched!
+  // Teacher overrides q1 to correct on a returned assignment -> BOTH teacher & student mistakes sync-removed!
   const overrideRes = await teacherReq('PATCH', `/results/${q1.id}`, { score: 5, verdict: 'correct' });
   expect(overrideRes.statusCode).toBe(200);
   expect(await db.list('mistakes', { ownerId: 'teacher-1', questionResultId: q1.id })).toHaveLength(0);
-  const stuMistakeAfterTeacherEdit = await db.get('mistakes', stuMistakeId);
-  expect(stuMistakeAfterTeacherEdit).toBeDefined();
-  expect(stuMistakeAfterTeacherEdit!.favorite).toBe(true);
-  expect(stuMistakeAfterTeacherEdit!.corrections).toHaveLength(2);
+  expect(await db.list('mistakes', { ownerId: stuAId, questionResultId: q1.id })).toHaveLength(0);
 
-  // Teacher undo restores teacher mistake without touching student mistake
+  // Teacher undo restores BOTH teacher mistake AND student mistake (including favorite & corrections)
   const undoToken = String(overrideRes.headers['x-undo-token']);
   expect((await teacherReq('POST', `/results/${q1.id}/undo`, { token: undoToken })).statusCode).toBe(200);
   expect(await db.list('mistakes', { ownerId: 'teacher-1', questionResultId: q1.id })).toHaveLength(1);
-  expect((await db.get('mistakes', stuMistakeId))!.corrections).toHaveLength(2);
+  const stuMistakeAfterUndo = await db.get('mistakes', stuMistakeId);
+  expect(stuMistakeAfterUndo).toBeDefined();
+  expect(stuMistakeAfterUndo!.favorite).toBe(true);
+  expect(stuMistakeAfterUndo!.corrections).toHaveLength(2);
 
   // Re-return after teacher marks q1 as partial preserves student favorite & corrections
   await teacherReq('PATCH', `/results/${q1.id}`, { score: 2, verdict: 'partial', comment: '步骤给2分' });
@@ -1040,7 +1040,7 @@ it('supports classless student registration, multi-class join/leave with mistake
     password: 'ValidPassword1234',
   });
   expect(freeReg1.statusCode).toBe(201);
-  expect(freeReg1.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
+  expect(freeReg1.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Lax/);
   expect(freeReg1.json()).toMatchObject({
     user: { username: 'stu_free_omit', role: 'student' },
     joinedClass: null,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { listLite } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
@@ -42,9 +43,18 @@ import {
   now,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { bad, exists, HttpError, one, prefix, requireState } from './context.js';
+import {
+  bad,
+  contentDispositionAttachment,
+  exists,
+  HttpError,
+  one,
+  prefix,
+  requireState,
+  stripEmbedding,
+} from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
-import { createInteractiveAbortSignal, decodeValidatedImageBuffer } from './mistakes.js';
+import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
@@ -69,7 +79,8 @@ export function paperRoutes(ctx: Context) {
     own(a, p.ownerId);
     return p;
   }
-  const questions = async (paperId: string) => (await db.list('paperQuestions', { paperId })).sort(byOrder);
+  const questions = async (paperId: string) =>
+    (await listLite(db, 'paperQuestions', { paperId })).sort(byOrder).map(stripEmbedding);
   app.get(
     prefix + '/papers',
     {
@@ -290,11 +301,11 @@ export function paperRoutes(ctx: Context) {
           if (!imgId || figureKeyByImgId.has(imgId)) continue;
           const img = imageById.get(imgId);
           if (!img) continue;
-          const imgBuf = decodeValidatedImageBuffer(img.data, img.mime, 5_500_000);
-          const ext = IMAGE_MIME_EXT[img.mime];
+          const decodedImg = decodeImageByMagic(img.data, 5_500_000);
+          const ext = IMAGE_MIME_EXT[decodedImg.mime];
           const safeId = imgId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'img';
           const figKey = `papers/${pid}/figures/docx-${safeId}-${randomUUID()}.${ext}`;
-          await storage.put(figKey, imgBuf);
+          await storage.put(figKey, decodedImg.buf);
           writtenKeys.push(figKey);
           figureKeyByImgId.set(imgId, figKey);
         }
@@ -365,7 +376,7 @@ export function paperRoutes(ctx: Context) {
 
         return reply.code(201).send({
           paper: savedPaper,
-          questions: savedQuestions,
+          questions: savedQuestions.map(stripEmbedding),
           stats: {
             questionCount: savedQuestions.length,
             mathCount: extracted.stats?.mathCount ?? 0,
@@ -388,11 +399,10 @@ export function paperRoutes(ctx: Context) {
       const a = await teacher(req);
       limitUpload(a.id);
 
-      const origBuf = decodeValidatedImageBuffer(
+      const origBuf = decodeImageByMagic(
         req.body.image.data,
-        req.body.image.mime,
         RECOGNIZE_IMAGE_MAX_BYTES,
-      );
+      ).buf;
       const normalized = await normalizeVisionImage(origBuf, { maxEdge: 1280, quality: 86 }).catch(() => {
         throw new HttpError(400, '图片文件已损坏或无法解析，请重新上传有效的 JPEG / PNG / WebP 图片');
       });
@@ -610,16 +620,25 @@ export function paperRoutes(ctx: Context) {
     },
   );
   app.delete(prefix + '/papers/:id', { schema: { params: one } }, async (req, reply) => {
-    const p = await read(await teacher(req), req.params.id);
-    requireState(!['extracting', 'queued'].includes(p.status), '请等待提取完成');
-    const qs = await db.list('paperQuestions', { paperId: p.id });
-    const retiredFigureKeys = qs.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
-    await db.remove('papers', p.id);
-    await removeFiles(storage, [...p.sourceFiles, ...p.answerFiles]);
-    for (let i = 1; i <= p.pageCount; i++)
-      for (const r of ['preview', 'full'] as const) await storage.delete(pageKey('paper', p.id, i, r));
-    if (retiredFigureKeys.length) {
-      await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+    const a = await teacher(req);
+    const pre = await read(a, req.params.id);
+    const deleted = await db.transaction(async (tx) => {
+      const live = exists(await tx.lock('papers', pre.id));
+      own(a, live.ownerId);
+      requireState(!['extracting', 'queued'].includes(live.status), '请等待提取完成');
+      const qs = await listLite(tx, 'paperQuestions', { paperId: live.id });
+      const retiredFigureKeys = qs.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
+      await tx.remove('papers', live.id);
+      return { paper: live, retiredFigureKeys };
+    });
+    await removeFiles(storage, [...deleted.paper.sourceFiles, ...deleted.paper.answerFiles]).catch(() => {});
+    for (let i = 1; i <= deleted.paper.pageCount; i++) {
+      for (const r of ['preview', 'full'] as const) {
+        await storage.delete(pageKey('paper', deleted.paper.id, i, r)).catch(() => {});
+      }
+    }
+    if (deleted.retiredFigureKeys.length) {
+      await cleanupRetiredMistakeFigureKeys(db, storage, deleted.retiredFigureKeys).catch(() => {});
     }
     return reply.code(204).send();
   });
@@ -707,18 +726,14 @@ export function paperRoutes(ctx: Context) {
       if (figureImage) {
         await read(a, req.params.id);
         limitUpload(a.id);
-        const buf = decodeValidatedImageBuffer(
-          figureImage.data,
-          figureImage.mime,
-          RECOGNIZE_IMAGE_MAX_BYTES,
-        );
-        const ext = IMAGE_MIME_EXT[figureImage.mime];
+        const decoded = decodeImageByMagic(figureImage.data, RECOGNIZE_IMAGE_MAX_BYTES);
+        const ext = IMAGE_MIME_EXT[decoded.mime];
         uploadedFigureKey = `papers/${req.params.id}/figures/photo-${randomUUID()}.${ext}`;
-        await storage.put(uploadedFigureKey, buf);
+        await storage.put(uploadedFigureKey, decoded.buf);
       }
       try {
         const saved = await editQuestion(a, req.params.id, undefined, fields, uploadedFigureKey);
-        return reply.code(201).send(saved);
+        return reply.code(201).send(saved ? stripEmbedding(saved) : saved);
       } catch (err) {
         if (uploadedFigureKey) {
           await storage.delete(uploadedFigureKey).catch(() => {});
@@ -733,7 +748,8 @@ export function paperRoutes(ctx: Context) {
     async (req) => {
       const a = await teacher(req),
         q = exists(await db.get('paperQuestions', req.params.qid));
-      return editQuestion(a, q.paperId, q.id, req.body);
+      const saved = await editQuestion(a, q.paperId, q.id, req.body);
+      return saved ? stripEmbedding(saved) : saved;
     },
   );
   app.patch(
@@ -744,7 +760,8 @@ export function paperRoutes(ctx: Context) {
       const p = await read(a, req.params.id);
       const q = exists(await db.get('paperQuestions', req.params.qid));
       if (q.paperId !== p.id) throw new HttpError(404, '题目不存在');
-      return editQuestion(a, p.id, q.id, req.body);
+      const saved = await editQuestion(a, p.id, q.id, req.body);
+      return saved ? stripEmbedding(saved) : saved;
     },
   );
   app.get(
@@ -854,7 +871,7 @@ export function paperRoutes(ctx: Context) {
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
-        return inserted;
+        return inserted.map(stripEmbedding);
       });
     },
   );
@@ -937,6 +954,7 @@ export function paperRoutes(ctx: Context) {
           figureImageKey: figureHolder?.figureImageKey ?? null,
           figureMode: figureHolder?.figureMode ?? first.figureMode,
           embedding: null,
+          embeddingSpace: '',
           createdAt: first.createdAt,
           updatedAt: now(),
         });
@@ -951,7 +969,7 @@ export function paperRoutes(ctx: Context) {
         if (retiredMergeFigureKeys.length) {
           await cleanupRetiredMistakeFigureKeys(db, storage, retiredMergeFigureKeys);
         }
-        return saved;
+        return stripEmbedding(saved);
       });
     },
   );
@@ -968,7 +986,7 @@ export function paperRoutes(ctx: Context) {
         out.push(await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }));
       }
       await tx.put('papers', { ...p, fullLatex: paperTex(p.title, out), updatedAt: now() });
-      return out;
+      return out.map(stripEmbedding);
     });
   });
   app.post(prefix + '/papers/:id/index', { schema: { params: one } }, async (req, reply) => {
@@ -998,9 +1016,11 @@ export function paperRoutes(ctx: Context) {
     async (req, reply) => {
       const p = await read(await teacher(req), req.params.id);
       exists(req.params.page <= p.pageCount ? p : undefined);
-      return reply
-        .type('image/jpeg')
-        .send(await storage.get(pageKey('paper', p.id, req.params.page, req.query.resolution)));
+      const buf = await storage
+        .get(pageKey('paper', p.id, req.params.page, req.query.resolution))
+        .catch(() => undefined);
+      if (!buf) throw new HttpError(404, '试卷页图不存在');
+      return reply.header('X-Content-Type-Options', 'nosniff').type('image/jpeg').send(buf);
     },
   );
   app.get(
@@ -1015,7 +1035,7 @@ export function paperRoutes(ctx: Context) {
       const p = await read(await teacher(req), req.params.id),
         qs = await questions(p.id),
         f = req.query.format;
-      reply.header('Content-Disposition', `attachment; filename="paper.${f}"`);
+      reply.header('Content-Disposition', contentDispositionAttachment(`${p.title}.${f}`, `paper.${f}`));
       return f === 'json'
         ? { ...p, questions: qs }
         : reply
@@ -1034,7 +1054,9 @@ export function paperRoutes(ctx: Context) {
     async (req) => {
       const a = await teacher(req),
         p = req.body.paperId ? await read(a, req.body.paperId) : null;
-      return search(ctx, 'paperQuestions', { ownerId: p?.ownerId ?? a.id, paperId: p?.id }, req.body);
+      return (await search(ctx, 'paperQuestions', { ownerId: p?.ownerId ?? a.id, paperId: p?.id }, req.body)).map(
+        stripEmbedding,
+      );
     },
   );
 }

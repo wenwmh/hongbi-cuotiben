@@ -321,10 +321,10 @@ it('teacher photo correction upload, image retrieval auth, cleanup on delete, an
     updatedAt: at,
   });
 
-  // 1. Magic bytes mismatch rejected with 400
+  // 1. Forged / non-image bytes rejected with 400 (valid renamed PNG/WebP auto-corrected by magic bytes)
   const badMime = await reqT1('POST', `/mistakes/${mistake.id}/corrections`, {
     answer: '手写订正',
-    imageData: REAL_PNG_B64,
+    imageData: Buffer.from('NOT_A_VALID_IMAGE_HEADER').toString('base64'),
     imageMime: 'image/jpeg',
   });
   expect(badMime.statusCode).toBe(400);
