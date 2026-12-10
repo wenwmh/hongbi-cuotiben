@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Lock,
   Unlock,
+  LocateFixed,
 } from 'lucide-react';
 import { cn, Button } from './ui/primitives';
 import { IconButton } from './ui/icon-button';
@@ -18,6 +19,39 @@ import { IconButton } from './ui/icon-button';
 export interface PageViewerDimensions {
   width: number;
   height: number;
+}
+
+export interface PageAnchorItem {
+  id: string;
+  y: number;
+  label: string;
+  selected?: boolean;
+  tone?: 'correct' | 'review' | 'wrong' | 'neutral';
+}
+
+export interface ComputeAnchorFocusOffsetInput {
+  stageSize: PageViewerDimensions | null;
+  fittedSize: PageViewerDimensions | null;
+  scale: number;
+  rotation: number;
+  anchorY: number | null | undefined;
+}
+
+const FOCUS_SCALE_THRESHOLD = 1.02;
+const TARGET_READING_RATIO = 0.4; // 距舞台顶部 40%（38%–42% 舒适阅读区）
+const FOCUS_ZOOM_TARGET = 1.55;
+const ANCHOR_MIN_VISUAL_GAP = 45;
+
+const round2 = (n: number): number => {
+  const v = Math.round(n * 100) / 100;
+  return Object.is(v, -0) ? 0 : v;
+};
+
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
+
+function isReducedMotionPreferred(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 /**
@@ -54,6 +88,121 @@ export function computeFittedPageSize(
   };
 }
 
+/**
+ * 计算放大态下将指定 anchorY（0–1000）平滑定位到舞台舒适阅读区（距顶约 40%）的平移偏移量，
+ * 并严格做边界 clamp，避免页面滚出舞台边界露出大片暗色空底。
+ * - scale <= 1.02 或缺尺寸/锚点时返回 { x: 0, y: 0 }。
+ */
+export function computeAnchorFocusOffset({
+  stageSize,
+  fittedSize,
+  scale,
+  rotation,
+  anchorY,
+}: ComputeAnchorFocusOffsetInput): { x: number; y: number } | null {
+  if (
+    !stageSize ||
+    !fittedSize ||
+    stageSize.width <= 0 ||
+    stageSize.height <= 0 ||
+    fittedSize.width <= 0 ||
+    fittedSize.height <= 0 ||
+    !Number.isFinite(scale) ||
+    scale <= FOCUS_SCALE_THRESHOLD ||
+    anchorY === null ||
+    anchorY === undefined ||
+    !Number.isFinite(anchorY)
+  ) {
+    return { x: 0, y: 0 };
+  }
+
+  const frac = clamp(anchorY, 0, 1000) / 1000;
+  const localY = (frac - 0.5) * fittedSize.height;
+  const normalized = ((rotation % 360) + 360) % 360;
+
+  if (normalized === 0 || normalized === 180) {
+    const rotY = normalized === 0 ? localY : -localY;
+    const scaledH = fittedSize.height * scale;
+    const maxPanY = Math.max(0, (scaledH - stageSize.height) / 2);
+    const targetScreenY = (TARGET_READING_RATIO - 0.5) * stageSize.height;
+    const rawY = targetScreenY - rotY * scale;
+    return {
+      x: 0,
+      y: round2(clamp(rawY, -maxPanY, maxPanY)),
+    };
+  }
+
+  if (normalized === 90 || normalized === 270) {
+    // 90° 顺时针时原纵轴 +y 映射到舞台 -x；270° 映射到 +x
+    const rotX = normalized === 90 ? -localY : localY;
+    const scaledVisualW = fittedSize.height * scale;
+    const maxPanX = Math.max(0, (scaledVisualW - stageSize.width) / 2);
+    const rawX = -rotX * scale;
+    return {
+      x: round2(clamp(rawX, -maxPanX, maxPanX)),
+      y: 0,
+    };
+  }
+
+  return { x: 0, y: 0 };
+}
+
+/**
+ * 为同一页上纵坐标过于接近的多道题锚点做轻量视觉错峰（不修改真实 anchorY），防止标签互相遮挡。
+ */
+export function layoutPageAnchors(
+  anchors: readonly PageAnchorItem[],
+  minGap = ANCHOR_MIN_VISUAL_GAP,
+): Array<PageAnchorItem & { displayY: number }> {
+  if (anchors.length === 0) return [];
+  const indexed = anchors.map((item, index) => ({
+    item,
+    index,
+    displayY: clamp(item.y, 20, 980),
+  }));
+  indexed.sort((a, b) => a.displayY - b.displayY || a.index - b.index);
+
+  for (let i = 1; i < indexed.length; i += 1) {
+    if (indexed[i].displayY - indexed[i - 1].displayY < minGap) {
+      indexed[i].displayY = indexed[i - 1].displayY + minGap;
+    }
+  }
+
+  const maxY = 975;
+  const minY = 25;
+  if (indexed[indexed.length - 1].displayY > maxY) {
+    indexed[indexed.length - 1].displayY = maxY;
+    for (let i = indexed.length - 2; i >= 0; i -= 1) {
+      const upper = indexed[i + 1].displayY - minGap;
+      if (indexed[i].displayY > upper) {
+        indexed[i].displayY = Math.max(minY, upper);
+      }
+    }
+  }
+
+  const result = new Array<PageAnchorItem & { displayY: number }>(anchors.length);
+  for (const entry of indexed) {
+    result[entry.index] = {
+      ...entry.item,
+      displayY: round2(clamp(entry.displayY, minY, maxY)),
+    };
+  }
+  return result;
+}
+
+function anchorToneDotClass(tone?: PageAnchorItem['tone']): string {
+  switch (tone) {
+    case 'correct':
+      return 'bg-[var(--verdict-correct)]';
+    case 'review':
+      return 'bg-[var(--verdict-review)]';
+    case 'wrong':
+      return 'bg-[var(--verdict-wrong)]';
+    default:
+      return 'bg-[var(--ink-muted)]';
+  }
+}
+
 export interface PageViewerProps {
   /** 实体标识（submissionId 或 paperId），切换时自动重置平移、缩放与旋转 */
   documentKey?: string;
@@ -61,8 +210,16 @@ export interface PageViewerProps {
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
-  /** 可选粗略纵坐标定位提示（0–1000），在原卷右缘显示温和朱红题号指针 */
+  /** 可选粗略纵坐标定位提示（0–1000），在原卷右缘显示题号指针 */
   anchor?: { y: number; label: string } | null;
+  /** 可选：当前页所有有 anchorY 的题目锚点；未传时完全沿用单 anchor 兼容渲染 */
+  pageAnchors?: PageAnchorItem[];
+  /** 点击左图题号锚点时回调，用于反向选中右侧对应题卡 */
+  onSelectAnchor?: (id: string) => void;
+  /** 外部显式触发跟焦计数器（如切题/点击页码/深链回跳时递增） */
+  focusAnchorSeq?: number;
+  /** 前后相邻页原图 URL，后台静默预加载并去重 */
+  preloadUrls?: string[];
   className?: string;
 }
 
@@ -73,6 +230,10 @@ export function PageViewer({
   totalPages,
   onPageChange,
   anchor,
+  pageAnchors,
+  onSelectAnchor,
+  focusAnchorSeq = 0,
+  preloadUrls,
   className,
 }: PageViewerProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -83,16 +244,39 @@ export function PageViewer({
   const [highContrast, setHighContrast] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [smoothTransform, setSmoothTransform] = useState(false);
+  const [anchorPulseSeq, setAnchorPulseSeq] = useState(0);
+  const [anchorPulsing, setAnchorPulsing] = useState(false);
+
   const dragOriginRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const zoomLockedRef = useRef(zoomLocked);
   zoomLockedRef.current = zoomLocked;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
   const prevDocumentKeyRef = useRef(documentKey);
+  const loadedPageKeyRef = useRef<string | null>(null);
+  const pendingAutoFocusAfterLoadRef = useRef(false);
+  const lastFocusTriggerRef = useRef<string | null>(null);
+  const lastPulseKeyRef = useRef<string | null>(null);
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
+  const currentPageKey = `${documentKey ?? ''}:${imageUrl ?? ''}:${page}`;
 
   const [stageSize, setStageSize] = useState<PageViewerDimensions | null>(null);
   const [naturalSize, setNaturalSize] = useState<PageViewerDimensions | null>(null);
 
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [retrySeq, setRetrySeq] = useState(0);
+
+  const hasMultiAnchors = Boolean(pageAnchors && pageAnchors.length > 0);
+  const laidOutAnchors = useMemo(
+    () => (hasMultiAnchors && pageAnchors ? layoutPageAnchors(pageAnchors) : []),
+    [hasMultiAnchors, pageAnchors],
+  );
+  const selectedPageAnchor = useMemo(
+    () => laidOutAnchors.find((a) => a.selected) ?? null,
+    [laidOutAnchors],
+  );
+  const activeAnchorY = anchor?.y ?? selectedPageAnchor?.y ?? null;
+  const activeAnchorId = selectedPageAnchor?.id ?? (anchor ? `single:${anchor.label}:${anchor.y}` : null);
 
   // 监听主画布舞台可用尺寸，支撑 90°/270° 旋转时的视口自适应尺寸计算；无 ResizeObserver 时安全降级。
   useLayoutEffect(() => {
@@ -145,15 +329,19 @@ export function PageViewer({
   }, []);
 
   // 切卷或切页必须在浏览器绘制前复位：不能让新页先沿用旧页的旋转、偏移或未结束拖拽闪现一帧；
-  // 同一试卷内开启「锁定缩放」时仅保留 scale，其余状态仍同步归零。
+  // 同一试卷内开启「锁定缩放」时仅保留 scale，其余状态仍同步归零，并在新图 onLoad 拿到 naturalSize 后平滑跟焦。
   useLayoutEffect(() => {
     const documentChanged = prevDocumentKeyRef.current !== documentKey;
     prevDocumentKeyRef.current = documentKey;
+    loadedPageKeyRef.current = null;
     setSmoothTransform(false);
     setDragging(false);
     dragOriginRef.current = null;
     if (documentChanged || !zoomLockedRef.current) {
       setScale(1);
+      pendingAutoFocusAfterLoadRef.current = false;
+    } else {
+      pendingAutoFocusAfterLoadRef.current = scaleRef.current > FOCUS_SCALE_THRESHOLD;
     }
     setRotation(0);
     setOffset({ x: 0, y: 0 });
@@ -167,7 +355,86 @@ export function PageViewer({
     [stageSize, naturalSize, rotation],
   );
 
+  // 放大态下切页加载完成、或同页切题 / focusAnchorSeq 变化时，自动平滑平移对准目标 anchorY
+  useLayoutEffect(() => {
+    const triggerKey = `${currentPageKey}:${activeAnchorY ?? 'none'}:${focusAnchorSeq}`;
+    if (imgStatus !== 'loaded' || !fittedSize || loadedPageKeyRef.current !== currentPageKey) {
+      return;
+    }
+    const needAfterLoad = pendingAutoFocusAfterLoadRef.current;
+    const triggerChanged = lastFocusTriggerRef.current !== triggerKey;
+    lastFocusTriggerRef.current = triggerKey;
+
+    if (!needAfterLoad && !triggerChanged) return;
+    pendingAutoFocusAfterLoadRef.current = false;
+
+    if (scale <= FOCUS_SCALE_THRESHOLD || activeAnchorY === null) return;
+    const nextOffset = computeAnchorFocusOffset({
+      stageSize,
+      fittedSize,
+      scale,
+      rotation,
+      anchorY: activeAnchorY,
+    });
+    if (!nextOffset) return;
+    setSmoothTransform(true);
+    setOffset(nextOffset);
+  }, [currentPageKey, activeAnchorY, focusAnchorSeq, imgStatus, fittedSize, stageSize, scale, rotation]);
+
+  // 选中题锚点切换时附带 450ms 克制一次性脉冲（尊重 prefers-reduced-motion）
+  useLayoutEffect(() => {
+    if (imgStatus !== 'loaded' || !activeAnchorId || loadedPageKeyRef.current !== currentPageKey) {
+      setAnchorPulsing(false);
+      return;
+    }
+    const pulseKey = `${currentPageKey}:${activeAnchorId}:${focusAnchorSeq}`;
+    const prevKey = lastPulseKeyRef.current;
+    lastPulseKeyRef.current = pulseKey;
+    if (prevKey === null || prevKey === pulseKey) return;
+    if (isReducedMotionPreferred()) {
+      setAnchorPulsing(false);
+      return;
+    }
+    setAnchorPulseSeq((n) => n + 1);
+  }, [currentPageKey, activeAnchorId, focusAnchorSeq, imgStatus]);
+
+  useLayoutEffect(() => {
+    if (anchorPulseSeq === 0) return;
+    setAnchorPulsing(true);
+    const timer = window.setTimeout(() => setAnchorPulsing(false), 460);
+    return () => window.clearTimeout(timer);
+  }, [anchorPulseSeq]);
+
+  // 相邻页原图静默预加载并去重
+  const preloadKey = preloadUrls?.filter(Boolean).join('|') ?? '';
+  useLayoutEffect(() => {
+    if (!preloadKey || typeof Image === 'undefined') return;
+    for (const url of preloadKey.split('|')) {
+      if (!url || preloadedUrlsRef.current.has(url)) continue;
+      if (preloadedUrlsRef.current.size >= 64) {
+        const oldest = preloadedUrlsRef.current.values().next().value;
+        if (oldest !== undefined) preloadedUrlsRef.current.delete(oldest);
+      }
+      preloadedUrlsRef.current.add(url);
+      const preloader = new Image();
+      preloader.decoding = 'async';
+      preloader.src = url;
+    }
+  }, [preloadKey]);
+
   const counterRotation = rotation === 0 ? 0 : -rotation;
+
+  // 放大态若页宽超出舞台可视区，动态把右侧题号锚点内收到舞台右缘内侧，避免高倍率下文字被舞台右边界裁切
+  const anchorRightPx = useMemo(() => {
+    const normalized = ((rotation % 360) + 360) % 360;
+    if (normalized !== 0 || !fittedSize || !stageSize || scale <= 1.02) {
+      return 8;
+    }
+    const overflowRightScreenPx = Math.max(0, (fittedSize.width * scale - stageSize.width) / 2 + offset.x);
+    if (overflowRightScreenPx <= 0) return 8;
+    const neededLocalPx = (overflowRightScreenPx + 12) / scale;
+    return round2(clamp(neededLocalPx, 8, Math.max(8, fittedSize.width * 0.42)));
+  }, [rotation, fittedSize, stageSize, scale, offset.x]);
 
   const resetView = useCallback(() => {
     setSmoothTransform(true);
@@ -180,6 +447,34 @@ export function PageViewer({
     setSmoothTransform(smooth);
     setScale((s) => Math.max(0.4, Math.min(4, Number((s * factor).toFixed(2)))));
   };
+
+  const handleLocateCurrentAnchor = useCallback(() => {
+    if (activeAnchorY === null) return;
+    const targetScale = scale <= 1.05 ? FOCUS_ZOOM_TARGET : scale;
+    const targetOffset =
+      computeAnchorFocusOffset({
+        stageSize,
+        fittedSize,
+        scale: targetScale,
+        rotation,
+        anchorY: activeAnchorY,
+      }) ?? { x: 0, y: 0 };
+
+    const alreadyFocused =
+      scale > 1.05 &&
+      Math.abs(offset.x - targetOffset.x) <= 4 &&
+      Math.abs(offset.y - targetOffset.y) <= 4;
+
+    if (alreadyFocused) {
+      resetView();
+      return;
+    }
+    setSmoothTransform(true);
+    if (scale <= 1.05) {
+      setScale(FOCUS_ZOOM_TARGET);
+    }
+    setOffset(targetOffset);
+  }, [activeAnchorY, scale, stageSize, fittedSize, rotation, offset.x, offset.y, resetView]);
 
   // 真正的指针中心缩放：滚轮缩放即时响应无延迟，光标所指笔迹保持不动
   const handleWheel = (e: React.WheelEvent) => {
@@ -234,6 +529,7 @@ export function PageViewer({
   };
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    loadedPageKeyRef.current = currentPageKey;
     const { naturalWidth, naturalHeight } = e.currentTarget;
     if (naturalWidth > 0 && naturalHeight > 0) {
       setNaturalSize({ width: naturalWidth, height: naturalHeight });
@@ -248,9 +544,22 @@ export function PageViewer({
       ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}r=${retrySeq}`
       : imageUrl;
 
+  const isAnchorFocusedZoomed = useMemo(() => {
+    if (activeAnchorY === null || scale <= 1.05) return false;
+    const targetOffset = computeAnchorFocusOffset({
+      stageSize,
+      fittedSize,
+      scale,
+      rotation,
+      anchorY: activeAnchorY,
+    });
+    if (!targetOffset) return false;
+    return Math.abs(offset.x - targetOffset.x) <= 4 && Math.abs(offset.y - targetOffset.y) <= 4;
+  }, [activeAnchorY, scale, stageSize, fittedSize, rotation, offset.x, offset.y]);
+
   return (
     <div className={cn('flex h-full flex-col bg-[var(--bg-stage)] text-white select-none', className)}>
-      {/* 顶部工具栏：按 翻页 | 缩放与锁定 | 适配与旋转 | 高对比 清晰分组 */}
+      {/* 顶部工具栏：按 翻页 | 缩放与锁定 | 定位与适配 | 高对比 清晰分组 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1B1D21] px-3 py-1.5 text-xs">
         <div className="flex items-center gap-1">
           <IconButton
@@ -296,7 +605,7 @@ export function PageViewer({
             }
             onClick={() => setZoomLocked((v) => !v)}
             className={cn(
-              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-[background-color,color,border-color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 active:scale-[0.96]',
+              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-[background-color,color,border-color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 active:scale-[0.96]',
               zoomLocked
                 ? 'bg-[var(--brand)] text-white shadow-sm'
                 : 'text-white/80 hover:bg-white/12 hover:text-white',
@@ -305,6 +614,24 @@ export function PageViewer({
             {zoomLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
             <span>锁定缩放</span>
           </button>
+
+          {activeAnchorY !== null && (
+            <IconButton
+              aria-label="定位当前题"
+              tooltip={
+                isAnchorFocusedZoomed
+                  ? '已对准当前题（再次点击复位视图）'
+                  : scale <= 1.05
+                    ? '定位当前题（自动放大至 155% 并对准题号）'
+                    : '平滑回对准当前题位置'
+              }
+              tone="dark"
+              pressed={isAnchorFocusedZoomed}
+              onClick={handleLocateCurrentAnchor}
+            >
+              <LocateFixed className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
 
           <span className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
 
@@ -385,7 +712,7 @@ export function PageViewer({
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
               transition:
                 smoothTransform && !dragging
-                  ? 'transform 160ms var(--ease-editorial), width 160ms var(--ease-editorial), height 160ms var(--ease-editorial)'
+                  ? 'transform 180ms var(--ease-editorial), width 180ms var(--ease-editorial), height 180ms var(--ease-editorial)'
                   : 'none',
             }}
             className={cn(
@@ -400,39 +727,108 @@ export function PageViewer({
               onLoad={handleImageLoad}
               onError={() => setImgStatus('error')}
               className={cn(
-                'rounded bg-white object-contain shadow-2xl transition-opacity duration-150',
+                'rounded-[4px] bg-white object-contain shadow-2xl transition-opacity duration-150',
                 fittedSize ? 'h-full w-full' : 'max-h-full max-w-full',
                 highContrast && 'contrast-125 brightness-105',
                 imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
               )}
             />
-            {anchor && imgStatus === 'loaded' && (
-              <div
-                data-testid="page-anchor"
-                style={{
-                  top: `${Math.max(0, Math.min(100, anchor.y / 10))}%`,
-                  transition: 'top 180ms var(--ease-editorial), opacity 150ms ease',
-                }}
-                className="pointer-events-none absolute right-2 -translate-y-1/2"
-              >
-                <div
-                  data-testid="page-anchor-badge"
-                  style={{
-                    transform: `rotate(${counterRotation}deg)`,
-                    transition:
-                      smoothTransform && !dragging
-                        ? 'transform 160ms var(--ease-editorial)'
-                        : 'none',
-                  }}
-                  className="flex origin-center items-center gap-1"
-                >
-                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--brand)] ring-2 ring-white shadow" />
-                  <span className="whitespace-nowrap rounded bg-[var(--brand)] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-white shadow">
-                    {anchor.label}
-                  </span>
-                </div>
-              </div>
-            )}
+            {imgStatus === 'loaded' && hasMultiAnchors
+              ? laidOutAnchors.map((item) => {
+                  const isSelected = Boolean(item.selected);
+                  const interactive = Boolean(onSelectAnchor);
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={isSelected ? 'page-anchor' : `page-anchor-${item.id}`}
+                      data-anchor-id={item.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      style={{
+                        top: `${Math.max(0, Math.min(100, item.displayY / 10))}%`,
+                        right: `${anchorRightPx}px`,
+                        transition: 'top 180ms var(--ease-editorial), right 180ms var(--ease-editorial), opacity 150ms ease',
+                      }}
+                      className={cn(
+                        'absolute -translate-y-1/2',
+                        isSelected ? 'z-20' : 'z-10',
+                        interactive ? 'pointer-events-auto' : 'pointer-events-none',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        data-testid={isSelected ? 'page-anchor-badge' : `page-anchor-badge-${item.id}`}
+                        aria-label={`定位到${item.label}`}
+                        aria-pressed={isSelected}
+                        disabled={!interactive}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectAnchor?.(item.id);
+                        }}
+                        style={{
+                          transform: `rotate(${counterRotation}deg)`,
+                          transition:
+                            smoothTransform && !dragging
+                              ? 'transform 180ms var(--ease-editorial)'
+                              : 'none',
+                        }}
+                        className={cn(
+                          'flex origin-center items-center gap-1 rounded-[4px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold transition-[background-color,color,border-color,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/50',
+                          interactive && 'cursor-pointer',
+                          isSelected
+                            ? cn(
+                                'bg-[var(--brand)] text-white shadow ring-1 ring-white/85',
+                                anchorPulsing && 'hb-anchor-pulse',
+                              )
+                            : 'border border-[var(--border-strong)]/90 bg-white/85 text-[var(--ink-primary)] opacity-85 shadow-xs backdrop-blur-[2px] hover:border-[var(--brand)] hover:bg-white hover:text-[var(--brand)] hover:opacity-100',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-2 w-2 shrink-0 rounded-full',
+                            isSelected ? 'bg-white ring-1 ring-white/40' : anchorToneDotClass(item.tone),
+                          )}
+                        />
+                        <span className="whitespace-nowrap">{item.label}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              : anchor &&
+                imgStatus === 'loaded' && (
+                  <div
+                    data-testid="page-anchor"
+                    style={{
+                      top: `${Math.max(0, Math.min(100, anchor.y / 10))}%`,
+                      right: `${anchorRightPx}px`,
+                      transition: 'top 180ms var(--ease-editorial), right 180ms var(--ease-editorial), opacity 150ms ease',
+                    }}
+                    className="pointer-events-none absolute -translate-y-1/2"
+                  >
+                    <div
+                      data-testid="page-anchor-badge"
+                      style={{
+                        transform: `rotate(${counterRotation}deg)`,
+                        transition:
+                          smoothTransform && !dragging
+                            ? 'transform 180ms var(--ease-editorial)'
+                            : 'none',
+                      }}
+                      className="flex origin-center items-center gap-1"
+                    >
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--brand)] ring-2 ring-white shadow" />
+                      <span
+                        className={cn(
+                          'whitespace-nowrap rounded-[3px] bg-[var(--brand)] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold text-white shadow',
+                          anchorPulsing && 'hb-anchor-pulse',
+                        )}
+                      >
+                        {anchor.label}
+                      </span>
+                    </div>
+                  </div>
+                )}
           </div>
         )}
       </div>

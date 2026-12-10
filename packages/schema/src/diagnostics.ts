@@ -149,7 +149,7 @@ const RATE_LIMIT_PATTERN =
   /限流|频率限制|请求过于频繁|额度不足|配额不足|余额不足|rate[\s_-]?limit|too\s+many\s+requests|insufficient[_\s-]?quota|quota\s+exceeded|out\s+of\s+budget|usage\s+limit|resource[_\s-]?exhausted|GoUsageLimitError|FreeUsageLimitError|billing/i;
 
 const EXPLICIT_CONNECT_PATTERN =
-  /before\s+secure\s+tls\s+connection\s+was\s+established|连接模型接口失败|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bEHOSTUNREACH\b|\bENETUNREACH\b|\bERR_TLS_[A-Z0-9_]+\b|\bERR_SSL_[A-Z0-9_]+\b|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|tls\s+handshake|ssl\s+handshake|getaddrinfo|connection\s+refused|unable\s+to\s+connect|禁止访问内网|禁止访问非公网|无效的模型地址|模型地址协议或格式不安全/i;
+  /before\s+secure\s+tls\s+connection\s+was\s+established|连接模型接口失败|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bEHOSTUNREACH\b|\bENETUNREACH\b|\bERR_TLS_[A-Z0-9_]+\b|\bERR_SSL_[A-Z0-9_]+\b|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|tls\s+handshake|ssl\s+handshake|getaddrinfo|connection\s+refused|unable\s+to\s+connect|禁止访问内网|禁止访问非公网|无效的模型地址|模型地址协议或格式不安全|模型地址域名解析失败/i;
 
 const TIMEOUT_PATTERN =
   /超时|\bETIMEDOUT\b|\bUND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT\b|\bTimeoutError\b|aborted\s+due\s+to\s+timeout|timed?\s*out|\btimeout\b|\bAbortError\b/i;

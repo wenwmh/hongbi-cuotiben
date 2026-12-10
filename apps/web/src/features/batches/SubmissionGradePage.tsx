@@ -65,7 +65,7 @@ import {
   isTextEntryShortcutTarget,
   shouldIgnoreGlobalShortcut,
 } from '@/lib/shortcuts';
-import { PageViewer } from '@/components/PageViewer';
+import { PageViewer, type PageAnchorItem } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
@@ -104,6 +104,28 @@ import { useToast } from '@/app/providers';
 type ResultItem = EnrichedSubmissionResult;
 type ResultFilter = 'all' | 'needs_review' | 'wrong';
 type ResultFilterUrl = 'all' | 'needs_review' | 'lost';
+type SelectionOrigin =
+  | 'mouse'
+  | 'keyboard'
+  | 'auto_advance'
+  | 'page_sync'
+  | 'anchor_click'
+  | 'deep_link'
+  | 'init';
+
+/** 判断题卡在右栏滚动容器内是否被上下边界明显裁切（可见时不抢鼠标滚动） */
+function isCardClippedInContainer(el: HTMLElement, container: HTMLElement | null): boolean {
+  if (!container) return false;
+  const cRect = container.getBoundingClientRect();
+  const eRect = el.getBoundingClientRect();
+  if (cRect.height <= 0 || eRect.height <= 0) return false;
+  if (eRect.top < cRect.top - 4) return true;
+  if (eRect.height <= cRect.height) {
+    return eRect.bottom > cRect.bottom + 4;
+  }
+  const visibleHeight = Math.min(eRect.bottom, cRect.bottom) - Math.max(eRect.top, cRect.top);
+  return visibleHeight < Math.max(140, cRect.height * 0.55);
+}
 
 const RESULT_FILTER_URL_VALUES: readonly ResultFilterUrl[] = ['all', 'needs_review', 'lost'];
 
@@ -1906,6 +1928,10 @@ export function SubmissionGradePage() {
   const { autoAdvanceOnReview, setAutoAdvanceOnReview, setShortcutsHelpOpen } = useWorkbenchStore();
   const prefersReducedMotion = useReducedMotion();
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const cardsScrollRef = useRef<HTMLDivElement>(null);
+  const selectionOriginRef = useRef<SelectionOrigin>('init');
+  const [selectionScrollSeq, setSelectionScrollSeq] = useState(0);
+  const [focusAnchorSeq, setFocusAnchorSeq] = useState(0);
 
   // 复用父级 BatchLayout 共享的单一 SSE 连接，不重复建立 EventSource
   const { connection } = useBatchStream();
@@ -2150,6 +2176,7 @@ export function SubmissionGradePage() {
         appliedDeepLinkRef.current = deepLinkKey;
         preserveDeepLinkPageForKeyRef.current = null;
         pendingDeepLinkScrollRef.current = { submissionId, resultId: target.id };
+        selectionOriginRef.current = 'deep_link';
         if (filter !== 'all' || searchParams.has('filter')) {
           setFilter('all');
         }
@@ -2160,6 +2187,7 @@ export function SubmissionGradePage() {
           setPage(clampedFallbackPage);
         }
         setDeepLinkScrollSeq((n) => n + 1);
+        setFocusAnchorSeq((n) => n + 1);
         return;
       }
       // 目标 resultId 已因重批不存在：标记已处理，绝不提前 return 丢弃 ?page=
@@ -2283,33 +2311,43 @@ export function SubmissionGradePage() {
         : undefined;
     const firstReview = filteredResults.find((r) => r.status === 'needs_review');
     const initial = deepLinked ?? firstReview ?? filteredResults[0];
+    selectionOriginRef.current = deepLinked ? 'deep_link' : 'init';
     setSelectedResultId(initial.id);
     if (!deepLinkKey || preserveDeepLinkPageForKeyRef.current !== deepLinkKey) {
       setPage(initial.page || 1);
     }
   }, [filteredResults, selectedResultId, targetResultIdParam, submissionId, submission?.id, results, deepLinkKey]);
 
-  // 键盘切题、改判自动跳题与原答卷深链回跳共用单一滚动逻辑：合并去重、尊重 prefers-reduced-motion 并清理定时器
+  // 区分选中来源的跟手滚动：
+  // - 鼠标直接点卡：卡片已在容器视口内时绝不抢滚动，仅明显裁切时轻柔 nearest 补齐；
+  // - 键盘切题 / 改判自动跳题 / 左图翻页联动 / 点左图锚点 / 深链回跳：平滑居中露出整卡，尊重 prefers-reduced-motion。
   useEffect(() => {
     if (!selectedResultId) return;
     const isDeepLink =
       pendingDeepLinkScrollRef.current?.submissionId === submissionId &&
       pendingDeepLinkScrollRef.current?.resultId === selectedResultId;
+    const origin: SelectionOrigin = isDeepLink ? 'deep_link' : selectionOriginRef.current;
     const behavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
-    const block: ScrollLogicalPosition = isDeepLink ? 'center' : 'nearest';
+
     const scrollTarget = () => {
       const el = cardRefs.current.get(selectedResultId);
-      if (el && typeof el.scrollIntoView === 'function') {
-        if (isDeepLink) pendingDeepLinkScrollRef.current = null;
-        el.scrollIntoView({ block, behavior });
+      if (!el || typeof el.scrollIntoView !== 'function') return;
+      if (isDeepLink) pendingDeepLinkScrollRef.current = null;
+      if (origin === 'mouse' || origin === 'init') {
+        if (isCardClippedInContainer(el, cardsScrollRef.current)) {
+          el.scrollIntoView({ block: 'nearest', behavior });
+        }
+        return;
       }
+      el.scrollIntoView({ block: 'center', behavior });
     };
+
     if (isDeepLink) {
       const timer = window.setTimeout(scrollTarget, 60);
       return () => window.clearTimeout(timer);
     }
     scrollTarget();
-  }, [selectedResultId, compactConfirmed, prefersReducedMotion, submissionId, filter, results.length, deepLinkScrollSeq]);
+  }, [selectedResultId, selectionScrollSeq, deepLinkScrollSeq, prefersReducedMotion, submissionId]);
 
   // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
   useEffect(() => {
@@ -2403,8 +2441,11 @@ export function SubmissionGradePage() {
         ...results.slice(0, Math.max(0, curIdx)),
       ].find((r) => r.id !== justReviewedId && r.status === 'needs_review');
       if (remaining) {
+        selectionOriginRef.current = 'auto_advance';
         setSelectedResultId(remaining.id);
         setPage(remaining.page || 1);
+        setSelectionScrollSeq((n) => n + 1);
+        setFocusAnchorSeq((n) => n + 1);
       }
     },
     [autoAdvanceOnReview, results],
@@ -2525,8 +2566,11 @@ export function SubmissionGradePage() {
           // 首题按 Alt+↑ 或末题按 Alt+↓ 也不残留脏焦点锁。
           keyboardFocusResultRef.current =
             next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
+          selectionOriginRef.current = 'keyboard';
           setSelectedResultId(next.id);
           setPage(next.page || 1);
+          setSelectionScrollSeq((n) => n + 1);
+          setFocusAnchorSeq((n) => n + 1);
         }
         return;
       }
@@ -2793,6 +2837,63 @@ export function SubmissionGradePage() {
     const timer = window.setTimeout(() => setTotalScoreFlashing(false), 680);
     return () => window.clearTimeout(timer);
   }, [submission?.id, submission?.totalScore, prefersReducedMotion]);
+
+  const handleViewerPageChange = useCallback(
+    (nextPage: number) => {
+      setPage(nextPage);
+      const currentSelected = filteredResults.find((r) => r.id === selectedResultId);
+      const currentOnNextPage =
+        currentSelected &&
+        (currentSelected.page === nextPage || (currentSelected.pages ?? []).includes(nextPage));
+      if (!currentOnNextPage) {
+        const onTargetPage = filteredResults.filter(
+          (r) => r.page === nextPage || (r.pages ?? []).includes(nextPage),
+        );
+        const nextTarget = onTargetPage.find((r) => r.status === 'needs_review') ?? onTargetPage[0];
+        if (nextTarget) {
+          selectionOriginRef.current = 'page_sync';
+          setSelectedResultId(nextTarget.id);
+          setSelectionScrollSeq((n) => n + 1);
+          setFocusAnchorSeq((n) => n + 1);
+        }
+      }
+    },
+    [filteredResults, selectedResultId],
+  );
+
+  const handleSelectAnchor = useCallback((resultId: string) => {
+    selectionOriginRef.current = 'anchor_click';
+    setSelectedResultId(resultId);
+    setSelectionScrollSeq((n) => n + 1);
+    setFocusAnchorSeq((n) => n + 1);
+  }, []);
+
+  const pageAnchors = useMemo<PageAnchorItem[]>(() => {
+    return filteredResults
+      .filter((r) => r.page === page && r.anchorY !== null)
+      .map((r) => ({
+        id: r.id,
+        y: r.anchorY!,
+        label: `第 ${r.questionNo} 题`,
+        selected: r.id === selectedResultId,
+        tone:
+          r.status === 'needs_review'
+            ? 'review'
+            : r.verdict === 'correct'
+              ? 'correct'
+              : r.verdict === 'wrong' || r.verdict === 'partial' || r.verdict === 'blank'
+                ? 'wrong'
+                : 'neutral',
+      }));
+  }, [filteredResults, page, selectedResultId]);
+
+  const preloadUrls = useMemo(() => {
+    if (!submission || submission.pageCount <= 1) return [];
+    const urls: string[] = [];
+    if (page > 1) urls.push(api.submissionPageUrl(submission.id, page - 1, 'full'));
+    if (page < submission.pageCount) urls.push(api.submissionPageUrl(submission.id, page + 1, 'full'));
+    return urls;
+  }, [submission?.id, submission?.pageCount, page]);
 
   if (subQuery.isLoading || batchQuery.isLoading) {
     return (
@@ -3066,8 +3167,12 @@ export function SubmissionGradePage() {
             imageUrl={imageUrl}
             page={page}
             totalPages={Math.max(1, submission.pageCount)}
-            onPageChange={setPage}
+            onPageChange={handleViewerPageChange}
             anchor={anchor}
+            pageAnchors={pageAnchors}
+            onSelectAnchor={handleSelectAnchor}
+            focusAnchorSeq={focusAnchorSeq}
+            preloadUrls={preloadUrls}
           />
         </Panel>
 
@@ -3156,6 +3261,8 @@ export function SubmissionGradePage() {
           )}
 
           <div
+            ref={cardsScrollRef}
+            data-slot="grade-cards-scroll"
             className={`flex-1 overflow-y-auto p-3.5 space-y-2.5 ${
               isLiveGrading && results.length === 0 ? 'flex items-center justify-center p-5' : ''
             }`}
@@ -3246,12 +3353,18 @@ export function SubmissionGradePage() {
                       undoPendingExternal={undoPendingResultId === item.id}
                       submissionDone={submission.status === 'done'}
                       onSelect={() => {
+                        selectionOriginRef.current = 'mouse';
                         setSelectedResultId(item.id);
                         setPage(item.page || 1);
+                        setSelectionScrollSeq((n) => n + 1);
+                        setFocusAnchorSeq((n) => n + 1);
                       }}
                       onJumpPage={(targetPage) => {
+                        selectionOriginRef.current = 'mouse';
                         setSelectedResultId(item.id);
                         setPage(targetPage);
+                        setSelectionScrollSeq((n) => n + 1);
+                        setFocusAnchorSeq((n) => n + 1);
                       }}
                       onAfterReview={advanceToNextReview}
                       onRegisterRestorer={registerCardRestorer}

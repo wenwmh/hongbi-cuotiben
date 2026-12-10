@@ -343,7 +343,7 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
     scrollSpy.mockClear();
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     const secondRender = renderRoutes('/batches/b1/submissions/s1?resultId=r2&page=2');
-    expect(await screen.findByAltText('原卷第 2 页')).toBeInTheDocument();
+    expect(await screen.findByAltText('原卷第 2 页', {}, { interval: 10 })).toBeInTheDocument();
     // 卸载前尚未触发 60ms 延迟滚动
     expect(scrollSpy).not.toHaveBeenCalled();
     secondRender.unmount();
@@ -412,5 +412,167 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
     fireEvent.click(screen.getByTitle('生成可打印错题练习卷'));
     const sheet = await screen.findByRole('dialog');
     expect(sheet.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('阅卷页区分选中来源：鼠标点可见题卡不抢滚动，裁切题卡轻柔 nearest 补齐；左图翻页与点锚点双向联动平滑居中', async () => {
+    const multiPageSubmission = {
+      ...sampleSubmissionDetail,
+      results: [
+        sampleSubmissionDetail.results[0], // r1: page 1, needs_review, anchorY 260
+        {
+          ...sampleSubmissionDetail.results[1],
+          id: 'r1b',
+          orderIndex: 1,
+          questionNo: '14(2)',
+          page: 1,
+          pages: [1],
+          anchorY: 620,
+          status: 'ok' as const,
+        },
+        {
+          ...sampleSubmissionDetail.results[1],
+          id: 'r2',
+          orderIndex: 2,
+          questionNo: '15',
+          page: 2,
+          pages: [2],
+          anchorY: 540,
+          status: 'ok' as const,
+        },
+        {
+          ...sampleSubmissionDetail.results[0],
+          id: 'r3',
+          orderIndex: 3,
+          questionNo: '16',
+          page: 2,
+          pages: [2],
+          anchorY: 780,
+          status: 'needs_review' as const,
+        },
+      ],
+    };
+    mockApi.getSubmission.mockResolvedValue(multiPageSubmission);
+
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+    renderRoutes('/batches/b1/submissions/s1');
+
+    expect(await screen.findByText('第 14(2) 题')).toBeInTheDocument();
+    const scrollContainer = document.querySelector('[data-slot="grade-cards-scroll"]') as HTMLElement;
+    expect(scrollContainer).toBeTruthy();
+
+    // 模拟容器视口 100..700，卡片 14(2) 完全在视口内（160..320）
+    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 100,
+      bottom: 700,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 600,
+      x: 0,
+      y: 100,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const card14bHeading = screen.getByText('第 14(2) 题');
+    const card14bWrapper = card14bHeading.closest('[data-slot="grade-cards-scroll"] > div') as HTMLElement;
+    expect(card14bWrapper).toBeTruthy();
+    vi.spyOn(card14bWrapper, 'getBoundingClientRect').mockReturnValue({
+      top: 160,
+      bottom: 320,
+      left: 0,
+      right: 380,
+      width: 380,
+      height: 160,
+      x: 0,
+      y: 160,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    scrollSpy.mockClear();
+    fireEvent.click(card14bHeading);
+    // 卡片已在容器视口内：鼠标点击严禁调用 scrollIntoView 抢滚动
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // 模拟卡片 15 被容器底边裁切（640..840）：鼠标点击仅轻柔 nearest 补齐
+    const card15Heading = screen.getByText('第 15 题');
+    const card15Wrapper = card15Heading.closest('[data-slot="grade-cards-scroll"] > div') as HTMLElement;
+    vi.spyOn(card15Wrapper, 'getBoundingClientRect').mockReturnValue({
+      top: 640,
+      bottom: 840,
+      left: 0,
+      right: 380,
+      width: 380,
+      height: 200,
+      x: 0,
+      y: 640,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    fireEvent.click(card15Heading);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
+
+    // 左图翻回第 1 页：当前选中题在第 2 页，应自动联动选中第 1 页存疑题 r1 并平滑居中
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    expect(await screen.findByAltText('原卷第 1 页')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    });
+
+    // 左图翻回第 2 页：应优先联动选中第 2 页的存疑题第 16 题（r3）
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    const page2Img = await screen.findByAltText('原卷第 2 页');
+    fireEvent.load(page2Img);
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    });
+    expect(screen.getByTestId('page-anchor')).toHaveAttribute('data-anchor-id', 'r3');
+
+    // 点击左图同页其他题锚点（第 15 题）：反向秒选右栏并平滑居中
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '定位到第 15 题' }));
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    });
+    expect(screen.getByTestId('page-anchor')).toHaveAttribute('data-anchor-id', 'r2');
+  });
+
+  it('错题本 /mistakes?id= 深链自动平滑滚入目标项、切至 detail 窄屏态，且尊重 prefers-reduced-motion；鼠标点可见卡不误滚', async () => {
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+
+    const view1 = renderRoutes('/mistakes?id=m3');
+    expect(await screen.findByRole('heading', { name: manualMistake.title })).toBeInTheDocument();
+
+    // 1. 窄屏态自动切为 detail
+    const root1 = document.querySelector('[data-narrow-pane]');
+    expect(root1).toHaveAttribute('data-narrow-pane', 'detail');
+
+    // 2. 目标 <li> 自动平滑居中滚动
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+
+    // 3. 鼠标点击左栏另一错题卡：绝不触发 scrollIntoView
+    scrollSpy.mockClear();
+    const list = screen.getByRole('list', { name: '错题列表' });
+    fireEvent.click(within(list).getByRole('button', { name: svgMistake.title }));
+    expect(await screen.findByRole('heading', { name: svgMistake.title })).toBeInTheDocument();
+    expect(scrollSpy).not.toHaveBeenCalled();
+    view1.unmount();
+
+    // 4. 开启 prefers-reduced-motion 时深链滚动使用 behavior: 'auto' 且不加闪烁脉冲
+    reducedMotionState.value = true;
+    scrollSpy.mockClear();
+    renderRoutes('/mistakes?id=m2');
+    expect(await screen.findByRole('heading', { name: svgMistake.title })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'auto' });
+    const targetLi = document.querySelector('li[data-mistake-id="m2"]');
+    expect(targetLi).not.toHaveAttribute('data-deeplink-flash', 'true');
   });
 });
