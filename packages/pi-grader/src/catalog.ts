@@ -24,13 +24,18 @@ const KNOWN_VENDOR_PREFIXES = new Set([
   'anthropic',
   'google',
   'deepseek',
+  'deepseek-ai',
   'qwen',
   'alibaba',
   'alibaba-cn',
   'dashscope',
   'zai',
+  'zai-org',
   'zhipu',
   'zhipuai',
+  'thudm',
+  'opengvlab',
+  'accounts',
   'moonshot',
   'moonshotai',
   'moonshotai-cn',
@@ -580,18 +585,18 @@ export function buildBuiltinCatalogEntries(): ModelCatalogEntry[] {
   return cachedBuiltinCatalog;
 }
 
-function stripBracketPrefix(raw: string): string {
+export function stripBracketPrefix(raw: string): string {
   return raw
     .trim()
     .replace(/^(?:\[[^\]]+\]|【[^】]+】|\([^)]+\))\s*/u, '')
     .trim();
 }
 
-function stripVendorPrefix(raw: string): string {
+export function stripVendorPrefix(raw: string): string {
   let cur = stripBracketPrefix(raw).toLowerCase();
   cur = cur.replace(/^publishers\/[^/]+\/models\//, '');
   cur = cur.replace(/^models\//, '');
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     const slash = cur.indexOf('/');
     if (slash <= 0) break;
     const prefix = cur.slice(0, slash);
@@ -604,7 +609,7 @@ function stripVendorPrefix(raw: string): string {
   return cur.trim();
 }
 
-function stripVariantAndDateSuffix(raw: string): string {
+export function stripVariantAndDateSuffix(raw: string): string {
   let cur = stripVendorPrefix(raw);
   // 去除 :free / :thinking / :online / @20250514 等路由标签
   cur = cur.replace(/(?::[a-z0-9._-]+|@[a-z0-9._-]+)+$/i, '');
@@ -615,7 +620,7 @@ function stripVariantAndDateSuffix(raw: string): string {
   return cur.trim();
 }
 
-function normalizeVersionSeparators(raw: string): string {
+export function normalizeVersionSeparators(raw: string): string {
   // 仅在数字之间将小数点归一为连字符（如 claude-sonnet-4.6 -> claude-sonnet-4-6）
   return raw.replace(/(\d)\.(\d)/g, '$1-$2');
 }

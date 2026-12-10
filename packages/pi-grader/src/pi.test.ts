@@ -21,7 +21,10 @@ import {
   modelClient,
   connectionTest,
   ProviderRequestError,
+  isOutputTruncatedError,
   isRetryablePreConnectError,
+  normalizeProviderBaseUrl,
+  repairLatexControlChars,
   sanitizeUpstreamError,
   withPreConnectRetry,
   embedText,
@@ -328,9 +331,15 @@ it('runs real @earendil-works/pi-coding-agent session over HTTP SSE with tool ca
         usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 },
       });
     } else if (turn === 2) {
-      // Round 2: 故意提交不合法的 submit_result（空数组），验证 Pi 收到工具错误后自动纠错而不崩溃
+      // Round 2: 故意提交不合法的 submit_result（非法 verdict），验证 Pi 收到工具错误后自动纠错而不崩溃
       sendOpenAISse(res, {
-        toolCalls: [{ id: 'call_bad_submit', name: 'submit_result', args: { results: [] } }],
+        toolCalls: [
+          {
+            id: 'call_bad_submit',
+            name: 'submit_result',
+            args: { results: [{ question_no: '1', verdict: 'not_a_verdict', score: 1, max_score: 1 }] },
+          },
+        ],
         usage: { prompt_tokens: 60, completion_tokens: 15, total_tokens: 75 },
       });
     } else {
@@ -666,51 +675,54 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
   });
   expect(gpt5Reasoning).toBe('high');
 
-  // 2.5. 官方 DeepSeek 的 deepseek-v4-pro 必须命中 deepseek 官方目录（而非 azure），不支持 low 时自动映射到 high
+  // 2.5. 官方 DeepSeek 的 deepseek-v4-pro（纯文本模型）必须命中 deepseek 官方目录（而非 azure），不支持 low 时自动映射到 high
   let deepseekProReasoning: string | undefined;
-  await gradeSubmission({
-    pages: pages(1),
-    ask: modelClient(
-      {
-        baseUrl: 'https://api.deepseek.com/v1',
-        provider: 'p',
-        model: 'deepseek-v4-pro',
-        key: 'k',
-        admin: true,
-        api: 'openai-completions',
-        thinking: 'low',
-        inputCost: 0,
-        outputCost: 0,
-      },
-      (model, _ctx, options) => {
-        deepseekProReasoning = options?.reasoning;
-        const s = createAssistantMessageEventStream();
-        queueMicrotask(() =>
-          s.push({
-            type: 'done',
-            reason: 'toolUse',
-            message: {
-              role: 'assistant',
-              content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { results: [row(1)] } }],
-              api: model.api,
-              provider: model.provider,
-              model: model.id,
-              usage: {
-                input: 1,
-                output: 1,
-                cacheRead: 0,
-                cacheWrite: 0,
-                totalTokens: 2,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-              },
-              stopReason: 'toolUse',
-              timestamp: Date.now(),
+  await modelClient(
+    {
+      baseUrl: 'https://api.deepseek.com/v1',
+      provider: 'p',
+      model: 'deepseek-v4-pro',
+      key: 'k',
+      admin: true,
+      api: 'openai-completions',
+      thinking: 'low',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    (model, _ctx, options) => {
+      deepseekProReasoning = options?.reasoning;
+      const s = createAssistantMessageEventStream();
+      queueMicrotask(() =>
+        s.push({
+          type: 'done',
+          reason: 'toolUse',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { ok: true } }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: {
+              input: 1,
+              output: 1,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 2,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
             },
-          }),
-        );
-        return s;
-      },
-    ),
+            stopReason: 'toolUse',
+            timestamp: Date.now(),
+          },
+        }),
+      );
+      return s;
+    },
+  )({
+    system: 'text-only',
+    pages: [],
+    references: [],
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
   });
   expect(deepseekProReasoning).toBe('high');
 
@@ -780,8 +792,8 @@ it('surfaces upstream provider errors and gracefully wraps up via soft tool cuto
       },
     },
   });
-  expect(seenMaxTokens).toBe(32768);
-  expect(seenReasoning).toBe('xhigh');
+  expect(seenMaxTokens).toBe(8192);
+  expect(seenReasoning).toBe('high');
   expect(callTurn).toBeGreaterThan(8);
   expect(sawWrapUpHint).toBe(true);
   expect(res).toHaveLength(1);
@@ -4306,4 +4318,613 @@ it('extracts a single photographed question with figure_bbox and no required SVG
     knowledgePoints: ['一次函数', '三角形面积'],
   });
   expect(result.normalizedText).toContain('一次函数');
+});
+
+it('PR-1 P0#1/#2: normalizes base URLs, enforces non-OpenAI compat, strips $schema, and auto steps down max_tokens on HTTP 400', async () => {
+  // 1. 三协议 Base URL 路径规范化
+  expect(normalizeProviderBaseUrl('anthropic-messages', 'https://api.anthropic.com/v1/')).toBe(
+    'https://api.anthropic.com',
+  );
+  expect(normalizeProviderBaseUrl('anthropic-messages', 'https://relay.example.com/claude/v1/messages')).toBe(
+    'https://relay.example.com/claude',
+  );
+  expect(normalizeProviderBaseUrl('google-generative-ai', 'https://generativelanguage.googleapis.com')).toBe(
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  expect(normalizeProviderBaseUrl('google-generative-ai', 'https://generativelanguage.googleapis.com/v1/')).toBe(
+    'https://generativelanguage.googleapis.com/v1',
+  );
+  expect(normalizeProviderBaseUrl('openai-completions', 'https://relay.example.com/')).toBe(
+    'https://relay.example.com/v1',
+  );
+  expect(normalizeProviderBaseUrl('openai-completions', 'https://relay.example.com/v1/chat/completions')).toBe(
+    'https://relay.example.com/v1',
+  );
+  expect(normalizeProviderBaseUrl('openai-completions', 'https://api.deepseek.com')).toBe(
+    'https://api.deepseek.com',
+  );
+  expect(normalizeProviderBaseUrl('openai-responses', 'https://api.openai.com/v1/responses')).toBe(
+    'https://api.openai.com/v1',
+  );
+  expect(
+    normalizeProviderBaseUrl('openai-completions', 'https://open.bigmodel.cn/api/paas/v4/embeddings'),
+  ).toBe('https://open.bigmodel.cn/api/paas/v4');
+
+  // 2. 非 api.openai.com 的 openai-completions 端点发送 max_tokens（非 max_completion_tokens）、无 store、用 system 角色、剥离 $schema，且 400 max_tokens 超限时自动降档重试一次
+  const seenPayloads: Array<Record<string, unknown>> = [];
+  const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    seenPayloads.push(body);
+    if (seenPayloads.length === 1) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: 'Invalid max_tokens: value must be in range [1, 4096]',
+            type: 'invalid_request_error',
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    const sse = [
+      `data: ${JSON.stringify({
+        id: 'cmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'qwen-vl-max',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: 'submit_result', arguments: '{"ok":true}' },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
+      `data: ${JSON.stringify({
+        id: 'cmpl-1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'qwen-vl-max',
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ].join('');
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as unknown as typeof fetch;
+
+  const okSchema = z.object({ ok: z.boolean() });
+  const res = await modelClient(
+    {
+      provider: 'dashscope',
+      model: 'qwen-vl-max',
+      api: 'openai-completions',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+      key: 'sk-dash',
+      admin: true,
+      thinking: 'xhigh',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    undefined,
+    { fetchOverride: fetchMock },
+  )({
+    system: 'test system',
+    pages: [],
+    references: [],
+    shape: z.toJSONSchema(okSchema, { io: 'input' }),
+    validate: (raw) => okSchema.parse(raw),
+    signal: AbortSignal.timeout(5000),
+  });
+
+  expect(res).toEqual({ ok: true });
+  expect(seenPayloads).toHaveLength(2);
+  expect(seenPayloads[0].max_tokens).toBe(8192);
+  expect(seenPayloads[0].max_completion_tokens).toBeUndefined();
+  expect(seenPayloads[0].store).toBeUndefined();
+  expect((seenPayloads[0].messages as Array<{ role: string }>)[0].role).toBe('system');
+  expect(JSON.stringify(seenPayloads[0].tools)).not.toContain('"$schema"');
+  // 第二次自动降档至上游提示的 4096 上限
+  expect(seenPayloads[1].max_tokens).toBe(4096);
+
+  // 3. Claude Opus 4.7 保留 forceAdaptiveThinking；DeepSeek/Kimi 思考模型开启 requiresReasoningContentOnAssistantMessages；大小写不敏感匹配已知模型
+  let capturedOpusCompat: Record<string, unknown> | undefined;
+  await modelClient(
+    {
+      provider: 'anthropic',
+      model: 'ANTHROPIC/Claude-Opus-4-7-20260401',
+      api: 'anthropic-messages',
+      baseUrl: 'https://relay.example.com/v1',
+      key: 'sk-ant',
+      admin: true,
+      thinking: 'medium',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    (model) => {
+      capturedOpusCompat = model.compat as Record<string, unknown> | undefined;
+      const s = createAssistantMessageEventStream();
+      queueMicrotask(() =>
+        s.push({
+          type: 'done',
+          reason: 'toolUse',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { ok: true } }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: 'toolUse',
+            timestamp: Date.now(),
+          },
+        }),
+      );
+      return s;
+    },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(capturedOpusCompat?.forceAdaptiveThinking).toBe(true);
+
+  let capturedKimiCompat: Record<string, unknown> | undefined;
+  await modelClient(
+    {
+      provider: 'moonshot',
+      model: 'kimi-k2-thinking',
+      api: 'openai-completions',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      key: 'sk-kimi',
+      admin: true,
+      thinking: 'high',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    (model) => {
+      capturedKimiCompat = model.compat as Record<string, unknown> | undefined;
+      const s = createAssistantMessageEventStream();
+      queueMicrotask(() =>
+        s.push({
+          type: 'done',
+          reason: 'toolUse',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'c1', name: 'submit_result', arguments: { ok: true } }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: 'toolUse',
+            timestamp: Date.now(),
+          },
+        }),
+      );
+      return s;
+    },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(capturedKimiCompat?.requiresReasoningContentOnAssistantMessages).toBe(true);
+  expect(capturedKimiCompat?.supportsStore).toBe(false);
+  expect(capturedKimiCompat?.supportsDeveloperRole).toBe(false);
+  expect(capturedKimiCompat?.maxTokensField).toBe('max_tokens');
+});
+
+it('PR-1 P0#3: clamps Google thinkingBudget, skips non-thinking Gemini 2.0/1.5, parses multi-line SSE, and intercepts HTTP 200 JSON errors', async () => {
+  const payloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const sseFetch: typeof fetch = vi.fn(async (input, init) => {
+    payloads.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+    });
+    // 模拟多行 data: 拼接且跨 chunk 切分 UTF-8 字符的 SSE 响应
+    const chunkJson = JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ functionCall: { name: 'submit_result', args: { ok: true, note: '中文测试' } } }] },
+          finishReason: 'STOP',
+        },
+      ],
+      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, totalTokenCount: 30 },
+    });
+    const splitAt = Math.floor(chunkJson.length / 2);
+    const sseText = `data: ${chunkJson.slice(0, splitAt)}\ndata: ${chunkJson.slice(splitAt)}\n\n`;
+    const bytes = new TextEncoder().encode(sseText);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // 故意在多字节 UTF-8 中间切块
+        const cut = Math.floor(bytes.length / 2) + 1;
+        controller.enqueue(bytes.slice(0, cut));
+        controller.enqueue(bytes.slice(cut));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as unknown as typeof fetch;
+
+  const shape = { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok'] };
+
+  // 1. gemini-2.5-flash + maxTokens: 4096 + thinking: 'medium'(8192) -> thinkingBudget 必须被钳位为 3072 (< 4096 留 1024 正文空间)
+  const r1 = await modelClient(
+    {
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      key: 'AIza-secret',
+      admin: true,
+      thinking: 'medium',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    undefined,
+    { fetchOverride: sseFetch },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    maxTokens: 4096,
+    shape,
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(r1).toEqual({ ok: true, note: '中文测试' });
+  expect(payloads[0].url).toContain('/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse');
+  expect(payloads[0].body.generationConfig).toMatchObject({
+    maxOutputTokens: 4096,
+    thinkingConfig: { includeThoughts: true, thinkingBudget: 3072 },
+  });
+
+  // 2. gemini-2.0-flash 即使配置 thinking: 'high' 也绝不发送 thinkingConfig
+  await modelClient(
+    {
+      provider: 'google',
+      model: 'gemini-2.0-flash',
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      key: 'AIza-secret',
+      admin: true,
+      thinking: 'high',
+      inputCost: 0,
+      outputCost: 0,
+    },
+    undefined,
+    { fetchOverride: sseFetch },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    maxTokens: 2048,
+    shape,
+    signal: AbortSignal.timeout(5000),
+  });
+  expect((payloads[1].body.generationConfig as Record<string, unknown>).thinkingConfig).toBeUndefined();
+
+  // 3. 流式请求返回 HTTP 200 application/json 且顶层含 error 时，立刻拦截为 ProviderRequestError 并脱敏
+  const json200ErrFetch: typeof fetch = vi.fn(async () =>
+    new Response(
+      JSON.stringify({
+        error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for key AIza-top-secret-999' },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ),
+  ) as unknown as typeof fetch;
+
+  await expect(
+    modelClient(
+      {
+        provider: 'google',
+        model: 'gemini-2.5-flash',
+        api: 'google-generative-ai',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        key: 'AIza-top-secret-999',
+        admin: true,
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      undefined,
+      { fetchOverride: json200ErrFetch },
+    )({
+      system: 'test',
+      pages: [],
+      references: [],
+      shape,
+      signal: AbortSignal.timeout(5000),
+    }),
+  ).rejects.toMatchObject({
+    name: 'ProviderRequestError',
+    status: 429,
+  });
+
+  // 4. Google SSE 内部 chunk.error 显式抛出，不被吞成缺少 finishReason
+  const sseChunkErrFetch: typeof fetch = vi.fn(async () =>
+    new Response(
+      `data: ${JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'context_length_exceeded' } })}\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    ),
+  ) as unknown as typeof fetch;
+
+  await expect(
+    modelClient(
+      {
+        provider: 'google',
+        model: 'gemini-2.5-flash',
+        api: 'google-generative-ai',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        key: 'AIza-key',
+        admin: true,
+        thinking: 'off',
+        inputCost: 0,
+        outputCost: 0,
+      },
+      undefined,
+      { fetchOverride: sseChunkErrFetch },
+    )({
+      system: 'test',
+      pages: [],
+      references: [],
+      shape,
+      signal: AbortSignal.timeout(5000),
+    }),
+  ).rejects.toThrow(/上下文长度/);
+});
+
+it('PR-1 P0#4: strips <think>, repairs invalid JSON backslashes, and restores LaTeX control chars on fallback and submit_result', async () => {
+  // 1. 剥离 <think> + 选最后一个 ```json 块 + 修复非法反斜杠 + 还原单反斜杠控制字符
+  const rawThinkingReply = [
+    '<think>先推导一下：如果草稿写 {"wrong": 1} 不算数，且 $\\frac{1}{2}$。</think>',
+    '```json\n{"draft": true}\n```',
+    '最终结果如下：',
+    '```json',
+    String.raw`{"latex": "$\alpha + \sqrt{2} + \frac{1}{2} + \beta + \right) + \theta \times x \to 0$"}`,
+    '```',
+  ].join('\n');
+  const parsed = extractJsonFallback(rawThinkingReply) as { latex: string };
+  expect(parsed.latex).toBe('$\\alpha + \\sqrt{2} + \\frac{1}{2} + \\beta + \\right) + \\theta \\times x \\to 0$');
+
+  // 2. 未闭合 <think> 与括弧平衡兜底
+  const unclosedThink = '<think>还在思考但直接输出了 {"ok": true, "expr": "\x0crac{3}{4} + \x08inom{5}{2} + \x09riangle ABC"}';
+  expect(extractJsonFallback(unclosedThink)).toEqual({
+    ok: true,
+    expr: '\\frac{3}{4} + \\binom{5}{2} + \\triangle ABC',
+  });
+
+  // 3. repairLatexControlChars 不破坏合法 CRLF 与普通制表符
+  expect(
+    repairLatexControlChars({
+      keepCrlf: 'line1\r\nline2',
+      keepTab: 'col1\tcol2\tand',
+      fixAll: '\x0crac{1}{2} \x0corall x \x08egin{cases} \x0dho \x09ext{ok} \x09an x \x09o\\infty',
+    }),
+  ).toEqual({
+    keepCrlf: 'line1\r\nline2',
+    keepTab: 'col1\tcol2\tand',
+    fixAll: '\\frac{1}{2} \\forall x \\begin{cases} \\rho \\text{ok} \\tan x \\to\\infty',
+  });
+
+  // 4. submit_result 工具参数也会自动经过 repairLatexControlChars 还原
+  const res = await modelClient(
+    {
+      provider: 'p',
+      model: 'gpt-4o',
+      api: 'openai-completions',
+      baseUrl: 'https://api.openai.com/v1',
+      key: 'k',
+      admin: true,
+      inputCost: 0,
+      outputCost: 0,
+    },
+    (model) => {
+      const s = createAssistantMessageEventStream();
+      queueMicrotask(() =>
+        s.push({
+          type: 'done',
+          reason: 'toolUse',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'toolCall',
+                id: 'c1',
+                name: 'submit_result',
+                arguments: { expr: '\x0crac{a}{b} = \x08eta \x09imes \x09heta' },
+              },
+            ],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: 'toolUse',
+            timestamp: Date.now(),
+          },
+        }),
+      );
+      return s;
+    },
+  )({
+    system: 'test',
+    pages: [],
+    references: [],
+    shape: { type: 'object', properties: { expr: { type: 'string' } }, required: ['expr'] },
+    signal: AbortSignal.timeout(5000),
+  });
+  expect(res).toEqual({ expr: '\\frac{a}{b} = \\beta \\times \\theta' });
+});
+
+it('PR-1 P0#5 & P1#7: allows 0-question windows, guards text-only vision, diagnoses 400s, merges paper windows richly, and bisects length truncation', async () => {
+  // 1. 纯文本模型识图前置报错（发请求前拦截，不触发 fetch）
+  const neverFetch = vi.fn(async () => new Response('should not call'));
+  for (const textModel of ['deepseek-chat', 'deepseek-reasoner', 'o3-mini']) {
+    await expect(
+      modelClient(
+        {
+          provider: 'p',
+          model: textModel,
+          api: 'openai-completions',
+          baseUrl: 'https://api.deepseek.com',
+          key: 'sk-text',
+          admin: true,
+          inputCost: 0,
+          outputCost: 0,
+        },
+        undefined,
+        { fetchOverride: neverFetch as unknown as typeof fetch },
+      )({
+        system: 'vision',
+        pages: pages(1),
+        references: [],
+        shape: { type: 'object' },
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toThrow(/不支持图像识别/);
+  }
+  expect(neverFetch).not.toHaveBeenCalled();
+
+  // 2. sanitizeUpstreamError 精准诊断 400/422 且严格脱敏
+  expect(
+    sanitizeUpstreamError('HTTP 400 unknown variant `image_url` key=sk-secret123456', 'sk-secret123456', 400).message,
+  ).toContain('不支持图像识别');
+  expect(
+    sanitizeUpstreamError('HTTP 400 maximum context length exceeded', 'sk-secret123456', 400).message,
+  ).toContain('上下文长度');
+  expect(
+    sanitizeUpstreamError('HTTP 422 max_completion_tokens exceeds limit', 'sk-secret123456', 422).message,
+  ).toContain('输出 Token');
+  expect(
+    sanitizeUpstreamError('HTTP 400 unsupported parameter: store', 'sk-secret123456', 400).message,
+  ).toContain('不支持的参数');
+
+  // 3. 空白页滑窗允许 0 题：首窗空白 + 次窗有题正常归并；全卷为 0 抛清晰业务错误
+  let winIdx = 0;
+  const mixedGrades = await gradeWindows({
+    pages: pages(10),
+    ask: async () => {
+      winIdx += 1;
+      return winIdx === 1 ? { results: [] } : { results: [{ ...row(1), page: 6 }] };
+    },
+  });
+  expect(mixedGrades.size).toBe(1);
+
+  await expect(
+    gradeWindows({ pages: pages(1), ask: async () => ({ results: [] }) }),
+  ).rejects.toThrow(/未在原卷中识别到可批改的题目/);
+
+  await expect(
+    extractPaper({ pages: pages(1), ask: async () => ({ questions: [] }) }),
+  ).rejects.toThrow(/未在原卷中识别到可提取的题目/);
+
+  // 4. extractPaper 跨滑窗按完整度择优保留（后窗完整题干与选项覆盖前窗残缺片段）
+  let exCall = 0;
+  const extracted = await extractPaper({
+    pages: pages(10),
+    ask: async () => {
+      exCall += 1;
+      if (exCall === 1) {
+        return {
+          questions: [
+            {
+              no: '12',
+              kind: 'written',
+              maxScore: 4,
+              stemLatex: '已知函数（待续）',
+              optionsJson: [],
+              answerLatex: '',
+              analysisLatex: '',
+              rubric: [],
+            },
+          ],
+        };
+      }
+      return {
+        questions: [
+          {
+            no: '12',
+            kind: 'choice',
+            maxScore: 4,
+            stemLatex: '已知函数 $f(x)=x^2-2x+1$，则其最小值为（）',
+            optionsJson: ['A. 0', 'B. 1', 'C. 2', 'D. 3'],
+            answerLatex: 'A',
+            analysisLatex: '$f(x)=(x-1)^2\\ge 0$',
+            figure_bbox: [100, 100, 500, 500],
+            figure_page: 6,
+            rubric: [],
+          },
+        ],
+      };
+    },
+  });
+  expect(extracted).toHaveLength(1);
+  expect(extracted[0].stemLatex).toContain('f(x)=x^2-2x+1');
+  expect(extracted[0].optionsJson).toHaveLength(4);
+  expect(extracted[0].kind).toBe('choice');
+  expect(extracted[0].figureBbox).toEqual([100, 100, 500, 500]);
+
+  // 5. length 截断自动二分拆窗重试（gradeWindows / extractPaper / solveBeforeGrade）
+  const gradeSplitCalls: number[][] = [];
+  const splitGraded = await gradeWindows({
+    pages: pages(4),
+    ask: async (req) => {
+      const nums = req.pages.map((p) => p.page);
+      gradeSplitCalls.push(nums);
+      if (nums.length > 2) {
+        throw new ProviderRequestError('输出截断', undefined, 'upstream_or_parse', { truncated: true });
+      }
+      return { results: [{ ...row(nums[0]), page: nums[0] }] };
+    },
+  });
+  expect(isOutputTruncatedError(new ProviderRequestError('cut', undefined, undefined, { truncated: true }))).toBe(true);
+  expect(gradeSplitCalls).toEqual([[1, 2, 3, 4], [1, 2], [3, 4]]);
+  expect(splitGraded.size).toBe(2);
+
+  const extractSplitCalls: number[][] = [];
+  const splitExtracted = await extractPaper({
+    pages: pages(4),
+    ask: async (req) => {
+      const nums = req.pages.map((p) => p.page);
+      extractSplitCalls.push(nums);
+      if (nums.length > 2) {
+        throw new ProviderRequestError('输出截断', undefined, 'upstream_or_parse', { truncated: true });
+      }
+      return {
+        questions: [{ no: String(nums[0]), kind: 'written', maxScore: 5, stemLatex: `第${nums[0]}题`, rubric: [] }],
+      };
+    },
+  });
+  expect(extractSplitCalls).toEqual([[1, 2, 3, 4], [1, 2], [3, 4]]);
+  expect(splitExtracted).toHaveLength(2);
+
+  const solveSplitCalls: number[][] = [];
+  const splitSolved = await solveBeforeGrade({
+    pages: pages(4),
+    ask: async (req) => {
+      const nums = req.pages.map((p) => p.page);
+      solveSplitCalls.push(nums);
+      if (nums.length > 2) {
+        throw new ProviderRequestError('输出截断', undefined, 'upstream_or_parse', { truncated: true });
+      }
+      return {
+        questions: [{ no: String(nums[0]), kind: 'fill', maxScore: 5, stemLatex: `Q${nums[0]}`, answerLatex: '1', rubric: [] }],
+      };
+    },
+  });
+  expect(solveSplitCalls).toEqual([[1, 2, 3, 4], [1, 2], [3, 4]]);
+  expect(splitSolved.questions).toHaveLength(2);
 });

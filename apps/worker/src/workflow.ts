@@ -12,6 +12,7 @@ import {
   getBuiltinPromptTemplate,
   gradeWindows,
   isUnlocatedMissedResult,
+  mergeAiMetaCalls,
   modelClient,
   paperTex,
   recheckSingleQuestion,
@@ -90,6 +91,8 @@ export const channel = (e: ProgressEvent) =>
 
 const REFERENCE_FULL_MAX_PAGES = 4;
 const REFERENCE_FULL_MAX_BYTES = 16_000_000;
+const PAPER_ANSWER_MAX_PAGES = 20;
+const PAPER_ANSWER_MAX_BYTES = 16_000_000;
 const REGRADE_WINDOW_FULL_BUDGET_BYTES = 16_000_000;
 const REGRADE_WINDOW_HARD_MAX_BYTES = 20_000_000;
 const REGRADE_TOTAL_FULL_BUDGET_BYTES = 48_000_000;
@@ -460,6 +463,26 @@ export class Workflow {
       throw e;
     }
   }
+  private async renderPaperAnswers(files: Submission['sourceFiles']): Promise<PageImage[]> {
+    if (!files.length) return [];
+    const { py, storage } = this.deps;
+    const pages: PageImage[] = [];
+    let totalBytes = 0;
+    for (const file of files) {
+      if (pages.length >= PAPER_ANSWER_MAX_PAGES) break;
+      const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+      for (const img of rendered.pages) {
+        if (pages.length >= PAPER_ANSWER_MAX_PAGES) break;
+        const data = img.preview;
+        if (totalBytes + data.length > PAPER_ANSWER_MAX_BYTES) {
+          return pages;
+        }
+        totalBytes += data.length;
+        pages.push({ page: pages.length + 1, data });
+      }
+    }
+    return pages;
+  }
   private async gradingInput(
     sub: Submission,
     b: Batch,
@@ -586,6 +609,7 @@ export class Workflow {
     const { db, py, storage } = this.deps;
     const batch = await db.get('batches', batchId);
     if (!batch || batch.paperId) return 'superseded';
+    const solveAbort = new AbortController();
     let heartbeatStopped = false;
     let inFlightRenew: Promise<void> | null = null;
     const renewLease = () => {
@@ -594,7 +618,13 @@ export class Workflow {
         .transaction(async (tx) => {
           if (heartbeatStopped) return;
           const live = await tx.lock('batches', batchId);
-          if (!live || live.draftStandard?.status !== 'solving' || live.draftStandard.solvingToken !== token) {
+          if (
+            !live ||
+            live.paperId ||
+            live.draftStandard?.status !== 'solving' ||
+            live.draftStandard.solvingToken !== token
+          ) {
+            solveAbort.abort(new Error('solvingToken superseded'));
             return;
           }
           const ts = nextUpdatedAt(live.draftStandard.updatedAt);
@@ -693,6 +723,7 @@ export class Workflow {
         };
       }
 
+      if (solveAbort.signal.aborted) return 'superseded';
       const c = await this.model(batch.ownerId, batch.providerId);
       const promptBody = await this.resolvePromptBody(batch.ownerId, 'grade', batch.promptTemplateId);
       const solved = await solveBeforeGrade({
@@ -702,6 +733,7 @@ export class Workflow {
         instructions: batch.instructions,
         highRes: batch.highRes,
         tools: { py, readPage },
+        signal: solveAbort.signal,
         progress: async (text) => {
           await this.batchDraftEvent(batchId, 'solving', text);
           await progressSink?.(text);
@@ -770,6 +802,7 @@ export class Workflow {
     sub: Submission,
     initialBatch: Batch,
     pages: PageImage[],
+    processingToken?: string,
   ): Promise<Batch> {
     const { db } = this.deps;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -808,9 +841,9 @@ export class Workflow {
       if (decision.action === 'done') return decision.batch;
       if (decision.action === 'solve') {
         await this.batchDraftEvent(initialBatch.id, 'solving', '正在独立求解生成批次共享标准');
-        await this.submissionState(sub.id, { progressText: '正在独立求解生成批次共享标准' });
+        await this.submissionState(sub.id, { progressText: '正在独立求解生成批次共享标准' }, processingToken);
         await this.executeSolveAnchor(initialBatch.id, sub, decision.token, pages, (text) =>
-          this.submissionState(sub.id, { progressText: text }).then(() => undefined),
+          this.submissionState(sub.id, { progressText: text }, processingToken).then(() => undefined),
         );
         const latest = (await db.get('batches', initialBatch.id)) ?? initialBatch;
         // 放行一律复核最新批次状态：若写入后恰被教师清空/重新定锚，或求解期间已失去 token，均绝不按空标准偷跑批改
@@ -826,7 +859,7 @@ export class Workflow {
         }
         continue;
       }
-      await this.submissionState(sub.id, { progressText: '正在等待同批首卷完成独立定锚' });
+      await this.submissionState(sub.id, { progressText: '正在等待同批首卷完成独立定锚' }, processingToken);
       const latest = await this.waitForDraftStandard(initialBatch.id, decision.token);
       if (!latest) return initialBatch;
       if (
@@ -895,12 +928,25 @@ export class Workflow {
     if (saved) await this.subEvent(saved);
     return saved;
   }
-  async paperState(id: string, patch: Partial<Paper>) {
+  async paperState(
+    id: string,
+    patch: Partial<Paper>,
+    expectedStatus?: Paper['status'] | readonly Paper['status'][],
+  ) {
     const safePatch =
       typeof patch.error === 'string' ? { ...patch, error: sanitizeStoredError(patch.error) } : patch;
     const saved = await this.deps.db.transaction(async (tx) => {
       const p = await tx.lock('papers', id);
-      if (p) return tx.put('papers', { ...p, ...safePatch, updatedAt: now() });
+      if (!p) return;
+      if (expectedStatus !== undefined) {
+        const matches = Array.isArray(expectedStatus)
+          ? expectedStatus.includes(p.status)
+          : p.status === expectedStatus;
+        if (!matches) return;
+      }
+      // 严禁旧任务或入队回滚把已完成的试卷覆盖为 failed
+      if (safePatch.status === 'failed' && p.status === 'done') return;
+      return tx.put('papers', { ...p, ...safePatch, updatedAt: now() });
     });
     if (saved) await this.paperEvent(saved);
     return saved;
@@ -1016,7 +1062,7 @@ export class Workflow {
         return;
       }
       await removeSubmissionPages(storage, claimed).catch(() => {});
-      const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages);
+      const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages, processingToken);
       const input = await this.gradingInput(sub, batch, pages);
       let answerSheetNotice: string | null = null;
       const merged = await gradeWindows({
@@ -1566,9 +1612,12 @@ export class Workflow {
           (draftQ
             ? { no: live.questionNo, maxScore: draftQ.maxScore, rubric: draftQ.rubric }
             : { no: live.questionNo, maxScore: live.maxScore });
+        const checked = checkStandard(graded, constraint);
+        const mergedAiMeta = mergeAiMetaCalls(checked.aiMeta, live.aiMeta);
         const result = await tx.put('questionResults', {
           ...live,
-          ...checkStandard(graded, constraint),
+          ...checked,
+          aiMeta: mergedAiMeta ? sanitizeWorkflowAiMeta(mergedAiMeta) : null,
           questionNo: live.questionNo,
           paperQuestionId: q?.id ?? null,
           stepScoresOverridden: false,
@@ -1612,7 +1661,7 @@ export class Workflow {
       });
     } catch (e) {
       if (writtenCroppedKey) await storage.delete(writtenCroppedKey).catch(() => {});
-      await this.failRegrade(id, activeRequestId);
+      await this.failRegrade(id, activeRequestId, message(e));
       throw e;
     }
     if (saved) {
@@ -1628,10 +1677,11 @@ export class Workflow {
       await storage.delete(writtenCroppedKey).catch(() => {});
     }
   }
-  async failRegrade(id: string, expectedRequestId: string | null = null) {
+  async failRegrade(id: string, expectedRequestId: string | null = null, reason?: string) {
     const { db } = this.deps,
       r = await db.get('questionResults', id);
     if (!r) return;
+    const safeReason = reason?.trim() ? sanitizeStoredError(reason.trim()) : '';
     const saved = await db.transaction(async (tx) => {
       const s = await tx.lock('submissions', r.submissionId),
         live = await tx.lock('questionResults', id);
@@ -1639,28 +1689,44 @@ export class Workflow {
       if ((live.regradeOptions?.requestId ?? null) !== expectedRequestId) {
         return;
       }
+      const nextComment = safeReason
+        ? [live.comment, `重批失败：${safeReason}`].filter(Boolean).join('\n').slice(-6000)
+        : live.comment;
       const result = await tx.put('questionResults', {
         ...live,
         status: 'needs_review',
         regradeOptions: null,
+        comment: nextComment,
         updatedAt: nextUpdatedAt(live.updatedAt),
       });
-      const { oldExportKey, oldExportDetailedKey } = await recompute(tx, s);
-      return { batchId: s.batchId, result, oldExportKey, oldExportDetailedKey };
+      const { submission, oldExportKey, oldExportDetailedKey } = await recompute(tx, s);
+      return { batchId: s.batchId, result, submission, oldExportKey, oldExportDetailedKey };
     });
     if (saved) {
       await this.resultEvent(saved.batchId, saved.result);
+      await this.subEvent(saved.submission);
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
     }
   }
   private async extract(id: string) {
-    const { db, storage } = this.deps,
-      p = await db.get('papers', id);
-    if (!p || !['queued', 'extracting'].includes(p.status)) return;
+    const { db, storage } = this.deps;
+    const claimed = await db.transaction(async (tx) => {
+      const live = await tx.lock('papers', id);
+      if (!live || !['queued', 'extracting'].includes(live.status)) return;
+      return tx.put('papers', {
+        ...live,
+        status: 'extracting',
+        progressText: '正在渲染原卷',
+        error: null,
+        updatedAt: nextUpdatedAt(live.updatedAt),
+      });
+    });
+    if (!claimed) return;
+    await this.paperEvent(claimed);
+    const p = claimed;
     const writtenFigureKeys: string[] = [];
     try {
-      await this.paperState(id, { status: 'extracting', progressText: '正在渲染原卷', error: null });
       const visualSources = p.sourceFiles.filter(
         (f): f is Submission['sourceFiles'][number] => f.mime !== DOCX_MIME,
       );
@@ -1671,21 +1737,26 @@ export class Workflow {
         (f): f is Submission['sourceFiles'][number] => f.mime !== DOCX_MIME,
       );
       const pages = await this.render(visualSources, { type: 'paper', id });
-      await this.paperState(id, {
-        pageCount: pages.length,
-        progressText: `原卷渲染完成（共 ${pages.length} 页），准备 AI 提取`,
-      });
+      const stillExtracting = await this.paperState(
+        id,
+        {
+          pageCount: pages.length,
+          progressText: `原卷渲染完成（共 ${pages.length} 页），准备 AI 提取`,
+        },
+        'extracting',
+      );
+      if (!stillExtracting) return;
       const promptBody = await this.resolvePromptBody(p.ownerId, 'extract_paper', p.promptTemplateId);
       const rows = await extractPaper({
         ask: this.client(await this.model(p.ownerId, null, 'paper')),
         pages,
-        references: await this.render(visualAnswers),
+        references: await this.renderPaperAnswers(visualAnswers),
         promptBody,
         onMeta: (m) => {
           this.deps.onAiUsage?.(p.ownerId, sanitizeWorkflowAiMeta(m), 'extract_paper');
         },
         progress: async (progressText) => {
-          await this.paperState(id, { progressText });
+          await this.paperState(id, { progressText }, 'extracting');
         },
       });
       // 高清原图裁剪默认保底：按提取返回的 figureBbox/figurePage 裁剪每题原图配图
@@ -1721,7 +1792,7 @@ export class Workflow {
         await storage.put(figKey, cropped);
         croppedByNormNo.set(key, figKey);
       }
-      await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' });
+      await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' }, 'extracting');
       const retiredFigureKeys: string[] = [];
       const usedFigureKeys = new Set<string>();
       const saved = await db.transaction(async (tx) => {
@@ -1792,12 +1863,23 @@ export class Workflow {
       }
     } catch (e) {
       await Promise.allSettled(writtenFigureKeys.map((k) => storage.delete(k)));
-      await this.paperState(id, { status: 'failed', progressText: '', error: message(e) });
+      await this.paperState(id, { status: 'failed', progressText: '', error: message(e) }, 'extracting');
       throw e;
     }
   }
   async indexRow<K extends SearchTable>(k: K, id: string, all = false) {
-    return indexVector(this.deps.db, k, id, (owner, text) => this.embedWithSpace(owner, text), all);
+    const row = await this.deps.db.get(k, id);
+    if (!row) return;
+    const target = await this.resolveEmbeddingTarget(row.ownerId);
+    const expectedSpace = target.mode === 'off' ? undefined : target.space;
+    return indexVector(
+      this.deps.db,
+      k,
+      id,
+      (_owner, text) => this.embedWithTarget(target, text),
+      all,
+      expectedSpace,
+    );
   }
   async indexPaper(id: string, all = false) {
     const qs = await this.deps.db.list('paperQuestions', { paperId: id });
@@ -1805,14 +1887,18 @@ export class Workflow {
     // 同一试卷下所有题目共享 ownerId，预先解析一次向量目标避免逐题重复查库与解密 API Key
     const targetOwner = qs[0].ownerId;
     const sharedTarget = await this.resolveEmbeddingTarget(targetOwner);
+    const sharedExpectedSpace = sharedTarget.mode === 'off' ? undefined : sharedTarget.space;
     for (const q of qs) {
+      const target = q.ownerId === targetOwner ? sharedTarget : await this.resolveEmbeddingTarget(q.ownerId);
+      const expectedSpace =
+        q.ownerId === targetOwner ? sharedExpectedSpace : target.mode === 'off' ? undefined : target.space;
       await indexVector(
         this.deps.db,
         'paperQuestions',
         q.id,
-        (owner, text) =>
-          owner === targetOwner ? this.embedWithTarget(sharedTarget, text) : this.embedWithSpace(owner, text),
+        (_owner, text) => this.embedWithTarget(target, text),
         all,
+        expectedSpace,
       );
     }
   }

@@ -19,7 +19,7 @@ import type {
   StepScoreItem,
 } from '@hongbi/schema';
 import type { ToolContext } from '@hongbi/grading-mcp';
-import { deadline } from './client.js';
+import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, PageImage } from './client.js';
 import { composeGradingPrompt } from './prompts.js';
 
@@ -424,7 +424,7 @@ async function gradeWindow(
   const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
   await input.progress?.(`正在批改${rangeLabel}`);
   let meta: QuestionResult['aiMeta'] = null;
-  const allowEmpty = scanning || Boolean(standards?.length && !only);
+  const allowEmpty = scanning || !only;
   const schema = gradesSchema(allowEmpty ? 0 : 1, standards);
   const raw = await input.ask({
     system: prompt,
@@ -697,20 +697,36 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
 export async function gradeWindows(input: GradingInput) {
   const unique = new Map<string, GradedQuestion>();
   const windowMetas: NonNullable<QuestionResult['aiMeta']>[] = [];
-  for (const pages of windows(input.pages, { highRes: input.highRes })) {
+  const queue: PageImage[][] = windows(input.pages, { highRes: input.highRes });
+  while (queue.length > 0) {
+    const pages = queue.shift()!;
     const signal = deadline(input.signal);
     signal.throwIfAborted();
-    const { rows, meta } = await gradeWindow(input, pages, signal);
-    if (meta) windowMetas.push(meta);
-    for (const r of rows) {
-      const key = normalizeQuestionNo(r.questionNo);
-      const existing = unique.get(key);
-      if (!existing) {
-        unique.set(key, r);
-      } else {
-        unique.set(key, mergeDuplicateQuestion(existing, r));
+    try {
+      const { rows, meta } = await gradeWindow(input, pages, signal);
+      if (meta) windowMetas.push(meta);
+      for (const r of rows) {
+        const key = normalizeQuestionNo(r.questionNo);
+        const existing = unique.get(key);
+        if (!existing) {
+          unique.set(key, r);
+        } else {
+          unique.set(key, mergeDuplicateQuestion(existing, r));
+        }
       }
+    } catch (err) {
+      if (pages.length > 1 && isOutputTruncatedError(err)) {
+        const mid = Math.ceil(pages.length / 2);
+        const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
+        await input.progress?.(`${rangeLabel} 输出达到长度上限，自动拆分为两段重试`);
+        queue.unshift(pages.slice(0, mid), pages.slice(mid));
+        continue;
+      }
+      throw err;
     }
+  }
+  if (!input.questions?.length && unique.size === 0) {
+    throw new Error('未在原卷中识别到可批改的题目，请检查是否为空白页或纯答题卡');
   }
   // 后续滑窗若只返回空结果或未挂入任何题目的调用，将其窗口调用用量挂载到首题 aiMeta.extraCalls，确保整卷多窗口耗时/Token/费用零丢失
   if (windowMetas.length > 0 && unique.size > 0) {
@@ -806,7 +822,7 @@ export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion
   return next;
 }
 
-function mergeAiMetaCalls(
+export function mergeAiMetaCalls(
   target: QuestionResult['aiMeta'],
   incoming: QuestionResult['aiMeta'],
 ): QuestionResult['aiMeta'] {

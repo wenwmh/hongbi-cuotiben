@@ -7,7 +7,7 @@ import {
 } from '@hongbi/schema';
 import type { DraftStandardQuestion, QuestionResult } from '@hongbi/schema';
 import type { ToolContext } from '@hongbi/grading-mcp';
-import { deadline } from './client.js';
+import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, PageImage } from './client.js';
 import { windows } from './grading.js';
 import { defaultPromptTemplateForScope, finalizeAgentSystemPrompt, SUBQUESTION_STEM_RULE } from './prompts.js';
@@ -247,7 +247,9 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
   });
   const shape = z.toJSONSchema(solvedWindowSchema, { io: 'input' });
 
-  for (const pages of windows(input.pages, { highRes: input.highRes })) {
+  const queue: PageImage[][] = windows(input.pages, { highRes: input.highRes });
+  while (queue.length > 0) {
+    const pages = queue.shift()!;
     const signal = deadline(input.signal);
     signal.throwIfAborted();
     const allowedSet = new Set(pages.map((p) => p.page));
@@ -264,22 +266,34 @@ export async function solveBeforeGrade(input: SolveBeforeGradeInput): Promise<{
     const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
     await input.progress?.(`正在独立求解定锚（${rangeLabel}）`);
     let winMeta: QuestionResult['aiMeta'] = null;
-    const raw = await input.ask({
-      system: prompt,
-      pages,
-      references: [],
-      tools,
-      imageDetail: 'high',
-      maxCropCalls: 6,
-      maxTurns: Math.min(18, Math.max(10, pages.length * 2 + 6)),
-      signal,
-      onMeta: (m) => {
-        winMeta = m;
-      },
-      onProgress: (text) => input.progress?.(`定锚 ${rangeLabel} · ${text}`),
-      shape,
-      validate: (payload) => solvedWindowSchema.parse(payload),
-    });
+    let raw: unknown;
+    try {
+      raw = await input.ask({
+        system: prompt,
+        pages,
+        references: [],
+        tools,
+        imageDetail: 'high',
+        maxCropCalls: 6,
+        maxTurns: Math.min(18, Math.max(10, pages.length * 2 + 6)),
+        signal,
+        onMeta: (m) => {
+          winMeta = m;
+        },
+        onProgress: (text) => input.progress?.(`定锚 ${rangeLabel} · ${text}`),
+        shape,
+        validate: (payload) => solvedWindowSchema.parse(payload),
+      });
+    } catch (err) {
+      if (winMeta) metas.push(winMeta);
+      if (pages.length > 1 && isOutputTruncatedError(err)) {
+        const mid = Math.ceil(pages.length / 2);
+        await input.progress?.(`定锚 ${rangeLabel} 输出达到长度上限，自动拆分为两段重试`);
+        queue.unshift(pages.slice(0, mid), pages.slice(mid));
+        continue;
+      }
+      throw err;
+    }
     signal.throwIfAborted();
     if (winMeta) metas.push(winMeta);
     const parsed = solvedWindowSchema.parse(raw);

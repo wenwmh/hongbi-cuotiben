@@ -1,7 +1,7 @@
 import { allocateUniqueIds, figureBbox, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
 import type { FigureBbox } from '@hongbi/schema';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
-import { deadline } from './client.js';
+import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, ModelRequest, PageImage } from './client.js';
 import { windows } from './grading.js';
 import type { EngineInput } from './grading.js';
@@ -45,9 +45,9 @@ const extractedQuestionSchema = questionInput.extend({
   figure_page: z.number().int().nullish().catch(null),
 });
 
-// 宽容解析：自动剥离模型附带的多余元信息字段，并对缺失/重复的 rubric.id 自动补齐，不因单题小瑕疵作废整份试卷
+// 宽容解析：自动剥离模型附带的多余元信息字段，并对缺失/重复的 rubric.id 自动补齐；单窗允许 0 题（空白页/封面），全卷归并后再检查总题数
 const extractedSchema = z.object({
-  questions: z.array(extractedQuestionSchema).min(1).max(500),
+  questions: z.array(extractedQuestionSchema).min(0).max(500),
 });
 
 function normalizeRubric(items: z.output<typeof extractedRubricItem>[]): ExtractedQuestion['rubric'] {
@@ -79,28 +79,126 @@ export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQues
   };
 }
 
+type PreparedQuestion = ReturnType<typeof prepareQuestion>;
+
+function pickRicherText(a: string, b: string): string {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta) return b;
+  if (!tb) return a;
+  return tb.length > ta.length ? b : a;
+}
+
+function pickRicherNullable(a: string | null | undefined, b: string | null | undefined): string | null {
+  const ta = a?.trim() ?? '';
+  const tb = b?.trim() ?? '';
+  if (!ta) return b ?? null;
+  if (!tb) return a ?? null;
+  return tb.length > ta.length ? (b ?? null) : (a ?? null);
+}
+
+function rubricSumCents(rubric: ExtractedQuestion['rubric']): number {
+  return rubric.reduce((acc, r) => acc + Math.round(r.points * 100), 0);
+}
+
+/** 跨滑窗同题按完整度择优归并（避免续页完整题干、选项、解析或配图被前窗残缺片段吞掉） */
+function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQuestion): PreparedQuestion {
+  const stemLatex = pickRicherText(existing.stemLatex, incoming.stemLatex);
+  const existingOptChars = existing.optionsJson.reduce((s, o) => s + o.trim().length, 0);
+  const incomingOptChars = incoming.optionsJson.reduce((s, o) => s + o.trim().length, 0);
+  const optionsJson =
+    incoming.optionsJson.length > existing.optionsJson.length ||
+    (incoming.optionsJson.length === existing.optionsJson.length && incomingOptChars > existingOptChars)
+      ? incoming.optionsJson
+      : existing.optionsJson;
+  const answerLatex = pickRicherText(existing.answerLatex, incoming.answerLatex);
+  const analysisLatex = pickRicherText(existing.analysisLatex, incoming.analysisLatex);
+
+  const existingMaxCents = Math.round(existing.maxScore * 100);
+  const incomingMaxCents = Math.round(incoming.maxScore * 100);
+  const maxScore = existing.maxScore <= 0 && incoming.maxScore > 0 ? incoming.maxScore : existing.maxScore;
+
+  const exAnchored = existing.rubric.length > 0 && rubricSumCents(existing.rubric) === existingMaxCents;
+  const inAnchored = incoming.rubric.length > 0 && rubricSumCents(incoming.rubric) === incomingMaxCents;
+  let rubric = existing.rubric;
+  let finalMaxScore = maxScore;
+  if (incoming.rubric.length > 0 && existing.rubric.length > 0) {
+    if ((inAnchored && !exAnchored) || (inAnchored === exAnchored && incoming.rubric.length > existing.rubric.length)) {
+      rubric = incoming.rubric;
+      if (inAnchored) finalMaxScore = incoming.maxScore;
+    }
+  } else if (incoming.rubric.length > 0) {
+    rubric = incoming.rubric;
+    if (inAnchored) finalMaxScore = incoming.maxScore;
+  }
+
+  const knowledgePoints = [...new Set([...existing.knowledgePoints, ...incoming.knowledgePoints])].slice(0, 20);
+  const kind =
+    optionsJson.length >= 2 && existing.kind === 'written'
+      ? 'choice'
+      : existing.kind === 'written' && incoming.kind !== 'written'
+        ? incoming.kind
+        : existing.kind;
+  const figureSvg = pickRicherNullable(existing.figureSvg, incoming.figureSvg);
+  const figureTikz = pickRicherNullable(existing.figureTikz, incoming.figureTikz);
+  const figureCaption = pickRicherNullable(existing.figureCaption, incoming.figureCaption);
+  const figureBboxVal = existing.figureBbox ?? incoming.figureBbox;
+  const figurePageVal = existing.figureBbox ? existing.figurePage : incoming.figurePage;
+
+  return prepareQuestion(
+    {
+      ...existing,
+      kind,
+      maxScore: finalMaxScore,
+      stemLatex,
+      optionsJson,
+      answerLatex,
+      analysisLatex,
+      figureSvg,
+      figureTikz,
+      figureCaption,
+      knowledgePoints,
+      rubric,
+    },
+    figureBboxVal ? { figureBbox: figureBboxVal, figurePage: figurePageVal ?? null } : undefined,
+  );
+}
+
 export async function extractPaper(input: EngineInput) {
-  const rows = new Map<string, ReturnType<typeof prepareQuestion>>();
+  const rows = new Map<string, PreparedQuestion>();
   const shape = z.toJSONSchema(extractedSchema, { io: 'input' });
 
   const system = composeExtractPrompt({ templateBody: input.promptBody });
+  const queue: PageImage[][] = windows(input.pages);
 
-  for (const pages of windows(input.pages)) {
+  while (queue.length > 0) {
+    const pages = queue.shift()!;
     const signal = deadline(input.signal);
     signal.throwIfAborted();
     const rangeLabel = `第 ${pages[0].page}–${pages.at(-1)!.page} 页`;
     await input.progress?.(`正在提取${rangeLabel}`);
-    const raw = await input.ask({
-      system,
-      shape,
-      validate: (payload) => extractedSchema.parse(payload),
-      pages,
-      references: input.references ?? [],
-      imageDetail: 'high',
-      signal,
-      onMeta: input.onMeta,
-      onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
-    });
+    let raw: unknown;
+    try {
+      raw = await input.ask({
+        system,
+        shape,
+        validate: (payload) => extractedSchema.parse(payload),
+        pages,
+        references: input.references ?? [],
+        imageDetail: 'high',
+        signal,
+        onMeta: input.onMeta,
+        onProgress: (text) => input.progress?.(`${rangeLabel} · ${text}`),
+      });
+    } catch (err) {
+      if (pages.length > 1 && isOutputTruncatedError(err)) {
+        const mid = Math.ceil(pages.length / 2);
+        await input.progress?.(`${rangeLabel} 输出达到长度上限，自动拆分为两段重试`);
+        queue.unshift(pages.slice(0, mid), pages.slice(mid));
+        continue;
+      }
+      throw err;
+    }
     const allowedPages = new Set(pages.map((p) => p.page));
     for (const rawQ of extractedSchema.parse(raw).questions) {
       const q = questionInput.parse({
@@ -114,13 +212,16 @@ export async function extractPaper(input: EngineInput) {
           ? rawQ.figure_page
           : pages[0].page
         : null;
-      if (!rows.has(key)) {
-        rows.set(
-          key,
-          prepareQuestion(q, resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : undefined),
-        );
-      }
+      const prepared = prepareQuestion(
+        q,
+        resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : undefined,
+      );
+      const existing = rows.get(key);
+      rows.set(key, existing ? mergePreparedQuestions(existing, prepared) : prepared);
     }
+  }
+  if (rows.size === 0) {
+    throw new Error('未在原卷中识别到可提取的题目，请检查是否为空白页或纯答题卡');
   }
   return [...rows.values()];
 }
@@ -632,10 +733,17 @@ export async function extractPaperFromDocxText(
         rubric: normalizeRubric(rawQ.rubric),
       });
       const key = normalizeQuestionNo(q.no);
-      if (!rows.has(key)) {
+      const prepared: PreparedDocxQuestion = {
+        ...prepareQuestion(q),
+        figureImageId: validFigId,
+      };
+      const existing = rows.get(key);
+      if (!existing) {
+        rows.set(key, prepared);
+      } else {
         rows.set(key, {
-          ...prepareQuestion(q),
-          figureImageId: validFigId,
+          ...mergePreparedQuestions(existing, prepared),
+          figureImageId: existing.figureImageId ?? prepared.figureImageId,
         });
       }
     }

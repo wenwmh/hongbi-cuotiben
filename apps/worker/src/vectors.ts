@@ -16,9 +16,14 @@ export async function indexVector<K extends SearchTable>(
   id: string,
   vectorize: Vectorizer,
   all = false,
+  expectedSpace?: string,
 ) {
   const row = await db.get(k, id);
-  if (!row || (row.embedding && !all)) return;
+  if (!row) return;
+  const alreadyCurrent =
+    Boolean(row.embedding) &&
+    (expectedSpace === undefined || row.embeddingSpace === expectedSpace);
+  if (alreadyCurrent && !all) return;
   const { embedding: v, space } = unpackVector(
     await vectorize(row.ownerId, row.normalizedText || row.stemLatex),
   );
@@ -29,11 +34,27 @@ export async function indexVector<K extends SearchTable>(
   });
 }
 
-export async function indexEmbeddings(db: Repositories, vectorize: Vectorizer, all = false) {
+export async function indexEmbeddings(
+  db: Repositories,
+  vectorize: Vectorizer,
+  all = false,
+  resolveExpectedSpace?: (ownerId: string) => Promise<string | undefined>,
+) {
   const counts = { paperQuestions: 0, mistakes: 0 };
+  const spaceCache = new Map<string, string | undefined>();
+  const getSpace = async (ownerId: string): Promise<string | undefined> => {
+    if (!resolveExpectedSpace) return undefined;
+    if (spaceCache.has(ownerId)) return spaceCache.get(ownerId);
+    const space = await resolveExpectedSpace(ownerId);
+    spaceCache.set(ownerId, space);
+    return space;
+  };
   for (const table of ['paperQuestions', 'mistakes'] as const) {
-    const rows = all ? await db.list(table) : await db.list(table, { embedding: null });
-    for (const row of rows) if (await indexVector(db, table, row.id, vectorize, all)) counts[table]++;
+    const rows = all || resolveExpectedSpace ? await db.list(table) : await db.list(table, { embedding: null });
+    for (const row of rows) {
+      const expectedSpace = await getSpace(row.ownerId);
+      if (await indexVector(db, table, row.id, vectorize, all, expectedSpace)) counts[table]++;
+    }
   }
   return counts;
 }

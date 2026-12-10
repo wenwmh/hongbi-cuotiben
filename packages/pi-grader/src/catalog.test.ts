@@ -225,6 +225,18 @@ describe('离线内置目录、模糊匹配与向量模型识别', () => {
     );
     expect(matchModelCatalogEntry('claude-sonnet-4.6:thinking', catalog)?.id).toBe('claude-sonnet-4-6');
     expect(matchModelCatalogEntry('deepseek/deepseek-chat:free', catalog)?.outputCost).toBe(1.1);
+    expect(matchModelCatalogEntry('Pro/deepseek-ai/deepseek-chat', catalog)?.outputCost).toBe(1.1);
+    expect(matchModelCatalogEntry('accounts/fireworks/models/deepseek-chat', catalog)?.outputCost).toBe(1.1);
+
+    const extraCatalog: ModelCatalogEntry[] = [
+      ...catalog,
+      { id: 'glm-4.5v', name: 'GLM 4.5V', provider: 'zhipuai', inputCost: 0.6, outputCost: 1.8, supportsVision: true, source: 'models.dev' },
+      { id: 'glm-4-9b-chat', name: 'GLM 4 9B', provider: 'zhipuai', inputCost: 0.1, outputCost: 0.2, source: 'models.dev' },
+      { id: 'internvl2_5-78b', name: 'InternVL2.5 78B', provider: 'opengvlab', inputCost: 0.5, outputCost: 1.0, supportsVision: true, source: 'models.dev' },
+    ];
+    expect(matchModelCatalogEntry('Pro/zai-org/GLM-4.5V', extraCatalog)?.id).toBe('glm-4.5v');
+    expect(matchModelCatalogEntry('Free/THUDM/GLM-4-9B-Chat', extraCatalog)?.id).toBe('glm-4-9b-chat');
+    expect(matchModelCatalogEntry('OpenGVLab/InternVL2_5-78B', extraCatalog)?.id).toBe('internvl2_5-78b');
   });
 
   it('isLikelyEmbeddingModel 精准区分向量模型与对话/视觉模型', () => {
@@ -283,14 +295,17 @@ describe('discoverUpstreamModels 多协议拉取与 SSRF/密钥脱敏防护', ()
     },
   ];
 
-  it('OpenAI 协议：/models 404 时自动回退 /v1/models，并补齐定价、标记向量模型且排序在后', async () => {
+  it('OpenAI 协议：优先尝试 /v1/models，遇 404/405/SPA HTML 200 回退 /models，并剥离误贴端点后缀与补齐定价', async () => {
     const calls: Array<{ url: string; auth: string | null }> = [];
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
       const headers = new Headers(init?.headers);
       calls.push({ url, auth: headers.get('authorization') });
-      if (url.endsWith('/models') && !url.includes('/v1/')) {
-        return new Response('not found', { status: 404 });
+      if (url.includes('/v1/models')) {
+        return new Response('<!doctype html><html><body>One API SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
       }
       return jsonResponse({
         data: [
@@ -303,15 +318,15 @@ describe('discoverUpstreamModels 多协议拉取与 SSRF/密钥脱敏防护', ()
 
     const models = await discoverUpstreamModels({
       api: 'openai-completions',
-      baseUrl: 'https://relay.example.com',
+      baseUrl: 'https://relay.example.com/chat/completions',
       apiKey: 'sk-secret-openai-999',
       catalogEntries: catalog,
       fetchOverride: fetchMock,
     });
 
     expect(calls.map((c) => c.url)).toEqual([
-      'https://relay.example.com/models',
       'https://relay.example.com/v1/models',
+      'https://relay.example.com/models',
     ]);
     expect(calls[0].auth).toBe('Bearer sk-secret-openai-999');
     expect(models).toHaveLength(2);
@@ -321,6 +336,27 @@ describe('discoverUpstreamModels 多协议拉取与 SSRF/密钥脱敏防护', ()
     expect(models[0].supportsVision).toBe(true);
     expect(models[1].id).toBe('BAAI/bge-m3');
     expect(models[1].isEmbedding).toBe(true);
+
+    // 405 时同样继续回退到下一候选，不提前退出
+    const calls405: string[] = [];
+    const fetch405: typeof fetch = vi.fn(async (input) => {
+      const url = String(input);
+      calls405.push(url);
+      if (url.includes('/v1/models')) return new Response('Method Not Allowed', { status: 405 });
+      return jsonResponse({ data: [{ id: 'gpt-5' }] });
+    }) as unknown as typeof fetch;
+    const models405 = await discoverUpstreamModels({
+      api: 'openai-completions',
+      baseUrl: 'https://relay405.example.com',
+      apiKey: 'sk-test',
+      catalogEntries: catalog,
+      fetchOverride: fetch405,
+    });
+    expect(calls405).toEqual([
+      'https://relay405.example.com/v1/models',
+      'https://relay405.example.com/models',
+    ]);
+    expect(models405.map((m) => m.id)).toEqual(['gpt-5']);
   });
 
   it('Anthropic 协议携带 x-api-key 与 anthropic-version 并解析 data 数组', async () => {
