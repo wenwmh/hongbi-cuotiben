@@ -764,4 +764,506 @@ describe('批次讲评富化接口、成绩表升级与学生个人错题巩固�
     expect(md).toContain('第 14 题');
     expect(md).toContain('$|a|$');
   });
+
+  it('绑卷裁剪原图导出：多人错同一题时 HTML 自包含内嵌原图与转义图注、ZIP figures/ 去重且仅读盘一次', async () => {
+    const { db, at, request, storage, wf } = fx;
+
+    const pngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from('IHDR-mock-figure-png-payload'),
+    ]);
+    const figKey = 'papers/paper-fig/figures/pq-fig-10.png';
+    storage.set(figKey, pngBytes);
+    const getSpy = vi.spyOn(wf.deps.storage, 'get');
+
+    await db.put('papers', {
+      id: 'paper-fig',
+      ownerId: 'teacher-a',
+      title: '几何配图单元测试',
+      subject: '数学',
+      sourceFiles: [{ key: 'p/fig.pdf', mime: 'application/pdf', name: 'fig.pdf', bytes: 10 }],
+      status: 'done',
+      pageCount: 1,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('paperQuestions', {
+      id: 'pq-fig-10',
+      paperId: 'paper-fig',
+      ownerId: 'teacher-a',
+      orderIndex: 0,
+      no: '10',
+      kind: 'written',
+      maxScore: 10,
+      stemLatex: '如图，在 $\\triangle ABC$ 中求证 $AD \\perp BC$',
+      answerLatex: '由等腰三角形三线合一得证',
+      figureImageKey: figKey,
+      figureMode: 'image',
+      figureCaption: '图 10：<三角形 ABC> & 辅助线',
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    await db.put('batches', {
+      id: 'batch-fig-paper',
+      ownerId: 'teacher-a',
+      title: '几何配图巩固批次',
+      paperId: 'paper-fig',
+      createdAt: at,
+    });
+
+    await db.put('submissions', {
+      id: 'sub-f1',
+      batchId: 'batch-fig-paper',
+      label: '张三',
+      sourceFiles: [{ key: 's/f1.pdf', mime: 'application/pdf', name: 'f1.pdf', bytes: 10 }],
+      pageCount: 1,
+      status: 'done',
+      totalScore: 4,
+      maxScore: 10,
+      needsReviewCount: 0,
+      createdAt: '2026-04-01T00:00:01.000Z',
+      updatedAt: at,
+    });
+    await db.put('submissions', {
+      id: 'sub-f2',
+      batchId: 'batch-fig-paper',
+      label: '李四',
+      sourceFiles: [{ key: 's/f2.pdf', mime: 'application/pdf', name: 'f2.pdf', bytes: 10 }],
+      pageCount: 1,
+      status: 'done',
+      totalScore: 2,
+      maxScore: 10,
+      needsReviewCount: 0,
+      createdAt: '2026-04-01T00:00:02.000Z',
+      updatedAt: at,
+    });
+
+    await db.put('questionResults', {
+      id: 'qr-f1-10',
+      submissionId: 'sub-f1',
+      paperQuestionId: 'pq-fig-10',
+      orderIndex: 0,
+      questionNo: '10',
+      page: 1,
+      pages: [1],
+      verdict: 'partial',
+      score: 4,
+      maxScore: 10,
+      status: 'ok',
+      studentAnswerLatex: '未说明中点',
+      updatedAt: at,
+    });
+    await db.put('questionResults', {
+      id: 'qr-f2-10',
+      submissionId: 'sub-f2',
+      paperQuestionId: 'pq-fig-10',
+      orderIndex: 0,
+      questionNo: '10',
+      page: 1,
+      pages: [1],
+      verdict: 'wrong',
+      score: 2,
+      maxScore: 10,
+      status: 'ok',
+      studentAnswerLatex: '辅助线作法错误',
+      updatedAt: at,
+    });
+
+    const zipRes = await request('GET', '/batches/batch-fig-paper/export-mistakes.zip');
+    expect(zipRes.statusCode).toBe(200);
+    const entries = readStoredZipEntries(zipRes.rawPayload);
+    const names = Object.keys(entries);
+
+    // 1. storage.get 对同一 figureImageKey 去重缓存，仅读取 1 次
+    expect(getSpy.mock.calls.filter(([k]) => k === figKey)).toHaveLength(1);
+
+    // 2. figures/ 目录下仅存 1 份去重 PNG 文件且字节一致
+    const figFiles = names.filter((n) => n.startsWith('figures/'));
+    expect(figFiles).toHaveLength(1);
+    const figPath = figFiles[0];
+    expect(figPath).toMatch(/^figures\/q_10_[0-9a-f]{8}\.png$/);
+    expect(entries[figPath].equals(pngBytes)).toBe(true);
+
+    // 3. 两位学生的 HTML 均内嵌 base64 Data URI 与转义后的图注，无外链，且含配图打印样式
+    const expectedDataUri = `data:image/png;base64,${pngBytes.toString('base64')}`;
+    const htmlKeys = names.filter((n) => n.endsWith('.html')).sort();
+    expect(htmlKeys).toHaveLength(2);
+    for (const key of htmlKeys) {
+      const html = entries[key].toString('utf8');
+      expect(html).toContain(`<figure class="q-figure"><img src="${expectedDataUri}" alt="第 10 题配图" />`);
+      expect(html).toContain(
+        '<figcaption class="q-figure-caption">图 10：&lt;三角形 ABC&gt; &amp; 辅助线</figcaption>',
+      );
+      expect(html).not.toContain('<三角形 ABC>');
+      expect(html).toContain('.q-figure {');
+      expect(html).toContain('border-radius: 4px;');
+      expect(html).not.toMatch(/https?:\/\//i);
+    }
+
+    // 4. 两份 Markdown 均引用同一 figures/ 相对路径并附带图注
+    const mdKeys = names.filter((n) => n.endsWith('.md')).sort();
+    expect(mdKeys).toHaveLength(2);
+    for (const key of mdKeys) {
+      const md = entries[key].toString('utf8');
+      expect(md).toContain(`![第 10 题配图](${figPath})`);
+      expect(md).toContain('*图 10：<三角形 ABC> & 辅助线*');
+    }
+
+    // 5. 汇总说明包含配图与 figures/ 使用说明
+    const summaryTxt = entries['00_全班错题汇总说明.txt'].toString('utf8');
+    expect(summaryTxt).toContain('2 处高清原图/矢量配图');
+    expect(summaryTxt).toContain('去重保存 1 份');
+    expect(summaryTxt).toContain('微信');
+    expect(summaryTxt).toContain('figures/');
+  });
+
+  it('自由批改错题（无 paperId）配图导出：通过 mistakes.questionResultId 关联裁剪原图并内嵌', async () => {
+    const { db, at, request, storage } = fx;
+
+    const jpegBytes = Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+      Buffer.from('JFIF-free-grading-crop-payload'),
+    ]);
+    const mistakeFigKey = 'mistakes/m-free-1/crop.jpg';
+    storage.set(mistakeFigKey, jpegBytes);
+
+    await db.put('batches', {
+      id: 'batch-free-fig',
+      ownerId: 'teacher-a',
+      title: '自由批改函数专题',
+      paperId: null,
+      createdAt: at,
+    });
+    await db.put('submissions', {
+      id: 'sub-free-1',
+      batchId: 'batch-free-fig',
+      label: '王五',
+      sourceFiles: [{ key: 's/free1.pdf', mime: 'application/pdf', name: 'free1.pdf', bytes: 10 }],
+      pageCount: 1,
+      status: 'done',
+      totalScore: 3,
+      maxScore: 8,
+      needsReviewCount: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('questionResults', {
+      id: 'qr-free-7',
+      submissionId: 'sub-free-1',
+      paperQuestionId: null,
+      orderIndex: 0,
+      questionNo: '7',
+      page: 1,
+      pages: [1],
+      verdict: 'wrong',
+      score: 3,
+      maxScore: 8,
+      status: 'ok',
+      wrongExcerptLatex: '根据函数图像求 $f(2)$ 的值',
+      studentAnswerLatex: '$f(2) = -1$',
+      updatedAt: at,
+    });
+    await db.put('mistakes', {
+      id: 'm-free-7',
+      ownerId: 'teacher-a',
+      questionResultId: 'qr-free-7',
+      paperQuestionId: null,
+      title: '第 7 题函数图像',
+      stemLatex: '根据函数图像求 $f(2)$ 的值',
+      studentWrongLatex: '$f(2) = -1$',
+      analysisLatex: '读图符号看反',
+      figureImageKey: mistakeFigKey,
+      figureMode: 'auto',
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    const zipRes = await request('GET', '/batches/batch-free-fig/export-mistakes.zip');
+    expect(zipRes.statusCode).toBe(200);
+    const entries = readStoredZipEntries(zipRes.rawPayload);
+    const names = Object.keys(entries);
+
+    const figFiles = names.filter((n) => n.startsWith('figures/'));
+    expect(figFiles).toHaveLength(1);
+    expect(figFiles[0]).toMatch(/^figures\/q_7_[0-9a-f]{8}\.jpg$/);
+    expect(entries[figFiles[0]].equals(jpegBytes)).toBe(true);
+
+    const htmlKey = names.find((n) => n.endsWith('.html'))!;
+    const mdKey = names.find((n) => n.endsWith('.md'))!;
+    const html = entries[htmlKey].toString('utf8');
+    const md = entries[mdKey].toString('utf8');
+
+    expect(html).toContain(
+      `<figure class="q-figure"><img src="data:image/jpeg;base64,${jpegBytes.toString('base64')}" alt="第 7 题配图" /></figure>`,
+    );
+    expect(md).toContain(`![第 7 题配图](${figFiles[0]})`);
+  });
+
+  it('figureMode 为 svg 时优先使用净化后矢量 SVG，且彻底剔除 HTML 与 figures/*.svg 中的 script 与 onload', async () => {
+    const { db, at, request, storage } = fx;
+
+    // 同时提供合法裁剪原图，验证 figureMode: 'svg' 优先走矢量分支
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+    storage.set('papers/p-svg/q12.png', pngBytes);
+
+    const maliciousSvg =
+      '<svg viewBox="0 0 120 80" onload="alert(2)"><script>alert(1)</script><rect x="10" y="10" width="100" height="60" fill="none" stroke="#1D4ED8" onclick="evil()"/></svg>';
+
+    await db.put('papers', {
+      id: 'p-svg',
+      ownerId: 'teacher-a',
+      title: 'SVG 矢量安全测试卷',
+      subject: '数学',
+      sourceFiles: [{ key: 'p/svg.pdf', mime: 'application/pdf', name: 'svg.pdf', bytes: 10 }],
+      status: 'done',
+      pageCount: 1,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('paperQuestions', {
+      id: 'pq-svg-12',
+      paperId: 'p-svg',
+      ownerId: 'teacher-a',
+      orderIndex: 0,
+      no: '12',
+      kind: 'written',
+      maxScore: 6,
+      stemLatex: '求矩形面积',
+      answerLatex: '$60$',
+      figureImageKey: 'papers/p-svg/q12.png',
+      figureSvg: maliciousSvg,
+      figureMode: 'svg',
+      figureCaption: '示意图 12',
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    await db.put('batches', {
+      id: 'batch-svg',
+      ownerId: 'teacher-a',
+      title: 'SVG 安全测试批次',
+      paperId: 'p-svg',
+      createdAt: at,
+    });
+    await db.put('submissions', {
+      id: 'sub-svg-1',
+      batchId: 'batch-svg',
+      label: '赵六',
+      sourceFiles: [{ key: 's/svg1.pdf', mime: 'application/pdf', name: 'svg1.pdf', bytes: 10 }],
+      pageCount: 1,
+      status: 'done',
+      totalScore: 0,
+      maxScore: 6,
+      needsReviewCount: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('questionResults', {
+      id: 'qr-svg-12',
+      submissionId: 'sub-svg-1',
+      paperQuestionId: 'pq-svg-12',
+      orderIndex: 0,
+      questionNo: '12',
+      page: 1,
+      pages: [1],
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 6,
+      status: 'ok',
+      studentAnswerLatex: '$30$',
+      updatedAt: at,
+    });
+
+    const zipRes = await request('GET', '/batches/batch-svg/export-mistakes.zip');
+    expect(zipRes.statusCode).toBe(200);
+    const entries = readStoredZipEntries(zipRes.rawPayload);
+    const names = Object.keys(entries);
+
+    const figFiles = names.filter((n) => n.startsWith('figures/'));
+    expect(figFiles).toHaveLength(1);
+    expect(figFiles[0]).toMatch(/^figures\/q_12_[0-9a-f]{8}\.svg$/);
+
+    const svgFileContent = entries[figFiles[0]].toString('utf8');
+    expect(svgFileContent).toContain('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80">');
+    expect(svgFileContent).toContain('<rect x="10" y="10" width="100" height="60" fill="none" stroke="#1D4ED8"></rect>');
+    expect(svgFileContent).not.toContain('<script');
+    expect(svgFileContent).not.toContain('alert(1)');
+    expect(svgFileContent).not.toContain('onload');
+    expect(svgFileContent).not.toContain('onclick');
+
+    const htmlKey = names.find((n) => n.endsWith('.html'))!;
+    const mdKey = names.find((n) => n.endsWith('.md'))!;
+    const html = entries[htmlKey].toString('utf8');
+    const md = entries[mdKey].toString('utf8');
+
+    expect(html).toContain('<figure class="q-figure q-figure-svg"><svg ');
+    expect(html).toContain('<figcaption class="q-figure-caption">示意图 12</figcaption>');
+    expect(html).not.toContain('data:image/png;base64,');
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('alert(1)');
+    expect(html).not.toContain('onload');
+    expect(md).toContain(`![第 12 题配图](${figFiles[0]})`);
+  });
+
+  it('缺失、损坏或超限原图优雅回退：有 SVG 时回退净化后 SVG，无 SVG 时生成无图巩固卷且不抛 500', async () => {
+    const { db, at, request, storage } = fx;
+
+    // 损坏非图片字节
+    storage.set('papers/p-fb/corrupt.png', Buffer.from('this-is-plain-text-not-image'));
+    // 超过 5MB 上限的伪 PNG
+    const oversizedPng = Buffer.alloc(5_000_001);
+    oversizedPng[0] = 0x89;
+    oversizedPng[1] = 0x50;
+    oversizedPng[2] = 0x4e;
+    oversizedPng[3] = 0x47;
+    storage.set('papers/p-fb/oversized.png', oversizedPng);
+
+    await db.put('papers', {
+      id: 'p-fb',
+      ownerId: 'teacher-a',
+      title: '配图容错回退测试卷',
+      subject: '数学',
+      sourceFiles: [{ key: 'p/fb.pdf', mime: 'application/pdf', name: 'fb.pdf', bytes: 10 }],
+      status: 'done',
+      pageCount: 1,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    // 第 1 题：缺失 key + 有效 SVG（含恶意属性） -> 回退净化后 SVG
+    await db.put('paperQuestions', {
+      id: 'pq-fb-1',
+      paperId: 'p-fb',
+      ownerId: 'teacher-a',
+      orderIndex: 0,
+      no: '1',
+      kind: 'written',
+      maxScore: 5,
+      stemLatex: '第 1 题缺失原图回退 SVG',
+      figureImageKey: 'papers/p-fb/nonexistent.png',
+      figureSvg: '<svg viewBox="0 0 40 40" onload="x()"><circle cx="20" cy="20" r="10"/></svg>',
+      figureMode: 'image',
+      createdAt: at,
+      updatedAt: at,
+    });
+    // 第 2 题：损坏字节 + 有效 SVG -> 回退净化后 SVG
+    await db.put('paperQuestions', {
+      id: 'pq-fb-2',
+      paperId: 'p-fb',
+      ownerId: 'teacher-a',
+      orderIndex: 1,
+      no: '2',
+      kind: 'written',
+      maxScore: 5,
+      stemLatex: '第 2 题损坏原图回退 SVG',
+      figureImageKey: 'papers/p-fb/corrupt.png',
+      figureSvg: '<svg viewBox="0 0 50 50"><line x1="0" y1="0" x2="50" y2="50"/></svg>',
+      figureMode: 'auto',
+      createdAt: at,
+      updatedAt: at,
+    });
+    // 第 3 题：缺失 key + 无 SVG -> 无图正常渲染
+    await db.put('paperQuestions', {
+      id: 'pq-fb-3',
+      paperId: 'p-fb',
+      ownerId: 'teacher-a',
+      orderIndex: 2,
+      no: '3',
+      kind: 'written',
+      maxScore: 5,
+      stemLatex: '第 3 题无图优雅降级',
+      figureImageKey: 'papers/p-fb/missing-no-svg.png',
+      figureSvg: null,
+      figureMode: 'auto',
+      createdAt: at,
+      updatedAt: at,
+    });
+    // 第 4 题：超 5MB 文件 + 无 SVG -> 拒绝并优雅降级无图
+    await db.put('paperQuestions', {
+      id: 'pq-fb-4',
+      paperId: 'p-fb',
+      ownerId: 'teacher-a',
+      orderIndex: 3,
+      no: '4',
+      kind: 'written',
+      maxScore: 5,
+      stemLatex: '第 4 题超限原图优雅降级',
+      figureImageKey: 'papers/p-fb/oversized.png',
+      figureSvg: null,
+      figureMode: 'image',
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    await db.put('batches', {
+      id: 'batch-fb',
+      ownerId: 'teacher-a',
+      title: '配图容错批次',
+      paperId: 'p-fb',
+      createdAt: at,
+    });
+    await db.put('submissions', {
+      id: 'sub-fb-1',
+      batchId: 'batch-fb',
+      label: '孙七',
+      sourceFiles: [{ key: 's/fb1.pdf', mime: 'application/pdf', name: 'fb1.pdf', bytes: 10 }],
+      pageCount: 1,
+      status: 'done',
+      totalScore: 0,
+      maxScore: 20,
+      needsReviewCount: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    for (const [idx, no, pqId] of [
+      [0, '1', 'pq-fb-1'],
+      [1, '2', 'pq-fb-2'],
+      [2, '3', 'pq-fb-3'],
+      [3, '4', 'pq-fb-4'],
+    ] as const) {
+      await db.put('questionResults', {
+        id: `qr-fb-${no}`,
+        submissionId: 'sub-fb-1',
+        paperQuestionId: pqId,
+        orderIndex: idx,
+        questionNo: no,
+        page: 1,
+        pages: [1],
+        verdict: 'wrong',
+        score: 0,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+    }
+
+    const zipRes = await request('GET', '/batches/batch-fb/export-mistakes.zip');
+    expect(zipRes.statusCode).toBe(200);
+    const entries = readStoredZipEntries(zipRes.rawPayload);
+    const names = Object.keys(entries);
+
+    // 仅第 1、2 题回退生成了 2 份 SVG 文件，第 3、4 题无配图文件
+    const figFiles = names.filter((n) => n.startsWith('figures/')).sort();
+    expect(figFiles).toHaveLength(2);
+    expect(figFiles[0]).toMatch(/^figures\/q_1_[0-9a-f]{8}\.svg$/);
+    expect(figFiles[1]).toMatch(/^figures\/q_2_[0-9a-f]{8}\.svg$/);
+
+    const htmlKey = names.find((n) => n.endsWith('.html'))!;
+    const mdKey = names.find((n) => n.endsWith('.md'))!;
+    const html = entries[htmlKey].toString('utf8');
+    const md = entries[mdKey].toString('utf8');
+
+    // 第 1、2 题均回退为净化后 SVG；第 3、4 题正常输出题干且不包含配图标签
+    expect(html.match(/<figure class="q-figure q-figure-svg">/g)).toHaveLength(2);
+    expect(html).not.toContain('data:image/');
+    expect(html).not.toContain('onload=');
+    expect(html).toContain('第 3 题无图优雅降级');
+    expect(html).toContain('第 4 题超限原图优雅降级');
+    expect(md).toContain(`![第 1 题配图](${figFiles[0]})`);
+    expect(md).toContain(`![第 2 题配图](${figFiles[1]})`);
+    expect(md).not.toContain('![第 3 题配图]');
+    expect(md).not.toContain('![第 4 题配图]');
+  });
 });

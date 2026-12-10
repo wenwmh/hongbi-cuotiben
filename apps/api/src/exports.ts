@@ -1,10 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isUnlocatedMissedResult } from '@hongbi/pi-grader';
-import { csv, naturalQuestionCompare, PDF_BYTES, zip } from '@hongbi/grading-core';
+import { csv, naturalQuestionCompare, PDF_BYTES, sanitizeSvg, zip } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
 import { byOrder } from '@hongbi/worker';
 import { normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, DraftStandardQuestion, ErrorTag, PaperQuestion, QuestionResult, Submission } from '@hongbi/schema';
+import type {
+  Batch,
+  DraftStandardQuestion,
+  ErrorTag,
+  Mistake,
+  PaperQuestion,
+  QuestionResult,
+  Submission,
+} from '@hongbi/schema';
 import { exists, requireState } from './context.js';
 
 export type ExportPdfMode = 'compact' | 'detailed';
@@ -307,12 +315,72 @@ export async function exportBatch(
   return zip(entries);
 }
 
+const MAX_FIGURE_BYTES = 5_000_000;
+
+type RasterFigureMime = 'image/png' | 'image/jpeg' | 'image/webp';
+
+const RASTER_FIGURE_EXT: Record<RasterFigureMime, 'png' | 'jpg' | 'webp'> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+
+interface ResolvedRasterFigure {
+  mime: RasterFigureMime;
+  ext: 'png' | 'jpg' | 'webp';
+  buffer: Buffer;
+  base64: string;
+  sha8: string;
+}
+
+type MistakeWorksheetFigure =
+  | {
+      kind: 'image';
+      mime: RasterFigureMime;
+      base64: string;
+      caption: string;
+      mdPath: string;
+    }
+  | {
+      kind: 'svg';
+      svg: string;
+      caption: string;
+      mdPath: string;
+    };
+
+function detectRasterFigureMime(buf: Buffer | undefined | null): RasterFigureMime | null {
+  if (!Buffer.isBuffer(buf) || buf.length === 0 || buf.length > MAX_FIGURE_BYTES) return null;
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function sanitizeFigureNoSegment(raw: string): string {
+  const cleaned = toWellFormedString(raw)
+    .replace(/[^A-Za-z0-9\u4e00-\u9fa5_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) return 'fig';
+  return truncateCodePoints(cleaned, 24);
+}
+
 interface MistakeWorksheetItem {
   result: QuestionResult;
   stemLatex: string;
   answerLatex: string;
   analysisLatex: string;
   rubricSummary: string[];
+  figure: MistakeWorksheetFigure | null;
 }
 
 function buildStudentMistakeHtml(
@@ -335,9 +403,22 @@ function buildStudentMistakeHtml(
       const tagHtml = r.errorTag
         ? `<span class="badge badge-tag">${escapeHtml(ERROR_TAG_LABEL[r.errorTag])}</span>`
         : '';
-      const stemBlock = item.stemLatex
-        ? `<div class="section"><div class="section-label">原题题干</div><div class="math-block">${escapeHtml(item.stemLatex)}</div></div>`
-        : `<div class="section"><div class="section-label">原题题干</div><div class="muted">（未关联结构化题干，请对照原卷第 ${r.page} 页）</div></div>`;
+      const figureHtml = item.figure
+        ? (() => {
+            const captionHtml = item.figure.caption
+              ? `<figcaption class="q-figure-caption">${escapeHtml(item.figure.caption)}</figcaption>`
+              : '';
+            if (item.figure.kind === 'image') {
+              return `<figure class="q-figure"><img src="data:${item.figure.mime};base64,${item.figure.base64}" alt="第 ${escapeHtml(r.questionNo)} 题配图" />${captionHtml}</figure>`;
+            }
+            return `<figure class="q-figure q-figure-svg">${item.figure.svg}${captionHtml}</figure>`;
+          })()
+        : '';
+
+      const stemContent = item.stemLatex
+        ? `<div class="math-block">${escapeHtml(item.stemLatex)}</div>`
+        : `<div class="muted">（未关联结构化题干，请对照原卷第 ${r.page} 页）</div>`;
+      const stemBlock = `<div class="section"><div class="section-label">原题题干</div>${stemContent}${figureHtml}</div>`;
 
       const stepsHtml =
         r.studentSteps.length > 0
@@ -515,6 +596,37 @@ function buildStudentMistakeHtml(
     white-space: pre-wrap;
     word-break: break-word;
   }
+  .q-figure {
+    margin: 10px 0 0;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: #FFFFFF;
+    text-align: center;
+    break-inside: avoid;
+  }
+  .q-figure img {
+    display: block;
+    max-width: 100%;
+    max-height: 260px;
+    width: auto;
+    height: auto;
+    margin: 0 auto;
+    object-fit: contain;
+  }
+  .q-figure-svg svg {
+    display: block;
+    max-width: 100%;
+    max-height: 260px;
+    width: auto;
+    height: auto;
+    margin: 0 auto;
+  }
+  .q-figure-caption {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--ink-3);
+  }
   .wrong-box {
     background: var(--wrong-tint);
     border-left: 3px solid var(--wrong);
@@ -648,6 +760,13 @@ function buildStudentMistakeMarkdown(
       '',
     );
     lines.push('**原题题干：**', item.stemLatex || `（请对照原卷第 ${r.page} 页）`, '');
+    if (item.figure) {
+      lines.push(`![第 ${r.questionNo} 题配图](${item.figure.mdPath})`);
+      if (item.figure.caption) {
+        lines.push(`*${item.figure.caption.replace(/\r?\n+/g, ' ').trim()}*`);
+      }
+      lines.push('');
+    }
     if (r.studentAnswerLatex) {
       lines.push('**原错解：**', r.studentAnswerLatex, '');
     }
@@ -691,7 +810,7 @@ function buildStudentMistakeMarkdown(
 }
 
 export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch): Promise<Buffer> {
-  const { db } = workflow.deps;
+  const { db, storage } = workflow.deps;
   const doneSubs = (await db.list('submissions', { batchId: b.id, status: 'done' })).sort(
     (x, y) => x.createdAt.localeCompare(y.createdAt) || x.label.localeCompare(y.label) || x.id.localeCompare(y.id),
   );
@@ -704,6 +823,120 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
   const dqByNo = new Map<string, DraftStandardQuestion>(
     (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
   );
+
+  const ownerMistakes = await db.list('mistakes', { ownerId: b.ownerId });
+  const mistakeByResultId = new Map<string, Mistake>();
+  for (const m of ownerMistakes) {
+    if (m.questionResultId && !mistakeByResultId.has(m.questionResultId)) {
+      mistakeByResultId.set(m.questionResultId, m);
+    }
+  }
+
+  const rasterCache = new Map<string, Promise<ResolvedRasterFigure | null>>();
+  const loadRasterFigure = (key: string): Promise<ResolvedRasterFigure | null> => {
+    const cached = rasterCache.get(key);
+    if (cached) return cached;
+    const pending = (async (): Promise<ResolvedRasterFigure | null> => {
+      try {
+        const buf = await storage.get(key, MAX_FIGURE_BYTES);
+        const mime = detectRasterFigureMime(buf);
+        if (!mime) return null;
+        return {
+          mime,
+          ext: RASTER_FIGURE_EXT[mime],
+          buffer: buf,
+          base64: buf.toString('base64'),
+          sha8: createHash('sha256').update(buf).digest('hex').slice(0, 8),
+        };
+      } catch {
+        return null;
+      }
+    })();
+    rasterCache.set(key, pending);
+    return pending;
+  };
+
+  const figureEntries: Record<string, Buffer> = {};
+  const figurePathByDedupKey = new Map<string, string>();
+  let figureBytes = 0;
+  let uniqueImageCount = 0;
+  let uniqueSvgCount = 0;
+  let figureInstanceCount = 0;
+
+  const registerFigureAsset = (
+    dedupKey: string,
+    questionNo: string,
+    sha8: string,
+    ext: 'png' | 'jpg' | 'webp' | 'svg',
+    buf: Buffer,
+  ): string => {
+    const existing = figurePathByDedupKey.get(dedupKey);
+    if (existing) return existing;
+    figureBytes += buf.length;
+    requireState(figureBytes < 128_000_000, '错题巩固卷批量导出超出大小限制，请分批下载');
+    const safeNo = sanitizeFigureNoSegment(normalizeQuestionNo(questionNo) || questionNo);
+    const relPath = allocateZipKey(figureEntries, `figures/q_${safeNo}_${sha8}`, `.${ext}`);
+    figureEntries[relPath] = buf;
+    figurePathByDedupKey.set(dedupKey, relPath);
+    if (ext === 'svg') {
+      uniqueSvgCount += 1;
+    } else {
+      uniqueImageCount += 1;
+    }
+    return relPath;
+  };
+
+  const resolveItemFigure = async (
+    r: QuestionResult,
+    pq: PaperQuestion | null,
+    linkedMistake: Mistake | null,
+  ): Promise<MistakeWorksheetFigure | null> => {
+    const figureImageKey = pq?.figureImageKey?.trim() || linkedMistake?.figureImageKey?.trim() || null;
+    const rawSvg = pq?.figureSvg?.trim() || linkedMistake?.figureSvg?.trim() || '';
+    const sanitizedSvg = rawSvg ? sanitizeSvg(rawSvg) : null;
+    const figureMode = pq?.figureMode ?? linkedMistake?.figureMode ?? 'auto';
+    const figureCaption = pq?.figureCaption?.trim() || '';
+
+    const toSvgFigure = (): MistakeWorksheetFigure | null => {
+      if (!sanitizedSvg) return null;
+      const svgHash = createHash('sha256').update(sanitizedSvg, 'utf8').digest('hex');
+      const mdPath = registerFigureAsset(
+        `svg:${svgHash}`,
+        r.questionNo,
+        svgHash.slice(0, 8),
+        'svg',
+        Buffer.from(sanitizedSvg, 'utf8'),
+      );
+      figureInstanceCount += 1;
+      return { kind: 'svg', svg: sanitizedSvg, caption: figureCaption, mdPath };
+    };
+
+    const toImageFigure = async (): Promise<MistakeWorksheetFigure | null> => {
+      if (!figureImageKey) return null;
+      const raster = await loadRasterFigure(figureImageKey);
+      if (!raster) return null;
+      const mdPath = registerFigureAsset(
+        `image:${figureImageKey}`,
+        r.questionNo,
+        raster.sha8,
+        raster.ext,
+        raster.buffer,
+      );
+      figureInstanceCount += 1;
+      return {
+        kind: 'image',
+        mime: raster.mime,
+        base64: raster.base64,
+        caption: figureCaption,
+        mdPath,
+      };
+    };
+
+    if (figureMode === 'svg') {
+      return toSvgFigure() ?? (await toImageFigure());
+    }
+    return (await toImageFigure()) ?? toSvgFigure();
+  };
 
   const studentBundles: Array<{ sub: Submission; items: MistakeWorksheetItem[] }> = [];
   const questionLossTracker = new Map<
@@ -732,6 +965,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
         }
 
         const pq = (r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined) ?? pqByNo.get(norm) ?? null;
+        const linkedMistake = mistakeByResultId.get(r.id) ?? null;
         const dq = pq ? null : (dqByNo.get(norm) ?? null);
         const stemLatex =
           pq?.stemLatex?.trim() || r.wrongExcerptLatex?.trim() || dq?.stemLatex?.trim() || '';
@@ -743,6 +977,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
             ? `${rb.step}（${formatNumberCompact(rb.points)} 分：${rb.rule.trim()}）`
             : `${rb.step}（${formatNumberCompact(rb.points)} 分）`,
         );
+        const figure = await resolveItemFigure(r, pq, linkedMistake);
 
         lostItems.push({
           result: r,
@@ -750,6 +985,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           answerLatex,
           analysisLatex,
           rubricSummary,
+          figure,
         });
       }
 
@@ -775,12 +1011,19 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     .slice(0, 5);
 
   const totalLostInstances = studentBundles.reduce((sum, bundle) => sum + bundle.items.length, 0);
+  const uniqueFigureCount = Object.keys(figureEntries).length;
+  const figureSummaryLine =
+    uniqueFigureCount > 0
+      ? `配套题目配图：导出共包含 ${figureInstanceCount} 处高清原图/矢量配图（去重保存 ${uniqueFigureCount} 份至 figures/ 目录：高清原图 ${uniqueImageCount} 份、矢量 SVG ${uniqueSvgCount} 份）`
+      : '配套题目配图：本次导出错题共包含 0 处配图';
+
   const summaryLines = [
     `${b.title} · 全班个人错题巩固卷汇总说明`,
     '================================================',
     `导出日期：${generatedDate}`,
     `已完成批改人数：${doneSubs.length} 人`,
     `生成错题卷人数：${studentBundles.length} 人（共收录 ${totalLostInstances} 道次失分错题）`,
+    figureSummaryLine,
     '',
     '全班最高频失分 Top 5 题：',
     ...(top5.length > 0
@@ -793,8 +1036,11 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
       : ['  暂无失分题目']),
     '',
     '文件使用说明：',
-    '- *_错题巩固卷.html：自包含排版文件，双击即可用浏览器打开，点击右上角「打印 / 另存为 A4 PDF」直接下发学生。',
-    '- *_错题巩固卷.md：纯文本 Markdown 版本，便于导入笔记或二次编辑整理。',
+    '- *_错题巩固卷.html：自包含离线排版文件（高清原图与矢量配图均已内嵌，零外部依赖），可直接单文件转发微信或双击用浏览器打开，点击右上角「打印 / 另存为 A4 PDF」下发学生。',
+    '- *_错题巩固卷.md：Markdown 版本，配套原图保存在 figures/ 目录，便于导入笔记或二次编辑整理。',
+    ...(uniqueFigureCount > 0
+      ? [`- figures/：全班共享的去重配图目录（共 ${uniqueFigureCount} 份高清原图/矢量配图），供 Markdown 版本引用。`]
+      : []),
     '',
   ];
 
@@ -802,6 +1048,11 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     '00_全班错题汇总说明.txt': Buffer.from(summaryLines.join('\r\n'), 'utf8'),
   };
   let totalBytes = entries['00_全班错题汇总说明.txt'].length;
+  for (const [figPath, figBuf] of Object.entries(figureEntries)) {
+    totalBytes += figBuf.length;
+    requireState(totalBytes < 128_000_000, '错题巩固卷批量导出超出大小限制，请分批下载');
+    entries[figPath] = figBuf;
+  }
   const padWidth = Math.max(2, String(studentBundles.length).length);
 
   for (let i = 0; i < studentBundles.length; i++) {
