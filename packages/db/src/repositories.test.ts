@@ -240,6 +240,18 @@ async function contract(db: Repositories) {
     });
     expect((await db.nearest('paperQuestions', { ownerId: owner }, v(0, 1), 1))[0].id).toBe(other.id);
     expect((await db.keyword('paperQuestions', { ownerId: owner }, 'ALGEBRA geometry', 1))[0].id).toBe(q.id);
+    const scoredNear = await db.nearestScored('paperQuestions', { ownerId: owner }, v(0, 1), 2);
+    expect(scoredNear[0].row.id).toBe(other.id);
+    expect(scoredNear[0].similarity).toBeCloseTo(1, 5);
+    expect(scoredNear[1].row.id).toBe(q.id);
+    expect(scoredNear[1].similarity).toBeCloseTo(0, 5);
+    const scoredKw = await db.keywordScored('paperQuestions', { ownerId: owner }, 'ALGEBRA geometry', 2);
+    expect(scoredKw[0].row.id).toBe(q.id);
+    expect(scoredKw[0].score).toBeGreaterThan(0.5);
+    expect(scoredKw[0].score).toBeLessThanOrEqual(1);
+    if (scoredKw.length > 1) {
+      expect(scoredKw[0].score).toBeGreaterThan(scoredKw[1].score);
+    }
     await expect(
       db.transaction(async (tx) => {
         await tx.remove('paperQuestions', q.id);
@@ -480,6 +492,68 @@ it('PgRepositories.mistakeSourcesByResultIds executes a single batch JOIN query 
     page: 2,
   });
   expect(result.get('qr-2')?.page).toBeNull();
+});
+it('PgRepositories.keywordScored and nearestScored emit normalized score and cosine similarity SQL', async () => {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const at = new Date().toISOString();
+  const fakePool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      return {
+        rows: [
+          {
+            id: 'm-1',
+            owner_id: 'teacher-1',
+            question_result_id: null,
+            paper_question_id: null,
+            title: '坐标系求距离',
+            stem_latex: '在平面直角坐标系中求两点距离',
+            student_wrong_latex: '',
+            analysis_latex: '',
+            figure_svg: null,
+            figure_image_key: null,
+            figure_mode: 'auto',
+            topic_ids: [],
+            favorite: false,
+            mastered: false,
+            corrections: [],
+            similar_items: [],
+            normalized_text: '在平面直角坐标系中求两点距离',
+            embedding: null,
+            embedding_space: '',
+            created_at: at,
+            updated_at: at,
+            _score: 0.91,
+            _sim: 0.78,
+          },
+        ],
+      };
+    },
+    end: async () => {},
+  } as unknown as pg.Pool;
+
+  const pgDb = new PgRepositories(fakePool);
+  const kwRes = await pgDb.keywordScored('mistakes', { ownerId: 'teacher-1' }, '坐标系', 5);
+  expect(queries).toHaveLength(1);
+  expect(queries[0].sql).toContain('AS _score');
+  expect(queries[0].sql).toContain('similarity(');
+  expect(kwRes).toHaveLength(1);
+  expect(kwRes[0].row.id).toBe('m-1');
+  expect(kwRes[0].score).toBeCloseTo(0.91, 4);
+
+  const vec = [1, ...(Array(1535).fill(0) as number[])];
+  const nearRes = await pgDb.nearestScored(
+    'mistakes',
+    { ownerId: 'teacher-1', embeddingSpace: 'local-sha256-1536' },
+    vec,
+    5,
+  );
+  expect(queries).toHaveLength(2);
+  expect(queries[1].sql).toContain('(1 - (embedding <=>');
+  expect(queries[1].sql).toContain('AS _sim');
+  expect(nearRes).toHaveLength(1);
+  expect(nearRes[0].row.id).toBe('m-1');
+  expect(nearRes[0].similarity).toBeCloseTo(0.78, 4);
 });
 it.skipIf(!process.env.TEST_DATABASE_URL)(
   'PG16 + pgvector: clean migration, HNSW and repository parity',

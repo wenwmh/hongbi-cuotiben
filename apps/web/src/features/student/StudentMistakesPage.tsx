@@ -4,12 +4,14 @@ import {
   ArrowLeft,
   BookMarked,
   Camera,
+  CheckCheck,
   CheckCircle2,
   ChevronRight,
   Clock,
   ImagePlus,
   Search,
   Send,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react';
@@ -17,34 +19,40 @@ import type { StudentMistakeView } from '@hongbi/schema';
 import { studentApi } from '@/lib/studentApi';
 import { fileToBase64 } from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
+import {
+  getReviewReminder,
+  matchTierBadgeClass,
+  MISTAKE_IMAGE_MAX_BYTES,
+  mistakesApi,
+  resolveCorrectionImageMime,
+  reviewVerdictMeta,
+  splitHighlightSegments,
+  type CorrectionImageMime,
+} from '@/lib/mistakesApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Badge, Button, Card, EmptyState, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
-import { MathText } from '@/components/MathText';
+import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { SvgFigure } from '@/components/SvgFigure';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
 
 type MistakeFilter = 'all' | 'uncorrected' | 'corrected' | 'favorite';
-type CorrectionImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
 
-const CORRECTION_MAX_BYTES = 8 * 1024 * 1024;
-const CORRECTION_EXT_MIME: Record<string, CorrectionImageMime> = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-};
-
-function resolveCorrectionMime(file: File): CorrectionImageMime | null {
-  const raw = (file.type || '').trim().toLowerCase();
-  if (raw === 'image/jpeg' || raw === 'image/png' || raw === 'image/webp') {
-    return raw;
-  }
-  if (!raw || raw === 'application/octet-stream') {
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    return CORRECTION_EXT_MIME[ext] ?? null;
-  }
-  return null;
+function renderHighlighted(text: string, terms?: readonly string[]) {
+  const segments = splitHighlightSegments(text, terms);
+  if (segments.length === 1 && !segments[0].hit) return text;
+  return segments.map((seg, i) =>
+    seg.hit ? (
+      <mark
+        key={i}
+        className="rounded-[2px] bg-[#DBEAFE] px-0.5 text-[var(--ink-primary)]"
+      >
+        {seg.text}
+      </mark>
+    ) : (
+      <span key={i}>{seg.text}</span>
+    ),
+  );
 }
 
 const FILTER_OPTIONS: Array<{ value: MistakeFilter; label: string }> = [
@@ -63,6 +71,21 @@ export function StudentMistakesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [pinnedDetail, setPinnedDetail] = useState<StudentMistakeView | null>(null);
+  const [imageSearchState, setImageSearchState] = useState<{
+    extractedQuery: string;
+    extractedSummary: string;
+    items: StudentMistakeView[];
+  } | null>(null);
+  const imageSearchInputRef = useRef<HTMLInputElement>(null);
+  const listTopRef = useRef<HTMLDivElement>(null);
+
+  const resetFocus = () => {
+    setSelectedId(null);
+    setPinnedDetail(null);
+    if (listTopRef.current) {
+      listTopRef.current.scrollTop = 0;
+    }
+  };
 
   const queryParams = useMemo(() => {
     return {
@@ -78,7 +101,34 @@ export function StudentMistakesPage() {
     queryFn: () => studentApi.listMyMistakes(queryParams),
   });
 
-  const mistakes = mistakesQuery.data ?? [];
+  const imageSearchMutation = useMutation({
+    mutationFn: async (file: File) => {
+      const mime = resolveCorrectionImageMime(file);
+      if (!mime) {
+        throw new Error('拍照搜题仅支持 JPEG、PNG 或 WebP 图片');
+      }
+      if (file.size === 0 || file.size > MISTAKE_IMAGE_MAX_BYTES) {
+        throw new Error('照片不能为空且不能超过 8 MB');
+      }
+      const imageData = await fileToBase64(file);
+      return mistakesApi.searchStudentMistakesByImage({ imageData, imageMime: mime, limit: 20 });
+    },
+    onSuccess: (res) => {
+      setImageSearchState(res);
+      resetFocus();
+      push(
+        res.items.length > 0
+          ? `已识别题目，找到 ${res.items.length} 道同类错题`
+          : '已识别题目，暂未在错题本中找到高度匹配的同类题',
+        res.items.length > 0 ? 'success' : 'info',
+      );
+    },
+    onError: (err) => {
+      push((err as Error).message || '拍照找同类错题失败，请重试', 'error');
+    },
+  });
+
+  const mistakes = imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
 
   const activeMistake = useMemo(() => {
     if (selectedId) {
@@ -106,8 +156,16 @@ export function StudentMistakesPage() {
       studentApi.patchMyMistake(id, patch),
     onSuccess: (updated) => {
       setPinnedDetail((cur) => (cur?.id === updated.id || selectedId === updated.id ? updated : cur));
+      setImageSearchState((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m)),
+            }
+          : prev,
+      );
       queryClient.setQueryData<StudentMistakeView[]>(['student', 'mistakes', queryParams], (prev) =>
-        prev ? prev.map((m) => (m.id === updated.id ? updated : m)) : prev,
+        prev ? prev.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m)) : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
     },
@@ -135,36 +193,99 @@ export function StudentMistakesPage() {
 
       {/* 手机/平板进入全屏详情时隐藏顶部搜索筛选栏，桌面端常驻 */}
       <div className={cn('space-y-2.5', mobileDetailOpen && 'hidden lg:block')}>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
-          <Input
-            aria-label="搜索错题"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="搜索题干、错题标题或关键词…"
-            className="h-10 rounded-[4px] pl-9 pr-9"
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+            <Input
+              aria-label="搜索错题"
+              value={searchInput}
+              onChange={(e) => {
+                setSearchInput(e.target.value);
+                setImageSearchState(null);
+                resetFocus();
+              }}
+              placeholder="搜索题干、错题标题或关键词…"
+              className="h-10 rounded-[4px] pl-9 pr-9"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => {
+                  setSearchInput('');
+                  setImageSearchState(null);
+                  resetFocus();
+                }}
+                className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <input
+            ref={imageSearchInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            capture="environment"
+            aria-label="拍照找同类错题文件选择"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) imageSearchMutation.mutate(file);
+              e.target.value = '';
+            }}
           />
-          {searchInput && (
+          <Button
+            type="button"
+            variant="secondary"
+            aria-label="拍照找同类错题"
+            title="拍下题目照片，在错题本中找同类错题"
+            loading={imageSearchMutation.isPending}
+            disabled={imageSearchMutation.isPending}
+            onClick={() => imageSearchInputRef.current?.click()}
+            className="h-10 shrink-0 rounded-[4px] px-3"
+          >
+            <Camera className="h-4 w-4 text-[var(--brand)]" />
+            <span className="text-xs font-medium">拍照搜题</span>
+          </Button>
+        </div>
+
+        {imageSearchState && (
+          <div className="flex items-start justify-between gap-2 rounded-[6px] border border-[var(--brand)]/25 bg-[var(--brand-tint)]/65 px-3 py-2 text-xs">
+            <div className="min-w-0 flex-1 text-[var(--ink-primary)]">
+              <span className="font-semibold text-[var(--brand)]">拍照识别：</span>
+              <span>「{imageSearchState.extractedSummary}」</span>
+              <span className="ml-1 font-mono-data text-[var(--ink-secondary)]">
+                · 命中 {imageSearchState.items.length} 道同类错题
+              </span>
+            </div>
             <button
               type="button"
-              aria-label="清空搜索"
-              onClick={() => setSearchInput('')}
-              className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+              aria-label="清除拍照找同类错题结果"
+              onClick={() => {
+                setImageSearchState(null);
+                resetFocus();
+              }}
+              className="shrink-0 rounded-[4px] p-0.5 text-[var(--ink-muted)] hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="错题筛选">
           {FILTER_OPTIONS.map((opt) => {
-            const active = filter === opt.value;
+            const active = filter === opt.value && !imageSearchState;
             return (
               <button
                 key={opt.value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setFilter(opt.value)}
+                onClick={() => {
+                  setFilter(opt.value);
+                  setImageSearchState(null);
+                  resetFocus();
+                }}
                 className={cn(
                   'inline-flex h-9 items-center rounded-full border px-3.5 text-xs font-medium transition-colors cursor-pointer',
                   active
@@ -179,12 +300,12 @@ export function StudentMistakesPage() {
         </div>
       </div>
 
-      {mistakesQuery.isLoading ? (
+      {mistakesQuery.isLoading || imageSearchMutation.isPending ? (
         <div className="flex items-center justify-center py-16 text-sm text-[var(--ink-secondary)]">
           <Spinner className="mr-2" />
-          正在加载错题本…
+          {imageSearchMutation.isPending ? '正在识别题目并检索同类错题…' : '正在加载错题本…'}
         </div>
-      ) : mistakesQuery.isError ? (
+      ) : mistakesQuery.isError && !imageSearchState ? (
         <Card className="p-6 text-center">
           <p className="text-sm text-[var(--verdict-wrong)]">
             加载错题失败：{(mistakesQuery.error as Error).message}
@@ -201,19 +322,27 @@ export function StudentMistakesPage() {
       ) : mistakes.length === 0 ? (
         <EmptyState
           icon={<BookMarked className="h-9 w-9 text-[var(--ink-muted)]" />}
-          title={searchInput.trim() || filter !== 'all' ? '没有符合条件的错题' : '错题本还是空的'}
+          title={
+            imageSearchState || searchInput.trim() || filter !== 'all'
+              ? '没有符合条件的错题'
+              : '错题本还是空的'
+          }
           description={
-            searchInput.trim() || filter !== 'all'
-              ? '试试切换其他筛选胶囊或清空搜索关键词。'
-              : '老师批改并发还作业后，错题与扣分题会自动收入这里，方便随时拍照订正。'
+            imageSearchState
+              ? '已识别题目，但在你的错题本中未找到高度匹配的同类题，可清除拍照结果查看全部错题。'
+              : searchInput.trim() || filter !== 'all'
+                ? '试试切换其他筛选胶囊或清空搜索关键词。'
+                : '老师批改并发还作业后，错题与扣分题会自动收入这里，方便随时拍照订正。'
           }
           action={
-            searchInput.trim() || filter !== 'all' ? (
+            imageSearchState || searchInput.trim() || filter !== 'all' ? (
               <Button
                 variant="secondary"
                 onClick={() => {
                   setFilter('all');
                   setSearchInput('');
+                  setImageSearchState(null);
+                  resetFocus();
                 }}
               >
                 查看全部错题
@@ -222,32 +351,62 @@ export function StudentMistakesPage() {
           }
         />
       ) : (
-        <div className="lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start lg:gap-4">
+        <div className="lg:grid lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start lg:gap-4">
           {/* 左侧 / 手机端错题列表 */}
-          <div className={cn('space-y-2.5', mobileDetailOpen && 'hidden lg:block')}>
+          <div
+            ref={listTopRef}
+            className={cn(
+              'space-y-2.5 rounded-[6px] bg-[var(--bg-canvas)]/70 p-2',
+              mobileDetailOpen && 'hidden lg:block',
+            )}
+          >
             {mistakes.map((m) => {
               const isSelected = activeMistake?.id === m.id;
+              const reviewReminder = getReviewReminder(m);
+              const matchedTerms = m.matchMeta?.matchedTerms;
               return (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => openMistake(m.id)}
                   className={cn(
-                    'w-full rounded-[6px] border bg-[var(--bg-surface)] p-4 text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
+                    'relative w-full overflow-hidden rounded-[6px] border p-3.5 text-left shadow-2xs transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.99] cursor-pointer',
                     isSelected
-                      ? 'border-[var(--brand)] ring-1 ring-[var(--brand)]/25'
-                      : 'border-[var(--border-default)] hover:border-[var(--border-strong)]',
+                      ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
                   )}
                 >
+                  {isSelected && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-y-0 left-0 w-[3px] bg-[var(--brand)]"
+                    />
+                  )}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {m.matchMeta && (
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono-data text-[10px] font-medium leading-none',
+                              matchTierBadgeClass(m.matchMeta.tier),
+                            )}
+                          >
+                            {m.matchMeta.label} {m.matchMeta.score}%
+                          </span>
+                        )}
                         {m.corrected ? (
                           <Badge tone="correct">已订正 {m.correctionCount} 次</Badge>
                         ) : (
                           <Badge tone="wrong">待订正</Badge>
                         )}
                         {m.mastered && <Badge tone="info">已掌握</Badge>}
+                        {reviewReminder && (
+                          <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-1.5 py-0.5 text-[10px] font-medium text-[var(--verdict-review)]">
+                            <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                            {reviewReminder.label}
+                          </span>
+                        )}
                         {m.favorite && (
                           <Star
                             className="h-3.5 w-3.5 fill-amber-500 text-amber-500"
@@ -257,7 +416,11 @@ export function StudentMistakesPage() {
                       </div>
 
                       <p className="line-clamp-2 font-display text-sm font-semibold leading-snug text-[var(--ink-primary)]">
-                        {m.title}
+                        {renderHighlighted(m.title, matchedTerms)}
+                      </p>
+
+                      <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                        {renderHighlighted(formatMathSummaryText(m.stemLatex), matchedTerms)}
                       </p>
 
                       {m.source && (
@@ -304,9 +467,22 @@ export function StudentMistakesPage() {
                 patching={patchMutation.isPending}
                 onCorrected={(updated) => {
                   setPinnedDetail(updated);
+                  setImageSearchState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          items: prev.items.map((m) =>
+                            m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
+                          ),
+                        }
+                      : prev,
+                  );
                   queryClient.setQueryData<StudentMistakeView[]>(
                     ['student', 'mistakes', queryParams],
-                    (prev) => (prev ? prev.map((m) => (m.id === updated.id ? updated : m)) : prev),
+                    (prev) =>
+                      prev
+                        ? prev.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m))
+                        : prev,
                   );
                   void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
                 }}
@@ -345,6 +521,7 @@ function MistakeDetailPanel({
   const [imageMime, setImageMime] = useState<CorrectionImageMime | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [checkingIndex, setCheckingIndex] = useState<number | null>(null);
 
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[]>([]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -369,7 +546,7 @@ function MistakeDetailPanel({
   const handleSelectImage = (file: File | undefined) => {
     if (!file) return;
     setFormError(null);
-    const mime = resolveCorrectionMime(file);
+    const mime = resolveCorrectionImageMime(file);
     if (!mime) {
       setFormError('订正照片仅支持 JPEG、PNG 或 WebP 格式');
       return;
@@ -378,7 +555,7 @@ function MistakeDetailPanel({
       setFormError('所选图片为空文件');
       return;
     }
-    if (file.size > CORRECTION_MAX_BYTES) {
+    if (file.size > MISTAKE_IMAGE_MAX_BYTES) {
       setFormError('订正照片不能超过 8 MB，请压缩后重试');
       return;
     }
@@ -430,6 +607,62 @@ function MistakeDetailPanel({
     },
   });
 
+  const submitAndCheckMutation = useMutation({
+    mutationFn: async () => {
+      const trimmedAnswer = answer.trim();
+      const trimmedNote = note.trim();
+      if (!trimmedAnswer && !imageFile) {
+        throw new Error('请填写订正答案或拍摄上传订正照片');
+      }
+      let imageData: string | undefined;
+      let mime: CorrectionImageMime | undefined;
+      if (imageFile && imageMime) {
+        imageData = await fileToBase64(imageFile);
+        mime = imageMime;
+      }
+      return mistakesApi.checkStudentMistakeCorrection(mistake.id, {
+        answer: trimmedAnswer || undefined,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+        ...(imageData && mime ? { imageData, imageMime: mime } : {}),
+        saveCorrection: true,
+      });
+    },
+    onSuccess: (res) => {
+      setAnswer('');
+      setNote('');
+      clearSelectedImage();
+      setFormError(null);
+      onCorrected(res.mistake);
+      const verdictLabel = reviewVerdictMeta(res.review.verdict).label;
+      push(`AI 检查完成：${verdictLabel}`, res.review.verdict === 'correct' ? 'success' : 'info');
+    },
+    onError: (err) => {
+      setFormError((err as Error).message || 'AI 检查订正失败，请重试');
+    },
+    onSettled: () => {
+      submitLock.release();
+    },
+  });
+
+  const recheckExistingMutation = useMutation({
+    mutationFn: (index: number) =>
+      mistakesApi.checkStudentMistakeCorrection(mistake.id, { correctionIndex: index }),
+    onMutate: (index) => {
+      setCheckingIndex(index);
+    },
+    onSuccess: (res) => {
+      onCorrected(res.mistake);
+      const verdictLabel = reviewVerdictMeta(res.review.verdict).label;
+      push(`AI 复批完成：${verdictLabel}`, res.review.verdict === 'correct' ? 'success' : 'info');
+    },
+    onError: (err) => {
+      push((err as Error).message || 'AI 复批失败，请重试', 'error');
+    },
+    onSettled: () => {
+      setCheckingIndex(null);
+    },
+  });
+
   const handleSubmitCorrection = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -440,13 +673,23 @@ function MistakeDetailPanel({
     submitLock.trigger(() => correctionMutation.mutate());
   };
 
+  const handleSubmitAndAiCheck = () => {
+    setFormError(null);
+    if (!answer.trim() && !imageFile) {
+      setFormError('请填写订正答案或拍摄上传订正照片');
+      return;
+    }
+    submitLock.trigger(() => submitAndCheckMutation.mutate());
+  };
+
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
   const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
   const reversedCorrections = useMemo(
     () => [...mistake.corrections].reverse(),
     [mistake.corrections],
   );
-  const isSubmitting = submitLock.locked || correctionMutation.isPending;
+  const isSubmitting =
+    submitLock.locked || correctionMutation.isPending || submitAndCheckMutation.isPending;
 
   return (
     <div className="space-y-4">
@@ -684,17 +927,31 @@ function MistakeDetailPanel({
 
           <FormError>{formError}</FormError>
 
-          <Button
-            type="submit"
-            variant="brand"
-            size="lg"
-            loading={isSubmitting}
-            disabled={isSubmitting}
-            className="h-10 w-full rounded-[4px] text-sm font-semibold"
-          >
-            <Send className="h-4 w-4" />
-            提交本次订正
-          </Button>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Button
+              type="submit"
+              variant="secondary"
+              size="lg"
+              loading={correctionMutation.isPending}
+              disabled={isSubmitting}
+              className="h-10 w-full rounded-[4px] text-sm font-medium"
+            >
+              <Send className="h-4 w-4" />
+              提交本次订正
+            </Button>
+            <Button
+              type="button"
+              variant="brand"
+              size="lg"
+              loading={submitAndCheckMutation.isPending}
+              disabled={isSubmitting}
+              onClick={handleSubmitAndAiCheck}
+              className="h-10 w-full rounded-[4px] text-sm font-semibold"
+            >
+              <Sparkles className="h-4 w-4" />
+              AI 检查订正
+            </Button>
+          </div>
         </form>
       </Card>
 
@@ -719,18 +976,35 @@ function MistakeDetailPanel({
               const imgUrl = corr.hasImage
                 ? studentApi.myCorrectionImageUrl(mistake.id, corr.index)
                 : null;
+              const verdictUi = corr.aiReview ? reviewVerdictMeta(corr.aiReview.verdict) : null;
               return (
                 <li key={`${corr.index}-${corr.createdAt}`} className="relative space-y-2">
                   <span
                     className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-surface)] bg-[var(--brand)]"
                     aria-hidden="true"
                   />
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
-                    <Badge tone="neutral">第 {corr.index + 1} 次订正</Badge>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3 w-3" />
-                      {formatDateTime(corr.createdAt)}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="neutral">第 {corr.index + 1} 次订正</Badge>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3" />
+                        {formatDateTime(corr.createdAt)}
+                      </span>
+                    </div>
+                    {!corr.aiReview && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="h-7 rounded-[4px] px-2.5 text-[11px]"
+                        loading={checkingIndex === corr.index}
+                        disabled={checkingIndex !== null}
+                        onClick={() => recheckExistingMutation.mutate(corr.index)}
+                      >
+                        <Sparkles className="h-3 w-3 text-[var(--brand)]" />
+                        AI 复批
+                      </Button>
+                    )}
                   </div>
 
                   {corr.answer && (
@@ -765,6 +1039,68 @@ function MistakeDetailPanel({
                         className="max-h-48 w-auto max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
                       />
                     </button>
+                  )}
+
+                  {corr.aiReview && verdictUi && (
+                    <div className={cn('rounded-[6px] border p-3 text-xs space-y-2', verdictUi.cardClass)}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 text-[11px] font-semibold',
+                              verdictUi.badgeClass,
+                            )}
+                          >
+                            {verdictUi.label}
+                          </span>
+                          <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                            AI 复批 · {formatDateTime(corr.aiReview.checkedAt)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {corr.aiReview.suggestMastered && !mistake.mastered && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="brand"
+                              disabled={patching}
+                              className="h-7 rounded-[4px] px-2.5 text-[11px]"
+                              onClick={onToggleMastered}
+                            >
+                              <CheckCheck className="h-3 w-3" />
+                              一键标为已掌握
+                            </Button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={checkingIndex !== null}
+                            onClick={() => recheckExistingMutation.mutate(corr.index)}
+                            className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+                          >
+                            {checkingIndex === corr.index ? '复批中…' : '重新复批'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="leading-relaxed text-[var(--ink-primary)]">
+                        <MathText text={corr.aiReview.summary} />
+                      </div>
+
+                      {corr.aiReview.missingPoints.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                            待完善要点：
+                          </p>
+                          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--ink-secondary)]">
+                            {corr.aiReview.missingPoints.map((pt, ptIdx) => (
+                              <li key={ptIdx}>
+                                <MathText text={pt} />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </li>
               );

@@ -172,24 +172,26 @@ export class MemoryRepositories implements Repositories {
     );
   }
   async nearest<K extends SearchTable>(k: K, f: SearchFilter, v: number[], limit: number) {
+    return (await this.nearestScored(k, f, v, limit)).map((x) => x.row);
+  }
+  async nearestScored<K extends SearchTable>(
+    k: K,
+    f: SearchFilter,
+    v: number[],
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; similarity: number }>> {
     embedding.parse(v);
     const norm = Math.hypot(...v);
     return (await this.candidates(k, f))
-      .flatMap((row) =>
-        row.embedding && (!f.embeddingSpace || row.embeddingSpace === f.embeddingSpace)
-          ? [
-              {
-                row,
-                rank:
-                  row.embedding.reduce((sum, x, i) => sum + x * v[i], 0) /
-                  (norm * Math.hypot(...row.embedding)),
-              },
-            ]
-          : [],
-      )
-      .sort((a, b) => b.rank - a.rank)
-      .slice(0, limit)
-      .map((x) => x.row);
+      .flatMap((row) => {
+        if (!row.embedding || (f.embeddingSpace && row.embeddingSpace !== f.embeddingSpace)) return [];
+        const denom = norm * Math.hypot(...row.embedding);
+        const rawSim = denom > 0 ? row.embedding.reduce((sum, x, i) => sum + x * v[i], 0) / denom : 0;
+        const similarity = Number.isFinite(rawSim) ? Math.min(1, Math.max(-1, rawSim)) : 0;
+        return [{ row, similarity }];
+      })
+      .sort((a, b) => b.similarity - a.similarity || a.row.id.localeCompare(b.row.id))
+      .slice(0, limit);
   }
   async keyword<K extends SearchTable>(k: K, f: SearchFilter, q: string, limit: number) {
     const cleaned = q.toLowerCase().trim();
@@ -215,5 +217,53 @@ export class MemoryRepositories implements Repositories {
       .sort((a, b) => b.rank - a.rank || a.row.id.localeCompare(b.row.id))
       .slice(0, limit)
       .map((x) => x.row);
+  }
+  async keywordScored<K extends SearchTable>(
+    k: K,
+    f: SearchFilter,
+    q: string,
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; score: number }>> {
+    const cleaned = q.toLowerCase().trim().slice(0, 400);
+    if (!cleaned) return [];
+    const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
+    const cjkBigrams = [
+      ...new Set(
+        (cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((seg) => {
+          const out: string[] = [];
+          for (let i = 0; i < seg.length - 1 && out.length < 16; i++) out.push(seg.slice(i, i + 2));
+          return out;
+        }),
+      ),
+    ].slice(0, 16);
+    const terms = [...new Set([...tokens, ...cjkBigrams])].slice(0, 28);
+    const trigrams = (s: string) => {
+      const padded = `  ${s.replace(/\s+/g, ' ').trim()} `;
+      const set = new Set<string>();
+      for (let i = 0; i <= padded.length - 3; i++) set.add(padded.slice(i, i + 3));
+      return set;
+    };
+    const qTrgm = trigrams(cleaned);
+    return (await this.candidates(k, f))
+      .map((row) => {
+        const text = (row.normalizedText + ('title' in row ? ' ' + row.title : '')).toLowerCase();
+        const exactHit = text.includes(cleaned) ? 1 : 0;
+        const termHits = terms.filter((t) => text.includes(t)).length;
+        const termRatio = terms.length > 0 ? termHits / terms.length : 0;
+        let trgmSim = 0;
+        if (qTrgm.size > 0 && text.trim()) {
+          const tSet = trigrams(text.slice(0, 1000));
+          let inter = 0;
+          for (const g of qTrgm) if (tSet.has(g)) inter++;
+          const union = qTrgm.size + tSet.size - inter;
+          trgmSim = union > 0 ? inter / union : 0;
+        }
+        const matched = exactHit > 0 || termHits > 0 || trgmSim >= 0.3;
+        const score = matched ? Math.min(1, Math.max(0, exactHit * 0.45 + termRatio * 0.5 + trgmSim * 0.35)) : 0;
+        return { row, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))
+      .slice(0, limit);
   }
 }

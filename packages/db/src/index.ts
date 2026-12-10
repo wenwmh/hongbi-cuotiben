@@ -225,6 +225,78 @@ export class PgRepositories implements Repositories {
   keyword<K extends SearchTable>(k: K, f: SearchFilter, text: string, limit: number) {
     return this.search(k, f, limit, text);
   }
+  async keywordScored<K extends SearchTable>(
+    k: K,
+    f: SearchFilter,
+    text: string,
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; score: number }>> {
+    const cleaned = text.trim().slice(0, 400);
+    if (!cleaned) return [];
+    const args: unknown[] = [f.ownerId];
+    const param = (v: unknown) => '$' + args.push(v);
+    const conditions = ['owner_id=$1'];
+    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
+    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
+    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
+    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+
+    const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
+    const cjkBigrams = [
+      ...new Set(
+        (cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((seg) => {
+          const out: string[] = [];
+          for (let i = 0; i < seg.length - 1 && out.length < 16; i++) out.push(seg.slice(i, i + 2));
+          return out;
+        }),
+      ),
+    ].slice(0, 16);
+    const hay = k === 'mistakes' ? "(title || ' ' || normalized_text)" : 'normalized_text';
+    const terms = [...new Set([...tokens, ...cjkBigrams])].slice(0, 28);
+    const escapeLike = (s: string) => '%' + s.replace(/[\\%_]/g, '\\$&') + '%';
+    const hits = terms.map((t) => `${hay} ILIKE ${param(escapeLike(t))}`);
+    const exactParam = param(escapeLike(cleaned));
+    const qParam = param(cleaned);
+    conditions.push(`(${hits.join(' OR ')} OR ${hay} % ${qParam})`);
+    const termRatioExpr = `(${hits.map((h) => `(${h})::int`).join('+')}::float / ${Math.max(1, terms.length)})`;
+    const scoreExpr = `LEAST(1.0, GREATEST(0.0, ((${hay} ILIKE ${exactParam})::int * 0.45 + ${termRatioExpr} * 0.50 + COALESCE(similarity(${hay}, ${qParam}), 0) * 0.35)))`;
+    const { rows } = await this.query(
+      `SELECT *, (${scoreExpr}) AS _score FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY _score DESC, id LIMIT ${param(limit)}`,
+      args,
+    );
+    return rows.map((raw) => {
+      const { _score, ...rest } = raw as Record<string, unknown>;
+      const num = Number(_score);
+      const score = Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : 0;
+      return { row: parse(k, rest), score };
+    });
+  }
+  async nearestScored<K extends SearchTable>(
+    k: K,
+    f: SearchFilter,
+    v: number[],
+    limit: number,
+  ): Promise<Array<{ row: Entities[K]; similarity: number }>> {
+    const args: unknown[] = [f.ownerId];
+    const param = (val: unknown) => '$' + args.push(val);
+    const conditions = ['owner_id=$1', 'embedding IS NOT NULL'];
+    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
+    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
+    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
+    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    if (f.embeddingSpace) conditions.push('embedding_space=' + param(f.embeddingSpace));
+    const vecParam = param(JSON.stringify(embedding.parse(v)));
+    const { rows } = await this.query(
+      `SELECT *, (1 - (embedding <=> ${vecParam}::vector)) AS _sim FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY embedding <=> ${vecParam}::vector LIMIT ${param(limit)}`,
+      args,
+    );
+    return rows.map((raw) => {
+      const { _sim, ...rest } = raw as Record<string, unknown>;
+      const num = Number(_sim);
+      const similarity = Number.isFinite(num) ? Math.min(1, Math.max(-1, num)) : 0;
+      return { row: parse(k, rest), similarity };
+    });
+  }
   close() {
     return this.pool.end();
   }
