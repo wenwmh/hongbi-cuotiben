@@ -1,0 +1,473 @@
+import { randomUUID } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
+import { afterEach, expect, it, vi } from 'vitest';
+import { MemoryRepositories } from '@hongbi/db';
+import {
+  hashPassword,
+  LOCAL_EMBEDDING_SPACE,
+  localTextEmbedding1536,
+  normalizeLatexForSearch,
+  PyToolsClient,
+  SecretBox,
+} from '@hongbi/grading-core';
+import { DOCX_MIME } from '@hongbi/schema';
+import { LocalEvents, Workflow, now } from '@hongbi/worker';
+import type { Job } from '@hongbi/worker';
+import { buildApi } from './index.js';
+
+const ORIGIN = 'https://hongbi.test';
+
+function makePng(width: number, height: number): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rowLen = 1 + width * 3;
+  const raw = Buffer.alloc(rowLen * height, 180);
+  for (let y = 0; y < height; y++) raw[y * rowLen] = 0;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const PNG_300 = makePng(300, 300);
+const FAKE_DOCX_B64 = Buffer.from('PK\x03\x04synthetic-docx-payload').toString('base64');
+
+const appsToClose: Array<Awaited<ReturnType<typeof buildApi>>> = [];
+afterEach(async () => {
+  while (appsToClose.length) {
+    await appsToClose.pop()!.close();
+  }
+});
+
+async function setupApi(opts?: {
+  hasModel?: boolean;
+  clientHandler?: (req: { pages: unknown[]; userPrompt?: string }) => Promise<unknown>;
+}) {
+  const db = new MemoryRepositories();
+  const at = now();
+  const storage = new Map<string, Buffer>();
+  const jobs: Job[] = [];
+  const py = new PyToolsClient('http://unused');
+
+  const extractDocxSpy = vi.spyOn(py, 'extractDocx');
+
+  const workflow = new Workflow({
+    db,
+    py,
+    storage: {
+      get: async (k) => {
+        const v = storage.get(k);
+        if (!v) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+        return v;
+      },
+      put: async (k, v) => {
+        storage.set(k, Buffer.from(v));
+      },
+      delete: async (k) => {
+        storage.delete(k);
+      },
+    },
+    events: new LocalEvents(),
+    resolveModel:
+      opts?.hasModel === false
+        ? async () => undefined
+        : async () => ({
+            provider: 'test',
+            api: 'openai-completions',
+            model: 'fixture-vlm',
+            key: '',
+            admin: false,
+            baseUrl: 'https://fixture.invalid',
+            inputCost: 0,
+            outputCost: 0,
+          }),
+    client: () => async (req) => {
+      if (opts?.clientHandler) {
+        return opts.clientHandler({ pages: req.pages, userPrompt: req.userPrompt });
+      }
+      return { questions: [] };
+    },
+  });
+
+  const app = await buildApi({
+    workflow,
+    dispatcher: { enqueue: async (j) => void jobs.push(j) },
+    box: new SecretBox('cc'.repeat(32)),
+    origin: ORIGIN,
+  });
+  appsToClose.push(app);
+
+  async function createTeacher(username: string) {
+    const id = randomUUID();
+    await db.put('users', {
+      id,
+      username,
+      role: 'teacher',
+      passwordHash: await hashPassword('Password1234!'),
+      prefs: {},
+      createdAt: at,
+    });
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: { origin: ORIGIN },
+      payload: { username, password: 'Password1234!' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const cookie = loginRes.headers['set-cookie'] as string;
+    const req = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { origin: ORIGIN, cookie },
+        ...(payload ? { payload } : {}),
+      });
+    return { id, req };
+  }
+
+  return { app, db, storage, jobs, at, extractDocxSpy, createTeacher };
+}
+
+it('POST /api/papers/import-docx supports AI mode with figures, local mode with answers, error handling, and blocks /run with 409', async () => {
+  let aiCalledPages = -1;
+  const { storage, extractDocxSpy, createTeacher } = await setupApi({
+    clientHandler: async (req) => {
+      aiCalledPages = req.pages.length;
+      return {
+        questions: [
+          {
+            no: '1',
+            kind: 'written',
+            maxScore: 8,
+            stemLatex: '如图，求 $\\frac{x^2+1}{2}$ 的最小值。[IMG:img_1]',
+            optionsJson: [],
+            answerLatex: '$\\frac{1}{2}$',
+            analysisLatex: '当 $x=0$ 时取最小值。',
+            figureImageId: 'img_1',
+            knowledgePoints: ['二次函数'],
+          },
+        ],
+      };
+    },
+  });
+  const teacherA = await createTeacher('docx_teacher_a');
+  const teacherB = await createTeacher('docx_teacher_b');
+
+  extractDocxSpy.mockResolvedValueOnce({
+    text: '1. 如图，求 $\\frac{x^2+1}{2}$ 的最小值。[IMG:img_1]',
+    paragraphs: 1,
+    images: [
+      {
+        id: 'img_1',
+        mime: 'image/png',
+        data: PNG_300.toString('base64'),
+        width: 300,
+        height: 300,
+        filename: 'fig1.png',
+      },
+    ],
+    stats: { mathCount: 1, imageCount: 1, skippedUnsupportedImages: 0 },
+  });
+
+  // 1. AI 模式导入（零视觉页 Token + 落盘 Word 原图并鉴权拉取）
+  const aiRes = await teacherA.req('POST', '/api/papers/import-docx', {
+    title: '初二期中Word卷',
+    subject: '数学',
+    docx: { name: 'midterm.docx', data: FAKE_DOCX_B64 },
+    useAi: true,
+  });
+  expect(aiRes.statusCode).toBe(201);
+  const aiBody = aiRes.json();
+  expect(aiCalledPages).toBe(0);
+  expect(aiBody.paper.status).toBe('done');
+  expect(aiBody.paper.sourceFiles[0].mime).toBe(DOCX_MIME);
+  expect(aiBody.stats).toMatchObject({
+    questionCount: 1,
+    mathCount: 1,
+    imageCount: 1,
+    skippedUnsupportedImages: 0,
+    mode: 'ai',
+    notice: null,
+  });
+  const q1 = aiBody.questions[0];
+  expect(q1.stemLatex).not.toContain('[IMG:img_1]');
+  expect(q1.figureImageKey).toContain(`papers/${aiBody.paper.id}/figures/docx-img_1-`);
+  expect(q1.embedding).toHaveLength(1536);
+
+  // 鉴权拉取 Word 内嵌原图 + 跨用户 403 隔离
+  const figOk = await teacherA.req('GET', `/api/papers/${aiBody.paper.id}/questions/${q1.id}/figure`);
+  expect(figOk.statusCode).toBe(200);
+  expect(figOk.headers['content-type']).toContain('image/png');
+  expect(figOk.rawPayload).toEqual(PNG_300);
+  expect((await teacherB.req('GET', `/api/papers/${aiBody.paper.id}/questions/${q1.id}/figure`)).statusCode).toBe(403);
+
+  // 2. 对纯 Word 导入试卷调用 POST /papers/:id/run 必须返回 409
+  const runBlocked = await teacherA.req('POST', `/api/papers/${aiBody.paper.id}/run`);
+  expect(runBlocked.statusCode).toBe(409);
+  expect(runBlocked.json().error).toContain('Word');
+
+  // 3. 本地零 Token 模式 + 配套答案 Word 回填
+  extractDocxSpy
+    .mockResolvedValueOnce({
+      text: '一、选择题（每题 3 分）\n1. 解方程 $2x=6$。[IMG:img_1]\nA. 1 B. 2 C. 3 D. 4',
+      paragraphs: 3,
+      images: [
+        {
+          id: 'img_1',
+          mime: 'image/png',
+          data: PNG_300.toString('base64'),
+          width: 300,
+          height: 300,
+          filename: 'q1.png',
+        },
+      ],
+      stats: { mathCount: 1, imageCount: 1, skippedUnsupportedImages: 1 },
+    })
+    .mockResolvedValueOnce({
+      text: '1. C\n解析：两边同除以 2 得 $x=3$。',
+      paragraphs: 2,
+      images: [],
+      stats: { mathCount: 1, imageCount: 0, skippedUnsupportedImages: 0 },
+    });
+
+  const localRes = await teacherA.req('POST', '/api/papers/import-docx', {
+    docx: { name: '周测卷.docx', data: FAKE_DOCX_B64 },
+    answerDocx: { name: '周测答案.docx', data: FAKE_DOCX_B64 },
+    useAi: false,
+  });
+  expect(localRes.statusCode).toBe(201);
+  const localBody = localRes.json();
+  expect(localBody.paper.title).toBe('周测卷');
+  expect(localBody.paper.answerFiles).toHaveLength(1);
+  expect(localBody.stats).toMatchObject({
+    questionCount: 1,
+    imageCount: 1,
+    skippedUnsupportedImages: 1,
+    mode: 'local',
+  });
+  expect(localBody.questions[0]).toMatchObject({
+    no: '1',
+    kind: 'choice',
+    maxScore: 3,
+    answerLatex: 'C',
+  });
+  expect(localBody.questions[0].analysisLatex).toContain('x=3');
+
+  // 4. 损坏文件与空内容返回 400，且不泄漏残留存储
+  const storageSizeBefore = storage.size;
+  extractDocxSpy.mockRejectedValueOnce(new Error('corrupt zip'));
+  expect(
+    (
+      await teacherA.req('POST', '/api/papers/import-docx', {
+        docx: { name: 'broken.docx', data: FAKE_DOCX_B64 },
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  extractDocxSpy.mockResolvedValueOnce({
+    text: '   ',
+    paragraphs: 0,
+    images: [],
+    stats: { mathCount: 0, imageCount: 0, skippedUnsupportedImages: 0 },
+  });
+  expect(
+    (
+      await teacherA.req('POST', '/api/papers/import-docx', {
+        docx: { name: 'empty.docx', data: FAKE_DOCX_B64 },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(storage.size).toBe(storageSizeBefore);
+});
+
+it('POST /api/papers/import-docx gracefully degrades to local parsing when no AI engine is configured', async () => {
+  const { extractDocxSpy, createTeacher } = await setupApi({ hasModel: false });
+  const teacher = await createTeacher('docx_no_ai');
+
+  extractDocxSpy.mockResolvedValueOnce({
+    text: '1. 计算 $1+2+3$ 的值。',
+    paragraphs: 1,
+    images: [],
+    stats: { mathCount: 1, imageCount: 0, skippedUnsupportedImages: 0 },
+  });
+
+  const res = await teacher.req('POST', '/api/papers/import-docx', {
+    title: '无AI降级卷',
+    docx: { name: 'noai.docx', data: FAKE_DOCX_B64 },
+    useAi: true,
+  });
+  expect(res.statusCode).toBe(201);
+  const body = res.json();
+  expect(body.stats.mode).toBe('local');
+  expect(body.stats.notice).toContain('本地规则');
+  expect(body.questions).toHaveLength(1);
+});
+
+it('POST /api/tools/recognize-question crops figure from PNG and detects duplicate paper questions & mistakes without extra LLM calls', async () => {
+  const { db, at, createTeacher } = await setupApi({
+    clientHandler: async () => ({
+      title: '二次函数顶点坐标与最值',
+      no: '12',
+      kind: 'written',
+      maxScore: 8,
+      stemLatex: '已知二次函数 $y = x^2 - 4x + 3$，求顶点坐标与最小值。',
+      optionsJson: [],
+      answerLatex: '顶点 $(2, -1)$，最小值为 $-1$',
+      analysisLatex: '配方得 $y=(x-2)^2-1$。',
+      knowledgePoints: ['二次函数', '配方法'],
+      figure_bbox: [100, 100, 700, 700],
+      figureCaption: '抛物线图像',
+    }),
+  });
+  const teacher = await createTeacher('photo_teacher');
+
+  const existingStem = '已知二次函数 $y = x^2 - 4x + 3$，求顶点坐标与最小值。';
+  const existingNorm = normalizeLatexForSearch(existingStem, ['二次函数']);
+  const existingVec = localTextEmbedding1536(existingNorm);
+
+  await db.put('papers', {
+    id: 'paper-dup-1',
+    ownerId: teacher.id,
+    title: '九年级二次函数专练',
+    sourceFiles: [{ key: 'k1', mime: 'image/png', name: 'a.png', bytes: 10 }],
+    status: 'done',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('paperQuestions', {
+    id: 'pq-dup-1',
+    paperId: 'paper-dup-1',
+    ownerId: teacher.id,
+    orderIndex: 0,
+    no: '5',
+    stemLatex: existingStem,
+    normalizedText: existingNorm,
+    embedding: existingVec,
+    embeddingSpace: LOCAL_EMBEDDING_SPACE,
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'm-dup-1',
+    ownerId: teacher.id,
+    title: '二次函数配方求顶点',
+    stemLatex: existingStem,
+    normalizedText: existingNorm,
+    embedding: existingVec,
+    embeddingSpace: LOCAL_EMBEDDING_SPACE,
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  const recRes = await teacher.req('POST', '/api/tools/recognize-question', {
+    image: { mime: 'image/png', data: PNG_300.toString('base64') },
+    checkDuplicates: true,
+  });
+  expect(recRes.statusCode).toBe(200);
+  const body = recRes.json();
+  expect(body.question).toMatchObject({
+    title: '二次函数顶点坐标与最值',
+    no: '12',
+    kind: 'written',
+    maxScore: 8,
+    figure_bbox: [100, 100, 700, 700],
+    figureCaption: '抛物线图像',
+  });
+  // 验证真实 PNG 经 cropPageFigure 裁出合法 JPEG
+  expect(body.croppedFigure).not.toBeNull();
+  expect(body.croppedFigure.mime).toBe('image/jpeg');
+  const croppedBuf = Buffer.from(body.croppedFigure.data, 'base64');
+  expect(croppedBuf[0]).toBe(0xff);
+  expect(croppedBuf[1]).toBe(0xd8);
+
+  // 命中相似题库与相似错题
+  expect(body.similarPaperQuestions.length).toBeGreaterThanOrEqual(1);
+  expect(body.similarPaperQuestions[0]).toMatchObject({
+    id: 'pq-dup-1',
+    paperId: 'paper-dup-1',
+    paperTitle: '九年级二次函数专练',
+    no: '5',
+  });
+  expect(body.similarMistakes.length).toBeGreaterThanOrEqual(1);
+  expect(body.similarMistakes[0]).toMatchObject({
+    id: 'm-dup-1',
+    title: '二次函数配方求顶点',
+  });
+});
+
+it('persists figureImage on POST /papers/:id/questions and POST /mistakes, serves /figure, and cleans storage on delete', async () => {
+  const { db, storage, at, createTeacher } = await setupApi();
+  const teacher = await createTeacher('fig_persist_teacher');
+
+  await db.put('papers', {
+    id: 'paper-photo-1',
+    ownerId: teacher.id,
+    title: '随堂拍照补充卷',
+    sourceFiles: [{ key: 'k1', mime: DOCX_MIME, name: 'a.docx', bytes: 10 }],
+    status: 'done',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. POST /papers/:id/questions 携带 figureImage
+  const addQRes = await teacher.req('POST', '/api/papers/paper-photo-1/questions', {
+    no: '1',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '如图，求圆周角 $\\angle ACB$。',
+    figureImage: { mime: 'image/png', data: PNG_300.toString('base64') },
+  });
+  expect(addQRes.statusCode).toBe(201);
+  const createdQ = addQRes.json();
+  expect(createdQ.figureImageKey).toContain('papers/paper-photo-1/figures/photo-');
+  expect(createdQ.embedding).toHaveLength(1536);
+
+  const qFig = await teacher.req('GET', `/api/papers/paper-photo-1/questions/${createdQ.id}/figure`);
+  expect(qFig.statusCode).toBe(200);
+  expect(qFig.rawPayload).toEqual(PNG_300);
+
+  expect((await teacher.req('DELETE', `/api/paper-questions/${createdQ.id}`)).statusCode).toBe(204);
+  expect(storage.has(createdQ.figureImageKey)).toBe(false);
+
+  // 2. POST /mistakes 携带 figureImage
+  const addMRes = await teacher.req('POST', '/api/mistakes', {
+    title: '圆周角易错题',
+    stemLatex: '如图，求圆周角 $\\angle ACB$。',
+    analysisLatex: '同弧所对圆周角等于圆心角的一半。',
+    figureImage: { mime: 'image/png', data: PNG_300.toString('base64') },
+  });
+  expect(addMRes.statusCode).toBe(201);
+  const createdM = addMRes.json();
+  expect(createdM.figureImageKey).toContain('mistakes/manual/photo-');
+
+  const mFig = await teacher.req('GET', `/api/mistakes/${createdM.id}/figure`);
+  expect(mFig.statusCode).toBe(200);
+  expect(mFig.rawPayload).toEqual(PNG_300);
+
+  expect((await teacher.req('DELETE', `/api/mistakes/${createdM.id}`)).statusCode).toBe(204);
+  expect(storage.has(createdM.figureImageKey)).toBe(false);
+});

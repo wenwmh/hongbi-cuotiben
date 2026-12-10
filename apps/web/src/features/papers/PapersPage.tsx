@@ -15,14 +15,22 @@ import {
   ClipboardCheck,
   AlertCircle,
   CheckCircle2,
+  FileText,
 } from 'lucide-react';
-import type { Paper } from '@hongbi/schema';
+import { DOCX_MIME, type Paper } from '@hongbi/schema';
 import { api, type SearchMode } from '@/lib/api';
 import {
   buildPromptSelectOptions,
   resolveEffectiveDefaultPromptId,
 } from '@/lib/prompts';
-import { extractClipboardImageFiles, mergeReorderedItems, prepareUploadPayloads } from '@/lib/files';
+import {
+  extractClipboardImageFiles,
+  fileToBase64,
+  isDocxFile,
+  mergeReorderedItems,
+  prepareUploadPayloads,
+  stripExtension,
+} from '@/lib/files';
 import { formatDateTime, formatScore, PAPER_STATUS_META, QUESTION_KIND_LABEL } from '@/lib/format';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
@@ -43,7 +51,7 @@ import {
 } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Skeleton } from '@/components/ui/controls';
+import { Skeleton, Switch } from '@/components/ui/controls';
 import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
@@ -58,6 +66,8 @@ export function PapersPage() {
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
+  const docxInputRef = useRef<HTMLInputElement>(null);
+  const answerDocxInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
   const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
 
@@ -66,6 +76,7 @@ export function PapersPage() {
     patchSearchParams(setSearchParams, { tab: next === 'papers' ? null : next });
   };
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
   const [createFormError, setCreateFormError] = useState<string>();
@@ -74,7 +85,11 @@ export function PapersPage() {
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
+  const [docxFile, setDocxFile] = useState<File | null>(null);
+  const [answerDocxFile, setAnswerDocxFile] = useState<File | null>(null);
+  const [docxUseAi, setDocxUseAi] = useState(true);
   const [sourceDragOver, setSourceDragOver] = useState(false);
+  const [docxDragOver, setDocxDragOver] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [sourceFilter, setSourceFilter] = useState<'all' | 'library' | 'draft'>('all');
 
@@ -88,9 +103,42 @@ export function PapersPage() {
     null,
   );
 
+  const handlePickDocxFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!isDocxFile(file)) {
+      setCreateSourceError('仅支持 .docx 格式的 Word 电子卷');
+      return;
+    }
+    if (file.size === 0 || file.size > 15_000_000) {
+      setCreateSourceError('Word (.docx) 文件为空或超过 15 MB 大小上限');
+      return;
+    }
+    setDocxFile(file);
+    setCreateSourceError(undefined);
+    setCreateFormError(undefined);
+    if (!title.trim()) {
+      setTitle(stripExtension(file.name));
+      setCreateTitleError(undefined);
+    }
+  };
+
+  const handleIncomingVisualFiles = (list: File[]) => {
+    const docxHit = list.find((f) => isDocxFile(f));
+    if (docxHit) {
+      setCreateMode('docx');
+      handlePickDocxFile(docxHit);
+      push(`已检测到 Word 试卷「${docxHit.name}」，自动切换至 Word (.docx) 原生直导模式`, 'info');
+      return;
+    }
+    if (list.length) {
+      setSourceFiles((prev) => [...prev, ...list]);
+      setCreateSourceError(undefined);
+    }
+  };
+
   // 上传弹窗内支持 Ctrl/⌘+V 粘贴试卷截图
   useEffect(() => {
-    if (!createOpen) return;
+    if (!createOpen || createMode !== 'visual') return;
     const onPaste = (e: ClipboardEvent) => {
       if (createPaperPendingRef.current) return;
       const imgs = extractClipboardImageFiles(e.clipboardData);
@@ -102,7 +150,7 @@ export function PapersPage() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [createOpen, push]);
+  }, [createOpen, createMode, push]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const papersQuery = useQuery({
@@ -186,8 +234,69 @@ export function PapersPage() {
     },
   });
 
+  const importDocxMutation = useMutation({
+    mutationFn: async () => {
+      if (!docxFile) throw new Error('请选择一份 Word (.docx) 试卷文件');
+      if (docxFile.size === 0 || docxFile.size > 15_000_000) {
+        throw new Error('Word (.docx) 文件为空或超过 15 MB 限制');
+      }
+      if (answerDocxFile && (answerDocxFile.size === 0 || answerDocxFile.size > 15_000_000)) {
+        throw new Error('参考答案 Word (.docx) 文件为空或超过 15 MB 限制');
+      }
+      const docxData = await fileToBase64(docxFile);
+      const answerDocx = answerDocxFile
+        ? { name: answerDocxFile.name, data: await fileToBase64(answerDocxFile) }
+        : null;
+      const omitPromptTemplate = extractTemplatesQuery.isError && promptTemplateOverride === null;
+      return api.importDocxPaper({
+        title: title.trim() || undefined,
+        subject: subject.trim(),
+        docx: { name: docxFile.name, data: docxData },
+        answerDocx,
+        useAi: docxUseAi,
+        ...(docxUseAi && !omitPromptTemplate ? { promptTemplateId: promptTemplateId || null } : {}),
+      });
+    },
+    onSuccess: (res) => {
+      queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
+        const list = prev ?? [];
+        if (list.some((item) => item.id === res.paper.id)) {
+          return list.map((item) => (item.id === res.paper.id ? res.paper : item));
+        }
+        return [res.paper, ...list];
+      });
+      if (prevPaperStatusesRef.current) {
+        prevPaperStatusesRef.current.set(res.paper.id, res.paper.status);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      setCreateOpen(false);
+      setTitle('');
+      setSubject('');
+      setPromptTemplateOverride(null);
+      setDocxFile(null);
+      setAnswerDocxFile(null);
+      setCreateTitleError(undefined);
+      setCreateSourceError(undefined);
+      setCreateFormError(undefined);
+      const s = res.stats;
+      const parts = [`共 ${s.questionCount} 题`];
+      if (s.mathCount > 0 || s.imageCount > 0) {
+        parts.push(`解析 ${s.mathCount} 处公式、${s.imageCount} 张原图`);
+      }
+      if (s.notice) parts.push(s.notice);
+      push(`Word 导入完成：${parts.join('，')}`, 'success');
+      navigate(`/papers/${res.paper.id}`);
+    },
+    onError: (err) => setCreateFormError((err as Error).message),
+    onSettled: () => {
+      createPaperPendingRef.current = false;
+    },
+  });
+
+  const isCreatePending = createMutation.isPending || importDocxMutation.isPending;
+
   const closeCreateDialog = () => {
-    if (createPaperPendingRef.current) return;
+    if (createPaperPendingRef.current || isCreatePending) return;
     setCreateOpen(false);
     setCreateTitleError(undefined);
     setCreateSourceError(undefined);
@@ -415,7 +524,11 @@ export function PapersPage() {
 
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
                           {p.subject && <Badge tone="neutral">{p.subject}</Badge>}
-                          <Badge tone="neutral">{p.sourceFiles.length} 原卷文件</Badge>
+                          {p.sourceFiles.length > 0 && p.sourceFiles.every((f) => f.mime === DOCX_MIME) ? (
+                            <Badge tone="info">Word 直导</Badge>
+                          ) : (
+                            <Badge tone="neutral">{p.sourceFiles.length} 原卷文件</Badge>
+                          )}
                           {p.pageCount > 0 && <Badge tone="neutral">{p.pageCount} 页</Badge>}
                           {p.answerFiles.length > 0 && <Badge tone="info">含参考答案</Badge>}
                         </div>
@@ -622,29 +735,33 @@ export function PapersPage() {
         )}
       </div>
 
-      {/* 上传新试卷提取弹窗 */}
+      {/* 上传新试卷提取 / Word 原生直导弹窗 */}
       <ModalDialog
         open={createOpen}
-        preventClose={createMutation.isPending}
+        preventClose={isCreatePending}
         onOpenChange={(open) => {
           if (open) setCreateOpen(true);
           else closeCreateDialog();
         }}
-        title="上传试卷进行高保真 LaTeX 提取"
-        description="支持空白试卷 PDF 或扫描图；可选一并上传参考答案。遇到几何/函数配图时，将生成完整干净的矢量图（SVG/TikZ）而非抠取扫描脏图。"
+        title={createMode === 'docx' ? 'Word (.docx) 原生直导试卷' : '上传试卷进行高保真 LaTeX 提取'}
+        description={
+          createMode === 'docx'
+            ? '直接解析 Word 公式（OMML → LaTeX）与内嵌高清配图，无需转 PDF 或视觉识别；支持 AI 纯文本智能结构化或本地零消耗拆题。'
+            : '支持空白试卷 PDF 或扫描图；可选一并上传参考答案。拖入或选择 .docx 文件将自动切换至 Word 直导模式。'
+        }
         widthClass="max-w-3xl"
         footer={
           <DialogActionBar error={createFormError}>
-            <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
+            <Button variant="secondary" disabled={isCreatePending} onClick={closeCreateDialog}>
               取消
             </Button>
             <Button
               type="submit"
               form="create-paper-form"
               variant="primary"
-              loading={createMutation.isPending}
+              loading={isCreatePending}
             >
-              上传并开始提取 LaTeX
+              {createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
             </Button>
           </DialogActionBar>
         }
@@ -654,6 +771,19 @@ export function PapersPage() {
           onSubmit={(e) => {
             e.preventDefault();
             if (createPaperPendingRef.current) return;
+            if (createMode === 'docx') {
+              const sourceError = docxFile ? undefined : '请选择一份 Word (.docx) 试卷文件';
+              setCreateTitleError(undefined);
+              setCreateSourceError(sourceError);
+              setCreateFormError(undefined);
+              if (sourceError) {
+                window.setTimeout(() => document.getElementById('paper-docx-picker')?.focus(), 0);
+                return;
+              }
+              createPaperPendingRef.current = true;
+              importDocxMutation.mutate();
+              return;
+            }
             const titleError = title.trim() ? undefined : '请填写试卷名称';
             const sourceError = sourceFiles.length ? undefined : '请上传至少 1 份空白试卷 PDF 或图片';
             setCreateTitleError(titleError);
@@ -671,9 +801,37 @@ export function PapersPage() {
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <Field id="create-paper-title" label="试卷名称" required error={createTitleError}>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-3">
+            <SegmentedControl
+              aria-label="试卷导入方式"
+              size="sm"
+              value={createMode}
+              onValueChange={(next) => {
+                if (isCreatePending) return;
+                setCreateMode(next as 'visual' | 'docx');
+                setCreateSourceError(undefined);
+                setCreateFormError(undefined);
+              }}
+              options={[
+                { value: 'visual', label: 'PDF / 图片提取' },
+                { value: 'docx', label: 'Word (.docx) 直导' },
+              ]}
+            />
+            {createMode === 'docx' && (
+              <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                OMML 公式 → LaTeX · 自动提取内嵌原图
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <Field
+                id="create-paper-title"
+                label={createMode === 'docx' ? '试卷名称（留空自动取文件名）' : '试卷名称'}
+                required={createMode === 'visual'}
+                error={createTitleError}
+              >
                 <Input
                   value={title}
                   onChange={(e) => {
@@ -695,133 +853,278 @@ export function PapersPage() {
             </div>
           </div>
 
-          <Field label="试卷提取口径模板">
-            <Select
-              aria-label="试卷提取口径模板"
-              value={promptTemplateId}
-              options={extractPromptOptions}
-              onValueChange={(val) => setPromptTemplateOverride(val)}
-            />
-            {extractTemplatesQuery.isError && (
-              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
-                <span>自定义模板列表加载失败</span>
-                <Button size="sm" variant="ghost" onClick={() => void extractTemplatesQuery.refetch()}>
-                  重试
-                </Button>
-              </div>
-            )}
-          </Field>
-
-          {/* 空白试卷文件（支持真正拖放 + Ctrl/⌘+V 贴图） */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setSourceDragOver(true);
-            }}
-            onDragLeave={() => setSourceDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setSourceDragOver(false);
-              const list = Array.from(e.dataTransfer.files ?? []);
-              if (list.length) {
-                setSourceFiles((prev) => [...prev, ...list]);
-                setCreateSourceError(undefined);
-              }
-            }}
-            className={`rounded-lg border border-dashed p-3.5 space-y-2 transition-colors ${
-              sourceDragOver
-                ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
-                : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ink-primary)]">
-                原试卷 PDF / 图片 *（支持拖放或 Ctrl/⌘+V 贴图）
-              </span>
-              <Button id="paper-source-picker" size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" />
-                选择原卷
-              </Button>
-              <input
-                ref={sourceInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-                className="hidden"
-                onChange={(e) => {
-                  const list = Array.from(e.target.files ?? []);
-                  if (list.length) {
-                    setSourceFiles((prev) => [...prev, ...list]);
-                    setCreateSourceError(undefined);
-                  }
-                  e.target.value = '';
+          {createMode === 'docx' ? (
+            <>
+              {/* Word 试卷文件选择与拖放区 */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDocxDragOver(true);
                 }}
-              />
-            </div>
-            {sourceFiles.length > 0 && (
-              <FileThumbStrip
-                files={sourceFiles}
-                onMove={(idx, delta) => {
-                  const target = idx + delta;
-                  if (target < 0 || target >= sourceFiles.length) return;
-                  setSourceFiles((prev) => {
-                    const next = [...prev];
-                    [next[idx], next[target]] = [next[target], next[idx]];
-                    return next;
-                  });
+                onDragLeave={() => setDocxDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDocxDragOver(false);
+                  const dropped = Array.from(e.dataTransfer.files ?? [])[0];
+                  handlePickDocxFile(dropped);
                 }}
-                onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
-                onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
-              />
-            )}
-            {createSourceError && (
-              <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
-                {createSourceError}
-              </p>
-            )}
-          </div>
-
-          {/* 可选参考答案文件 */}
-          <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选）</span>
-              <Button size="sm" variant="ghost" onClick={() => answerInputRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" />
-                选择答案
-              </Button>
-              <input
-                ref={answerInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-                className="hidden"
-                onChange={(e) => {
-                  const list = Array.from(e.target.files ?? []);
-                  if (list.length) setAnswerFiles((prev) => [...prev, ...list]);
-                  e.target.value = '';
-                }}
-              />
-            </div>
-            {answerFiles.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {answerFiles.map((f, idx) => (
-                  <span
-                    key={`${f.name}_${idx}`}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px]"
+                className={`rounded-lg border border-dashed p-3.5 space-y-2.5 transition-colors ${
+                  docxDragOver
+                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--ink-primary)]">
+                    Word 试卷文件 (.docx) *（支持拖放，单文件 ≤ 15 MB）
+                  </span>
+                  <Button
+                    id="paper-docx-picker"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isCreatePending}
+                    onClick={() => docxInputRef.current?.click()}
                   >
-                    {f.name}
+                    <Upload className="h-3.5 w-3.5" />
+                    选择 Word 试卷
+                  </Button>
+                  <input
+                    ref={docxInputRef}
+                    type="file"
+                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    className="hidden"
+                    onChange={(e) => {
+                      handlePickDocxFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+                {docxFile ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                      <span className="truncate font-medium text-[var(--ink-primary)]">{docxFile.name}</span>
+                      <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                        {(docxFile.size / 1024).toFixed(1)} KB
+                      </span>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setAnswerFiles((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label="移除 Word 试卷"
+                      disabled={isCreatePending}
+                      onClick={() => setDocxFile(null)}
+                      className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    直接读取 Word 段落、MathType/OMML 数学公式及内嵌图片，自动绑定每题高清配图。
+                  </p>
+                )}
+                {createSourceError && (
+                  <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                    {createSourceError}
+                  </p>
+                )}
+              </div>
+
+              {/* 可选配套答案 Word */}
+              <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析 Word (.docx)（可选）</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={isCreatePending}
+                    onClick={() => answerDocxInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    选择答案 Word
+                  </Button>
+                  <input
+                    ref={answerDocxInputRef}
+                    type="file"
+                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        if (!isDocxFile(f)) {
+                          setCreateFormError('参考答案文件同样需为 .docx 格式');
+                        } else if (f.size === 0 || f.size > 15_000_000) {
+                          setCreateFormError('参考答案 Word 文件为空或超过 15 MB 限制');
+                        } else {
+                          setAnswerDocxFile(f);
+                          setCreateFormError(undefined);
+                        }
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+                {answerDocxFile && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs">
+                    <span className="truncate text-[var(--ink-primary)]">{answerDocxFile.name}</span>
+                    <button
+                      type="button"
+                      aria-label="移除参考答案 Word"
+                      disabled={isCreatePending}
+                      onClick={() => setAnswerDocxFile(null)}
                       className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
                     >
-                      <X className="h-3 w-3" />
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  </span>
-                ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+
+              {/* AI 纯文本结构化 / 本地零消耗双轨开关 */}
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[var(--ink-primary)]">
+                    使用 AI 智能结构化（纯文本极低消耗，未配引擎自动切本地拆题）
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    {docxUseAi
+                      ? '仅发送 Word 纯文本，零视觉图像消耗，自动识别层级题号、知识点与采分点。'
+                      : '纯本地确定性规则秒级拆题，完全不调用任何 AI 模型（零 Token）。'}
+                  </p>
+                </div>
+                <Switch
+                  aria-label="使用 AI 智能结构化"
+                  checked={docxUseAi}
+                  disabled={isCreatePending}
+                  onCheckedChange={setDocxUseAi}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <Field label="试卷提取口径模板">
+                <Select
+                  aria-label="试卷提取口径模板"
+                  value={promptTemplateId}
+                  options={extractPromptOptions}
+                  onValueChange={(val) => setPromptTemplateOverride(val)}
+                />
+                {extractTemplatesQuery.isError && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                    <span>自定义模板列表加载失败</span>
+                    <Button size="sm" variant="ghost" onClick={() => void extractTemplatesQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                )}
+              </Field>
+
+              {/* 空白试卷文件（支持真正拖放 + Ctrl/⌘+V 贴图 + 拖入 .docx 自动切 Word 直导） */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setSourceDragOver(true);
+                }}
+                onDragLeave={() => setSourceDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setSourceDragOver(false);
+                  const list = Array.from(e.dataTransfer.files ?? []);
+                  handleIncomingVisualFiles(list);
+                }}
+                className={`rounded-lg border border-dashed p-3.5 space-y-2 transition-colors ${
+                  sourceDragOver
+                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[var(--ink-primary)]">
+                    原试卷 PDF / 图片 *（支持拖放、Ctrl/⌘+V 贴图，或直接拖入 .docx）
+                  </span>
+                  <Button id="paper-source-picker" size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
+                    <Upload className="h-3.5 w-3.5" />
+                    选择原卷
+                  </Button>
+                  <input
+                    ref={sourceInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.docx"
+                    className="hidden"
+                    onChange={(e) => {
+                      const list = Array.from(e.target.files ?? []);
+                      handleIncomingVisualFiles(list);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+                {sourceFiles.length > 0 && (
+                  <FileThumbStrip
+                    files={sourceFiles}
+                    onMove={(idx, delta) => {
+                      const target = idx + delta;
+                      if (target < 0 || target >= sourceFiles.length) return;
+                      setSourceFiles((prev) => {
+                        const next = [...prev];
+                        [next[idx], next[target]] = [next[target], next[idx]];
+                        return next;
+                      });
+                    }}
+                    onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
+                    onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                )}
+                {createSourceError && (
+                  <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                    {createSourceError}
+                  </p>
+                )}
+              </div>
+
+              {/* 可选参考答案文件 */}
+              <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选）</span>
+                  <Button size="sm" variant="ghost" onClick={() => answerInputRef.current?.click()}>
+                    <Upload className="h-3.5 w-3.5" />
+                    选择答案
+                  </Button>
+                  <input
+                    ref={answerInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const list = Array.from(e.target.files ?? []);
+                      if (list.length) setAnswerFiles((prev) => [...prev, ...list]);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+                {answerFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {answerFiles.map((f, idx) => (
+                      <span
+                        key={`${f.name}_${idx}`}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px]"
+                      >
+                        {f.name}
+                        <button
+                          type="button"
+                          onClick={() => setAnswerFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
         </form>
       </ModalDialog>

@@ -13,6 +13,9 @@ import {
   reconcileGrades,
   regradeSingleQuestion,
   extractPaper,
+  parseDocxQuestionsLocally,
+  extractPaperFromDocxText,
+  extractSingleQuestion,
   paperTex,
   paperMarkdown,
   modelClient,
@@ -4147,4 +4150,160 @@ it('enforces bound-paper SSOT zero-duplication, free-grading figure_bbox + answe
   expect(croppedJpeg![1]).toBe(0xd8);
   expect(await cropPageFigure(Buffer.from('not-an-image'), [100, 100, 600, 600])).toBeNull();
   expect(await cropPageFigure(createSyntheticPng(20, 20), [0, 0, 1000, 1000])).toBeNull();
+});
+
+it('parses docx questions locally with sections, options, inline/external answers, image binding and fallback', () => {
+  const docxText = [
+    '一、选择题（每题 3 分）',
+    '1. 已知 $x^2 = 4$，则 $x$ 的值为（ ） [IMG:img_1]',
+    'A. $2$   B. $-2$   C. $\\pm 2$   D. $4$',
+    '【答案】C',
+    '【解析】正负平方根共两个解。',
+    '二、填空题（每小题 4 分）',
+    '2、如图，直角三角形斜边为 $5$，一条直角边为 $3$，另一直角边为 ____。',
+    '[IMG:img_2]',
+    '三、解答题',
+    '第3题（12分）：解不等式组 $2x - 1 > 3$。',
+  ].join('\n');
+  const answerText = [
+    '2. $4$',
+    '解析：由勾股定理得 $\\sqrt{5^2 - 3^2} = 4$。',
+    '3. $x > 2$',
+  ].join('\n');
+
+  const parsed = parseDocxQuestionsLocally(docxText, answerText, ['img_1', 'img_2']);
+  expect(parsed).toHaveLength(3);
+  expect(parsed[0]).toMatchObject({
+    no: '1',
+    kind: 'choice',
+    maxScore: 3,
+    answerLatex: 'C',
+    analysisLatex: '正负平方根共两个解。',
+    figureImageId: 'img_1',
+  });
+  expect(parsed[0].stemLatex).not.toContain('[IMG:img_1]');
+  expect(parsed[0].optionsJson).toEqual(['A. $2$', 'B. $-2$', 'C. $\\pm 2$', 'D. $4$']);
+  expect(parsed[1]).toMatchObject({
+    no: '2',
+    kind: 'fill',
+    maxScore: 4,
+    answerLatex: '$4$',
+    figureImageId: 'img_2',
+  });
+  expect(parsed[1].analysisLatex).toContain('勾股定理');
+  expect(parsed[2]).toMatchObject({
+    no: '3',
+    kind: 'written',
+    maxScore: 12,
+    answerLatex: '$x > 2$',
+    figureImageId: null,
+  });
+
+  // 无题号极简文本容错兜底返回至少 1 道合法题
+  const minimal = parseDocxQuestionsLocally('已知函数 $f(x)=x^2+1$，求最小值。[IMG:img_1]', undefined, ['img_1']);
+  expect(minimal).toHaveLength(1);
+  expect(minimal[0]).toMatchObject({ no: '1', figureImageId: 'img_1' });
+  expect(minimal[0].stemLatex).not.toContain('[IMG:img_1]');
+});
+
+it('extracts paper from docx text via pure-text LLM calls with chunking and image ID binding', async () => {
+  const seenCalls: Array<{ pagesLen: number; refsLen: number; prompt: string }> = [];
+  const longText = [
+    '1. 求 $\\frac{1}{2} + \\frac{1}{3}$。[IMG:img_1]',
+    '2. ' + '已知条件说明'.repeat(3200),
+    '3. 求圆的面积。[IMG:img_2]',
+  ].join('\n');
+
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    seenCalls.push({
+      pagesLen: req.pages.length,
+      refsLen: req.references.length,
+      prompt: req.userPrompt ?? '',
+    });
+    if (seenCalls.length === 1) {
+      return {
+        questions: [
+          {
+            no: '1',
+            kind: 'fill',
+            maxScore: 4,
+            stemLatex: '求 $\\frac{1}{2} + \\frac{1}{3}$。[IMG:img_1]',
+            optionsJson: [],
+            answerLatex: '$\\frac{5}{6}$',
+            analysisLatex: '通分相加',
+            figureImageId: 'img_1',
+            knowledgePoints: ['分数运算'],
+          },
+        ],
+      };
+    }
+    return {
+      questions: [
+        {
+          no: '1',
+          kind: 'fill',
+          maxScore: 4,
+          stemLatex: '重复题应去重',
+        },
+        {
+          no: '3',
+          kind: 'written',
+          maxScore: 10,
+          stemLatex: '求圆的面积。',
+          figureImageId: 'img_2',
+          knowledgePoints: ['圆的面积'],
+        },
+      ],
+    };
+  });
+
+  const out = await extractPaperFromDocxText({
+    ask,
+    text: longText,
+    answerText: '1. $\\frac{5}{6}$\n3. $\\pi r^2$',
+    availableImageIds: ['img_1', 'img_2'],
+  });
+
+  expect(seenCalls.length).toBeGreaterThanOrEqual(2);
+  expect(seenCalls.every((c) => c.pagesLen === 0 && c.refsLen === 0)).toBe(true);
+  expect(out).toHaveLength(2);
+  expect(out[0]).toMatchObject({ no: '1', figureImageId: 'img_1', figureSvg: null });
+  expect(out[0].stemLatex).not.toContain('[IMG:img_1]');
+  expect(out[1]).toMatchObject({ no: '3', figureImageId: 'img_2' });
+});
+
+it('extracts a single photographed question with figure_bbox and no required SVG', async () => {
+  const ask: AskModel = vi.fn<AskModel>(async (req) => {
+    expect(req.pages).toHaveLength(1);
+    expect(req.system).toContain('figure_bbox');
+    return {
+      title: '一次函数与几何综合',
+      no: '16',
+      kind: 'written',
+      maxScore: 8,
+      stemLatex: '如图，直线 $y=kx+b$ 经过点 $A(1,2)$，求面积。',
+      optionsJson: [],
+      answerLatex: '$S=4$',
+      analysisLatex: '代入坐标求解截距',
+      knowledgePoints: ['一次函数', '三角形面积'],
+      figure_bbox: [120, 220, 780, 680],
+      figureCaption: '坐标系示意图',
+    };
+  });
+
+  const result = await extractSingleQuestion({
+    ask,
+    page: { page: 1, data: 'aW1n', mimeType: 'image/jpeg' },
+  });
+
+  expect(result).toMatchObject({
+    title: '一次函数与几何综合',
+    no: '16',
+    kind: 'written',
+    maxScore: 8,
+    figure_bbox: [120, 220, 780, 680],
+    figureCaption: '坐标系示意图',
+    knowledgePoints: ['一次函数', '三角形面积'],
+  });
+  expect(result.normalizedText).toContain('一次函数');
 });
