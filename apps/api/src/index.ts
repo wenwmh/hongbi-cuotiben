@@ -2,7 +2,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 import cookie from '@fastify/cookie';
 import type { FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
-import { Conflict } from '@hongbi/db';
+import { Conflict, listIn, listLite } from '@hongbi/db';
 import {
   checkProviderUrl,
   hashPassword,
@@ -38,7 +38,16 @@ import {
 } from '@hongbi/schema';
 import type { BrandConfig, Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
-import { HttpError, createApp, deny, bad, exists, one, prefix } from './context.js';
+import {
+  HttpError,
+  createApp,
+  deny,
+  bad,
+  exists,
+  normalizePublicOrigin,
+  one,
+  prefix,
+} from './context.js';
 import type { ApiOptions, Context } from './context.js';
 import { adminRoutes, aggregateAiUsage } from './admin.js';
 import { assignmentRoutes } from './assignments.js';
@@ -84,8 +93,15 @@ export function resolveBrandConfig(env: NodeJS.ProcessEnv = process.env): BrandC
 }
 export async function buildApi(opts: ApiOptions) {
   const { workflow, dispatcher, box, secureCookie = true, origin, passwordVerifier = verifyPassword } = opts;
+  const normalizedOrigin = normalizePublicOrigin(origin);
   const { db } = workflow.deps,
     app = createApp(opts);
+  const sessionCookieOptions = {
+    path: prefix,
+    httpOnly: true,
+    secure: secureCookie,
+    sameSite: 'lax' as const,
+  };
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   await app.register(cookie);
@@ -116,11 +132,17 @@ export async function buildApi(opts: ApiOptions) {
       !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site']))
     )
       deny();
-    const allowed = origin ?? req.protocol + '://' + req.host;
+    const allowed = normalizedOrigin ?? req.protocol + '://' + req.host;
     if (req.headers.origin ? req.headers.origin !== allowed : req.headers['sec-fetch-site'] !== 'same-origin')
       deny();
   });
   const limiter = new LoginLimiter(),
+    loginPairFailLimiter = new LoginLimiter(8, 60000),
+    loginIpFailLimiter = new LoginLimiter(60, 60000),
+    loginIpBurstLimiter = new LoginLimiter(120, 60000),
+    registerIpBurstLimiter = new LoginLimiter(60, 60000),
+    registerIpFailLimiter = new LoginLimiter(8, 60000),
+    registerUserLimiter = new LoginLimiter(8, 60000),
     dummy = await hashPassword(randomUUID());
   async function auth(req: FastifyRequest) {
     const token = req.cookies[sessionCookie];
@@ -209,16 +231,29 @@ export async function buildApi(opts: ApiOptions) {
     resolveBrandConfig(),
   );
   app.post(prefix + '/auth/login', { schema: { body: login } }, async (req, reply) => {
-    if (!limiter.take('ip:' + req.ip) || !limiter.take('user:' + req.body.username))
+    const ipKey = 'ip:' + req.ip;
+    const pairKey = `${ipKey}:user:${req.body.username}`;
+    if (
+      loginPairFailLimiter.isBlocked(pairKey) ||
+      loginIpFailLimiter.isBlocked(ipKey) ||
+      !loginIpBurstLimiter.take(ipKey)
+    )
       throw new HttpError(429, '登录尝试太多');
     const a = (await db.list('users', { username: req.body.username }))[0],
       ok = await passwordVerifier(req.body.password, a?.passwordHash ?? dummy);
-    if (!a || a.disabled || !ok) throw new HttpError(401, '用户名或密码错误');
+    if (!a || a.disabled || !ok) {
+      loginPairFailLimiter.recordFailure(pairKey);
+      loginIpFailLimiter.recordFailure(ipKey);
+      throw new HttpError(401, '用户名或密码错误');
+    }
     const token = newSessionToken();
     await db.transaction(async (r) => {
       const live = await r.lock('users', a.id);
-      if (!live || live.disabled || live.authVersion !== a.authVersion)
+      if (!live || live.disabled || live.authVersion !== a.authVersion) {
+        loginPairFailLimiter.recordFailure(pairKey);
+        loginIpFailLimiter.recordFailure(ipKey);
         throw new HttpError(401, '用户名或密码错误');
+      }
       for (const old of await r.list('sessions', { userId: a.id }))
         if (Date.parse(old.expiresAt) <= Date.now()) await r.remove('sessions', old.id);
       await r.put('sessions', {
@@ -228,33 +263,43 @@ export async function buildApi(opts: ApiOptions) {
         expiresAt: new Date(Date.now() + sessionSeconds * 1000).toISOString(),
       });
     });
+    loginPairFailLimiter.reset(pairKey);
     return reply
       .setCookie(sessionCookie, token, {
-        path: prefix,
-        httpOnly: true,
-        secure: secureCookie,
-        sameSite: 'strict',
+        ...sessionCookieOptions,
         maxAge: sessionSeconds,
       })
       .send(user.parse(a));
   });
   app.post(prefix + '/auth/register', { schema: { body: registerStudentInput } }, async (req, reply) => {
-    if (!limiter.take('ip:' + req.ip) || !limiter.take('register-user:' + req.body.username)) {
+    const ipKey = 'ip:' + req.ip;
+    if (
+      registerIpFailLimiter.isBlocked(ipKey) ||
+      !registerIpBurstLimiter.take(ipKey) ||
+      !registerUserLimiter.take('register-user:' + req.body.username)
+    ) {
       throw new HttpError(429, '注册尝试过于频繁，请稍后重试');
     }
     const requestedClassCode = req.body.classCode;
     const preClass = requestedClassCode
       ? (await db.list('classes', { code: requestedClassCode }))[0]
       : undefined;
-    if (requestedClassCode && !preClass) return bad('班级码无效，请核对后重试');
+    if (requestedClassCode && !preClass) {
+      registerIpFailLimiter.recordFailure(ipKey);
+      return bad('班级码无效，请核对后重试');
+    }
     const passwordHash = await hashPassword(req.body.password);
     const token = newSessionToken();
     const uid = randomUUID();
     const at = now();
     const created = await db.transaction(async (r) => {
       const liveClass = preClass ? await r.get('classes', preClass.id) : undefined;
-      if (requestedClassCode && !liveClass) return bad('班级码无效，请核对后重试');
+      if (requestedClassCode && !liveClass) {
+        registerIpFailLimiter.recordFailure(ipKey);
+        return bad('班级码无效，请核对后重试');
+      }
       if ((await r.list('users', { username: req.body.username })).length > 0) {
+        registerIpFailLimiter.recordFailure(ipKey);
         throw new HttpError(409, '该用户名已被占用');
       }
       let createdUser: Entities['users'];
@@ -269,7 +314,10 @@ export async function buildApi(opts: ApiOptions) {
           createdAt: at,
         });
       } catch (e) {
-        if (e instanceof Conflict) throw new HttpError(409, '该用户名已被占用');
+        if (e instanceof Conflict) {
+          registerIpFailLimiter.recordFailure(ipKey);
+          throw new HttpError(409, '该用户名已被占用');
+        }
         throw e;
       }
       if (liveClass) {
@@ -290,10 +338,7 @@ export async function buildApi(opts: ApiOptions) {
     });
     return reply
       .setCookie(sessionCookie, token, {
-        path: prefix,
-        httpOnly: true,
-        secure: secureCookie,
-        sameSite: 'strict',
+        ...sessionCookieOptions,
         maxAge: sessionSeconds,
       })
       .code(201)
@@ -306,7 +351,7 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.post(prefix + '/auth/logout', async (req, reply) => {
     if (req.cookies[sessionCookie]) await db.remove('sessions', sessionId(req.cookies[sessionCookie]!));
-    return reply.clearCookie(sessionCookie, { path: prefix }).code(204).send();
+    return reply.clearCookie(sessionCookie, sessionCookieOptions).code(204).send();
   });
   app.get(prefix + '/me', { schema: { response: { 200: user } } }, async (req) =>
     user.parse(await auth(req)),
@@ -393,10 +438,7 @@ export async function buildApi(opts: ApiOptions) {
     });
     return reply
       .setCookie(sessionCookie, token, {
-        path: prefix,
-        httpOnly: true,
-        secure: secureCookie,
-        sameSite: 'strict',
+        ...sessionCookieOptions,
         maxAge: sessionSeconds,
       })
       .send({ ok: true });
@@ -408,7 +450,7 @@ export async function buildApi(opts: ApiOptions) {
       db.list('batches'),
       db.list('submissions'),
       db.list('questionResults'),
-      db.list('mistakes'),
+      listLite(db, 'mistakes'),
     ]);
     const ownerByBatch = new Map(batches.map((b) => [b.id, b.ownerId]));
     const counts = new Map<string, { batches: number; submissions: number; mistakes: number }>();
@@ -466,12 +508,8 @@ export async function buildApi(opts: ApiOptions) {
         buf[7] === 0x0a;
       const isWebp =
         buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
-      const mimeMatches =
-        (p.mime === 'image/jpeg' && isJpeg) ||
-        (p.mime === 'image/png' && isPng) ||
-        (p.mime === 'image/webp' && isWebp);
-      if (!mimeMatches) {
-        bad('排页图片文件内容与 MIME 不匹配，仅支持 JPEG / PNG / WebP');
+      if (!isJpeg && !isPng && !isWebp) {
+        bad('排页图片格式无效，仅支持 JPEG / PNG / WebP');
       }
       try {
         const normalized = await normalizeVisionImage(buf, { maxEdge: 768, quality: 75 });
@@ -485,7 +523,7 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.post(
     prefix + '/tools/parse-docx',
-    { schema: { body: z.strictObject({ data: z.base64().min(4).max(20_000_000) }) } },
+    { schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) } },
     async (req) => {
       await teacher(req);
       const buf = Buffer.from(req.body.data, 'base64');
@@ -569,6 +607,7 @@ export async function buildApi(opts: ApiOptions) {
     const a = await teacher(req),
       { apiKey, ...values } = req.body,
       pid = randomUUID();
+    if (values.shared && a.role !== 'admin') deny();
     await address(values.baseUrl, a.role === 'admin');
     return reply.code(201).send(
       provider.parse(
@@ -587,10 +626,12 @@ export async function buildApi(opts: ApiOptions) {
       p = exists(await db.get('providers', req.params.id));
     own(a, p.ownerId);
     const { apiKey, embeddingModel, ...v } = req.body;
+    if (v.shared !== undefined && v.shared !== p.shared && a.role !== 'admin') deny();
     if (v.baseUrl) await address(v.baseUrl, (await db.get('users', p.ownerId))?.role === 'admin');
     return provider.parse(
       await db.transaction(async (r) => {
         const live = exists(await r.lock('providers', p.id));
+        if (v.shared !== undefined && v.shared !== live.shared && a.role !== 'admin') deny();
         const next = { ...live, ...v, encryptedKey: apiKey ? box.seal(apiKey, p.id) : live.encryptedKey };
         if (embeddingModel !== undefined) next.embeddingModel = embeddingModel;
         return r.put('providers', next);
@@ -599,8 +640,36 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.delete(prefix + '/providers/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
-    own(a, exists(await db.get('providers', req.params.id)).ownerId);
-    await db.remove('providers', req.params.id);
+    await db.transaction(async (tx) => {
+      const p = exists(await tx.lock('providers', req.params.id));
+      own(a, p.ownerId);
+      const prefKeys = [
+        'providerId',
+        'helperProviderId',
+        'paperProviderId',
+        'recheckProviderId',
+        'embeddingProviderId',
+      ] as const;
+      const affectedUsers = (await tx.list('users'))
+        .filter((u) => prefKeys.some((k) => u.prefs[k] === p.id))
+        .sort((x, y) => x.id.localeCompare(y.id));
+      for (const u of affectedUsers) {
+        const liveUser = await tx.lock('users', u.id);
+        if (!liveUser) continue;
+        let changed = false;
+        const nextPrefs: Record<string, unknown> = { ...liveUser.prefs };
+        for (const k of prefKeys) {
+          if (nextPrefs[k] === p.id) {
+            delete nextPrefs[k];
+            changed = true;
+          }
+        }
+        if (changed) {
+          await tx.put('users', { ...liveUser, prefs: nextPrefs as Entities['users']['prefs'] });
+        }
+      }
+      await tx.remove('providers', p.id);
+    });
     return reply.code(204).send();
   });
   app.post(prefix + '/providers/:id/test', { schema: { params: one } }, async (req) => {
@@ -643,8 +712,24 @@ export async function buildApi(opts: ApiOptions) {
               return;
           }
         }
-        if (job.type === 'extract_paper')
-          await workflow.paperState(job.id, { status: 'failed', error: '队列不可用，请重试' });
+        if (job.type === 'extract_paper') {
+          const rolledBack = await db.transaction(async (tx) => {
+            const live = await tx.lock('papers', job.id);
+            if (!live || live.status !== 'queued') return undefined;
+            return tx.put('papers', {
+              ...live,
+              status: 'failed',
+              error: '队列不可用，请重试',
+              updatedAt: now(),
+            });
+          });
+          if (rolledBack) {
+            await workflow.paperEvent(rolledBack);
+          } else {
+            const live = await db.get('papers', job.id);
+            if (live && (live.status === 'extracting' || live.status === 'done')) return;
+          }
+        }
         if (job.type === 'regrade_question') await workflow.failRegrade(job.id, job.requestId ?? null);
         if (job.type === 'solve_anchor')
           await workflow.failSolveAnchor(job.id, job.token ?? null, '队列不可用，请重试');
@@ -661,15 +746,22 @@ export async function buildApi(opts: ApiOptions) {
     { schema: { body: z.object({ name: z.string().trim().min(1).max(120) }) } },
     async (req, reply) => {
       const a = await teacher(req);
-      return reply.code(201).send(
-        await db.put('classes', {
-          id: randomUUID(),
-          ownerId: a.id,
-          name: req.body.name,
-          code: String(randomInt(100000, 1000000)),
-          createdAt: now(),
-        }),
-      );
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const created = await db.put('classes', {
+            id: randomUUID(),
+            ownerId: a.id,
+            name: req.body.name,
+            code: String(randomInt(100000, 1000000)),
+            createdAt: now(),
+          });
+          return reply.code(201).send(created);
+        } catch (err) {
+          if (err instanceof Conflict && attempt < 4) continue;
+          throw err;
+        }
+      }
+      throw new Conflict('生成班级码冲突，请重试');
     },
   );
   app.get(prefix + '/classes/:id/students', { schema: { params: one } }, async (req) => {
@@ -696,6 +788,29 @@ export async function buildApi(opts: ApiOptions) {
         c = exists(await db.get('classes', req.params.id));
       own(a, c.ownerId);
       const entries = 'students' in req.body ? req.body.students : [req.body];
+      // 在事务外预计算新账号密码哈希，避免 200 人批量导入长时间占用数据库连接与行锁
+      const candidateUsernames = [
+        ...new Set(
+          entries.flatMap((item) => ('username' in item ? [item.username] : [])),
+        ),
+      ];
+      const existingUsers = await listIn(db, 'users', 'username', candidateUsernames);
+      const existingUsernameSet = new Set(existingUsers.map((u) => u.username));
+      const pendingHashInputs: Array<{ username: string; password: string }> = [];
+      const seenPending = new Set<string>();
+      for (const item of entries) {
+        if ('username' in item && !existingUsernameSet.has(item.username) && !seenPending.has(item.username)) {
+          seenPending.add(item.username);
+          pendingHashInputs.push({ username: item.username, password: item.password ?? randomUUID() });
+        }
+      }
+      const preHashed = new Map<string, string>();
+      const HASH_BATCH_SIZE = 8;
+      for (let i = 0; i < pendingHashInputs.length; i += HASH_BATCH_SIZE) {
+        const chunk = pendingHashInputs.slice(i, i + HASH_BATCH_SIZE);
+        const hashes = await Promise.all(chunk.map((x) => hashPassword(x.password)));
+        chunk.forEach((x, idx) => preHashed.set(x.username, hashes[idx]));
+      }
       return db.transaction(async (tx) => {
         const added = [];
         for (const item of entries) {
@@ -708,11 +823,12 @@ export async function buildApi(opts: ApiOptions) {
               id: randomUUID(),
               username: item.username,
               role: 'student',
-              passwordHash: await hashPassword(item.password ?? randomUUID()),
+              passwordHash: preHashed.get(item.username) ?? (await hashPassword(item.password ?? randomUUID())),
               prefs: {},
               createdAt: now(),
             });
           if (!student || student.role !== 'student') return bad('仅可添加学生账号');
+          if (student.disabled) return bad('不能将已停用的学生账号加入班级');
           if (!(await tx.list('memberships', { classId: c.id, studentId: student.id })).length)
             await tx.put('memberships', {
               id: randomUUID(),

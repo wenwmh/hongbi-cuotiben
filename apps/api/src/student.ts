@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
+import { listIn, listLite } from '@hongbi/db';
+import { LoginLimiter, normalizeLatexForSearch, pageKey } from '@hongbi/grading-core';
 import {
   correctionCheckInput,
   joinClassInput,
@@ -24,9 +25,19 @@ import type {
 import { byOrder, now } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import type { Context } from './context.js';
-import { bad, deny, exists, HttpError, one, prefix, requireState } from './context.js';
+import {
+  bad,
+  contentDisposition,
+  contentDispositionAttachment,
+  deny,
+  exists,
+  HttpError,
+  one,
+  prefix,
+  requireState,
+} from './context.js';
 import { exportPdf } from './exports.js';
-import { reviewMistakeCorrection, searchMistakesByImage } from './mistakes.js';
+import { createInteractiveAbortSignal, reviewMistakeCorrection, searchMistakesByImage } from './mistakes.js';
 import { searchScored } from './search.js';
 
 const CORRECTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -74,6 +85,7 @@ function assignmentListPriority(item: { status: Assignment['status']; state: Ass
 export function studentRoutes(ctx: Context) {
   const { app, student, workflow, limitAuth, limitUpload } = ctx;
   const { db, storage } = workflow.deps;
+  const joinIpFailLimiter = new LoginLimiter(30, 60000);
 
   async function requireEnrollment(studentId: string, assignmentId: string) {
     const asgn = exists(await db.get('assignments', assignmentId));
@@ -95,37 +107,47 @@ export function studentRoutes(ctx: Context) {
     const asgnByBatchId = new Map<string, Assignment>();
     const classById = new Map<string, NonNullable<Awaited<ReturnType<typeof db.get<'classes'>>>>>();
 
+    const pqById = new Map<string, NonNullable<Awaited<ReturnType<typeof db.get<'paperQuestions'>>>>>();
+
     if (resultIds.length > 0) {
-      const qrs = await Promise.all(resultIds.map((rid) => db.get('questionResults', rid)));
+      const qrs = await listIn(db, 'questionResults', 'id', resultIds);
       const subIds = new Set<string>();
+      const pqIds = new Set<string>();
       for (const qr of qrs) {
-        if (!qr) continue;
         qrById.set(qr.id, qr);
         subIds.add(qr.submissionId);
+        if (qr.paperQuestionId) pqIds.add(qr.paperQuestionId);
       }
-      const subs = await Promise.all([...subIds].map((sid) => db.get('submissions', sid)));
+      for (const m of rows) {
+        if (m.paperQuestionId) pqIds.add(m.paperQuestionId);
+      }
+      const subs = await listIn(db, 'submissions', 'id', [...subIds]);
       const batchIds = new Set<string>();
       for (const sub of subs) {
-        if (!sub || sub.studentId !== studentId) continue;
+        if (sub.studentId !== studentId) continue;
         subById.set(sub.id, sub);
         batchIds.add(sub.batchId);
       }
-      const [batches, assignments] = await Promise.all([
-        Promise.all([...batchIds].map((bid) => db.get('batches', bid))),
-        batchIds.size > 0 ? db.list('assignments') : Promise.resolve([]),
+      const batchIdList = [...batchIds];
+      const [batches, assignments, paperQuestions] = await Promise.all([
+        listIn(db, 'batches', 'id', batchIdList),
+        listIn(db, 'assignments', 'batchId', batchIdList),
+        listIn(db, 'paperQuestions', 'id', [...pqIds], undefined, { lite: true }),
       ]);
       for (const b of batches) {
-        if (b) batchById.set(b.id, b);
+        batchById.set(b.id, b);
+      }
+      for (const pq of paperQuestions) {
+        pqById.set(pq.id, pq);
       }
       const classIds = new Set<string>();
       for (const asgn of assignments) {
-        if (!batchIds.has(asgn.batchId)) continue;
         asgnByBatchId.set(asgn.batchId, asgn);
         classIds.add(asgn.classId);
       }
-      const classes = await Promise.all([...classIds].map((cid) => db.get('classes', cid)));
+      const classes = await listIn(db, 'classes', 'id', [...classIds]);
       for (const cls of classes) {
-        if (cls) classById.set(cls.id, cls);
+        classById.set(cls.id, cls);
       }
     }
 
@@ -135,7 +157,26 @@ export function studentRoutes(ctx: Context) {
       const batch = sub ? batchById.get(sub.batchId) : undefined;
       const asgn = batch ? asgnByBatchId.get(batch.id) : undefined;
       const cls = asgn ? classById.get(asgn.classId) : undefined;
-      const showAnswers = batch ? batch.showAnswers : true;
+      // 仅当明确 batch.showAnswers === true 或确认为无批改来源的学生自建错题时展示参考解析；
+      // 关联 questionResultId / paperQuestionId 缺失对应批次时绝不误翻 showAnswers = true
+      const isOrphanedGradedMistake = Boolean(!batch && (m.questionResultId || m.paperQuestionId));
+      const showAnswers = batch ? Boolean(batch.showAnswers) : !isOrphanedGradedMistake;
+      let resolvedAnalysis = '';
+      if (showAnswers) {
+        if (batch && qr) {
+          const pqId = m.paperQuestionId ?? qr.paperQuestionId;
+          const pq = pqId ? pqById.get(pqId) : undefined;
+          const dq =
+            !pq && batch.draftStandard?.status === 'ready'
+              ? batch.draftStandard.questions.find(
+                  (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(qr.questionNo),
+                )
+              : undefined;
+          resolvedAnalysis = m.analysisLatex || pq?.analysisLatex || dq?.analysisLatex || qr.comment || '';
+        } else {
+          resolvedAnalysis = m.analysisLatex;
+        }
+      }
       const source =
         qr && sub && batch
           ? {
@@ -155,7 +196,7 @@ export function studentRoutes(ctx: Context) {
         title: m.title,
         stemLatex: m.stemLatex,
         studentWrongLatex: m.studentWrongLatex,
-        analysisLatex: showAnswers ? m.analysisLatex : '',
+        analysisLatex: resolvedAnalysis,
         figureSvg: m.figureSvg,
         hasFigureImage: Boolean(m.figureImageKey),
         figureMode: m.figureMode,
@@ -185,13 +226,22 @@ export function studentRoutes(ctx: Context) {
     { schema: { body: joinClassInput } },
     async (req) => {
       const a = await student(req);
-      limitAuth('join-ip:' + req.ip, '加入班级尝试过于频繁，请稍后重试');
+      const joinIpKey = 'join-ip:' + req.ip;
+      if (joinIpFailLimiter.isBlocked(joinIpKey)) {
+        throw new HttpError(429, '加入班级尝试过于频繁，请稍后重试');
+      }
       limitAuth('join-user:' + a.id, '加入班级尝试过于频繁，请稍后重试');
       const cls = (await db.list('classes', { code: req.body.classCode }))[0];
-      if (!cls) return bad('班级码无效，请核对后重试');
+      if (!cls) {
+        joinIpFailLimiter.recordFailure(joinIpKey);
+        return bad('班级码无效，请核对后重试');
+      }
       return db.transaction(async (tx) => {
         const liveClass = await tx.get('classes', cls.id);
-        if (!liveClass) return bad('班级码无效，请核对后重试');
+        if (!liveClass) {
+          joinIpFailLimiter.recordFailure(joinIpKey);
+          return bad('班级码无效，请核对后重试');
+        }
         const existing = await tx.list('memberships', { classId: liveClass.id, studentId: a.id });
         if (existing.length > 0) {
           return {
@@ -268,37 +318,40 @@ export function studentRoutes(ctx: Context) {
     const a = await student(req);
     const memberships = await db.list('memberships', { studentId: a.id });
     if (memberships.length === 0) return [];
-    const classIds = new Set(memberships.map((m) => m.classId));
-    const [classes, allAssignments, mySubmissions] = await Promise.all([
-      Promise.all([...classIds].map((cid) => db.get('classes', cid))),
-      db.list('assignments'),
+    const classIdList = [...new Set(memberships.map((m) => m.classId))];
+    const [classes, myAssignments, mySubmissions] = await Promise.all([
+      listIn(db, 'classes', 'id', classIdList),
+      listIn(db, 'assignments', 'classId', classIdList),
       db.list('assignmentSubmissions', { studentId: a.id }),
     ]);
-    const classById = new Map(
-      classes.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => [c.id, c]),
-    );
+    const classById = new Map(classes.map((c) => [c.id, c]));
     const myAsByAssignment = new Map<string, AssignmentSubmission>(
       mySubmissions.map((as) => [as.assignmentId, as]),
     );
-    const myAssignments = allAssignments.filter((asgn) => classIds.has(asgn.classId));
+    const returnedAssignments = myAssignments.filter(
+      (asgn) => myAsByAssignment.get(asgn.id)?.state === 'returned',
+    );
     const returnedSubIds = [
       ...new Set(
-        myAssignments
-          .map((asgn) => myAsByAssignment.get(asgn.id))
-          .filter((as): as is AssignmentSubmission => Boolean(as && as.state === 'returned' && as.submissionId))
-          .map((as) => as.submissionId!),
+        returnedAssignments
+          .map((asgn) => myAsByAssignment.get(asgn.id)?.submissionId)
+          .filter((sid): sid is string => Boolean(sid)),
       ),
     ];
-    const returnedSubs = await Promise.all(returnedSubIds.map((sid) => db.get('submissions', sid)));
-    const subById = new Map(
-      returnedSubs.filter((s): s is NonNullable<typeof s> => Boolean(s)).map((s) => [s.id, s]),
-    );
+    const returnedBatchIds = [...new Set(returnedAssignments.map((asgn) => asgn.batchId))];
+    const [returnedSubs, returnedBatches] = await Promise.all([
+      listIn(db, 'submissions', 'id', returnedSubIds),
+      listIn(db, 'batches', 'id', returnedBatchIds),
+    ]);
+    const subById = new Map(returnedSubs.map((s) => [s.id, s]));
+    const batchById = new Map(returnedBatches.map((b) => [b.id, b]));
 
     const items: StudentAssignmentListItem[] = myAssignments.map((asgn) => {
       const as = myAsByAssignment.get(asgn.id);
       const state: AssignmentRosterState = as ? as.state : 'not_submitted';
       const isReturned = state === 'returned';
-      const sub = isReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
+      const isPublishedReturned = isReturned && Boolean(batchById.get(asgn.batchId)?.published);
+      const sub = isPublishedReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
       return {
         id: asgn.id,
         classId: asgn.classId,
@@ -314,10 +367,10 @@ export function studentRoutes(ctx: Context) {
         revision: as?.revision ?? 0,
         fileCount: as?.files.length ?? 0,
         submittedAt: as?.submittedAt ?? null,
-        totalScore: isReturned ? (sub?.totalScore ?? null) : null,
-        maxScore: isReturned ? (sub?.maxScore ?? null) : null,
-        returnedAt: isReturned ? (as?.returnedAt ?? null) : null,
-        teacherNote: isReturned ? (as?.teacherNote ?? null) : null,
+        totalScore: isPublishedReturned ? (sub?.totalScore ?? null) : null,
+        maxScore: isPublishedReturned ? (sub?.maxScore ?? null) : null,
+        returnedAt: isPublishedReturned ? (as?.returnedAt ?? null) : null,
+        teacherNote: isPublishedReturned ? (as?.teacherNote ?? null) : null,
       };
     });
 
@@ -353,12 +406,14 @@ export function studentRoutes(ctx: Context) {
         (state === 'not_submitted' || (state === 'submitted' && asgn.allowResubmit));
 
       let feedback: StudentAssignmentDetailView['feedback'] = null;
-      if (as && as.state === 'returned' && as.submissionId) {
+      if (as && as.state === 'returned' && as.submissionId && liveBatch.published) {
         const sub = await db.get('submissions', as.submissionId);
         if (sub && sub.studentId === a.id) {
           const [results, paperQuestions] = await Promise.all([
             db.list('questionResults', { submissionId: sub.id }),
-            liveBatch.paperId ? db.list('paperQuestions', { paperId: liveBatch.paperId }) : Promise.resolve([]),
+            liveBatch.paperId
+              ? listLite(db, 'paperQuestions', { paperId: liveBatch.paperId })
+              : Promise.resolve([]),
           ]);
           const pqById = new Map(paperQuestions.map((q) => [q.id, q]));
           const draftByNo = new Map(
@@ -389,7 +444,7 @@ export function studentRoutes(ctx: Context) {
                 maxScore: r.maxScore,
                 studentAnswerLatex: r.studentAnswerLatex,
                 comment: r.comment,
-                stepScores: r.stepScores,
+                stepScores: showAnswers ? r.stepScores : [],
                 errorTag: r.errorTag,
                 stemLatex: pq?.stemLatex ?? dq?.stemLatex ?? r.wrongExcerptLatex ?? '',
                 optionsJson: pq?.optionsJson ?? [],
@@ -544,9 +599,12 @@ export function studentRoutes(ctx: Context) {
       const file = exists(as.files[req.params.index]);
       const buf = await storage.get(file.key).catch(() => undefined);
       if (!buf) throw new HttpError(404, '提交文件不存在');
+      const ext = file.name.includes('.')
+        ? '.' + file.name.split('.').pop()!.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)
+        : '';
       return reply
         .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`)
+        .header('Content-Disposition', contentDisposition('inline', file.name, `submission${ext}`))
         .type(file.mime)
         .send(buf);
     },
@@ -589,17 +647,27 @@ export function studentRoutes(ctx: Context) {
     async (req, reply) => {
       const a = await student(req);
       const asgn = await requireEnrollment(a.id, req.params.id);
-      const as = exists(
-        (await db.list('assignmentSubmissions', { assignmentId: asgn.id, studentId: a.id }))[0],
+      const [liveBatch, asList] = await Promise.all([
+        db.get('batches', asgn.batchId),
+        db.list('assignmentSubmissions', { assignmentId: asgn.id, studentId: a.id }),
+      ]);
+      const batch = exists(liveBatch);
+      const as = exists(asList[0]);
+      requireState(
+        as.state === 'returned' && Boolean(as.submissionId) && batch.published,
+        '作业尚未发还或暂未开放成绩查看，暂不可导出批注卷',
       );
-      requireState(as.state === 'returned' && Boolean(as.submissionId), '作业尚未发还，暂不可导出批注卷');
       const sub = exists(await db.get('submissions', as.submissionId!));
       if (sub.studentId !== a.id) deny();
+      const effectiveMode = batch.showAnswers ? req.query.mode : 'compact';
       return reply
         .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Disposition', 'attachment; filename="graded.pdf"')
+        .header(
+          'Content-Disposition',
+          contentDispositionAttachment(`${asgn.title || batch.title}-${sub.label}-批注卷.pdf`, 'graded.pdf'),
+        )
         .type('application/pdf')
-        .send(await exportPdf(workflow, sub.id, req.query.mode));
+        .send(await exportPdf(workflow, sub.id, effectiveMode));
     },
   );
 
@@ -630,7 +698,7 @@ export function studentRoutes(ctx: Context) {
         rows = scored.map((x) => x.row);
         matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
       } else {
-        rows = await db.list('mistakes', { ownerId: a.id, favorite });
+        rows = await listLite(db, 'mistakes', { ownerId: a.id, favorite });
       }
       if (corrected !== undefined) {
         rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));
@@ -645,23 +713,33 @@ export function studentRoutes(ctx: Context) {
   app.post(
     prefix + '/student/mistakes/search-by-image',
     { schema: { body: mistakeImageSearchInput } },
-    async (req) => {
+    async (req, reply) => {
       const a = await student(req);
-      const res = await searchMistakesByImage(ctx, {
-        actorId: a.id,
-        ownerId: a.id,
-        input: req.body,
-      });
-      const items = await enrichStudentMistakes(
-        a.id,
-        res.scored.map((x) => x.row),
-        new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
-      );
-      return {
-        extractedQuery: res.extractedQuery,
-        extractedSummary: res.extractedSummary,
-        items,
-      };
+      const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(req, reply, 60_000);
+      try {
+        const res = await searchMistakesByImage(ctx, {
+          actorId: a.id,
+          ownerId: a.id,
+          input: req.body,
+          signal,
+        });
+        const items = await enrichStudentMistakes(
+          a.id,
+          res.scored.map((x) => x.row),
+          new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+        );
+        return {
+          extractedQuery: res.extractedQuery,
+          extractedSummary: res.extractedSummary,
+          items,
+        };
+      } catch (err) {
+        if (timeoutSignal.aborted) throw new HttpError(504, '拍照识别超时，请重试');
+        if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
+        throw err;
+      } finally {
+        cleanup();
+      }
     },
   );
 
@@ -724,8 +802,8 @@ export function studentRoutes(ctx: Context) {
           bad('订正图片不能超过 8 MB');
         }
         const detected = detectCorrectionImageMime(buf);
-        if (!detected || detected !== req.body.image.mime) {
-          return bad('图片文件内容与 MIME 不匹配，仅支持 JPEG / PNG / WebP');
+        if (!detected) {
+          return bad('图片文件格式无效，仅支持 JPEG / PNG / WebP');
         }
         const ext = CORRECTION_IMAGE_EXT[detected];
         imageKey = `mistakes/${pre.id}/corrections/${randomUUID()}.${ext}`;
@@ -781,24 +859,36 @@ export function studentRoutes(ctx: Context) {
   app.post(
     prefix + '/student/mistakes/:id/corrections/check',
     { schema: { params: one, body: correctionCheckInput } },
-    async (req) => {
+    async (req, reply) => {
       const a = await student(req);
       const m = exists(await db.get('mistakes', req.params.id));
       if (m.ownerId !== a.id) deny();
       const [preEnriched] = await enrichStudentMistakes(a.id, [m]);
-      const hideReferenceAnswer = preEnriched?.source ? !preEnriched.source.showAnswers : false;
-      const res = await reviewMistakeCorrection(ctx, {
-        actorId: a.id,
-        modelOwnerId: a.id,
-        mistake: m,
-        input: req.body,
-        hideReferenceAnswer,
-      });
-      const [enriched] = await enrichStudentMistakes(a.id, [res.mistake]);
-      return {
-        review: res.review,
-        mistake: enriched,
-      };
+      const hideReferenceAnswer = preEnriched?.source
+        ? !preEnriched.source.showAnswers
+        : Boolean(m.questionResultId || m.paperQuestionId);
+      const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(req, reply, 90_000);
+      try {
+        const res = await reviewMistakeCorrection(ctx, {
+          actorId: a.id,
+          modelOwnerId: a.id,
+          mistake: m,
+          input: req.body,
+          hideReferenceAnswer,
+          signal,
+        });
+        const [enriched] = await enrichStudentMistakes(a.id, [res.mistake]);
+        return {
+          review: res.review,
+          mistake: enriched,
+        };
+      } catch (err) {
+        if (timeoutSignal.aborted) throw new HttpError(504, 'AI 订正复批超时，请稍后重试');
+        if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
+        throw err;
+      } finally {
+        cleanup();
+      }
     },
   );
 }

@@ -68,7 +68,7 @@ async function fixture() {
     payload: { username: 'owner', password: pass },
   });
   expect(login.statusCode).toBe(200);
-  expect(login.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Strict/);
+  expect(login.headers['set-cookie']).toMatch(/HttpOnly.*SameSite=Lax/);
   const headers = { cookie: 'hongbi_session=' + login.cookies[0].value, origin: 'https://hongbi.test' };
   const request = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, payload?: object) =>
     app.inject({ method, url: '/api' + path, headers, payload });
@@ -1029,8 +1029,10 @@ it('closes round-2 counterexamples: promote rollback on page copy error, undo co
     updatedAt: ts,
   });
   const patchedQ = (await request('PATCH', `/paper-questions/${qKeep.id}`, { analysisLatex: '补充新解析' })).json();
-  expect(patchedQ.embedding).toHaveLength(1536);
+  expect(patchedQ.embedding).toBeUndefined();
+  expect(patchedQ.hasEmbedding).toBe(true);
   expect(patchedQ.embeddingSpace).toBe('local-sha256-1536');
+  expect((await db.get('paperQuestions', qKeep.id))?.embedding).toHaveLength(1536);
 
   // 5. embeddingMode === 'off' 时，mode='rerank' 同样降级为纯关键词检索，绝不调用聊天模型精排
   await db.put('paperQuestions', {
@@ -2908,9 +2910,33 @@ it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive
     unsub();
   }
 
-  // 2. 即使 solving 租约已过期（5 分钟前），编辑/清空/删除批次/删除源答卷仍严格返 409（防止破坏进行中的任务）
+  // 2. 活跃 solving 租约严格返 409；过期 solving 租约不再永久锁死编辑/清空/重跑
   const s1 = (await request('POST', `/batches/${b1.id}/submissions`, { label: '源卷', files: [file] })).json();
   await db.put('submissions', { ...(await db.get('submissions', s1.id))!, status: 'done', pageCount: 1 });
+  const freshAt = new Date().toISOString();
+  await db.put('batches', {
+    ...(await db.get('batches', b1.id))!,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: s1.id,
+      solvingToken: 'tok-active',
+      solvingOwner: 'job',
+      solvingStartedAt: freshAt,
+      generatedAt: null,
+      updatedAt: freshAt,
+      error: null,
+      questions: [],
+    },
+  });
+  expect(
+    (await request('PATCH', `/batches/${b1.id}/draft-standard`, { questions: [{ no: '1', maxScore: 5 }] }))
+      .statusCode,
+  ).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/submissions/${s1.id}`)).statusCode).toBe(409);
+  expect((await request('DELETE', `/batches/${b1.id}`)).statusCode).toBe(409);
+
+  // 租约过期后允许编辑与清空草稿标准（防止 worker 崩溃导致永久死锁）
   const expiredAt = '2020-01-01T00:00:00.000Z';
   await db.put('batches', {
     ...(await db.get('batches', b1.id))!,
@@ -2929,10 +2955,36 @@ it('PR #3C review fixes: expectedUpdatedAt null lock, solving blocks destructive
   expect(
     (await request('PATCH', `/batches/${b1.id}/draft-standard`, { questions: [{ no: '1', maxScore: 5 }] }))
       .statusCode,
-  ).toBe(409);
-  expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(409);
-  expect((await request('DELETE', `/submissions/${s1.id}`)).statusCode).toBe(409);
-  expect((await request('DELETE', `/batches/${b1.id}`)).statusCode).toBe(409);
+  ).toBe(200);
+  await db.put('batches', {
+    ...(await db.get('batches', b1.id))!,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: s1.id,
+      solvingToken: 'tok-old-2',
+      solvingOwner: 'job',
+      solvingStartedAt: expiredAt,
+      generatedAt: null,
+      updatedAt: expiredAt,
+      error: null,
+      questions: [],
+    },
+  });
+  expect((await request('DELETE', `/batches/${b1.id}/draft-standard`)).statusCode).toBe(204);
+  await db.put('batches', {
+    ...(await db.get('batches', b1.id))!,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: s1.id,
+      solvingToken: 'tok-old-3',
+      solvingOwner: 'job',
+      solvingStartedAt: expiredAt,
+      generatedAt: null,
+      updatedAt: expiredAt,
+      error: null,
+      questions: [],
+    },
+  });
 
   // 3. Redis Pub/Sub publish 抛错时，POST /solve-anchor 仍可正常入队并返回 202（不中断也不卡死）
   const publishSpy = vi.spyOn(events, 'publish').mockRejectedValue(new Error('Pub/Sub timeout'));
@@ -4030,7 +4082,7 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   });
   expect(crossRes.statusCode).toBe(403);
 
-  // 2. 非法图片（伪造魔数、MIME 不匹配、不支持格式、超 4MB、超 3 张）在调用模型与扣限流前均返回 400
+  // 2. 非法图片（伪造魔数、不支持格式、超 4MB、超 3 张）在调用模型与扣限流前均返回 400
   expect(
     (
       await request('POST', '/mistakes/m-hint-1/hint', {
@@ -4041,7 +4093,7 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   expect(
     (
       await request('POST', '/mistakes/m-hint-1/hint', {
-        studentImages: [`data:image/jpeg;base64,${validPngBuf.toString('base64')}`],
+        studentImages: [`data:image/jpeg;base64,${Buffer.from('FAKE_BYTES_NOT_IMAGE').toString('base64')}`],
       })
     ).statusCode,
   ).toBe(400);
@@ -4416,7 +4468,7 @@ it('serves public /api/brand with default config and runtime env overrides witho
 });
 
 it('silently writes local 1536-dim embeddings on manual mistake create/edit when not using external embedding', async () => {
-  const { request } = f;
+  const { request, db } = f;
   // 切换至内置本地语义模式（不消耗外部向量通道）
   expect((await request('PATCH', '/me/prefs', { embeddingMode: 'local' })).statusCode).toBe(200);
 
@@ -4426,8 +4478,11 @@ it('silently writes local 1536-dim embeddings on manual mistake create/edit when
   });
   expect(created.statusCode).toBe(201);
   const m1 = created.json();
-  expect(m1.embedding).toHaveLength(1536);
+  expect(m1.embedding).toBeUndefined();
+  expect(m1.hasEmbedding).toBe(true);
   expect(m1.embeddingSpace).toBe('local-sha256-1536');
+  const m1Stored = await db.get('mistakes', m1.id);
+  expect(m1Stored?.embedding).toHaveLength(1536);
 
   // 编辑题干后自动更新为新的本地向量
   const patched = await request('PATCH', `/mistakes/${m1.id}`, {
@@ -4435,9 +4490,12 @@ it('silently writes local 1536-dim embeddings on manual mistake create/edit when
   });
   expect(patched.statusCode).toBe(200);
   const m2 = patched.json();
-  expect(m2.embedding).toHaveLength(1536);
+  expect(m2.embedding).toBeUndefined();
+  expect(m2.hasEmbedding).toBe(true);
   expect(m2.embeddingSpace).toBe('local-sha256-1536');
-  expect(m2.embedding).not.toEqual(m1.embedding);
+  const m2Stored = await db.get('mistakes', m2.id);
+  expect(m2Stored?.embedding).toHaveLength(1536);
+  expect(m2Stored?.embedding).not.toEqual(m1Stored?.embedding);
 
   // 关闭向量检索后，新错题不再写入向量
   expect((await request('PATCH', '/me/prefs', { embeddingMode: 'off' })).statusCode).toBe(200);
@@ -4446,8 +4504,10 @@ it('silently writes local 1536-dim embeddings on manual mistake create/edit when
     stemLatex: '计算 $1 + 1$',
   });
   expect(offCreated.statusCode).toBe(201);
-  expect(offCreated.json().embedding).toBeNull();
+  expect(offCreated.json().embedding).toBeUndefined();
+  expect(offCreated.json().hasEmbedding).toBe(false);
   expect(offCreated.json().embeddingSpace).toBe('');
+  expect((await db.get('mistakes', offCreated.json().id))?.embedding).toBeNull();
 });
 
 it('Token/Vision/Cost Guardrails: normalizes /tools/sort-pages images to <=768px and records AI usage for sort-pages, similar, summary, and rerank', async () => {
@@ -4489,12 +4549,12 @@ it('Token/Vision/Cost Guardrails: normalizes /tools/sort-pages images to <=768px
   };
   const bigPngB64 = makeSolidPng(1536, 1024).toString('base64');
 
-  // 1. /tools/sort-pages 拒绝 MIME 不匹配或损坏图片，对大图强制缩放至 <=768px 并计费
+  // 1. /tools/sort-pages 拒绝伪造/损坏图片，对大图强制缩放至 <=768px 并计费
   expect(
     (
       await request('POST', '/tools/sort-pages', {
         pages: [
-          { index: 0, name: 'a.jpg', mime: 'image/jpeg', data: bigPngB64 },
+          { index: 0, name: 'a.jpg', mime: 'image/jpeg', data: Buffer.from('NOT_AN_IMAGE_PAYLOAD').toString('base64') },
           { index: 1, name: 'b.jpg', mime: 'image/jpeg', data: bigPngB64 },
         ],
       })

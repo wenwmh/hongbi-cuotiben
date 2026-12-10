@@ -86,6 +86,54 @@ export function sha256Json(value: unknown): string {
   feedJsonHash(hash, value);
   return hash.digest('hex');
 }
+export function normalizePublicOrigin(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid PUBLIC_ORIGIN: ${trimmed}`);
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin === 'null') {
+    throw new Error(`Invalid PUBLIC_ORIGIN protocol: ${trimmed}`);
+  }
+  return parsed.origin;
+}
+export function contentDisposition(
+  disposition: 'attachment' | 'inline',
+  filename: string,
+  asciiFallback: string,
+): string {
+  const safeFallback =
+    asciiFallback
+      .replace(/[\r\n"\\]/g, '_')
+      .replace(/[^\x20-\x7e]/g, '_')
+      .trim() || 'download';
+  const cleaned = filename
+    .replace(/[\r\n\u0000/\\:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const finalName = cleaned || safeFallback;
+  const encoded = encodeURIComponent(finalName).replace(
+    /[!'()*]/g,
+    (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase(),
+  );
+  return `${disposition}; filename="${safeFallback}"; filename*=UTF-8''${encoded}`;
+}
+export function contentDispositionAttachment(filename: string, asciiFallback: string): string {
+  return contentDisposition('attachment', filename, asciiFallback);
+}
+export function stripEmbedding<T extends { embedding?: number[] | null; embeddingSpace?: string }>(
+  row: T,
+): Omit<T, 'embedding'> & { hasEmbedding: boolean } {
+  const { embedding: emb, ...rest } = row;
+  return {
+    ...rest,
+    hasEmbedding: Boolean((Array.isArray(emb) && emb.length > 0) || row.embeddingSpace),
+  };
+}
 export const prefix = '/api',
   one = z.object({ id });
 export type Actor = Entities['users'];
@@ -141,4 +189,5 @@ export interface Context {
   limitUpload: (uid: string) => void;
   recordAiUsage: (ownerId: string, meta: z.output<typeof aiMeta>) => void;
   enqueue: (job: Job) => Promise<void>;
+  invalidateUndoForResults?: (resultIds: readonly string[], ownerIds?: readonly string[]) => Promise<void>;
 }

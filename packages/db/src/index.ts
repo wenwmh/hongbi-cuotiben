@@ -25,6 +25,20 @@ function column(k: Entity, key: string) {
   if (!Object.hasOwn(entities[k].shape, key)) throw new Error('Invalid column');
   return snake(key);
 }
+function liteSelectCols(k: Entity): string {
+  return Object.keys(entities[k].shape)
+    .map((key) => (key === 'embedding' ? 'NULL AS embedding' : column(k, key)))
+    .join(', ');
+}
+function buildWhere<K extends Entity>(k: K, filter: Filter<K> = {}, params: unknown[] = []): string[] {
+  const kv = Object.entries(filter).filter(([, v]) => v !== undefined);
+  return kv.map(([key, v]) => {
+    const col = column(k, key);
+    if (v === null) return `${col} IS NULL`;
+    params.push(encode(v));
+    return `${col} = $${params.length}`;
+  });
+}
 function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K] {
   const converted = Object.fromEntries(
     Object.entries(row).map(([key, v]) => [
@@ -76,20 +90,52 @@ export class PgRepositories implements Repositories {
     return this.one(k, id, true);
   }
   async list<K extends Entity>(k: K, filter: Filter<K> = {}) {
-    const kv = Object.entries(filter).filter(([, v]) => v !== undefined);
     const params: unknown[] = [];
-    const clauses = kv.map(([key, v]) => {
-      const col = column(k, key);
-      if (v === null) return `${col} IS NULL`;
-      params.push(encode(v));
-      return `${col} = $${params.length}`;
-    });
+    const clauses = buildWhere(k, filter, params);
     const where = clauses.join(' AND ');
     const { rows } = await this.query(
       `SELECT * FROM ${table(k)} ${where ? 'WHERE ' + where : ''} ORDER BY id`,
       params,
     );
     return rows.map((row) => parse(k, row));
+  }
+  async listLite<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const params: unknown[] = [];
+    const clauses = buildWhere(k, filter, params);
+    const where = clauses.join(' AND ');
+    const { rows } = await this.query(
+      `SELECT ${liteSelectCols(k)} FROM ${table(k)} ${where ? 'WHERE ' + where : ''} ORDER BY id`,
+      params,
+    );
+    return rows.map((row) => parse(k, row));
+  }
+  async listIn<K extends Entity, C extends keyof Entities[K] & string>(
+    k: K,
+    col: C,
+    values: readonly string[],
+    filter: Filter<K> = {},
+    opts?: { lite?: boolean },
+  ) {
+    const unique = [...new Set(values.filter(Boolean))];
+    if (unique.length === 0) return [];
+    const params: unknown[] = [unique];
+    const clauses = [`${column(k, col)} = ANY($1::text[])`, ...buildWhere(k, filter, params)];
+    const cols = opts?.lite ? liteSelectCols(k) : '*';
+    const { rows } = await this.query(
+      `SELECT ${cols} FROM ${table(k)} WHERE ${clauses.join(' AND ')} ORDER BY id`,
+      params,
+    );
+    return rows.map((row) => parse(k, row));
+  }
+  async countRows<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const params: unknown[] = [];
+    const clauses = buildWhere(k, filter, params);
+    const where = clauses.join(' AND ');
+    const { rows } = await this.query(
+      `SELECT count(*)::int AS cnt FROM ${table(k)} ${where ? 'WHERE ' + where : ''}`,
+      params,
+    );
+    return Number(rows[0]?.cnt ?? 0);
   }
   private async insert<K extends Entity>(k: K, value: EntityInput<K>, skip = false) {
     const kv = Object.entries(entities[k].parse(value));
@@ -214,7 +260,7 @@ export class PgRepositories implements Repositories {
       rank = `(${hits.map((h) => `(${h})::int`).join('+')} * 0.25 + similarity(${hay}, ${qParam})) DESC, id`;
     }
     const { rows } = await this.query(
-      `SELECT * FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY ${rank} LIMIT ${param(limit)}`,
+      `SELECT ${liteSelectCols(k)} FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY ${rank} LIMIT ${param(limit)}`,
       args,
     );
     return rows.map((row) => parse(k, row));
@@ -261,7 +307,7 @@ export class PgRepositories implements Repositories {
     const termRatioExpr = `(${hits.map((h) => `(${h})::int`).join('+')}::float / ${Math.max(1, terms.length)})`;
     const scoreExpr = `LEAST(1.0, GREATEST(0.0, ((${hay} ILIKE ${exactParam})::int * 0.45 + ${termRatioExpr} * 0.50 + COALESCE(similarity(${hay}, ${qParam}), 0) * 0.35)))`;
     const { rows } = await this.query(
-      `SELECT *, (${scoreExpr}) AS _score FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY _score DESC, id LIMIT ${param(limit)}`,
+      `SELECT ${liteSelectCols(k)}, (${scoreExpr}) AS _score FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY _score DESC, id LIMIT ${param(limit)}`,
       args,
     );
     return rows.map((raw) => {
@@ -287,7 +333,7 @@ export class PgRepositories implements Repositories {
     if (f.embeddingSpace) conditions.push('embedding_space=' + param(f.embeddingSpace));
     const vecParam = param(JSON.stringify(embedding.parse(v)));
     const { rows } = await this.query(
-      `SELECT *, (1 - (embedding <=> ${vecParam}::vector)) AS _sim FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY embedding <=> ${vecParam}::vector LIMIT ${param(limit)}`,
+      `SELECT ${liteSelectCols(k)}, (1 - (embedding <=> ${vecParam}::vector)) AS _sim FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY embedding <=> ${vecParam}::vector LIMIT ${param(limit)}`,
       args,
     );
     return rows.map((raw) => {
@@ -301,4 +347,57 @@ export class PgRepositories implements Repositories {
     return this.pool.end();
   }
 }
-export const pgFromEnv = (env = process.env) => new PgRepositories(new pg.Pool(databaseConfig(env)));
+export async function listLite<K extends Entity>(
+  db: Repositories,
+  k: K,
+  filter: Filter<K> = {},
+): Promise<Entities[K][]> {
+  if (db instanceof PgRepositories) {
+    return db.listLite(k, filter);
+  }
+  const rows = await db.list(k, filter);
+  if (k === 'mistakes' || k === 'paperQuestions') {
+    return rows.map((r) => ({ ...r, embedding: null })) as Entities[K][];
+  }
+  return rows;
+}
+export async function listIn<K extends Entity, C extends keyof Entities[K] & string>(
+  db: Repositories,
+  k: K,
+  col: C,
+  values: readonly string[],
+  filter: Filter<K> = {},
+  opts?: { lite?: boolean },
+): Promise<Entities[K][]> {
+  if (db instanceof PgRepositories) {
+    return db.listIn(k, col, values, filter, opts);
+  }
+  const set = new Set(values.filter(Boolean));
+  if (set.size === 0) return [];
+  const rows = (await db.list(k, filter)).filter((r) => {
+    const val = (r as Record<string, unknown>)[col];
+    return typeof val === 'string' && set.has(val);
+  });
+  if (opts?.lite && (k === 'mistakes' || k === 'paperQuestions')) {
+    return rows.map((r) => ({ ...r, embedding: null })) as Entities[K][];
+  }
+  return rows;
+}
+export async function countRows<K extends Entity>(
+  db: Repositories,
+  k: K,
+  filter: Filter<K> = {},
+): Promise<number> {
+  if (db instanceof PgRepositories) {
+    return db.countRows(k, filter);
+  }
+  return (await db.list(k, filter)).length;
+}
+export const pgFromEnv = (env = process.env) =>
+  new PgRepositories(
+    new pg.Pool({
+      max: 25,
+      connectionTimeoutMillis: 5000,
+      ...databaseConfig(env),
+    }),
+  );

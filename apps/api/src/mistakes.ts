@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { listLite } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
@@ -32,7 +33,7 @@ import {
   now,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { bad, deny, exists, HttpError, one, parseOptionalBody, prefix } from './context.js';
+import { bad, deny, exists, HttpError, one, parseOptionalBody, prefix, stripEmbedding } from './context.js';
 import { searchBody, searchScored, type ScoredSearchItem } from './search.js';
 
 const HINT_TIMEOUT_MS = 90_000;
@@ -84,14 +85,12 @@ async function decodeStudentHintImage(rawInput: string): Promise<{
   bytes: number;
 }> {
   const raw = rawInput.trim();
-  let declaredMime: SupportedHintImageMime | null = null;
   let b64Part = raw;
   if (raw.startsWith('data:')) {
     const match = /^data:(image\/(?:jpeg|png|webp));base64,([\s\S]+)$/i.exec(raw);
     if (!match) {
       throw new HttpError(400, '请上传有效的 JPEG / PNG / WebP 图片（单张不超过 4MB）');
     }
-    declaredMime = match[1].toLowerCase() as SupportedHintImageMime;
     b64Part = match[2];
   }
   const cleaned = b64Part.replace(/\s+/g, '');
@@ -103,7 +102,7 @@ async function decodeStudentHintImage(rawInput: string): Promise<{
     throw new HttpError(400, '请上传有效的 JPEG / PNG / WebP 图片（单张不超过 4MB）');
   }
   const detectedMime = detectImageMime(buf);
-  if (!detectedMime || (declaredMime && declaredMime !== detectedMime)) {
+  if (!detectedMime) {
     throw new HttpError(400, '请上传有效的 JPEG / PNG / WebP 图片（单张不超过 4MB）');
   }
   try {
@@ -221,21 +220,28 @@ const imageSearchModelOutputSchema = z.object({
     .refine((s) => s.length > 0, 'summary 不能为空'),
 });
 
-export function decodeValidatedImageBuffer(
+export function decodeImageByMagic(
   imageData: string,
-  declaredMime: SupportedHintImageMime,
   maxBytes = CORRECTION_IMAGE_MAX_BYTES,
-): Buffer {
+): { buf: Buffer; mime: SupportedHintImageMime } {
   const cleaned = imageData.replace(/\s+/g, '');
   const buf = Buffer.from(cleaned, 'base64');
   if (buf.length < 12 || buf.length > maxBytes) {
     throw new HttpError(400, `图片大小无效，单张不能超过 ${Math.round(maxBytes / (1024 * 1024))} MB`);
   }
   const detected = detectImageMime(buf);
-  if (!detected || detected !== declaredMime) {
-    throw new HttpError(400, '图片文件内容与格式不匹配，仅支持 JPEG / PNG / WebP');
+  if (!detected) {
+    throw new HttpError(400, '图片文件格式无效，仅支持 JPEG / PNG / WebP');
   }
-  return buf;
+  return { buf, mime: detected };
+}
+
+export function decodeValidatedImageBuffer(
+  imageData: string,
+  _declaredMime: SupportedHintImageMime,
+  maxBytes = CORRECTION_IMAGE_MAX_BYTES,
+): Buffer {
+  return decodeImageByMagic(imageData, maxBytes).buf;
 }
 
 export async function reviewMistakeCorrection(
@@ -285,14 +291,15 @@ export async function reviewMistakeCorrection(
     targetNote = input.note?.trim() || undefined;
     if (input.imageData && input.imageMime) {
       limitUpload(actorId);
-      newImageBuf = decodeValidatedImageBuffer(input.imageData, input.imageMime);
+      const decoded = decodeImageByMagic(input.imageData);
+      newImageBuf = decoded.buf;
       try {
         const norm = await normalizeVisionImage(newImageBuf, { maxEdge: 1280, quality: 82 });
         correctionPages = [{ page: 1, data: norm.data, mimeType: norm.mimeType, label: '订正作答图' }];
       } catch {
         throw new HttpError(400, '订正图片已损坏或无法解析，请重新上传有效的 JPEG / PNG / WebP 图片');
       }
-      newImageMime = input.imageMime;
+      newImageMime = decoded.mime;
     }
     if (!targetAnswer && correctionPages.length === 0) {
       throw new HttpError(400, '请填写订正内容或上传订正图片');
@@ -325,7 +332,7 @@ export async function reviewMistakeCorrection(
     title: mistake.title,
     stemLatex: mistake.stemLatex,
     studentWrongLatex: mistake.studentWrongLatex || undefined,
-    analysisLatex: mistake.analysisLatex || undefined,
+    analysisLatex: hideReferenceAnswer ? undefined : (mistake.analysisLatex || undefined),
     hasOriginalFigureImage: referencePages.length > 0,
   };
   const system = [
@@ -524,23 +531,25 @@ export function mistakeRoutes(ctx: Context) {
     own(a, m.ownerId);
     return m;
   }
+  type StrippedMistakeView = Omit<MistakeView, 'embedding'> & { hasEmbedding: boolean };
   async function attachSources(
     rows: Mistake[],
     matchMetaById?: Map<string, MistakeMatchMeta>,
-  ): Promise<MistakeView[]> {
-    const withMeta = (base: MistakeView): MistakeView => {
+  ): Promise<StrippedMistakeView[]> {
+    const withMeta = (base: StrippedMistakeView): StrippedMistakeView => {
       const meta = matchMetaById?.get(base.id);
       return meta ? { ...base, matchMeta: meta } : base;
     };
     const resultIds = [...new Set(rows.map((m) => m.questionResultId).filter((v): v is string => Boolean(v)))];
-    if (resultIds.length === 0) return rows.map((m) => withMeta({ ...m, source: null }));
+    if (resultIds.length === 0) return rows.map((m) => withMeta({ ...stripEmbedding(m), source: null }));
     const owners = new Set(rows.map((m) => m.ownerId));
     const singleOwnerId = owners.size === 1 ? rows[0].ownerId : undefined;
     const sourceMap = await db.mistakeSourcesByResultIds(resultIds, singleOwnerId);
     return rows.map((m) => {
+      const stripped = stripEmbedding(m);
       const rec = m.questionResultId ? sourceMap.get(m.questionResultId) : undefined;
       if (!rec || rec.ownerId !== m.ownerId) {
-        return withMeta({ ...m, source: null });
+        return withMeta({ ...stripped, source: null });
       }
       const source: MistakeSource = {
         batchId: rec.batchId,
@@ -551,10 +560,10 @@ export function mistakeRoutes(ctx: Context) {
         questionNo: rec.questionNo,
         page: rec.page,
       };
-      return withMeta({ ...m, source });
+      return withMeta({ ...stripped, source });
     });
   }
-  async function attachSource(row: Mistake): Promise<MistakeView> {
+  async function attachSource(row: Mistake): Promise<StrippedMistakeView> {
     const [enriched] = await attachSources([row]);
     return enriched;
   }
@@ -582,7 +591,7 @@ export function mistakeRoutes(ctx: Context) {
     await db.transaction(async (tx) => {
       const t = exists(await tx.lock('topics', req.params.id));
       own(a, t.ownerId);
-      for (const m of await tx.list('mistakes', { ownerId: t.ownerId }))
+      for (const m of await listLite(tx, 'mistakes', { ownerId: t.ownerId }))
         if (m.topicIds.includes(t.id)) {
           const live = exists(await tx.lock('mistakes', m.id));
           await tx.put('mistakes', {
@@ -624,7 +633,7 @@ export function mistakeRoutes(ctx: Context) {
           new Map(scored.map((x) => [x.row.id, x.matchMeta])),
         );
       }
-      const rows = await db.list('mistakes', { ownerId: a.id, favorite, mastered });
+      const rows = await listLite(db, 'mistakes', { ownerId: a.id, favorite, mastered });
       return attachSources(rows.filter((m) => !topicId || m.topicIds.includes(topicId)));
     },
   );
@@ -829,10 +838,10 @@ export function mistakeRoutes(ctx: Context) {
       let uploadedFigureKey: string | null = null;
       if (figureImage) {
         limitUpload(a.id);
-        const buf = decodeValidatedImageBuffer(figureImage.data, figureImage.mime, 6 * 1024 * 1024);
-        const ext = CORRECTION_IMAGE_EXT[figureImage.mime];
+        const decoded = decodeImageByMagic(figureImage.data, 6 * 1024 * 1024);
+        const ext = CORRECTION_IMAGE_EXT[decoded.mime];
         uploadedFigureKey = `mistakes/manual/photo-${randomUUID()}.${ext}`;
-        await storage.put(uploadedFigureKey, buf);
+        await storage.put(uploadedFigureKey, decoded.buf);
       }
       try {
         const saved = await edit(a, undefined, fields, uploadedFigureKey);
@@ -889,12 +898,14 @@ export function mistakeRoutes(ctx: Context) {
       if (!saved?.embedding) throw new HttpError(409, '错题已更新，请重新索引');
       return {
         mistake: await attachSource(saved),
-        candidates: await db.nearest(
-          'paperQuestions',
-          { ownerId: m.ownerId, embeddingSpace: saved.embeddingSpace || undefined },
-          saved.embedding,
-          3,
-        ),
+        candidates: (
+          await db.nearest(
+            'paperQuestions',
+            { ownerId: m.ownerId, embeddingSpace: saved.embeddingSpace || undefined },
+            saved.embedding,
+            3,
+          )
+        ).map(stripEmbedding),
       };
     },
   );
@@ -909,11 +920,11 @@ export function mistakeRoutes(ctx: Context) {
       let imageMime: SupportedHintImageMime | null = null;
       if (req.body.imageData && req.body.imageMime) {
         limitUpload(a.id);
-        const buf = decodeValidatedImageBuffer(req.body.imageData, req.body.imageMime);
-        const ext = CORRECTION_IMAGE_EXT[req.body.imageMime];
+        const decoded = decodeImageByMagic(req.body.imageData);
+        const ext = CORRECTION_IMAGE_EXT[decoded.mime];
         imageKey = `mistakes/${pre.id}/corrections/${randomUUID()}.${ext}`;
-        imageMime = req.body.imageMime;
-        await storage.put(imageKey, buf);
+        imageMime = decoded.mime;
+        await storage.put(imageKey, decoded.buf);
       }
 
       return db

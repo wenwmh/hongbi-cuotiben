@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { listIn, listLite } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 import { removeSubmissionPages } from '@hongbi/grading-core';
 import {
@@ -24,12 +25,23 @@ import {
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
   gradeSubmissionJob,
+  isSolveLeaseActive,
   now,
   syncMistake,
 } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import type { Actor, Context } from './context.js';
-import { bad, deny, exists, HttpError, one, parseOptionalBody, prefix, requireState } from './context.js';
+import {
+  bad,
+  contentDisposition,
+  deny,
+  exists,
+  HttpError,
+  one,
+  parseOptionalBody,
+  prefix,
+  requireState,
+} from './context.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
@@ -104,10 +116,8 @@ export function assignmentRoutes(ctx: Context) {
     const asByStudent = new Map(asList.map((as) => [as.studentId, as]));
     const memberIds = new Set(memberships.map((m) => m.studentId));
     const allStudentIds = [...new Set([...memberIds, ...asList.map((as) => as.studentId)])];
-    const studentUsers = await Promise.all(allStudentIds.map((sid) => db.get('users', sid)));
-    const userById = new Map(
-      studentUsers.filter((u): u is NonNullable<typeof u> => Boolean(u)).map((u) => [u.id, u]),
-    );
+    const studentUsers = await listIn(db, 'users', 'id', allStudentIds);
+    const userById = new Map(studentUsers.map((u) => [u.id, u]));
 
     const roster: AssignmentRosterRow[] = allStudentIds
       .map((studentId) => {
@@ -157,13 +167,18 @@ export function assignmentRoutes(ctx: Context) {
         ...(a.role === 'admin' ? {} : { ownerId: a.id }),
         ...(classId ? { classId } : {}),
       };
-      const [assignments, classes, batches, memberships, allAs, allSubs] = await Promise.all([
+      const [assignments, classes, batches] = await Promise.all([
         db.list('assignments', filter),
         db.list('classes', a.role === 'admin' ? {} : { ownerId: a.id }),
         db.list('batches', a.role === 'admin' ? {} : { ownerId: a.id }),
-        db.list('memberships'),
-        db.list('assignmentSubmissions'),
-        db.list('submissions'),
+      ]);
+      const targetClassIds = [...new Set(assignments.map((x) => x.classId))];
+      const targetAssignmentIds = assignments.map((x) => x.id);
+      const targetBatchIds = [...new Set(assignments.map((x) => x.batchId))];
+      const [memberships, allAs, allSubs] = await Promise.all([
+        listIn(db, 'memberships', 'classId', targetClassIds),
+        listIn(db, 'assignmentSubmissions', 'assignmentId', targetAssignmentIds),
+        listIn(db, 'submissions', 'batchId', targetBatchIds),
       ]);
       const classById = new Map(classes.map((c) => [c.id, c]));
       const batchById = new Map(batches.map((b) => [b.id, b]));
@@ -383,8 +398,19 @@ export function assignmentRoutes(ctx: Context) {
         const liveSub = await tx.lock('submissions', s.id);
         if (liveSub) lockedSubs.push(liveSub);
       }
-      requireState(liveBatch.draftStandard?.status !== 'solving', '正在生成批次草稿标准，请等待完成后再删除');
-      requireState(!lockedSubs.some((s) => s.status === 'grading'), '请等待批改完成');
+      requireState(!isSolveLeaseActive(liveBatch.draftStandard), '正在生成批次草稿标准，请等待完成后再删除');
+      requireState(
+        !lockedSubs.some((s) => s.status === 'grading' || s.status === 'queued'),
+        '请等待批改完成',
+      );
+      const regradingResults = await listIn(
+        tx,
+        'questionResults',
+        'submissionId',
+        lockedSubs.map((s) => s.id),
+        { status: 'regrading' },
+      );
+      requireState(regradingResults.length === 0, '请等待单题重批完成');
       const allAs = await tx.list('assignmentSubmissions', { assignmentId: liveAsgn.id });
       await tx.remove('batches', liveBatch.id);
       return { batch: liveBatch, asgn: liveAsgn, allAs, subs: lockedSubs };
@@ -427,9 +453,10 @@ export function assignmentRoutes(ctx: Context) {
       const att = exists(asgn.attachments[req.params.index]);
       const buf = await storage.get(att.key).catch(() => undefined);
       if (!buf) throw new HttpError(404, '附件文件不存在');
+      const ext = att.name.includes('.') ? '.' + att.name.split('.').pop()!.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) : '';
       return reply
         .header('X-Content-Type-Options', 'nosniff')
-        .header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(att.name)}`)
+        .header('Content-Disposition', contentDisposition('inline', att.name, `attachment${ext}`))
         .type(att.mime)
         .send(buf);
     },
@@ -598,6 +625,32 @@ export function assignmentRoutes(ctx: Context) {
       const asgn = await readAssignment(a, req.params.id);
       const body = parseOptionalBody(req, returnAssignmentInput);
 
+      // 在事务外一次性计算每位目标学生的本地向量开关，避免事务内循环 600 次查询 providers 表
+      const [allProviders, preAsList] = await Promise.all([
+        db.list('providers'),
+        db.list('assignmentSubmissions', { assignmentId: asgn.id }),
+      ]);
+      const preStudentIds = body.studentIds
+        ? [...new Set(body.studentIds)]
+        : preAsList.filter((x) => x.state !== 'returned').map((x) => x.studentId);
+      const preStudentUsers = await listIn(db, 'users', 'id', preStudentIds);
+      const computeAutoLocalEmbed = (u?: Actor): boolean => {
+        const mode = u?.prefs.embeddingMode ?? 'auto';
+        if (mode === 'off' || mode === 'provider') return false;
+        if (mode === 'local') return true;
+        const visible = allProviders.filter(
+          (p) => (u && p.ownerId === u.id) || p.shared || u?.role === 'admin',
+        );
+        const preferredId = u?.prefs.embeddingProviderId ?? u?.prefs.providerId;
+        const preferred = preferredId ? visible.find((p) => p.id === preferredId) : undefined;
+        const candidate = preferred ?? visible.find((p) => Boolean(p.embeddingModel)) ?? visible[0];
+        return !candidate?.embeddingModel;
+      };
+      const autoLocalEmbedByStudent = new Map<string, boolean>(
+        preStudentUsers.map((u) => [u.id, computeAutoLocalEmbed(u)]),
+      );
+      const defaultAutoLocalEmbed = computeAutoLocalEmbed(undefined);
+
       const outcome = await db.transaction(async (tx) => {
         const liveBatch = exists(await tx.lock('batches', asgn.batchId));
         const liveAsgn = exists(await tx.lock('assignments', asgn.id));
@@ -611,7 +664,7 @@ export function assignmentRoutes(ctx: Context) {
         targetStudentIds.sort();
 
         const paperQuestions = liveBatch.paperId
-          ? await tx.list('paperQuestions', { paperId: liveBatch.paperId })
+          ? await listLite(tx, 'paperQuestions', { paperId: liveBatch.paperId })
           : [];
         const pqById = new Map(paperQuestions.map((q) => [q.id, q]));
         const draftByNo = new Map(
@@ -622,6 +675,7 @@ export function assignmentRoutes(ctx: Context) {
         );
 
         const returnedIds: string[] = [];
+        const returnedResultIds: string[] = [];
         const skipped: Array<{ studentId: string; reason: string }> = [];
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
@@ -672,7 +726,9 @@ export function assignmentRoutes(ctx: Context) {
             updatedAt: ts,
           });
 
+          const studentAutoLocalEmbed = autoLocalEmbedByStudent.get(studentId) ?? defaultAutoLocalEmbed;
           for (const qr of results) {
+            returnedResultIds.push(qr.id);
             const pq = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
             const teacherMistake = !pq
               ? (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: qr.id }))[0]
@@ -684,17 +740,21 @@ export function assignmentRoutes(ctx: Context) {
               pq,
               retiredFigureKeys,
               retiredCorrectionKeys,
-              undefined,
+              studentAutoLocalEmbed,
               teacherMistake?.figureImageKey ?? undefined,
             );
-            if (synced && !pq) {
-              const dq = draftByNo.get(normalizeQuestionNo(qr.questionNo));
-              const nextStem = synced.stemLatex || dq?.stemLatex || '';
-              const nextAnalysis = synced.analysisLatex || dq?.analysisLatex || '';
-              const nextFigureSvg = synced.figureSvg ?? teacherMistake?.figureSvg ?? null;
-              const nextFigureMode = teacherMistake?.figureImageKey
-                ? teacherMistake.figureMode
-                : synced.figureMode;
+            if (synced) {
+              const dq = !pq ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;
+              const nextStem = !pq ? synced.stemLatex || dq?.stemLatex || '' : synced.stemLatex;
+              // 当 showAnswers === false 时，严禁在学生错题行中写入参考解析，彻底杜绝后续脱链或 AI 复批泄题
+              const nextAnalysis = liveBatch.showAnswers
+                ? !pq
+                  ? synced.analysisLatex || dq?.analysisLatex || ''
+                  : synced.analysisLatex
+                : '';
+              const nextFigureSvg = !pq ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null) : synced.figureSvg;
+              const nextFigureMode =
+                !pq && teacherMistake?.figureImageKey ? teacherMistake.figureMode : synced.figureMode;
               if (
                 nextStem !== synced.stemLatex ||
                 nextAnalysis !== synced.analysisLatex ||
@@ -719,9 +779,22 @@ export function assignmentRoutes(ctx: Context) {
           await tx.put('batches', { ...liveBatch, published: true });
         }
 
-        return { returnedIds, skipped, retiredFigureKeys, retiredCorrectionKeys };
+        return {
+          returnedIds,
+          returnedResultIds,
+          ownerId: liveBatch.ownerId,
+          skipped,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+        };
       });
 
+      if (outcome.returnedResultIds.length > 0) {
+        await ctx.invalidateUndoForResults?.(outcome.returnedResultIds, [
+          outcome.ownerId,
+          ...outcome.returnedIds,
+        ]);
+      }
       await cleanupRetiredMistakeFigureKeys(db, storage, outcome.retiredFigureKeys);
       await cleanupRetiredMistakeCorrectionKeys(storage, outcome.retiredCorrectionKeys);
       return { returnedIds: outcome.returnedIds, skipped: outcome.skipped };

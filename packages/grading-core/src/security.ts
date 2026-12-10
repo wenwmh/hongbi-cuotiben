@@ -49,9 +49,14 @@ export class LoginLimiter {
     private readonly max = 8,
     private readonly windowMs = 60000,
   ) {}
+  private pruneExpired(now: number) {
+    for (const [k, v] of this.buckets) {
+      if (v.until <= now) this.buckets.delete(k);
+    }
+  }
   take(key: string, now = Date.now()) {
     if (this.buckets.size >= 10000 && !this.buckets.has(key)) {
-      for (const [k, v] of this.buckets) if (v.until <= now) this.buckets.delete(k);
+      this.pruneExpired(now);
       if (this.buckets.size >= 10000) return false;
     }
     const b = this.buckets.get(key);
@@ -60,6 +65,37 @@ export class LoginLimiter {
       return true;
     }
     return b.count++ < this.max;
+  }
+  check(key: string, now = Date.now()) {
+    return this.take(key, now);
+  }
+  isBlocked(key: string, now = Date.now()) {
+    const b = this.buckets.get(key);
+    if (!b) return false;
+    if (b.until <= now) {
+      this.buckets.delete(key);
+      return false;
+    }
+    return b.count >= this.max;
+  }
+  recordFailure(key: string, now = Date.now()) {
+    if (this.buckets.size >= 10000 && !this.buckets.has(key)) {
+      this.pruneExpired(now);
+      if (this.buckets.size >= 10000) {
+        const oldest = this.buckets.keys().next().value;
+        if (oldest !== undefined) this.buckets.delete(oldest);
+      }
+    }
+    const b = this.buckets.get(key);
+    if (!b || b.until <= now) {
+      this.buckets.set(key, { count: 1, until: now + this.windowMs });
+      return 1;
+    }
+    b.count += 1;
+    return b.count;
+  }
+  reset(key: string) {
+    this.buckets.delete(key);
   }
 }
 export class ProviderUrlError extends Error {

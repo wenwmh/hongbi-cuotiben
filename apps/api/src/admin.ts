@@ -1,3 +1,4 @@
+import { countRows } from '@hongbi/db';
 import {
   adminClassSummary,
   adminEngineSummary,
@@ -126,18 +127,27 @@ export function adminRoutes(ctx: Context, opts: AdminRoutesOptions) {
 
   app.get(prefix + '/admin/overview', { schema: { response: { 200: adminOverview } } }, async (req) => {
     await admin(req);
-    const [users, providers, classes, papers, batches, assignments, submissions, results, mistakes] =
-      await Promise.all([
-        db.list('users'),
-        db.list('providers'),
-        db.list('classes'),
-        db.list('papers'),
-        db.list('batches'),
-        db.list('assignments'),
-        db.list('submissions'),
-        db.list('questionResults'),
-        db.list('mistakes'),
-      ]);
+    const [
+      users,
+      providers,
+      classCount,
+      paperCount,
+      batches,
+      assignmentCount,
+      submissions,
+      results,
+      mistakeCount,
+    ] = await Promise.all([
+      db.list('users'),
+      db.list('providers'),
+      countRows(db, 'classes'),
+      countRows(db, 'papers'),
+      db.list('batches'),
+      countRows(db, 'assignments'),
+      db.list('submissions'),
+      db.list('questionResults'),
+      countRows(db, 'mistakes'),
+    ]);
 
     let admins = 0;
     let teachers = 0;
@@ -185,12 +195,12 @@ export function adminRoutes(ctx: Context, opts: AdminRoutesOptions) {
         byKind,
       },
       teaching: {
-        classes: classes.length,
-        papers: papers.length,
+        classes: classCount,
+        papers: paperCount,
         batches: batches.length,
-        assignments: assignments.length,
+        assignments: assignmentCount,
         submissions: submissions.length,
-        mistakes: mistakes.length,
+        mistakes: mistakeCount,
       },
       usage,
       brand: resolveBrandConfig(),
