@@ -29,6 +29,7 @@ import type {
   GradedQuestion,
   GradingInput,
   ModelConfig,
+  ModelRequest,
   PageImage,
   RecheckStandard,
   RerankCandidate,
@@ -109,6 +110,33 @@ const normalizeCallId = (raw: string): string => {
   return `${cps.slice(0, 160).join('')}-${digest}`;
 };
 
+function sanitizeWorkflowAiMeta(
+  raw: NonNullable<QuestionResult['aiMeta']>,
+): NonNullable<QuestionResult['aiMeta']> {
+  return {
+    ...raw,
+    ...(raw.callId !== undefined ? { callId: normalizeCallId(raw.callId) } : {}),
+    model: sanitizeStoredError(raw.model).slice(0, 200),
+    ...(raw.toolCalls
+      ? {
+          toolCalls: raw.toolCalls.map((tc) => ({
+            ...tc,
+            tool: sanitizeStoredError(tc.tool).slice(0, 128),
+            summary: sanitizeStoredError(tc.summary).slice(0, 400),
+          })),
+        }
+      : {}),
+    ...(raw.extraCalls
+      ? {
+          extraCalls: raw.extraCalls.map((ex) => ({
+            ...ex,
+            callId: normalizeCallId(ex.callId),
+          })),
+        }
+      : {}),
+  };
+}
+
 export function needsSolveBeforeGrade(b: Batch): boolean {
   return (
     b.solveBeforeGrade &&
@@ -186,6 +214,11 @@ export interface WorkflowDeps {
   ) => Promise<ModelConfig | undefined>;
   client?: (c: ModelConfig) => AskModel;
   embed?: typeof embedText;
+  onAiUsage?: (
+    ownerId: string,
+    meta: NonNullable<QuestionResult['aiMeta']>,
+    source: 'extract_paper' | 'solve_anchor',
+  ) => void;
   solveLeaseMs?: number;
   solveWaitTimeoutMs?: number;
   solveHeartbeatIntervalMs?: number;
@@ -270,17 +303,23 @@ export class Workflow {
   async embedForOwner(ownerId: string, text: string): Promise<number[]> {
     return (await this.embedWithSpace(ownerId, text)).embedding;
   }
-  async sortPages(ownerId: string, pages: SortPageItem[]) {
+  async sortPages(ownerId: string, pages: SortPageItem[], onMeta?: ModelRequest['onMeta']) {
     const c = await this.model(ownerId, null, 'helper');
-    return sortExamPages(this.client(c), pages);
+    return sortExamPages(this.client(c), pages, undefined, onMeta);
   }
-  async rerank(ownerId: string, query: string, candidates: RerankCandidate[], limit: number) {
+  async rerank(
+    ownerId: string,
+    query: string,
+    candidates: RerankCandidate[],
+    limit: number,
+    onMeta?: ModelRequest['onMeta'],
+  ) {
     const c = await this.model(ownerId, null, 'helper');
-    return rerankCandidates(this.client(c), query, candidates, limit);
+    return rerankCandidates(this.client(c), query, candidates, limit, undefined, onMeta);
   }
-  async summarizeBatch(ownerId: string, input: BatchSummaryInput) {
+  async summarizeBatch(ownerId: string, input: BatchSummaryInput, onMeta?: ModelRequest['onMeta']) {
     const c = await this.model(ownerId, null, 'helper');
-    return summarizeBatch(this.client(c), input);
+    return summarizeBatch(this.client(c), input, undefined, onMeta);
   }
   async report(e: ProgressEvent) {
     await this.deps.events.publish(e).catch(() => {});
@@ -426,6 +465,7 @@ export class Workflow {
       instructions?: string;
       promptTemplateId?: string | null;
       highRes?: boolean;
+      referenceHighRes?: boolean;
       calibrationExamples?: readonly CalibrationExample[];
     },
   ): Promise<GradingInput> {
@@ -436,6 +476,7 @@ export class Workflow {
     const promptBody = await this.resolvePromptBody(b.ownerId, 'grade', effectiveTemplateId);
     const instructions = [b.instructions?.trim(), opts?.instructions?.trim()].filter(Boolean).join('\n\n');
     const highRes = opts?.highRes ?? b.highRes;
+    const referenceHighRes = opts?.referenceHighRes ?? highRes;
     const questions = b.paperId
       ? (await db.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
       : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
@@ -450,7 +491,7 @@ export class Workflow {
       instructions,
       promptBody,
       highRes,
-      references: await this.renderReferences(b.referenceFiles, highRes),
+      references: await this.renderReferences(b.referenceFiles, referenceHighRes),
       tools: {
         py,
         readPage: (n, s) => this.readSubmissionPageBuffer(sub, n, 12_000_000, s),
@@ -663,6 +704,9 @@ export class Workflow {
           await progressSink?.(text);
         },
       });
+      if (solved.meta) {
+        this.deps.onAiUsage?.(batch.ownerId, sanitizeWorkflowAiMeta(solved.meta), 'solve_anchor');
+      }
       await stopHeartbeat();
       const finalized = await db.transaction(async (tx) => {
         const live = await tx.lock('batches', batchId);
@@ -1046,7 +1090,7 @@ export class Workflow {
               );
               const pageNums = span.length > 0 ? [...new Set(span)].sort((a, b) => a - b) : [1];
               let windowBytes = 0;
-              let downgradedToPreview = false;
+              let downgradedToPreview = !batch.highRes;
               const qPages: PageImage[] = [];
               const readPreviewBuf = async (n: number): Promise<Buffer | null> => {
                 try {
@@ -1226,6 +1270,9 @@ export class Workflow {
                   callId: primaryCallId,
                   durationMs: rcMeta.durationMs,
                   inputTokens: rcMeta.inputTokens,
+                  ...(rcMeta.cachedInputTokens !== undefined
+                    ? { cachedInputTokens: rcMeta.cachedInputTokens }
+                    : {}),
                   outputTokens: rcMeta.outputTokens,
                   ...(rcMeta.costUsd !== undefined ? { costUsd: rcMeta.costUsd } : {}),
                 });
@@ -1335,13 +1382,16 @@ export class Workflow {
       const effectivePromptTemplateId =
         persistedOpts !== undefined ? persistedOpts.promptTemplateId : job.promptTemplateId;
       const effectiveCalibrationExamples = persistedOpts?.calibrationExamples;
+      const anchorPages = pageKnown ? new Set([row.page, ...row.pages]) : null;
       let cumulativeBytes = 0;
       const loadPages = async (pageNums: number[], signal?: AbortSignal): Promise<PageImage[]> => {
         let windowBytes = 0;
         const loaded: PageImage[] = [];
         for (const n of pageNums) {
           signal?.throwIfAborted();
+          const wantsFull = b.highRes || Boolean(anchorPages?.has(n));
           const preferFull =
+            wantsFull &&
             windowBytes < REGRADE_WINDOW_FULL_BUDGET_BYTES &&
             cumulativeBytes < REGRADE_TOTAL_FULL_BUDGET_BYTES;
           let buf = await this.readSubmissionPageBuffer(
@@ -1383,6 +1433,7 @@ export class Workflow {
           instructions: effectiveInstructions,
           promptTemplateId: effectivePromptTemplateId,
           highRes: true,
+          referenceHighRes: b.highRes,
           calibrationExamples: effectiveCalibrationExamples,
         }),
         {
@@ -1504,6 +1555,9 @@ export class Workflow {
         pages,
         references: await this.render(p.answerFiles),
         promptBody,
+        onMeta: (m) => {
+          this.deps.onAiUsage?.(p.ownerId, sanitizeWorkflowAiMeta(m), 'extract_paper');
+        },
         progress: async (progressText) => {
           await this.paperState(id, { progressText });
         },
@@ -1559,8 +1613,21 @@ export class Workflow {
     return indexVector(this.deps.db, k, id, (owner, text) => this.embedWithSpace(owner, text), all);
   }
   async indexPaper(id: string, all = false) {
-    for (const q of await this.deps.db.list('paperQuestions', { paperId: id }))
-      await this.indexRow('paperQuestions', q.id, all);
+    const qs = await this.deps.db.list('paperQuestions', { paperId: id });
+    if (qs.length === 0) return;
+    // 同一试卷下所有题目共享 ownerId，预先解析一次向量目标避免逐题重复查库与解密 API Key
+    const targetOwner = qs[0].ownerId;
+    const sharedTarget = await this.resolveEmbeddingTarget(targetOwner);
+    for (const q of qs) {
+      await indexVector(
+        this.deps.db,
+        'paperQuestions',
+        q.id,
+        (owner, text) =>
+          owner === targetOwner ? this.embedWithTarget(sharedTarget, text) : this.embedWithSpace(owner, text),
+        all,
+      );
+    }
   }
 }
 const message = (e: unknown) =>

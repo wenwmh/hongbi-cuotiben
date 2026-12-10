@@ -114,7 +114,7 @@ function normalizeResultPages(
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload } = ctx,
+  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
   let undoTotalBytes = 0;
@@ -982,9 +982,9 @@ export function gradingRoutes(ctx: Context) {
   app.post(prefix + '/batches/:id/summary', { schema: { params: one } }, async (req) => {
     const a = await teacher(req),
       b = await readBatch(a, req.params.id);
-    limitAi(a.id);
     const doneSubs = await db.list('submissions', { batchId: b.id, status: 'done' });
     requireState(doneSubs.length > 0, '请等待至少 1 份答卷批改完成后再生成全班讲评总结');
+    limitAi(a.id);
     const qMap = new Map<
       string,
       { questionNo: string; attempts: number; sum: number; maxSum: number; wrong: number; comments: string[] }
@@ -1018,28 +1018,32 @@ export function gradingRoutes(ctx: Context) {
         qMap.set(key, cur);
       }
     }
-    const aiSummary = await workflow.summarizeBatch(b.ownerId, {
-      batchTitle: b.title,
-      doneCount: doneSubs.length,
-      averageScore: scoredSubCount ? Number((totalScoreSum / scoredSubCount).toFixed(2)) : null,
-      maxScore: maxScoreRef,
-      questionStats: [...qMap.values()]
-        .sort((x, y) => naturalQuestionCompare(x.questionNo, y.questionNo))
-        .map((q) => ({
-          questionNo: q.questionNo,
-          attempts: q.attempts,
-          avgScore: Number((q.sum / Math.max(1, q.attempts)).toFixed(2)),
-          maxScore: Number((q.maxSum / Math.max(1, q.attempts)).toFixed(2)),
-          errorRate: Number((q.wrong / Math.max(1, q.attempts)).toFixed(3)),
-          sampleComments: q.comments,
+    const aiSummary = await workflow.summarizeBatch(
+      b.ownerId,
+      {
+        batchTitle: b.title,
+        doneCount: doneSubs.length,
+        averageScore: scoredSubCount ? Number((totalScoreSum / scoredSubCount).toFixed(2)) : null,
+        maxScore: maxScoreRef,
+        questionStats: [...qMap.values()]
+          .sort((x, y) => naturalQuestionCompare(x.questionNo, y.questionNo))
+          .map((q) => ({
+            questionNo: q.questionNo,
+            attempts: q.attempts,
+            avgScore: Number((q.sum / Math.max(1, q.attempts)).toFixed(2)),
+            maxScore: Number((q.maxSum / Math.max(1, q.attempts)).toFixed(2)),
+            errorRate: Number((q.wrong / Math.max(1, q.attempts)).toFixed(3)),
+            sampleComments: q.comments,
+          })),
+        studentScores: doneSubs.map((s) => ({
+          label: s.label,
+          totalScore: s.totalScore,
+          maxScore: s.maxScore,
+          needsReviewCount: s.needsReviewCount,
         })),
-      studentScores: doneSubs.map((s) => ({
-        label: s.label,
-        totalScore: s.totalScore,
-        maxScore: s.maxScore,
-        needsReviewCount: s.needsReviewCount,
-      })),
-    });
+      },
+      (meta) => recordAiUsage(b.ownerId, meta),
+    );
     const saved = await db.transaction(async (tx) => {
       const live = exists(await tx.lock('batches', b.id));
       return tx.put('batches', { ...live, aiSummary });

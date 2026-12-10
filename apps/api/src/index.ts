@@ -11,7 +11,12 @@ import {
   sessionId,
   verifyPassword,
 } from '@hongbi/grading-core';
-import { EmbeddingConfigurationError, ProviderRequestError, connectionTest } from '@hongbi/pi-grader';
+import {
+  EmbeddingConfigurationError,
+  ProviderRequestError,
+  connectionTest,
+  normalizeVisionImage,
+} from '@hongbi/pi-grader';
 import {
   aiMeta,
   brandConfig,
@@ -438,11 +443,40 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.post(prefix + '/tools/sort-pages', { schema: { body: sortPagesInput } }, async (req) => {
     const a = await teacher(req);
+    const normalizedPages: Array<{ index: number; name: string; data: string }> = [];
+    for (const p of req.body.pages) {
+      const buf = Buffer.from(p.data, 'base64');
+      if (buf.length < 12 || buf.length > 3_000_000) {
+        bad('排页图片格式无效或超出单张大小上限');
+      }
+      const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      const isPng =
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a;
+      const isWebp =
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+      const mimeMatches =
+        (p.mime === 'image/jpeg' && isJpeg) ||
+        (p.mime === 'image/png' && isPng) ||
+        (p.mime === 'image/webp' && isWebp);
+      if (!mimeMatches) {
+        bad('排页图片文件内容与 MIME 不匹配，仅支持 JPEG / PNG / WebP');
+      }
+      try {
+        const normalized = await normalizeVisionImage(buf, { maxEdge: 768, quality: 75 });
+        normalizedPages.push({ index: p.index, name: p.name, data: normalized.data });
+      } catch {
+        bad('排页图片文件已损坏或无法解析');
+      }
+    }
     limitAi(a.id);
-    return workflow.sortPages(
-      a.id,
-      req.body.pages.map((p) => ({ index: p.index, name: p.name, data: p.data })),
-    );
+    return workflow.sortPages(a.id, normalizedPages, (meta) => recordAiUsage(a.id, meta));
   });
   app.post(
     prefix + '/tools/parse-docx',
@@ -569,7 +603,9 @@ export async function buildApi(opts: ApiOptions) {
       p = exists(await db.get('providers', req.params.id));
     if (!p.shared) own(a, p.ownerId);
     limitAi(a.id);
-    await connectionTest(await model(exists(await db.get('users', p.ownerId)), p.id));
+    await connectionTest(await model(exists(await db.get('users', p.ownerId)), p.id), undefined, (meta) =>
+      recordAiUsage(a.id, meta),
+    );
     return { ok: true };
   });
   const ctx: Context = {

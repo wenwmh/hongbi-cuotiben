@@ -359,30 +359,35 @@ function MistakeDetailPane({
   const latestTutorTurn = [...hintTurns].reverse().find((t) => t.role === 'tutor');
   const isSolvedInHint = latestTutorTurn?.stepStatus === 'solved';
 
-  const serializeHistory = (turns: HintTurn[]) =>
-    turns
-      .map((t) => {
-        if (t.role === 'student') {
-          const imgPrefix = t.images?.length ? `[附草稿图片 ${t.images.length} 张]` : '';
-          const text = [imgPrefix, t.text.trim()].filter(Boolean).join(' ').slice(0, 4000);
-          return { role: 'student' as const, text: text || '[草稿图片]' };
-        }
-        return { role: 'tutor' as const, text: t.text.trim().slice(0, 4000) || '[辅导提示]' };
-      })
-      .slice(-16);
+  const serializeHistoryAndOlderHints = (turns: HintTurn[]) => {
+    const windowStart = Math.max(0, turns.length - 16);
+    const history = turns.slice(windowStart).map((t) => {
+      if (t.role === 'student') {
+        const imgPrefix = t.images?.length ? `[附草稿图片 ${t.images.length} 张]` : '';
+        const text = [imgPrefix, t.text.trim()].filter(Boolean).join(' ').slice(0, 4000);
+        return { role: 'student' as const, text: text || '[草稿图片]' };
+      }
+      return { role: 'tutor' as const, text: t.text.trim().slice(0, 4000) || '[辅导提示]' };
+    });
+    // 仅把滚出 16 轮 history 窗口外的更早导师提示放入 previousHints，彻底消除同内容双发
+    const inHistoryTutor = new Set(history.filter((h) => h.role === 'tutor').map((h) => h.text));
+    const previousHints = turns
+      .slice(0, windowStart)
+      .filter((t) => t.role === 'tutor')
+      .map((t) => t.text.trim().slice(0, 4000))
+      .filter((text) => Boolean(text) && !inHistoryTutor.has(text))
+      .slice(-8);
+    return { history, previousHints };
+  };
 
   const requestNextHint = () => {
     if (hintPending) return;
     const nextLevel = Math.min(3, guidanceCount + 1) as 1 | 2 | 3;
-    const previousHints = hintTurns
-      .filter((t) => t.role === 'tutor')
-      .map((t) => t.text.trim().slice(0, 4000))
-      .filter(Boolean)
-      .slice(-8);
+    const { history, previousHints } = serializeHistoryAndOlderHints(hintTurns);
     void runHintRequest({
       level: nextLevel,
       previousHints,
-      history: serializeHistory(hintTurns),
+      history,
     });
   };
 
@@ -421,12 +426,7 @@ function MistakeDetailPane({
     const attempt = hintInput.trim().slice(0, 4000);
     const attached = hintImages;
     if ((!attempt && attached.length === 0) || hintPending) return;
-    const history = serializeHistory(hintTurns);
-    const previousHints = hintTurns
-      .filter((t) => t.role === 'tutor')
-      .map((t) => t.text.trim().slice(0, 4000))
-      .filter(Boolean)
-      .slice(-8);
+    const { history, previousHints } = serializeHistoryAndOlderHints(hintTurns);
     const currentLevel = Math.max(1, Math.min(3, guidanceCount || 1)) as 1 | 2 | 3;
     setHintInput('');
     setHintImages([]);

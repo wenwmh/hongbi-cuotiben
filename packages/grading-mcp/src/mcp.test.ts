@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { createGradingMcp, executeTool } from './index.js';
+import { createGradingMcp, executeTool, normalizeVisionImage } from './index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 it('advertises four stateless tools including verify_step_chain; crops only host-authorized pages', async () => {
@@ -79,9 +79,10 @@ it('advertises four stateless tools including verify_step_chain; crops only host
     const crop = { page: 2, bbox: [0, 0, 500, 500], scale: 2 },
       r = await executeTool(ctx, 'crop_and_zoom', crop);
     if (r.type !== 'image') throw new Error('Expected JPEG');
+    // 禁止假放大：100×80 裁切一半 [0,0,500,500] 保持原生 50×40，即便传入 scale=2 也不插值放大
     expect(await sharp(Buffer.from(r.data, 'base64')).metadata()).toMatchObject({
-      width: 100,
-      height: 80,
+      width: 50,
+      height: 40,
       format: 'jpeg',
     });
     await expect(executeTool(ctx, 'crop_and_zoom', { ...crop, page: 1 })).rejects.toThrow('unauthorized');
@@ -89,4 +90,51 @@ it('advertises four stateless tools including verify_step_chain; crops only host
     await client.close();
     await server.close();
   }
+});
+
+it('caps large crop_and_zoom regions at 1280px and normalizes vision images without enlargement', async () => {
+  const largePage = await sharp({
+    create: { width: 2400, height: 2400, channels: 3, background: { r: 240, g: 245, b: 250 } },
+  })
+    .jpeg()
+    .toBuffer();
+  const largeCtx = {
+    readPage: async () => largePage,
+    py: {
+      equivalence: vi.fn(),
+      sympy: vi.fn(),
+    },
+  };
+  const largeCrop = await executeTool(largeCtx, 'crop_and_zoom', {
+    page: 1,
+    bbox: [0, 0, 1000, 1000],
+    scale: 3,
+  });
+  if (largeCrop.type !== 'image') throw new Error('Expected JPEG');
+  const largeMeta = await sharp(Buffer.from(largeCrop.data, 'base64')).metadata();
+  expect(largeMeta.width).toBe(1280);
+  expect(largeMeta.height).toBe(1280);
+  expect(largeMeta.format).toBe('jpeg');
+
+  // normalizeVisionImage: 缩小大图并去透明通道铺白底，不放大小图
+  const bigPng = await sharp({
+    create: { width: 2000, height: 1000, channels: 4, background: { r: 0, g: 120, b: 255, alpha: 0.5 } },
+  })
+    .png()
+    .toBuffer();
+  const resized = await normalizeVisionImage(bigPng, { maxEdge: 1280, quality: 82 });
+  expect(resized.mimeType).toBe('image/jpeg');
+  expect(resized.width).toBe(1280);
+  expect(resized.height).toBe(640);
+  expect(resized.bytes).toBeGreaterThan(0);
+
+  const smallPng = await sharp({
+    create: { width: 400, height: 300, channels: 3, background: 'white' },
+  })
+    .png()
+    .toBuffer();
+  const kept = await normalizeVisionImage(smallPng, { maxEdge: 1280, quality: 82 });
+  expect(kept.width).toBe(400);
+  expect(kept.height).toBe(300);
+  expect(kept.mimeType).toBe('image/jpeg');
 });

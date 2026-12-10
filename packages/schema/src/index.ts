@@ -550,6 +550,7 @@ export const aiCallUsage = z.object({
   callId: z.string(),
   durationMs: count,
   inputTokens: count,
+  cachedInputTokens: count.optional(),
   outputTokens: count,
   costUsd: z.number().nonnegative().optional(),
 });
@@ -558,6 +559,7 @@ export const aiMeta = z.object({
   model: z.string(),
   durationMs: count,
   inputTokens: count,
+  cachedInputTokens: count.optional(),
   outputTokens: count,
   costUsd: z.number().nonnegative().optional(),
   toolCalls: z.array(z.object({ tool: z.string(), summary: z.string(), durationMs: count })).optional(),

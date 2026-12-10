@@ -1,7 +1,7 @@
 import { batchAiSummary, sortPagesOutput, z } from '@hongbi/schema';
 import type { BatchAiSummary, SortPagesOutput } from '@hongbi/schema';
 import { deadline } from './client.js';
-import type { AskModel } from './client.js';
+import type { AskModel, ModelRequest } from './client.js';
 
 export interface SortPageItem {
   index: number;
@@ -33,6 +33,7 @@ export async function sortExamPages(
   ask: AskModel,
   items: SortPageItem[],
   signal?: AbortSignal,
+  onMeta?: ModelRequest['onMeta'],
 ): Promise<SortPagesOutput> {
   const n = items.length;
   if (n <= 1) {
@@ -64,7 +65,10 @@ export async function sortExamPages(
     validate: (v) => sortModelSchema.parse(v),
     pages: items.map((item, pos) => ({ page: pos + 1, data: item.data })),
     references: [],
-    maxTokens: 4096,
+    imageDetail: 'low',
+    maxThinking: 'low',
+    maxTokens: 2048,
+    onMeta,
     signal: deadline(signal),
   });
   const parsed = sortModelSchema.parse(raw);
@@ -123,6 +127,7 @@ export async function rerankCandidates(
   candidates: RerankCandidate[],
   limit: number,
   signal?: AbortSignal,
+  onMeta?: ModelRequest['onMeta'],
 ): Promise<string[]> {
   if (candidates.length <= 1) return candidates.map((c) => c.id);
   const clipped = candidates.slice(0, 25);
@@ -149,7 +154,9 @@ export async function rerankCandidates(
     validate: (v) => rerankSchema.parse(v),
     pages: [],
     references: [],
+    maxThinking: 'low',
     maxTokens: 2048,
+    onMeta,
     signal: deadline(signal),
   });
   const parsed = rerankSchema.parse(raw);
@@ -206,11 +213,46 @@ export interface BatchSummaryInput {
   }>;
 }
 
+function serializeBoundedBatchSummary(input: BatchSummaryInput, maxChars = 24_000): string {
+  const full = JSON.stringify(input);
+  if (full.length <= maxChars) return full;
+  // 优先保留高失分题目与低分/待核学生，确保大班数据在预算内始终为合法 JSON，不拦腰截断
+  const compactQuestions = [...input.questionStats]
+    .sort((a, b) => b.errorRate - a.errorRate)
+    .slice(0, 40)
+    .map((q) => ({
+      ...q,
+      sampleComments: q.sampleComments.slice(0, 2).map((c) => [...c].slice(0, 80).join('')),
+    }));
+  const compactStudents = [...input.studentScores]
+    .sort(
+      (a, b) =>
+        b.needsReviewCount - a.needsReviewCount ||
+        (a.totalScore ?? Number.POSITIVE_INFINITY) - (b.totalScore ?? Number.POSITIVE_INFINITY),
+    )
+    .slice(0, 60);
+  const compact = JSON.stringify({
+    ...input,
+    questionStats: compactQuestions,
+    studentScores: compactStudents,
+  });
+  if (compact.length <= maxChars) return compact;
+  return JSON.stringify({
+    batchTitle: input.batchTitle,
+    doneCount: input.doneCount,
+    averageScore: input.averageScore,
+    maxScore: input.maxScore,
+    questionStats: compactQuestions.slice(0, 20).map((q) => ({ ...q, sampleComments: [] })),
+    studentScores: compactStudents.slice(0, 25),
+  });
+}
+
 /** 生成全班 AI 讲评总结（结构化沉淀高频错题、典型错因、重点关注学生与课堂讲评建议） */
 export async function summarizeBatch(
   ask: AskModel,
   input: BatchSummaryInput,
   signal?: AbortSignal,
+  onMeta?: ModelRequest['onMeta'],
 ): Promise<BatchAiSummary> {
   const system = [
     '你是资深中学数学教研员。请基于本次全班阅卷聚合数据，生成简洁、务实、可直接用于课堂讲评的结构化总结：',
@@ -219,7 +261,7 @@ export async function summarizeBatch(
     '3. attentionStudents：列出得分偏低或存疑题偏多、需要个别辅导的学生 label 及原因（最多 8 人）；',
     '4. teachingAdvice：给出 3–5 条可落地的下节课讲评与变式巩固建议。',
     '数据如下（JSON）：',
-    JSON.stringify(input).slice(0, 24_000),
+    serializeBoundedBatchSummary(input),
     '完成后调用 submit_result 提交结果。',
   ].join('\n');
 
@@ -229,7 +271,9 @@ export async function summarizeBatch(
     validate: (v) => batchSummaryModelSchema.parse(v),
     pages: [],
     references: [],
+    maxThinking: 'medium',
     maxTokens: 4096,
+    onMeta,
     signal: deadline(signal),
   });
   const parsed = batchSummaryModelSchema.parse(raw);

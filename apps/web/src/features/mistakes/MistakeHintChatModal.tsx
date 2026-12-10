@@ -55,7 +55,7 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 将任意浏览器可读图片缩放至最长边 ≤1600px 并铺白底转为标准 JPEG，确保透明截图不黑底且与后端视觉接口一致 */
+/** 将任意浏览器可读图片缩放至最长边 ≤1280px 并铺白底转为标准 JPEG，确保透明截图不黑底且与后端视觉接口一致 */
 export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachment> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -65,7 +65,7 @@ export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachm
       el.onerror = () => reject(new Error(`无法读取图片「${file.name || '粘贴图片'}」`));
       el.src = objectUrl;
     });
-    const maxEdge = 1600;
+    const maxEdge = 1280;
     const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
     const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
     const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
@@ -77,7 +77,7 @@ export async function normalizeImageToJpeg(file: File): Promise<HintImageAttachm
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/i, '');
     if (!base64) throw new Error('图片编码失败');
     return {
