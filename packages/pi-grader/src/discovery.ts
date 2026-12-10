@@ -10,6 +10,7 @@ import {
   isLikelyEmbeddingModel,
   matchModelCatalogEntry,
 } from './catalog.js';
+import { normalizeProviderBaseUrl, stripProviderEndpointSuffix } from './client.js';
 
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 12_000;
 const MAX_DISCOVERY_BYTES = 10 * 1024 * 1024;
@@ -58,31 +59,21 @@ function hasVersionSegment(baseUrl: string): boolean {
   }
 }
 
-function normalizeBase(baseUrl: string): string {
-  return baseUrl.trim().replace(/\/+$/, '');
-}
-
 function buildDiscoveryTargets(api: ModelApi, baseUrl: string): string[] {
-  const base = normalizeBase(baseUrl);
   if (api === 'anthropic-messages') {
-    const pathname = new URL(base).pathname.replace(/\/+$/, '');
-    if (/\/v1$/i.test(pathname)) {
-      return [`${base}/models`];
-    }
-    return [`${base}/v1/models`];
+    const normalized = normalizeProviderBaseUrl(api, baseUrl);
+    return [`${normalized}/v1/models`];
   }
   if (api === 'google-generative-ai') {
-    const pathname = new URL(base).pathname.replace(/\/+$/, '');
-    if (/\/v\d+(?:alpha|beta)?$/i.test(pathname)) {
-      return [`${base}/models`];
-    }
-    return [`${base}/v1beta/models`];
+    const normalized = normalizeProviderBaseUrl(api, baseUrl);
+    return [`${normalized}/models`];
   }
-  // openai-completions / openai-responses
+  // openai-completions / openai-responses：先剥离误贴端点后缀，无版本段时优先 /v1/models 再回退 /models
+  const base = stripProviderEndpointSuffix(baseUrl);
   if (hasVersionSegment(base)) {
     return [`${base}/models`];
   }
-  return [`${base}/models`, `${base}/v1/models`];
+  return [`${base}/v1/models`, `${base}/models`];
 }
 
 function buildDiscoveryHeaders(api: ModelApi, apiKey?: string): Record<string, string> {
@@ -254,7 +245,8 @@ export async function discoverUpstreamModels(
         );
       }
 
-      if (res.status === 404 && i < targets.length - 1) {
+      const hasMoreCandidates = i < targets.length - 1;
+      if ((res.status === 404 || res.status === 405) && hasMoreCandidates) {
         await res.body?.cancel().catch(() => {});
         continue;
       }
@@ -275,10 +267,23 @@ export async function discoverUpstreamModels(
         );
       }
 
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.includes('text/html') && hasMoreCandidates) {
+        await res.body?.cancel().catch(() => {});
+        continue;
+      }
+
       const text = await readBoundedText(res, MAX_DISCOVERY_BYTES);
       try {
-        payload = JSON.parse(text);
-      } catch {
+        const parsed = JSON.parse(text);
+        if (parsed === null || typeof parsed !== 'object') {
+          if (hasMoreCandidates) continue;
+          throw new DiscoveryUpstreamError('上游返回的模型列表不是合法 JSON 格式', 'unsupported', res.status);
+        }
+        payload = parsed;
+      } catch (parseErr) {
+        if (parseErr instanceof DiscoveryUpstreamError) throw parseErr;
+        if (hasMoreCandidates) continue;
         throw new DiscoveryUpstreamError('上游返回的模型列表不是合法 JSON 格式', 'unsupported', res.status);
       }
       succeeded = true;

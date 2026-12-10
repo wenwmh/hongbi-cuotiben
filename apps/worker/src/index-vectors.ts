@@ -32,6 +32,15 @@ try {
       }
     },
     all,
+    async (owner) => {
+      const user = await db.get('users', owner);
+      const mode = user?.prefs.embeddingMode ?? 'auto';
+      if (mode === 'off') return undefined;
+      if (mode === 'local') return LOCAL_EMBEDDING_SPACE;
+      const c = await modelFor(db, box, owner, user?.prefs.embeddingProviderId ?? null, 'embedding');
+      if (c?.embeddingModel) return `ext:${c.provider}:${c.embeddingModel}`;
+      return mode === 'provider' ? undefined : LOCAL_EMBEDDING_SPACE;
+    },
   );
   console.log(JSON.stringify(indexed));
 } finally {

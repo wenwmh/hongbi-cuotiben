@@ -42,6 +42,24 @@ export class BullDispatcher implements Dispatcher {
       removeOnFail: { count: 50 },
     });
   }
+  async isJobActive(job: Job): Promise<boolean> {
+    const targetQueue = job.type === 'solve_anchor' ? this.anchorQueue : this.queue;
+    const activeJobs = await targetQueue.getActive(0, 100);
+    return activeJobs.some((active) => {
+      const data = active.data;
+      if (!data || data.type !== job.type || data.id !== job.id) return false;
+      if (job.type === 'grade_submission' && data.type === 'grade_submission') {
+        return (data.runId ?? null) === (job.runId ?? null);
+      }
+      if (job.type === 'regrade_question' && data.type === 'regrade_question') {
+        return (data.requestId ?? null) === (job.requestId ?? null);
+      }
+      if (job.type === 'solve_anchor' && data.type === 'solve_anchor') {
+        return (data.token ?? null) === (job.token ?? null);
+      }
+      return true;
+    });
+  }
   async close() {
     await Promise.all([this.queue.close(), this.anchorQueue.close()]);
   }

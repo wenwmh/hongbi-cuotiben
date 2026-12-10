@@ -11,9 +11,11 @@ import {
   LocalEvents,
   Workflow,
   indexEmbeddings,
+  indexVector,
   modelFor,
   now,
   promoteBatchPaper,
+  reclaimStaleJobs,
   recoverQueuedJobs,
   syncMistake,
 } from './index.js';
@@ -3195,4 +3197,463 @@ it('crops free-grading figures into mistakes, persists answerSheetWarning, extra
   expect(draftPromoted.paper.status).toBe('done');
   expect(draftPromoted.paper.sourceKind).toBe('draft');
   expect(draftPromoted.questionCount).toBe(1);
+});
+
+it('PR-1 P0#6: modelFor chains past deleted auxiliary providers and auto-falls back to admin shared providers for students', async () => {
+  const db = new MemoryRepositories();
+  const box = new SecretBox('a'.repeat(64));
+  const t1 = '2026-04-01T00:00:00.000Z';
+  const t2 = '2026-04-02T00:00:00.000Z';
+  const t3 = '2026-04-03T00:00:00.000Z';
+
+  await db.put('users', {
+    id: 'admin-1',
+    username: 'admin1',
+    role: 'admin',
+    passwordHash: 'h',
+    prefs: {},
+    createdAt: t1,
+  });
+  await db.put('users', {
+    id: 'teacher-1',
+    username: 'teacher1',
+    role: 'teacher',
+    passwordHash: 'h',
+    prefs: {
+      providerId: 'p-teacher-main',
+      helperProviderId: 'p-deleted-helper',
+      paperProviderId: 'p-deleted-paper',
+      embeddingProviderId: 'p-deleted-embed',
+    },
+    createdAt: t1,
+  });
+  await db.put('users', {
+    id: 'student-1',
+    username: 'stu1',
+    role: 'student',
+    passwordHash: 'h',
+    prefs: {},
+    createdAt: t1,
+  });
+
+  await db.put('providers', {
+    id: 'p-teacher-main',
+    ownerId: 'teacher-1',
+    name: 'Teacher Main',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o',
+    embeddingModel: null,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: box.seal('k-main', 'p-teacher-main'),
+    shared: false,
+    createdAt: t1,
+  });
+  await db.put('providers', {
+    id: 'p-teacher-shared',
+    ownerId: 'teacher-1',
+    name: 'Teacher Shared',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'teacher-shared-model',
+    embeddingModel: null,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: box.seal('k-ts', 'p-teacher-shared'),
+    shared: true,
+    createdAt: t3,
+  });
+  await db.put('providers', {
+    id: 'p-admin-old',
+    ownerId: 'admin-1',
+    name: 'Admin Old',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'admin-old-model',
+    embeddingModel: null,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: box.seal('k-ao', 'p-admin-old'),
+    shared: true,
+    createdAt: t1,
+  });
+  await db.put('providers', {
+    id: 'p-admin-new',
+    ownerId: 'admin-1',
+    name: 'Admin New',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'admin-new-model',
+    embeddingModel: null,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: box.seal('k-an', 'p-admin-new'),
+    shared: true,
+    createdAt: t2,
+  });
+
+  // 1. 删除辅助/提卷/向量引擎后平滑链式回退到默认主引擎，绝不触发 409 死锁
+  expect((await modelFor(db, box, 'teacher-1', null, 'helper'))?.model).toBe('gpt-4o');
+  expect((await modelFor(db, box, 'teacher-1', null, 'paper'))?.model).toBe('gpt-4o');
+  expect((await modelFor(db, box, 'teacher-1', null, 'embedding'))?.model).toBe('gpt-4o');
+  expect((await modelFor(db, box, 'teacher-1', 'p-deleted-explicit', 'grade'))?.model).toBe('gpt-4o');
+
+  // 2. 学生端未配置个人引擎时，自动回退至有效全校 shared: true 共享引擎（优先管理员创建的最新共享引擎）
+  const stuCfg = await modelFor(db, box, 'student-1', null, 'grade');
+  expect(stuCfg?.model).toBe('admin-new-model');
+  expect(stuCfg?.provider).toBe('p-admin-new');
+  expect(stuCfg?.admin).toBe(true);
+
+  // 3. 教师端未显式开启 fallbackShared 时不自动回退共享；开启 options.fallbackShared 时可回退
+  await db.put('users', {
+    id: 'teacher-empty',
+    username: 't_empty',
+    role: 'teacher',
+    passwordHash: 'h',
+    prefs: {},
+    createdAt: t1,
+  });
+  expect(await modelFor(db, box, 'teacher-empty', null, 'grade')).toBeUndefined();
+  expect((await modelFor(db, box, 'teacher-empty', null, 'grade', { fallbackShared: true }))?.model).toBe(
+    'admin-new-model',
+  );
+});
+
+it('PR-1 P0/P1#7: reclaims stale grading/extracting/regrading jobs, protects paperState done, preserves regrade aiMeta & failure SSE, aborts superseded solve, and detects embedding space changes', async () => {
+  const events: Array<{ type: string; status?: string }> = [];
+  const staleTime = '2026-04-01T00:00:00.000Z';
+  const freshTime = '2026-04-01T00:25:00.000Z';
+  const nowMs = Date.parse('2026-04-01T00:30:00.000Z'); // staleTime 已过期 30 分钟 (>15m)，freshTime 仅 5 分钟 (<15m)
+
+  const fx = await fixture(async (req) => {
+    req.onMeta?.({ model: 'regrade-m', callId: 'call-regrade-2', durationMs: 30, inputTokens: 80, outputTokens: 20, costUsd: 0.001 });
+    return {
+      results: [
+        {
+          question_no: '3',
+          page: 1,
+          pages: [1],
+          verdict: 'correct',
+          score: 5,
+          max_score: 5,
+          student_answer_latex: 'x=1',
+          comment: '重批通过',
+        },
+      ],
+    };
+  });
+
+  await fx.wf.deps.events.subscribe('batch-b-stale', (e) => events.push({ type: e.type, status: 'status' in e ? e.status : undefined }));
+  await fx.wf.deps.events.subscribe('paper-p-stale', (e) => events.push({ type: e.type, status: 'status' in e ? e.status : undefined }));
+
+  // 1. recoverQueuedJobs / reclaimStaleJobs 回收过期 grading / extracting / regrading，但不误杀未过期活跃任务
+  await fx.db.put('batches', { id: 'b-stale', ownerId: 'owner', title: '僵尸巡检', createdAt: staleTime });
+  await fx.db.put('submissions', {
+    id: 's-stale-grading',
+    batchId: 'b-stale',
+    label: '僵尸答卷',
+    sourceFiles: [file],
+    status: 'grading',
+    processingToken: '11111111-1111-4111-8111-111111111111',
+    createdAt: staleTime,
+    updatedAt: staleTime,
+  });
+  await fx.db.put('submissions', {
+    id: 's-fresh-grading',
+    batchId: 'b-stale',
+    label: '活跃答卷',
+    sourceFiles: [file],
+    status: 'grading',
+    processingToken: '22222222-2222-4222-8222-222222222222',
+    createdAt: freshTime,
+    updatedAt: freshTime,
+  });
+  await fx.db.put('submissions', {
+    id: 's-done-regrade',
+    batchId: 'b-stale',
+    label: '完成答卷',
+    sourceFiles: [file],
+    status: 'done',
+    pageCount: 1,
+    createdAt: staleTime,
+    updatedAt: staleTime,
+  });
+  await fx.db.put('questionResults', {
+    id: 'qr-stale-regrade',
+    submissionId: 's-done-regrade',
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    pages: [1],
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    comment: '旧评语',
+    regradeOptions: { requestId: 'req-stale' },
+    updatedAt: staleTime,
+  });
+  await fx.db.put('papers', {
+    id: 'p-stale',
+    ownerId: 'owner',
+    title: '僵尸试卷',
+    sourceFiles: [file],
+    status: 'extracting',
+    createdAt: staleTime,
+    updatedAt: staleTime,
+  });
+  await fx.db.put('papers', {
+    id: 'p-fresh',
+    ownerId: 'owner',
+    title: '活跃试卷',
+    sourceFiles: [file],
+    status: 'extracting',
+    createdAt: freshTime,
+    updatedAt: freshTime,
+  });
+
+  const enqueued: Job[] = [];
+  await recoverQueuedJobs(
+    fx.db,
+    { enqueue: async (j) => void enqueued.push(j) },
+    { nowMs, events: fx.wf.deps.events },
+  );
+  expect((await fx.db.get('submissions', 's-stale-grading'))?.status).toBe('failed');
+  expect((await fx.db.get('submissions', 's-stale-grading'))?.processingToken).toBeNull();
+  expect((await fx.db.get('submissions', 's-fresh-grading'))?.status).toBe('grading');
+  expect((await fx.db.get('papers', 'p-stale'))?.status).toBe('failed');
+  expect((await fx.db.get('papers', 'p-fresh'))?.status).toBe('extracting');
+  const reclaimedQr = await fx.db.get('questionResults', 'qr-stale-regrade');
+  expect(reclaimedQr?.status).toBe('needs_review');
+  expect(reclaimedQr?.comment).toContain('重批失败');
+  expect(enqueued).toHaveLength(0);
+
+  // isJobActive=false 时可回收无 BullMQ 活跃接管的僵尸任务
+  const orphanCounts = await reclaimStaleJobs(fx.db, {
+    nowMs,
+    events: fx.wf.deps.events,
+    isJobActive: async () => false,
+  });
+  expect(orphanCounts.submissions).toBe(1);
+  expect(orphanCounts.papers).toBe(1);
+  expect((await fx.db.get('submissions', 's-fresh-grading'))?.status).toBe('failed');
+  expect((await fx.db.get('papers', 'p-fresh'))?.status).toBe('failed');
+
+  // 2. paperState 条件状态保护：绝不允许旧任务或入队回滚把 done 覆盖为 failed
+  await fx.db.put('papers', {
+    id: 'p-done-guard',
+    ownerId: 'owner',
+    title: '已完成试卷',
+    sourceFiles: [file],
+    status: 'done',
+    createdAt: freshTime,
+    updatedAt: freshTime,
+  });
+  expect(await fx.wf.paperState('p-done-guard', { status: 'failed', error: '队列不可用' })).toBeUndefined();
+  expect(await fx.wf.paperState('p-done-guard', { progressText: 'stale' }, 'extracting')).toBeUndefined();
+  expect((await fx.db.get('papers', 'p-done-guard'))?.status).toBe('done');
+
+  // 3. regrade_question 成功写库保留历史 aiMeta 账单；failRegrade 写入脱敏失败原因并推送 SSE
+  const buf = Buffer.from('img');
+  fx.data.set(pageKey('submission', 's-done-regrade', 1, 'full'), buf);
+  fx.data.set(pageKey('submission', 's-done-regrade', 1, 'preview'), buf);
+  await fx.db.put('questionResults', {
+    id: 'qr-bill-keep',
+    submissionId: 's-done-regrade',
+    orderIndex: 1,
+    questionNo: '3',
+    page: 1,
+    pages: [1],
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'regrading',
+    comment: '初判',
+    aiMeta: { model: 'main-m', callId: 'call-main-1', durationMs: 50, inputTokens: 100, outputTokens: 40, costUsd: 0.002 },
+    regradeOptions: { requestId: 'req-bill-1' },
+    updatedAt: freshTime,
+  });
+  await fx.wf.run({ type: 'regrade_question', id: 'qr-bill-keep', requestId: 'req-bill-1' });
+  const afterRegrade = await fx.db.get('questionResults', 'qr-bill-keep');
+  expect(afterRegrade?.status).toBe('ok');
+  expect(afterRegrade?.aiMeta?.callId).toBe('call-regrade-2');
+  expect(afterRegrade?.aiMeta?.extraCalls?.some((c) => c.callId === 'call-main-1')).toBe(true);
+
+  await fx.db.put('questionResults', {
+    id: 'qr-fail-reason',
+    submissionId: 's-done-regrade',
+    orderIndex: 2,
+    questionNo: '2',
+    page: 1,
+    pages: [1],
+    verdict: 'review',
+    score: null,
+    maxScore: 5,
+    status: 'regrading',
+    comment: '原评语',
+    regradeOptions: { requestId: 'req-fail-1' },
+    updatedAt: freshTime,
+  });
+  const failEvents: string[] = [];
+  const unsubFail = await fx.wf.deps.events.subscribe('batch-b-stale', (e) => failEvents.push(e.type));
+  await fx.wf.failRegrade('qr-fail-reason', 'req-fail-1', '模型返回 429 限流');
+  unsubFail();
+  const failedRow = await fx.db.get('questionResults', 'qr-fail-reason');
+  expect(failedRow?.status).toBe('needs_review');
+  expect(failedRow?.comment).toContain('重批失败：模型返回 429 限流');
+  expect(failEvents).toContain('result');
+  expect(failEvents).toContain('submission');
+
+  // 4. executeSolveAnchor 失去 solvingToken 时立刻 abort() AbortController 停烧 Token
+  let observedSignalAborted = false;
+  const fxAbort = await fixture(async (req) => {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        observedSignalAborted = true;
+        reject(req.signal.reason ?? new Error('aborted'));
+      };
+      if (req.signal.aborted) {
+        onAbort();
+        return;
+      }
+      req.signal.addEventListener('abort', onAbort, { once: true });
+      setTimeout(() => {
+        req.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, 2000);
+    });
+    return { questions: [] };
+  });
+  const abortWf = new Workflow({
+    ...fxAbort.wf.deps,
+    solveHeartbeatIntervalMs: 25,
+  });
+  await fxAbort.db.put('batches', {
+    id: 'b-abort-solve',
+    ownerId: 'owner',
+    title: 'Abort 定锚',
+    solveBeforeGrade: true,
+    draftStandard: {
+      status: 'solving',
+      sourceSubmissionId: 's-abort',
+      solvingToken: 'tok-old',
+      solvingOwner: 'job',
+      solvingStartedAt: fxAbort.at,
+      generatedAt: null,
+      updatedAt: fxAbort.at,
+      error: null,
+      questions: [],
+    },
+    createdAt: fxAbort.at,
+  });
+  await fxAbort.db.put('submissions', {
+    id: 's-abort',
+    batchId: 'b-abort-solve',
+    label: 'A',
+    sourceFiles: [file],
+    createdAt: fxAbort.at,
+    updatedAt: fxAbort.at,
+  });
+  const solveRun = abortWf.run({
+    type: 'solve_anchor',
+    id: 'b-abort-solve',
+    submissionId: 's-abort',
+    token: 'tok-old',
+  });
+  // 模拟另一请求抢占 solvingToken
+  await new Promise((r) => setTimeout(r, 40));
+  const curB = (await fxAbort.db.get('batches', 'b-abort-solve'))!;
+  await fxAbort.db.put('batches', {
+    ...curB,
+    draftStandard: { ...curB.draftStandard!, solvingToken: 'tok-new' },
+  });
+  await solveRun;
+  expect(observedSignalAborted).toBe(true);
+
+  // 5. indexVector 向量空间变更检测（all=false 时空间变化仍会重建）+ shouldAutoLocalEmbed 不被无关共享 provider 误导
+  const vecDb = new MemoryRepositories();
+  await vecDb.put('users', {
+    id: 'teacher-vec',
+    username: 'tvec',
+    role: 'teacher',
+    passwordHash: 'h',
+    prefs: { providerId: 'p-no-embed', embeddingMode: 'auto' },
+    createdAt: staleTime,
+  });
+  await vecDb.put('providers', {
+    id: 'p-no-embed',
+    ownerId: 'teacher-vec',
+    name: 'No Embed',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o',
+    embeddingModel: null,
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: 'x',
+    shared: false,
+    createdAt: staleTime,
+  });
+  await vecDb.put('providers', {
+    id: 'p-other-shared-embed',
+    ownerId: 'teacher-vec',
+    name: 'Other Shared Embed',
+    api: 'openai-completions',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o',
+    embeddingModel: 'text-embedding-3-small',
+    inputCost: 0,
+    outputCost: 0,
+    encryptedKey: 'x',
+    shared: true,
+    createdAt: staleTime,
+  });
+  await vecDb.put('batches', { id: 'b-vec', ownerId: 'teacher-vec', title: '向量批次', createdAt: staleTime });
+  await vecDb.put('submissions', {
+    id: 's-1',
+    batchId: 'b-vec',
+    label: 'S1',
+    sourceFiles: [file],
+    createdAt: staleTime,
+    updatedAt: staleTime,
+  });
+  const qrVec = await vecDb.put('questionResults', {
+    id: 'qr-vec-1',
+    submissionId: 's-1',
+    orderIndex: 0,
+    questionNo: '1',
+    page: 1,
+    pages: [1],
+    anchorY: null,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 5,
+    status: 'ok',
+    studentAnswerLatex: 'x=2',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    teacherOverridden: false,
+    errorTag: 'calculation',
+    comment: '错解',
+    wrongExcerptLatex: '求解 $x+1=2$',
+    paperQuestionId: null,
+    aiMeta: null,
+    regradeOptions: null,
+    recheck: null,
+    updatedAt: staleTime,
+  });
+  const syncedMistake = await syncMistake(vecDb, 'teacher-vec', qrVec);
+  // teacher-vec 主引擎无 embeddingModel，尽管存在其他 shared provider 有 embeddingModel，仍须自动生成本地向量
+  expect(syncedMistake?.embedding).toHaveLength(1536);
+  expect(syncedMistake?.embeddingSpace).toBe('local-sha256-1536');
+
+  // 空间变更后 all=false 也能正确重建向量；空间一致时 all=false 跳过
+  const vectorize = vi.fn(async () => ({ embedding: Array(1536).fill(0.5), space: 'ext:p2:bge-m3' }));
+  await indexVector(vecDb, 'mistakes', syncedMistake!.id, vectorize, false, 'local-sha256-1536');
+  expect(vectorize).not.toHaveBeenCalled();
+  await indexVector(vecDb, 'mistakes', syncedMistake!.id, vectorize, false, 'ext:p2:bge-m3');
+  expect(vectorize).toHaveBeenCalledOnce();
+  expect((await vecDb.get('mistakes', syncedMistake!.id))?.embeddingSpace).toBe('ext:p2:bge-m3');
 });
