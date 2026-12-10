@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
@@ -12,8 +12,6 @@ import {
   ChevronUp,
   Cpu,
   Edit3,
-  Eye,
-  EyeOff,
   GitBranch,
   KeyRound,
   PlugZap,
@@ -27,13 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
-import {
-  API_PROTOCOL_LABELS,
-  EMPTY_PROVIDER,
-  PROVIDER_PRESETS,
-  THINKING_LABELS,
-  type ProviderFormState,
-} from '@/lib/providerPresets';
+import { API_PROTOCOL_LABELS } from '@/lib/providerPresets';
 import {
   buildPromptSelectOptions,
   resolveEffectiveDefaultPromptId,
@@ -45,18 +37,17 @@ import {
   Button,
   Card,
   cn,
-  DialogActionBar,
   EmptyState,
   Field,
   Input,
-  ModalDialog,
   Select,
   Spinner,
 } from '@/components/ui/primitives';
-import { Checkbox, Switch } from '@/components/ui/controls';
+import { Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { TRANSITION_SNAPPY } from '@/components/ui/motion';
+import { EngineFormModal } from '@/components/EngineFormModal';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
@@ -192,16 +183,7 @@ export function SettingsPage() {
   const [routingManuallyToggled, setRoutingManuallyToggled] = useState<boolean | null>(null);
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
-  const saveProviderPendingRef = useRef(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
-  const [form, setForm] = useState<ProviderFormState>(EMPTY_PROVIDER);
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [providerFieldErrors, setProviderFieldErrors] = useState<
-    Partial<Record<'name' | 'baseUrl' | 'model' | 'apiKey', string>>
-  >({});
-  const [providerFormError, setProviderFormError] = useState<string>();
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
@@ -290,94 +272,12 @@ export function SettingsPage() {
 
   const openCreateProvider = () => {
     setEditingProvider(null);
-    setForm(EMPTY_PROVIDER);
-    setSelectedPresetId(null);
-    setNameManuallyEdited(false);
-    setShowApiKey(false);
-    setProviderFieldErrors({});
-    setProviderFormError(undefined);
     setProviderModalOpen(true);
   };
 
   const openEditProvider = (p: Provider) => {
     setEditingProvider(p);
-    setSelectedPresetId(null);
-    setNameManuallyEdited(true);
-    setShowApiKey(false);
-    setForm({
-      name: p.name,
-      api: p.api,
-      baseUrl: p.baseUrl,
-      model: p.model,
-      thinking: p.thinking ?? 'off',
-      embeddingModel: p.embeddingModel ?? '',
-      apiKey: '',
-      shared: p.shared,
-      inputCost: String(p.inputCost),
-      outputCost: String(p.outputCost),
-    });
-    setProviderFieldErrors({});
-    setProviderFormError(undefined);
     setProviderModalOpen(true);
-  };
-
-  const saveProviderMutation = useMutation({
-    mutationFn: async () => {
-      const inputCost = Number(form.inputCost || 0);
-      const outputCost = Number(form.outputCost || 0);
-      if (editingProvider) {
-        const patch: Record<string, unknown> = {};
-        if (form.name.trim() !== editingProvider.name) patch.name = form.name.trim();
-        if (form.api !== editingProvider.api) patch.api = form.api;
-        if (form.baseUrl.trim() !== editingProvider.baseUrl) patch.baseUrl = form.baseUrl.trim();
-        if (form.model.trim() !== editingProvider.model) patch.model = form.model.trim();
-        if (form.thinking !== (editingProvider.thinking ?? 'off')) patch.thinking = form.thinking;
-        const nextEmbed = form.embeddingModel.trim();
-        const prevEmbed = editingProvider.embeddingModel ?? '';
-        if (nextEmbed !== prevEmbed) patch.embeddingModel = nextEmbed ? nextEmbed : null;
-        if (form.apiKey.trim()) patch.apiKey = form.apiKey.trim();
-        if (form.shared !== editingProvider.shared) patch.shared = form.shared;
-        if (inputCost !== editingProvider.inputCost) patch.inputCost = inputCost;
-        if (outputCost !== editingProvider.outputCost) patch.outputCost = outputCost;
-        return api.updateProvider(editingProvider.id, patch);
-      }
-      return api.createProvider({
-        name: form.name.trim(),
-        api: form.api,
-        baseUrl: form.baseUrl.trim(),
-        model: form.model.trim(),
-        thinking: form.thinking,
-        embeddingModel: form.embeddingModel.trim() || null,
-        apiKey: form.apiKey.trim(),
-        shared: form.shared,
-        inputCost,
-        outputCost,
-      });
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['providers'] });
-      setProviderModalOpen(false);
-      push(editingProvider ? 'AI 引擎配置已更新' : '已接入 AI 引擎', 'success');
-    },
-    onError: (err) => setProviderFormError((err as Error).message),
-    onSettled: () => {
-      saveProviderPendingRef.current = false;
-    },
-  });
-
-  const closeProviderDialog = () => {
-    if (saveProviderPendingRef.current) return;
-    setProviderModalOpen(false);
-    setProviderFieldErrors({});
-    setProviderFormError(undefined);
-  };
-  const clearProviderFieldError = (field: 'name' | 'baseUrl' | 'model' | 'apiKey') => {
-    setProviderFieldErrors((prev) => {
-      if (!prev[field]) return prev;
-      const next = { ...prev };
-      delete next[field];
-      return next;
-    });
   };
 
   const deleteProviderMutation = useMutation({
@@ -1411,243 +1311,13 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <ModalDialog
+      <EngineFormModal
         open={providerModalOpen}
-        preventClose={saveProviderMutation.isPending}
-        onOpenChange={(open) => {
-          if (open) setProviderModalOpen(true);
-          else closeProviderDialog();
-        }}
-        title={editingProvider ? `编辑引擎 · ${editingProvider.name}` : '接入 AI 引擎'}
-        description="支持主流服务商快捷预设与 OpenAI / Anthropic / Google 四大协议；即使不填 Embedding 模型也可使用内置本地语义检索。"
-        widthClass="max-w-xl"
-        footer={
-          <DialogActionBar error={providerFormError}>
-            <Button variant="secondary" disabled={saveProviderMutation.isPending} onClick={closeProviderDialog}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="provider-settings-form"
-              variant="primary"
-              loading={saveProviderMutation.isPending}
-            >
-              {editingProvider ? '保存修改' : '接入引擎'}
-            </Button>
-          </DialogActionBar>
-        }
-      >
-        <form
-          id="provider-settings-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (saveProviderPendingRef.current) return;
-            const errors: typeof providerFieldErrors = {};
-            if (!form.name.trim()) errors.name = '请填写引擎显示名称';
-            if (!form.baseUrl.trim()) errors.baseUrl = '请填写 Base URL';
-            if (!form.model.trim()) errors.model = '请填写主模型 ID';
-            if (!editingProvider && !form.apiKey.trim()) errors.apiKey = '新增引擎时 API Key 为必填项';
-            setProviderFieldErrors(errors);
-            setProviderFormError(undefined);
-            const firstField = (['name', 'baseUrl', 'model', 'apiKey'] as const).find((field) => errors[field]);
-            if (firstField) {
-              const ids = {
-                name: 'provider-name',
-                baseUrl: 'provider-base-url',
-                model: 'provider-model',
-                apiKey: 'provider-api-key',
-              } as const;
-              window.setTimeout(() => document.getElementById(ids[firstField])?.focus(), 0);
-              return;
-            }
-            saveProviderPendingRef.current = true;
-            saveProviderMutation.mutate();
-          }}
-          className="space-y-3"
-        >
-          {!editingProvider && (
-            <div className="space-y-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3">
-              <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                一键填充主流服务商预设（填入后仅需粘贴 API Key）：
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {PROVIDER_PRESETS.filter((preset) => preset.id !== 'ollama' || me?.role === 'admin').map((preset) => {
-                  const active = selectedPresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setSelectedPresetId(preset.id);
-                        setForm((prev) => ({
-                          ...prev,
-                          name: nameManuallyEdited ? prev.name : preset.label,
-                          api: preset.api,
-                          baseUrl: preset.baseUrl,
-                          model: preset.modelHint,
-                          thinking: preset.thinking,
-                          embeddingModel: preset.embeddingHint ?? '',
-                        }));
-                        // 预设已补齐名称、URL 与主模型；清除这些字段的旧错误，保留 API Key 提示。
-                        clearProviderFieldError('name');
-                        clearProviderFieldError('baseUrl');
-                        clearProviderFieldError('model');
-                      }}
-                      className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
-                      }`}
-                    >
-                      {active && <Check className="h-3 w-3" />}
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-3">
-            <Field id="provider-name" label="显示名称" required error={providerFieldErrors.name}>
-              <Input
-                value={form.name}
-                onChange={(e) => {
-                  setNameManuallyEdited(Boolean(e.target.value.trim()));
-                  setForm({ ...form, name: e.target.value });
-                  clearProviderFieldError('name');
-                }}
-                placeholder="如：主阅卷模型"
-              />
-            </Field>
-            <Field label="协议类型">
-              <Select
-                aria-label="协议类型"
-                value={form.api}
-                onChange={(e) => setForm({ ...form, api: e.target.value as Provider['api'] })}
-              >
-                <option value="openai-completions">OpenAI Chat Completions</option>
-                <option value="openai-responses">OpenAI Responses</option>
-                <option value="anthropic-messages">Anthropic Messages</option>
-                <option value="google-generative-ai">Google Generative AI</option>
-              </Select>
-            </Field>
-          </div>
-
-          <Field id="provider-base-url" label="服务地址（Base URL）" required error={providerFieldErrors.baseUrl}>
-            <Input
-              value={form.baseUrl}
-              onChange={(e) => {
-                setForm({ ...form, baseUrl: e.target.value });
-                clearProviderFieldError('baseUrl');
-              }}
-              placeholder="https://api.openai.com/v1"
-              className="font-mono-data"
-            />
-          </Field>
-
-          <div className="grid grid-cols-2 gap-3">
-            <Field id="provider-model" label="主模型 ID" required error={providerFieldErrors.model}>
-              <Input
-                value={form.model}
-                onChange={(e) => {
-                  setForm({ ...form, model: e.target.value });
-                  clearProviderFieldError('model');
-                }}
-                placeholder="gpt-5 / claude-sonnet-4-6 / gemini-2.5-pro"
-                className="font-mono-data"
-              />
-            </Field>
-            <Field label="推理强度（Thinking / Effort）">
-              <Select
-                aria-label="推理强度"
-                value={form.thinking}
-                onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
-              >
-                {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {THINKING_LABELS[lvl]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs text-[var(--ink-secondary)]">
-              Embedding 模型（可选，留空可清除；用于题库与错题向量检索）
-            </label>
-            <Input
-              value={form.embeddingModel}
-              onChange={(e) => setForm({ ...form, embeddingModel: e.target.value })}
-              placeholder="text-embedding-3-small"
-              className="font-mono-data"
-            />
-          </div>
-
-          <Field
-            id="provider-api-key"
-            label={`API Key${editingProvider ? '（留空保留原密钥）' : ''}`}
-            required={!editingProvider}
-            error={providerFieldErrors.apiKey}
-          >
-            <div className="relative">
-              <Input
-                type={showApiKey ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={form.apiKey}
-                onChange={(e) => {
-                  setForm({ ...form, apiKey: e.target.value });
-                  clearProviderFieldError('apiKey');
-                }}
-                placeholder={editingProvider ? '已加密存储，如需轮换请输入新密钥' : 'sk-...'}
-                className="pr-9 font-mono-data"
-              />
-              <button
-                type="button"
-                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                onClick={() => setShowApiKey((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </Field>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">输入单价（$/1M Token）</label>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.inputCost}
-                onChange={(e) => setForm({ ...form, inputCost: e.target.value })}
-                className="font-mono-data text-right"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-[var(--ink-secondary)]">输出单价（$/1M Token）</label>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.outputCost}
-                onChange={(e) => setForm({ ...form, outputCost: e.target.value })}
-                className="font-mono-data text-right"
-              />
-            </div>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
-            <Checkbox
-              checked={form.shared}
-              onCheckedChange={(v) => setForm({ ...form, shared: Boolean(v) })}
-            />
-            <span>允许全校其他教师共享此引擎（他人仅可调用，无法查看密钥）</span>
-          </label>
-        </form>
-      </ModalDialog>
+        onOpenChange={setProviderModalOpen}
+        editingEngine={editingProvider}
+        isAdmin={me?.role === 'admin'}
+        defaultShared={false}
+      />
 
       <ConfirmDialog
         open={Boolean(deletingProvider)}

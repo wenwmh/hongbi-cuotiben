@@ -29,6 +29,8 @@ const mockApi = vi.hoisted(() => ({
   updateProvider: vi.fn(),
   deleteProvider: vi.fn(),
   testProvider: vi.fn(),
+  getModelCatalog: vi.fn(),
+  discoverModels: vi.fn(),
   listPromptTemplates: vi.fn(),
   listBatches: vi.fn(),
   listClasses: vi.fn(),
@@ -41,6 +43,8 @@ const mockAdminApi = vi.hoisted(() => ({
   getOverview: vi.fn(),
   listClasses: vi.fn(),
   listEngines: vi.fn(),
+  syncModelCatalog: vi.fn(),
+  syncEnginesPricing: vi.fn(),
 }));
 
 const mockStudentApi = vi.hoisted(() => ({
@@ -239,6 +243,14 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
       { ...studentUser, stats: { batches: 0, submissions: 6, mistakes: 8, totalTokens: 0, estimatedCostUsd: 0 } },
     ]);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 120,
+      fallbackUsed: false,
+      entries: [],
+    });
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
@@ -401,22 +413,28 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     expect(screen.getByText('林老师私有 DeepSeek')).toBeInTheDocument();
     expect(screen.getAllByText('sys_admin').length).toBeGreaterThanOrEqual(2);
 
-    // 1. 新建 AI 引擎：默认勾选全校共享，且包含管理员专属本机 Ollama 预设
+    // 1. 新建 AI 引擎：默认勾选全校共享，且包含管理员专属本机 Ollama 分组预设
     fireEvent.click(screen.getByRole('button', { name: '接入 AI 引擎' }));
     const dialog = await screen.findByRole('dialog');
     const sharedCheckbox = within(dialog).getByRole('checkbox');
     expect(sharedCheckbox).toHaveAttribute('data-state', 'checked');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: '本机 Ollama（仅管理员）' }));
+    fireEvent.change(within(dialog).getByLabelText(/接入方式 \/ 服务商预设/), {
+      target: { value: 'ollama' },
+    });
+    expect((within(dialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
     fireEvent.change(within(dialog).getByPlaceholderText('sk-...'), {
       target: { value: 'ollama-local-key' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/批改模型/), {
+      target: { value: 'qwen2.5vl:7b' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '接入引擎' }));
 
     await waitFor(() => {
       expect(mockApi.createProvider).toHaveBeenCalledWith(
         expect.objectContaining({
-          name: '本机 Ollama（仅管理员）',
+          name: '本机 Ollama',
           baseUrl: 'http://127.0.0.1:11434/v1',
           model: 'qwen2.5vl:7b',
           apiKey: 'ollama-local-key',

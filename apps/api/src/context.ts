@@ -6,6 +6,7 @@ import type { FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { SecretBox } from '@hongbi/grading-core';
 import { verifyPassword } from '@hongbi/grading-core';
+import type { discoverUpstreamModels, fetchRemotePricingCatalog } from '@hongbi/pi-grader';
 import { aiMeta, id, z } from '@hongbi/schema';
 import type { Entities } from '@hongbi/schema';
 import type { Dispatcher, Job, Workflow } from '@hongbi/worker';
@@ -113,6 +114,9 @@ export interface ApiOptions {
   trustProxy?: false | string[];
   logger?: boolean;
   passwordVerifier?: typeof verifyPassword;
+  catalogFetcher?: typeof fetchRemotePricingCatalog;
+  modelDiscoverer?: typeof discoverUpstreamModels;
+  disableCatalogBackgroundSync?: boolean;
 }
 export function createApp(opts: ApiOptions) {
   return Fastify({

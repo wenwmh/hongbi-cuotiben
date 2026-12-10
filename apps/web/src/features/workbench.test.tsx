@@ -22,6 +22,8 @@ const mockApi = vi.hoisted(() => ({
   getBatchStats: vi.fn(),
   listClasses: vi.fn(),
   listProviders: vi.fn(),
+  getModelCatalog: vi.fn(),
+  discoverModels: vi.fn(),
   listPromptTemplates: vi.fn(),
   listClassStudents: vi.fn(),
   addClassStudents: vi.fn(),
@@ -172,6 +174,14 @@ describe('工作台端到端交互测试', () => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue(sampleTeacher);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 0,
+      fallbackUsed: false,
+      entries: [],
+    });
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.getBatch.mockResolvedValue(sampleBatchDetail);
     mockApi.getBatchStats.mockResolvedValue([]);
@@ -710,6 +720,14 @@ describe('工作台端到端交互测试', () => {
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 0,
+      fallbackUsed: false,
+      entries: [],
+    });
     mockApi.createBatch.mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-quick-1', classId: null });
     mockApi.createSubmission
       .mockRejectedValueOnce(new ApiError(503, '队列暂不可用'))
@@ -837,22 +855,25 @@ describe('工作台端到端交互测试', () => {
     await waitFor(() => expect(mockApi.splitResult).toHaveBeenCalledTimes(1));
     splitView.unmount();
 
-    // 3. 设置页：主流服务商一键预设 & 个人自主改密
+    // 3. 设置页：分组服务商预设（不硬塞过时模型）& 行内校验联动
     mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
     renderAt('/settings');
     expect(await screen.findByRole('heading', { name: 'AI 引擎' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /接入 AI 引擎/ }));
     const providerDialog = await screen.findByRole('dialog');
     fireEvent.click(within(providerDialog).getByRole('button', { name: '接入引擎' }));
-    expect(await within(providerDialog).findByText('请填写主模型 ID')).toBeInTheDocument();
-    fireEvent.click(await within(providerDialog).findByRole('button', { name: 'DeepSeek 官方' }));
+    expect(await within(providerDialog).findByText('请填写批改模型标识')).toBeInTheDocument();
+    fireEvent.change(within(providerDialog).getByLabelText(/接入方式 \/ 服务商预设/), {
+      target: { value: 'deepseek' },
+    });
     expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
       'https://api.deepseek.com',
     );
-    expect(document.getElementById('provider-model')).not.toHaveAttribute('aria-invalid', 'true');
-    expect(within(providerDialog).queryByText('请填写主模型 ID')).toBeNull();
-    expect(document.getElementById('provider-api-key')).toHaveAttribute('aria-invalid', 'true');
-    expect(within(providerDialog).getByText('新增引擎时 API Key 为必填项')).toBeInTheDocument();
+    // 预设清除名称与服务地址错误，但不塞入旧模型 ID，保留批改模型与访问密钥必填提示
+    expect(document.getElementById('engine-form-base-url')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(document.getElementById('engine-form-model')).toHaveAttribute('aria-invalid', 'true');
+    expect(document.getElementById('engine-form-api-key')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(providerDialog).getByText('新增引擎时访问密钥为必填项')).toBeInTheDocument();
   });
 
   it('双栏工作台防误操作：筛选后绝不隔题合并也不改判隐藏题、regrading 未完不显示已核清、同 callId 不重复计 Token', async () => {
@@ -1116,6 +1137,14 @@ describe('工作台端到端交互测试', () => {
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 0,
+      fallbackUsed: false,
+      entries: [],
+    });
     mockApi.createBatch
       .mockRejectedValueOnce(new ApiError(503, '响应丢失'))
       .mockResolvedValueOnce({ ...sampleBatchDetail, id: 'recovered-batch', classId: null });
@@ -1155,6 +1184,14 @@ describe('工作台端到端交互测试', () => {
       mockApi.listClasses.mockResolvedValue([]);
       mockApi.listPapers.mockResolvedValue([]);
       mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 0,
+      fallbackUsed: false,
+      entries: [],
+    });
       mockApi.createBatch
         .mockRejectedValueOnce(new ApiError(400, '标题不能超过 200 字'))
         .mockResolvedValueOnce({ ...sampleBatchDetail, id: 'b-short', title: '缩短后的标题', classId: null });

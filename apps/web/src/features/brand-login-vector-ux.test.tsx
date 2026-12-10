@@ -17,6 +17,7 @@ const mockApi = vi.hoisted(() => ({
   listBatches: vi.fn(),
   listClasses: vi.fn(),
   listProviders: vi.fn(),
+  getModelCatalog: vi.fn(),
   listPromptTemplates: vi.fn(),
   listPapers: vi.fn(),
   getPaper: vi.fn(),
@@ -151,6 +152,14 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listProviders.mockResolvedValue([]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 10,
+      fallbackUsed: false,
+      entries: [],
+    });
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.getPaper.mockResolvedValue(samplePaperDetail);
@@ -377,16 +386,16 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     });
   });
 
-  it('SettingsPage 提供「模力方舟（免费 BGE-M3 向量）」预设，并在检索设置页展示内置本地语义模型说明', async () => {
+  it('SettingsPage 提供分组「模力方舟」预设（不硬塞过时模型 ID），并在检索设置页展示内置本地语义模型说明', async () => {
     renderRouterAt('/settings?section=models');
 
-    // 打开接入引擎弹窗并点击「模力方舟（免费 BGE-M3 向量）」预设
+    // 打开接入引擎弹窗并从分组下拉选择「模力方舟」预设
     fireEvent.click(await screen.findByRole('button', { name: '接入 AI 引擎' }));
-    const presetBtn = await screen.findByRole('button', { name: '模力方舟（免费 BGE-M3 向量）' });
-    fireEvent.click(presetBtn);
+    const presetSelect = await screen.findByLabelText(/接入方式 \/ 服务商预设/);
+    fireEvent.change(presetSelect, { target: { value: 'gitee-ai' } });
 
     expect((screen.getByLabelText(/Base URL/) as HTMLInputElement).value).toBe('https://ai.gitee.com/v1');
-    expect(screen.getByDisplayValue('BAAI/bge-m3')).toBeInTheDocument();
+    expect((screen.getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
 
     // 关闭弹窗并切到「检索与账号安全」查看绿色本地语义模型提示条
     fireEvent.click(screen.getByRole('button', { name: '取消' }));

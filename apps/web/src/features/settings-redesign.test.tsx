@@ -15,6 +15,8 @@ const mockApi = vi.hoisted(() => ({
   updateProvider: vi.fn(),
   deleteProvider: vi.fn(),
   testProvider: vi.fn(),
+  getModelCatalog: vi.fn(),
+  discoverModels: vi.fn(),
   listPromptTemplates: vi.fn(),
   listBatches: vi.fn(),
   listClasses: vi.fn(),
@@ -139,6 +141,32 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     setViewportWidth(1440);
     mockApi.me.mockResolvedValue(BASE_TEACHER);
     mockApi.listProviders.mockResolvedValue([PROVIDER_ONE]);
+    mockApi.getModelCatalog.mockResolvedValue({
+      source: 'models_dev',
+      sourceUrl: 'https://models.dev/api.json',
+      updatedAt: '2026-04-10T08:00:00.000Z',
+      modelCount: 2,
+      fallbackUsed: false,
+      entries: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          provider: 'deepseek',
+          inputCost: 0.27,
+          outputCost: 1.1,
+          source: 'models.dev',
+        },
+        {
+          id: 'gpt-5',
+          name: 'GPT-5',
+          provider: 'openai',
+          inputCost: 1.25,
+          outputCost: 10,
+          supportsVision: true,
+          source: 'models.dev',
+        },
+      ],
+    });
     mockApi.listPromptTemplates.mockResolvedValue(SAMPLE_TEMPLATES);
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
@@ -337,12 +365,18 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
     await waitFor(() => expect(mockApi.testProvider).toHaveBeenCalledWith('p-1'));
     expect(await screen.findByText(/连通正常/)).toBeInTheDocument();
 
-    // 2. 接入引擎（使用 DeepSeek 预设 + API Key）
+    // 2. 接入引擎（使用分组下拉选择 DeepSeek 预设 + 填模型与访问密钥）
     fireEvent.click(screen.getByRole('button', { name: /接入 AI 引擎/ }));
     const createDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(createDialog).getByRole('button', { name: 'DeepSeek 官方' }));
+    fireEvent.change(within(createDialog).getByLabelText(/接入方式 \/ 服务商预设/), {
+      target: { value: 'deepseek' },
+    });
+    expect((within(createDialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
     fireEvent.change(within(createDialog).getByPlaceholderText('sk-...'), {
       target: { value: 'sk-test-deepseek-key' },
+    });
+    fireEvent.change(within(createDialog).getByLabelText(/批改模型/), {
+      target: { value: 'deepseek-chat' },
     });
     fireEvent.click(within(createDialog).getByRole('button', { name: '接入引擎' }));
     await waitFor(() => {
@@ -352,6 +386,8 @@ describe('SettingsPage UX 信息架构重构回归套件', () => {
           baseUrl: 'https://api.deepseek.com',
           model: 'deepseek-chat',
           apiKey: 'sk-test-deepseek-key',
+          inputCost: 0.27,
+          outputCost: 1.1,
         }),
       );
     });
