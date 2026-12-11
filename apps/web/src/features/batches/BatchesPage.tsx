@@ -27,6 +27,7 @@ import {
 } from '@/lib/assignmentsApi';
 import {
   buildPromptSelectOptions,
+  filterTemplatesForOwner,
   resolveEffectiveDefaultPromptId,
 } from '@/lib/prompts';
 import { formatDateTime } from '@/lib/format';
@@ -186,7 +187,6 @@ export function BatchesPage() {
   const assignmentsQuery = useQuery({
     queryKey: ['assignments'],
     queryFn: () => assignmentsApi.listAssignments(),
-    retry: false,
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((a) => a.counts.gradingCount > 0)
         ? 3000
@@ -201,19 +201,37 @@ export function BatchesPage() {
   });
 
   const me = meQuery.data;
-  const usableClasses = useMemo(
-    () =>
-      (Array.isArray(classesQuery.data) ? classesQuery.data : []).filter(
-        (c) => !me || c.ownerId === me.id,
-      ),
-    [classesQuery.data, me],
+  const allClasses = useMemo(
+    () => (Array.isArray(classesQuery.data) ? classesQuery.data : []),
+    [classesQuery.data],
   );
+  const uploadClasses = useMemo(
+    () => allClasses.filter((c) => !me || c.ownerId === me.id),
+    [allClasses, me],
+  );
+  const assignmentClasses = useMemo(
+    () => (me?.role === 'admin' ? allClasses : uploadClasses),
+    [allClasses, uploadClasses, me?.role],
+  );
+  const selectedAsgnClass = useMemo(
+    () => assignmentClasses.find((c) => c.id === asgnClassId) ?? null,
+    [assignmentClasses, asgnClassId],
+  );
+  const asgnTargetOwnerId = selectedAsgnClass?.ownerId ?? me?.id;
+
   const usablePapers = useMemo(
     () =>
       (Array.isArray(papersQuery.data) ? papersQuery.data : []).filter(
         (p) => p.status === 'done' && (!me || p.ownerId === me.id),
       ),
     [papersQuery.data, me],
+  );
+  const asgnPapers = useMemo(
+    () =>
+      (Array.isArray(papersQuery.data) ? papersQuery.data : []).filter(
+        (p) => p.status === 'done' && (!asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId),
+      ),
+    [papersQuery.data, asgnTargetOwnerId],
   );
   const usableProviders = useMemo(
     () =>
@@ -222,10 +240,25 @@ export function BatchesPage() {
       ),
     [providersQuery.data, me],
   );
+  const asgnProviders = useMemo(
+    () =>
+      (Array.isArray(providersQuery.data) ? providersQuery.data : []).filter(
+        (p) => !asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId || p.shared,
+      ),
+    [providersQuery.data, asgnTargetOwnerId],
+  );
   const showSetupBanner =
     Boolean(me) && !setupBannerDismissed && providersQuery.isSuccess && usableProviders.length === 0;
 
-  const gradeTemplates = Array.isArray(gradeTemplatesQuery.data) ? gradeTemplatesQuery.data : [];
+  const rawGradeTemplates = Array.isArray(gradeTemplatesQuery.data) ? gradeTemplatesQuery.data : [];
+  const gradeTemplates = useMemo(
+    () => filterTemplatesForOwner(rawGradeTemplates, me?.id),
+    [rawGradeTemplates, me?.id],
+  );
+  const asgnGradeTemplates = useMemo(
+    () => filterTemplatesForOwner(rawGradeTemplates, asgnTargetOwnerId),
+    [rawGradeTemplates, asgnTargetOwnerId],
+  );
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
     : gradeTemplatesQuery.isError
@@ -235,12 +268,22 @@ export function BatchesPage() {
     () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
     [me?.prefs, gradeTemplates],
   );
+  const asgnEffectiveDefaultGradeId = useMemo(
+    () =>
+      resolveEffectiveDefaultPromptId(
+        'grade',
+        !asgnTargetOwnerId || asgnTargetOwnerId === me?.id ? me?.prefs : undefined,
+        asgnGradeTemplates,
+      ),
+    [asgnTargetOwnerId, me?.id, me?.prefs, asgnGradeTemplates],
+  );
   const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
   const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
   const defaultRecheckMode: 'off' | 'smart' =
     me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off';
 
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
+  const asgnPromptTemplateId = promptTemplateOverride ?? asgnEffectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
   const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
   const recheckMode = recheckModeOverride ?? defaultRecheckMode;
@@ -261,6 +304,18 @@ export function BatchesPage() {
         gradeTemplatesLoadState,
       ),
     [gradeTemplates, effectiveDefaultGradeId, promptTemplateId, gradeTemplatesLoadState],
+  );
+  const asgnPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        asgnGradeTemplates,
+        'grade',
+        asgnEffectiveDefaultGradeId,
+        undefined,
+        asgnPromptTemplateId,
+        gradeTemplatesLoadState,
+      ),
+    [asgnGradeTemplates, asgnEffectiveDefaultGradeId, asgnPromptTemplateId, gradeTemplatesLoadState],
   );
   const quickPromptOptions = useMemo(
     () =>
@@ -288,11 +343,11 @@ export function BatchesPage() {
     setAsgnDueAtError(undefined);
     setAsgnAttachmentError(undefined);
     setAsgnFormError(undefined);
+    setClassId(defaultCls);
     if (defaultCls) {
-      setClassId(defaultCls);
       setAsgnClassId(defaultCls);
-    } else if (!asgnClassId && usableClasses[0]?.id) {
-      setAsgnClassId(usableClasses[0].id);
+    } else if (!asgnClassId && assignmentClasses[0]?.id) {
+      setAsgnClassId(assignmentClasses[0].id);
     }
     setCreateOpen(true);
   };
@@ -305,27 +360,58 @@ export function BatchesPage() {
     const targetCls = parseIdParam(searchParams.get('classId')) ?? '';
     setCreateMode(requestedMode);
     setCreateAdvancedOpen(false);
+    setClassId(targetCls);
     if (targetCls) {
-      setClassId(targetCls);
       setAsgnClassId(targetCls);
-    } else if (usableClasses[0]?.id) {
-      setAsgnClassId(usableClasses[0].id);
+    } else if (assignmentClasses[0]?.id) {
+      setAsgnClassId(assignmentClasses[0].id);
     }
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { create: null });
-  }, [urlCreateParam, searchParams, usableClasses, setSearchParams]);
+  }, [urlCreateParam, searchParams, assignmentClasses, setSearchParams]);
 
   // 班级列表异步到达后，若在线作业班级尚未预填则自动选中首个班级
   useEffect(() => {
-    if (!asgnClassId && (filterClassId || usableClasses[0]?.id)) {
-      setAsgnClassId(filterClassId || usableClasses[0]?.id || '');
+    if (!asgnClassId && (filterClassId || assignmentClasses[0]?.id)) {
+      setAsgnClassId(filterClassId || assignmentClasses[0]?.id || '');
     }
-  }, [asgnClassId, filterClassId, usableClasses]);
+  }, [asgnClassId, filterClassId, assignmentClasses]);
+
+  // 切换在线作业目标班级后，若原先选中的试卷或私有模型/模板不属于该班级任课教师则自动重置
+  useEffect(() => {
+    if (!selectedAsgnClass) return;
+    if (asgnPaperId && papersQuery.isSuccess && !asgnPapers.some((p) => p.id === asgnPaperId)) {
+      setAsgnPaperId('');
+    }
+    if (providerId && providersQuery.isSuccess && createMode === 'assignment' && !asgnProviders.some((p) => p.id === providerId)) {
+      setProviderId('');
+    }
+    if (
+      promptTemplateOverride &&
+      gradeTemplatesQuery.isSuccess &&
+      createMode === 'assignment' &&
+      !asgnPromptOptions.some((o) => o.value === promptTemplateOverride)
+    ) {
+      setPromptTemplateOverride(null);
+    }
+  }, [
+    selectedAsgnClass,
+    asgnPaperId,
+    papersQuery.isSuccess,
+    asgnPapers,
+    providerId,
+    providersQuery.isSuccess,
+    createMode,
+    asgnProviders,
+    promptTemplateOverride,
+    gradeTemplatesQuery.isSuccess,
+    asgnPromptOptions,
+  ]);
 
   // 支持从试卷详情页点击“用此卷发起阅卷”（/batches?paperId=xxx）直接弹出预填
   const urlPaperId = searchParams.get('paperId');
   useEffect(() => {
-    if (!urlPaperId) return;
+    if (!urlPaperId || papersQuery.isLoading) return;
     const hit = usablePapers.find((p) => p.id === urlPaperId);
     setPaperId(urlPaperId);
     setAsgnPaperId(urlPaperId);
@@ -333,7 +419,7 @@ export function BatchesPage() {
     setCreateMode('upload');
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { paperId: null });
-  }, [urlPaperId, usablePapers, title, setSearchParams]);
+  }, [urlPaperId, papersQuery.isLoading, usablePapers, title, setSearchParams]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -602,7 +688,7 @@ export function BatchesPage() {
         classId: classId || null,
         paperId: paperId || null,
         providerId: providerId || null,
-        ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
+        ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
         highRes,
         solveBeforeGrade,
         recheckMode,
@@ -784,7 +870,7 @@ export function BatchesPage() {
       showAnswers: asgnShowAnswers,
       paperId: asgnPaperId || null,
       providerId: providerId || null,
-      ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
+      ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
       highRes,
       solveBeforeGrade,
       recheckMode,
@@ -852,12 +938,15 @@ export function BatchesPage() {
       const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
       const reviewCount = Math.max(bc?.needsReview ?? 0, ac?.needsReviewCount ?? 0);
       const failedCount = bc?.failed ?? 0;
-      const isDone = row.assignment
-        ? ac!.submittedCount > 0 &&
-          ac!.gradingCount === 0 &&
-          reviewCount === 0 &&
-          (bc ? bc.done === bc.total : ac!.gradedCount === ac!.submittedCount)
-        : Boolean(bc && bc.total > 0 && bc.done === bc.total);
+      const isDone =
+        row.assignment && ac
+          ? ac.submittedCount > 0 &&
+            ac.gradingCount === 0 &&
+            ac.gradedCount >= ac.submittedCount &&
+            reviewCount === 0 &&
+            failedCount === 0 &&
+            (!bc || bc.done === bc.total)
+          : Boolean(bc && bc.total > 0 && bc.done === bc.total && failedCount === 0);
 
       if (statusFilter === 'running' && runningCount === 0) return false;
       if (statusFilter === 'review' && reviewCount === 0) return false;
@@ -883,7 +972,7 @@ export function BatchesPage() {
   const classFilterOptions = useMemo(() => {
     const base = [{ value: '', label: '全部班级' }];
     const seen = new Set<string>();
-    for (const c of usableClasses) {
+    for (const c of assignmentClasses) {
       seen.add(c.id);
       base.push({ value: c.id, label: c.name });
     }
@@ -891,7 +980,7 @@ export function BatchesPage() {
       base.push({ value: filterClassId, label: classMap.get(filterClassId) ?? '当前班级' });
     }
     return base;
-  }, [usableClasses, filterClassId, classMap]);
+  }, [assignmentClasses, filterClassId, classMap]);
 
   const hasActiveFilter =
     Boolean(search) || Boolean(filterClassId) || modeFilter !== 'all' || statusFilter !== 'all';
@@ -925,7 +1014,7 @@ export function BatchesPage() {
                 onValueChange={setProviderId}
                 options={[
                   { value: '', label: '沿用默认批改模型' },
-                  ...usableProviders.map((p) => ({
+                  ...(createMode === 'assignment' ? asgnProviders : usableProviders).map((p) => ({
                     value: p.id,
                     label: `${p.name}（${p.model}）`,
                   })),
@@ -936,8 +1025,8 @@ export function BatchesPage() {
             <Field label="批改口径模板">
               <Select
                 aria-label="批改口径模板"
-                value={promptTemplateId}
-                options={createPromptOptions}
+                value={createMode === 'assignment' ? asgnPromptTemplateId : promptTemplateId}
+                options={createMode === 'assignment' ? asgnPromptOptions : createPromptOptions}
                 onValueChange={(val) => setPromptTemplateOverride(val)}
               />
               {gradeTemplatesQuery.isError && (
@@ -1017,7 +1106,7 @@ export function BatchesPage() {
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                   placeholder="例如：未写单位扣 1 分；方程题须验根。"
-                  className="bg-[var(--bg-surface)] text-xs"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
               <Field id="assignment-reference-text" label="参考答案文本（可选）">
@@ -1026,7 +1115,7 @@ export function BatchesPage() {
                   value={referenceText}
                   onChange={(e) => setReferenceText(e.target.value)}
                   placeholder="未关联题库试卷时，可直接粘贴简明参考答案或评分细则。"
-                  className="bg-[var(--bg-surface)] text-xs"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
             </>
@@ -1068,7 +1157,7 @@ export function BatchesPage() {
             ]}
           />
 
-          {(usableClasses.length > 0 || Boolean(filterClassId)) && (
+          {(assignmentClasses.length > 0 || Boolean(filterClassId)) && (
             <Select
               aria-label="按班级筛选"
               size="sm"
@@ -1101,7 +1190,7 @@ export function BatchesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索作业、阅卷任务、班级或试卷…"
-            className="h-8 pl-8 pr-8 text-xs"
+            className="h-8 max-sm:h-9 pl-8 pr-8 sm:text-xs max-sm:text-[16px]"
           />
           {search && (
             <button
@@ -1221,7 +1310,21 @@ export function BatchesPage() {
             </div>
           </div>
 
-          {batchesQuery.isLoading && !Array.isArray(assignmentsQuery.data) ? (
+          {assignmentsQuery.isError && !(batchesQuery.isLoading || assignmentsQuery.isLoading) && (
+            <div
+              data-slot="assignments-error-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
+            >
+              <span>
+                班级在线作业列表同步失败：{(assignmentsQuery.error as Error)?.message ?? '请稍后重试'}
+              </span>
+              <Button size="sm" variant="secondary" onClick={() => void assignmentsQuery.refetch()}>
+                重试同步
+              </Button>
+            </div>
+          )}
+
+          {batchesQuery.isLoading || assignmentsQuery.isLoading ? (
             <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
               {Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="flex items-center justify-between gap-4 px-5 py-4">
@@ -1315,7 +1418,7 @@ export function BatchesPage() {
                   <article
                     key={row.batchId}
                     data-slot="assessment-ledger-row"
-                    className="group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/75 focus-within:bg-[var(--bg-subtle)]/75"
+                    className="group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/75 focus-within:bg-[var(--bg-subtle)]/75 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]"
                   >
                     <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                       {/* 左侧：标题 + 班级/类型与时间 */}
@@ -1335,7 +1438,9 @@ export function BatchesPage() {
                               <span className="font-medium text-[var(--brand-ink)]">
                                 {clsName ? `${clsName} · ` : ''}班级在线收卷
                               </span>
-                              <span className="text-[var(--border-strong)]">·</span>
+                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                ·
+                              </span>
                               <span
                                 className={
                                   row.assignment.status === 'open'
@@ -1347,7 +1452,9 @@ export function BatchesPage() {
                               </span>
                               {row.assignment.dueAt && (
                                 <>
-                                  <span className="text-[var(--border-strong)]">·</span>
+                                  <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                    ·
+                                  </span>
                                   <span
                                     className={cn(
                                       'inline-flex items-center gap-1 font-mono-data text-[11px]',
@@ -1372,14 +1479,18 @@ export function BatchesPage() {
 
                           {pName && (
                             <>
-                              <span className="text-[var(--border-strong)]">·</span>
+                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                ·
+                              </span>
                               <span className="truncate max-w-[200px] text-[var(--ink-muted)]">
                                 试卷：{pName}
                               </span>
                             </>
                           )}
 
-                          <span className="text-[var(--border-strong)]">·</span>
+                          <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                            ·
+                          </span>
                           <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
                             {formatDateTime(row.createdAt)}
                           </span>
@@ -1565,7 +1676,7 @@ export function BatchesPage() {
                     onValueChange={setClassId}
                     options={[
                       { value: '', label: '自由批改（不绑定班级）' },
-                      ...usableClasses.map((c) => ({
+                      ...uploadClasses.map((c) => ({
                         value: c.id,
                         label: `${c.name}（${c.code}）`,
                       })),
@@ -1678,7 +1789,7 @@ export function BatchesPage() {
                   value={referenceText}
                   onChange={(e) => setReferenceText(e.target.value)}
                   placeholder="也可直接粘贴标准答案或采分要求（支持 LaTeX），留空则按关联试卷或自主求解批改…"
-                  className="bg-[var(--bg-surface)] text-xs"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
                 />
               </div>
 
@@ -1694,7 +1805,12 @@ export function BatchesPage() {
             </form>
           ) : (
             <form id="create-assignment-form" onSubmit={handleSubmitAssignment} className="space-y-4">
-              {usableClasses.length === 0 ? (
+              {classesQuery.isLoading ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Skeleton className="h-9 w-full" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ) : assignmentClasses.length === 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]">
                   <span>你还没有创建班级，请先新建班级后再发布在线作业。</span>
                   <Button
@@ -1721,7 +1837,7 @@ export function BatchesPage() {
                       }}
                       options={[
                         { value: '', label: '请选择班级…' },
-                        ...usableClasses.map((c) => ({
+                        ...assignmentClasses.map((c) => ({
                           value: c.id,
                           label: `${c.name}（${c.code}）`,
                         })),
@@ -1736,7 +1852,7 @@ export function BatchesPage() {
                       onValueChange={setAsgnPaperId}
                       options={[
                         { value: '', label: '不关联试卷（AI 自动识题批改）' },
-                        ...usablePapers.map((p) => ({
+                        ...asgnPapers.map((p) => ({
                           value: p.id,
                           label: p.subject ? `${p.title}（${p.subject}）` : p.title,
                         })),
@@ -1767,7 +1883,7 @@ export function BatchesPage() {
                     value={asgnDescription}
                     onChange={(e) => setAsgnDescription(e.target.value)}
                     placeholder="例如：完成讲义第 1–10 题，解答题须写出完整步骤。"
-                    className="text-xs"
+                    className="sm:text-xs max-sm:text-[16px]"
                   />
                 </Field>
 
@@ -1785,7 +1901,7 @@ export function BatchesPage() {
                         setAsgnDueAtLocal(e.target.value);
                         if (asgnDueAtError) setAsgnDueAtError(undefined);
                       }}
-                      className="font-mono-data text-xs"
+                      className="font-mono-data sm:text-xs max-sm:text-[16px]"
                     />
                     {asgnDueAtLocal && (
                       <Button

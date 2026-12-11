@@ -277,7 +277,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
 
   it('BatchDetailPage：展示批次共享标准卡片、支持编辑草稿标准（携带乐观锁）、一键固化为正式试卷与同题少样本尺度校准', async () => {
     renderAt('/batches/b-3c');
-    expect(await screen.findByText('批次共享标准（Solve-Before-Grade）')).toBeInTheDocument();
+    expect(await screen.findByText('本批共享参考答案与评分标准')).toBeInTheDocument();
     expect(screen.getByText(/已定锚 · 1 题 · 共 6 分/)).toBeInTheDocument();
 
     // 1. 打开草稿标准编辑器，修改标准答案并保存（携带 expectedUpdatedAt）
@@ -456,7 +456,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     });
     const rRef = renderAt('/batches/b-3c');
     await screen.findByText('高二数学定锚测试');
-    expect(screen.queryByText('批次共享标准（Solve-Before-Grade）')).not.toBeInTheDocument();
+    expect(screen.queryByText('本批共享参考答案与评分标准')).not.toBeInTheDocument();
     rRef.unmount();
 
     // 3. SubmissionGradePage：勾选覆盖人工时动态更新说明与含 needs_review 的人工覆盖计数；且当前题卡存在未保存修改时禁用「以此题校准全班」

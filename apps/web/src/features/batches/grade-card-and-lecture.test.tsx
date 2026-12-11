@@ -403,9 +403,11 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
     expect(within(card14).getAllByRole('combobox', { name: '错因标签' })).toHaveLength(1);
     expect(within(card15).queryByRole('combobox', { name: '错因标签' })).toBeNull();
 
-    // 3. 底栏明确区分「整卷批改 · gpt-5」与「单题重批 · claude-sonnet-4-6」，且展示「已入错题本」直达链接
-    expect(within(card14).getByText('整卷批改 · gpt-5')).toBeInTheDocument();
-    expect(within(card15).getByText('单题重批 · claude-sonnet-4-6')).toBeInTheDocument();
+    // 3. 底栏明确区分「整卷批改」与「单题重批」（不向教师暴露底层原始模型 ID），且展示「已入错题本」直达链接
+    expect(within(card14).getByText('整卷批改')).toBeInTheDocument();
+    expect(within(card14).queryByText(/gpt-5/)).toBeNull();
+    expect(within(card15).getByText('单题重批')).toBeInTheDocument();
+    expect(within(card15).queryByText(/claude-sonnet-4-6/)).toBeNull();
     const mistakeLink = within(card14).getByRole('link', { name: /已入错题本/ });
     expect(mistakeLink).toHaveAttribute('href', '/mistakes?id=mistake-abc-14');
 

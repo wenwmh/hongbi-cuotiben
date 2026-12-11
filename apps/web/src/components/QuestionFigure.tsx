@@ -146,7 +146,7 @@ export function QuestionFigure({
               onClick={() => setExpanded(true)}
               aria-label={caption ? `放大查看配图：${caption}` : '放大查看原题配图'}
               className={cn(
-                'flex w-full items-center justify-center overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in',
+                'flex w-full items-center justify-center overflow-hidden rounded-[4px] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in',
                 boxHeightClass,
               )}
             >
@@ -163,7 +163,7 @@ export function QuestionFigure({
             type="button"
             onClick={() => setExpanded(true)}
             aria-label={caption ? `放大查看矢量配图：${caption}` : '放大查看矢量配图'}
-            className="block w-full overflow-hidden rounded-[4px] bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+            className="block w-full overflow-hidden rounded-[4px] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
           >
             <div
               className={cn(

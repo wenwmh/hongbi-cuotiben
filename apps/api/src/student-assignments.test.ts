@@ -1149,3 +1149,156 @@ it('supports classless student registration, multi-class join/leave with mistake
   expect(rejoin.json().joined).toBe(true);
   expect((await freeReq('GET', '/student/classes')).json()).toHaveLength(2);
 });
+
+it('links teacher proxy uploads on online assignment batches to assignmentSubmissions, supports return + mistake sync, blocks duplicate proxy upload for online-submitted students, and returns >50 stats samples', async () => {
+  const { teacherReq, registerStudent, db, jobs, wf, at } = f;
+
+  const cls = (await teacherReq('POST', '/classes', { name: '高三（1）班' })).json();
+  const sProxy = await registerStudent('stu_paper_proxy', cls.code);
+  const sOnline = await registerStudent('stu_already_online', cls.code);
+  const sProxyId = sProxy.res.json().user.id;
+  const sOnlineId = sOnline.res.json().user.id;
+
+  const asgnRes = await teacherReq('POST', '/assignments', {
+    classId: cls.id,
+    title: '在线作业代传闭环测试',
+    showAnswers: true,
+  });
+  expect(asgnRes.statusCode).toBe(201);
+  const asgn = asgnRes.json();
+
+  // 1. sOnline submits online -> teacher proxy upload for sOnline MUST be rejected with 409
+  const onlineSub = await sOnline.req('POST', `/student/assignments/${asgn.id}/submit`, {
+    files: [pngUpload('online.png')],
+  });
+  expect(onlineSub.statusCode).toBe(201);
+
+  const dupProxyRes = await teacherReq('POST', `/batches/${asgn.batchId}/submissions`, {
+    label: 'stu_already_online',
+    studentId: sOnlineId,
+    files: [pngUpload('dup-proxy.png')],
+  });
+  expect(dupProxyRes.statusCode).toBe(409);
+  expect(dupProxyRes.json().error).toContain('已提交在线作业');
+
+  // 2. sProxy has NOT submitted online -> teacher proxy upload succeeds and auto-creates assignmentSubmissions
+  const proxyRes = await teacherReq('POST', `/batches/${asgn.batchId}/submissions`, {
+    label: 'stu_paper_proxy',
+    studentId: sProxyId,
+    files: [pngUpload('paper-proxy.png')],
+  });
+  expect(proxyRes.statusCode).toBe(201);
+  const proxySub = proxyRes.json();
+
+  const [linkedAsRow] = await db.list('assignmentSubmissions', {
+    assignmentId: asgn.id,
+    studentId: sProxyId,
+  });
+  expect(linkedAsRow).toBeDefined();
+  expect(linkedAsRow).toMatchObject({
+    assignmentId: asgn.id,
+    studentId: sProxyId,
+    submissionId: proxySub.id,
+    state: 'grading',
+    note: '教师代传纸质答卷',
+    revision: 1,
+  });
+
+  // Duplicate second proxy upload for sProxy is also rejected with 409
+  const secondProxy = await teacherReq('POST', `/batches/${asgn.batchId}/submissions`, {
+    label: 'stu_paper_proxy',
+    studentId: sProxyId,
+    files: [pngUpload('paper-proxy-2.png')],
+  });
+  expect(secondProxy.statusCode).toBe(409);
+
+  // Worker completes grading -> assignmentSubmissions auto-advances from 'grading' to 'graded'
+  const proxyJob = jobs.find((j) => j.type === 'grade_submission' && j.id === proxySub.id)!;
+  expect(proxyJob).toBeDefined();
+  await wf.run(proxyJob);
+
+  const asgnAfterGrade = (await teacherReq('GET', `/assignments/${asgn.id}`)).json();
+  const proxyRosterRow = asgnAfterGrade.roster.find((r: { studentId: string }) => r.studentId === sProxyId);
+  expect(proxyRosterRow).toMatchObject({
+    state: 'graded',
+    submissionId: proxySub.id,
+    submissionStatus: 'done',
+    totalScore: 5,
+    maxScore: 10,
+    needsReviewCount: 0,
+  });
+
+  // Teacher returns the graded proxy submission -> student receives feedback & synced personal mistakes
+  const returnRes = await teacherReq('POST', `/assignments/${asgn.id}/return`, {
+    studentIds: [sProxyId],
+    teacherNote: '纸质答卷已代录入并批改发还',
+  });
+  expect(returnRes.statusCode).toBe(200);
+  expect(returnRes.json()).toEqual({ returnedIds: [sProxyId], skipped: [] });
+
+  const stuDetail = (await sProxy.req('GET', `/student/assignments/${asgn.id}`)).json();
+  expect(stuDetail.state).toBe('returned');
+  expect(stuDetail.feedback).toMatchObject({
+    totalScore: 5,
+    maxScore: 10,
+    teacherNote: '纸质答卷已代录入并批改发还',
+  });
+  const stuMistakes = (await sProxy.req('GET', '/student/mistakes')).json();
+  expect(stuMistakes).toHaveLength(1);
+
+  // 3. Large class (60 done submissions): GET /batches/:id/stats returns all 60 student samples without truncating at 50
+  for (let i = 0; i < 60; i++) {
+    const sid = `sub-large-${i}`;
+    await db.put('submissions', {
+      id: sid,
+      batchId: asgn.batchId,
+      studentId: null,
+      label: `学生${String(i + 1).padStart(2, '0')}`,
+      sourceFiles: [{ key: `k/${i}.png`, mime: 'image/png', name: `${i}.png`, bytes: 10 }],
+      status: 'done',
+      pageCount: 1,
+      totalScore: 5,
+      maxScore: 5,
+      needsReviewCount: 0,
+      exportKey: null,
+      exportDetailedKey: null,
+      answerSheetWarning: null,
+      progressText: '批改完成',
+      error: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('questionResults', {
+      id: `qr-large-${i}`,
+      submissionId: sid,
+      paperQuestionId: null,
+      orderIndex: 0,
+      questionNo: '99',
+      page: 1,
+      pages: [1],
+      anchorY: 100,
+      verdict: i % 2 === 0 ? 'correct' : 'wrong',
+      score: i % 2 === 0 ? 5 : 0,
+      maxScore: 5,
+      status: 'ok',
+      studentAnswerLatex: 'x=1',
+      studentSteps: [],
+      stepScores: [],
+      stepScoresOverridden: false,
+      errorTag: null,
+      comment: '',
+      wrongExcerptLatex: null,
+      teacherOverridden: false,
+      aiMeta: null,
+      recheck: null,
+      updatedAt: at,
+    });
+  }
+
+  const statsRes = await teacherReq('GET', `/batches/${asgn.batchId}/stats`);
+  expect(statsRes.statusCode).toBe(200);
+  const q99Stat = statsRes.json().find((s: { questionNo: string }) => s.questionNo === '99');
+  expect(q99Stat).toBeDefined();
+  expect(q99Stat.count).toBe(60);
+  expect(q99Stat.samples).toHaveLength(60);
+});

@@ -137,7 +137,7 @@ export function Card({ className, children, ...props }: React.HTMLAttributes<HTM
 }
 
 const fieldBase =
-  'w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
+  'w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm max-sm:text-[16px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 disabled:bg-[var(--bg-subtle)] disabled:opacity-60 aria-[invalid=true]:border-[var(--verdict-wrong)] aria-[invalid=true]:focus:ring-[var(--verdict-wrong)]/15';
 
 interface FieldCtxValue {
   controlId: string;

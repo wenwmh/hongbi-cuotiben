@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
-import { AppProviders } from '@/app/providers';
+import { AppProviders, createAppQueryClient } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
 import { ApiError } from '@/lib/api';
 import type { AssignmentDetailView, AssignmentSummaryView } from '@/lib/assignmentsApi';
@@ -63,17 +63,19 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function renderAt(path: string) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+function renderAt(path: string, client?: QueryClient) {
+  const queryClient =
+    client ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
   const router = createAppRouter([path]);
   const view = render(
-    <AppProviders client={client}>
+    <AppProviders client={queryClient}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
-  return { ...view, router, client };
+  return { ...view, router, client: queryClient };
 }
 
 const TEACHER = {
@@ -975,6 +977,239 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
       expect(new URLSearchParams(router.state.location.search).get('filter')).toBe('review');
     });
     expect(await screen.findByText('第 15 题')).toBeInTheDocument();
+  });
+
+  it('生产同款 QueryClient（staleTime: 10s, refetchOnWindowFocus: false）：从在线作业诊断台进卷核清最后一道存疑后返回，立即刷新可发还计数与发还按钮，且未知 errorTag 安全回退不渲染空粉框', async () => {
+    let resolved = false;
+
+    const initialBatchDetail = {
+      ...SAMPLE_BATCH_DETAIL,
+      counts: { total: 3, done: 3, running: 0, failed: 0, needsReview: 1 },
+      submissions: [
+        { ...SAMPLE_BATCH_DETAIL.submissions[1], needsReviewCount: 1 },
+        SAMPLE_BATCH_DETAIL.submissions[2],
+        SAMPLE_BATCH_DETAIL.submissions[3],
+      ],
+    };
+    const resolvedBatchDetail = {
+      ...initialBatchDetail,
+      counts: { total: 3, done: 3, running: 0, failed: 0, needsReview: 0 },
+      submissions: [
+        { ...SAMPLE_BATCH_DETAIL.submissions[1], needsReviewCount: 0, totalScore: 94 },
+        SAMPLE_BATCH_DETAIL.submissions[2],
+        SAMPLE_BATCH_DETAIL.submissions[3],
+      ],
+    };
+
+    const initialAssignmentDetail: AssignmentDetailView = {
+      ...SAMPLE_DETAIL,
+      counts: {
+        studentCount: 6,
+        submittedCount: 4,
+        gradingCount: 0,
+        gradedCount: 3,
+        needsReviewCount: 1,
+        returnedCount: 1,
+      },
+      roster: SAMPLE_DETAIL.roster.map((r) =>
+        r.studentId === 'stu-grading'
+          ? { ...r, state: 'not_submitted' as const, submissionId: null, submissionStatus: null, fileCount: 0, revision: 0 }
+          : r.studentId === 'stu-review'
+            ? { ...r, needsReviewCount: 1 }
+            : r,
+      ),
+    };
+    const resolvedAssignmentDetail: AssignmentDetailView = {
+      ...initialAssignmentDetail,
+      counts: {
+        ...initialAssignmentDetail.counts,
+        needsReviewCount: 0,
+      },
+      roster: initialAssignmentDetail.roster.map((r) =>
+        r.studentId === 'stu-review'
+          ? { ...r, needsReviewCount: 0, totalScore: 94 }
+          : r,
+      ),
+    };
+
+    const subReviewInitial = {
+      ...initialBatchDetail.submissions[0],
+      results: [
+        {
+          id: 'res-rev-only',
+          submissionId: 'sub-review',
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '12',
+          page: 1,
+          pages: [1],
+          anchorY: 320,
+          studentAnswerLatex: '(2, -1)',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          // 模拟遗留未知错因标签，验证回退为「未标注」中性框而非空白粉框
+          errorTag: 'step_omitted' as unknown as null,
+          recheck: null,
+          verdict: 'review' as const,
+          score: 4,
+          maxScore: 10,
+          comment: '字迹涂改待确认',
+          wrongExcerptLatex: null,
+          status: 'needs_review' as const,
+          teacherOverridden: false,
+          aiMeta: null,
+          paperQuestion: null,
+          updatedAt: '2026-04-03T02:20:00.000Z',
+        },
+      ],
+    };
+
+    mockApi.getBatch.mockImplementation(async () => (resolved ? resolvedBatchDetail : initialBatchDetail));
+    mockAssignmentsApi.listAssignments.mockImplementation(async () => [
+      {
+        ...SAMPLE_SUMMARY,
+        counts: resolved ? resolvedAssignmentDetail.counts : initialAssignmentDetail.counts,
+      },
+    ]);
+    mockAssignmentsApi.getAssignment.mockImplementation(async () =>
+      resolved ? resolvedAssignmentDetail : initialAssignmentDetail,
+    );
+    mockApi.getSubmission.mockImplementation(async () =>
+      resolved
+        ? {
+            ...subReviewInitial,
+            needsReviewCount: 0,
+            totalScore: 94,
+            results: [
+              {
+                ...subReviewInitial.results[0],
+                verdict: 'correct' as const,
+                score: 10,
+                status: 'ok' as const,
+                errorTag: null,
+                teacherOverridden: true,
+              },
+            ],
+          }
+        : subReviewInitial,
+    );
+    mockApi.patchResult.mockImplementation(async () => {
+      resolved = true;
+      return {
+        ...subReviewInitial.results[0],
+        verdict: 'correct' as const,
+        score: 10,
+        status: 'ok' as const,
+        errorTag: null,
+        teacherOverridden: true,
+        updatedAt: '2026-04-03T02:22:00.000Z',
+      };
+    });
+
+    const prodClient = createAppQueryClient();
+    const { router } = renderAt('/batches/b-asgn-1', prodClient);
+
+    // 初始在诊断台：activeGrading=false，仅 wang_hao 1 份可发还
+    expect(await screen.findByRole('button', { name: /发还已核清答卷给学生（1）/ })).toBeInTheDocument();
+
+    // 从名册点击「去核对」进入审卷台
+    const reviewRow = document.querySelector('[data-student-id="stu-review"]') as HTMLElement;
+    fireEvent.click(within(reviewRow).getByRole('link', { name: '去核对' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/b-asgn-1/submissions/sub-review'));
+
+    expect(await screen.findByText('第 12 题')).toBeInTheDocument();
+    // 未知 errorTag 回退展示「未标注」，绝不出现空白粉红边框触发器
+    const errorTagSelect = screen.getByRole('combobox', { name: '错因标签' });
+    expect(errorTagSelect).toHaveTextContent('未标注');
+    expect(errorTagSelect.className).not.toContain('verdict-wrong-border');
+
+    // 判满分核清最后一道存疑题（全班其余答卷均已 done -> 提示全班所有存疑已全部核清）
+    fireEvent.click(screen.getByRole('button', { name: /满分/ }));
+    await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/全班所有存疑题目已全部核清/)).toBeInTheDocument();
+
+    // 10s staleTime 窗口内立即点击「返回批次诊断台」，无需手刷即可看到可发还变为 2 且一键发还出现
+    fireEvent.click(screen.getByRole('button', { name: /返回批次诊断台/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/b-asgn-1'));
+
+    expect(await screen.findByRole('button', { name: /发还已核清答卷给学生（2）/ })).not.toBeDisabled();
+    const triage = document.querySelector('[data-slot="batch-triage-callout"]') as HTMLElement;
+    expect(triage).not.toBeNull();
+    expect(within(triage).getByRole('button', { name: /一键发还学生/ })).toBeInTheDocument();
+  });
+
+  it('BatchesPage 回归：未送批在线作业（submittedCount > 0, gradedCount = 0, batch.total = 0）绝不误判为已完成，且管理员跨教师班级布置作业按班级归属教师过滤试卷', async () => {
+    const ungradedSummary: AssignmentSummaryView = {
+      ...SAMPLE_SUMMARY,
+      id: 'a-ungraded',
+      batchId: 'b-ungraded',
+      title: '未送批周末在线作业',
+      counts: {
+        studentCount: 5,
+        submittedCount: 3,
+        gradingCount: 0,
+        gradedCount: 0,
+        needsReviewCount: 0,
+        returnedCount: 0,
+      },
+    };
+    const ungradedBatch = {
+      ...SAMPLE_BATCH_SUMMARY,
+      id: 'b-ungraded',
+      title: '未送批周末在线作业',
+      counts: { total: 0, done: 0, running: 0, failed: 0, needsReview: 0 },
+    };
+
+    mockApi.me.mockResolvedValue({ ...TEACHER, role: 'admin' as const, username: 'admin_root' });
+    mockApi.listClasses.mockResolvedValue([
+      ...CLASSES,
+      { id: 'c-other', ownerId: 'u-other', name: '九年级 1 班（李老师）', code: '771122', createdAt: '2026-04-03T00:00:00.000Z' },
+    ]);
+    mockApi.listPapers.mockResolvedValue([
+      ...PAPERS,
+      {
+        ...PAPERS[0],
+        id: 'p-other',
+        ownerId: 'u-other',
+        title: '李老师专属压轴测试卷',
+      },
+    ]);
+    mockApi.listBatches.mockResolvedValue([ungradedBatch]);
+    mockAssignmentsApi.listAssignments.mockResolvedValue([ungradedSummary]);
+
+    const prodClient = createAppQueryClient();
+    renderAt('/batches', prodClient);
+
+    const row = await screen.findByText('未送批周末在线作业');
+    const rowEl = row.closest('[data-slot="assessment-ledger-row"]') as HTMLElement;
+    expect(rowEl).not.toBeNull();
+    expect(rowEl).toHaveTextContent('已交 3/5');
+    expect(rowEl).not.toHaveTextContent('已完成');
+
+    // 切到「已完成」筛选：未送批在线作业绝不可混入已完成列表
+    fireEvent.click(screen.getByRole('combobox', { name: '任务状态筛选' }));
+    fireEvent.click(await screen.findByRole('option', { name: '已完成' }));
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-slot="assessment-ledger-row"]')).toHaveLength(0);
+    });
+    fireEvent.click(screen.getByRole('combobox', { name: '任务状态筛选' }));
+    fireEvent.click(await screen.findByRole('option', { name: /全部/ }));
+    expect(await screen.findByText('未送批周末在线作业')).toBeInTheDocument();
+
+    // 管理员打开新建弹窗 -> 切到「发布班级在线作业」 -> 可选其他教师的班级并匹配对应教师试卷
+    fireEvent.click(screen.getByRole('button', { name: /新建/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '发布班级在线作业' }));
+
+    const classSelect = within(dialog).getByRole('combobox', { name: /目标班级/ });
+    fireEvent.click(classSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /九年级 1 班（李老师）/ }));
+
+    const paperSelect = within(dialog).getByRole('combobox', { name: '关联题库试卷' });
+    fireEvent.click(paperSelect);
+    expect(await screen.findByRole('option', { name: /李老师专属压轴测试卷/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /二次函数单元测试卷/ })).toBeNull();
   });
 });
 

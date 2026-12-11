@@ -216,7 +216,7 @@ export function ClassesPage() {
       <aside
         data-slot="classes-list-pane"
         className={cn(
-          'w-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-72',
+          'w-full shrink-0 flex-col border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-72 lg:border-r',
           effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
         )}
       >
@@ -421,7 +421,7 @@ export function ClassesPage() {
                   >
                     {copiedLinkCode === activeClass.code ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                        <Check className="h-3.5 w-3.5 text-[var(--verdict-correct-border)]" />
                         已复制注册链接
                       </>
                     ) : (
@@ -451,7 +451,7 @@ export function ClassesPage() {
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
                       placeholder="筛选学生…"
-                      className="h-7 pl-8 text-xs"
+                      className="h-7 max-sm:h-9 pl-8 sm:text-xs max-sm:text-[16px]"
                     />
                   </div>
                 )}
@@ -675,7 +675,7 @@ export function ClassesPage() {
                 if (studentsFieldError) setStudentsFieldError(undefined);
               }}
               placeholder={'zhang_san\nli_si\nwang_wu'}
-              className="font-mono-data text-xs"
+              className="font-mono-data sm:text-xs max-sm:text-[16px]"
               autoFocus
             />
           </Field>

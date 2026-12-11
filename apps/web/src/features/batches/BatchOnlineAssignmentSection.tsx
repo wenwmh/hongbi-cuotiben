@@ -487,6 +487,7 @@ export function BatchOnlineAssignmentBar({
             <Button
               size="sm"
               variant="brand"
+              className="max-sm:min-h-[40px]"
               disabled={
                 gradeableCount === 0 ||
                 actions.batchGradeMutation.isPending ||
@@ -505,6 +506,7 @@ export function BatchOnlineAssignmentBar({
             <Button
               size="sm"
               variant="primary"
+              className="max-sm:min-h-[40px]"
               disabled={
                 returnableCount === 0 ||
                 actions.batchReturnMutation.isPending ||
@@ -628,7 +630,7 @@ export function BatchOnlineAssignmentBar({
               value={actions.batchTeacherNote}
               onChange={(e) => actions.setBatchTeacherNote(e.target.value)}
               placeholder="例如：本次作业整体思路清晰，请重点订正错题本中的计算失误。"
-              className="text-xs"
+              className="sm:text-xs max-sm:text-[16px]"
             />
           </Field>
         </form>
@@ -759,7 +761,7 @@ export function BatchOnlineAssignmentRoster({
               value={rosterSearch}
               onChange={(e) => setRosterSearch(e.target.value)}
               placeholder="筛选学生…"
-              className="h-7 pl-8 text-xs"
+              className="h-7 max-sm:h-9 pl-8 sm:text-xs max-sm:text-[16px]"
             />
           </div>
         )}
@@ -962,6 +964,7 @@ function RosterRowItem({
               <Button
                 size="sm"
                 variant="brand"
+                className="max-sm:min-h-[40px]"
                 loading={grading}
                 disabled={disableGrade && !grading}
                 onClick={onGrade}
@@ -986,7 +989,10 @@ function RosterRowItem({
               {submissionLink && (
                 <Link
                   to={`${submissionLink}?filter=review`}
-                  className={cn(buttonVariants({ variant: 'brand', size: 'sm' }), 'whitespace-nowrap')}
+                  className={cn(
+                    buttonVariants({ variant: 'brand', size: 'sm' }),
+                    'whitespace-nowrap max-sm:min-h-[40px]',
+                  )}
                 >
                   去核对
                 </Link>
@@ -1019,6 +1025,7 @@ function RosterRowItem({
               <Button
                 size="sm"
                 variant="primary"
+                className="max-sm:min-h-[40px]"
                 loading={returning}
                 disabled={disableReturn && !returning}
                 onClick={() => onReturn(false)}
@@ -1042,6 +1049,7 @@ function RosterRowItem({
               <Button
                 size="sm"
                 variant="secondary"
+                className="max-sm:min-h-[40px]"
                 loading={returning}
                 disabled={disableReturn && !returning}
                 onClick={() => onReturn(true)}

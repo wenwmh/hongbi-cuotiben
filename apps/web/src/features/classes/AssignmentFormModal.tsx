@@ -201,7 +201,9 @@ export function AssignmentFormModal({
       });
     },
     onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: ['assignments', classId] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', created.batchId] });
       queryClient.setQueryData(['assignment', created.id], created);
       onOpenChange(false);
       onSaved?.(created);
@@ -215,7 +217,9 @@ export function AssignmentFormModal({
     mutationFn: (payload: { id: string; body: UpdateAssignmentInput }) =>
       assignmentsApi.updateAssignment(payload.id, payload.body),
     onSuccess: (updated) => {
-      void queryClient.invalidateQueries({ queryKey: ['assignments', classId] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', updated.batchId] });
       queryClient.setQueryData(['assignment', updated.id], updated);
       onOpenChange(false);
       onSaved?.(updated);
@@ -387,7 +391,7 @@ export function AssignmentFormModal({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="例如：完成讲义第 1–10 题，解答题须写出完整步骤，拍照保持光线清晰。"
-            className="text-xs"
+            className="sm:text-xs max-sm:text-[16px]"
           />
         </Field>
 
@@ -406,7 +410,7 @@ export function AssignmentFormModal({
                   setDueAtLocal(e.target.value);
                   if (dueAtError) setDueAtError(undefined);
                 }}
-                className="font-mono-data text-xs"
+                className="font-mono-data sm:text-xs max-sm:text-[16px]"
               />
               {dueAtLocal && (
                 <Button
@@ -650,7 +654,7 @@ export function AssignmentFormModal({
                     value={instructions}
                     onChange={(e) => setInstructions(e.target.value)}
                     placeholder="例如：未写单位扣 1 分；方程题须验根。"
-                    className="text-xs"
+                    className="sm:text-xs max-sm:text-[16px]"
                   />
                 </Field>
 
@@ -660,7 +664,7 @@ export function AssignmentFormModal({
                     value={referenceText}
                     onChange={(e) => setReferenceText(e.target.value)}
                     placeholder="未关联试卷库时，可直接粘贴简明参考答案或评分细则。"
-                    className="text-xs"
+                    className="sm:text-xs max-sm:text-[16px]"
                   />
                 </Field>
               </div>

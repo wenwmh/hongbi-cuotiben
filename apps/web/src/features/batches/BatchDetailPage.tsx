@@ -332,7 +332,6 @@ export function BatchDetailPage() {
     queryKey: ['assignments'],
     queryFn: () => assignmentsApi.listAssignments(),
     enabled: Boolean(batchId),
-    retry: false,
   });
   const matchedAssignment = useMemo(
     () =>
@@ -345,7 +344,6 @@ export function BatchDetailPage() {
     queryKey: ['assignment', matchedAssignment?.id],
     queryFn: () => assignmentsApi.getAssignment(matchedAssignment!.id),
     enabled: Boolean(matchedAssignment?.id),
-    retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data || !data.counts || !Array.isArray(data.roster)) return false;
@@ -432,16 +430,32 @@ export function BatchDetailPage() {
     return map;
   }, [submissions]);
 
+  const onlineSubmittedStudentIds = useMemo(
+    () =>
+      new Set(
+        (assignmentDetail?.roster ?? [])
+          .filter((r) => r.state !== 'not_submitted')
+          .map((r) => r.studentId),
+      ),
+    [assignmentDetail?.roster],
+  );
+
   const existingStudentIds = useMemo(
-    () => new Set(existingSubmissionsByStudent.keys()),
-    [existingSubmissionsByStudent],
+    () => new Set([...existingSubmissionsByStudent.keys(), ...onlineSubmittedStudentIds]),
+    [existingSubmissionsByStudent, onlineSubmittedStudentIds],
   );
 
   const isExistingStudentConflict = (studentId: string, draftLocalId?: string) => {
     if (!studentId) return false;
     const existing = existingSubmissionsByStudent.get(studentId);
-    if (!existing?.length) return false;
     const reqId = draftLocalId ? uploadRequests.current.get(draftLocalId) : undefined;
+    if (onlineSubmittedStudentIds.has(studentId)) {
+      if (reqId && existing?.length && existing.every((s) => s.requestId === reqId)) {
+        return false;
+      }
+      return true;
+    }
+    if (!existing?.length) return false;
     if (!reqId) return true;
     return existing.some((s) => s.requestId !== reqId);
   };
@@ -463,7 +477,7 @@ export function BatchDetailPage() {
     } else if (mode === 'per_file') {
       groups = entries.map((e) => [e]);
     } else if (!batch?.classId) {
-      // 自由批改：一次上传多张纯图片（或单文件）默认合并为 1 份多页整卷，直接全部交给同一个 Agent；
+      // 自由批改：一次上传多张纯图片（或单文件）默认合并为 1 份多页整卷，直接全部交给 AI 整卷批改；
       // 只有一次选择多份 PDF 时才默认拆为多份独立答卷
       groups = allImages || entries.length === 1 ? [entries] : entries.map((e) => [e]);
     } else if (rosterReady) {
@@ -501,7 +515,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(groupFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 个文件一次交由 Agent）` : '整卷直批（上传即开始）',
+          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 个文件一次交由 AI）` : '整卷直批（上传即开始）',
           needsDecision: false,
         };
       }
@@ -520,6 +534,7 @@ export function BatchDetailPage() {
       const match = resolveGroupStudentMatch(groupFiles, students);
       if (match.kind === 'unique') {
         const alreadyExists = existingStudentIds.has(match.student.id);
+        const isOnlineSubmitted = onlineSubmittedStudentIds.has(match.student.id);
         return {
           localId: id,
           entries: group,
@@ -527,7 +542,9 @@ export function BatchDetailPage() {
           studentId: alreadyExists ? '' : match.student.id,
           confirmedUnbound: false,
           matchNote: alreadyExists
-            ? `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
+            ? isOnlineSubmitted
+              ? `该学生（${match.student.username}）已交在线作业，请直接在名册送批或改选其他学生`
+              : `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
             : group.length > 1
               ? `已自动归并同一学生的 ${group.length} 个文件：${match.student.username}`
               : `已精确匹配：${match.student.username}`,
@@ -629,7 +646,7 @@ export function BatchDetailPage() {
           entries: nextEntries,
           matchNote:
             !batch?.classId && nextEntries.length > 1
-              ? `整卷合并（共 ${nextEntries.length} 个文件一次交由 Agent）`
+              ? `整卷合并（共 ${nextEntries.length} 个文件一次交由 AI）`
               : d.matchNote,
         };
       }),
@@ -668,7 +685,7 @@ export function BatchDetailPage() {
                 entries: remaining,
                 matchNote:
                   !batch?.classId && remaining.length > 1
-                    ? `整卷合并（共 ${remaining.length} 个文件一次交由 Agent）`
+                    ? `整卷合并（共 ${remaining.length} 个文件一次交由 AI）`
                     : d.matchNote,
               },
               detachedDraft,
@@ -698,7 +715,7 @@ export function BatchDetailPage() {
                 studentId: sameStudent ? dst.studentId : batch?.classId ? (src.studentId ? '' : dst.studentId) : '',
                 needsDecision,
                 matchNote: !batch?.classId
-                  ? `整卷合并（共 ${mergedEntries.length} 个文件一次交由 Agent）`
+                  ? `整卷合并（共 ${mergedEntries.length} 个文件一次交由 AI）`
                   : sameStudent
                     ? `已合并同一学生的 ${mergedEntries.length} 个文件`
                     : '合并后请确认学生归属或勾选不绑定',
@@ -789,7 +806,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(allFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: `整卷合并（共 ${allFiles.length} 个文件一次交由 Agent）`,
+          matchNote: `整卷合并（共 ${allFiles.length} 个文件一次交由 AI）`,
           needsDecision: false,
         },
       ]);
@@ -849,7 +866,7 @@ export function BatchDetailPage() {
             (duplicatePendingStudentIds.has(d.studentId) || isExistingStudentConflict(d.studentId, d.localId))),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent],
+    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent, onlineSubmittedStudentIds],
   );
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
@@ -920,7 +937,10 @@ export function BatchDetailPage() {
       });
       setLastReport(report);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       const okCount = report.filter((r) => r.ok).length;
       const failCount = report.length - okCount;
       if (failCount === 0) push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
@@ -932,6 +952,9 @@ export function BatchDetailPage() {
     mutationFn: () => api.runBatchFailed(batchId!),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push(`已将 ${res.queued} 份失败答卷重新加入批改队列`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -942,6 +965,9 @@ export function BatchDetailPage() {
     mutationFn: (subId: string) => api.runSubmission(subId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('已重新启动该答卷的整卷批改', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -954,7 +980,10 @@ export function BatchDetailPage() {
       setDeleteSubTarget(null);
       setDeleteSubError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('答卷已删除', 'info');
     },
     onError: (err) => setDeleteSubError((err as Error).message),
@@ -965,7 +994,10 @@ export function BatchDetailPage() {
     mutationFn: () => api.deleteBatch(batchId!),
     onSuccess: () => {
       setDeleteBatchError(undefined);
+      queryClient.removeQueries({ queryKey: ['assignment'] });
+      if (batchId) queryClient.removeQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('阅卷任务已删除', 'info');
       navigate('/batches', { replace: true });
     },
@@ -978,6 +1010,8 @@ export function BatchDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('发布设置已更新', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -1038,6 +1072,9 @@ export function BatchDetailPage() {
       setLinkPaperFormError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['submission'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(`已按题号回绑试卷，成功关联 ${res.matched} 条题次结果与对应错题`, 'success');
@@ -1266,6 +1303,8 @@ export function BatchDetailPage() {
     onSuccess: (res, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push(`已从草稿标准固化为正式试卷（共 ${res.questionCount} 题）并回绑 ${res.matched} 条题次结果`, 'success');
     },
@@ -1299,6 +1338,8 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       if (res.queued === 0) {
         push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {
@@ -1483,6 +1524,10 @@ export function BatchDetailPage() {
                     onClick={() => {
                       void batchQuery.refetch();
                       void statsQuery.refetch();
+                      void assignmentsListQuery.refetch();
+                      if (matchedAssignment?.id) {
+                        void assignmentDetailQuery.refetch();
+                      }
                     }}
                     className="h-6 px-2 text-[11px]"
                   >
@@ -1500,7 +1545,9 @@ export function BatchDetailPage() {
                     ? '班级传卷批改'
                     : '教师传卷批改'}
               </span>
-              <span className="text-[var(--border-strong)]">·</span>
+              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                ·
+              </span>
               {batch.paper ? (
                 <span>
                   已关联试卷：
@@ -1665,6 +1712,29 @@ export function BatchDetailPage() {
       {/* 主体 */}
       <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
         <div className="mx-auto max-w-6xl space-y-5">
+        {(assignmentsListQuery.isError || assignmentDetailQuery.isError) && (
+          <div
+            data-slot="assignment-detail-error-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
+          >
+            <span>
+              在线作业收发状态同步失败：
+              {((assignmentDetailQuery.error ?? assignmentsListQuery.error) as Error)?.message ?? '请稍后重试'}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void assignmentsListQuery.refetch();
+                if (matchedAssignment?.id) {
+                  void assignmentDetailQuery.refetch();
+                }
+              }}
+            >
+              重试同步
+            </Button>
+          </div>
+        )}
         {!batch.paperId &&
           (() => {
             const warnedSubs = batch.submissions.filter((s) => Boolean(s.answerSheetWarning));
@@ -1798,7 +1868,7 @@ export function BatchDetailPage() {
           )
         )}
 
-        {/* 批次共享标准（Solve-Before-Grade） */}
+        {/* 本批共享参考答案与评分标准 */}
         {!batch.paper &&
           (Boolean(batch.draftStandard) ||
             (batch.solveBeforeGrade &&
@@ -1808,7 +1878,7 @@ export function BatchDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                  批次共享标准（Solve-Before-Grade）
+                  本批共享参考答案与评分标准
                 </span>
                 {batch.draftStandard?.status === 'solving' ? (
                   <Badge tone="info" pulse>
@@ -2649,7 +2719,7 @@ export function BatchDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
               <span className="text-[var(--ink-secondary)]">
                 {pendingDrafts.length === 1
-                  ? `已合并为 1 份多页整卷（共 ${pendingDrafts[0].entries.length} 个文件），将一次性交给同一个 Agent 批改：`
+                  ? `已合并为 1 份多页整卷（共 ${pendingDrafts[0].entries.length} 个文件），将一次性交给 AI 整卷批改：`
                   : `当前拆分为 ${pendingDrafts.length} 份独立答卷（共 ${pendingDrafts.reduce((s, d) => s + d.entries.length, 0)} 个文件）：`}
               </span>
               <div className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
@@ -2739,7 +2809,7 @@ export function BatchDetailPage() {
                               prev.map((d) => (d.localId === row.localId ? { ...d, label: e.target.value } : d)),
                             )
                           }
-                          className="h-7 text-xs"
+                          className="h-7 max-sm:h-9 sm:text-xs max-sm:text-[16px]"
                         />
                       </td>
                       {batch.classId && (
@@ -2770,10 +2840,11 @@ export function BatchDetailPage() {
                             <option value="">— 选择班级学生 —</option>
                             {(rosterQuery.data ?? []).map((s) => {
                               const conflict = isExistingStudentConflict(s.id, row.localId);
+                              const onlineConflict = conflict && onlineSubmittedStudentIds.has(s.id);
                               return (
                                 <option key={s.id} value={s.id} disabled={conflict}>
                                   {s.username}
-                                  {conflict ? '（已有答卷）' : ''}
+                                  {conflict ? (onlineConflict ? '（已交在线作业）' : '（已有答卷）') : ''}
                                 </option>
                               );
                             })}
@@ -2782,7 +2853,11 @@ export function BatchDetailPage() {
                       )}
                       <td className="px-3 py-2 text-[11px]">
                         {isDup ? (
-                          <span className="text-[var(--verdict-wrong)]">该学生重复或已有答卷</span>
+                          <span className="text-[var(--verdict-wrong)]">
+                            {onlineSubmittedStudentIds.has(row.studentId)
+                              ? '该学生已交在线作业'
+                              : '该学生重复或已有答卷'}
+                          </span>
                         ) : batch.classId && !row.studentId ? (
                           <div className="space-y-1.5">
                             <p className="text-[var(--verdict-review)]">{row.matchNote}</p>
@@ -3000,7 +3075,7 @@ export function BatchDetailPage() {
               value={strategyInstructions}
               onChange={(e) => setStrategyInstructions(e.target.value)}
               placeholder="例如：第 19 题过程缺失但结果正确最多给一半分数"
-              className="text-xs"
+              className="sm:text-xs max-sm:text-[16px]"
             />
           </Field>
         </form>
@@ -3204,7 +3279,7 @@ export function BatchDetailPage() {
                       clearDraftFieldError(noKey);
                     }}
                     placeholder="题号"
-                    className="h-7 w-24 font-mono-data text-xs"
+                    className="h-7 max-sm:h-9 w-24 font-mono-data sm:text-xs max-sm:text-[16px]"
                   />
                   <div className="w-28">
                     <Select
@@ -3245,7 +3320,7 @@ export function BatchDetailPage() {
                         );
                         clearDraftFieldError(maxKey);
                       }}
-                      className="h-7 w-20 text-right font-mono-data text-xs"
+                      className="h-7 max-sm:h-9 w-20 text-right font-mono-data sm:text-xs max-sm:text-[16px]"
                     />
                     <span className="text-[11px] text-[var(--ink-muted)]">分</span>
                   </div>
@@ -3325,7 +3400,7 @@ export function BatchDetailPage() {
                       )
                     }
                     placeholder="题干 LaTeX（可选）"
-                    className="bg-white text-xs"
+                    className="bg-white sm:text-xs max-sm:text-[16px]"
                   />
                   <Textarea
                     aria-label={`草稿题 ${qIdx + 1} 标准答案`}
@@ -3339,7 +3414,7 @@ export function BatchDetailPage() {
                       )
                     }
                     placeholder="标准答案 LaTeX"
-                    className="bg-white text-xs"
+                    className="bg-white sm:text-xs max-sm:text-[16px]"
                   />
                 </div>
                 <Textarea
@@ -3384,7 +3459,7 @@ export function BatchDetailPage() {
                               clearDraftFieldError(stepKey);
                             }}
                             placeholder="采分点步骤"
-                            className="h-7 flex-1 bg-white text-xs"
+                            className="h-7 max-sm:h-9 flex-1 bg-white sm:text-xs max-sm:text-[16px]"
                           />
                           <Input
                             id={`draft-q-${q.localKey}-r-${rIdx}-points`}
@@ -3409,7 +3484,7 @@ export function BatchDetailPage() {
                               );
                               clearDraftFieldError(ptsKey);
                             }}
-                            className="h-7 w-16 bg-white text-right font-mono-data text-xs"
+                            className="h-7 max-sm:h-9 w-16 bg-white text-right font-mono-data sm:text-xs max-sm:text-[16px]"
                           />
                           <button
                             type="button"
@@ -3659,7 +3734,7 @@ export function BatchDetailPage() {
                 value={calibrateInstructions}
                 onChange={(e) => setCalibrateInstructions(e.target.value)}
                 placeholder="例如：只扣漏写定义域 1 分，其余步骤等价给满分"
-                className="text-xs"
+                className="sm:text-xs max-sm:text-[16px]"
               />
             </Field>
           </form>
