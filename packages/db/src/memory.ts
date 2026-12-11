@@ -138,6 +138,7 @@ export class MemoryRepositories implements Repositories {
     const results = this.data.get('questionResults');
     const submissions = this.data.get('submissions');
     const batches = this.data.get('batches');
+    const classes = this.data.get('classes');
     if (!results || !submissions || !batches) return out;
     for (const rid of uniqueIds) {
       const r = results.get(rid) as Entities['questionResults'] | undefined;
@@ -147,6 +148,7 @@ export class MemoryRepositories implements Repositories {
       const b = batches.get(s.batchId) as Entities['batches'] | undefined;
       if (!b) continue;
       if (ownerId && b.ownerId !== ownerId) continue;
+      const cls = b.classId ? (classes?.get(b.classId) as Entities['classes'] | undefined) : undefined;
       const page = typeof r.page === 'number' && Number.isInteger(r.page) && r.page >= 1 ? r.page : null;
       out.set(r.id, {
         questionResultId: r.id,
@@ -157,6 +159,8 @@ export class MemoryRepositories implements Repositories {
         submissionLabel: s.label,
         questionNo: r.questionNo,
         page,
+        ...(b.classId ? { classId: b.classId, className: cls?.name ?? '' } : {}),
+        ...(s.studentId ? { studentId: s.studentId } : {}),
       });
     }
     return out;

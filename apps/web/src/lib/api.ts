@@ -15,6 +15,8 @@ import type {
   CalibrateQuestionInput,
   CalibrationExample,
   ClassRoom,
+  ClassStudentMistakeItem,
+  ClassStudentMistakesResponse,
   CreateBatch,
   CreatePaper,
   CreateSubmission,
@@ -39,6 +41,7 @@ import type {
   PaperDetail,
   PaperPatch,
   PaperQuestion,
+  PaperQuestionView,
   PaperSourceKind,
   PricingCatalogSource,
   PromptPreviewInput,
@@ -101,6 +104,8 @@ export type {
   BatchPatch,
   CalibrateQuestionInput,
   CalibrationExample,
+  ClassStudentMistakeItem,
+  ClassStudentMistakesResponse,
   DiscoveredModel,
   DiscoverModelsInput,
   DiscoverModelsResponse,
@@ -641,6 +646,10 @@ export const api = {
     requestJson<ClassRoom>('/classes', { method: 'POST', body: JSON.stringify(body) }),
   listClassStudents: (classId: string) =>
     requestJson<User[]>(`/classes/${encodeURIComponent(classId)}/students`),
+  getClassStudentMistakes: (classId: string, studentId: string) =>
+    requestJson<ClassStudentMistakesResponse>(
+      `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/mistakes`,
+    ),
   addClassStudents: (
     classId: string,
     body: { students: Array<{ username: string; password?: string }> },
@@ -718,7 +727,7 @@ export const api = {
       `${title || paperId}.${format}`,
     ),
   searchQuestions: (body: { q: string; mode: SearchMode; paperId?: string; limit?: number }) =>
-    requestJson<PaperQuestion[]>('/questions/search', {
+    requestJson<PaperQuestionView[]>('/questions/search', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -902,9 +911,20 @@ export const api = {
   deleteTopic: (id: string) =>
     requestJson<void>(`/topics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listMistakes: (params: { topicId?: string; favorite?: boolean; mastered?: boolean; q?: string } = {}) => {
+  listMistakes: (
+    params: {
+      topicId?: string;
+      classId?: string;
+      studentId?: string;
+      favorite?: boolean;
+      mastered?: boolean;
+      q?: string;
+    } = {},
+  ) => {
     const sp = new URLSearchParams();
     if (params.topicId) sp.set('topicId', params.topicId);
+    if (params.classId) sp.set('classId', params.classId);
+    if (params.studentId) sp.set('studentId', params.studentId);
     if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
     if (params.mastered !== undefined) sp.set('mastered', String(params.mastered));
     if (params.q) sp.set('q', params.q);
@@ -915,6 +935,8 @@ export const api = {
     q: string;
     mode: SearchMode;
     topicId?: string;
+    classId?: string;
+    studentId?: string;
     favorite?: boolean;
     mastered?: boolean;
     limit?: number;

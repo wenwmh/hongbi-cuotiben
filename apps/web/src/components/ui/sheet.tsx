@@ -27,8 +27,8 @@ export const SheetContent = React.forwardRef<
       )}
       {...props}
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3.5">
-        <div className="min-w-0">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--border-default)] px-5 py-3.5">
+        <div className="min-w-0 flex-1">
           <DialogPrimitive.Title className="truncate font-display text-base font-semibold text-[var(--ink-primary)]">
             {title}
           </DialogPrimitive.Title>
@@ -40,15 +40,19 @@ export const SheetContent = React.forwardRef<
             <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {headerRight}
+        <div className="flex shrink-0 items-center gap-2 sm:order-last">
           <DialogPrimitive.Close
             aria-label="关闭抽屉"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+            className="inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </DialogPrimitive.Close>
         </div>
+        {headerRight && (
+          <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
+            {headerRight}
+          </div>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </DialogPrimitive.Content>

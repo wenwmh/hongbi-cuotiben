@@ -189,12 +189,16 @@ export class PgRepositories implements Repositories {
               qr.page,
               s.id AS submission_id,
               s.label AS submission_label,
+              s.student_id,
               b.id AS batch_id,
               b.title AS batch_title,
+              b.class_id,
+              c.name AS class_name,
               b.owner_id
        FROM question_results qr
        JOIN submissions s ON s.id = qr.submission_id
        JOIN batches b ON b.id = s.batch_id
+       LEFT JOIN classes c ON c.id = b.class_id
        WHERE qr.id = ANY($1::text[])${ownerClause}`,
       params,
     );
@@ -207,6 +211,8 @@ export class PgRepositories implements Repositories {
             : Number.NaN;
       const page = Number.isInteger(pageNum) && pageNum >= 1 ? pageNum : null;
       const questionResultId = String(r.question_result_id);
+      const classId = typeof r.class_id === 'string' && r.class_id ? r.class_id : null;
+      const studentId = typeof r.student_id === 'string' && r.student_id ? r.student_id : null;
       out.set(questionResultId, {
         questionResultId,
         ownerId: String(r.owner_id),
@@ -216,6 +222,8 @@ export class PgRepositories implements Repositories {
         submissionLabel: String(r.submission_label ?? ''),
         questionNo: String(r.question_no ?? ''),
         page,
+        ...(classId ? { classId, className: String(r.class_name ?? '') } : {}),
+        ...(studentId ? { studentId } : {}),
       });
     }
     return out;

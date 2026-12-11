@@ -413,7 +413,7 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     fireEvent.keyDown(moreBtn, { key: 'Enter' });
 
     const rebuildItem = await screen.findByRole('menuitem', { name: /重建检索索引/ });
-    expect(rebuildItem).toHaveTextContent('系统已自动建立本地索引，更换外部向量模型后可手动重建');
+    expect(rebuildItem).toHaveTextContent('系统已自动建立检索索引，题库变更后可按需手动刷新');
     fireEvent.click(rebuildItem);
 
     await waitFor(() => {

@@ -1,27 +1,52 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
+  ChevronDown,
   Copy,
+  Download,
+  ExternalLink,
+  Image as ImageIcon,
   Link2,
   Plus,
+  Printer,
   Search,
   UserMinus,
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { User } from '@hongbi/schema';
-import { api } from '@/lib/api';
+import type { ClassStudentMistakeItem, User } from '@hongbi/schema';
+import {
+  api,
+  isWeChatBrowser,
+  triggerBlobDownload,
+  WECHAT_DOWNLOAD_GUIDE,
+} from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatScore } from '@/lib/format';
+import { reviewVerdictMeta } from '@/lib/mistakesApi';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import {
+  buildWorksheetMarkdown,
+  buildWorksheetTex,
+} from '@/features/mistakes/MistakesPage';
+import { MathText } from '@/components/MathText';
+import { QuestionFigure } from '@/components/QuestionFigure';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
-import { Skeleton } from '@/components/ui/controls';
+import { Skeleton, Switch } from '@/components/ui/controls';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Badge,
   Button,
@@ -34,10 +59,36 @@ import {
   Spinner,
   Textarea,
 } from '@/components/ui/primitives';
+import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { cn } from '@/components/ui/utils';
 import { useToast } from '@/app/providers';
 
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
+
+function buildStudentSubmissionHref(item: ClassStudentMistakeItem): string {
+  const params = new URLSearchParams();
+  params.set('resultId', item.questionResultId);
+  if (item.page && Number.isInteger(item.page) && item.page >= 1) {
+    params.set('page', String(item.page));
+  }
+  return `/batches/${encodeURIComponent(item.batchId)}/submissions/${encodeURIComponent(item.submissionId)}?${params.toString()}`;
+}
+
+function downloadStudentWorksheet(
+  filename: string,
+  content: string,
+): { ok: true } | { ok: false; error: string } {
+  if (isWeChatBrowser()) {
+    return { ok: false, error: WECHAT_DOWNLOAD_GUIDE };
+  }
+  try {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    triggerBlobDownload(blob, filename);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || '导出失败，请稍后重试' };
+  }
+}
 
 export function ClassesPage() {
   const navigate = useNavigate();
@@ -72,6 +123,11 @@ export function ClassesPage() {
   const [removingStudent, setRemovingStudent] = useState<User | null>(null);
   const [removeStudentError, setRemoveStudentError] = useState<string | null>(null);
   const removeStudentLock = useSubmitLock();
+
+  // 按学生穿透查看个人错题与订正档案抽屉 + 专属巩固卷打印
+  const [profileStudent, setProfileStudent] = useState<User | null>(null);
+  const [printMode, setPrintMode] = useState(false);
+  const [printWithAnswers, setPrintWithAnswers] = useState(false);
 
   const parsedBatchStudents = useMemo(() => {
     const rawTokens = studentsText
@@ -112,9 +168,11 @@ export function ClassesPage() {
     }
   }, [classesQuery.isSuccess, urlClassId, classes, setSearchParams]);
 
-  // 切换班级时清空名册搜索词
+  // 切换班级时清空名册搜索词并关闭旧班级学生档案抽屉
   useEffect(() => {
     setStudentSearch('');
+    setProfileStudent(null);
+    setPrintMode(false);
   }, [selectedId]);
 
   const studentsQuery = useQuery({
@@ -122,6 +180,22 @@ export function ClassesPage() {
     queryFn: () => api.listClassStudents(selectedId!),
     enabled: Boolean(selectedId),
   });
+
+  const studentMistakesQuery = useQuery({
+    queryKey: ['class-student-mistakes', selectedId, profileStudent?.id],
+    queryFn: () => api.getClassStudentMistakes(selectedId!, profileStudent!.id),
+    enabled: Boolean(selectedId && profileStudent?.id),
+  });
+
+  // 打开专属错题巩固卷打印模式时启用全局打印样式，确保多页自然跨 A4 打印
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (profileStudent && printMode) document.body.classList.add('hb-printing-worksheet');
+    else document.body.classList.remove('hb-printing-worksheet');
+    return () => {
+      document.body.classList.remove('hb-printing-worksheet');
+    };
+  }, [profileStudent, printMode]);
 
   const createMutation = useMutation({
     mutationFn: (trimmedName: string) => api.createClass({ name: trimmedName }),
@@ -163,8 +237,13 @@ export function ClassesPage() {
     mutationFn: (student: User) => assignmentsApi.removeClassStudent(selectedId!, student.id),
     onSuccess: (_data, student) => {
       void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes', selectedId, student.id] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      if (profileStudent?.id === student.id) {
+        setProfileStudent(null);
+        setPrintMode(false);
+      }
       setRemovingStudent(null);
       setRemoveStudentError(null);
       push(`已将「${student.username}」移出班级`, 'success');
@@ -211,6 +290,13 @@ export function ClassesPage() {
     return students.filter((s) => s.username.toLowerCase().includes(q));
   }, [students, studentSearch]);
 
+  const profileData = studentMistakesQuery.data;
+  const profileItems = profileData?.items ?? [];
+  const studentWorksheetHeading =
+    activeClass && profileStudent
+      ? `${activeClass.name} · ${profileStudent.username} 专属错题巩固卷`
+      : '学生专属错题巩固卷';
+
   return (
     <div className="flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
       <aside
@@ -227,6 +313,7 @@ export function ClassesPage() {
           <Button
             size="sm"
             variant="secondary"
+            className="max-sm:min-h-[40px]"
             onClick={() => {
               setCreateNameError(undefined);
               setCreateFormError(undefined);
@@ -238,7 +325,7 @@ export function ClassesPage() {
           </Button>
         </div>
 
-        <div className="flex-1 divide-y divide-[var(--border-default)]/70 overflow-y-auto">
+        <div className="flex-1 divide-y divide-[var(--border-default)] overflow-y-auto">
           {classesQuery.isLoading ? (
             <div className="flex items-center justify-center py-10 text-xs text-[var(--ink-muted)]">
               <Spinner className="mr-2" />
@@ -265,9 +352,9 @@ export function ClassesPage() {
                   aria-current={active ? 'true' : undefined}
                   onClick={() => handleSelectClass(cls.id)}
                   className={cn(
-                    'w-full px-4 py-3 text-left transition-colors cursor-pointer',
+                    'w-full px-4 py-3 max-sm:min-h-[48px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/45',
                     active
-                      ? 'bg-[var(--brand-tint)]/70 shadow-[inset_2px_0_0_var(--brand)]'
+                      ? 'bg-[var(--brand-tint)] shadow-[inset_2px_0_0_var(--brand)]'
                       : 'hover:bg-[var(--bg-subtle)]',
                   )}
                 >
@@ -305,6 +392,7 @@ export function ClassesPage() {
               action={
                 <Button
                   variant="primary"
+                  className="max-sm:min-h-[40px]"
                   onClick={() => {
                     setCreateNameError(undefined);
                     setCreateFormError(undefined);
@@ -320,7 +408,12 @@ export function ClassesPage() {
         ) : (
           <div className="mx-auto max-w-5xl space-y-5">
             <div className="flex items-center justify-between gap-2 lg:hidden">
-              <Button size="sm" variant="secondary" onClick={() => setNarrowPane('list')}>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-sm:min-h-[40px]"
+                onClick={() => setNarrowPane('list')}
+              >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 返回班级列表
               </Button>
@@ -348,7 +441,7 @@ export function ClassesPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
                     to={`/batches?classId=${encodeURIComponent(activeClass.id)}`}
-                    className={buttonVariants({ variant: 'secondary', size: 'sm' })}
+                    className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'max-sm:min-h-[40px]')}
                   >
                     查看本班作业与阅卷
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -356,6 +449,7 @@ export function ClassesPage() {
                   <Button
                     size="sm"
                     variant="brand"
+                    className="max-sm:min-h-[40px]"
                     onClick={() =>
                       navigate(
                         `/batches?create=assignment&classId=${encodeURIComponent(activeClass.id)}`,
@@ -368,6 +462,7 @@ export function ClassesPage() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    className="max-sm:min-h-[40px]"
                     onClick={() => {
                       setStudentsFieldError(undefined);
                       setAddStudentsFormError(undefined);
@@ -400,6 +495,7 @@ export function ClassesPage() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    className="max-sm:min-h-[40px]"
                     onClick={() => void copyCode(activeClass.code)}
                   >
                     {copiedCode === activeClass.code ? (
@@ -417,6 +513,7 @@ export function ClassesPage() {
                   <Button
                     size="sm"
                     variant="primary"
+                    className="max-sm:min-h-[40px]"
                     onClick={() => void copyRegisterLink(activeClass.code)}
                   >
                     {copiedLinkCode === activeClass.code ? (
@@ -435,7 +532,7 @@ export function ClassesPage() {
               </div>
             </section>
 
-            {/* 纯粹学生花名册 */}
+            {/* 纯粹学生花名册 + 按学生穿透查个人错题档案 */}
             <section
               data-slot="class-roster-section"
               className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
@@ -451,7 +548,8 @@ export function ClassesPage() {
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
                       placeholder="筛选学生…"
-                      className="h-7 max-sm:h-9 pl-8 sm:text-xs max-sm:text-[16px]"
+                      aria-label="筛选班级学生"
+                      className="h-7 max-sm:min-h-[40px] pl-8 sm:text-xs max-sm:text-[16px]"
                     />
                   </div>
                 )}
@@ -507,19 +605,34 @@ export function ClassesPage() {
                             {formatDateTime(s.createdAt)}
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2.5 text-right sm:px-5">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              aria-label={`移出班级 ${s.username}`}
-                              className="whitespace-nowrap text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
-                              onClick={() => {
-                                setRemoveStudentError(null);
-                                setRemovingStudent(s);
-                              }}
-                            >
-                              <UserMinus className="h-3.5 w-3.5" />
-                              移出班级
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                aria-label={`查看错题档案 ${s.username}`}
+                                className="whitespace-nowrap max-sm:min-h-[40px]"
+                                onClick={() => {
+                                  setPrintMode(false);
+                                  setProfileStudent(s);
+                                }}
+                              >
+                                <BookOpen className="h-3.5 w-3.5 text-[var(--brand)]" />
+                                查看错题档案
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`移出班级 ${s.username}`}
+                                className="whitespace-nowrap max-sm:min-h-[40px] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                                onClick={() => {
+                                  setRemoveStudentError(null);
+                                  setRemovingStudent(s);
+                                }}
+                              >
+                                <UserMinus className="h-3.5 w-3.5" />
+                                移出班级
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -531,6 +644,427 @@ export function ClassesPage() {
           </div>
         )}
       </div>
+
+      {/* 按学生穿透查看个人错题与订正档案抽屉（Radix Sheet：Esc 关闭、焦点陷阱与关闭后焦点恢复） */}
+      <Sheet
+        open={Boolean(profileStudent)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setProfileStudent(null);
+            setPrintMode(false);
+          }
+        }}
+      >
+        <SheetContent
+          title={profileStudent ? `${profileStudent.username} · 错题与订正档案` : '学生错题档案'}
+          description={
+            activeClass
+              ? `${activeClass.name} · 仅统计本班测评与作业错题`
+              : '仅统计本班测评与作业错题'
+          }
+          widthClass="max-w-3xl"
+          headerRight={
+            profileStudent && activeClass ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {printMode ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="max-sm:min-h-[40px]"
+                      onClick={() => setPrintMode(false)}
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      返回档案
+                    </Button>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+                      <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
+                      <span>含错解与解析</span>
+                    </label>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button size="sm" variant="secondary" className="max-sm:min-h-[40px]">
+                          <Download className="h-3.5 w-3.5" />
+                          导出
+                          <ChevronDown className="h-3 w-3 opacity-70" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            const res = downloadStudentWorksheet(
+                              `${studentWorksheetHeading}.tex`,
+                              buildWorksheetTex(profileItems, printWithAnswers, studentWorksheetHeading),
+                            );
+                            if (!res.ok) push(res.error, 'error');
+                          }}
+                        >
+                          导出 LaTeX (.tex)
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            const res = downloadStudentWorksheet(
+                              `${studentWorksheetHeading}.md`,
+                              buildWorksheetMarkdown(profileItems, printWithAnswers, studentWorksheetHeading),
+                            );
+                            if (!res.ok) push(res.error, 'error');
+                          }}
+                        >
+                          导出 Markdown (.md)
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <Button
+                      size="sm"
+                      variant="brand"
+                      className="max-sm:min-h-[40px]"
+                      onClick={() => window.print()}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      打印 / 存为 PDF
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to={`/mistakes?classId=${encodeURIComponent(activeClass.id)}&studentId=${encodeURIComponent(profileStudent.id)}`}
+                      className={cn(
+                        buttonVariants({ variant: 'secondary', size: 'sm' }),
+                        'max-sm:min-h-[40px]',
+                      )}
+                    >
+                      在错题池查看
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                    <Button
+                      size="sm"
+                      variant="brand"
+                      disabled={profileItems.length === 0}
+                      className="max-sm:min-h-[40px]"
+                      onClick={() => setPrintMode(true)}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      打印错题巩固卷
+                    </Button>
+                  </>
+                )}
+              </div>
+            ) : null
+          }
+        >
+          {studentMistakesQuery.isLoading ? (
+            <div className="space-y-3 p-5">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-28 w-full" />
+              <Skeleton className="h-28 w-full" />
+            </div>
+          ) : studentMistakesQuery.isError ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-5 py-12 text-center text-xs text-[var(--verdict-wrong)]">
+              <AlertCircle className="h-6 w-6" />
+              <p>加载学生错题档案失败：{(studentMistakesQuery.error as Error).message}</p>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-sm:min-h-[40px]"
+                onClick={() => void studentMistakesQuery.refetch()}
+              >
+                重试
+              </Button>
+            </div>
+          ) : !profileData ? null : printMode ? (
+            <div className="print-sheet mx-auto max-w-3xl bg-white p-6 sm:p-8 space-y-6 text-[#18181B]">
+              <div className="border-b-2 border-[#18181B] pb-3">
+                <h2 className="font-serif text-xl font-bold">
+                  {studentWorksheetHeading}
+                  {printWithAnswers ? '（含错解与解析版）' : '（重做巩固版）'}
+                </h2>
+                <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                  共 {profileItems.length} 题 · 学生：{profileData.studentUsername} · 日期：____________
+                </p>
+              </div>
+              <ol className="space-y-6">
+                {profileItems.map((item, idx) => (
+                  <li
+                    key={item.questionResultId}
+                    className="print-item space-y-2 border-b border-[var(--border-default)] pb-5 last:border-b-0"
+                  >
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <span className="font-mono-data">{idx + 1}.</span>
+                      <span>{item.title}</span>
+                      <span className="font-normal text-xs text-[var(--ink-muted)]">
+                        （{item.batchTitle} · 第 {item.questionNo} 题）
+                      </span>
+                    </div>
+                    <div className="text-sm leading-relaxed">
+                      <MathText text={item.stemLatex} />
+                    </div>
+                    {(item.figureImageUrl || item.figureSvg) && (
+                      <QuestionFigure
+                        imageUrl={item.figureImageUrl}
+                        svg={item.figureSvg}
+                        mode={item.figureMode}
+                      />
+                    )}
+                    {printWithAnswers ? (
+                      <div className="mt-2 space-y-1.5 border-l-2 border-[var(--verdict-correct-border)] pl-3 text-xs">
+                        {item.studentWrongLatex && (
+                          <div>
+                            <span className="font-semibold text-[var(--verdict-wrong)]">原错解：</span>
+                            <MathText text={item.studentWrongLatex} />
+                          </div>
+                        )}
+                        {item.analysisLatex && (
+                          <div>
+                            <span className="font-semibold text-[var(--verdict-correct)]">解析：</span>
+                            <MathText text={item.analysisLatex} />
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="h-28 rounded-[4px] border border-dashed border-[var(--border-strong)]" />
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : (
+            <div data-slot="student-mistake-profile" className="divide-y divide-[var(--border-default)]">
+              {/* 顶部汇总统计条（1px 细线分隔，零框套框） */}
+              <div
+                data-slot="student-mistake-summary"
+                className="grid grid-cols-3 divide-x divide-[var(--border-default)] bg-[var(--bg-subtle)]"
+              >
+                <div className="px-4 py-3.5">
+                  <p className="text-[11px] font-medium text-[var(--ink-secondary)]">累计错题</p>
+                  <p className="mt-1 font-mono-data text-xl font-bold tabular-nums text-[var(--ink-primary)]">
+                    {profileData.summary.totalCount}
+                  </p>
+                </div>
+                <div className="px-4 py-3.5">
+                  <p className="text-[11px] font-medium text-[var(--ink-secondary)]">已订正</p>
+                  <p className="mt-1 font-mono-data text-xl font-bold tabular-nums text-[var(--verdict-correct)]">
+                    {profileData.summary.correctedCount}
+                    {profileData.summary.masteredCount > 0 && (
+                      <span className="ml-1.5 font-sans text-[11px] font-normal text-[var(--ink-muted)]">
+                        含已掌握 {profileData.summary.masteredCount}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="px-4 py-3.5">
+                  <p className="text-[11px] font-medium text-[var(--ink-secondary)]">待订正</p>
+                  <p
+                    className={cn(
+                      'mt-1 font-mono-data text-xl font-bold tabular-nums',
+                      profileData.summary.pendingCount > 0
+                        ? 'text-[var(--verdict-wrong)]'
+                        : 'text-[var(--ink-primary)]',
+                    )}
+                  >
+                    {profileData.summary.pendingCount}
+                  </p>
+                </div>
+              </div>
+
+              {profileItems.length === 0 ? (
+                <div className="px-5 py-12 text-center">
+                  <p className="text-sm font-medium text-[var(--ink-primary)]">本班暂无错题记录</p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    该生在本班已批改的作业或测评中暂无错题，或答卷尚未关联至学生账号。
+                  </p>
+                </div>
+              ) : (
+                <ol
+                  aria-label="学生错题列表"
+                  className="divide-y divide-[var(--border-default)] bg-[var(--bg-surface)]"
+                >
+                  {profileItems.map((item, idx) => {
+                    const subHref = buildStudentSubmissionHref(item);
+                    const aiVerdictUi = item.latestAiVerdict
+                      ? reviewVerdictMeta(item.latestAiVerdict)
+                      : null;
+                    return (
+                      <li key={item.questionResultId} className="p-5 space-y-3">
+                        {/* 题头与订正/AI 复批状态 */}
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-data text-xs font-bold text-[var(--ink-primary)]">
+                                {idx + 1}. 第 {item.questionNo} 题
+                              </span>
+                              {item.title && item.title !== `第 ${item.questionNo} 题` && (
+                                <span className="text-xs font-semibold text-[var(--ink-primary)]">
+                                  · {item.title}
+                                </span>
+                              )}
+                              <span className="font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                                得分 {formatScore(item.score)} / {formatScore(item.maxScore)}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                              <span>所属测评：</span>
+                              <Link
+                                to={subHref}
+                                className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40"
+                              >
+                                <span>{item.batchTitle}</span>
+                                {item.page ? <span className="font-mono-data">（P{item.page}）</span> : null}
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </Link>
+                              <span className="font-mono-data text-[var(--ink-muted)]">
+                                · {formatDateTime(item.createdAt)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            {!item.returned ? (
+                              <Badge tone="neutral">未发还学生</Badge>
+                            ) : item.studentMastered ? (
+                              <Badge tone="correct">学生已掌握</Badge>
+                            ) : item.studentCorrected ? (
+                              <Badge tone="info">已订正 {item.correctionCount} 次</Badge>
+                            ) : (
+                              <Badge tone="review">待学生订正</Badge>
+                            )}
+                            {aiVerdictUi && (
+                              <span
+                                className={cn(
+                                  'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium leading-4',
+                                  aiVerdictUi.badgeClass,
+                                )}
+                              >
+                                {aiVerdictUi.label}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 原题题干与配图 */}
+                        <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
+                          <MathText text={item.stemLatex} emptyFallback="（原题题干暂缺，请点击所属测评查看原答卷）" />
+                        </div>
+                        {(item.figureImageUrl || item.figureSvg) && (
+                          <QuestionFigure
+                            imageUrl={item.figureImageUrl}
+                            svg={item.figureSvg}
+                            mode={item.figureMode}
+                          />
+                        )}
+
+                        {/* 学生当时错误作答 */}
+                        {item.studentWrongLatex && (
+                          <div className="border-l-2 border-[var(--verdict-wrong)] pl-3 text-xs space-y-0.5">
+                            <p className="font-semibold text-[var(--verdict-wrong)]">当时错误作答</p>
+                            <div className="text-[var(--ink-primary)]">
+                              <MathText text={item.studentWrongLatex} />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 学生端订正与 AI 复批状态详情 */}
+                        {(item.studentCorrected || item.latestAiSummary || item.latestCorrectionNote) && (
+                          <div className="border-l-2 border-[var(--verdict-correct)] pl-3 text-xs space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-[var(--verdict-correct)]">
+                                学生订正记录
+                              </span>
+                              {item.latestCorrectionHasImage && (
+                                <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                  <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                                  含手写订正图
+                                </span>
+                              )}
+                              {item.latestCorrectionAt && (
+                                <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                                  {formatDateTime(item.latestCorrectionAt)}
+                                </span>
+                              )}
+                            </div>
+                            {item.latestCorrectionNote && (
+                              <div className="text-[var(--ink-primary)]">
+                                <MathText text={item.latestCorrectionNote} />
+                              </div>
+                            )}
+                            {item.latestAiSummary && (
+                              <div className="text-[11px] text-[var(--ink-secondary)]">
+                                <span className="font-medium text-[var(--ink-primary)]">AI 复批反馈：</span>
+                                <MathText text={item.latestAiSummary} />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      {/* 学生专属错题巩固卷打印 Portal */}
+      {typeof document !== 'undefined' &&
+        profileStudent &&
+        printMode &&
+        profileData &&
+        createPortal(
+          <div className="print-only-worksheet">
+            <div className="mb-6 border-b-2 border-[#18181B] pb-3">
+              <h2 className="font-serif text-xl font-bold">
+                {studentWorksheetHeading}
+                {printWithAnswers ? '（含错解与解析版）' : '（重做巩固版）'}
+              </h2>
+              <p className="mt-1 text-xs text-[#52525B]">
+                共 {profileItems.length} 题 · 学生：{profileData.studentUsername} · 日期：____________
+              </p>
+            </div>
+            <ol className="space-y-6">
+              {profileItems.map((item, idx) => (
+                <li
+                  key={`print-stu-${item.questionResultId}`}
+                  className="print-item space-y-2 border-b border-[#E4E1D9] pb-5 last:border-b-0"
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <span className="font-mono-data">{idx + 1}.</span>
+                    <span>{item.title}</span>
+                  </div>
+                  <div className="text-sm leading-relaxed">
+                    <MathText text={item.stemLatex} />
+                  </div>
+                  {(item.figureImageUrl || item.figureSvg) && (
+                    <QuestionFigure
+                      imageUrl={item.figureImageUrl}
+                      svg={item.figureSvg}
+                      mode={item.figureMode}
+                    />
+                  )}
+                  {printWithAnswers ? (
+                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1D7A4D] pl-3 text-xs">
+                      {item.studentWrongLatex && (
+                        <div>
+                          <span className="font-semibold text-[#C83E2B]">原错解：</span>
+                          <MathText text={item.studentWrongLatex} />
+                        </div>
+                      )}
+                      {item.analysisLatex && (
+                        <div>
+                          <span className="font-semibold text-[#1D7A4D]">解析：</span>
+                          <MathText text={item.analysisLatex} />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="h-28 rounded-[4px] border border-dashed border-[#CFCBC0]" />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>,
+          document.body,
+        )}
 
       {/* 新建班级 */}
       <ModalDialog

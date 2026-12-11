@@ -931,6 +931,9 @@ export const mistakeSource = z.object({
   questionResultId: id.nullable().default(null),
   questionNo: z.string().default(''),
   page: z.number().int().min(1).nullable().default(null),
+  classId: id.nullable().optional(),
+  className: z.string().optional(),
+  studentId: id.nullable().optional(),
 });
 export const mistakeMatchMeta = z.object({
   score: z.number().min(0).max(100),
@@ -943,6 +946,7 @@ export const mistakeMatchMeta = z.object({
 export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
 export const paperQuestionView = paperQuestion.extend({
   hasEmbedding: z.boolean().optional(),
+  matchMeta: mistakeMatchMeta.nullable().optional(),
 });
 export type PaperQuestionView = z.output<typeof paperQuestionView>;
 export const mistakeView = mistake.extend({
@@ -1335,6 +1339,56 @@ export const studentMistakeView = z.object({
   createdAt: date,
   updatedAt: date,
 });
+export const classStudentMistakeItem = z.object({
+  questionResultId: id,
+  teacherMistakeId: id.nullable().default(null),
+  paperQuestionId: id.nullable().default(null),
+  title: z.string(),
+  questionNo: z.string(),
+  page: z.number().int().min(1).nullable().default(null),
+  verdict,
+  errorTag: errorTag.nullable().default(null),
+  stemLatex: latex,
+  studentWrongLatex: latex,
+  analysisLatex: latex,
+  comment: latex.default(''),
+  figureSvg: latex.nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
+  hasFigureImage: z.boolean().default(false),
+  figureImageUrl: z.string().nullable().default(null),
+  batchId: id,
+  batchTitle: z.string(),
+  submissionId: id,
+  score: score.nullable(),
+  maxScore: score,
+  createdAt: date,
+  returned: z.boolean(),
+  studentCorrected: z.boolean(),
+  studentMastered: z.boolean(),
+  correctionCount: count,
+  latestCorrectionAt: date.nullable().default(null),
+  latestCorrectionAnswer: latex.nullable().default(null),
+  latestCorrectionNote: latex.nullable().default(null),
+  latestCorrectionHasImage: z.boolean().default(false),
+  latestAiVerdict: z.enum(['correct', 'partial', 'wrong']).nullable().default(null),
+  latestAiSummary: z.string().nullable().default(null),
+});
+export const classStudentMistakesResponse = z.object({
+  classId: id,
+  className: z.string(),
+  studentId: id,
+  studentUsername: z.string(),
+  summary: z.object({
+    totalCount: count,
+    returnedCount: count,
+    correctedCount: count,
+    pendingCount: count,
+    masteredCount: count,
+  }),
+  items: z.array(classStudentMistakeItem),
+});
+export type ClassStudentMistakeItem = z.output<typeof classStudentMistakeItem>;
+export type ClassStudentMistakesResponse = z.output<typeof classStudentMistakesResponse>;
 export const adminOverview = z.object({
   users: z.object({
     total: count,

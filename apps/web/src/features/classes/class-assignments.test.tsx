@@ -13,6 +13,7 @@ const mockApi = vi.hoisted(() => ({
   listClasses: vi.fn(),
   createClass: vi.fn(),
   listClassStudents: vi.fn(),
+  getClassStudentMistakes: vi.fn(),
   addClassStudents: vi.fn(),
   listPapers: vi.fn(),
   listProviders: vi.fn(),
@@ -475,6 +476,89 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     mockApi.me.mockResolvedValue(TEACHER);
     mockApi.listClasses.mockResolvedValue(CLASSES);
     mockApi.listClassStudents.mockResolvedValue(STUDENTS);
+    mockApi.getClassStudentMistakes.mockResolvedValue({
+      classId: 'c1',
+      className: '八年级 3 班',
+      studentId: 'stu2',
+      studentUsername: 'lin_yue',
+      summary: {
+        totalCount: 2,
+        returnedCount: 1,
+        correctedCount: 1,
+        pendingCount: 1,
+        masteredCount: 1,
+      },
+      items: [
+        {
+          questionResultId: 'qr-lin-1',
+          teacherMistakeId: 'tm-1',
+          paperQuestionId: 'pq-12',
+          title: '二次函数顶点配方',
+          questionNo: '12',
+          page: 2,
+          verdict: 'wrong',
+          errorTag: 'calculation',
+          stemLatex: '求抛物线 $y = x^2 - 4x + 3$ 的顶点坐标。',
+          studentWrongLatex: '写成 $(-2, -1)$',
+          analysisLatex: '配方得 $y = (x-2)^2 - 1$，顶点为 $(2, -1)$。',
+          comment: '横坐标符号相反',
+          figureSvg: null,
+          figureMode: 'auto',
+          hasFigureImage: false,
+          figureImageUrl: null,
+          batchId: 'b-asgn-1',
+          batchTitle: '第 3 周周末作业 · 二次函数图像与性质',
+          submissionId: 'sub-review',
+          score: 4,
+          maxScore: 10,
+          createdAt: '2026-04-03T03:00:00.000Z',
+          returned: true,
+          studentCorrected: true,
+          studentMastered: true,
+          correctionCount: 1,
+          latestCorrectionAt: '2026-04-03T06:00:00.000Z',
+          latestCorrectionAnswer: '$(2, -1)$',
+          latestCorrectionNote: '配方注意括号内减号',
+          latestCorrectionHasImage: false,
+          latestAiVerdict: 'correct',
+          latestAiSummary: '顶点坐标订正完全正确。',
+        },
+        {
+          questionResultId: 'qr-lin-2',
+          teacherMistakeId: 'tm-2',
+          paperQuestionId: null,
+          title: '含参一元二次方程根的讨论',
+          questionNo: '15',
+          page: 3,
+          verdict: 'partial',
+          errorTag: 'concept',
+          stemLatex: '方程 $mx^2 + 2x - 1 = 0$ 有两个不等实根，求 $m$ 范围。',
+          studentWrongLatex: '$m > -1$',
+          analysisLatex: '需满足 $m \\ne 0$ 且 $\\Delta > 0$。',
+          comment: '漏写首项系数非零',
+          figureSvg: null,
+          figureMode: 'auto',
+          hasFigureImage: false,
+          figureImageUrl: null,
+          batchId: 'b-asgn-1',
+          batchTitle: '第 3 周周末作业 · 二次函数图像与性质',
+          submissionId: 'sub-review',
+          score: 3,
+          maxScore: 6,
+          createdAt: '2026-04-03T03:05:00.000Z',
+          returned: false,
+          studentCorrected: false,
+          studentMastered: false,
+          correctionCount: 0,
+          latestCorrectionAt: null,
+          latestCorrectionAnswer: null,
+          latestCorrectionNote: null,
+          latestCorrectionHasImage: false,
+          latestAiVerdict: null,
+          latestAiSummary: null,
+        },
+      ],
+    });
     mockApi.listPapers.mockResolvedValue(PAPERS);
     mockApi.listProviders.mockResolvedValue([
       {
@@ -559,6 +643,51 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
       'aria-pressed',
       'true',
     );
+  });
+
+  it('PR 3 ClassesPage：花名册按学生穿透查看个人错题与订正档案抽屉、跳原答卷/错题池与专属巩固卷打印预览', async () => {
+    renderAt('/classes');
+    expect(await screen.findByText('lin_yue')).toBeInTheDocument();
+
+    // 点击学生行「查看错题档案」滑出右侧 Sheet 抽屉
+    fireEvent.click(screen.getByRole('button', { name: '查看错题档案 lin_yue' }));
+    await waitFor(() => {
+      expect(mockApi.getClassStudentMistakes).toHaveBeenCalledWith('c1', 'stu2');
+    });
+
+    const sheet = await screen.findByRole('dialog');
+    expect(within(sheet).getByText('lin_yue · 错题与订正档案')).toBeInTheDocument();
+    // 顶部汇总统计
+    const summaryBar = sheet.querySelector('[data-slot="student-mistake-summary"]') as HTMLElement;
+    expect(summaryBar).not.toBeNull();
+    expect(summaryBar).toHaveTextContent('累计错题');
+    expect(summaryBar).toHaveTextContent('2');
+    expect(summaryBar).toHaveTextContent('已订正');
+    expect(summaryBar).toHaveTextContent('待订正');
+
+    // 逐题展示原题、错误作答、测评深链与学生端订正/AI复批状态
+    expect(within(sheet).getByText('学生已掌握')).toBeInTheDocument();
+    expect(within(sheet).getByText('✓ 订正正确')).toBeInTheDocument();
+    expect(within(sheet).getByText('未发还学生')).toBeInTheDocument();
+    expect(within(sheet).getByText(/顶点坐标订正完全正确/)).toBeInTheDocument();
+
+    const subLinks = within(sheet).getAllByRole('link', { name: /第 3 周周末作业/ });
+    expect(subLinks[0]).toHaveAttribute(
+      'href',
+      '/batches/b-asgn-1/submissions/sub-review?resultId=qr-lin-1&page=2',
+    );
+
+    // 快捷联动至错题池 /mistakes?classId=c1&studentId=stu2
+    const poolLink = within(sheet).getByRole('link', { name: /在错题池查看/ });
+    expect(poolLink).toHaveAttribute('href', '/mistakes?classId=c1&studentId=stu2');
+
+    // 切换专属错题巩固卷打印预览，并支持 Esc 关闭抽屉
+    fireEvent.click(within(sheet).getByRole('button', { name: /打印错题巩固卷/ }));
+    expect(await within(sheet).findByText(/八年级 3 班 · lin_yue 专属错题巩固卷/)).toBeInTheDocument();
+    expect(within(sheet).getByRole('button', { name: /打印 \/ 存为 PDF/ })).toBeInTheDocument();
+
+    fireEvent.keyDown(sheet, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('合流列表页 BatchesPage：按 batchId 自动合并去重、零工程药丸，空引擎横条按普通教师与管理员分流引导', async () => {
