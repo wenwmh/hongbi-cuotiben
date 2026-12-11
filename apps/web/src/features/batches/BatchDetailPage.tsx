@@ -675,6 +675,19 @@ export function BatchDetailPage() {
     );
   };
 
+  const replaceDraftFiles = (localId: string, nextFiles: File[]) => {
+    setPendingDrafts((prev) =>
+      prev.map((d) => {
+        if (d.localId !== localId) return d;
+        if (nextFiles.length !== d.entries.length) return d;
+        return {
+          ...d,
+          entries: d.entries.map((e, idx) => ({ ...e, file: nextFiles[idx] ?? e.file })),
+        };
+      }),
+    );
+  };
+
   const detachDraftFile = (localId: string, index: number) => {
     setPendingDrafts((prev) => {
       const target = prev.find((d) => d.localId === localId);
@@ -2819,6 +2832,7 @@ export function BatchDetailPage() {
                 files={singleMergedFiles}
                 onMove={(idx, delta) => moveDraftFile(pendingDrafts[0].localId, idx, delta)}
                 onReorderFiles={(ordered) => reorderDraftFilesByRef(pendingDrafts[0].localId, ordered)}
+                onReplaceFiles={(nextFiles) => replaceDraftFiles(pendingDrafts[0].localId, nextFiles)}
                 onRemove={(idx) => removeDraftFile(pendingDrafts[0].localId, idx)}
                 onDetachPage={(idx) => detachDraftFile(pendingDrafts[0].localId, idx)}
               />

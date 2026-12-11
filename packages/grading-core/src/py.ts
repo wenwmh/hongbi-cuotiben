@@ -1,4 +1,6 @@
 import {
+  detectCornersOutput,
+  documentCorners,
   embedding,
   mathInput,
   mathOutput,
@@ -9,7 +11,7 @@ import {
   toolInputs,
   z,
 } from '@hongbi/schema';
-import type { Box } from '@hongbi/schema';
+import type { Box, DetectCornersOutput, DocumentCorners, ScanImageMode, ScanImageOutput } from '@hongbi/schema';
 export const PDF_BYTES = 64_000_000;
 export const DOCUMENT_BYTES = 21_000_000;
 const bytes = z.base64().min(4);
@@ -293,5 +295,57 @@ export class PyToolsClient {
   async extractDocx(input: Buffer, signal?: AbortSignal): Promise<DocxExtractResult> {
     if (input.length > 15_000_000) throw new Error('Word 文件超过 15 MB 限制');
     return this.call('/docx/extract', { data: input.toString('base64') }, docxExtractResultSchema, signal);
+  }
+  async detectDocumentCorners(input: Buffer, signal?: AbortSignal): Promise<DetectCornersOutput> {
+    if (input.length === 0 || input.length > 15_000_000) {
+      throw new Error('扫描图片不能为空且不能超过 15 MB');
+    }
+    return this.call(
+      '/image/detect-corners',
+      { data: input.toString('base64') },
+      detectCornersOutput,
+      signal,
+    );
+  }
+  async scanDocumentImage(
+    input: Buffer,
+    options?: {
+      mode?: ScanImageMode;
+      corners?: DocumentCorners | null;
+      rotationDeg?: 0 | 90 | 180 | 270;
+      deskew?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<ScanImageOutput> {
+    if (input.length === 0 || input.length > 15_000_000) {
+      throw new Error('扫描图片不能为空且不能超过 15 MB');
+    }
+    const raw = await this.call(
+      '/image/scan',
+      {
+        data: input.toString('base64'),
+        mode: options?.mode ?? 'shadow_clean',
+        ...(options?.corners ? { corners: options.corners } : {}),
+        rotation_deg: options?.rotationDeg ?? 0,
+        deskew: options?.deskew ?? true,
+      },
+      z.object({
+        data: bytes,
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+        applied_warp: z.boolean(),
+        confident: z.boolean(),
+        corners: documentCorners,
+      }),
+      signal,
+    );
+    return {
+      data: raw.data,
+      width: raw.width,
+      height: raw.height,
+      appliedWarp: raw.applied_warp,
+      confident: raw.confident,
+      corners: raw.corners,
+    };
   }
 }

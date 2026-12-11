@@ -1375,6 +1375,7 @@ export function PapersPage() {
                       });
                     }}
                     onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
+                    onReplaceFiles={(nextFiles) => setSourceFiles(nextFiles)}
                     onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
                   />
                 )}

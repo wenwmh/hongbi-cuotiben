@@ -3,15 +3,24 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  ScanLine,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { AssignmentRosterState } from '@hongbi/schema';
-import { resolveAllowedMime } from '@/lib/files';
+import { api } from '@/lib/api';
+import {
+  base64JpegToFile,
+  isScannableRasterImage,
+  prepareImageForScan,
+  resolveAllowedMime,
+} from '@/lib/files';
 import { formatDateTime } from '@/lib/format';
 import { SafeImage } from '@/components/SafeImage';
-import { cn } from '@/components/ui/primitives';
+import { ScanDocumentModal } from '@/components/ScanDocumentModal';
+import { Button, cn } from '@/components/ui/primitives';
 
 export const STUDENT_ASSIGNMENT_STATE_META: Record<
   AssignmentRosterState,
@@ -270,17 +279,24 @@ export function StudentImageLightbox({
 export function StudentUploadThumbList({
   files,
   onMove,
+  onReplaceFiles,
   onRemove,
   disabled = false,
 }: {
   files: File[];
   onMove: (index: number, delta: -1 | 1) => void;
+  onReplaceFiles?: (nextFiles: File[]) => void;
   onRemove: (index: number) => void;
   disabled?: boolean;
 }) {
   const urlCacheRef = useRef<Map<File, string>>(new Map());
   const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
   const [failedFiles, setFailedFiles] = useState<Set<File>>(() => new Set());
+  const [scannedOriginals, setScannedOriginals] = useState<Map<File, File>>(() => new Map());
+  const [batchScanning, setBatchScanning] = useState(false);
+  const [scanModalTarget, setScanModalTarget] = useState<File | null>(null);
+  const filesRef = useRef(files);
+  filesRef.current = files;
 
   useEffect(() => {
     const canBlob = typeof URL.createObjectURL === 'function';
@@ -335,13 +351,108 @@ export function StudentUploadThumbList({
 
   if (files.length === 0) return null;
 
+  const canScan = Boolean(onReplaceFiles);
+  const scannableFiles = files.filter((f) => isScannableRasterImage(f));
+  const unscannedRasterFiles = scannableFiles.filter((f) => !scannedOriginals.has(f));
+  const scannedCount = files.filter((f) => scannedOriginals.has(f)).length;
+
+  const applySingleScanned = (src: File, nextFile: File) => {
+    if (!onReplaceFiles) return;
+    const rootOrig = scannedOriginals.get(src) ?? src;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      next.delete(src);
+      next.set(nextFile, rootOrig);
+      return next;
+    });
+    onReplaceFiles(filesRef.current.map((f) => (f === src ? nextFile : f)));
+  };
+
+  const handleBatchScan = async () => {
+    if (!onReplaceFiles || disabled || batchScanning || unscannedRasterFiles.length === 0) return;
+    const targets = [...unscannedRasterFiles];
+    setBatchScanning(true);
+    const replacements = new Map<File, File>();
+    const origPairs: Array<[File, File]> = [];
+    try {
+      for (const src of targets) {
+        try {
+          const b64 = await prepareImageForScan(src);
+          const res = await api.scanImage({ data: b64, mode: 'shadow_clean', deskew: true });
+          const nextFile = base64JpegToFile(res.data, src.name);
+          replacements.set(src, nextFile);
+          origPairs.push([nextFile, scannedOriginals.get(src) ?? src]);
+        } catch {
+          // 跳过单张失败，保留原图
+        }
+      }
+      if (replacements.size > 0) {
+        setScannedOriginals((prev) => {
+          const next = new Map(prev);
+          for (const [sf, orig] of origPairs) next.set(sf, orig);
+          return next;
+        });
+        onReplaceFiles(filesRef.current.map((f) => replacements.get(f) ?? f));
+      }
+    } finally {
+      setBatchScanning(false);
+    }
+  };
+
+  const handleRestoreAll = () => {
+    if (!onReplaceFiles || disabled || batchScanning || scannedCount === 0) return;
+    const live = filesRef.current;
+    const replacements = new Map<File, File>();
+    for (const f of live) {
+      const orig = scannedOriginals.get(f);
+      if (orig) replacements.set(f, orig);
+    }
+    if (replacements.size === 0) return;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      for (const k of replacements.keys()) next.delete(k);
+      return next;
+    });
+    onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
+  };
+
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
         <span>
           已选 <strong className="font-mono-data text-[var(--ink-primary)]">{files.length}</strong> 个文件（按顺序提交）
         </span>
-        <span className="text-[11px] text-[var(--ink-muted)]">可调整页序或删除重拍</span>
+        {canScan && scannableFiles.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {scannedCount > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled || batchScanning}
+                onClick={handleRestoreAll}
+                className="h-7 max-sm:min-h-[40px] px-2 text-xs text-[var(--ink-secondary)]"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                还原原图
+              </Button>
+            )}
+            {unscannedRasterFiles.length > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={batchScanning}
+                disabled={disabled}
+                onClick={() => void handleBatchScan()}
+                className="h-7 max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 text-xs text-[var(--brand)] hover:bg-[var(--brand-tint)]"
+              >
+                <ScanLine className="h-3.5 w-3.5" />
+                {batchScanning ? '扫描中…' : '一键扫描净底'}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <span className="text-[11px] text-[var(--ink-muted)]">可调整页序或删除重拍</span>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -350,6 +461,8 @@ export function StudentUploadThumbList({
           const mime = resolveAllowedMime(file);
           const isPdf = mime === 'application/pdf';
           const isHeic = mime === 'image/heic';
+          const scannable = canScan && isScannableRasterImage(file);
+          const isScanned = scannedOriginals.has(file);
 
           return (
             <div
@@ -379,18 +492,39 @@ export function StudentUploadThumbList({
                     </span>
                   </div>
                 )}
-                <span className="font-mono-data absolute left-1.5 top-1.5 rounded-[3px] bg-[var(--bg-stage)]/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                  第 {idx + 1} 页
-                </span>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  aria-label={`删除第 ${idx + 1} 页`}
-                  onClick={() => onRemove(idx)}
-                  className="absolute right-1.5 top-1.5 inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="absolute left-1.5 top-1.5 flex items-center gap-1">
+                  <span className="font-mono-data rounded-[3px] bg-[var(--bg-stage)]/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    第 {idx + 1} 页
+                  </span>
+                  {isScanned && (
+                    <span className="rounded-[3px] bg-[var(--brand)] px-1.5 py-0.5 text-[9px] font-medium text-white">
+                      已扫描
+                    </span>
+                  )}
+                </div>
+                <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
+                  {scannable && (
+                    <button
+                      type="button"
+                      disabled={disabled || batchScanning}
+                      aria-label={`扫描裁边第 ${idx + 1} 页`}
+                      title="扫描裁边"
+                      onClick={() => setScanModalTarget(file)}
+                      className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/80 text-white transition-colors hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ScanLine className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={`删除第 ${idx + 1} 页`}
+                    onClick={() => onRemove(idx)}
+                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
@@ -433,6 +567,22 @@ export function StudentUploadThumbList({
           );
         })}
       </div>
+
+      {canScan && (
+        <ScanDocumentModal
+          open={Boolean(scanModalTarget)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setScanModalTarget(null);
+          }}
+          file={scanModalTarget}
+          onApply={(scannedFile) => {
+            if (scanModalTarget) {
+              applySingleScanned(scanModalTarget, scannedFile);
+            }
+            setScanModalTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 }

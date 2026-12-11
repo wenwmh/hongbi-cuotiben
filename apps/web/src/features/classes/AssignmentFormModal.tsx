@@ -528,6 +528,7 @@ export function AssignmentFormModal({
                 onReorderFiles={(ordered) =>
                   setAttachmentFiles((curr) => mergeReorderedItems(curr, ordered))
                 }
+                onReplaceFiles={(nextFiles) => setAttachmentFiles(nextFiles)}
                 onRemove={handleRemoveAttachment}
                 enableAiSort={false}
               />

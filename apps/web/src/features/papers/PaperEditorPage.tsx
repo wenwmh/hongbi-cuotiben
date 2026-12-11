@@ -20,6 +20,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Camera,
+  Crop,
   FileCode2,
   Scissors,
   Merge,
@@ -60,6 +61,7 @@ import {
 } from '@/lib/format';
 import { PageViewer } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
+import { FigureRecropModal } from '@/components/FigureRecropModal';
 import { MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
@@ -216,6 +218,8 @@ function defaultPaperSplitDrafts(q: PaperQuestion): PaperSplitDraft[] {
 /** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器（含原地拆小问与合并下题） */
 function QuestionEditorPane({
   paperId,
+  pageCount,
+  currentPage,
   question,
   nextQuestion,
   onDeleted,
@@ -224,6 +228,8 @@ function QuestionEditorPane({
   editorHandleRef,
 }: {
   paperId: string;
+  pageCount: number;
+  currentPage: number;
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
   onDeleted: () => void;
@@ -265,6 +271,7 @@ function QuestionEditorPane({
   const [splitFieldErrors, setSplitFieldErrors] = useState<Record<string, string>>({});
   const [splitFormError, setSplitFormError] = useState<string>();
   const splitLock = useSubmitLock();
+  const [recropOpen, setRecropOpen] = useState(false);
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -908,16 +915,38 @@ function QuestionEditorPane({
               <MathText text={stemLatex} emptyFallback="在左侧输入题干 LaTeX 即时渲染…" />
             </div>
 
-            <QuestionFigure
-              imageUrl={question.figureImageKey ? api.paperQuestionFigureUrl(paperId, question.id) : null}
-              svg={figureSvg}
-              mode={figureMode}
-              caption={figureCaption}
-              onModeChange={(nextMode) => {
-                setFigureMode(nextMode);
-                figureModeMutation.mutate(nextMode);
-              }}
-            />
+            <div className="space-y-2">
+              <QuestionFigure
+                imageUrl={
+                  question.figureImageKey
+                    ? api.paperQuestionFigureUrl(paperId, question.id, question.figureImageKey)
+                    : null
+                }
+                svg={figureSvg}
+                mode={figureMode}
+                caption={figureCaption}
+                onModeChange={(nextMode) => {
+                  setFigureMode(nextMode);
+                  figureModeMutation.mutate(nextMode);
+                }}
+              />
+              {pageCount > 0 && (
+                <div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setRecropOpen(true)}
+                    className={cn(
+                      'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/65 text-[var(--brand)] hover:bg-[var(--brand-tint)]',
+                      SOLID_FOCUS_RING,
+                    )}
+                  >
+                    <Crop className="h-3.5 w-3.5" />
+                    {question.figureImageKey || figureSvg.trim() ? '重框配图' : '从原卷框选配图'}
+                  </Button>
+                </div>
+              )}
+            </div>
 
             {previewOptions.length > 0 && (
               <ul className="space-y-1.5 pl-1 text-sm">
@@ -1214,6 +1243,34 @@ function QuestionEditorPane({
           </Button>
         </form>
       </ModalDialog>
+
+      {pageCount > 0 && (
+        <FigureRecropModal
+          open={recropOpen}
+          onOpenChange={setRecropOpen}
+          paperId={paperId}
+          questionId={question.id}
+          questionNo={no || question.no}
+          pageCount={pageCount}
+          initialPage={currentPage}
+          onSaved={(updated) => {
+            setFigureMode(updated.figureMode);
+            queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+                  }
+                : prev,
+            );
+            void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+            void queryClient.invalidateQueries({ queryKey: ['papers'] });
+            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+            void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+            push(`已更新第 ${no.trim() || question.no} 题原图配图`, 'success');
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -3320,6 +3377,8 @@ export function PaperEditorPage() {
                 <QuestionEditorPane
                   key={`${activeQ.id}:${editorRevision}`}
                   paperId={paper.id}
+                  pageCount={paper.pageCount}
+                  currentPage={page}
                   question={activeQ}
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                   editorHandleRef={activeEditorHandleRef}

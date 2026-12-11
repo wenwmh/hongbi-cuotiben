@@ -6,20 +6,26 @@ import {
   ChevronRight,
   FileText,
   RotateCcw,
+  ScanLine,
   Scissors,
   Sparkles,
+  Undo2,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import {
+  base64JpegToFile,
   compressImageForSort,
   hasDistinguishableNaturalOrder,
+  isScannableRasterImage,
+  prepareImageForScan,
   resolveAllowedMime,
   sortFilesNaturally,
 } from '@/lib/files';
 import { Button } from '@/components/ui/primitives';
 import { IconButton } from '@/components/ui/icon-button';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
+import { ScanDocumentModal } from '@/components/ScanDocumentModal';
 import { useToast } from '@/app/providers';
 
 interface PageHint {
@@ -35,6 +41,10 @@ interface FileThumbStripProps {
   onReorder?: (order: number[]) => void;
   /** 优先使用的稳定引用重排回调：传递排好序的 File 对象列表，异步排序期间追加的新页绝不丢失 */
   onReorderFiles?: (orderedFiles: File[]) => void;
+  /** 扫描增强或裁边后替换单张图片 */
+  onReplaceFile?: (index: number, nextFile: File) => void;
+  /** 一键批量扫描或还原原图时整体替换文件列表 */
+  onReplaceFiles?: (nextFiles: File[]) => void;
   onRemove?: (index: number) => void;
   /** 批次上传多页分组时，把单页拆出为独立一份新答卷 */
   onDetachPage?: (index: number) => void;
@@ -52,6 +62,8 @@ export function FileThumbStrip({
   onMove,
   onReorder,
   onReorderFiles,
+  onReplaceFile,
+  onReplaceFiles,
   onRemove,
   onDetachPage,
   enableAiSort = true,
@@ -70,6 +82,11 @@ export function FileThumbStrip({
   const lastAutoNaturalSigRef = useRef<string | null>(null);
   const completedAutoAiSigRef = useRef<string | null>(null);
   const silentRunIdRef = useRef(0);
+  // 记录已扫描件 -> 原始文件映射，支持一键还原原图与「已扫描」徽标显示
+  const [scannedOriginals, setScannedOriginals] = useState<Map<File, File>>(() => new Map());
+  const [batchScanning, setBatchScanning] = useState(false);
+  const [batchScanProgress, setBatchScanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [scanModalTarget, setScanModalTarget] = useState<File | null>(null);
 
   const keyMapRef = useRef<WeakMap<File, string>>(new WeakMap());
   const keySeqRef = useRef(0);
@@ -363,6 +380,108 @@ export function FileThumbStrip({
     onMove(idx, delta);
   };
 
+  const canScan = Boolean(onReplaceFiles || onReplaceFile);
+  const scannableFiles = files.filter((f) => isScannableRasterImage(f));
+  const unscannedRasterFiles = scannableFiles.filter((f) => !scannedOriginals.has(f));
+  const scannedCount = files.filter((f) => scannedOriginals.has(f)).length;
+
+  const commitFileReplacement = (replacements: Map<File, File>) => {
+    if (replacements.size === 0) return;
+    // 复用原文件稳定 key，避免扫描替换触发重排动画闪烁或重复触发自动排页
+    for (const [oldFile, nextFile] of replacements) {
+      const existingKey = keyMapRef.current.get(oldFile);
+      if (existingKey) keyMapRef.current.set(nextFile, existingKey);
+    }
+    const live = filesRef.current;
+    if (onReplaceFiles) {
+      onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
+    } else if (onReplaceFile) {
+      live.forEach((f, idx) => {
+        const nextFile = replacements.get(f);
+        if (nextFile) onReplaceFile(idx, nextFile);
+      });
+    }
+  };
+
+  const applySingleScannedFile = (sourceFile: File, scannedFile: File) => {
+    const rootOriginal = scannedOriginals.get(sourceFile) ?? sourceFile;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      next.delete(sourceFile);
+      next.set(scannedFile, rootOriginal);
+      return next;
+    });
+    commitFileReplacement(new Map([[sourceFile, scannedFile]]));
+    push('已应用扫描白底效果', 'success');
+  };
+
+  const handleBatchShadowClean = async () => {
+    if (!canScan || batchScanning || unscannedRasterFiles.length === 0) return;
+    const targets = [...unscannedRasterFiles];
+    setBatchScanning(true);
+    setBatchScanProgress({ done: 0, total: targets.length });
+    const replacements = new Map<File, File>();
+    const newOrigEntries: Array<[File, File]> = [];
+    let failedCount = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const src = targets[i];
+        try {
+          const b64 = await prepareImageForScan(src);
+          const res = await api.scanImage({ data: b64, mode: 'shadow_clean', deskew: true });
+          const nextFile = base64JpegToFile(res.data, src.name);
+          replacements.set(src, nextFile);
+          newOrigEntries.push([nextFile, scannedOriginals.get(src) ?? src]);
+        } catch {
+          failedCount += 1;
+        }
+        setBatchScanProgress({ done: i + 1, total: targets.length });
+      }
+      if (replacements.size > 0) {
+        setScannedOriginals((prev) => {
+          const next = new Map(prev);
+          for (const [scannedFile, origFile] of newOrigEntries) {
+            next.set(scannedFile, origFile);
+          }
+          return next;
+        });
+        commitFileReplacement(replacements);
+        push(
+          failedCount > 0
+            ? `已完成 ${replacements.size} 张照片白底扫描（${failedCount} 张跳过）`
+            : `已为 ${replacements.size} 张照片完成一键扫描净底`,
+          'success',
+        );
+      } else {
+        push('扫描净底失败，请检查网络或重试', 'error');
+      }
+    } finally {
+      setBatchScanning(false);
+      setBatchScanProgress(null);
+    }
+  };
+
+  const handleRestoreAllOriginals = () => {
+    if (!canScan || batchScanning || scannedCount === 0) return;
+    const live = filesRef.current;
+    const replacements = new Map<File, File>();
+    for (const f of live) {
+      const orig = scannedOriginals.get(f);
+      if (orig) replacements.set(f, orig);
+    }
+    if (replacements.size === 0) return;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      for (const scannedFile of replacements.keys()) {
+        next.delete(scannedFile);
+      }
+      return next;
+    });
+    commitFileReplacement(replacements);
+    push(`已还原 ${replacements.size} 张原始照片`, 'info');
+  };
+
   const hasImageForAi =
     enableAiSort &&
     files.filter((f) => {
@@ -370,8 +489,12 @@ export function FileThumbStrip({
       return m && m !== 'application/pdf' && m !== 'image/heic';
     }).length >= 2;
 
+  const showScanToolbar = canScan && scannableFiles.length > 0;
   const showStatusStrip =
-    canReorder && files.length >= 2 && (Boolean(sortNote) || canUndo || sortingAi || silentSorting || hasImageForAi);
+    showScanToolbar ||
+    (canReorder &&
+      files.length >= 2 &&
+      (Boolean(sortNote) || canUndo || sortingAi || silentSorting || hasImageForAi));
 
   return (
     <div className="space-y-2.5">
@@ -380,14 +503,21 @@ export function FileThumbStrip({
           data-slot="thumb-sort-status"
           className="relative overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-3 py-1.5"
         >
-          {(sortingAi || silentSorting) && (
+          {(sortingAi || silentSorting || batchScanning) && (
             <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--brand)]/25">
               <div className="hb-indeterminate h-full w-1/3 bg-[var(--brand)]" />
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
-              {sortingAi || silentSorting ? (
+              {batchScanning && batchScanProgress ? (
+                <span className="inline-flex items-center gap-1.5 text-[var(--brand)]">
+                  <ScanLine className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    正在扫描净底（{batchScanProgress.done}/{batchScanProgress.total}）…
+                  </span>
+                </span>
+              ) : sortingAi || silentSorting ? (
                 <span className="inline-flex items-center gap-1.5 text-[var(--brand)]">
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>{sortingAi ? '正在识别页码与题号…' : '正在后台静默理顺页序…'}</span>
@@ -397,8 +527,17 @@ export function FileThumbStrip({
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-correct)]" />
                   <span className="truncate">{sortNote}</span>
                 </span>
+              ) : scannedCount > 0 ? (
+                <span className="inline-flex items-center gap-1.5 text-[var(--brand-ink)]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-correct)]" />
+                  <span>已扫描净底 {scannedCount} 张照片</span>
+                </span>
               ) : (
-                <span className="text-[var(--ink-muted)]">已默认按自然页序排列，可随时左右微调</span>
+                <span className="text-[var(--ink-muted)]">
+                  {files.length >= 2
+                    ? '已默认按自然页序排列，可随时左右微调或一键扫描白底'
+                    : '支持一键去阴影白底或点击缩略图四角裁边拉平'}
+                </span>
               )}
               {canUndo && (
                 <Button
@@ -406,7 +545,7 @@ export function FileThumbStrip({
                   variant="ghost"
                   aria-label="撤销排序"
                   onClick={undoSort}
-                  disabled={sortingAi}
+                  disabled={sortingAi || batchScanning}
                   className="h-6 max-sm:min-h-[40px] px-2 text-[12px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -414,19 +553,46 @@ export function FileThumbStrip({
                 </Button>
               )}
             </div>
-            {hasImageForAi && (
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={sortingAi}
-                disabled={silentSorting}
-                onClick={() => void applyAiSort()}
-                className="h-6 max-sm:min-h-[40px] shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--brand)]"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {sortingAi ? '正在识别…' : 'AI 智能排页序'}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {showScanToolbar && scannedCount > 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={batchScanning || sortingAi}
+                  onClick={handleRestoreAllOriginals}
+                  className="h-6 max-sm:min-h-[40px] shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  还原原图
+                </Button>
+              )}
+              {showScanToolbar && unscannedRasterFiles.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={batchScanning}
+                  disabled={sortingAi}
+                  onClick={() => void handleBatchShadowClean()}
+                  className="h-6 max-sm:min-h-[40px] shrink-0 px-2.5 text-[12px] text-[var(--brand)] border-[var(--brand-border)] bg-[var(--brand-tint)]/70 hover:bg-[var(--brand-tint)]"
+                >
+                  <ScanLine className="h-3.5 w-3.5" />
+                  {batchScanning ? '扫描中…' : '一键扫描净底'}
+                </Button>
+              )}
+              {hasImageForAi && canReorder && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={sortingAi}
+                  disabled={silentSorting || batchScanning}
+                  onClick={() => void applyAiSort()}
+                  className="h-6 max-sm:min-h-[40px] shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--brand)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {sortingAi ? '正在识别…' : 'AI 智能排页序'}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -439,6 +605,8 @@ export function FileThumbStrip({
             const hint = hints.get(file);
             const k = fileKey(file);
             const highlighted = highlightKey === k;
+            const scannable = canScan && isScannableRasterImage(file);
+            const isScanned = scannedOriginals.has(file);
             return (
               <motion.div
                 layout="position"
@@ -447,7 +615,7 @@ export function FileThumbStrip({
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
                 transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
-                className={`group relative flex flex-col overflow-hidden rounded-lg border bg-[var(--bg-surface)] shadow-2xs transition-[border-color,box-shadow] duration-150 ${
+                className={`group relative flex flex-col overflow-hidden rounded-[6px] border bg-[var(--bg-surface)] shadow-2xs transition-[border-color,box-shadow] duration-150 ${
                   highlighted
                     ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/20'
                     : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
@@ -481,10 +649,32 @@ export function FileThumbStrip({
                       <span className="line-clamp-2 break-all">{file.name}</span>
                     </div>
                   )}
-                  <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
-                    P{idx + 1}
-                  </span>
+                  <div className="absolute left-1.5 top-1.5 flex items-center gap-1">
+                    <span className="rounded-[3px] bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
+                      P{idx + 1}
+                    </span>
+                    {isScanned && (
+                      <span
+                        data-slot="thumb-scanned-badge"
+                        className="rounded-[3px] bg-[var(--brand)] px-1.5 py-0.5 text-[9px] font-medium text-white"
+                      >
+                        已扫描
+                      </span>
+                    )}
+                  </div>
                   <div className="absolute right-1 top-1 flex items-center gap-1 transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100">
+                    {scannable && (
+                      <IconButton
+                        aria-label={`扫描裁边第 ${idx + 1} 页`}
+                        tooltip="扫描裁边"
+                        tone="dark"
+                        disabled={batchScanning}
+                        onClick={() => setScanModalTarget(file)}
+                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/75 hover:bg-[var(--brand)]"
+                      >
+                        <ScanLine className="h-3 w-3" />
+                      </IconButton>
+                    )}
                     {onDetachPage && files.length > 1 && (
                       <IconButton
                         aria-label={`将第 ${idx + 1} 页拆出为独立答卷`}
@@ -518,7 +708,7 @@ export function FileThumbStrip({
                         {hint.questionRange ? ` · ${hint.questionRange}` : ''}
                       </p>
                       {hint.rotationDeg !== 0 && (
-                        <p className="text-[9px] text-amber-200">疑似偏转 {hint.rotationDeg}°</p>
+                        <p className="text-[9px] text-white/90">疑似偏转 {hint.rotationDeg}°</p>
                       )}
                     </div>
                   )}
@@ -554,6 +744,22 @@ export function FileThumbStrip({
           })}
         </AnimatePresence>
       </div>
+
+      {canScan && (
+        <ScanDocumentModal
+          open={Boolean(scanModalTarget)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setScanModalTarget(null);
+          }}
+          file={scanModalTarget}
+          onApply={(scannedFile) => {
+            if (scanModalTarget) {
+              applySingleScannedFile(scanModalTarget, scannedFile);
+            }
+            setScanModalTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -800,3 +800,85 @@ export async function prepareSingleQuestionPhoto(
     URL.revokeObjectURL(url);
   }
 }
+
+/** 判断文件是否为可进行前端扫描去阴影/透视裁边的位图照片（自动跳过 PDF、HEIC 与 .docx） */
+export function isScannableRasterImage(file: Pick<File, 'name' | 'type'>): boolean {
+  if (isDocxFile(file)) return false;
+  const mime = resolveAllowedMime(file);
+  return mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+}
+
+const SCAN_SOURCE_MAX_BYTES = 14 * 1024 * 1024;
+const SCAN_SOURCE_COMPRESS_THRESHOLD = 4 * 1024 * 1024;
+const SCAN_SOURCE_MAX_EDGE = 2800;
+
+/** 读取用于扫描接口的 base64 图片；仅对 > 4 MB 超大原图走 Canvas 压缩至安全尺寸，普通照片直传免重复解码 */
+export async function prepareImageForScan(file: File): Promise<string> {
+  if (!isScannableRasterImage(file)) {
+    throw new Error('仅支持对 JPG / PNG / WebP 照片进行扫描增强');
+  }
+  if (file.size <= SCAN_SOURCE_COMPRESS_THRESHOLD) {
+    return fileToBase64(file);
+  }
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    if (file.size <= SCAN_SOURCE_MAX_BYTES) return fileToBase64(file);
+    throw new Error('图片体积超过 14 MB，请适当压缩后重试');
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = setTimeout(() => reject(new Error('decode timeout')), 5000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('decode failed'));
+      };
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) {
+      if (file.size <= SCAN_SOURCE_MAX_BYTES) return fileToBase64(file);
+      throw new Error('无法解码该图片进行压缩');
+    }
+    if (file.size <= SCAN_SOURCE_MAX_BYTES && Math.max(w, h) <= SCAN_SOURCE_MAX_EDGE) {
+      return fileToBase64(file);
+    }
+    const target = computeSafePhotoTargetSize(w, h, SCAN_SOURCE_MAX_EDGE, IOS_SAFARI_CANVAS_MAX_PIXELS);
+    const encoded = encodeImageWithCanvas(img, target.width, target.height, 0.9);
+    if (encoded && estimateBase64Bytes(encoded) <= SCAN_SOURCE_MAX_BYTES) {
+      return encoded;
+    }
+    if (file.size <= SCAN_SOURCE_MAX_BYTES) {
+      return fileToBase64(file);
+    }
+    throw new Error('图片体积过大，请适当裁剪后重试');
+  } catch (err) {
+    if (file.size <= SCAN_SOURCE_MAX_BYTES) {
+      return fileToBase64(file);
+    }
+    throw err instanceof Error ? err : new Error('无法读取扫描图片');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 将后端扫描返回的 JPEG base64 封装为标准 File 对象，无缝替换上传列表中的原图 */
+export function base64JpegToFile(base64Data: string, originalName: string): File {
+  const clean = base64Data.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const stem = stripExtension(originalName || 'scan').replace(/_scan$/i, '');
+  const nextName = sanitizeUploadFilename(`${stem}_scan.jpg`, 'image/jpeg');
+  return new File([bytes], nextName, {
+    type: 'image/jpeg',
+    lastModified: Date.now(),
+  });
+}

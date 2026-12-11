@@ -208,3 +208,87 @@ it('allows >30MP phone photos under 220MP sharp limit and rotates EXIF orientati
   expect(figRaw.data[fMid + 2]).toBeGreaterThan(200);
   expect(figRaw.data[fMid]).toBeLessThan(60);
 });
+
+it('cropPageFigure cleans shadowed paper backgrounds while keeping gray geometry lines and passing through pure white pages', async () => {
+  const width = 400;
+  const height = 300;
+  const shadowed = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 3;
+      const t = (x / width + y / height) * 0.5;
+      // 渐暗发黄纸底 (224, 214, 188) -> (162, 152, 126)
+      shadowed[i] = Math.round(224 - 62 * t);
+      shadowed[i + 1] = Math.round(214 - 62 * t);
+      shadowed[i + 2] = Math.round(188 - 62 * t);
+    }
+  }
+  // 绘制 6px 浅灰铅笔几何辅助线 RGB(145, 145, 145)
+  for (let y = 110; y < 116; y++) {
+    for (let x = 80; x < 320; x++) {
+      const i = (y * width + x) * 3;
+      shadowed[i] = 145;
+      shadowed[i + 1] = 145;
+      shadowed[i + 2] = 145;
+    }
+  }
+  // 绘制红笔标注 RGB(210, 45, 45)
+  for (let y = 190; y < 196; y++) {
+    for (let x = 100; x < 300; x++) {
+      const i = (y * width + x) * 3;
+      shadowed[i] = 210;
+      shadowed[i + 1] = 45;
+      shadowed[i + 2] = 45;
+    }
+  }
+  const shadowedPng = await sharp(shadowed, { raw: { width, height, channels: 3 } }).png().toBuffer();
+
+  // 默认开启净底：阴影底变纯白，几何灰线与红笔标注保留
+  const cleanedJpg = await cropPageFigure(shadowedPng, [0, 0, 1000, 1000]);
+  expect(cleanedJpg).not.toBeNull();
+  const cleanedRaw = await sharp(cleanedJpg!).raw().toBuffer({ resolveWithObject: true });
+  const sampleAt = (rawObj: { data: Buffer; info: { width: number; height: number } }, x: number, y: number) => {
+    const idx = (y * rawObj.info.width + x) * 3;
+    return [rawObj.data[idx], rawObj.data[idx + 1], rawObj.data[idx + 2]] as const;
+  };
+  const [brR, brG, brB] = sampleAt(cleanedRaw, 350, 260);
+  expect(Math.min(brR, brG, brB)).toBeGreaterThan(245);
+
+  const [lineR, lineG, lineB] = sampleAt(cleanedRaw, 200, 113);
+  const lineLuma = 0.299 * lineR + 0.587 * lineG + 0.114 * lineB;
+  expect(lineLuma).toBeLessThan(220);
+
+  const [redR, redG, redB] = sampleAt(cleanedRaw, 200, 193);
+  expect(redR).toBeGreaterThan(190);
+  expect(redR - redG).toBeGreaterThan(110);
+  expect(redR - redB).toBeGreaterThan(100);
+
+  // cleanBackground=false 时保留原阴影底色
+  const rawCropJpg = await cropPageFigure(shadowedPng, [0, 0, 1000, 1000], { cleanBackground: false });
+  expect(rawCropJpg).not.toBeNull();
+  const rawCrop = await sharp(rawCropJpg!).raw().toBuffer({ resolveWithObject: true });
+  const [rawBrR, , rawBrB] = sampleAt(rawCrop, 350, 260);
+  expect(rawBrR).toBeLessThan(200);
+  expect(rawBrB).toBeLessThan(165);
+
+  // 纯白电子 PDF 页面近似恒等无损直通
+  const whitePage = Buffer.alloc(width * height * 3, 255);
+  for (let y = 140; y < 146; y++) {
+    for (let x = 60; x < 340; x++) {
+      const i = (y * width + x) * 3;
+      whitePage[i] = 160;
+      whitePage[i + 1] = 160;
+      whitePage[i + 2] = 160;
+    }
+  }
+  const whitePng = await sharp(whitePage, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const whiteCropped = await cropPageFigure(whitePng, [0, 0, 1000, 1000]);
+  expect(whiteCropped).not.toBeNull();
+  const whiteRaw = await sharp(whiteCropped!).raw().toBuffer({ resolveWithObject: true });
+  const [wBgR, wBgG, wBgB] = sampleAt(whiteRaw, 40, 40);
+  expect(Math.min(wBgR, wBgG, wBgB)).toBeGreaterThan(252);
+  const [wLineR, wLineG, wLineB] = sampleAt(whiteRaw, 200, 143);
+  expect(Math.abs(wLineR - 160)).toBeLessThan(12);
+  expect(Math.abs(wLineG - 160)).toBeLessThan(12);
+  expect(Math.abs(wLineB - 160)).toBeLessThan(12);
+});

@@ -674,6 +674,7 @@ export function StudentAssignmentDetailPage() {
                   <StudentUploadThumbList
                     files={draftFiles}
                     onMove={moveDraftFile}
+                    onReplaceFiles={setDraftFiles}
                     onRemove={removeDraftFile}
                     disabled={isSubmitting}
                   />

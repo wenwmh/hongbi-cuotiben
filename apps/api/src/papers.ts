@@ -36,6 +36,7 @@ import {
   questionFields,
   questionInput,
   recognizeQuestionInput,
+  recropPaperQuestionFigureInput,
   splitPaperQuestionInput,
   z,
 } from '@hongbi/schema';
@@ -809,6 +810,117 @@ export function paperRoutes(ctx: Context) {
         .header('Cache-Control', 'private, max-age=300')
         .type(mime)
         .send(buf);
+    },
+  );
+  async function loadOrRenderPaperPage(
+    p: Awaited<ReturnType<typeof read>>,
+    targetPage: number,
+  ): Promise<Buffer | undefined> {
+    const cachedFull = await storage.get(pageKey('paper', p.id, targetPage, 'full')).catch(() => undefined);
+    if (cachedFull && cachedFull.length > 0) return cachedFull;
+    const cachedPreview = await storage
+      .get(pageKey('paper', p.id, targetPage, 'preview'))
+      .catch(() => undefined);
+    if (cachedPreview && cachedPreview.length > 0) return cachedPreview;
+
+    // 兼容历史未落盘渲染页：按原卷文件顺序经 py-tools 渲染目标页并回写缓存
+    let cursor = 0;
+    for (const file of p.sourceFiles) {
+      if (file.mime === DOCX_MIME) continue;
+      const raw = await storage.get(file.key, 21_000_000).catch(() => undefined);
+      if (!raw) continue;
+      const filePages =
+        file.mime === 'application/pdf'
+          ? await workflow.deps.py.pageCount(raw, file.mime).catch(() => 0)
+          : 1;
+      if (filePages <= 0) continue;
+      if (targetPage <= cursor + filePages) {
+        const rendered = await workflow.deps.py.render(raw, file.mime).catch(() => undefined);
+        const localIdx = targetPage - cursor - 1;
+        const pageImg = rendered?.pages[localIdx];
+        if (!pageImg) return undefined;
+        const fullBuf = Buffer.from(pageImg.full || pageImg.preview, 'base64');
+        if (fullBuf.length > 0) {
+          await storage.put(pageKey('paper', p.id, targetPage, 'full'), fullBuf).catch(() => {});
+        }
+        return fullBuf.length > 0 ? fullBuf : undefined;
+      }
+      cursor += filePages;
+    }
+    return undefined;
+  }
+  app.post(
+    prefix + '/papers/:id/questions/:qid/recrop-figure',
+    {
+      schema: {
+        params: one.extend({ qid: id }),
+        body: recropPaperQuestionFigureInput,
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const p = await read(a, req.params.id);
+      requireState(p.status === 'done', '试卷尚未完成');
+      if (p.pageCount <= 0 || req.body.page > p.pageCount) {
+        bad('目标页码超出试卷总页数');
+      }
+      const existingQ = exists(await db.get('paperQuestions', req.params.qid));
+      if (existingQ.paperId !== p.id) {
+        throw new HttpError(404, '题目不存在');
+      }
+      limitUpload(a.id);
+
+      const pageBuf = await loadOrRenderPaperPage(p, req.body.page);
+      if (!pageBuf) {
+        throw new HttpError(404, '原卷页图不存在，无法重裁配图');
+      }
+      const cropped = await cropPageFigure(pageBuf, req.body.bbox, {
+        cleanBackground: req.body.cleanBackground ?? true,
+      });
+      if (!cropped || cropped.length === 0) {
+        return bad('框选区域过小或图片损坏，请适当放大选区后重试');
+      }
+
+      const nextFigureKey = `papers/${p.id}/figures/recrop-${existingQ.id}-${randomUUID()}.jpg`;
+      await storage.put(nextFigureKey, cropped);
+
+      let saved: typeof existingQ;
+      let retiredKey: string | null = null;
+      try {
+        const txResult = await db.transaction(async (tx) => {
+          const livePaper = exists(await tx.lock('papers', p.id));
+          own(a, livePaper.ownerId);
+          requireState(livePaper.status === 'done', '试卷尚未完成');
+          const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
+          if (liveQ.paperId !== livePaper.id) {
+            throw new HttpError(404, '题目不存在');
+          }
+          const updated = await tx.put('paperQuestions', {
+            ...liveQ,
+            figureImageKey: nextFigureKey,
+            figureMode: 'image',
+            updatedAt: now(),
+          });
+          return {
+            updated,
+            oldKey:
+              liveQ.figureImageKey && liveQ.figureImageKey !== nextFigureKey ? liveQ.figureImageKey : null,
+          };
+        });
+        saved = txResult.updated;
+        retiredKey = txResult.oldKey;
+      } catch (err) {
+        await storage.delete(nextFigureKey).catch(() => {});
+        throw err;
+      }
+
+      if (retiredKey) {
+        await cleanupRetiredMistakeFigureKeys(db, storage, [retiredKey]).catch(() => {});
+      }
+      return {
+        ...stripEmbedding(saved),
+        hasFigureImage: Boolean(saved.figureImageKey),
+      };
     },
   );
   app.delete(prefix + '/paper-questions/:qid', { schema: { params } }, async (req, reply) => {

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Events } from '@hongbi/worker';
+import { LoginLimiter } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
-import { uploadFile, z } from '@hongbi/schema';
+import { detectCornersInput, scanImageInput, uploadFile, z } from '@hongbi/schema';
 import type { ProgressEvent, Submission } from '@hongbi/schema';
-import { bad } from './context.js';
+import type { Context } from './context.js';
+import { bad, HttpError, prefix } from './context.js';
 
 type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
 
@@ -103,6 +105,66 @@ export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof
 }
 export const removeFiles = (storage: StorageAdapter, files: readonly { key: string }[]) =>
   Promise.allSettled(files.map((f) => storage.delete(f.key)));
+
+const SCAN_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
+
+function decodeScanBitmap(base64Data: string): Buffer {
+  const raw = Buffer.from(base64Data, 'base64');
+  if (raw.length === 0 || raw.length > SCAN_IMAGE_MAX_BYTES) {
+    bad('扫描图片为空或超过 15 MB 大小上限');
+  }
+  const detected = sniffAllowedUpload(raw);
+  if (!detected || detected.mime === 'application/pdf') {
+    return bad('扫描仅支持 JPG / PNG / WebP / HEIC 图片格式');
+  }
+  return detected.data;
+}
+
+export function assetRoutes(ctx: Context) {
+  const { app, auth: requireActor, workflow } = ctx;
+  const scanLimiter = new LoginLimiter(60, 60_000);
+  const limitScan = (uid: string) => {
+    if (!scanLimiter.take(uid)) {
+      throw new HttpError(429, '图片扫描请求过于频繁，请稍后重试');
+    }
+  };
+
+  app.post(prefix + '/assets/detect-corners', { schema: { body: detectCornersInput } }, async (req) => {
+    const actor = await requireActor(req);
+    limitScan(actor.id);
+    const buf = decodeScanBitmap(req.body.data);
+    try {
+      return await workflow.deps.py.detectDocumentCorners(buf);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 503) throw new HttpError(503, '图片扫描服务繁忙，请稍后重试');
+      if (status === 422) bad('图片无法解析，请重新上传清晰图片');
+      throw err;
+    }
+  });
+
+  app.post(prefix + '/assets/scan-image', { schema: { body: scanImageInput } }, async (req) => {
+    const actor = await requireActor(req);
+    limitScan(actor.id);
+    const buf = decodeScanBitmap(req.body.data);
+    if (req.body.mode === 'perspective_scan' && !req.body.corners) {
+      bad('透视拉平模式需要提供 4 个角点坐标');
+    }
+    try {
+      return await workflow.deps.py.scanDocumentImage(buf, {
+        mode: req.body.mode,
+        corners: req.body.corners ?? null,
+        rotationDeg: req.body.rotationDeg,
+        deskew: req.body.deskew,
+      });
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 503) throw new HttpError(503, '图片扫描服务繁忙，请稍后重试');
+      if (status === 422) bad('四角选区无效或图片无法扫描，请调整后重试');
+      throw err;
+    }
+  });
+}
 
 const SSE_REAUTH_INTERVAL_MS = 60_000;
 const activeSseClosers = new Set<() => void>();

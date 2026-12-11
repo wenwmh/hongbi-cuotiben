@@ -11,7 +11,7 @@ import posixpath
 import re
 import subprocess
 import sys
-from threading import Lock
+from threading import Lock, Semaphore
 from tempfile import TemporaryFile
 from typing import Literal
 import unicodedata
@@ -25,11 +25,15 @@ from starlette.responses import JSONResponse, StreamingResponse
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+import cv2
+import numpy as np
 import pymupdf as pdf
 
 app = FastAPI(title='Hongbi lightweight tools')
 Image.MAX_IMAGE_PIXELS = 65_000_000
 register_heif_opener()
+cv2.setNumThreads(2)
+IMAGE_SEM = Semaphore(2)
 log = logging.getLogger(__name__)
 # PyMuPDF does not support concurrent use from multiple threads in one process.
 pdf_lock = Lock()
@@ -787,6 +791,471 @@ def enhance(body: Enhancement):
         raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
         raise HTTPException(422, 'cannot enhance image') from e
+
+
+SCAN_IMAGE_MAX_BYTES = 15_000_000
+SCAN_IMAGE_BASE64_MAX = 20_000_000
+DEFAULT_DOCUMENT_CORNERS: list[list[float]] = [
+    [0.0, 0.0],
+    [1000.0, 0.0],
+    [1000.0, 1000.0],
+    [0.0, 1000.0],
+]
+
+
+class DetectCornersInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+
+
+class ScanDocumentInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+    mode: Literal['auto', 'shadow_clean', 'perspective_scan'] = 'shadow_clean'
+    corners: list[tuple[float, float]] | None = None
+    rotation_deg: Literal[0, 90, 180, 270] = 0
+    deskew: bool = True
+
+    @field_validator('corners')
+    @classmethod
+    def validate_corners(cls, value: list[tuple[float, float]] | None) -> list[tuple[float, float]] | None:
+        if value is None:
+            return None
+        if len(value) != 4:
+            raise ValueError('corners must contain exactly 4 points')
+        cleaned: list[tuple[float, float]] = []
+        for x, y in value:
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise ValueError('corner coordinates must be finite numbers')
+            if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+                raise ValueError('corner coordinates must be within 0..1000')
+            cleaned.append((float(x), float(y)))
+        return cleaned
+
+
+def _decode_bitmap_for_scan(data_b64: str) -> np.ndarray:
+    raw = decode(data_b64)
+    if len(raw) == 0 or len(raw) > SCAN_IMAGE_MAX_BYTES:
+        raise DocumentError('image exceeds byte budget')
+    try:
+        with Image.open(BytesIO(raw)) as src:
+            if src.width * src.height > Image.MAX_IMAGE_PIXELS:
+                raise DocumentError('image resolution exceeds 65MP limit')
+            img = _prepare_rgb_image(src)
+    except Image.DecompressionBombError as e:
+        raise DocumentError('image resolution exceeds 65MP limit') from e
+    try:
+        if max(img.width, img.height) > MAX_BITMAP_LONG_EDGE:
+            img.thumbnail((MAX_BITMAP_LONG_EDGE, MAX_BITMAP_LONG_EDGE), Image.Resampling.LANCZOS)
+        rgb = np.asarray(img, dtype=np.uint8)
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    finally:
+        img.close()
+
+
+def _order_quad_clockwise(pts: np.ndarray) -> np.ndarray:
+    arr = np.asarray(pts, dtype=np.float32).reshape(4, 2)
+    centroid = arr.mean(axis=0)
+    angles = np.arctan2(arr[:, 1] - centroid[1], arr[:, 0] - centroid[0])
+    ordered = arr[np.argsort(angles)]
+    # Rotate cyclic list so index 0 is the top-left corner (smallest x + y).
+    tl_idx = int(np.argmin(ordered[:, 0] + ordered[:, 1]))
+    ordered = np.roll(ordered, -tl_idx, axis=0)
+    # In image coordinates (x right, y down), positive signed area means clockwise.
+    cross_sum = 0.0
+    for i in range(4):
+        p0 = ordered[i]
+        p1 = ordered[(i + 1) % 4]
+        cross_sum += float(p0[0] * p1[1] - p1[0] * p0[1])
+    if cross_sum < 0:
+        ordered = np.array([ordered[0], ordered[3], ordered[2], ordered[1]], dtype=np.float32)
+    return ordered
+
+
+def _quad_area(pts: np.ndarray) -> float:
+    x = pts[:, 0]
+    y = pts[:, 1]
+    return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
+def _is_convex_quad(pts: np.ndarray) -> bool:
+    signs: list[float] = []
+    for i in range(4):
+        p0 = pts[i]
+        p1 = pts[(i + 1) % 4]
+        p2 = pts[(i + 2) % 4]
+        v1 = p1 - p0
+        v2 = p2 - p1
+        cross = float(v1[0] * v2[1] - v1[1] * v2[0])
+        if abs(cross) < 1e-3:
+            return False
+        signs.append(cross)
+    return all(s > 0 for s in signs) or all(s < 0 for s in signs)
+
+
+def _quad_interior_angles_deg(pts: np.ndarray) -> list[float]:
+    angles: list[float] = []
+    for i in range(4):
+        prev_pt = pts[(i - 1) % 4]
+        curr_pt = pts[i]
+        next_pt = pts[(i + 1) % 4]
+        v1 = prev_pt - curr_pt
+        v2 = next_pt - curr_pt
+        n1 = float(np.linalg.norm(v1))
+        n2 = float(np.linalg.norm(v2))
+        if n1 < 1e-3 or n2 < 1e-3:
+            return []
+        cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2)) / (n1 * n2)))
+        angles.append(math.degrees(math.acos(cos_a)))
+    return angles
+
+
+def _edge_paper_contrast_score(closed_gray: np.ndarray, pts: np.ndarray) -> tuple[bool, float]:
+    h, w = closed_gray.shape[:2]
+    centroid = pts.mean(axis=0)
+    step = max(6.0, min(w, h) * 0.022)
+    min_contrast = float('inf')
+    for i in range(4):
+        a = pts[i]
+        b = pts[(i + 1) % 4]
+        edge = b - a
+        edge_len = float(np.linalg.norm(edge))
+        if edge_len < max(20.0, min(w, h) * 0.12):
+            return False, 0.0
+        # Two perpendicular unit vectors; pick the one pointing away from centroid.
+        normal = np.array([edge[1], -edge[0]], dtype=np.float32) / edge_len
+        mid = 0.5 * (a + b)
+        if float(np.dot(normal, mid - centroid)) < 0:
+            normal = -normal
+        in_vals: list[float] = []
+        out_vals: list[float] = []
+        for t in np.linspace(0.15, 0.85, 9):
+            p = a + edge * float(t)
+            pin = p - normal * step
+            pout = p + normal * step
+            ix, iy = int(round(float(pin[0]))), int(round(float(pin[1])))
+            ox, oy = int(round(float(pout[0]))), int(round(float(pout[1])))
+            if 0 <= ix < w and 0 <= iy < h and 0 <= ox < w and 0 <= oy < h:
+                in_vals.append(float(closed_gray[iy, ix]))
+                out_vals.append(float(closed_gray[oy, ox]))
+        if len(out_vals) < 5:
+            # Edge lies too close to image border to confirm background contrast.
+            return False, 0.0
+        mean_in = sum(in_vals) / len(in_vals)
+        mean_out = sum(out_vals) / len(out_vals)
+        contrast = mean_in - mean_out
+        if mean_in < 115.0 or contrast < 18.0:
+            return False, 0.0
+        min_contrast = min(min_contrast, contrast)
+    return True, min_contrast
+
+
+def _detect_document_corners(bgr: np.ndarray) -> tuple[list[list[float]], bool]:
+    orig_h, orig_w = bgr.shape[:2]
+    if orig_w < 64 or orig_h < 64:
+        return [list(pt) for pt in DEFAULT_DOCUMENT_CORNERS], False
+    longest = max(orig_w, orig_h)
+    scale = 800.0 / longest if longest > 800 else 1.0
+    ww = max(32, int(round(orig_w * scale)))
+    wh = max(32, int(round(orig_h * scale)))
+    work = cv2.resize(bgr, (ww, wh), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
+
+    gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+    k = max(9, min(21, (min(ww, wh) // 45) | 1))
+    morph_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    closed = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, morph_kernel, iterations=2)
+    blurred = cv2.GaussianBlur(closed, (5, 5), 0)
+
+    candidate_maps: list[np.ndarray] = []
+    # 1) Otsu bright-paper segmentation
+    _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    candidate_maps.append(otsu)
+    # 2) Multi-threshold Canny edge maps with gentle dilation to bridge gaps
+    edge_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    for low, high in ((30, 100), (50, 150)):
+        edges = cv2.Canny(blurred, low, high)
+        candidate_maps.append(cv2.dilate(edges, edge_kernel, iterations=2))
+
+    work_area = float(ww * wh)
+    best_quad: np.ndarray | None = None
+    best_score = -1.0
+
+    for cmap in candidate_maps:
+        contours, _ = cv2.findContours(cmap, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contours = sorted(contours, key=cv2.contourArea, reverse=True)[:5]
+        for cnt in contours:
+            if cv2.contourArea(cnt) < work_area * 0.25:
+                continue
+            hull = cv2.convexHull(cnt)
+            for poly_src in (cnt, hull):
+                peri = cv2.arcLength(poly_src, True)
+                if peri <= 0:
+                    continue
+                for eps in (0.02, 0.03, 0.04, 0.05):
+                    approx = cv2.approxPolyDP(poly_src, eps * peri, True)
+                    if len(approx) != 4:
+                        continue
+                    quad = _order_quad_clockwise(approx.reshape(4, 2))
+                    if not _is_convex_quad(quad):
+                        continue
+                    area_ratio = _quad_area(quad) / work_area
+                    if not (0.32 <= area_ratio <= 0.94):
+                        continue
+                    angles = _quad_interior_angles_deg(quad)
+                    if len(angles) != 4 or not all(55.0 <= a <= 125.0 for a in angles):
+                        continue
+                    has_contrast, min_contrast = _edge_paper_contrast_score(closed, quad)
+                    if not has_contrast:
+                        continue
+                    score = area_ratio * min(min_contrast, 140.0)
+                    if score > best_score:
+                        best_score = score
+                        best_quad = quad
+
+    if best_quad is None:
+        return [list(pt) for pt in DEFAULT_DOCUMENT_CORNERS], False
+
+    norm_corners: list[list[float]] = []
+    for x, y in best_quad:
+        nx = round(max(0.0, min(1000.0, float(x) / ww * 1000.0)), 1)
+        ny = round(max(0.0, min(1000.0, float(y) / wh * 1000.0)), 1)
+        norm_corners.append([nx, ny])
+    return norm_corners, True
+
+
+def _warp_perspective_quad(bgr: np.ndarray, norm_corners: list[tuple[float, float]] | list[list[float]]) -> tuple[np.ndarray, list[list[float]]]:
+    h, w = bgr.shape[:2]
+    px_pts = np.array(
+        [[float(pt[0]) * w / 1000.0, float(pt[1]) * h / 1000.0] for pt in norm_corners],
+        dtype=np.float32,
+    )
+    ordered = _order_quad_clockwise(px_pts)
+    if not _is_convex_quad(ordered):
+        raise DocumentError('corners must form a non-degenerate convex quadrilateral')
+    area_ratio = _quad_area(ordered) / max(1.0, float(w * h))
+    if area_ratio < 0.05:
+        raise DocumentError('selected quadrilateral area is too small (minimum 5%)')
+
+    tl, tr, br, bl = ordered
+    width_top = float(np.linalg.norm(tr - tl))
+    width_bot = float(np.linalg.norm(br - bl))
+    height_left = float(np.linalg.norm(bl - tl))
+    height_right = float(np.linalg.norm(br - tr))
+    dst_w = max(32, int(round(max(width_top, width_bot))))
+    dst_h = max(32, int(round(max(height_left, height_right))))
+    if max(dst_w, dst_h) > MAX_BITMAP_LONG_EDGE:
+        cap_scale = MAX_BITMAP_LONG_EDGE / max(dst_w, dst_h)
+        dst_w = max(32, int(round(dst_w * cap_scale)))
+        dst_h = max(32, int(round(dst_h * cap_scale)))
+
+    dst_pts = np.array(
+        [[0.0, 0.0], [dst_w - 1.0, 0.0], [dst_w - 1.0, dst_h - 1.0], [0.0, dst_h - 1.0]],
+        dtype=np.float32,
+    )
+    matrix = cv2.getPerspectiveTransform(ordered, dst_pts)
+    warped = cv2.warpPerspective(
+        bgr,
+        matrix,
+        (dst_w, dst_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+    ordered_norm = [
+        [
+            round(max(0.0, min(1000.0, float(pt[0]) / w * 1000.0)), 1),
+            round(max(0.0, min(1000.0, float(pt[1]) / h * 1000.0)), 1),
+        ]
+        for pt in ordered
+    ]
+    return warped, ordered_norm
+
+
+def _deskew_conservative(bgr: np.ndarray) -> np.ndarray:
+    h, w = bgr.shape[:2]
+    if w < 120 or h < 120:
+        return bgr
+    longest = max(w, h)
+    scale = 1000.0 / longest if longest > 1000 else 1.0
+    ww = max(64, int(round(w * scale)))
+    wh = max(64, int(round(h * scale)))
+    work = cv2.resize(bgr, (ww, wh), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
+    gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150)
+    min_len = max(48, ww // 10)
+    lines = cv2.HoughLinesP(edges, 1, math.pi / 180.0, threshold=80, minLineLength=min_len, maxLineGap=10)
+    if lines is None or len(lines) < 6:
+        return bgr
+
+    samples: list[tuple[float, float]] = []
+    for line in lines:
+        x1, y1, x2, y2 = line[0]
+        dx = float(x2 - x1)
+        dy = float(y2 - y1)
+        seg_len = math.hypot(dx, dy)
+        if seg_len < min_len:
+            continue
+        angle = math.degrees(math.atan2(dy, dx))
+        if -8.0 <= angle <= 8.0:
+            samples.append((angle, seg_len))
+    if len(samples) < 6:
+        return bgr
+
+    samples.sort(key=lambda item: item[0])
+    total_w = sum(item[1] for item in samples)
+    acc = 0.0
+    median_angle = 0.0
+    for angle, weight in samples:
+        acc += weight
+        if acc >= total_w * 0.5:
+            median_angle = angle
+            break
+
+    deviations = [abs(a - median_angle) for a, _ in samples]
+    deviations.sort()
+    mad = deviations[len(deviations) // 2]
+    if mad > 1.5 or not (0.6 <= abs(median_angle) <= 8.0):
+        return bgr
+
+    # Rotate around center with expanded white canvas so zero corner pixels are lost.
+    center = (w / 2.0, h / 2.0)
+    rot_m = cv2.getRotationMatrix2D(center, median_angle, 1.0)
+    cos_v = abs(rot_m[0, 0])
+    sin_v = abs(rot_m[0, 1])
+    new_w = int(math.ceil(h * sin_v + w * cos_v))
+    new_h = int(math.ceil(h * cos_v + w * sin_v))
+    rot_m[0, 2] += (new_w / 2.0) - center[0]
+    rot_m[1, 2] += (new_h / 2.0) - center[1]
+    return cv2.warpAffine(
+        bgr,
+        rot_m,
+        (new_w, new_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def _magic_color_shadow_clean(bgr: np.ndarray) -> np.ndarray:
+    """CamScanner-style magic-color shadow removal: illumination background division
+    that lifts uneven yellow/gray paper shadows to crisp white while preserving light
+    pencil lines, blue-black ink, and red annotations."""
+    h, w = bgr.shape[:2]
+    sw = max(16, w // 4)
+    sh = max(16, h // 4)
+    small = cv2.resize(bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+
+    # Suppress strongly saturated colored ink strokes (e.g. red pen) before dilation
+    # so per-channel dilation estimates pure paper illumination instead of ink brightness.
+    s_max = small.max(axis=2)
+    s_min = small.min(axis=2)
+    s_chroma = s_max.astype(np.int16) - s_min.astype(np.int16)
+    ink_mask = (s_chroma > 55) & (s_min < 130)
+    bg_seed = small.copy()
+    if np.any(ink_mask):
+        bg_seed[ink_mask] = np.repeat(s_min[ink_mask, None], 3, axis=1)
+
+    k_dil = max(9, min(31, (min(sw, sh) // 16) | 1))
+    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil))
+    bg_small = cv2.dilate(bg_seed, dil_kernel)
+    bg_small = cv2.morphologyEx(bg_small, cv2.MORPH_CLOSE, dil_kernel)
+    k_blur = max(11, min(41, (min(sw, sh) // 10) | 1))
+    bg_small = cv2.GaussianBlur(bg_small, (k_blur, k_blur), 0)
+
+    bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    bg = np.maximum(bg, 32.0)
+
+    img_f = bgr.astype(np.float32)
+    norm = np.clip((img_f / bg) * 255.0, 0.0, 255.0)
+
+    # Smoothly push bright low-chroma residual paper tint (> 230 luma) to pure white
+    # while leaving light gray pencil lines (< 230) and colored ink completely intact.
+    luma = 0.114 * norm[:, :, 0] + 0.587 * norm[:, :, 1] + 0.299 * norm[:, :, 2]
+    n_chroma = norm.max(axis=2) - norm.min(axis=2)
+    white_t = np.clip((luma - 230.0) / 15.0, 0.0, 1.0)
+    chroma_t = np.clip((24.0 - n_chroma) / 10.0, 0.0, 1.0)
+    alpha = (white_t * chroma_t)[:, :, None]
+    out = norm * (1.0 - alpha) + 255.0 * alpha
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
+@app.post('/image/detect-corners')
+def detect_corners(body: DetectCornersInput):
+    if not IMAGE_SEM.acquire(timeout=30):
+        raise HTTPException(503, 'image tools busy; retry later')
+    try:
+        bgr = _decode_bitmap_for_scan(body.data)
+        h, w = bgr.shape[:2]
+        corners, confident = _detect_document_corners(bgr)
+        return {
+            'corners': corners,
+            'confident': confident,
+            'width': w,
+            'height': h,
+        }
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'cannot detect document corners') from e
+    finally:
+        IMAGE_SEM.release()
+
+
+@app.post('/image/scan')
+def scan_document(body: ScanDocumentInput):
+    if not IMAGE_SEM.acquire(timeout=30):
+        raise HTTPException(503, 'image tools busy; retry later')
+    try:
+        bgr = _decode_bitmap_for_scan(body.data)
+        if body.rotation_deg == 90:
+            bgr = cv2.rotate(bgr, cv2.ROTATE_90_CLOCKWISE)
+        elif body.rotation_deg == 180:
+            bgr = cv2.rotate(bgr, cv2.ROTATE_180)
+        elif body.rotation_deg == 270:
+            bgr = cv2.rotate(bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+        applied_warp = False
+        confident = False
+        used_corners: list[list[float]] = [list(pt) for pt in DEFAULT_DOCUMENT_CORNERS]
+
+        if body.mode == 'perspective_scan':
+            if body.corners is None:
+                raise DocumentError('corners are required for perspective_scan mode')
+            bgr, used_corners = _warp_perspective_quad(bgr, body.corners)
+            applied_warp = True
+            confident = True
+        elif body.mode == 'auto':
+            detected_corners, confident = _detect_document_corners(bgr)
+            used_corners = detected_corners
+            if confident:
+                bgr, used_corners = _warp_perspective_quad(bgr, detected_corners)
+                applied_warp = True
+            elif body.deskew:
+                bgr = _deskew_conservative(bgr)
+        else:
+            # shadow_clean: never crop edges
+            if body.deskew:
+                bgr = _deskew_conservative(bgr)
+
+        cleaned = _magic_color_shadow_clean(bgr)
+        ok, buf = cv2.imencode('.jpg', cleaned, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            raise DocumentError('failed to encode scanned JPEG')
+        out_h, out_w = cleaned.shape[:2]
+        return {
+            'data': encode(buf.tobytes()),
+            'width': out_w,
+            'height': out_h,
+            'applied_warp': applied_warp,
+            'confident': confident,
+            'corners': used_corners,
+        }
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'cannot scan document image') from e
+    finally:
+        IMAGE_SEM.release()
 
 
 EMBED_DIM = 1536
