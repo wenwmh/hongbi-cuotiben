@@ -279,14 +279,17 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       );
 
       // 等待教师 A 进入工作台且 A 的 /batches 慢请求已在途挂起
-      const logoutBtn = await screen.findByTitle('退出登录');
+      const accountMenuBtn = await screen.findByRole('button', {
+        name: new RegExp(`账号菜单\\s+${teacherA.username}`),
+      });
       await waitFor(() => expect(capturedASignal).toBeDefined());
 
       // 再单独验证一条直接通过 requestJson 发起的 A 在途慢请求
       const directInFlightA = requestJson('/batches');
 
-      // 退出教师 A：立即中止 A 的在途信号，清理 A 的旧缓存，随后即使 A 的慢响应返回也抛出 StaleSessionError 不写回缓存
-      fireEvent.click(logoutBtn);
+      // 退出教师 A：打开账号下拉菜单点击退出登录，立即中止 A 的在途信号并清理旧缓存
+      fireEvent.keyDown(accountMenuBtn, { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: '退出登录' }));
       await screen.findByLabelText('用户名');
 
       expect(capturedASignal?.aborted).toBe(true);

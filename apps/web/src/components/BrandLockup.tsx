@@ -4,14 +4,16 @@ import { cn } from '@/components/ui/utils';
 export type BrandLockupSize = 'sm' | 'md' | 'lg';
 
 export interface BrandLockupProps {
-  /** 端侧角色标识（如「管理员端」「教师端」「学生端」）；有值时展示带钴青蓝圆点的角色微章 */
+  /** 端侧角色标识（如「管理员端」「学生空间」）；有值时展示带普鲁士深群青圆点的角色微章 */
   roleLabel?: string;
   /** 无 roleLabel 时是否显示品牌口号 */
   showSlogan?: boolean;
   /** 尺寸规格 */
   size?: BrandLockupSize;
-  /** 折叠态：仅展示钴青蓝圆角方章 */
+  /** 折叠态：仅展示普鲁士深群青方章 */
   collapsed?: boolean;
+  /** 窄屏自动收起文字、仅保留单个方章节点（避免响应式双节点重复渲染方章文本） */
+  compactBelow?: 'sm' | 'md';
   className?: string;
 }
 
@@ -54,13 +56,14 @@ const SIZE_STYLES: Record<
 
 /**
  * 全站共享品牌锁（登录页 / 管理员端 / 教师端 / 学生端统一复用）。
- * 动态读取运行期品牌配置，以钴青蓝方章作为唯一品牌识别锚点，与批改朱红彻底解耦。
+ * 动态读取运行期品牌配置，以普鲁士深群青方章作为唯一品牌识别锚点，与批改朱砂彻底解耦。
  */
 export function BrandLockup({
   roleLabel,
   showSlogan = false,
   size = 'md',
   collapsed = false,
+  compactBelow,
   className,
 }: BrandLockupProps) {
   const brand = useBrand();
@@ -88,7 +91,10 @@ export function BrandLockup({
   }
 
   return (
-    <div className={cn('flex min-w-0 items-center', styles.gap, className)}>
+    <div
+      className={cn('flex min-w-0 items-center', styles.gap, className)}
+      title={compactBelow ? fullLabel : undefined}
+    >
       <span
         aria-hidden="true"
         className={cn(
@@ -98,7 +104,13 @@ export function BrandLockup({
       >
         {brand.mark}
       </span>
-      <div className="min-w-0">
+      <div
+        className={cn(
+          'min-w-0',
+          compactBelow === 'sm' && 'hidden sm:block',
+          compactBelow === 'md' && 'hidden md:block',
+        )}
+      >
         <p className={cn('truncate font-display tracking-tight text-[var(--ink-primary)]', styles.name)}>
           {brand.name}
         </p>

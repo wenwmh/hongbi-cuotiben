@@ -279,7 +279,7 @@ export function splitHighlightSegments(
 export function matchTierBadgeClass(tier: MistakeMatchMeta['tier']): string {
   switch (tier) {
     case 'exact':
-      return 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]';
+      return 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]';
     case 'high':
       return 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]';
     case 'medium':

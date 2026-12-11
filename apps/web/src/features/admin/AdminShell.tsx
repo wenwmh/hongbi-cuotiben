@@ -24,11 +24,11 @@ import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-pal
 import { useToast } from '@/app/providers';
 
 const ADMIN_NAV_ITEMS = [
-  { to: '/admin/overview', label: '站点总览', icon: LayoutDashboard },
-  { to: '/admin/engines', label: 'AI 引擎中心', icon: Cpu },
-  { to: '/admin/users', label: '账号与角色', icon: Users },
-  { to: '/admin/classes', label: '全站班级巡检', icon: GraduationCap },
-  { to: '/admin/system', label: '系统与安全', icon: ShieldCheck },
+  { to: '/admin/overview', label: '总览', icon: LayoutDashboard },
+  { to: '/admin/engines', label: 'AI 引擎', icon: Cpu },
+  { to: '/admin/users', label: '用户与配额', icon: Users },
+  { to: '/admin/classes', label: '全校班级', icon: GraduationCap },
+  { to: '/admin/system', label: '系统维护', icon: ShieldCheck },
 ] as const;
 
 const NARROW_DESKTOP_BP = 1280;
@@ -127,7 +127,7 @@ export function AdminShell() {
               tooltip="展开侧边栏"
               size="md"
               onClick={expandSidebar}
-              className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
+              className="h-7 w-7 rounded-[3px] bg-[var(--brand)] font-display text-[13px] font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
             >
               {brand.mark}
             </IconButton>
@@ -200,15 +200,15 @@ export function AdminShell() {
           <button
             type="button"
             onClick={() => navigate('/batches')}
-            title="切换至教师工作台"
-            aria-label="切换至教师工作台"
+            title="进入教学视图"
+            aria-label="进入教学视图"
             className={cn(
               'flex min-h-8 w-full items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/85 px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--brand-border)] hover:bg-[var(--brand-tint)]/60 hover:text-[var(--brand-ink)] cursor-pointer',
               effectiveCollapsed && 'justify-center px-0',
             )}
           >
             <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
-            {!effectiveCollapsed && <span className="truncate">切换至教师工作台</span>}
+            {!effectiveCollapsed && <span className="truncate">进入教学视图</span>}
           </button>
 
           {!effectiveCollapsed && user && (

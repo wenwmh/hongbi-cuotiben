@@ -62,7 +62,7 @@ export function RadixSelect({
         aria-invalid={ariaInvalid}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'group inline-flex w-full min-w-0 items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-left text-[var(--ink-primary)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:cursor-not-allowed disabled:bg-[var(--bg-subtle)] disabled:opacity-60 data-[placeholder]:text-[var(--ink-muted)] cursor-pointer',
+          'group inline-flex w-full min-w-0 items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left text-[var(--ink-primary)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/15 disabled:cursor-not-allowed disabled:bg-[var(--bg-subtle)] disabled:opacity-60 data-[placeholder]:text-[var(--ink-muted)] cursor-pointer',
           size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm',
           ariaInvalid && 'border-[var(--verdict-wrong)] focus:border-[var(--verdict-wrong)] focus:ring-[var(--verdict-wrong)]/15',
           className,

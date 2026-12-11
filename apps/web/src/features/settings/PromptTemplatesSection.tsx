@@ -517,7 +517,7 @@ export function PromptTemplatesSection({
                         {t.description && (
                           <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">{t.description}</p>
                         )}
-                        <p className="line-clamp-3 rounded-lg border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
+                        <p className="line-clamp-3 rounded-[4px] border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
                           {t.body}
                         </p>
                       </div>
@@ -601,7 +601,7 @@ export function PromptTemplatesSection({
                         {t.description && (
                           <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">{t.description}</p>
                         )}
-                        <p className="line-clamp-3 rounded-lg border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
+                        <p className="line-clamp-3 rounded-[4px] border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
                           {t.body}
                         </p>
                       </div>

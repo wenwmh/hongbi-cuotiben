@@ -37,7 +37,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
         disabled={disabled}
         aria-pressed={pressed}
         className={cn(
-          'inline-flex shrink-0 items-center justify-center rounded-md transition-[background-color,color,border-color,transform,scale] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none disabled:opacity-40 cursor-pointer active:scale-[0.96]',
+          'inline-flex shrink-0 items-center justify-center rounded-[4px] transition-[background-color,color,border-color,transform,scale] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:pointer-events-none disabled:opacity-40 cursor-pointer active:scale-[0.96]',
           size === 'sm' ? 'h-7 w-7' : 'h-8 w-8',
           tone === 'dark'
             ? pressed

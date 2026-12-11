@@ -270,15 +270,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     renderAt('/settings');
 
-    // 1. 切换到「批改与提取偏好」勾选默认开启 2400px 高清原图直批
-    fireEvent.click(await screen.findByRole('button', { name: /批改与提取偏好/ }));
-    fireEvent.click(await screen.findByRole('switch', { name: /高清读图（2400px/ }));
+    // 1. 单页教学偏好：直接开启「高清原卷识别」（无多 Tab 跳转，去除 2400px 工程词）
+    fireEvent.click(await screen.findByRole('switch', { name: '高清原卷识别' }));
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultHighRes: true });
     });
 
-    // 2. 切换到「Prompt 模板库」查看系统预设与自定义模板渲染
-    fireEvent.click(screen.getByRole('button', { name: /Prompt 模板库/ }));
+    // 2. 同页下方内嵌「Prompt 模板库」查看系统预设与自定义模板渲染
     expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
     expect(await screen.findByText('中高考严格过程版')).toBeInTheDocument();
     expect(screen.getByText('初二几何严格版')).toBeInTheDocument();
@@ -1145,29 +1143,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     resolveDelayedGet?.({ ...paperFixture, status: 'queued' });
   });
 
-  it('回归 9：设置页默认模板在模板列表加载失败时保留自定义默认占位而非空白，并提供重试入口', async () => {
-    mockApi.me.mockResolvedValue({
-      ...sampleTeacher,
-      prefs: {
-        ...sampleTeacher.prefs,
-        defaultGradePromptId: CUSTOM_GRADE.id,
-        defaultExtractPromptId: CUSTOM_EXTRACT.id,
-      },
-    });
+  it('回归 9：设置页内嵌模板库在加载失败时展示错误与重试入口', async () => {
     mockApi.listPromptTemplates.mockRejectedValue(new Error('网络中断'));
 
-    renderAt('/settings?section=grading');
-    expect(await screen.findByText('默认口径模板')).toBeInTheDocument();
-
-    const gradeTrigger = screen.getByRole('combobox', { name: '默认批改口径' });
-    const extractTrigger = screen.getByRole('combobox', { name: '默认试卷提取口径' });
-    await waitFor(() => {
-      expect(gradeTrigger).toHaveTextContent('自定义模板列表加载失败');
-      expect(extractTrigger).toHaveTextContent('自定义模板列表加载失败');
-    });
-    expect(
-      screen.getByText(/自定义模板列表加载失败，已保留当前默认配置占位/),
-    ).toBeInTheDocument();
+    renderAt('/settings');
+    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
+    expect(await screen.findByText('加载 Prompt 模板失败：网络中断')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
   it('回归 10：自定义模板长表单固定底部操作栏、行内无障碍报错与首个错误聚焦、单层滚动、同帧双提交锁、pending 防误关、500 重试及再打开清理', async () => {

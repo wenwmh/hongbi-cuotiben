@@ -1,104 +1,13 @@
-import { useEffect, useId, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useId, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
-import type { PromptScope, Provider } from '@hongbi/schema';
-import {
-  ArrowRight,
-  BookOpenText,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Cpu,
-  Edit3,
-  GitBranch,
-  KeyRound,
-  PlugZap,
-  Plus,
-  Scale,
-  Search,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Trash2,
-  Zap,
-} from 'lucide-react';
+import type { PromptScope } from '@hongbi/schema';
+import { ArrowRight, Check, KeyRound, Scale, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
-import { API_PROTOCOL_LABELS } from '@/lib/providerPresets';
-import {
-  buildPromptSelectOptions,
-  resolveEffectiveDefaultPromptId,
-  type PromptLoadState,
-} from '@/lib/prompts';
-import { parseEnumParam, patchSearchParams } from '@/lib/urlState';
-import {
-  Badge,
-  Button,
-  Card,
-  cn,
-  EmptyState,
-  Field,
-  Input,
-  Select,
-  Spinner,
-} from '@/components/ui/primitives';
+import { Badge, Button, cn, Field, Input } from '@/components/ui/primitives';
 import { Switch } from '@/components/ui/controls';
-import { ConfirmDialog } from '@/components/ui/alert-dialog';
-import { SegmentedControl } from '@/components/ui/segmented-control';
-import { TRANSITION_SNAPPY } from '@/components/ui/motion';
-import { EngineFormModal } from '@/components/EngineFormModal';
-import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 import { PromptTemplatesSection } from './PromptTemplatesSection';
-
-const EMBEDDING_MODE_LABELS: Record<'auto' | 'local' | 'provider' | 'rerank' | 'off', string> = {
-  auto: '智能混合检索（推荐，免配置即可用）',
-  local: '仅使用内置语义检索（免密钥、零费用）',
-  provider: '仅使用外接向量模型通道（需下方指定引擎）',
-  rerank: '本地粗筛 + 辅助聊天模型智能精排',
-  off: '仅按关键词精确与模糊匹配（关闭语义检索）',
-};
-
-const SETTINGS_SECTION_IDS = ['models', 'grading', 'prompts', 'advanced'] as const;
-type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
-
-const SETTINGS_SECTIONS: ReadonlyArray<{
-  id: SettingsSectionId;
-  label: string;
-  shortLabel: string;
-  subtitle: string;
-  icon: typeof Cpu;
-}> = [
-  {
-    id: 'models',
-    label: 'AI 引擎',
-    shortLabel: 'AI 引擎',
-    subtitle: 'AI 引擎与场景分配',
-    icon: Cpu,
-  },
-  {
-    id: 'grading',
-    label: '批改与提取偏好',
-    shortLabel: '批改偏好',
-    subtitle: '阅卷预设与默认口径',
-    icon: SlidersHorizontal,
-  },
-  {
-    id: 'prompts',
-    label: 'Prompt 模板库',
-    shortLabel: 'Prompt 模板',
-    subtitle: '系统预设与自定义口径',
-    icon: BookOpenText,
-  },
-  {
-    id: 'advanced',
-    label: '检索与账号安全',
-    shortLabel: '检索与安全',
-    subtitle: '错题检索与登录密码',
-    icon: ShieldCheck,
-  },
-];
 
 const GRADING_PRESETS = [
   {
@@ -142,53 +51,14 @@ const GRADING_PRESETS = [
   },
 ] as const;
 
-const DESKTOP_SETTINGS_BP = 1024;
-
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const navGroupId = useId();
+  const presetGroupId = useId();
 
-  const [isDesktopLayout, setIsDesktopLayout] = useState(
-    () => (typeof window === 'undefined' ? true : window.innerWidth >= DESKTOP_SETTINGS_BP),
-  );
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 60_000 });
+  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => setIsDesktopLayout(window.innerWidth >= DESKTOP_SETTINGS_BP);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const activeSection: SettingsSectionId = parseEnumParam(
-    searchParams.get('section'),
-    SETTINGS_SECTION_IDS,
-    'models',
-  );
-  const setActiveSection = (next: SettingsSectionId) => {
-    patchSearchParams(setSearchParams, { section: next === 'models' ? null : next });
-  };
-
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
-  const providersQuery = useQuery({
-    queryKey: ['providers'],
-    queryFn: api.listProviders,
-  });
-  const promptTemplatesQuery = useQuery({
-    queryKey: ['prompt-templates'],
-    queryFn: () => api.listPromptTemplates(),
-  });
-
-  const [routingManuallyToggled, setRoutingManuallyToggled] = useState<boolean | null>(null);
-
-  const [providerModalOpen, setProviderModalOpen] = useState(false);
-  const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
-  const [testingIds, setTestingIds] = useState<Set<string>>(() => new Set());
-  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; durationMs: number; at: string }>>({});
-  const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
-  const [deleteProviderError, setDeleteProviderError] = useState<string>();
-  const deleteProviderLock = useSubmitLock();
   const [oldPassword, setOldPassword] = useState('');
   const [nextSelfPassword, setNextSelfPassword] = useState('');
   const [confirmSelfPassword, setConfirmSelfPassword] = useState('');
@@ -197,61 +67,37 @@ export function SettingsPage() {
   >({});
 
   const me = meQuery.data;
-  const usableProviders = useMemo(
-    () => (providersQuery.data ?? []).filter((p) => !me || p.ownerId === me.id || p.shared),
-    [providersQuery.data, me],
-  );
-  const hasExplicitScenarioRouting = Boolean(
-    me?.prefs.paperProviderId || me?.prefs.recheckProviderId || me?.prefs.helperProviderId,
-  );
-  const shouldAutoExpandRouting = usableProviders.length >= 2 || hasExplicitScenarioRouting;
-  const routingExpanded = routingManuallyToggled ?? shouldAutoExpandRouting;
+  const isAdmin = me?.role === 'admin';
+  const hasUsableEngine = (providersQuery.data ?? []).length > 0;
 
-  const gradeTemplates = useMemo(
-    () => (promptTemplatesQuery.data ?? []).filter((t) => t.scope === 'grade'),
-    [promptTemplatesQuery.data],
-  );
-  const extractTemplates = useMemo(
-    () => (promptTemplatesQuery.data ?? []).filter((t) => t.scope === 'extract_paper'),
-    [promptTemplatesQuery.data],
-  );
-  const effectiveGradePromptId = useMemo(
-    () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
-    [me?.prefs, gradeTemplates],
-  );
-  const effectiveExtractPromptId = useMemo(
-    () => resolveEffectiveDefaultPromptId('extract_paper', me?.prefs, extractTemplates),
-    [me?.prefs, extractTemplates],
-  );
-  const promptTemplatesLoadState: PromptLoadState = promptTemplatesQuery.isLoading
-    ? 'loading'
-    : promptTemplatesQuery.isError
-      ? 'error'
-      : 'ready';
-  const gradePromptOptions = useMemo(
-    () =>
-      buildPromptSelectOptions(
-        gradeTemplates,
-        'grade',
-        effectiveGradePromptId,
-        undefined,
-        effectiveGradePromptId,
-        promptTemplatesLoadState,
-      ),
-    [gradeTemplates, effectiveGradePromptId, promptTemplatesLoadState],
-  );
-  const extractPromptOptions = useMemo(
-    () =>
-      buildPromptSelectOptions(
-        extractTemplates,
-        'extract_paper',
-        effectiveExtractPromptId,
-        undefined,
-        effectiveExtractPromptId,
-        promptTemplatesLoadState,
-      ),
-    [extractTemplates, effectiveExtractPromptId, promptTemplatesLoadState],
-  );
+  const updatePrefsMutation = useMutation({
+    mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['me'], updated);
+      push('教学偏好已保存', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const changePasswordMutation = useMutation({
+    mutationFn: () => api.updatePassword({ oldPassword, newPassword: nextSelfPassword }),
+    onSuccess: () => {
+      setOldPassword('');
+      setNextSelfPassword('');
+      setConfirmSelfPassword('');
+      setPasswordFieldErrors({});
+      push('密码修改成功，其他设备的旧登录态已自动吊销', 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const handleSetDefaultPrompt = (scope: PromptScope, templateId: string) => {
+    updatePrefsMutation.mutate(
+      scope === 'grade'
+        ? { defaultGradePromptId: templateId }
+        : { defaultExtractPromptId: templateId },
+    );
+  };
 
   const currentHighRes = Boolean(me?.prefs.defaultHighRes);
   const currentSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
@@ -270,1088 +116,337 @@ export function SettingsPage() {
     return null;
   }, [currentHighRes, currentSolveBeforeGrade, currentRecheckSmart]);
 
-  const openCreateProvider = () => {
-    setEditingProvider(null);
-    setProviderModalOpen(true);
-  };
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8">
+        <header>
+          <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
+            教学偏好
+          </h1>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+            批改风格、评语口径与账号安全；AI 引擎由学校管理员统一接入与维护。
+          </p>
+        </header>
 
-  const openEditProvider = (p: Provider) => {
-    setEditingProvider(p);
-    setProviderModalOpen(true);
-  };
+        {/* 全校 AI 阅卷服务状态（只读） */}
+        <div
+          data-testid="ai-service-status"
+          className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--border-default)] py-3"
+        >
+          <p
+            className={cn(
+              'inline-flex items-center gap-2 text-xs leading-relaxed',
+              hasUsableEngine ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-muted)]',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                'h-1.5 w-1.5 shrink-0 rounded-full',
+                providersQuery.isLoading
+                  ? 'bg-[var(--border-strong)]'
+                  : hasUsableEngine
+                    ? 'bg-[var(--verdict-correct)]'
+                    : 'bg-[var(--verdict-review)]',
+              )}
+            />
+            {providersQuery.isLoading
+              ? '正在检测全校 AI 阅卷服务…'
+              : providersQuery.isError
+                ? '暂时无法获取 AI 阅卷服务状态，请稍后刷新'
+                : hasUsableEngine
+                  ? 'AI 阅卷服务已就绪 · 由学校管理员统一接入与维护'
+                  : '当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'}
+          </p>
+          {isAdmin && (
+            <Link
+              to="/admin/engines"
+              className="inline-flex items-center gap-1 rounded-[3px] text-xs font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline"
+            >
+              前往管理后台配置 AI 引擎
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          )}
+        </div>
 
-  const deleteProviderMutation = useMutation({
-    mutationFn: (id: string) => api.deleteProvider(id),
-    onSuccess: () => {
-      setDeletingProvider(null);
-      setDeleteProviderError(undefined);
-      void queryClient.invalidateQueries({ queryKey: ['providers'] });
-      push('AI 引擎已删除', 'info');
-    },
-    onError: (err) => setDeleteProviderError((err as Error).message),
-    onSettled: () => deleteProviderLock.release(),
-  });
-
-  const testProviderMutation = useMutation({
-    mutationFn: async (id: string) => {
-      setTestingIds((prev) => {
-        const next = new Set(prev);
-        next.add(id);
-        return next;
-      });
-      const started = performance.now();
-      const res = await api.testProvider(id);
-      return { id, res, durationMs: Math.round(performance.now() - started) };
-    },
-    onSuccess: ({ id, durationMs }) => {
-      setTestResults((prev) => ({
-        ...prev,
-        [id]: { ok: true, durationMs, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
-      }));
-      push(`连通性测试通过（${durationMs} ms），模型可正常响应`, 'success');
-    },
-    onError: (err, id) => {
-      setTestResults((prev) => ({
-        ...prev,
-        [id]: { ok: false, durationMs: 0, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
-      }));
-      push(`连通测试失败：${(err as Error).message}`, 'error');
-    },
-    onSettled: (_data, _err, id) => {
-      setTestingIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    },
-  });
-
-  const updatePrefsMutation = useMutation({
-    mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(['me'], updated);
-      push('个人模型与阅卷偏好已保存', 'success');
-    },
-    onError: (err) => push((err as Error).message, 'error'),
-  });
-
-  const handleSetDefaultPrompt = (scope: PromptScope, templateId: string) => {
-    updatePrefsMutation.mutate(
-      scope === 'grade'
-        ? { defaultGradePromptId: templateId }
-        : { defaultExtractPromptId: templateId },
-    );
-  };
-
-  const changePasswordMutation = useMutation({
-    mutationFn: () => api.updatePassword({ oldPassword, newPassword: nextSelfPassword }),
-    onSuccess: () => {
-      setOldPassword('');
-      setNextSelfPassword('');
-      setConfirmSelfPassword('');
-      setPasswordFieldErrors({});
-      push('密码修改成功，其他设备的旧登录态已自动吊销', 'success');
-    },
-    onError: (err) => push((err as Error).message, 'error'),
-  });
-
-  const providers = providersQuery.data ?? [];
-  const hasSchoolSharedEngine = providers.some((p) => p.shared && me && p.ownerId !== me.id);
-  const isSingleProvider = providers.length === 1;
-
-  const renderProviderBadges = (p: Provider, isDefault: boolean, isMine: boolean) => (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {isDefault && <Badge tone="correct">默认</Badge>}
-      {p.thinking && p.thinking !== 'off' && (
-        <Badge tone="review">推理: {p.thinking}</Badge>
-      )}
-      {p.shared && <Badge tone="info">全员共享</Badge>}
-      {!isMine && !p.shared && <Badge tone="neutral">他人私有（仅管理）</Badge>}
-      {p.hasApiKey && (
-        <Badge tone="neutral">
-          <CheckCircle2 className="h-3 w-3 text-[var(--verdict-correct)]" />
-          密钥已加密
-        </Badge>
-      )}
-    </div>
-  );
-
-  const renderSingleProviderCard = (p: Provider) => {
-    const isDefault = me?.prefs.providerId === p.id;
-    const isMine = !me || p.ownerId === me.id;
-    const canManage = isMine || me?.role === 'admin';
-    const result = testResults[p.id];
-
-    return (
-      <Card
-        key={p.id}
-        data-testid="provider-hero-card"
-        className="overflow-hidden border-[var(--border-strong)]/80"
-      >
-        <div className="flex flex-col gap-5 p-6 md:flex-row md:items-start md:justify-between">
-          <div className="min-w-0 flex-1 space-y-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h3 className="font-display text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
-                  {p.name}
-                </h3>
-                {renderProviderBadges(p, isDefault, isMine)}
-              </div>
-              <p className="font-mono-data text-xs text-[var(--ink-secondary)]">
-                {p.model}
-                <span className="mx-1.5 text-[var(--border-strong)]">·</span>
-                {API_PROTOCOL_LABELS[p.api]}
+        {/* 默认批改风格与严谨度 */}
+        <section className="mt-8 space-y-4" aria-labelledby={`${presetGroupId}-heading`}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2
+                id={`${presetGroupId}-heading`}
+                className="font-display text-base font-semibold text-[var(--ink-primary)]"
+              >
+                默认批改风格与严谨度
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                按日常作业或正式考试一键切换，下方精细项会同步更新。
               </p>
             </div>
-
-            <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3 sm:grid-cols-3">
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-[11px] text-[var(--ink-muted)]">服务地址</p>
-                <p
-                  className="truncate font-mono-data text-xs text-[var(--ink-primary)]"
-                  title={p.baseUrl}
-                >
-                  {p.baseUrl}
-                </p>
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-[11px] text-[var(--ink-muted)]">单价（$/1M Token）</p>
-                <p className="font-mono-data text-xs text-[var(--ink-primary)]">
-                  输入 ${p.inputCost} / 输出 ${p.outputCost}
-                </p>
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <p className="text-[11px] text-[var(--ink-muted)]">向量模型</p>
-                <p className="truncate font-mono-data text-xs text-[var(--ink-secondary)]">
-                  {p.embeddingModel || '未单独指定（使用内置检索）'}
-                </p>
-              </div>
-            </div>
-
-            {result && (
-              <div
-                className={cn(
-                  'inline-flex items-center gap-2 rounded-md border px-3 py-1.5 font-mono-data text-xs',
-                  result.ok
-                    ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                    : 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]',
-                )}
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
-                最近测试（{result.at}）：
-                {result.ok ? `连通正常 · ${result.durationMs} ms` : '连通失败'}
-              </div>
-            )}
+            {activeGradingPresetId === null && <Badge tone="neutral">当前为自定义组合</Badge>}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-default)] pt-4 md:w-44 md:flex-col md:items-stretch md:border-l md:border-t-0 md:pl-5 md:pt-0">
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={testingIds.has(p.id)}
-              disabled={testingIds.has(p.id)}
-              onClick={() => testProviderMutation.mutate(p.id)}
-              className="whitespace-nowrap md:w-full"
-            >
-              <PlugZap className="h-3.5 w-3.5 shrink-0" />
-              连通测试
-            </Button>
-            {!isDefault && (isMine || p.shared) && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={updatePrefsMutation.isPending}
-                onClick={() => updatePrefsMutation.mutate({ providerId: p.id })}
-                className="whitespace-nowrap md:w-full"
-              >
-                设为默认
-              </Button>
-            )}
-            {canManage && (
-              <div className="flex items-center gap-1.5 md:grid md:grid-cols-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => openEditProvider(p)}
-                  className="whitespace-nowrap px-2 md:w-full"
-                >
-                  <Edit3 className="h-3.5 w-3.5 shrink-0" />
-                  编辑
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="whitespace-nowrap px-2 text-[var(--verdict-wrong)] md:w-full"
-                  onClick={() => setDeletingProvider(p)}
-                >
-                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                  删除
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
-      </Card>
-    );
-  };
-
-  const renderMultiProviderCard = (p: Provider) => {
-    const isDefault = me?.prefs.providerId === p.id;
-    const isMine = !me || p.ownerId === me.id;
-    const canManage = isMine || me?.role === 'admin';
-    const result = testResults[p.id];
-
-    return (
-      <Card
-        key={p.id}
-        className={cn(
-          'flex flex-col justify-between gap-4 p-5',
-          isDefault && 'border-[var(--border-strong)]',
-        )}
-      >
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <h3 className="font-display text-[15px] font-semibold text-[var(--ink-primary)]">
-                {p.name}
-              </h3>
-              {renderProviderBadges(p, isDefault, isMine)}
-            </div>
-            <p className="font-mono-data text-xs text-[var(--ink-secondary)]">
-              {p.model} · {p.api}
-            </p>
-          </div>
-
-          <div className="space-y-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
-            <p className="truncate" title={p.baseUrl}>
-              服务地址：{p.baseUrl}
-            </p>
-            <p>
-              单价（$/1M Token）：输入 ${p.inputCost} / 输出 ${p.outputCost}
-            </p>
-            {p.embeddingModel && <p className="truncate">向量模型：{p.embeddingModel}</p>}
-          </div>
-
-          {result && (
-            <p
-              className={cn(
-                'font-mono-data text-[11px]',
-                result.ok ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]',
-              )}
-            >
-              最近测试（{result.at}）：
-              {result.ok ? `连通正常 · ${result.durationMs} ms` : '连通失败'}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-3">
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={testingIds.has(p.id)}
-              disabled={testingIds.has(p.id)}
-              onClick={() => testProviderMutation.mutate(p.id)}
-            >
-              <PlugZap className="h-3.5 w-3.5" />
-              连通测试
-            </Button>
-            {!isDefault && (isMine || p.shared) && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={updatePrefsMutation.isPending}
-                onClick={() => updatePrefsMutation.mutate({ providerId: p.id })}
-              >
-                设为默认
-              </Button>
-            )}
-          </div>
-          {canManage && (
-            <div className="flex items-center gap-1">
-              <Button size="sm" variant="ghost" onClick={() => openEditProvider(p)}>
-                <Edit3 className="h-3.5 w-3.5" />
-                编辑
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-[var(--verdict-wrong)]"
-                onClick={() => setDeletingProvider(p)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                删除
-              </Button>
-            </div>
-          )}
-        </div>
-      </Card>
-    );
-  };
-
-  return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-4 lg:px-7">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">教学偏好</h1>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              面向日常教学的 AI 引擎选用、批改风格、口径模板与账号安全
-            </p>
-          </div>
-          {!isDesktopLayout && (
-            <SegmentedControl
-              aria-label="设置分区切换"
-              size="sm"
-              value={activeSection}
-              onValueChange={setActiveSection}
-              options={SETTINGS_SECTIONS.map((sec) => ({
-                value: sec.id,
-                label: sec.shortLabel,
-              }))}
-            />
-          )}
-        </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {isDesktopLayout && (
-          <aside
-            aria-label="设置分区导航"
-            className="flex w-52 shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-3 py-5"
-          >
-            <nav className="space-y-1">
-              {SETTINGS_SECTIONS.map((sec) => {
-                const Icon = sec.icon;
-                const active = activeSection === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => setActiveSection(sec.id)}
-                    className={cn(
-                      'relative z-10 flex w-full items-start gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 cursor-pointer',
-                      active
-                        ? 'text-[var(--ink-primary)]'
-                        : 'text-[var(--ink-secondary)] hover:bg-black/[0.035] hover:text-[var(--ink-primary)]',
-                    )}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId={`hb-settings-nav-${navGroupId}`}
-                        transition={TRANSITION_SNAPPY}
-                        className="absolute inset-0 -z-10 rounded-lg bg-[var(--bg-surface)] shadow-2xs ring-1 ring-[var(--border-default)] before:absolute before:inset-y-2 before:left-0 before:w-[2.5px] before:rounded-r before:bg-[var(--brand)]"
-                      />
-                    )}
-                    <Icon
-                      className={cn(
-                        'mt-0.5 h-4 w-4 shrink-0',
-                        active ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)]',
-                      )}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-[13px] font-medium leading-tight">{sec.label}</span>
-                        {sec.id === 'models' && providers.length > 0 && (
-                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[10px] text-[var(--ink-muted)] ring-1 ring-[var(--border-default)]/80">
-                            {providers.length}
-                          </span>
-                        )}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-[var(--ink-muted)]">
-                        {sec.subtitle}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-        )}
-
-        <div className="min-w-0 flex-1 overflow-y-auto px-6 py-6 lg:px-8">
-          <div className="mx-auto w-full max-w-4xl">
-            <motion.div
-              key={activeSection}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={TRANSITION_SNAPPY}
-              className="space-y-6"
-            >
-              {/* 分区 A：AI 引擎 */}
-              {activeSection === 'models' && (
-                <>
-                  {hasSchoolSharedEngine && (
-                    <div
-                      data-slot="school-shared-engine-banner"
-                      className="flex items-start gap-3 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-3 text-xs text-[var(--brand-ink)]"
-                    >
-                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-semibold text-[var(--brand-ink)]">
-                          已启用全校共享 AI 引擎 · 老师开箱即用
-                        </p>
-                        <p className="leading-relaxed text-[var(--brand-ink)]/85">
-                          管理员已为全校配置好可用的批改模型，您无需申请或填写密钥即可直接阅卷与提取试卷；也可以在下方按教学场景切换默认模型或按需接入个人引擎。
-                        </p>
-                      </div>
-                    </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {GRADING_PRESETS.map((preset) => {
+              const Icon = preset.icon;
+              const selected = activeGradingPresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={updatePrefsMutation.isPending}
+                  onClick={() => updatePrefsMutation.mutate(preset.patch)}
+                  className={cn(
+                    'flex flex-col justify-between gap-3 rounded-[6px] border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:opacity-60 cursor-pointer',
+                    selected
+                      ? 'border-[var(--brand)] bg-[var(--brand-tint)]/55 ring-1 ring-[var(--brand)]/15'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/70',
                   )}
-
-                  <section className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-                          AI 引擎
-                        </h2>
-                        <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                          配置主流大模型服务地址与密钥（API 密钥加密保存，不会明文回传）
-                        </p>
-                      </div>
-                      <Button variant="primary" onClick={openCreateProvider}>
-                        <Plus className="h-4 w-4" />
-                        接入 AI 引擎
-                      </Button>
-                    </div>
-
-                    {providersQuery.isLoading ? (
-                      <Card className="flex items-center justify-center py-14 text-xs text-[var(--ink-muted)]">
-                        <Spinner className="mr-2" />
-                        正在加载 AI 引擎配置…
-                      </Card>
-                    ) : providersQuery.isError ? (
-                      <EmptyState
-                        icon={<Cpu className="h-6 w-6 text-[var(--verdict-wrong)]" />}
-                        title="加载 AI 引擎失败"
-                        description={(providersQuery.error as Error).message}
-                        action={
-                          <Button variant="secondary" onClick={() => void providersQuery.refetch()}>
-                            重试
-                          </Button>
-                        }
-                      />
-                    ) : providers.length === 0 ? (
-                      <EmptyState
-                        icon={<Cpu className="h-6 w-6" />}
-                        title="尚未配置 AI 引擎"
-                        description="接入任意支持视觉理解的大模型引擎即可开始整卷阅卷与试卷提取，内置主流服务商快捷预设。"
-                        action={
-                          <Button variant="primary" onClick={openCreateProvider}>
-                            <Plus className="h-4 w-4" />
-                            接入首个 AI 引擎
-                          </Button>
-                        }
-                      />
-                    ) : isSingleProvider ? (
-                      renderSingleProviderCard(providers[0])
-                    ) : (
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                        {providers.map((p) => renderMultiProviderCard(p))}
-                      </div>
-                    )}
-                  </section>
-
-                  {/* 按场景分配模型（单引擎时默认收起为清爽摘要，多引擎或已显式分流时自动展开） */}
-                  <section>
-                    {!routingExpanded ? (
-                      <Card className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                        <div className="flex min-w-0 flex-1 items-start gap-3">
-                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                            <GitBranch className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                              按场景分配模型
-                            </h2>
-                            <p className="mt-0.5 text-xs leading-relaxed text-[var(--ink-muted)]">
-                              当前默认引擎将自动用于整卷阅卷、试卷提取与辅助工具；接入多个引擎后，可按场景分别指定更快或更强的模型
-                            </p>
-                          </div>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          aria-expanded={false}
-                          onClick={() => setRoutingManuallyToggled(true)}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'flex h-7 w-7 items-center justify-center rounded-[4px] border',
+                            selected
+                              ? 'border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
+                          )}
                         >
-                          查看分流项
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </Card>
-                    ) : (
-                      <Card className="p-5 space-y-4">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
-                              <GitBranch className="h-4 w-4 text-[var(--ink-secondary)]" />
-                              按场景分配模型
-                            </h2>
-                            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                              可为整卷批改选用更强模型，为试卷提取或日常辅助选用更快更省的模型；留空自动沿用默认批改模型
-                            </p>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-expanded={true}
-                            onClick={() => setRoutingManuallyToggled(false)}
-                          >
-                            收起
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                          <Field
-                            label="整卷阅卷默认模型"
-                            hint="负责整卷与单题批改，建议选用识图与推导最稳的模型"
-                          >
-                            <Select
-                              aria-label="整卷阅卷默认模型"
-                              value={me?.prefs.providerId ?? ''}
-                              onChange={(e) => updatePrefsMutation.mutate({ providerId: e.target.value || null })}
-                              disabled={updatePrefsMutation.isPending}
-                            >
-                              <option value="">未指定默认引擎</option>
-                              {usableProviders.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}（{p.model}）
-                                </option>
-                              ))}
-                            </Select>
-                          </Field>
-
-                          <Field
-                            label="试卷提取默认模型"
-                            hint="负责将原卷照片还原为电子题干、公式与配图，留空沿用阅卷默认模型"
-                          >
-                            <Select
-                              aria-label="试卷提取默认模型"
-                              value={me?.prefs.paperProviderId ?? ''}
-                              onChange={(e) =>
-                                updatePrefsMutation.mutate({ paperProviderId: e.target.value || null })
-                              }
-                              disabled={updatePrefsMutation.isPending}
-                            >
-                              <option value="">沿用阅卷默认模型</option>
-                              {usableProviders.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}（{p.model}）
-                                </option>
-                              ))}
-                            </Select>
-                          </Field>
-
-                          <Field
-                            label="复核挑刺模型"
-                            hint="高分题与存疑题自动复核时调用，可选用另一家模型交叉把关"
-                          >
-                            <Select
-                              aria-label="复核挑刺模型"
-                              value={me?.prefs.recheckProviderId ?? ''}
-                              onChange={(e) =>
-                                updatePrefsMutation.mutate({ recheckProviderId: e.target.value || null })
-                              }
-                              disabled={updatePrefsMutation.isPending}
-                            >
-                              <option value="">沿用主阅卷模型（反向核验视角）</option>
-                              {usableProviders.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}（{p.model}）
-                                </option>
-                              ))}
-                            </Select>
-                          </Field>
-
-                          <Field
-                            label="辅助工具模型"
-                            hint="用于排页序、考情讲评与变式题生成，可选用响应更快的模型"
-                          >
-                            <Select
-                              aria-label="辅助工具模型"
-                              value={me?.prefs.helperProviderId ?? ''}
-                              onChange={(e) =>
-                                updatePrefsMutation.mutate({ helperProviderId: e.target.value || null })
-                              }
-                              disabled={updatePrefsMutation.isPending}
-                            >
-                              <option value="">沿用阅卷默认模型</option>
-                              {usableProviders.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}（{p.model}）
-                                </option>
-                              ))}
-                            </Select>
-                          </Field>
-                        </div>
-                      </Card>
-                    )}
-                  </section>
-                </>
-              )}
-
-              {/* 分区 B：批改与提取偏好 */}
-              {activeSection === 'grading' && (
-                <>
-                  {/* 1. 场景化批改策略预设三选一卡片 */}
-                  <Card className="p-5 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-                          批改策略预设
-                        </h2>
-                        <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                          按日常作业或正式考试一键切换推荐配置，下方三项精细开关将同步更新
-                        </p>
-                      </div>
-                      {activeGradingPresetId === null && (
-                        <Badge tone="neutral">当前为自定义组合</Badge>
+                          <Icon className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                          {preset.title}
+                        </span>
+                      </span>
+                      {selected ? (
+                        <span
+                          aria-label="已选中"
+                          className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--brand)] text-white"
+                        >
+                          <Check className="h-3 w-3 stroke-[2.8]" />
+                        </span>
+                      ) : (
+                        <span className="rounded-[3px] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                          {preset.tag}
+                        </span>
                       )}
                     </div>
-
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      {GRADING_PRESETS.map((preset) => {
-                        const Icon = preset.icon;
-                        const selected = activeGradingPresetId === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            aria-pressed={selected}
-                            disabled={updatePrefsMutation.isPending}
-                            onClick={() => updatePrefsMutation.mutate(preset.patch)}
-                            className={cn(
-                              'flex flex-col justify-between gap-3 rounded-[6px] border p-4 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 disabled:opacity-60 cursor-pointer',
-                              selected
-                                ? 'border-[var(--ink-primary)] bg-[var(--bg-subtle)] ring-1 ring-[var(--ink-primary)]/15'
-                                : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]/55',
-                            )}
-                          >
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-2">
-                                  <span
-                                    className={cn(
-                                      'flex h-7 w-7 items-center justify-center rounded-md border',
-                                      selected
-                                        ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand)]'
-                                        : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
-                                    )}
-                                  >
-                                    <Icon className="h-3.5 w-3.5" />
-                                  </span>
-                                  <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                                    {preset.title}
-                                  </span>
-                                </span>
-                                {selected ? (
-                                  <span
-                                    aria-label="已选中"
-                                    className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--brand)] text-white"
-                                  >
-                                    <Check className="h-3 w-3 stroke-[2.8]" />
-                                  </span>
-                                ) : (
-                                  <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                                    {preset.tag}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-                                {preset.description}
-                              </p>
-                            </div>
-                            <p className="border-t border-[var(--border-default)] pt-2.5 text-[11px] text-[var(--ink-muted)]">
-                              {preset.summary}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </Card>
-
-                  {/* 2. 精细项调节 */}
-                  <Card className="p-5 space-y-4">
-                    <div>
-                      <h2 className="text-sm font-semibold text-[var(--ink-primary)]">精细项调节</h2>
-                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                        可单独开启或关闭以下任意一项，新建阅卷任务与快速整卷直批时自动作为默认勾选
-                      </p>
-                    </div>
-
-                    <div className="divide-y divide-[var(--border-default)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
-                      <label className="flex items-start justify-between gap-4 px-4 py-3.5 cursor-pointer select-none hover:bg-[var(--bg-subtle)]/50 transition-colors">
-                        <span className="space-y-0.5">
-                          <span
-                            id="prefs-high-res-label"
-                            className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                          >
-                            高清读图（2400px，适合复杂手写与几何图）
-                          </span>
-                          <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
-                            看清连笔手写、小字批注与几何辅助线，每次读取 4 页，批改耗时会略有增加
-                          </span>
-                        </span>
-                        <Switch
-                          aria-labelledby="prefs-high-res-label"
-                          checked={currentHighRes}
-                          disabled={updatePrefsMutation.isPending}
-                          onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
-                          className="mt-0.5"
-                        />
-                      </label>
-
-                      <label className="flex items-start justify-between gap-4 px-4 py-3.5 cursor-pointer select-none hover:bg-[var(--bg-subtle)]/50 transition-colors">
-                        <span className="space-y-0.5">
-                          <span
-                            id="prefs-solve-label"
-                            className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                          >
-                            无参考答案时先独立解题再统一评分
-                          </span>
-                          <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
-                            未上传参考答案时，先独立求解并生成统一采分点，避免不同答卷评分尺度前后漂移
-                          </span>
-                        </span>
-                        <Switch
-                          aria-labelledby="prefs-solve-label"
-                          checked={currentSolveBeforeGrade}
-                          disabled={updatePrefsMutation.isPending}
-                          onCheckedChange={(v) =>
-                            updatePrefsMutation.mutate({ defaultSolveBeforeGrade: Boolean(v) })
-                          }
-                          className="mt-0.5"
-                        />
-                      </label>
-
-                      <label className="flex items-start justify-between gap-4 px-4 py-3.5 cursor-pointer select-none hover:bg-[var(--bg-subtle)]/50 transition-colors">
-                        <span className="space-y-0.5">
-                          <span
-                            id="prefs-recheck-label"
-                            className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                          >
-                            自动复核高分解答题与存疑题
-                          </span>
-                          <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
-                            对 6 分及以上解答题与批改存疑题进行二次核查，减少漏判与误判，会额外增加一次模型调用
-                          </span>
-                        </span>
-                        <Switch
-                          aria-labelledby="prefs-recheck-label"
-                          checked={currentRecheckSmart}
-                          disabled={updatePrefsMutation.isPending}
-                          onCheckedChange={(v) =>
-                            updatePrefsMutation.mutate({ defaultRecheckMode: v ? 'smart' : 'off' })
-                          }
-                          className="mt-0.5"
-                        />
-                      </label>
-                    </div>
-                  </Card>
-
-                  {/* 3. 默认口径模板 */}
-                  <Card className="p-5 space-y-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <h2 className="text-sm font-semibold text-[var(--ink-primary)]">默认口径模板</h2>
-                        <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                          新建阅卷任务、快速整卷直批与提取新试卷时将自动预选以下默认模板
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setActiveSection('prompts')}
-                      >
-                        管理模板库
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <Field label="默认批改口径">
-                        <Select
-                          aria-label="默认批改口径"
-                          value={effectiveGradePromptId}
-                          options={gradePromptOptions}
-                          onValueChange={(val) =>
-                            updatePrefsMutation.mutate({ defaultGradePromptId: val || null })
-                          }
-                          disabled={updatePrefsMutation.isPending}
-                        />
-                      </Field>
-                      <Field label="默认试卷提取口径">
-                        <Select
-                          aria-label="默认试卷提取口径"
-                          value={effectiveExtractPromptId}
-                          options={extractPromptOptions}
-                          onValueChange={(val) =>
-                            updatePrefsMutation.mutate({ defaultExtractPromptId: val || null })
-                          }
-                          disabled={updatePrefsMutation.isPending}
-                        />
-                      </Field>
-                    </div>
-
-                    {promptTemplatesQuery.isError && (
-                      <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--verdict-wrong)]/30 bg-[var(--verdict-wrong-bg)] px-3 py-2 text-[11px] text-[var(--verdict-wrong)]">
-                        <span>自定义模板列表加载失败，已保留当前默认配置占位，请重试加载完整列表。</span>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => void promptTemplatesQuery.refetch()}
-                          className="h-6 px-2 text-[11px]"
-                        >
-                          重试
-                        </Button>
-                      </div>
-                    )}
-                  </Card>
-                </>
-              )}
-
-              {/* 分区 C：Prompt 模板库 */}
-              {activeSection === 'prompts' && (
-                <PromptTemplatesSection
-                  me={me}
-                  onSetDefault={handleSetDefaultPrompt}
-                  prefsPending={updatePrefsMutation.isPending}
-                />
-              )}
-
-              {/* 分区 D：检索与账号安全 */}
-              {activeSection === 'advanced' && (
-                <>
-                  {/* 卡片 1：题库与错题检索设置 */}
-                  <Card className="p-5 space-y-4">
-                    <div>
-                      <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[var(--ink-primary)]">
-                        <Search className="h-4 w-4 text-[var(--ink-secondary)]" />
-                        题库与错题检索设置
-                      </h2>
-                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                        控制错题查重与题库搜索的匹配方式，默认免配置即可获得准确结果
-                      </p>
-                    </div>
-
-                    <div
-                      data-slot="local-embedding-banner"
-                      className="flex items-start gap-2.5 rounded-lg border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--verdict-correct)]"
-                    >
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                      <span>
-                        未配置外部向量模型时，系统会自动静默使用内置本地语义模型（免费、免配置、零额外内存），直接支持搜题与查重；如需更高语义精度，可接入免费模力方舟 / 硅基流动 BGE-M3 或阿里云百炼向量模型。
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      <Field label="检索匹配方式">
-                        <Select
-                          aria-label="检索匹配方式"
-                          value={me?.prefs.embeddingMode ?? 'auto'}
-                          onChange={(e) =>
-                            updatePrefsMutation.mutate({
-                              embeddingMode: e.target.value as 'auto' | 'local' | 'provider' | 'rerank' | 'off',
-                            })
-                          }
-                          disabled={updatePrefsMutation.isPending}
-                        >
-                          {(
-                            Object.entries(EMBEDDING_MODE_LABELS) as Array<
-                              ['auto' | 'local' | 'provider' | 'rerank' | 'off', string]
-                            >
-                          ).map(([k, lbl]) => (
-                            <option key={k} value={k}>
-                              {lbl}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-
-                      <Field label="外接向量模型通道（可选）">
-                        <Select
-                          aria-label="外接向量模型通道"
-                          value={me?.prefs.embeddingProviderId ?? ''}
-                          onChange={(e) =>
-                            updatePrefsMutation.mutate({ embeddingProviderId: e.target.value || null })
-                          }
-                          disabled={updatePrefsMutation.isPending}
-                        >
-                          <option value="">不单独指定（自动使用内置语义检索）</option>
-                          {usableProviders
-                            .filter((p) => Boolean(p.embeddingModel))
-                            .map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} · {p.embeddingModel}
-                              </option>
-                            ))}
-                        </Select>
-                      </Field>
-                    </div>
-
-                    <p className="border-t border-[var(--border-default)] pt-3 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                      说明：默认免配置模式融合中文关键词模糊匹配与内置语义检索；如已在 AI 引擎中填写向量模型，也可在此指定独立外部向量通道。
+                    <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                      {preset.description}
                     </p>
-                  </Card>
-
-                  {/* 卡片 2：修改登录密码（账户安全） */}
-                  <Card className="p-5 space-y-4">
-                    <div>
-                      <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[var(--ink-primary)]">
-                        <KeyRound className="h-4 w-4 text-[var(--ink-secondary)]" />
-                        修改登录密码
-                      </h2>
-                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                        修改成功后当前浏览器保持登录，其他设备上的旧会话将立即失效（新密码至少 12 位）
-                      </p>
-                    </div>
-
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const nextErrors: Partial<
-                          Record<'oldPassword' | 'nextPassword' | 'confirmPassword', string>
-                        > = {};
-                        if (!oldPassword) {
-                          nextErrors.oldPassword = '请输入当前原密码';
-                        }
-                        if (nextSelfPassword.length < 12) {
-                          nextErrors.nextPassword = '新密码长度至少需要 12 位';
-                        }
-                        if (nextSelfPassword !== confirmSelfPassword) {
-                          nextErrors.confirmPassword = '两次输入的新密码不一致';
-                        }
-                        setPasswordFieldErrors(nextErrors);
-                        if (nextErrors.oldPassword) {
-                          push(nextErrors.oldPassword, 'error');
-                          return;
-                        }
-                        if (nextErrors.nextPassword) {
-                          push(nextErrors.nextPassword, 'error');
-                          return;
-                        }
-                        if (nextErrors.confirmPassword) {
-                          push(nextErrors.confirmPassword, 'error');
-                          return;
-                        }
-                        changePasswordMutation.mutate();
-                      }}
-                      className="space-y-4"
-                    >
-                      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                        <Field
-                          id="self-old-password"
-                          label="原密码"
-                          required
-                          error={passwordFieldErrors.oldPassword}
-                        >
-                          <Input
-                            type="password"
-                            autoComplete="current-password"
-                            value={oldPassword}
-                            onChange={(e) => {
-                              setOldPassword(e.target.value);
-                              if (passwordFieldErrors.oldPassword) {
-                                setPasswordFieldErrors((prev) => ({ ...prev, oldPassword: undefined }));
-                              }
-                            }}
-                            placeholder="当前登录密码"
-                          />
-                        </Field>
-                        <Field
-                          id="self-new-password"
-                          label="新密码（至少 12 位）"
-                          required
-                          error={passwordFieldErrors.nextPassword}
-                        >
-                          <Input
-                            type="password"
-                            autoComplete="new-password"
-                            value={nextSelfPassword}
-                            onChange={(e) => {
-                              setNextSelfPassword(e.target.value);
-                              if (passwordFieldErrors.nextPassword) {
-                                setPasswordFieldErrors((prev) => ({ ...prev, nextPassword: undefined }));
-                              }
-                            }}
-                            placeholder="至少 12 位"
-                          />
-                        </Field>
-                        <Field
-                          id="self-confirm-password"
-                          label="确认新密码"
-                          required
-                          error={
-                            passwordFieldErrors.confirmPassword ??
-                            (confirmSelfPassword && nextSelfPassword !== confirmSelfPassword
-                              ? '两次输入的新密码不一致'
-                              : undefined)
-                          }
-                        >
-                          <Input
-                            type="password"
-                            autoComplete="new-password"
-                            value={confirmSelfPassword}
-                            onChange={(e) => {
-                              setConfirmSelfPassword(e.target.value);
-                              if (passwordFieldErrors.confirmPassword) {
-                                setPasswordFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-                              }
-                            }}
-                            placeholder="再次输入新密码"
-                          />
-                        </Field>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] pt-3">
-                        <p className="text-[11px] text-[var(--ink-muted)]">
-                          建议使用字母、数字与符号组合，长度不少于 12 位
-                        </p>
-                        <Button type="submit" variant="primary" loading={changePasswordMutation.isPending}>
-                          <KeyRound className="h-3.5 w-3.5" />
-                          更新我的密码
-                        </Button>
-                      </div>
-                    </form>
-                  </Card>
-                </>
-              )}
-            </motion.div>
+                  </div>
+                  <p className="border-t border-[var(--border-default)] pt-2.5 text-[11px] text-[var(--ink-muted)]">
+                    {preset.summary}
+                  </p>
+                </button>
+              );
+            })}
           </div>
-        </div>
+
+          <div className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
+            <label className="flex cursor-pointer select-none items-start justify-between gap-4 py-3.5">
+              <span className="space-y-0.5">
+                <span
+                  id="prefs-high-res-label"
+                  className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                >
+                  高清原卷识别
+                </span>
+                <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
+                  看清连笔手写、小字批注与几何辅助线，批改耗时会略有增加。
+                </span>
+              </span>
+              <Switch
+                aria-labelledby="prefs-high-res-label"
+                checked={currentHighRes}
+                disabled={updatePrefsMutation.isPending}
+                onCheckedChange={(v) => updatePrefsMutation.mutate({ defaultHighRes: Boolean(v) })}
+                className="mt-0.5"
+              />
+            </label>
+
+            <label className="flex cursor-pointer select-none items-start justify-between gap-4 py-3.5">
+              <span className="space-y-0.5">
+                <span
+                  id="prefs-solve-label"
+                  className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                >
+                  无参考答案时先独立解题定标准
+                </span>
+                <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
+                  先独立求解并生成统一采分点，避免不同答卷的评分尺度前后漂移。
+                </span>
+              </span>
+              <Switch
+                aria-labelledby="prefs-solve-label"
+                checked={currentSolveBeforeGrade}
+                disabled={updatePrefsMutation.isPending}
+                onCheckedChange={(v) =>
+                  updatePrefsMutation.mutate({ defaultSolveBeforeGrade: Boolean(v) })
+                }
+                className="mt-0.5"
+              />
+            </label>
+
+            <label className="flex cursor-pointer select-none items-start justify-between gap-4 py-3.5">
+              <span className="space-y-0.5">
+                <span
+                  id="prefs-recheck-label"
+                  className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                >
+                  高分题与存疑题二次独立复核
+                </span>
+                <span className="block text-xs leading-relaxed text-[var(--ink-muted)]">
+                  对高分解答题与批改存疑题再做一次独立核查，减少漏判与误判。
+                </span>
+              </span>
+              <Switch
+                aria-labelledby="prefs-recheck-label"
+                checked={currentRecheckSmart}
+                disabled={updatePrefsMutation.isPending}
+                onCheckedChange={(v) =>
+                  updatePrefsMutation.mutate({ defaultRecheckMode: v ? 'smart' : 'off' })
+                }
+                className="mt-0.5"
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* 评语与批改口径模板 */}
+        <section className="mt-10 border-t border-[var(--border-default)] pt-8">
+          <PromptTemplatesSection
+            me={me}
+            onSetDefault={handleSetDefaultPrompt}
+            prefsPending={updatePrefsMutation.isPending}
+          />
+        </section>
+
+        {/* 账号安全 */}
+        <section className="mt-10 border-t border-[var(--border-default)] pt-8">
+          <div className="flex items-start gap-2">
+            <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />
+            <div>
+              <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                账号安全
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                修改成功后当前浏览器保持登录，其他设备上的旧会话将立即失效（新密码至少 12 位）。
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const nextErrors: Partial<
+                Record<'oldPassword' | 'nextPassword' | 'confirmPassword', string>
+              > = {};
+              if (!oldPassword) {
+                nextErrors.oldPassword = '请输入当前原密码';
+              }
+              if (nextSelfPassword.length < 12) {
+                nextErrors.nextPassword = '新密码长度至少需要 12 位';
+              }
+              if (nextSelfPassword !== confirmSelfPassword) {
+                nextErrors.confirmPassword = '两次输入的新密码不一致';
+              }
+              setPasswordFieldErrors(nextErrors);
+              if (nextErrors.oldPassword) {
+                push(nextErrors.oldPassword, 'error');
+                return;
+              }
+              if (nextErrors.nextPassword) {
+                push(nextErrors.nextPassword, 'error');
+                return;
+              }
+              if (nextErrors.confirmPassword) {
+                push(nextErrors.confirmPassword, 'error');
+                return;
+              }
+              changePasswordMutation.mutate();
+            }}
+            className="mt-4 max-w-xl space-y-4"
+          >
+            <Field
+              id="self-old-password"
+              label="当前密码"
+              required
+              error={passwordFieldErrors.oldPassword}
+            >
+              <Input
+                type="password"
+                autoComplete="current-password"
+                value={oldPassword}
+                onChange={(e) => {
+                  setOldPassword(e.target.value);
+                  if (passwordFieldErrors.oldPassword) {
+                    setPasswordFieldErrors((prev) => ({ ...prev, oldPassword: undefined }));
+                  }
+                }}
+                placeholder="当前登录密码"
+              />
+            </Field>
+            <Field
+              id="self-new-password"
+              label="新密码（至少 12 位）"
+              required
+              error={passwordFieldErrors.nextPassword}
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={nextSelfPassword}
+                onChange={(e) => {
+                  setNextSelfPassword(e.target.value);
+                  if (passwordFieldErrors.nextPassword) {
+                    setPasswordFieldErrors((prev) => ({ ...prev, nextPassword: undefined }));
+                  }
+                }}
+                placeholder="至少 12 位"
+              />
+            </Field>
+            <Field
+              id="self-confirm-password"
+              label="确认新密码"
+              required
+              error={
+                passwordFieldErrors.confirmPassword ??
+                (confirmSelfPassword && nextSelfPassword !== confirmSelfPassword
+                  ? '两次输入的新密码不一致'
+                  : undefined)
+              }
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={confirmSelfPassword}
+                onChange={(e) => {
+                  setConfirmSelfPassword(e.target.value);
+                  if (passwordFieldErrors.confirmPassword) {
+                    setPasswordFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                  }
+                }}
+                placeholder="再次输入新密码"
+              />
+            </Field>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] pt-4">
+              <p className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                建议使用字母、数字与符号组合，长度不少于 12 位
+              </p>
+              <Button type="submit" variant="primary" loading={changePasswordMutation.isPending}>
+                <KeyRound className="h-3.5 w-3.5" />
+                更新我的密码
+              </Button>
+            </div>
+          </form>
+        </section>
       </div>
-
-      <EngineFormModal
-        open={providerModalOpen}
-        onOpenChange={setProviderModalOpen}
-        editingEngine={editingProvider}
-        isAdmin={me?.role === 'admin'}
-        defaultShared={false}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deletingProvider)}
-        onOpenChange={(v) => {
-          if (!v && (deleteProviderMutation.isPending || deleteProviderLock.locked)) return;
-          if (!v) {
-            setDeletingProvider(null);
-            setDeleteProviderError(undefined);
-          }
-        }}
-        title={`确认删除 AI 引擎「${deletingProvider?.name ?? ''}」？`}
-        description="删除后无法恢复；引用此引擎的任务需切换其他引擎。"
-        confirmLabel="确认删除"
-        loading={deleteProviderMutation.isPending || deleteProviderLock.locked}
-        error={deleteProviderError}
-        onConfirm={() => {
-          if (!deletingProvider) return;
-          setDeleteProviderError(undefined);
-          deleteProviderLock.trigger(() => deleteProviderMutation.mutate(deletingProvider.id));
-        }}
-      />
     </div>
   );
 }

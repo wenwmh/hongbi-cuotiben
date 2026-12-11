@@ -266,8 +266,8 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
   });
 
   it('SettingsPage：支持切换默认启用独立求解定锚（defaultSolveBeforeGrade）', async () => {
-    renderAt('/settings?section=grading');
-    const cb = await screen.findByRole('switch', { name: '无参考答案时先独立解题再统一评分' });
+    renderAt('/settings');
+    const cb = await screen.findByRole('switch', { name: '无参考答案时先独立解题定标准' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {

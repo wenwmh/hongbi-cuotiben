@@ -181,16 +181,15 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
     cleanup();
   });
 
-  it('分组预设下拉仅填协议/地址/默认名而不硬塞旧模型 ID，且教师不可见本机 Ollama 预设', async () => {
-    mockApi.me.mockResolvedValue(teacherUser);
-    renderAt('/settings');
+  it('管理员端分组预设下拉仅填协议/地址/默认名而不硬塞旧模型 ID，且可见本机 Ollama 预设', async () => {
+    renderAt('/admin/engines');
 
     fireEvent.click(await screen.findByRole('button', { name: /接入 AI 引擎/ }));
     const dialog = await screen.findByRole('dialog');
     const presetSelect = within(dialog).getByLabelText(/接入方式 \/ 服务商预设/) as HTMLSelectElement;
 
-    // 教师端看不到本机 Ollama 分组
-    expect(within(presetSelect).queryByRole('option', { name: '本机 Ollama' })).toBeNull();
+    // 管理员端可见本机 Ollama 分组
+    expect(within(presetSelect).getByRole('option', { name: '本机 Ollama' })).toBeInTheDocument();
     expect(within(presetSelect).getByRole('option', { name: '自定义中转站（OpenAI Chat）' })).toBeInTheDocument();
     expect(within(presetSelect).getByRole('option', { name: 'Anthropic Claude' })).toBeInTheDocument();
 
