@@ -30,7 +30,7 @@ import {
   WECHAT_DOWNLOAD_GUIDE,
 } from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
-import { formatDateTime, formatScore } from '@/lib/format';
+import { formatDateTime, formatQuestionHeading, formatScore } from '@/lib/format';
 import { reviewVerdictMeta } from '@/lib/mistakesApi';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
@@ -326,10 +326,12 @@ export function ClassesPage() {
           data-slot="class-switcher-bar"
           className="flex items-center justify-between gap-3 border-b border-[var(--border-default)]"
         >
-          <div
+          <div className="relative min-w-0 flex-1">
+          <motion.div
+            layoutScroll
             role="navigation"
             aria-label="班级切换"
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex min-w-0 items-center gap-1 overflow-x-auto pr-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:pr-0"
           >
             {classesQuery.isLoading ? (
               <div className="inline-flex items-center py-2.5 text-xs text-[var(--ink-muted)]">
@@ -393,6 +395,11 @@ export function ClassesPage() {
                 );
               })
             )}
+          </motion.div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[var(--bg-canvas)] to-transparent sm:hidden"
+          />
           </div>
 
           <Button
@@ -445,7 +452,9 @@ export function ClassesPage() {
                   <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
                     创建于 {formatDateTime(activeClass.createdAt)} · 共{' '}
                     <span className="font-mono-data font-semibold tabular-nums text-[var(--ink-primary)]">
-                      {studentsQuery.isSuccess ? students.length : '—'}
+                      {studentsQuery.isSuccess && !studentsQuery.isPlaceholderData
+                        ? students.length
+                        : (knownCounts[activeClass.id] ?? '—')}
                     </span>{' '}
                     名学生
                   </p>
@@ -556,7 +565,11 @@ export function ClassesPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
                 <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  学生花名册（{studentsQuery.isSuccess ? students.length : '…'}）
+                  学生花名册（
+                  {studentsQuery.isSuccess && !studentsQuery.isPlaceholderData
+                    ? students.length
+                    : (knownCounts[activeClass.id] ?? '…')}
+                  ）
                 </h3>
                 {students.length > 0 && (
                   <div className="relative w-full sm:w-56">
@@ -598,9 +611,10 @@ export function ClassesPage() {
                 </p>
               ) : (
                 <div
+                  aria-busy={studentsQuery.isPlaceholderData || undefined}
                   className={cn(
                     'overflow-x-auto transition-opacity duration-150',
-                    studentsQuery.isPlaceholderData && 'opacity-60',
+                    studentsQuery.isPlaceholderData && 'pointer-events-none opacity-60',
                   )}
                 >
                   <table className="w-full text-left">
@@ -816,7 +830,7 @@ export function ClassesPage() {
                       <span className="font-mono-data">{idx + 1}.</span>
                       <span>{item.title}</span>
                       <span className="font-normal text-xs text-[var(--ink-muted)]">
-                        （{item.batchTitle} · 第 {item.questionNo} 题）
+                        （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                       </span>
                     </div>
                     <div className="text-sm leading-relaxed">
@@ -914,9 +928,11 @@ export function ClassesPage() {
                           <div className="min-w-0 flex-1 space-y-1">
                             <p className="text-xs leading-snug text-[var(--ink-primary)]">
                               <span className="font-mono-data font-bold">
-                                {idx + 1}. 第 {item.questionNo} 题
+                                {idx + 1}. {formatQuestionHeading(item.questionNo)}
                               </span>
-                              {item.title && item.title !== `第 ${item.questionNo} 题` ? (
+                              {item.title &&
+                              item.title !== formatQuestionHeading(item.questionNo) &&
+                              item.title !== `第 ${item.questionNo} 题` ? (
                                 <span className="font-semibold"> · {item.title}</span>
                               ) : null}
                             </p>
@@ -1055,7 +1071,7 @@ export function ClassesPage() {
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{item.title}</span>
                     <span className="font-normal text-xs text-[#52525B]">
-                      （{item.batchTitle} · 第 {item.questionNo} 题）
+                      （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                     </span>
                   </div>
                   <div className="text-sm leading-relaxed">

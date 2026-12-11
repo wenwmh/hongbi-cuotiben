@@ -571,7 +571,7 @@ export function hasDistinguishableNaturalOrder(
   const explicitPages = parsed
     .map((p) => p.explicitPage)
     .filter((n): n is number => n !== null);
-  if (explicitPages.length >= 2 && new Set(explicitPages).size >= 2) {
+  if (explicitPages.length === files.length && new Set(explicitPages).size >= 2) {
     return true;
   }
 
@@ -595,7 +595,7 @@ export function hasDistinguishableNaturalOrder(
     }
   }
 
-  return smallSeqNumbers.length >= Math.min(files.length, 2) && new Set(smallSeqNumbers).size >= 2;
+  return smallSeqNumbers.length === files.length && new Set(smallSeqNumbers).size >= 2;
 }
 
 /** 立即返回按自然页序排列后的文件数组、映射下标及是否发生重排 */

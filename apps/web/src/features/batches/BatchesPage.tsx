@@ -1084,12 +1084,14 @@ export function BatchesPage() {
       if (statusFilter === 'done' && !isDone) return false;
 
       if (q) {
+        const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
         const clsName =
           (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? '';
         const pName = row.paperId ? (paperMap.get(row.paperId) ?? '') : '';
         const desc = row.assignment?.description ?? '';
         return (
           row.title.toLowerCase().includes(q) ||
+          displayTitle.toLowerCase().includes(q) ||
           clsName.toLowerCase().includes(q) ||
           pName.toLowerCase().includes(q) ||
           desc.toLowerCase().includes(q)
@@ -1514,7 +1516,7 @@ export function BatchesPage() {
                 拖入答卷即刻整卷直批，或发布班级在线作业统一收卷、裁定与发还
               </p>
             </div>
-            <Button variant="primary" onClick={() => openCreateModal()}>
+            <Button variant="primary" className="max-sm:min-h-[40px]" onClick={() => openCreateModal()}>
               <Plus className="h-4 w-4" />
               新建作业 / 阅卷
             </Button>
@@ -1527,6 +1529,7 @@ export function BatchesPage() {
                 aria-label="收卷方式筛选"
                 value={modeFilter}
                 onValueChange={setModeFilter}
+                className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
                 options={[
                   { value: 'all', label: '全部' },
                   { value: 'assignment', label: '在线作业' },
@@ -1541,7 +1544,7 @@ export function BatchesPage() {
                   size="sm"
                   value={filterClassId}
                   onValueChange={setFilterClassId}
-                  className="w-36"
+                  className="w-36 max-sm:min-h-[40px]"
                   options={classFilterOptions}
                 />
               )}
@@ -1551,7 +1554,7 @@ export function BatchesPage() {
                 size="sm"
                 value={statusFilter}
                 onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-                className="w-32"
+                className="w-32 max-sm:min-h-[40px]"
                 options={[
                   { value: 'all', label: '全部状态' },
                   { value: 'running', label: '批改中' },
@@ -1562,20 +1565,20 @@ export function BatchesPage() {
               />
             </div>
 
-            <div className="relative min-w-[220px] max-w-xs flex-1">
+            <div className="relative w-full sm:min-w-[220px] sm:max-w-xs sm:flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索作业、阅卷任务、班级或试卷…"
-                className="h-8 max-sm:h-9 pl-8 pr-8 sm:text-[13px] max-sm:text-[16px]"
+                className="h-8 max-sm:min-h-[40px] pl-8 pr-8 sm:text-[13px] max-sm:text-[16px]"
               />
               {search && (
                 <button
                   type="button"
                   aria-label="清空搜索"
                   onClick={() => setSearch('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:right-0 items-center justify-center rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1598,7 +1601,12 @@ export function BatchesPage() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {me?.role === 'admin' && (
-                  <Button size="sm" variant="brand" onClick={() => navigate('/admin/engines')}>
+                  <Button
+                    size="sm"
+                    variant="brand"
+                    className="max-sm:min-h-[40px]"
+                    onClick={() => navigate('/admin/engines')}
+                  >
                     前往管理后台接入 AI 引擎 →
                   </Button>
                 )}
@@ -1606,7 +1614,7 @@ export function BatchesPage() {
                   aria-label="暂时关闭引擎提示"
                   tooltip="暂时关闭"
                   onClick={dismissSetupBanner}
-                  className="text-[var(--verdict-review)] hover:bg-black/5"
+                  className="max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-review)] hover:bg-black/5"
                 >
                   <X className="h-3.5 w-3.5" />
                 </IconButton>
@@ -1658,7 +1666,7 @@ export function BatchesPage() {
                   variant: 'secondary',
                   size: 'sm',
                   className:
-                    'peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/40',
+                    'max-sm:min-h-[40px] peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/75',
                 })}
               >
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />

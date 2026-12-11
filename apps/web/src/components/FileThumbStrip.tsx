@@ -69,7 +69,7 @@ export function FileThumbStrip({
   const [canUndo, setCanUndo] = useState(false);
   const lastAutoNaturalSigRef = useRef<string | null>(null);
   const completedAutoAiSigRef = useRef<string | null>(null);
-  const inFlightAutoAiSigRef = useRef<string | null>(null);
+  const silentRunIdRef = useRef(0);
 
   const keyMapRef = useRef<WeakMap<File, string>>(new WeakMap());
   const keySeqRef = useRef(0);
@@ -159,12 +159,23 @@ export function FileThumbStrip({
     }
   };
 
-  // 默认静默自动排页：新文件集合进入时立即按自然文件名/页码排好序；若无明显序号且为 2..12 张图片，后台静默智能排页
+  // 默认静默自动排页：仅当可区分自然页序号时立即按文件名排序；无序号图片（2..12 张）跳过假排直接后台静默智能排页
   useEffect(() => {
-    if (!canReorder || files.length < 2) return;
+    if (!canReorder || files.length < 2) {
+      silentRunIdRef.current += 1;
+      setSilentSorting(false);
+      return;
+    }
     const capturedSig = fileSetSig;
 
-    if (lastAutoNaturalSigRef.current !== capturedSig) {
+    const sortableImages = files.filter((f) => {
+      const m = resolveAllowedMime(f);
+      return m && m !== 'application/pdf' && m !== 'image/heic';
+    });
+    const naturalCheckTarget = sortableImages.length >= 2 ? sortableImages : files;
+    const hasDistinguishableOrder = hasDistinguishableNaturalOrder(naturalCheckTarget);
+
+    if (hasDistinguishableOrder && lastAutoNaturalSigRef.current !== capturedSig) {
       lastAutoNaturalSigRef.current = capturedSig;
       const { ordered, order, changed } = sortFilesNaturally(files);
       if (changed) {
@@ -175,26 +186,22 @@ export function FileThumbStrip({
       }
     }
 
-    const sortableImages = files.filter((f) => {
-      const m = resolveAllowedMime(f);
-      return m && m !== 'application/pdf' && m !== 'image/heic';
-    });
     const shouldSilentAiSort =
       enableAiSort &&
       sortableImages.length >= 2 &&
       sortableImages.length <= 12 &&
-      !hasDistinguishableNaturalOrder(files) &&
-      completedAutoAiSigRef.current !== capturedSig &&
-      inFlightAutoAiSigRef.current !== capturedSig;
+      !hasDistinguishableOrder &&
+      completedAutoAiSigRef.current !== capturedSig;
 
-    if (!shouldSilentAiSort) return;
+    if (!shouldSilentAiSort) {
+      return;
+    }
 
-    let cancelled = false;
-    inFlightAutoAiSigRef.current = capturedSig;
+    const runId = ++silentRunIdRef.current;
     const snapshotFiles = [...files];
+    setSilentSorting(true);
 
     void (async () => {
-      setSilentSorting(true);
       try {
         const sortable: Array<{
           file: File;
@@ -202,11 +209,13 @@ export function FileThumbStrip({
         }> = [];
         for (const f of snapshotFiles) {
           const compressed = await compressImageForSort(f);
-          if (cancelled || fileSetSigRef.current !== capturedSig) return;
+          if (silentRunIdRef.current !== runId || fileSetSigRef.current !== capturedSig) return;
           if (compressed) sortable.push({ file: f, payload: compressed });
         }
         if (sortable.length < 2 || sortable.length > 12) {
-          completedAutoAiSigRef.current = capturedSig;
+          if (silentRunIdRef.current === runId && fileSetSigRef.current === capturedSig) {
+            completedAutoAiSigRef.current = capturedSig;
+          }
           return;
         }
         const res = await api.sortPages(
@@ -217,7 +226,7 @@ export function FileThumbStrip({
             data: item.payload.data,
           })),
         );
-        if (cancelled || fileSetSigRef.current !== capturedSig) return;
+        if (silentRunIdRef.current !== runId || fileSetSigRef.current !== capturedSig) return;
         completedAutoAiSigRef.current = capturedSig;
 
         const nextHints = new Map<File, PageHint>();
@@ -243,32 +252,27 @@ export function FileThumbStrip({
         const changedByAi =
           nextOrdered.length === live.length && nextOrdered.some((f, i) => f !== live[i]);
         if (changedByAi) {
-          if (!undoOrderRef.current) {
-            undoOrderRef.current = [...live];
-          }
+          undoOrderRef.current = [...live];
           setCanUndo(true);
           setSortNote('已自动理顺页序');
           commitOrderedFiles(nextOrdered);
         }
       } catch {
         // 后台静默排页失败时保持用户现有顺序，不弹出干扰性报错
-        if (!cancelled && fileSetSigRef.current === capturedSig) {
+        if (silentRunIdRef.current === runId && fileSetSigRef.current === capturedSig) {
           completedAutoAiSigRef.current = capturedSig;
         }
       } finally {
-        if (inFlightAutoAiSigRef.current === capturedSig) {
-          inFlightAutoAiSigRef.current = null;
-        }
-        if (!cancelled) {
+        if (silentRunIdRef.current === runId) {
           setSilentSorting(false);
         }
       }
     })();
 
     return () => {
-      cancelled = true;
-      if (inFlightAutoAiSigRef.current === capturedSig) {
-        inFlightAutoAiSigRef.current = null;
+      if (silentRunIdRef.current === runId) {
+        silentRunIdRef.current += 1;
+        setSilentSorting(false);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -276,6 +280,8 @@ export function FileThumbStrip({
 
   const applyAiSort = async () => {
     if (!canReorder || files.length < 2 || sortingAi) return;
+    silentRunIdRef.current += 1;
+    setSilentSorting(false);
     const snapshotFiles = [...files];
     setSortingAi(true);
     try {
@@ -345,6 +351,9 @@ export function FileThumbStrip({
   };
 
   const handleMove = (idx: number, delta: -1 | 1) => {
+    silentRunIdRef.current += 1;
+    completedAutoAiSigRef.current = fileSetSigRef.current;
+    setSilentSorting(false);
     const f = files[idx];
     if (f) {
       const k = fileKey(f);
@@ -398,7 +407,7 @@ export function FileThumbStrip({
                   aria-label="撤销排序"
                   onClick={undoSort}
                   disabled={sortingAi}
-                  className="h-6 px-2 text-[12px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
+                  className="h-6 max-sm:min-h-[40px] px-2 text-[12px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   撤销
@@ -412,7 +421,7 @@ export function FileThumbStrip({
                 loading={sortingAi}
                 disabled={silentSorting}
                 onClick={() => void applyAiSort()}
-                className="h-6 shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--brand)]"
+                className="h-6 max-sm:min-h-[40px] shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--brand)]"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {sortingAi ? '正在识别…' : 'AI 智能排页序'}
@@ -482,7 +491,7 @@ export function FileThumbStrip({
                         tooltip="拆出为单独答卷"
                         tone="dark"
                         onClick={() => onDetachPage(idx)}
-                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-info)]"
+                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/70 hover:bg-[var(--verdict-info)]"
                       >
                         <Scissors className="h-3 w-3" />
                       </IconButton>
@@ -493,7 +502,7 @@ export function FileThumbStrip({
                         tooltip="移除此页"
                         tone="dark"
                         onClick={() => onRemove(idx)}
-                        className="h-6 w-6 rounded-full bg-black/70 hover:bg-[var(--verdict-wrong)]"
+                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/70 hover:bg-[var(--verdict-wrong)]"
                       >
                         <X className="h-3 w-3" />
                       </IconButton>
@@ -520,7 +529,7 @@ export function FileThumbStrip({
                     tooltip="前移一页"
                     disabled={idx === 0 || sortingAi}
                     onClick={() => handleMove(idx, -1)}
-                    className="h-6 w-6"
+                    className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </IconButton>
@@ -535,7 +544,7 @@ export function FileThumbStrip({
                     tooltip="后移一页"
                     disabled={idx === files.length - 1 || sortingAi}
                     onClick={() => handleMove(idx, 1)}
-                    className="h-6 w-6"
+                    className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </IconButton>

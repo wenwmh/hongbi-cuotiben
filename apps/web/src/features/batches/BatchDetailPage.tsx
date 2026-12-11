@@ -1,7 +1,7 @@
 import { newRequestId } from '@/lib/requestId';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Upload,
@@ -58,11 +58,14 @@ import {
   ERROR_TAG_META,
   formatDateTime,
   formatPercent,
+  formatQuestionHeading,
   formatScore,
   getSubmissionStatusMeta,
   QUESTION_KIND_LABEL,
+  sanitizeGradingDisplayText,
   VERDICT_META,
 } from '@/lib/format';
+import { ContentSoftSwap } from '@/components/ui/motion';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
@@ -323,11 +326,13 @@ export function BatchDetailPage() {
     queryKey: ['batch', batchId],
     queryFn: () => api.getBatch(batchId!),
     enabled: Boolean(batchId),
+    placeholderData: keepPreviousData,
   });
   const statsQuery = useQuery({
     queryKey: ['batch', batchId, 'stats'],
     queryFn: () => api.getBatchStats(batchId!),
     enabled: Boolean(batchId),
+    placeholderData: keepPreviousData,
   });
   const assignmentsListQuery = useQuery({
     queryKey: ['assignments'],
@@ -1047,7 +1052,7 @@ export function BatchDetailPage() {
             '## 高频失分题与讲评切入点',
             ...s.weakQuestions.map(
               (q) =>
-                `- **第 ${q.questionNo} 题**${q.errorRate !== undefined ? `（失分率 ${Math.round(q.errorRate * 100)}%）` : ''}：${q.issue} → 建议：${q.advice}`,
+                `- **${formatQuestionHeading(q.questionNo)}**${q.errorRate !== undefined ? `（失分率 ${Math.round(q.errorRate * 100)}%）` : ''}：${q.issue} → 建议：${q.advice}`,
             ),
             '',
           ]
@@ -1352,10 +1357,10 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       if (res.queued === 0) {
-        push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
+        push(`${formatQuestionHeading(vars.questionNo)}其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {
         push(
-          `已用 ${res.exampleCount} 条教师判例对全班其余 ${res.queued} 份第 ${vars.questionNo} 题发起尺度校准`,
+          `已用 ${res.exampleCount} 条教师判例对全班其余 ${res.queued} 份${formatQuestionHeading(vars.questionNo)}发起尺度校准`,
           'success',
         );
       }
@@ -1507,7 +1512,7 @@ export function BatchDetailPage() {
         <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/batches"
-            className="rounded-[4px] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
             aria-label="返回作业与阅卷"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -1582,6 +1587,7 @@ export function BatchDetailPage() {
             <Button
               size="sm"
               variant="secondary"
+              className="max-sm:min-h-[40px]"
               disabled={retryFailedBatchMutation.isPending || retryFailedLock.locked}
               loading={retryFailedBatchMutation.isPending || retryFailedLock.locked}
               onClick={() => retryFailedLock.trigger(() => retryFailedBatchMutation.mutate())}
@@ -1593,6 +1599,7 @@ export function BatchDetailPage() {
           <Button
             size="sm"
             variant="secondary"
+            className="max-sm:min-h-[40px]"
             onClick={() => {
               strategyBatchIdRef.current = batch.id;
               setStrategyBatchId(batch.id);
@@ -1611,6 +1618,7 @@ export function BatchDetailPage() {
           <Button
             size="sm"
             variant="secondary"
+            className="max-sm:min-h-[40px]"
             onClick={() => {
               setLinkPaperId(batch.paperId ?? '');
               setLinkPaperFieldError(undefined);
@@ -1625,6 +1633,7 @@ export function BatchDetailPage() {
             <Button
               size="sm"
               variant="secondary"
+              className="max-sm:min-h-[40px]"
               onClick={() => setPromoteModalOpen(true)}
             >
               <FileCode2 className="h-3.5 w-3.5" />
@@ -1636,6 +1645,7 @@ export function BatchDetailPage() {
               <Button
                 size="sm"
                 variant="secondary"
+                className="max-sm:min-h-[40px]"
                 disabled={Boolean(exporting) || summary.done === 0}
                 loading={Boolean(exporting)}
               >
@@ -1714,6 +1724,7 @@ export function BatchDetailPage() {
             tooltip="删除整个阅卷任务"
             tone="danger"
             disabled={summary.running > 0}
+            className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
             onClick={() => setDeleteBatchOpen(true)}
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -1723,8 +1734,8 @@ export function BatchDetailPage() {
       </header>
 
       {/* 主体 */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-        <div className="mx-auto w-full max-w-[1120px] space-y-5">
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-5 sm:px-6">
         {(assignmentsListQuery.isError || assignmentDetailQuery.isError) && (
           <div
             data-slot="assignment-detail-error-banner"
@@ -1907,6 +1918,8 @@ export function BatchDetailPage() {
                   </Badge>
                 ) : batch.draftStandard?.status === 'failed' ? (
                   <Badge tone="wrong">定锚失败</Badge>
+                ) : !batch.classId && summary.done > 0 ? (
+                  <Badge tone="neutral">未启用定锚标准</Badge>
                 ) : (
                   <Badge tone="neutral">待首卷自动定锚</Badge>
                 )}
@@ -1915,6 +1928,7 @@ export function BatchDetailPage() {
                 <Button
                   size="sm"
                   variant="secondary"
+                  className="max-sm:min-h-[40px]"
                   disabled={
                     batch.draftStandard?.status === 'solving' ||
                     batch.submissions.length === 0 ||
@@ -1930,6 +1944,7 @@ export function BatchDetailPage() {
                 <Button
                   size="sm"
                   variant="secondary"
+                  className="max-sm:min-h-[40px]"
                   disabled={batch.draftStandard?.status === 'solving'}
                   onClick={openDraftEditor}
                 >
@@ -1942,6 +1957,7 @@ export function BatchDetailPage() {
                     <Button
                       size="sm"
                       variant="primary"
+                      className="max-sm:min-h-[40px]"
                       disabled={promoteDraftPaperMutation.isPending || promoteDraftLock.locked}
                       loading={promoteDraftPaperMutation.isPending || promoteDraftLock.locked}
                       onClick={() =>
@@ -1969,7 +1985,9 @@ export function BatchDetailPage() {
               <p className="text-[11px] text-[var(--ink-secondary)]">
                 {batch.draftStandard?.status === 'ready'
                   ? '全班后续答卷与单题重批均将复用这份共享答案与采分点；你可随时微调或一键固化进试卷库。'
-                  : '上传首份答卷时将自动忽略学生笔迹独立求解建立共享标准，避免不同学生答卷尺度漂移。'}
+                  : !batch.classId && summary.done > 0
+                    ? '本批已直接完成批改，未启用共享定锚标准；如需统一后续答卷口径，可点击「立即独立求解定锚」或手动编辑草稿标准。'
+                    : '上传首份答卷时将自动忽略学生笔迹独立求解建立共享标准，避免不同学生答卷尺度漂移。'}
               </p>
             )}
           </Card>
@@ -2021,6 +2039,7 @@ export function BatchDetailPage() {
               <Button
                 size="sm"
                 variant="brand"
+                className="max-sm:min-h-[40px]"
                 disabled={uploading}
                 onClick={() => singleFileInputRef.current?.click()}
               >
@@ -2030,13 +2049,19 @@ export function BatchDetailPage() {
               <Button
                 size="sm"
                 variant="secondary"
+                className="max-sm:min-h-[40px]"
                 disabled={uploading}
                 onClick={() => multiFileInputRef.current?.click()}
               >
                 批量上传多份独立答卷
               </Button>
               {assignmentDetail && !uploading && (
-                <Button size="sm" variant="ghost" onClick={() => setManualUploadExpanded(false)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="max-sm:min-h-[40px]"
+                  onClick={() => setManualUploadExpanded(false)}
+                >
                   收起
                 </Button>
               )}
@@ -2121,6 +2146,7 @@ export function BatchDetailPage() {
               size="sm"
               value={activeTab}
               onValueChange={setActiveTab}
+              className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
               options={[
                 {
                   value: 'submissions',
@@ -2151,6 +2177,7 @@ export function BatchDetailPage() {
           </div>
         </div>
 
+        <ContentSoftSwap swapKey={activeTab}>
         {activeTab === 'matrix' ? (
           <StudentQuestionMatrix
             batchId={batch.id}
@@ -2182,11 +2209,11 @@ export function BatchDetailPage() {
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
                         <tr>
-                          <th className="px-4 py-2.5">学生 / 答卷</th>
-                          <th className="px-4 py-2.5">文件 / 页数</th>
-                          <th className="px-4 py-2.5">批改状态</th>
-                          <th className="px-4 py-2.5">得分</th>
-                          <th className="px-4 py-2.5 text-right">操作</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">学生 / 答卷</th>
+                          <th className="hidden whitespace-nowrap px-3 py-2.5 sm:table-cell sm:px-4">文件 / 页数</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">批改状态</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">得分</th>
+                          <th className="whitespace-nowrap px-3 py-2.5 text-right sm:px-4">操作</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-default)]">
@@ -2195,18 +2222,21 @@ export function BatchDetailPage() {
                           const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
                           return (
                             <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
-                              <td className="px-4 py-3.5">
+                              <td className="min-w-[140px] px-3 py-3.5 sm:px-4">
                                 <p className="text-[15px] font-semibold text-[var(--ink-primary)]">{sub.label}</p>
                                 <p className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
                                   {sub.studentId
                                     ? `关联学生：${boundName ?? sub.studentId.slice(0, 8)}`
                                     : '未绑定学生账号'}
+                                  <span className="font-mono-data sm:hidden">
+                                    {' '}· {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
+                                  </span>
                                 </p>
                               </td>
-                              <td className="px-4 py-3.5 font-mono-data text-[12.5px] text-[var(--ink-secondary)]">
+                              <td className="hidden whitespace-nowrap px-3 py-3.5 font-mono-data text-[12.5px] text-[var(--ink-secondary)] sm:table-cell sm:px-4">
                                 {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
                               </td>
-                              <td className="px-4 py-3">
+                              <td className="whitespace-nowrap px-3 py-3 sm:px-4">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <Badge tone={meta.tone} pulse={meta.pulse}>
                                     {meta.label}
@@ -2233,7 +2263,7 @@ export function BatchDetailPage() {
                                   />
                                 )}
                               </td>
-                              <td className="px-4 py-3.5 font-mono-data text-[16px] font-bold tabular-nums text-[var(--ink-primary)]">
+                              <td className="whitespace-nowrap px-3 py-3.5 font-mono-data text-[16px] font-bold tabular-nums text-[var(--ink-primary)] sm:px-4">
                                 {sub.totalScore !== null ? (
                                   <>
                                     {formatScore(sub.totalScore)}
@@ -2248,12 +2278,13 @@ export function BatchDetailPage() {
                                   <span className="text-[var(--ink-muted)]">—</span>
                                 )}
                               </td>
-                              <td className="px-4 py-3">
+                              <td className="whitespace-nowrap px-3 py-3 sm:px-4">
                                 <div className="flex items-center justify-end gap-1.5">
                                   {(sub.status === 'queued' || sub.status === 'grading') && (
                                     <Button
                                       size="sm"
                                       variant="secondary"
+                                      className="max-sm:min-h-[40px]"
                                       onClick={() =>
                                         navigate(`/batches/${batch.id}/submissions/${sub.id}`)
                                       }
@@ -2266,6 +2297,7 @@ export function BatchDetailPage() {
                                       <Button
                                         size="sm"
                                         variant={sub.needsReviewCount > 0 ? 'brand' : 'secondary'}
+                                        className="max-sm:min-h-[40px]"
                                         onClick={() =>
                                           navigate(
                                             `/batches/${batch.id}/submissions/${sub.id}${
@@ -2280,6 +2312,7 @@ export function BatchDetailPage() {
                                         size="sm"
                                         variant="ghost"
                                         title="导出红笔批注 PDF"
+                                        className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
                                         onClick={() =>
                                           void api
                                             .downloadSubmissionPdf(sub.id, sub.label)
@@ -2294,6 +2327,7 @@ export function BatchDetailPage() {
                                     <Button
                                       size="sm"
                                       variant="secondary"
+                                      className="max-sm:min-h-[40px]"
                                       onClick={() =>
                                         navigate(`/batches/${batch.id}/submissions/${sub.id}`)
                                       }
@@ -2306,6 +2340,7 @@ export function BatchDetailPage() {
                                       size="sm"
                                       variant="ghost"
                                       title="整卷重新批改"
+                                      className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
                                       disabled={retrySubMutation.isPending || retrySubLock.locked}
                                       onClick={() =>
                                         retrySubLock.trigger(() => retrySubMutation.mutate(sub.id))
@@ -2320,7 +2355,7 @@ export function BatchDetailPage() {
                                       size="sm"
                                       variant="ghost"
                                       title="删除答卷"
-                                      className="text-[var(--verdict-wrong)]"
+                                      className="max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-wrong)]"
                                       onClick={() =>
                                         setDeleteSubTarget({ id: sub.id, label: sub.label })
                                       }
@@ -2394,7 +2429,7 @@ export function BatchDetailPage() {
                             >
                               <div className="flex items-center gap-2">
                                 <span className="font-mono-data font-semibold text-[var(--brand)]">
-                                  第 {w.questionNo} 题
+                                  {formatQuestionHeading(w.questionNo)}
                                 </span>
                                 {w.errorRate !== undefined && (
                                   <Badge tone="wrong">失分率 {formatPercent(w.errorRate)}</Badge>
@@ -2482,13 +2517,13 @@ export function BatchDetailPage() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
                     <tr>
-                      <th className="px-4 py-2.5">题号（点击展开全班对比）</th>
-                      <th className="px-4 py-2.5">关联题库</th>
-                      <th className="px-4 py-2.5">已批人数</th>
-                      <th className="px-4 py-2.5">平均得分</th>
-                      <th className="px-4 py-2.5">失分率</th>
-                      <th className="px-4 py-2.5">高频错因分布</th>
-                      <th className="px-4 py-2.5 text-right">课堂讲评与校准</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">题号（点击展开全班对比）</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">关联题库</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">已批人数</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">平均得分</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">失分率</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">高频错因分布</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 text-right sm:px-4">课堂讲评与校准</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
@@ -2496,6 +2531,7 @@ export function BatchDetailPage() {
                       .sort((a, b) => b.errorRate - a.errorRate)
                       .map((row) => {
                         const rowKey = row.paperQuestionId ?? row.questionNo;
+                        const rowHeading = formatQuestionHeading(row.questionNo);
                         const expanded = expandedStatKey === rowKey;
                         const sortedErrorTags = (
                           Object.entries(row.errorTagCounts ?? {}) as Array<[ErrorTag, number]>
@@ -2508,36 +2544,36 @@ export function BatchDetailPage() {
                         return (
                           <Fragment key={rowKey}>
                             <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
-                              <td className="px-4 py-2.5 font-mono-data font-semibold">
+                              <td className="whitespace-nowrap px-3 py-2.5 font-mono-data font-semibold sm:px-4">
                                 <button
                                   type="button"
                                   aria-expanded={expanded}
                                   onClick={() => setExpandedStatKey(expanded ? null : rowKey)}
-                                  className="inline-flex items-center gap-1.5 text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/35 rounded cursor-pointer"
+                                  className="inline-flex max-sm:min-h-[40px] items-center gap-1.5 text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/75 rounded cursor-pointer"
                                 >
                                   <ChevronRight
                                     className={`h-3.5 w-3.5 transition-transform duration-150 ${
                                       expanded ? 'rotate-90 text-[var(--brand)]' : 'text-[var(--ink-muted)]'
                                     }`}
                                   />
-                                  第 {row.questionNo} 题
+                                  {rowHeading}
                                 </button>
                               </td>
-                              <td className="px-4 py-2.5">
+                              <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
                                 {row.paperQuestionId ? (
                                   <Badge tone="info">已关联原题</Badge>
                                 ) : (
                                   <Badge tone="neutral">按题号聚合</Badge>
                                 )}
                               </td>
-                              <td className="px-4 py-2.5 font-mono-data">{row.count}</td>
-                              <td className="px-4 py-2.5 font-mono-data">
+                              <td className="whitespace-nowrap px-3 py-2.5 font-mono-data sm:px-4">{row.count}</td>
+                              <td className="whitespace-nowrap px-3 py-2.5 font-mono-data sm:px-4">
                                 {formatScore(row.averageScore)}
                                 {row.maxScore != null && (
                                   <span className="text-[var(--ink-muted)]"> / {formatScore(row.maxScore)}</span>
                                 )}
                               </td>
-                              <td className="px-4 py-2.5">
+                              <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
                                 <div className="flex items-center gap-2">
                                   <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                                     <div
@@ -2550,7 +2586,7 @@ export function BatchDetailPage() {
                                   </span>
                                 </div>
                               </td>
-                              <td className="px-4 py-2.5">
+                              <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
                                 {sortedErrorTags.length > 0 ? (
                                   <div className="flex flex-wrap items-center gap-1">
                                     {sortedErrorTags.map(([tag, cnt]) => {
@@ -2566,17 +2602,17 @@ export function BatchDetailPage() {
                                   <span className="text-[var(--ink-muted)]">—</span>
                                 )}
                               </td>
-                              <td className="px-4 py-2.5 text-right">
-                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right sm:px-4">
+                                <div className="inline-flex items-center justify-end gap-1.5">
                                   <Button
                                     size="sm"
                                     variant="secondary"
-                                    aria-label={`讲评第 ${row.questionNo} 题`}
+                                    aria-label={`讲评${rowHeading}`}
                                     onClick={() => {
                                       setLectureInitialKey(rowKey);
                                       setLectureOpen(true);
                                     }}
-                                    className="h-7 px-2 text-[11px]"
+                                    className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
                                   >
                                     <Presentation className="h-3 w-3 text-[var(--brand)]" />
                                     讲评此题
@@ -2585,9 +2621,9 @@ export function BatchDetailPage() {
                                     <Button
                                       size="sm"
                                       variant="secondary"
-                                      aria-label={`第 ${row.questionNo} 题尺度校准`}
+                                      aria-label={`${rowHeading}尺度校准`}
                                       onClick={() => openCalibrateModal(row)}
-                                      className="h-7 px-2 text-[11px]"
+                                      className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
                                     >
                                       <Scale className="h-3 w-3" />
                                       尺度校准（{Math.min(3, row.overriddenCount ?? 0)} 判例）
@@ -2603,7 +2639,7 @@ export function BatchDetailPage() {
                                 <td colSpan={7} className="px-5 py-2.5">
                                   <div className="space-y-1.5">
                                     <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
-                                      第 {row.questionNo} 题高频失分采分点
+                                      {rowHeading}高频失分采分点
                                     </p>
                                     <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
                                       {sortedStepStats.map((st, idx) => (
@@ -2666,7 +2702,9 @@ export function BatchDetailPage() {
                                             </div>
                                           )}
                                           {sp.comment && (
-                                            <p className="text-[11px] text-[var(--ink-muted)]">{sp.comment}</p>
+                                            <p className="text-[11px] text-[var(--ink-muted)]">
+                                              {sanitizeGradingDisplayText(sp.comment)}
+                                            </p>
                                           )}
                                         </div>
                                       );
@@ -2685,6 +2723,7 @@ export function BatchDetailPage() {
             </Card>
           </div>
         )}
+        </ContentSoftSwap>
         </div>
       </div>
 
@@ -3585,7 +3624,7 @@ export function BatchDetailPage() {
             setCalibrateFormError(undefined);
           }
         }}
-        title={`第 ${calibrateTarget?.questionNo ?? ''} 题 · 教师判例尺度校准`}
+        title={`${formatQuestionHeading(calibrateTarget?.questionNo)} · 教师判例尺度校准`}
         description="选择 1–3 份你已人工确认的判例作为松紧标尺，AI 将严格对齐你的扣分口径重新批改本批其余同题答卷。"
         footer={
           <DialogActionBar error={calibrateFormError}>

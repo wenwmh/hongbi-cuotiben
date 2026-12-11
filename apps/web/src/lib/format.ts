@@ -167,3 +167,68 @@ export function getErrorTagMeta(tag: string | null | undefined) {
   }
   return null;
 }
+
+const INVALID_QUESTION_NO_RE =
+  /(?:未显示|未知|无题号|未标号|未识别|不明|null|undefined|unknown|n\/a|none)/i;
+
+function extractCleanQuestionNo(questionNo: string | null | undefined): string | null {
+  const raw = (questionNo ?? '').trim();
+  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) {
+    return null;
+  }
+  const stripped = raw.replace(/^第\s*/, '').replace(/\s*题$/, '').trim();
+  if (!stripped || INVALID_QUESTION_NO_RE.test(stripped)) {
+    return null;
+  }
+  return stripped;
+}
+
+/** 题号显示保护：空值或非题号描述词统一优雅渲染为「未标号题」，彻底消灭「第 题号未显示 题」 */
+export function formatQuestionHeading(questionNo: string | null | undefined): string {
+  const clean = extractCleanQuestionNo(questionNo);
+  return clean ? `第 ${clean} 题` : '未标号题';
+}
+
+/** 矩阵紧凑列头专用题号：空值或无效题号显示「未标」 */
+export function formatQuestionShortBadge(questionNo: string | null | undefined): string {
+  return extractCleanQuestionNo(questionNo) ?? '未标';
+}
+
+/** 紧凑井号题号标签（如 #6），无效题号显示「未标号题」 */
+export function formatQuestionHashLabel(questionNo: string | null | undefined): string {
+  const clean = extractCleanQuestionNo(questionNo);
+  return clean ? `#${clean}` : '未标号题';
+}
+
+const MATH_OR_LATEX_TEXT_SEGMENT_RE =
+  /(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$|\\(?:text|mathrm)\{[^{}]*\})/g;
+
+function sanitizePlainGradingTextSegment(segment: string): string {
+  return segment
+    .replace(/\bmax_score\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '满分')
+    .replace(/\bstep_scores\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '步骤分')
+    .replace(/\bneeds_review\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '待复核')
+    .replace(
+      /(?<![\\a-zA-Z0-9_-])score(?![a-zA-Z0-9_-])(\s*)/gi,
+      (match, trailingWs: string, offset: number, whole: string) => {
+        const before = whole.slice(0, offset);
+        const after = whole.slice(offset + match.length);
+        const hasZhAfter = /^[\u4e00-\u9fa5]/.test(after);
+        const hasZhBefore = /[\u4e00-\u9fa5，、；：（(]\s*$/.test(before);
+        if (!hasZhAfter && !hasZhBefore) return match;
+        return hasZhAfter ? '得分' : `得分${trailingWs}`;
+      },
+    );
+}
+
+/**
+ * 显示层净化函数：将历史 AI 评语/摘录中泄漏的内部字段名自然转为中文，
+ * 同时跳过 $...$/$$...$$ 数学块、\text{...}/\mathrm{...}、z-score 与纯英文句子。
+ */
+export function sanitizeGradingDisplayText(raw: string): string {
+  if (!raw) return '';
+  const parts = raw.split(MATH_OR_LATEX_TEXT_SEGMENT_RE);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : sanitizePlainGradingTextSegment(part)))
+    .join('');
+}

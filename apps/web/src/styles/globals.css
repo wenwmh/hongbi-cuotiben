@@ -30,6 +30,14 @@
     outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
+
+  /* 统一提升焦点环对比度至 >= 3:1（满足 WCAG 2.2 非文本对比度要求） */
+  a:focus-visible,
+  button:focus-visible,
+  [role='button']:focus-visible,
+  [role='combobox']:focus-visible {
+    --tw-ring-color: color-mix(in srgb, var(--brand) 75%, transparent);
+  }
 }
 
 .tabular-nums {

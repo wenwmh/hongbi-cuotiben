@@ -105,7 +105,7 @@ export function AppShell() {
                   to={item.to}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'relative inline-flex h-[52px] shrink-0 items-center px-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/55 sm:px-3.5 sm:text-[13px]',
+                    'relative inline-flex h-[52px] shrink-0 items-center px-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/75 sm:px-3.5 sm:text-[13px]',
                     active
                       ? 'text-[var(--brand-ink)]'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -132,7 +132,7 @@ export function AppShell() {
               onClick={() => setCommandPaletteOpen(true)}
               title="快捷跳转 (Ctrl/⌘ + K)"
               aria-label="快捷跳转"
-              className="inline-flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer"
+              className="inline-flex h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden lg:inline">快捷跳转</span>
@@ -157,7 +157,7 @@ export function AppShell() {
                 onClick={() => navigate('/admin/overview')}
                 aria-label="管理后台"
                 title="返回管理后台"
-                className="inline-flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand)]/10 cursor-pointer"
+                className="inline-flex h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center items-center gap-1.5 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand)]/10 cursor-pointer"
               >
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
                 <span className="hidden sm:inline">管理后台</span>
@@ -170,7 +170,7 @@ export function AppShell() {
                   <button
                     type="button"
                     aria-label={`账号菜单 ${user.username}`}
-                    className="inline-flex h-8 max-w-[6.75rem] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] cursor-pointer sm:max-w-[9.5rem] sm:gap-1.5"
+                    className="inline-flex h-8 max-sm:min-h-[40px] max-w-[6.75rem] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] cursor-pointer sm:max-w-[9.5rem] sm:gap-1.5"
                   >
                     <span className="truncate">{user.username}</span>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -220,7 +220,7 @@ export function AppShell() {
               to={sub.to}
               aria-current={sub.active ? 'page' : undefined}
               className={cn(
-                'relative inline-flex min-h-7 items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors',
+                'relative inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors',
                 sub.active
                   ? 'text-[var(--brand-ink)]'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',

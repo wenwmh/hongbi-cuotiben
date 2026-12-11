@@ -1,29 +1,20 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ErrorTag, Submission } from '@hongbi/schema';
-import { ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
+import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
 import type { BatchQuestionStat } from '@/lib/api';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
-import { ERROR_TAG_META, formatPercent, formatScore } from '@/lib/format';
+import {
+  ERROR_TAG_META,
+  formatPercent,
+  formatQuestionHashLabel,
+  formatQuestionHeading,
+  formatQuestionShortBadge,
+  formatScore,
+} from '@/lib/format';
 import { MathText } from '@/components/MathText';
 import { Button, buttonVariants } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
-
-const INVALID_QUESTION_NO_RE =
-  /(?:未显示|未知|无题号|未标号|未识别|不明|null|undefined|unknown|n\/a|none)/i;
-
-function formatCompactQuestionLabel(questionNo: string): string {
-  const raw = (questionNo ?? '').trim();
-  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) return '未标号题';
-  const stripped = raw.replace(/^第\s*/, '').replace(/\s*题$/, '').trim();
-  return `第 ${stripped || raw} 题`;
-}
-
-function formatQuestionHashLabel(questionNo: string): string {
-  const raw = (questionNo ?? '').trim();
-  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) return '未标号题';
-  return `#${raw}`;
-}
 
 export function BatchTriageCallout({
   batchId,
@@ -330,7 +321,59 @@ export function BatchDiagnosticOverview({
       .slice(0, 4);
   }, [missedStats]);
 
+  const hasPendingReview = useMemo(() => {
+    if (doneSubs.some((s) => s.needsReviewCount > 0)) return true;
+    return stats.some((row) =>
+      (row.samples ?? []).some(
+        (sp) =>
+          sp.status === 'needs_review' ||
+          sp.status === 'regrading' ||
+          sp.verdict === 'review' ||
+          sp.score === null,
+      ),
+    );
+  }, [doneSubs, stats]);
+
   const isSmallSample = doneSubs.length > 0 && doneSubs.length < 3;
+  const singleSub = doneSubs.length === 1 ? doneSubs[0] : null;
+  const singleCorrectCount = useMemo(() => {
+    if (!singleSub || stats.length === 0) return null;
+    const enriched = stats as readonly EnrichedBatchQuestionStat[];
+    let confirmedCorrect = 0;
+    let pendingFromSamples = 0;
+    for (const row of enriched) {
+      const sp = row.samples?.find((s) => s.submissionId === singleSub.id);
+      if (sp) {
+        const isPending =
+          sp.status === 'needs_review' ||
+          sp.status === 'regrading' ||
+          sp.verdict === 'review' ||
+          sp.score === null;
+        if (isPending) {
+          pendingFromSamples += 1;
+          continue;
+        }
+        if (
+          sp.verdict === 'correct' ||
+          (sp.maxScore > 0 && sp.score !== null && sp.score >= sp.maxScore)
+        ) {
+          confirmedCorrect += 1;
+        }
+        continue;
+      }
+      const wrongCount = row.wrongCount ?? Math.round(row.errorRate * row.count);
+      if (
+        wrongCount === 0 &&
+        row.errorRate === 0 &&
+        row.averageScore !== null &&
+        (row.maxScore == null || row.maxScore > 0)
+      ) {
+        confirmedCorrect += 1;
+      }
+    }
+    const unmatchedPending = Math.max(0, singleSub.needsReviewCount - pendingFromSamples);
+    return Math.max(0, confirmedCorrect - unmatchedPending);
+  }, [singleSub, stats]);
 
   const publishControls = hasClassId && !isOnlineAssignment && (
     <div className="flex items-center gap-1.5">
@@ -357,10 +400,6 @@ export function BatchDiagnosticOverview({
 
   // 少样本自适应（done < 3，如随手直批 1–2 份卷）：绝不画假大空的半屏数轴点阵，直接端上聚焦的答卷速览面板
   if (isSmallSample) {
-    const singleSub = doneSubs.length === 1 ? doneSubs[0] : null;
-    const singleCorrectCount =
-      singleSub && stats.length > 0 ? Math.max(0, stats.length - missedStats.length) : null;
-
     return (
       <section
         data-slot="small-sample-focus-panel"
@@ -368,7 +407,11 @@ export function BatchDiagnosticOverview({
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/65 px-5 py-2.5">
           <h2 className="text-[13px] font-semibold tracking-wide text-[var(--ink-secondary)]">
-            {doneSubs.length === 1 ? '单卷批改速览' : `答卷批改速览（${doneSubs.length} 份）`}
+            {submissions.length > doneSubs.length
+              ? `已完成答卷速览（已完成 ${doneSubs.length} / ${submissions.length} 份）`
+              : doneSubs.length === 1
+                ? '单卷批改速览'
+                : `答卷批改速览（${doneSubs.length} 份）`}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
             {missedStats.length > 0 && (
@@ -498,10 +541,17 @@ export function BatchDiagnosticOverview({
             className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-5 py-2.5 text-[13px]"
           >
             {missedStats.length === 0 ? (
-              <span className="inline-flex items-center gap-1.5 text-[var(--verdict-correct)] font-medium">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {doneSubs.length === 1 ? '本卷全部题目均无失分' : '当前答卷全部题目均无失分'}
-              </span>
+              hasPendingReview ? (
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--verdict-review)]">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  已判题目暂无失分，待裁定题确认后更新
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[var(--verdict-correct)] font-medium">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {doneSubs.length === 1 ? '本卷全部题目均无失分' : '当前答卷全部题目均无失分'}
+                </span>
+              )
             ) : (
               <>
                 <span className="shrink-0 text-[12px] font-medium text-[var(--ink-secondary)]">
@@ -800,13 +850,23 @@ export function BatchDiagnosticOverview({
                 正在汇总逐题失分情况…
               </p>
             ) : topMissed.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
-                <CheckCircle2 className="h-5 w-5 text-[var(--verdict-correct)]" />
-                <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  全班全部题目均无失分
-                </p>
-                <p className="text-[12px] text-[var(--ink-muted)]">暂无需要集中讲评的高频错题</p>
-              </div>
+              hasPendingReview ? (
+                <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
+                  <AlertCircle className="h-5 w-5 text-[var(--verdict-review)]" />
+                  <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                    已判题目暂无失分，待裁定题确认后更新
+                  </p>
+                  <p className="text-[12px] text-[var(--ink-muted)]">完成上方待裁定题确认后自动汇总讲评清单</p>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
+                  <CheckCircle2 className="h-5 w-5 text-[var(--verdict-correct)]" />
+                  <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                    全班全部题目均无失分
+                  </p>
+                  <p className="text-[12px] text-[var(--ink-muted)]">暂无需要集中讲评的高频错题</p>
+                </div>
+              )
             ) : (
               <div className="mt-3 divide-y divide-[var(--border-default)]/70">
                 {topMissed.map((row) => {
@@ -823,7 +883,7 @@ export function BatchDiagnosticOverview({
                     <button
                       key={rowKey}
                       type="button"
-                      aria-label={`讲评${formatCompactQuestionLabel(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
+                      aria-label={`讲评${formatQuestionHeading(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
                       onClick={() => onOpenLecture(rowKey)}
                       className="group block w-full rounded-[3px] py-2.5 text-left first:pt-1 last:pb-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] cursor-pointer"
                     >
@@ -840,7 +900,7 @@ export function BatchDiagnosticOverview({
                             </>
                           ) : (
                             <span className="font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                              {formatCompactQuestionLabel(row.questionNo)}
+                              {formatQuestionHeading(row.questionNo)}
                             </span>
                           )}
                         </div>
@@ -988,10 +1048,10 @@ export function StudentQuestionMatrix({
                   <th
                     key={qKey}
                     scope="col"
-                    title={`第 ${q.questionNo} 题（失分率 ${formatPercent(q.errorRate)}）`}
+                    title={`${formatQuestionHeading(q.questionNo)}（失分率 ${formatPercent(q.errorRate)}）`}
                     className="h-[28px] w-[28px] min-w-[28px] max-sm:w-[40px] max-sm:min-w-[40px] border-b border-r border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-1 text-center font-mono-data text-[10px] font-normal text-[var(--ink-secondary)]"
                   >
-                    {q.questionNo}
+                    {formatQuestionShortBadge(q.questionNo)}
                   </th>
                 );
               })}
@@ -1061,7 +1121,7 @@ export function StudentQuestionMatrix({
                   const targetHref = `/batches/${batchId}/submissions/${sub.id}${
                     query.toString() ? `?${query.toString()}` : ''
                   }`;
-                  const cellTitle = `${sub.label} · 第 ${q.questionNo} 题：${
+                  const cellTitle = `${sub.label} · ${formatQuestionHeading(q.questionNo)}：${
                     isRegrading
                       ? '重批中'
                       : isAsk

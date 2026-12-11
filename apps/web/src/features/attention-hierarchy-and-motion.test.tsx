@@ -28,6 +28,7 @@ const mockApi = vi.hoisted(() => ({
   listClassStudents: vi.fn(),
   listPapers: vi.fn(),
   sortPages: vi.fn(),
+  patchResult: vi.fn(),
   getLastUndoToken: vi.fn(),
   submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
   paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
@@ -607,5 +608,237 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(document.querySelector('[data-slot="classes-centered-desk"]')).not.toBeNull();
     expect(document.querySelector('[data-slot="class-switcher-bar"]')).not.toBeNull();
     expect(screen.getByRole('button', { name: /给本班布置作业/ })).toBeInTheDocument();
+  });
+
+  it('回归 P0-1/P0-2：翻卷 s1 -> s2 保留 PageViewer 锁定缩放状态，且 s2 加载窗口内按 C/W 绝不误改 s1', async () => {
+    const sub1 = makeSub('s1', '张三', 88, 100, 1);
+    const sub2 = makeSub('s2', '李四', 95, 100, 0);
+    mockApi.getBatch.mockResolvedValue(makeBatch([sub1, sub2]));
+
+    const detail1: SubmissionDetail = {
+      ...sub1,
+      results: [
+        {
+          id: 'r1',
+          submissionId: 's1',
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '1',
+          page: 1,
+          pages: [1],
+          anchorY: 200,
+          verdict: 'review',
+          score: 4,
+          maxScore: 6,
+          status: 'needs_review',
+          studentAnswerLatex: '$x=3$',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
+          comment: '待核对步骤',
+          wrongExcerptLatex: null,
+          teacherOverridden: false,
+          aiMeta: null,
+          recheck: null,
+          updatedAt: '2026-12-10T10:05:00Z',
+          paperQuestion: null,
+        },
+      ],
+    };
+    const detail2: SubmissionDetail = {
+      ...sub2,
+      results: [
+        {
+          id: 'r2',
+          submissionId: 's2',
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '1',
+          page: 1,
+          pages: [1],
+          anchorY: 240,
+          verdict: 'correct',
+          score: 6,
+          maxScore: 6,
+          status: 'ok',
+          studentAnswerLatex: '$x=5$',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
+          comment: '完全正确',
+          wrongExcerptLatex: null,
+          teacherOverridden: false,
+          aiMeta: null,
+          recheck: null,
+          updatedAt: '2026-12-10T10:05:00Z',
+          paperQuestion: null,
+        },
+      ],
+    };
+
+    let resolveSub2!: (val: SubmissionDetail) => void;
+    const sub2Promise = new Promise<SubmissionDetail>((resolve) => {
+      resolveSub2 = resolve;
+    });
+
+    mockApi.getSubmission.mockImplementation((id: string) =>
+      id === 's2' ? sub2Promise : Promise.resolve(detail1),
+    );
+
+    renderRoute(['/batches/b1/submissions/s1']);
+    expect(await screen.findByRole('heading', { name: '张三' })).toBeInTheDocument();
+
+    // 开启「锁定缩放」
+    const lockBtn = screen.getByRole('button', { name: '锁定缩放' });
+    expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(lockBtn);
+    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 按 ] 切到 s2（此时 s2 仍在网络加载中，页面处于 keepPreviousData 窗口）
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => expect(mockApi.getSubmission).toHaveBeenCalledWith('s2'));
+
+    // 加载窗口内连按 C 与 W，绝不能误改 s1 的 r1
+    fireEvent.keyDown(window, { key: 'c' });
+    fireEvent.keyDown(window, { key: 'w' });
+    expect(mockApi.patchResult).not.toHaveBeenCalled();
+
+    // s2 返回后，PageViewer 未重挂，「锁定缩放」依然保持开启
+    resolveSub2(detail2);
+    expect(await screen.findByRole('heading', { name: '李四' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '锁定缩放' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '锁定缩放' })).toBe(lockBtn);
+  });
+
+  it('回归 P0-3：maxScore === 0（分值待定）时「✓ 满分」禁用且按 C 不提交 0 分', async () => {
+    const sub = makeSub('s-pending-max', '王五', 0, 0, 1);
+    mockApi.getBatch.mockResolvedValueOnce(makeBatch([sub], '随手直批'));
+    mockApi.getSubmission.mockResolvedValueOnce({
+      ...sub,
+      results: [
+        {
+          id: 'res-zero-max',
+          submissionId: 's-pending-max',
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '12',
+          page: 1,
+          pages: [1],
+          anchorY: 200,
+          verdict: 'review',
+          score: null,
+          maxScore: 0,
+          status: 'needs_review',
+          studentAnswerLatex: '$x=2$',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
+          comment: '原题分值待定',
+          wrongExcerptLatex: null,
+          teacherOverridden: false,
+          aiMeta: null,
+          recheck: null,
+          updatedAt: '2026-12-10T10:05:00Z',
+          paperQuestion: null,
+        },
+      ],
+    });
+
+    renderRoute(['/batches/b1/submissions/s-pending-max']);
+    const card = await waitFor(() => {
+      const el = document.querySelector('[data-result-card="expanded"][data-result-id="res-zero-max"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+
+    const fullScoreBtn = within(card).getByRole('button', { name: '满分' });
+    expect(fullScoreBtn).toBeDisabled();
+    expect(fullScoreBtn).toHaveAttribute('title', '原题满分待定，请在右侧得分框输入实际得分');
+
+    fireEvent.click(fullScoreBtn);
+    fireEvent.keyDown(window, { key: 'c' });
+
+    expect(mockApi.patchResult).not.toHaveBeenCalled();
+    expect(await screen.findByText('本题原题分值待定，请直接输入实际得分')).toBeInTheDocument();
+  });
+
+  it('回归 P1-2 & P1-3：含 \\frac 数学题干不误隐藏，\\text{score}/z-score/英文句不被误改；待裁定题不计入正确', async () => {
+    // 1. 含 \frac 的真实题干与含同类 \frac 的解析绝不误判为重复而隐藏
+    expect(
+      isRedundantStemVsComment(
+        '计算 $\\frac{1}{2} + \\frac{1}{3} + \\frac{1}{6}$',
+        '由 $\\frac{1}{2} + \\frac{1}{3} + \\frac{1}{6} = 1$，学生误算为 $\\frac{3}{11}$，扣 3 分。',
+      ),
+    ).toBe(false);
+    expect(
+      isRedundantStemVsComment(
+        '已知 $\\frac{x}{a} + \\frac{y}{b} = 1$',
+        '本题由 $\\frac{x}{a} + \\frac{y}{b} = 1$ 变形得 $bx + ay = ab$，移项漏负号。',
+      ),
+    ).toBe(false);
+
+    // 2. \text{score}、z-score 与英文原句保持完整，仅中文语境内部字段名净化
+    expect(sanitizeGradingDisplayText('$\\text{score} = \\frac{a+b}{2}$')).toBe(
+      '$\\text{score} = \\frac{a+b}{2}$',
+    );
+    expect(sanitizeGradingDisplayText('计算标准分 z-score 的值')).toBe('计算标准分 z-score 的值');
+    expect(sanitizeGradingDisplayText('What was Tom\'s score?')).toBe('What was Tom\'s score?');
+    expect(sanitizeGradingDisplayText('原题分值未知，score 留空待复核')).toBe(
+      '原题分值未知，得分留空待复核',
+    );
+
+    // 3. BatchDiagnosticCanvas：仅存在 needs_review（score: null, errorRate: 0）时不计入正确且不显示绿色「全部题目均无失分」
+    const pendingSub = makeSub('sub-pending', '赵六', 0, 0, 1);
+    const pendingStats: EnrichedBatchQuestionStat[] = [
+      {
+        questionNo: '题号未显示',
+        paperQuestionId: null,
+        count: 1,
+        wrongCount: 0,
+        averageScore: null,
+        maxScore: 0,
+        errorRate: 0,
+        errorTagCounts: {},
+        stemLatex: '',
+        referenceAnswerLatex: '',
+        figureSvg: null,
+        stepStats: [],
+        samples: [
+          {
+            resultId: 'res-p1',
+            submissionId: 'sub-pending',
+            label: pendingSub.label,
+            score: null,
+            maxScore: 0,
+            verdict: 'review',
+            status: 'needs_review',
+            teacherOverridden: false,
+            updatedAt: '2026-12-10T10:05:00Z',
+            studentAnswerLatex: '$x=1$',
+            comment: '待裁定',
+            page: 1,
+            anchorY: 120,
+            errorTag: null,
+            studentSteps: [],
+            stepScores: [],
+          },
+        ],
+      },
+    ];
+    mockApi.getBatch.mockResolvedValueOnce(makeBatch([pendingSub], '待裁定单卷'));
+    mockApi.getBatchStats.mockResolvedValueOnce(pendingStats);
+
+    renderRoute(['/batches/b1']);
+    const focusPanel = await waitFor(() => {
+      const el = document.querySelector('[data-slot="small-sample-focus-panel"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(focusPanel).getByText('已判题目暂无失分，待裁定题确认后更新')).toBeInTheDocument();
+    expect(within(focusPanel).queryByText(/全部题目均无失分/)).toBeNull();
+    expect(focusPanel.textContent).toContain('正确 0 题');
   });
 });
