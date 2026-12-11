@@ -352,7 +352,7 @@ export function ClassesPage() {
                   aria-current={active ? 'true' : undefined}
                   onClick={() => handleSelectClass(cls.id)}
                   className={cn(
-                    'w-full px-4 py-3 max-sm:min-h-[48px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/45',
+                    'w-full px-4 py-3 max-sm:min-h-[48px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
                     active
                       ? 'bg-[var(--brand-tint)] shadow-[inset_2px_0_0_var(--brand)]'
                       : 'hover:bg-[var(--bg-subtle)]',
@@ -549,7 +549,7 @@ export function ClassesPage() {
                       onChange={(e) => setStudentSearch(e.target.value)}
                       placeholder="筛选学生…"
                       aria-label="筛选班级学生"
-                      className="h-7 max-sm:min-h-[40px] pl-8 sm:text-xs max-sm:text-[16px]"
+                      className="sm:h-7 max-sm:min-h-[40px] pl-8 sm:text-xs max-sm:text-[16px]"
                     />
                   </div>
                 )}
@@ -584,33 +584,33 @@ export function ClassesPage() {
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
                       <tr>
-                        <th className="whitespace-nowrap px-3.5 py-2.5 font-medium sm:px-5">用户名</th>
-                        <th className="whitespace-nowrap px-3 py-2.5 font-medium sm:px-5">账号状态</th>
-                        <th className="whitespace-nowrap px-3 py-2.5 font-medium sm:px-5">加入时间</th>
-                        <th className="whitespace-nowrap px-3.5 py-2.5 text-right font-medium sm:px-5">操作</th>
+                        <th className="whitespace-nowrap px-2.5 py-2.5 font-medium sm:px-5">用户名</th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-5">账号状态</th>
+                        <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
+                        <th className="whitespace-nowrap px-2.5 py-2.5 text-right font-medium sm:px-5">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)]">
                       {filteredStudents.map((s) => (
                         <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/50">
-                          <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)] sm:px-5">
+                          <td className="whitespace-nowrap px-2.5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)] sm:px-5">
                             {s.username}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 sm:px-5">
+                          <td className="whitespace-nowrap px-2 py-2.5 sm:px-5">
                             <Badge tone={s.disabled ? 'wrong' : 'correct'}>
                               {s.disabled ? '已停用' : '正常'}
                             </Badge>
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 font-mono-data text-[var(--ink-muted)] sm:px-5">
+                          <td className="hidden whitespace-nowrap px-3 py-2.5 font-mono-data text-[var(--ink-muted)] sm:table-cell sm:px-5">
                             {formatDateTime(s.createdAt)}
                           </td>
-                          <td className="whitespace-nowrap px-3.5 py-2.5 text-right sm:px-5">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                          <td className="whitespace-nowrap px-2.5 py-2.5 text-right sm:px-5">
+                            <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
                               <Button
                                 size="sm"
                                 variant="secondary"
                                 aria-label={`查看错题档案 ${s.username}`}
-                                className="whitespace-nowrap max-sm:min-h-[40px]"
+                                className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2.5"
                                 onClick={() => {
                                   setPrintMode(false);
                                   setProfileStudent(s);
@@ -623,14 +623,15 @@ export function ClassesPage() {
                                 size="sm"
                                 variant="ghost"
                                 aria-label={`移出班级 ${s.username}`}
-                                className="whitespace-nowrap max-sm:min-h-[40px] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                                title={`移出班级 ${s.username}`}
+                                className="whitespace-nowrap max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
                                 onClick={() => {
                                   setRemoveStudentError(null);
                                   setRemovingStudent(s);
                                 }}
                               >
                                 <UserMinus className="h-3.5 w-3.5" />
-                                移出班级
+                                <span className="hidden sm:inline">移出班级</span>
                               </Button>
                             </div>
                           </td>
@@ -739,7 +740,8 @@ export function ClassesPage() {
                     <Button
                       size="sm"
                       variant="brand"
-                      disabled={profileItems.length === 0}
+                      loading={studentMistakesQuery.isLoading}
+                      disabled={!studentMistakesQuery.isLoading && profileItems.length === 0}
                       className="max-sm:min-h-[40px]"
                       onClick={() => setPrintMode(true)}
                     >
@@ -886,34 +888,34 @@ export function ClassesPage() {
                     return (
                       <li key={item.questionResultId} className="p-5 space-y-3">
                         {/* 题头与订正/AI 复批状态 */}
-                        <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                           <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono-data text-xs font-bold text-[var(--ink-primary)]">
+                            <p className="text-xs leading-snug text-[var(--ink-primary)]">
+                              <span className="font-mono-data font-bold">
                                 {idx + 1}. 第 {item.questionNo} 题
                               </span>
-                              {item.title && item.title !== `第 ${item.questionNo} 题` && (
-                                <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                                  · {item.title}
-                                </span>
-                              )}
-                              <span className="font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                              {item.title && item.title !== `第 ${item.questionNo} 题` ? (
+                                <span className="font-semibold"> · {item.title}</span>
+                              ) : null}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)]">
+                              <span className="font-mono-data">
                                 得分 {formatScore(item.score)} / {formatScore(item.maxScore)}
                               </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
-                              <span>所属测评：</span>
-                              <Link
-                                to={subHref}
-                                className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40"
-                              >
-                                <span>{item.batchTitle}</span>
-                                {item.page ? <span className="font-mono-data">（P{item.page}）</span> : null}
-                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                              </Link>
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <span>所属测评：</span>
+                                <Link
+                                  to={subHref}
+                                  className="inline-flex max-sm:min-h-[40px] max-sm:inline-flex max-sm:items-center items-center gap-1 rounded-[3px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+                                >
+                                  <span>{item.batchTitle}</span>
+                                  {item.page ? <span className="font-mono-data">（P{item.page}）</span> : null}
+                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                </Link>
+                              </span>
                               <span className="font-mono-data text-[var(--ink-muted)]">
-                                · {formatDateTime(item.createdAt)}
+                                {formatDateTime(item.createdAt)}
                               </span>
                             </div>
                           </div>
@@ -1025,11 +1027,14 @@ export function ClassesPage() {
               {profileItems.map((item, idx) => (
                 <li
                   key={`print-stu-${item.questionResultId}`}
-                  className="print-item space-y-2 border-b border-[#E4E1D9] pb-5 last:border-b-0"
+                  className="print-item space-y-2 border-b border-[#DCE2EC] pb-5 last:border-b-0"
                 >
-                  <div className="flex items-center gap-2 text-sm font-semibold">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{item.title}</span>
+                    <span className="font-normal text-xs text-[#52525B]">
+                      （{item.batchTitle} · 第 {item.questionNo} 题）
+                    </span>
                   </div>
                   <div className="text-sm leading-relaxed">
                     <MathText text={item.stemLatex} />
@@ -1042,22 +1047,22 @@ export function ClassesPage() {
                     />
                   )}
                   {printWithAnswers ? (
-                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1D7A4D] pl-3 text-xs">
+                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1E6B4B] pl-3 text-xs">
                       {item.studentWrongLatex && (
                         <div>
-                          <span className="font-semibold text-[#C83E2B]">原错解：</span>
+                          <span className="font-semibold text-[#A83A2A]">原错解：</span>
                           <MathText text={item.studentWrongLatex} />
                         </div>
                       )}
                       {item.analysisLatex && (
                         <div>
-                          <span className="font-semibold text-[#1D7A4D]">解析：</span>
+                          <span className="font-semibold text-[#1E6B4B]">解析：</span>
                           <MathText text={item.analysisLatex} />
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="h-28 rounded-[4px] border border-dashed border-[#CFCBC0]" />
+                    <div className="h-28 rounded-[4px] border border-dashed border-[#BFC9D9]" />
                   )}
                 </li>
               ))}

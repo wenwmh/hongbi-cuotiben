@@ -542,7 +542,14 @@ it('student portal: scored keyword search, AI correction review using shared eng
 });
 
 it('PR 3 班级学生错题档案聚合、管理员跨教师兼容、来源字段增强与跨教师多班严格隐私隔离', async () => {
-  const env = await createTestApp();
+  const env = await createTestApp({
+    aiHandler: {
+      onCall: () => ({
+        queryText: '抛物线 顶点坐标 y=x^2-2x+3',
+        summary: '求抛物线顶点坐标',
+      }),
+    },
+  });
   const reqAdmin = await env.loginAdmin();
   const reqTeacher1 = await env.loginTeacher();
   const reqTeacher2 = await env.loginTeacher2();
@@ -965,6 +972,91 @@ it('PR 3 班级学生错题档案聚合、管理员跨教师兼容、来源字�
   expect(searchRows[0].id).toBe(teacherMistake1.id);
   expect(searchRows[0].source?.classId).toBe(cls1.id);
   expect(searchRows[0].matchMeta?.score).toBeGreaterThan(0);
+
+  // 10. 检索下推回归：在另一班级灌入 120 条同关键词高分干扰错题后，按 cls1 / studentId 检索绝不发生先截断后过滤假零
+  const batchDistractor = await env.db.put('batches', {
+    id: randomUUID(),
+    ownerId: env.teacherId,
+    classId: cls1Other.id,
+    title: '4 班大量抛物线干扰批次',
+    createdAt: '2026-05-04T08:00:00.000Z',
+  });
+  const subDistractor = await env.db.put('submissions', {
+    id: randomUUID(),
+    batchId: batchDistractor.id,
+    studentId: env.student2Id,
+    label: 'student_ai_2',
+    sourceFiles: [{ key: 's/p1.png', mime: 'image/png', name: 'p1.png', bytes: 128 }],
+    status: 'done',
+    createdAt: '2026-05-04T08:10:00.000Z',
+    updatedAt: '2026-05-04T08:10:00.000Z',
+  });
+  for (let i = 0; i < 120; i++) {
+    const qrD = await env.db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: subDistractor.id,
+      questionNo: String(i + 1),
+      orderIndex: i,
+      page: 1,
+      verdict: 'wrong',
+      status: 'ok',
+      score: 0,
+      maxScore: 5,
+      studentAnswerLatex: '错',
+      comment: '干扰',
+      updatedAt: '2026-05-04T08:20:00.000Z',
+    });
+    await env.db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: env.teacherId,
+      questionResultId: qrD.id,
+      title: `抛物线顶点坐标干扰题 ${i + 1}`,
+      stemLatex: '抛物线 顶点坐标 y = x^2 - 2x + 3 抛物线 顶点坐标',
+      normalizedText: normalizeLatexForSearch('抛物线 顶点坐标 y = x^2 - 2x + 3 抛物线 顶点坐标'),
+      embedding: localTextEmbedding1536('抛物线 顶点坐标 y = x^2 - 2x + 3'),
+      embeddingSpace: LOCAL_EMBEDDING_SPACE,
+      createdAt: '2026-05-04T08:25:00.000Z',
+      updatedAt: '2026-05-04T08:25:00.000Z',
+    });
+  }
+
+  const pushdownPost = await reqTeacher1('POST', '/mistakes/search', {
+    q: '抛物线 顶点坐标',
+    mode: 'hybrid',
+    classId: cls1.id,
+    studentId: env.studentId,
+    limit: 5,
+  });
+  expect(pushdownPost.statusCode).toBe(200);
+  const pushdownPostRows = pushdownPost.json() as Array<{ id: string; source: { classId?: string; studentId?: string } | null }>;
+  expect(pushdownPostRows.map((x) => x.id)).toContain(teacherMistake1.id);
+  expect(pushdownPostRows.every((x) => x.source?.classId === cls1.id && x.source?.studentId === env.studentId)).toBe(true);
+
+  const pushdownGet = await reqTeacher1(
+    'GET',
+    `/mistakes?q=${encodeURIComponent('抛物线 顶点坐标')}&classId=${cls1.id}&studentId=${env.studentId}`,
+  );
+  expect(pushdownGet.statusCode).toBe(200);
+  const pushdownGetRows = pushdownGet.json() as Array<{ id: string; source: { classId?: string; studentId?: string } | null }>;
+  expect(pushdownGetRows.map((x) => x.id)).toContain(teacherMistake1.id);
+  expect(pushdownGetRows.every((x) => x.source?.classId === cls1.id && x.source?.studentId === env.studentId)).toBe(true);
+
+  // 11. POST /api/mistakes/search-by-image 透传 classId/studentId 且支持管理员跨师查班（不被 120 条他班干扰截断）
+  const adminImgSearch = await reqAdmin('POST', '/mistakes/search-by-image', {
+    imageData: REAL_PNG_BYTES.toString('base64'),
+    imageMime: 'image/png',
+    classId: cls1.id,
+    studentId: env.studentId,
+    limit: 5,
+  });
+  expect(adminImgSearch.statusCode).toBe(200);
+  const adminImgBody = adminImgSearch.json() as {
+    extractedSummary: string;
+    items: Array<{ id: string; source: { classId?: string; studentId?: string } | null }>;
+  };
+  expect(adminImgBody.extractedSummary).toBe('求抛物线顶点坐标');
+  expect(adminImgBody.items.map((x) => x.id)).toContain(teacherMistake1.id);
+  expect(adminImgBody.items.every((x) => x.source?.classId === cls1.id && x.source?.studentId === env.studentId)).toBe(true);
 
   await env.app.close();
 });

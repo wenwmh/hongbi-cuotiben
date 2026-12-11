@@ -183,7 +183,7 @@ export function QuestionFigure({
             onClick={() => setExpanded(true)}
             aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
             className={cn(
-              'absolute rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+              'no-print absolute rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
               canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
             )}
           >

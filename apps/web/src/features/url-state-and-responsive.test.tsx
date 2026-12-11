@@ -647,6 +647,14 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     const secondCard = document.querySelector('[data-question-id="pq-hit-2"]') as HTMLElement;
     fireEvent.click(secondCard);
     expect(secondCard).toHaveAttribute('data-focused', 'true');
+    // 语义化选中按钮（非 <article tabIndex=0>），且内部「打开原卷」按钮键盘 Enter 不被容器 preventDefault 劫持
+    expect(secondCard.tagName).toBe('LI');
+    expect(secondCard).not.toHaveAttribute('tabindex');
+    const selectBtn = within(secondCard).getByRole('button', { name: '选中第 9 题' });
+    expect(selectBtn).toHaveAttribute('aria-current', 'true');
+    const openOriginBtn = within(secondCard).getByRole('button', { name: /打开原卷/ });
+    const enterNotPrevented = fireEvent.keyDown(openOriginBtn, { key: 'Enter' });
+    expect(enterNotPrevented).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: '检索题库' }));
     await waitFor(() => {
@@ -655,10 +663,45 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     });
     first.unmount();
 
-    // 重载恢复 tab=search 与 q
+    // 重载恢复 tab=search 与 q，且挂载时自动触发一次混合检索（不留空屏）
+    mockApi.searchQuestions.mockClear();
+    mockApi.searchQuestions.mockResolvedValueOnce([
+      {
+        id: 'pq-hit-reload',
+        paperId: 'p1',
+        ownerId: 'u1',
+        orderIndex: 0,
+        no: '8',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '化简二次根式 $\\sqrt{12}$',
+        optionsJson: [],
+        answerLatex: '$2\\sqrt{3}$',
+        analysisLatex: '',
+        figureSvg: null,
+        figureTikz: null,
+        figureCaption: null,
+        figureImageKey: null,
+        figureMode: 'auto',
+        knowledgePoints: ['二次根式'],
+        rubric: [],
+        normalizedText: '',
+        embedding: null,
+        embeddingSpace: '',
+        createdAt: '2026-04-01T00:00:00Z',
+        updatedAt: '2026-04-01T00:00:00Z',
+        matchMeta: { score: 92, tier: 'exact', label: '精准命中', channels: ['keyword'], matchedTerms: ['二次根式'] },
+      },
+    ]);
     const reloaded = renderApp(['/papers?tab=search&q=%E4%BA%8C%E6%AC%A1%E6%A0%B9%E5%BC%8F']);
     expect(await screen.findByPlaceholderText('搜索题干、公式片段或考点…')).toHaveValue('二次根式');
     expect(screen.getByRole('button', { name: /题库检索与查重/ })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => {
+      expect(mockApi.searchQuestions).toHaveBeenCalledWith(
+        expect.objectContaining({ q: '二次根式', mode: 'hybrid' }),
+      );
+    });
+    expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
     reloaded.unmount();
 
     // 非法 tab 回退 papers

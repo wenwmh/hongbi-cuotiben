@@ -77,9 +77,12 @@ export function PapersPage() {
   const answerInputRef = useRef<HTMLInputElement>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
   const answerDocxInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const photoSearchInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
   const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
+  const searchRequestSeqRef = useRef(0);
+  const autoTriggeredInitialSearchRef = useRef(false);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'papers');
   const setTab = (next: PapersTab) => {
@@ -111,6 +114,7 @@ export function PapersPage() {
     patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
   const [searchResults, setSearchResults] = useState<PaperQuestionView[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [photoSearchSummary, setPhotoSearchSummary] = useState<string | null>(null);
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
 
@@ -282,6 +286,7 @@ export function PapersPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       setCreateOpen(false);
       setTitle('');
       setSubject('');
@@ -331,6 +336,7 @@ export function PapersPage() {
       setDeleteTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('试卷已删除', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -346,33 +352,44 @@ export function PapersPage() {
       );
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push(`「${updated.title}」已转正入正式题库`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
 
   const searchMutation = useMutation({
-    mutationFn: (query: string) =>
-      api.searchQuestions({
+    mutationFn: async ({ query, seq }: { query: string; seq: number }) => {
+      const items = await api.searchQuestions({
         q: query,
         mode: 'hybrid',
         limit: 30,
-      }),
+      });
+      return { items, seq };
+    },
     onMutate: () => {
+      setSearchError(null);
       setSelectedQuestionId(null);
     },
-    onSuccess: (res) => {
-      setSearchResults(res);
-      setSelectedQuestionId(res[0]?.id ?? null);
+    onSuccess: ({ items, seq }) => {
+      if (seq !== searchRequestSeqRef.current) return;
+      setSearchError(null);
+      setSearchResults(items);
+      setSelectedQuestionId(items[0]?.id ?? null);
     },
-    onError: (err) => {
+    onError: (err, variables) => {
       if (err instanceof StaleSessionError) return;
-      push((err as Error).message, 'error');
+      if (variables.seq !== searchRequestSeqRef.current) return;
+      const msg = (err as Error).message || '检索失败，请重试';
+      setSearchResults(null);
+      setSelectedQuestionId(null);
+      setSearchError(msg);
+      push(msg, 'error');
     },
   });
 
   const photoSearchMutation = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, seq }: { file: File; seq: number }) => {
       const prepared = await prepareSingleQuestionPhoto(file);
       const recognized = await api.recognizeQuestion({ image: prepared, checkDuplicates: true });
       const queryText = [
@@ -389,15 +406,19 @@ export function PapersPage() {
         limit: 30,
       });
       return {
+        seq,
         summary: recognized.question.title || '拍照识别题目',
         queryText: recognized.question.title || queryText.slice(0, 80),
         items,
       };
     },
     onMutate: () => {
+      setSearchError(null);
       setSelectedQuestionId(null);
     },
     onSuccess: (res) => {
+      if (res.seq !== searchRequestSeqRef.current) return;
+      setSearchError(null);
       setPhotoSearchSummary(res.summary);
       patchSearchParams(setSearchParams, { tab: 'search', q: res.queryText || null });
       setSearchResults(res.items);
@@ -409,11 +430,35 @@ export function PapersPage() {
         res.items.length > 0 ? 'success' : 'info',
       );
     },
-    onError: (err) => {
+    onError: (err, variables) => {
       if (err instanceof StaleSessionError) return;
-      push((err as Error).message || '拍照识别失败，请重试', 'error');
+      if (variables.seq !== searchRequestSeqRef.current) return;
+      const msg = (err as Error).message || '拍照识别失败，请重试';
+      setSearchResults(null);
+      setSelectedQuestionId(null);
+      setSearchError(msg);
+      push(msg, 'error');
     },
   });
+
+  const triggerTextSearch = (query: string) => {
+    const seq = ++searchRequestSeqRef.current;
+    autoTriggeredInitialSearchRef.current = true;
+    setPhotoSearchSummary(null);
+    setSearchError(null);
+    setSelectedQuestionId(null);
+    searchMutation.mutate({ query, seq });
+  };
+
+  // 页面挂载或刷新时若 URL 已携带 tab=search 与非空 q，自动触发一次混合检索避免空屏
+  useEffect(() => {
+    if (autoTriggeredInitialSearchRef.current) return;
+    const trimmed = searchInput.trim();
+    if (tab === 'search' && trimmed) {
+      triggerTextSearch(trimmed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, searchInput]);
 
   // 监听试卷提取状态迁移：仅对从 queued/extracting 转为终态的条目弹出通知，避免首屏加载误弹
   useEffect(() => {
@@ -474,15 +519,19 @@ export function PapersPage() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = searchInput.trim();
-    if (!trimmed) return;
-    setPhotoSearchSummary(null);
-    setSelectedQuestionId(null);
+    if (!trimmed) {
+      searchInputRef.current?.focus();
+      return;
+    }
     patchSearchParams(setSearchParams, { tab: 'search', q: trimmed });
-    searchMutation.mutate(trimmed);
+    triggerTextSearch(trimmed);
   };
 
   const handleClearSearch = () => {
+    searchRequestSeqRef.current += 1;
+    autoTriggeredInitialSearchRef.current = true;
     setPhotoSearchSummary(null);
+    setSearchError(null);
     setSearchResults(null);
     setSelectedQuestionId(null);
     patchSearchParams(setSearchParams, { q: null });
@@ -505,18 +554,19 @@ export function PapersPage() {
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
                 <Input
+                  ref={searchInputRef}
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="搜索题干、公式片段或考点…"
                   aria-label="搜索题库题目"
                   className="h-8 max-sm:min-h-[40px] pl-8 pr-7 sm:text-xs max-sm:text-[16px]"
                 />
-                {(searchInput || searchResults !== null) && (
+                {(searchInput || searchResults !== null || searchError) && (
                   <button
                     type="button"
                     aria-label="清空题库搜索"
                     onClick={handleClearSearch}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -531,7 +581,11 @@ export function PapersPage() {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) photoSearchMutation.mutate(file);
+                  if (file && !photoSearchMutation.isPending) {
+                    const seq = ++searchRequestSeqRef.current;
+                    autoTriggeredInitialSearchRef.current = true;
+                    photoSearchMutation.mutate({ file, seq });
+                  }
                   e.target.value = '';
                 }}
               />
@@ -544,7 +598,7 @@ export function PapersPage() {
                 loading={photoSearchMutation.isPending}
                 disabled={photoSearchMutation.isPending}
                 onClick={() => photoSearchInputRef.current?.click()}
-                className="h-8 max-sm:min-h-[40px] px-2.5"
+                className="h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] px-2.5"
               >
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
               </Button>
@@ -552,18 +606,19 @@ export function PapersPage() {
                 type="submit"
                 size="sm"
                 variant="secondary"
-                disabled={!searchInput.trim()}
+                aria-label="检索题库"
                 loading={searchMutation.isPending}
                 className="h-8 max-sm:min-h-[40px] whitespace-nowrap"
               >
-                检索题库
+                <span className="sm:hidden">搜索</span>
+                <span className="hidden sm:inline">检索题库</span>
               </Button>
             </form>
 
             <Button
               variant="primary"
               size="sm"
-              className="h-8 max-sm:min-h-[40px] whitespace-nowrap px-3"
+              className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
               onClick={() => setCreateOpen(true)}
             >
               <Plus className="h-4 w-4" />
@@ -580,7 +635,7 @@ export function PapersPage() {
               aria-pressed={tab === 'papers'}
               onClick={() => setTab('papers')}
               className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/45',
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
                 tab === 'papers'
                   ? 'text-[var(--brand-ink)] font-semibold'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -597,7 +652,7 @@ export function PapersPage() {
               aria-pressed={tab === 'search'}
               onClick={() => setTab('search')}
               className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/45',
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
                 tab === 'search'
                   ? 'text-[var(--brand-ink)] font-semibold'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -628,7 +683,7 @@ export function PapersPage() {
                     aria-pressed={active}
                     onClick={() => setSourceFilter(opt.value)}
                     className={cn(
-                      'inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
+                      'inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                       active
                         ? 'border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)]'
                         : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]',
@@ -688,7 +743,7 @@ export function PapersPage() {
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
                       className={cn(
-                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-2xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25',
+                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-2xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
                         isRunning && 'border-[var(--verdict-info-border)]',
                         !isRunning && isDraft && 'border-[var(--verdict-review-border)]',
                       )}
@@ -698,7 +753,7 @@ export function PapersPage() {
                           <h2 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
                             <Link
                               to={`/papers/${p.id}`}
-                              className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
+                              className="rounded-[3px] after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                             >
                               {p.title}
                             </Link>
@@ -743,12 +798,12 @@ export function PapersPage() {
                         )}
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-y-2 border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
                         <span className="inline-flex items-center gap-1 font-mono-data">
                           <Clock className="h-3 w-3" />
                           {formatDateTime(p.createdAt)}
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                           {isDraft && p.status === 'done' && (
                             <Button
                               size="sm"
@@ -792,7 +847,7 @@ export function PapersPage() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              className="relative z-10 max-sm:min-h-[40px] text-[var(--verdict-wrong)]"
+                              className="relative z-10 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:ml-1 text-[var(--verdict-wrong)]"
                               aria-label={`删除试卷 ${p.title}`}
                               onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
                             >
@@ -848,6 +903,26 @@ export function PapersPage() {
                 <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-12 w-full" />
               </div>
+            ) : searchError ? (
+              <div
+                role="alert"
+                className="rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-6 py-8 text-center space-y-2"
+              >
+                <p className="text-sm font-medium text-[var(--verdict-wrong)]">题库检索失败</p>
+                <p className="text-xs text-[var(--ink-secondary)]">{searchError}</p>
+                {searchInput.trim() && (
+                  <div className="pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => triggerTextSearch(searchInput.trim())}
+                    >
+                      重试检索
+                    </Button>
+                  </div>
+                )}
+              </div>
             ) : searchResults === null ? (
               <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center">
                 <p className="text-sm font-medium text-[var(--ink-primary)]">在上方搜索框输入题干、公式片段或考点</p>
@@ -860,34 +935,38 @@ export function PapersPage() {
                 未检索到匹配的题目，可尝试缩短关键词或拍照搜题。
               </div>
             ) : (
-              <section
+              <ul
                 aria-label="题库检索结果"
                 className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] divide-y divide-[var(--border-default)]"
               >
                 {searchResults.map((q) => {
                   const focused = q.id === activeQuestionId;
+                  const hasFigure = Boolean(q.figureImageKey || q.figureSvg);
                   return (
-                    <article
+                    <li
                       key={q.id}
                       data-question-id={q.id}
                       data-focused={focused ? 'true' : undefined}
-                      tabIndex={0}
                       onClick={() => setSelectedQuestionId(q.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedQuestionId(q.id);
-                        }
-                      }}
                       className={cn(
-                        'relative px-5 py-4 space-y-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/40',
+                        'relative px-5 py-4 space-y-2.5 transition-colors',
                         focused ? 'bg-[var(--brand-tint)]' : 'hover:bg-[var(--bg-subtle)]',
                       )}
                     >
+                      <button
+                        type="button"
+                        aria-current={focused ? 'true' : undefined}
+                        aria-label={`选中第 ${q.no} 题`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedQuestionId(q.id);
+                        }}
+                        className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
+                      />
                       {focused && (
-                        <span aria-hidden="true" className="absolute inset-y-0 left-0 w-[3px] bg-[var(--brand)]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[3px] bg-[var(--brand)]" />
                       )}
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="relative z-10 pointer-events-none flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono-data font-bold text-[var(--ink-primary)]">第 {q.no} 题</span>
                           <Badge tone="neutral">{getQuestionKindLabel(q.kind)}</Badge>
@@ -909,7 +988,7 @@ export function PapersPage() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          className="max-sm:min-h-[40px]"
+                          className="pointer-events-auto relative z-10 max-sm:min-h-[40px]"
                           onClick={(e) => {
                             e.stopPropagation();
                             navigate(`/papers/${q.paperId}?q=${q.id}`);
@@ -919,17 +998,21 @@ export function PapersPage() {
                           <ArrowRight className="h-3 w-3" />
                         </Button>
                       </div>
-                      <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
+                      <div className="relative z-10 pointer-events-none text-sm leading-relaxed text-[var(--ink-primary)]">
                         <MathText text={q.stemLatex} />
                       </div>
-                      <QuestionFigure
-                        imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
-                        svg={q.figureSvg}
-                        mode={q.figureMode}
-                        caption={q.figureCaption}
-                      />
+                      {hasFigure && (
+                        <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
+                          <QuestionFigure
+                            imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
+                            svg={q.figureSvg}
+                            mode={q.figureMode}
+                            caption={q.figureCaption}
+                          />
+                        </div>
+                      )}
                       {q.knowledgePoints.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
+                        <div className="relative z-10 pointer-events-none flex flex-wrap gap-1 pt-0.5">
                           {q.knowledgePoints.map((kp) => (
                             <span
                               key={kp}
@@ -940,10 +1023,10 @@ export function PapersPage() {
                           ))}
                         </div>
                       )}
-                    </article>
+                    </li>
                   );
                 })}
-              </section>
+              </ul>
             )}
           </div>
         )}
@@ -1333,8 +1416,9 @@ export function PapersPage() {
                         {f.name}
                         <button
                           type="button"
+                          aria-label={`移除参考答案文件 ${f.name}`}
                           onClick={() => setAnswerFiles((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] rounded-[2px] cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>

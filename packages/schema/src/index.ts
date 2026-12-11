@@ -982,6 +982,10 @@ export const mistakeImageSearchInput = z.strictObject({
   imageData: z.base64().min(4).max(12_000_000),
   imageMime: correctionImageMime,
   limit: z.number().int().min(1).max(40).default(20),
+  classId: id.optional(),
+  studentId: id.optional(),
+  topicId: id.optional(),
+  favorite: z.boolean().optional(),
 });
 export type MistakeImageSearchInput = z.input<typeof mistakeImageSearchInput>;
 export const mistakeImageSearchResult = z.object({

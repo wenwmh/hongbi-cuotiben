@@ -900,7 +900,10 @@ export const api = {
     requestJson<void>(`/results/${encodeURIComponent(resultId)}`, { method: 'DELETE' }),
 
   // Mistakes & Topics
-  listTopics: () => requestJson<Topic[]>('/topics'),
+  listTopics: (classId?: string) =>
+    requestJson<Topic[]>(
+      `/topics${typeof classId === 'string' && classId ? `?classId=${encodeURIComponent(classId)}` : ''}`,
+    ),
   createTopic: (title: string) =>
     requestJson<Topic>('/topics', { method: 'POST', body: JSON.stringify({ title }) }),
   updateTopic: (id: string, title: string) =>

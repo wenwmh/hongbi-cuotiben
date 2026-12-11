@@ -228,6 +228,23 @@ export class PgRepositories implements Repositories {
     }
     return out;
   }
+  private buildSearchConditions<K extends SearchTable>(k: K, f: SearchFilter, args: unknown[]) {
+    const param = (v: unknown) => '$' + args.push(v);
+    const conditions = ['owner_id=$1'];
+    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
+    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
+    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
+    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    if (k === 'mistakes' && (f.classId || f.studentId)) {
+      const subClauses = ['qr.id = mistakes.question_result_id', 'b.owner_id = $1'];
+      if (f.classId) subClauses.push('b.class_id=' + param(f.classId));
+      if (f.studentId) subClauses.push('s.student_id=' + param(f.studentId));
+      conditions.push(
+        `EXISTS (SELECT 1 FROM question_results qr JOIN submissions s ON s.id = qr.submission_id JOIN batches b ON b.id = s.batch_id WHERE ${subClauses.join(' AND ')})`,
+      );
+    }
+    return { conditions, param };
+  }
   private async search<K extends SearchTable>(
     k: K,
     f: SearchFilter,
@@ -236,12 +253,7 @@ export class PgRepositories implements Repositories {
     vec?: number[],
   ) {
     const args: unknown[] = [f.ownerId];
-    const param = (v: unknown) => '$' + args.push(v);
-    const conditions = ['owner_id=$1'];
-    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
-    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
-    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
-    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    const { conditions, param } = this.buildSearchConditions(k, f, args);
     let rank = 'id';
     if (vec) {
       conditions.push('embedding IS NOT NULL');
@@ -288,12 +300,7 @@ export class PgRepositories implements Repositories {
     const cleaned = text.trim().slice(0, 400);
     if (!cleaned) return [];
     const args: unknown[] = [f.ownerId];
-    const param = (v: unknown) => '$' + args.push(v);
-    const conditions = ['owner_id=$1'];
-    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
-    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
-    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
-    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    const { conditions, param } = this.buildSearchConditions(k, f, args);
 
     const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
     const cjkBigrams = [
@@ -332,12 +339,8 @@ export class PgRepositories implements Repositories {
     limit: number,
   ): Promise<Array<{ row: Entities[K]; similarity: number }>> {
     const args: unknown[] = [f.ownerId];
-    const param = (val: unknown) => '$' + args.push(val);
-    const conditions = ['owner_id=$1', 'embedding IS NOT NULL'];
-    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
-    if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
-    if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
-    if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    const { conditions, param } = this.buildSearchConditions(k, f, args);
+    conditions.push('embedding IS NOT NULL');
     if (f.embeddingSpace) conditions.push('embedding_space=' + param(f.embeddingSpace));
     const vecParam = param(JSON.stringify(embedding.parse(v)));
     const { rows } = await this.query(

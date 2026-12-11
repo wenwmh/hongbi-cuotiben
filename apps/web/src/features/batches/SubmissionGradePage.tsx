@@ -257,6 +257,7 @@ function invalidateBatchAndAssignmentCaches(
   void queryClient.invalidateQueries({ queryKey: ['batches'] });
   void queryClient.invalidateQueries({ queryKey: ['assignment'] });
   void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+  void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
 }
 
 function defaultSplitParts(item: ResultItem): SplitPartDraft[] {

@@ -166,14 +166,30 @@ export class MemoryRepositories implements Repositories {
     return out;
   }
   private async candidates<K extends SearchTable>(k: K, f: SearchFilter) {
-    return (await this.list(k)).filter(
-      (r) =>
-        r.ownerId === f.ownerId &&
-        (!f.paperId || ('paperId' in r && r.paperId === f.paperId)) &&
-        (!f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId))) &&
-        (f.favorite === undefined || ('favorite' in r && r.favorite === f.favorite)) &&
-        (f.mastered === undefined || ('mastered' in r && r.mastered === f.mastered)),
-    );
+    const needsSourceFilter = k === 'mistakes' && Boolean(f.classId || f.studentId);
+    const results = needsSourceFilter ? this.data.get('questionResults') : undefined;
+    const submissions = needsSourceFilter ? this.data.get('submissions') : undefined;
+    const batches = needsSourceFilter ? this.data.get('batches') : undefined;
+    return (await this.list(k)).filter((r) => {
+      if (r.ownerId !== f.ownerId) return false;
+      if (f.paperId && !('paperId' in r && r.paperId === f.paperId)) return false;
+      if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
+      if (f.favorite !== undefined && !('favorite' in r && r.favorite === f.favorite)) return false;
+      if (f.mastered !== undefined && !('mastered' in r && r.mastered === f.mastered)) return false;
+      if (needsSourceFilter) {
+        const qrid = 'questionResultId' in r ? r.questionResultId : null;
+        if (!qrid || !results || !submissions || !batches) return false;
+        const qr = results.get(qrid) as Entities['questionResults'] | undefined;
+        if (!qr) return false;
+        const sub = submissions.get(qr.submissionId) as Entities['submissions'] | undefined;
+        if (!sub) return false;
+        const batch = batches.get(sub.batchId) as Entities['batches'] | undefined;
+        if (!batch || batch.ownerId !== f.ownerId) return false;
+        if (f.classId && batch.classId !== f.classId) return false;
+        if (f.studentId && sub.studentId !== f.studentId) return false;
+      }
+      return true;
+    });
   }
   async nearest<K extends SearchTable>(k: K, f: SearchFilter, v: number[], limit: number) {
     return (await this.nearestScored(k, f, v, limit)).map((x) => x.row);

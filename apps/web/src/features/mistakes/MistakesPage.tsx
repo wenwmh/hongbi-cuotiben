@@ -435,14 +435,19 @@ function MistakeDetailPane({
   inWorksheet: boolean;
   onToggleWorksheet: () => void;
   onOpenPrintWorksheet: () => void;
-  onUpdated: (updated: MistakeView) => void;
-  onRequestDelete: (m: MistakeView) => void;
+  onUpdated: (updated: MistakeView | MistakeView[]) => void;
+  onRequestDelete: (cluster: MistakeCluster) => void;
 }) {
   const mistake = cluster.primary;
   const queryClient = useQueryClient();
   const { push } = useToast();
   const activeIdRef = useRef(mistake.id);
   activeIdRef.current = mistake.id;
+  const figureHolder = useMemo(
+    () => (hasMistakeFigure(mistake) ? mistake : cluster.members.find((m) => hasMistakeFigure(m)) ?? null),
+    [mistake, cluster.members],
+  );
+  const isClusterFavorited = cluster.members.some((m) => m.favorite);
 
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(mistake.title);
@@ -490,14 +495,28 @@ function MistakeDetailPane({
   };
 
   const saveBodyMutation = useMutation({
-    mutationFn: (body: {
+    mutationFn: async (body: {
       title?: string;
       stemLatex?: string;
       studentWrongLatex?: string;
       analysisLatex?: string;
-    }) => api.updateMistake(mistake.id, body),
-    onSuccess: (updated) => {
-      onUpdated(updated);
+    }) => {
+      const primaryUpdated = await api.updateMistake(mistake.id, body);
+      const sharedPatch: { title?: string; stemLatex?: string; analysisLatex?: string } = {};
+      if (body.title !== undefined) sharedPatch.title = body.title;
+      if (body.stemLatex !== undefined) sharedPatch.stemLatex = body.stemLatex;
+      if (body.analysisLatex !== undefined) sharedPatch.analysisLatex = body.analysisLatex;
+      const siblingIds = cluster.memberIds.filter((id) => id !== mistake.id);
+      if (siblingIds.length > 0 && Object.keys(sharedPatch).length > 0) {
+        const siblingUpdated = await Promise.all(
+          siblingIds.map((id) => api.updateMistake(id, sharedPatch)),
+        );
+        return { primary: primaryUpdated, all: [primaryUpdated, ...siblingUpdated] };
+      }
+      return { primary: primaryUpdated, all: [primaryUpdated] };
+    },
+    onSuccess: ({ primary: updated, all }) => {
+      onUpdated(all);
       invalidateMistakeCaches();
       if (activeIdRef.current === updated.id) {
         setEditing(false);
@@ -515,16 +534,68 @@ function MistakeDetailPane({
   });
 
   const patchMetaMutation = useMutation({
-    mutationFn: (body: {
+    mutationFn: async (body: {
       favorite?: boolean;
-      topicIds?: string[];
+      toggleTopic?: { topicId: string; remove: boolean };
       paperQuestionId?: string | null;
       figureMode?: MistakeView['figureMode'];
-    }) => api.updateMistake(mistake.id, body),
-    onSuccess: (updated, vars) => {
-      onUpdated(updated);
+      figureTargetId?: string;
+    }) => {
+      if (body.favorite !== undefined) {
+        if (cluster.memberIds.length > 1) {
+          await api.bulkMistakes({
+            ids: cluster.memberIds,
+            action: body.favorite ? 'favorite' : 'unfavorite',
+          });
+          const nextAll = cluster.members.map((m) => ({ ...m, favorite: body.favorite! }));
+          return { primary: nextAll.find((m) => m.id === mistake.id) ?? nextAll[0], all: nextAll };
+        }
+        const updated = await api.updateMistake(mistake.id, { favorite: body.favorite });
+        return { primary: updated, all: [updated] };
+      }
+      if (body.toggleTopic) {
+        const { topicId, remove } = body.toggleTopic;
+        if (cluster.memberIds.length > 1) {
+          await api.bulkMistakes({
+            ids: cluster.memberIds,
+            action: remove ? 'remove_topic' : 'add_topic',
+            topicId,
+          });
+          const nextAll = cluster.members.map((m) => ({
+            ...m,
+            topicIds: remove
+              ? m.topicIds.filter((id) => id !== topicId)
+              : m.topicIds.includes(topicId)
+                ? m.topicIds
+                : [...m.topicIds, topicId],
+          }));
+          return { primary: nextAll.find((m) => m.id === mistake.id) ?? nextAll[0], all: nextAll };
+        }
+        const nextTopics = remove
+          ? mistake.topicIds.filter((id) => id !== topicId)
+          : mistake.topicIds.includes(topicId)
+            ? mistake.topicIds
+            : [...mistake.topicIds, topicId];
+        const updated = await api.updateMistake(mistake.id, { topicIds: nextTopics });
+        return { primary: updated, all: [updated] };
+      }
+      if (body.paperQuestionId !== undefined) {
+        const allUpdated = await Promise.all(
+          cluster.memberIds.map((id) =>
+            api.updateMistake(id, { paperQuestionId: body.paperQuestionId }),
+          ),
+        );
+        const primaryUpdated = allUpdated.find((m) => m.id === mistake.id) ?? allUpdated[0];
+        return { primary: primaryUpdated, all: allUpdated };
+      }
+      const targetId = body.figureTargetId ?? mistake.id;
+      const updated = await api.updateMistake(targetId, { figureMode: body.figureMode });
+      return { primary: updated, all: [updated] };
+    },
+    onSuccess: ({ primary: updated, all }, vars) => {
+      onUpdated(all);
       invalidateMistakeCaches();
-      if (vars.paperQuestionId && activeIdRef.current === updated.id) {
+      if (vars.paperQuestionId && activeIdRef.current === mistake.id) {
         setCandidates(null);
         setEditStem(updated.stemLatex);
         setEditAnalysis(updated.analysisLatex);
@@ -870,7 +941,7 @@ function MistakeDetailPane({
 
               {mistake.paperQuestionId && <Badge tone="info">已关联题库原题</Badge>}
 
-              {hasMistakeFigure(mistake) && (
+              {cluster.hasFigure && (
                 <Badge tone="info">
                   <ImageIcon className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
                   含配图
@@ -895,7 +966,7 @@ function MistakeDetailPane({
               {primarySourceHref && mistake.source && (
                 <Link
                   to={primarySourceHref}
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] transition-colors hover:border-[var(--brand-border)] hover:bg-[var(--brand-tint)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40"
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] transition-colors hover:border-[var(--brand-border)] hover:bg-[var(--brand-tint)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                   title={`跳回原批改答卷：${primarySourceSummary || mistake.source.batchId}${mistake.source.questionNo ? ` · 第 ${mistake.source.questionNo} 题` : ''}${mistake.source.page ? `（第 ${mistake.source.page} 页）` : ''}`}
                 >
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -964,10 +1035,14 @@ function MistakeDetailPane({
               size="sm"
               variant="secondary"
               className="max-sm:min-h-[40px]"
-              onClick={() => patchMetaMutation.mutate({ favorite: !mistake.favorite })}
+              onClick={() => patchMetaMutation.mutate({ favorite: !isClusterFavorited })}
             >
-              <Star className={`h-3.5 w-3.5 ${mistake.favorite ? 'fill-amber-400 text-amber-500' : ''}`} />
-              {mistake.favorite ? '已收藏' : '收藏'}
+              <Star
+                className={`h-3.5 w-3.5 ${
+                  isClusterFavorited ? 'fill-[var(--verdict-review)] text-[var(--verdict-review)]' : ''
+                }`}
+              />
+              {isClusterFavorited ? '已收藏' : '收藏'}
             </Button>
 
             <Button
@@ -975,8 +1050,8 @@ function MistakeDetailPane({
               variant="ghost"
               aria-label="删除错题"
               title="删除错题"
-              className="max-sm:min-h-[40px] text-[var(--verdict-wrong)]"
-              onClick={() => onRequestDelete(mistake)}
+              className="max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-wrong)]"
+              onClick={() => onRequestDelete(cluster)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -988,20 +1063,17 @@ function MistakeDetailPane({
           <div className="no-print flex flex-wrap items-center gap-1.5 pt-0.5">
             <span className="text-[11px] font-medium text-[var(--ink-secondary)]">专题：</span>
             {topics.map((t) => {
-              const has = mistake.topicIds.includes(t.id);
+              const has = cluster.members.some((m) => m.topicIds.includes(t.id));
               return (
                 <button
                   key={t.id}
                   type="button"
                   aria-pressed={has}
-                  onClick={() => {
-                    const next = has
-                      ? mistake.topicIds.filter((id) => id !== t.id)
-                      : [...mistake.topicIds, t.id];
-                    patchMetaMutation.mutate({ topicIds: next });
-                  }}
+                  onClick={() =>
+                    patchMetaMutation.mutate({ toggleTopic: { topicId: t.id, remove: has } })
+                  }
                   className={cn(
-                    'rounded-[3px] border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
+                    'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                     has
                       ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -1065,13 +1137,18 @@ function MistakeDetailPane({
         ) : (
           <div className="space-y-3 text-sm leading-relaxed text-[var(--ink-primary)]">
             <MathText text={mistake.stemLatex} />
-            {(mistake.figureImageKey || mistake.figureSvg) && (
+            {figureHolder && (
               <div className="pt-1">
                 <QuestionFigure
-                  imageUrl={mistake.figureImageKey ? api.mistakeFigureUrl(mistake.id) : null}
-                  svg={mistake.figureSvg}
-                  mode={mistake.figureMode}
-                  onModeChange={(nextMode) => patchMetaMutation.mutate({ figureMode: nextMode })}
+                  imageUrl={figureHolder.figureImageKey ? api.mistakeFigureUrl(figureHolder.id) : null}
+                  svg={figureHolder.figureSvg}
+                  mode={figureHolder.figureMode}
+                  onModeChange={(nextMode) =>
+                    patchMetaMutation.mutate({
+                      figureMode: nextMode,
+                      figureTargetId: figureHolder.id,
+                    })
+                  }
                 />
               </div>
             )}
@@ -1099,7 +1176,7 @@ function MistakeDetailPane({
               return (
                 <li key={member.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
                       <span className="font-medium text-[var(--ink-primary)]">
                         {memberStudent ?? memberSource ?? '课堂错解记录'}
                       </span>
@@ -1110,7 +1187,7 @@ function MistakeDetailPane({
                       )}
                       {memberStudent && member.source?.batchTitle && (
                         <span className="truncate text-[11px] text-[var(--ink-muted)]">
-                          · {member.source.batchTitle}
+                          {member.source.batchTitle}
                         </span>
                       )}
                       {member.source?.page && (
@@ -1122,7 +1199,7 @@ function MistakeDetailPane({
                     {memberHref && (
                       <Link
                         to={memberHref}
-                        className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[3px] text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                       >
                         跳回原答卷
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1273,7 +1350,7 @@ function MistakeDetailPane({
                 type="button"
                 aria-label="收起相似原题候选"
                 onClick={() => setCandidates(null)}
-                className="rounded-[4px] p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+                className="rounded-[4px] p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1447,6 +1524,7 @@ export function MistakesPage() {
   const pendingDeepLinkRef = useRef<string | null>(deepLinkToken);
   const consumedDeepLinkRef = useRef<string | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement>(null);
+  const searchRequestSeqRef = useRef(0);
 
   const resetFocusAndScroll = () => {
     pendingDeepLinkRef.current = null;
@@ -1469,6 +1547,7 @@ export function MistakesPage() {
   }, [deepLinkToken]);
 
   const setSelectedClassId = (nextClassId: string | null) => {
+    searchRequestSeqRef.current += 1;
     setImageSearchState(null);
     resetFocusAndScroll();
     patchSearchParams(setSearchParams, {
@@ -1482,6 +1561,7 @@ export function MistakesPage() {
   };
 
   const setSelectedStudentId = (nextStudentId: string | null) => {
+    searchRequestSeqRef.current += 1;
     setImageSearchState(null);
     resetFocusAndScroll();
     patchSearchParams(setSearchParams, {
@@ -1493,6 +1573,7 @@ export function MistakesPage() {
   };
 
   const setSelectedTopicId = (next: string | null) => {
+    searchRequestSeqRef.current += 1;
     setImageSearchState(null);
     resetFocusAndScroll();
     patchSearchParams(setSearchParams, {
@@ -1505,6 +1586,7 @@ export function MistakesPage() {
 
   const setFavoriteOnly = (next: boolean | ((prev: boolean) => boolean)) => {
     const resolved = typeof next === 'function' ? next(favoriteOnly) : next;
+    searchRequestSeqRef.current += 1;
     setImageSearchState(null);
     resetFocusAndScroll();
     patchSearchParams(setSearchParams, {
@@ -1562,24 +1644,12 @@ export function MistakesPage() {
   const renameTopicLock = useSubmitLock();
 
   const [deleteTarget, setDeleteTarget] = useState<
-    { kind: 'mistake'; item: MistakeView } | { kind: 'topic'; item: Topic } | null
+    { kind: 'mistake'; cluster: MistakeCluster } | { kind: 'topic'; item: Topic } | null
   >(null);
   const [deleteError, setDeleteError] = useState<string>();
   const deleteLock = useSubmitLock();
 
-  const topicsQuery = useQuery({ queryKey: ['topics'], queryFn: api.listTopics });
-  const topics = topicsQuery.data ?? [];
-  const selectedTopicId =
-    rawTopicId && (!topicsQuery.isSuccess || topics.some((t) => t.id === rawTopicId))
-      ? rawTopicId
-      : null;
-
-  useEffect(() => {
-    if (topicsQuery.isSuccess && rawTopicId && !topics.some((t) => t.id === rawTopicId)) {
-      patchSearchParams(setSearchParams, { topic: null });
-    }
-  }, [topicsQuery.isSuccess, rawTopicId, topics, setSearchParams]);
-
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data]);
   const selectedClassId =
@@ -1593,41 +1663,41 @@ export function MistakesPage() {
     }
   }, [classesQuery.isSuccess, rawClassId, classes, setSearchParams]);
 
+  const topicsQuery = useQuery({
+    queryKey: ['topics', selectedClassId ?? 'self'],
+    queryFn: () => (selectedClassId ? api.listTopics(selectedClassId) : api.listTopics()),
+  });
+  const topics = topicsQuery.data ?? [];
+  const selectedTopicId =
+    rawTopicId && (!topicsQuery.isSuccess || topics.some((t) => t.id === rawTopicId))
+      ? rawTopicId
+      : null;
+  const selectedTopic = selectedTopicId ? topics.find((t) => t.id === selectedTopicId) ?? null : null;
+
+  useEffect(() => {
+    if (topicsQuery.isSuccess && rawTopicId && !topics.some((t) => t.id === rawTopicId)) {
+      patchSearchParams(setSearchParams, { topic: null });
+    }
+  }, [topicsQuery.isSuccess, rawTopicId, topics, setSearchParams]);
+
   const classStudentsQuery = useQuery({
     queryKey: ['class', selectedClassId, 'students'],
     queryFn: () => api.listClassStudents(selectedClassId!),
     enabled: Boolean(selectedClassId),
   });
 
-  // 总览查询（用于统计全池共性错题数以及在未选定班级时提取出现过的学生列表）
-  const overviewQuery = useQuery({
-    queryKey: ['mistakes', 'overview'],
-    queryFn: () => api.listMistakes({}),
-    staleTime: 30_000,
-  });
-
-  const studentOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    if (selectedClassId && classStudentsQuery.data) {
-      for (const s of classStudentsQuery.data) {
-        map.set(s.id, s.username);
-      }
-    }
-    for (const m of overviewQuery.data ?? []) {
-      const sid = m.source?.studentId;
-      if (!sid) continue;
-      if (selectedClassId && m.source?.classId && m.source.classId !== selectedClassId) continue;
-      if (!map.has(sid)) {
-        map.set(sid, m.source?.submissionLabel || sid);
-      }
-    }
-    return [...map.entries()].map(([value, label]) => ({ value, label }));
-  }, [selectedClassId, classStudentsQuery.data, overviewQuery.data]);
-
   const selectedStudentId = rawStudentId;
   const activeClass = classes.find((c) => c.id === selectedClassId) ?? null;
-  const activeStudentLabel =
-    studentOptions.find((s) => s.value === selectedStudentId)?.label ?? selectedStudentId;
+  const viewingOtherTeacherClass = Boolean(
+    activeClass && meQuery.data && activeClass.ownerId !== meQuery.data.id,
+  );
+  const isUnfilteredBrowse =
+    !activeSearchQuery &&
+    !imageSearchState &&
+    !selectedTopicId &&
+    !selectedClassId &&
+    !selectedStudentId &&
+    !favoriteOnly;
 
   // 默认浏览列表查询（无搜索词时走 listMistakes）
   const mistakesQuery = useQuery({
@@ -1650,6 +1720,40 @@ export function MistakesPage() {
       }),
     enabled: !activeSearchQuery && !imageSearchState,
   });
+
+  // 总览查询（仅在筛选或检索时拉取，避免初始无筛选重复请求 GET /api/mistakes）
+  const overviewQuery = useQuery({
+    queryKey: ['mistakes', 'overview'],
+    queryFn: () => api.listMistakes({}),
+    staleTime: 30_000,
+    enabled: !isUnfilteredBrowse,
+  });
+
+  const overviewRows = useMemo(
+    () => (isUnfilteredBrowse ? mistakesQuery.data : overviewQuery.data) ?? [],
+    [isUnfilteredBrowse, mistakesQuery.data, overviewQuery.data],
+  );
+
+  const studentOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (selectedClassId && classStudentsQuery.data) {
+      for (const s of classStudentsQuery.data) {
+        map.set(s.id, s.username);
+      }
+    }
+    for (const m of overviewRows) {
+      const sid = m.source?.studentId;
+      if (!sid) continue;
+      if (selectedClassId && m.source?.classId !== selectedClassId) continue;
+      if (!map.has(sid)) {
+        map.set(sid, m.source?.submissionLabel || sid);
+      }
+    }
+    return [...map.entries()].map(([value, label]) => ({ value, label }));
+  }, [selectedClassId, classStudentsQuery.data, overviewRows]);
+
+  const activeStudentLabel =
+    studentOptions.find((s) => s.value === selectedStudentId)?.label ?? selectedStudentId;
 
   // 单一混合搜索查询（有搜索词时统一调用 hybrid 混合检索并展示命中程度）
   const hybridSearchQuery = useQuery({
@@ -1679,21 +1783,31 @@ export function MistakesPage() {
   });
 
   const imageSearchMutation = useMutation({
-    mutationFn: async (file: File) => {
-      const prepared = await prepareSingleQuestionPhoto(file, {
+    mutationFn: async (vars: {
+      file: File;
+      seq: number;
+      filters: { classId?: string; studentId?: string; topicId?: string; favorite?: boolean };
+    }) => {
+      const prepared = await prepareSingleQuestionPhoto(vars.file, {
         maxBytes: MISTAKE_IMAGE_MAX_BYTES,
         compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
       });
-      return mistakesApi.searchMistakesByImage({
+      const res = await mistakesApi.searchMistakesByImage({
         imageData: prepared.data,
         imageMime: prepared.mime,
         limit: 20,
+        ...(vars.filters.classId ? { classId: vars.filters.classId } : {}),
+        ...(vars.filters.studentId ? { studentId: vars.filters.studentId } : {}),
+        ...(vars.filters.topicId ? { topicId: vars.filters.topicId } : {}),
+        ...(vars.filters.favorite !== undefined ? { favorite: vars.filters.favorite } : {}),
       });
+      return { res, seq: vars.seq };
     },
     onMutate: () => {
       resetFocusAndScroll();
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, seq }) => {
+      if (seq !== searchRequestSeqRef.current) return;
       setImageSearchState(res);
       resetFocusAndScroll();
       push(
@@ -1703,11 +1817,27 @@ export function MistakesPage() {
         res.items.length > 0 ? 'success' : 'info',
       );
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       if (isSilentRequestError(err)) return;
+      if (vars.seq !== searchRequestSeqRef.current) return;
       push((err as Error).message || '拍照识别失败，请重试', 'error');
     },
   });
+
+  const triggerImageSearch = (file: File | undefined) => {
+    if (!file || imageSearchMutation.isPending) return;
+    const seq = ++searchRequestSeqRef.current;
+    imageSearchMutation.mutate({
+      file,
+      seq,
+      filters: {
+        classId: selectedClassId ?? undefined,
+        studentId: selectedStudentId ?? undefined,
+        topicId: selectedTopicId ?? undefined,
+        favorite: favoriteOnly ? true : undefined,
+      },
+    });
+  };
 
   const bulkMutation = useMutation({
     mutationFn: (body: Parameters<typeof api.bulkMistakes>[0]) => api.bulkMistakes(body),
@@ -1761,21 +1891,8 @@ export function MistakesPage() {
   }, [isListLoading, isListError, rawList, sortBy, isSearchMode]);
 
   const overviewClusters = useMemo(() => {
-    const rows =
-      overviewQuery.data ??
-      (!isSearchMode && !selectedTopicId && !selectedClassId && !selectedStudentId && !favoriteOnly
-        ? rawList
-        : []);
-    return clusterMistakes(rows, 'freq', false);
-  }, [
-    overviewQuery.data,
-    isSearchMode,
-    selectedTopicId,
-    selectedClassId,
-    selectedStudentId,
-    favoriteOnly,
-    rawList,
-  ]);
+    return clusterMistakes(overviewRows, 'freq', false);
+  }, [overviewRows]);
 
   const highFreqCount = useMemo(
     () => overviewClusters.filter((c) => c.errorCount >= 2).length,
@@ -2032,16 +2149,32 @@ export function MistakesPage() {
   });
 
   const deleteMistakeMutation = useMutation({
-    mutationFn: (id: string) => api.deleteMistake(id),
-    onSuccess: (_, id) => {
+    mutationFn: async (cluster: MistakeCluster) => {
+      if (cluster.memberIds.length > 1) {
+        await api.bulkMistakes({ ids: cluster.memberIds, action: 'delete' });
+        return cluster.memberIds;
+      }
+      await api.deleteMistake(cluster.primary.id);
+      return [cluster.primary.id];
+    },
+    onSuccess: (deletedIds) => {
+      const deletedSet = new Set(deletedIds);
       setImageSearchState((prev) =>
-        prev ? { ...prev, items: prev.items.filter((m) => m.id !== id) } : prev,
+        prev ? { ...prev, items: prev.items.filter((m) => !deletedSet.has(m.id)) } : prev,
       );
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deletedIds) next.delete(id);
+        return next;
+      });
       setDeleteTarget(null);
       setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('错题已删除', 'info');
+      push(
+        deletedIds.length > 1 ? `已删除该共性错题下的全部 ${deletedIds.length} 条记录` : '错题已删除',
+        'info',
+      );
     },
     onError: (err) => setDeleteError((err as Error).message),
     onSettled: () => deleteLock.release(),
@@ -2052,6 +2185,7 @@ export function MistakesPage() {
   const onSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = queryInput.trim();
+    searchRequestSeqRef.current += 1;
     setImageSearchState(null);
     resetFocusAndScroll();
     setSearchSeq((n) => n + 1);
@@ -2064,6 +2198,7 @@ export function MistakesPage() {
   };
 
   const handleClearSearch = () => {
+    searchRequestSeqRef.current += 1;
     setQueryInput('');
     setImageSearchState(null);
     resetFocusAndScroll();
@@ -2075,18 +2210,26 @@ export function MistakesPage() {
     });
   };
 
-  const patchLocalMistakeCaches = (updated: MistakeView) => {
+  const patchLocalMistakeCaches = (updatedInput: MistakeView | MistakeView[]) => {
+    const list = Array.isArray(updatedInput) ? updatedInput : [updatedInput];
+    const byId = new Map(list.map((item) => [item.id, item]));
     setImageSearchState((prev) =>
       prev
         ? {
             ...prev,
-            items: prev.items.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m)),
+            items: prev.items.map((m) => {
+              const hit = byId.get(m.id);
+              return hit ? { ...hit, matchMeta: m.matchMeta } : m;
+            }),
           }
         : prev,
     );
     queryClient.setQueriesData<MistakeView[]>({ queryKey: ['mistakes'] }, (rows) =>
       Array.isArray(rows)
-        ? rows.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m))
+        ? rows.map((m) => {
+            const hit = byId.get(m.id);
+            return hit ? { ...hit, matchMeta: m.matchMeta } : m;
+          })
         : rows,
     );
   };
@@ -2113,25 +2256,27 @@ export function MistakesPage() {
                 title="生成可打印错题练习卷"
                 aria-label="生成可打印错题练习卷"
                 disabled={worksheetItems.length === 0}
-                className="max-sm:min-h-[40px]"
+                className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
                 onClick={() => setPrintOpen(true)}
               >
                 <Printer className="h-3.5 w-3.5" />
               </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                title="新建专题"
-                aria-label="新建专题"
-                className="max-sm:min-h-[40px]"
-                onClick={() => {
-                  setNewTopicFieldError(undefined);
-                  setNewTopicFormError(undefined);
-                  setNewTopicOpen(true);
-                }}
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-              </Button>
+              {!viewingOtherTeacherClass && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  title="新建专题"
+                  aria-label="新建专题"
+                  className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
+                  onClick={() => {
+                    setNewTopicFieldError(undefined);
+                    setNewTopicFormError(undefined);
+                    setNewTopicOpen(true);
+                  }}
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
@@ -2147,11 +2292,13 @@ export function MistakesPage() {
               </Button>
             </div>
           </div>
-          <p className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-            共 {overviewClusters.length} 道共性错题 · 高频共错 {highFreqCount} 道
+          <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
+            <span>
+              共 {overviewClusters.length} 道共性错题 · 高频共错 {highFreqCount} 道
+            </span>
             {isFilteredOrSearched && (
-              <span className="ml-1.5 font-sans font-medium text-[var(--brand-ink)]">
-                · 当前命中 {renderedClusters.length} 题
+              <span className="font-sans font-medium text-[var(--brand-ink)]">
+                当前命中 {renderedClusters.length} 题
               </span>
             )}
           </p>
@@ -2169,12 +2316,11 @@ export function MistakesPage() {
             onDrop={(e) => {
               e.preventDefault();
               setSearchDragOver(false);
-              const file = e.dataTransfer.files?.[0];
-              if (file) imageSearchMutation.mutate(file);
+              triggerImageSearch(e.dataTransfer.files?.[0]);
             }}
             className={cn(
               'flex items-center gap-1.5 rounded-[4px] transition-colors',
-              searchDragOver && 'ring-2 ring-[var(--brand)]/40 bg-[var(--brand-tint)]',
+              searchDragOver && 'ring-2 ring-[var(--brand)] bg-[var(--brand-tint)]',
             )}
           >
             <div className="relative min-w-0 flex-1">
@@ -2191,7 +2337,7 @@ export function MistakesPage() {
                   type="button"
                   aria-label="清空错题搜索"
                   onClick={handleClearSearch}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2204,8 +2350,7 @@ export function MistakesPage() {
               aria-label="上传拍照搜题图片"
               className="hidden"
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) imageSearchMutation.mutate(file);
+                triggerImageSearch(e.target.files?.[0]);
                 e.target.value = '';
               }}
             />
@@ -2218,7 +2363,7 @@ export function MistakesPage() {
               loading={imageSearchMutation.isPending}
               disabled={imageSearchMutation.isPending}
               onClick={() => imageSearchInputRef.current?.click()}
-              className="h-8 max-sm:min-h-[40px] px-2.5"
+              className="h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] px-2.5"
             >
               <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
             </Button>
@@ -2241,7 +2386,7 @@ export function MistakesPage() {
                 value={selectedClassId ?? ''}
                 onValueChange={(val) => setSelectedClassId(val || null)}
                 size="sm"
-                className="h-7 max-sm:min-h-[40px] text-xs"
+                className="sm:h-7 max-sm:min-h-[40px] sm:text-xs max-sm:text-sm"
                 options={[
                   { value: '', label: '全部班级' },
                   ...classes.map((c) => ({ value: c.id, label: c.name })),
@@ -2252,7 +2397,7 @@ export function MistakesPage() {
                 value={selectedStudentId ?? ''}
                 onValueChange={(val) => setSelectedStudentId(val || null)}
                 size="sm"
-                className="h-7 max-sm:min-h-[40px] text-xs"
+                className="sm:h-7 max-sm:min-h-[40px] sm:text-xs max-sm:text-sm"
                 options={[
                   { value: '', label: '全部学生' },
                   ...studentOptions,
@@ -2273,7 +2418,7 @@ export function MistakesPage() {
                 aria-pressed={sortBy === 'freq'}
                 onClick={() => setSortBy('freq')}
                 className={cn(
-                  'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[36px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
+                  'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                   sortBy === 'freq'
                     ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                     : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -2286,7 +2431,7 @@ export function MistakesPage() {
                 aria-pressed={sortBy === 'latest'}
                 onClick={() => setSortBy('latest')}
                 className={cn(
-                  'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[36px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
+                  'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                   sortBy === 'latest'
                     ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                     : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -2301,7 +2446,7 @@ export function MistakesPage() {
               aria-pressed={favoriteOnly}
               onClick={() => setFavoriteOnly((v) => !v)}
               className={cn(
-                'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[36px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
+                'rounded-[3px] border px-2 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                 favoriteOnly
                   ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                   : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -2312,74 +2457,87 @@ export function MistakesPage() {
           </div>
 
           {topics.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-              <button
-                type="button"
-                aria-pressed={!selectedTopicId && !favoriteOnly}
-                onClick={() => {
-                  setImageSearchState(null);
-                  resetFocusAndScroll();
-                  patchSearchParams(setSearchParams, {
-                    topic: null,
-                    fav: null,
-                    id: null,
-                    mistakeId: null,
-                    questionResultId: null,
-                  });
-                }}
-                className={cn(
-                  'rounded-[3px] border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40',
-                  !selectedTopicId && !favoriteOnly
-                    ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
-                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                )}
-              >
-                全部专题
-              </button>
-              {topics.map((t) => (
-                <span
-                  key={t.id}
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={!selectedTopicId && !favoriteOnly}
+                  onClick={() => {
+                    searchRequestSeqRef.current += 1;
+                    setImageSearchState(null);
+                    resetFocusAndScroll();
+                    patchSearchParams(setSearchParams, {
+                      topic: null,
+                      fav: null,
+                      id: null,
+                      mistakeId: null,
+                      questionResultId: null,
+                    });
+                  }}
                   className={cn(
-                    'group inline-flex items-center gap-1 rounded-[3px] border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                    selectedTopicId === t.id
+                    'rounded-[3px] border px-2.5 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                    !selectedTopicId && !favoriteOnly
                       ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                   )}
                 >
-                  <button
-                    type="button"
-                    aria-pressed={selectedTopicId === t.id}
-                    onClick={() => setSelectedTopicId(selectedTopicId === t.id ? null : t.id)}
-                    className="cursor-pointer focus-visible:outline-none focus-visible:underline"
-                  >
-                    {t.title}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`重命名专题 ${t.title}`}
-                    onClick={() => {
-                      setRenameTopic(t);
-                      setRenameTopicText(t.title);
-                      setRenameTopicFieldError(undefined);
-                      setRenameTopicFormError(undefined);
-                    }}
-                    className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                  >
-                    <Pencil className="h-2.5 w-2.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`删除专题 ${t.title}`}
-                    onClick={() => {
-                      setDeleteError(undefined);
-                      setDeleteTarget({ kind: 'topic', item: t });
-                    }}
-                    className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
+                  全部专题
+                </button>
+                {topics.map((t) => {
+                  const isSelected = selectedTopicId === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedTopicId(isSelected ? null : t.id)}
+                      className={cn(
+                        'rounded-[3px] border px-2.5 py-0.5 max-sm:min-h-[40px] text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                        isSelected
+                          ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                      )}
+                    >
+                      {t.title}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedTopic && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px]">
+                  <span className="truncate text-[var(--ink-secondary)]">
+                    专题「<strong className="font-medium text-[var(--ink-primary)]">{selectedTopic.title}</strong>」
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`重命名专题 ${selectedTopic.title}`}
+                      onClick={() => {
+                        setRenameTopic(selectedTopic);
+                        setRenameTopicText(selectedTopic.title);
+                        setRenameTopicFieldError(undefined);
+                        setRenameTopicFormError(undefined);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:min-w-[40px] justify-center font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden="true" />
+                      <span>重命名</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除专题 ${selectedTopic.title}`}
+                      onClick={() => {
+                        setDeleteError(undefined);
+                        setDeleteTarget({ kind: 'topic', item: selectedTopic });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:min-w-[40px] justify-center font-medium text-[var(--verdict-wrong)] hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      <span>删除</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2397,7 +2555,7 @@ export function MistakesPage() {
             <button
               type="button"
               onClick={() => setSelectedStudentId(null)}
-              className="shrink-0 text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+              className="shrink-0 rounded-[3px] text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
             >
               查看全班
             </button>
@@ -2407,7 +2565,7 @@ export function MistakesPage() {
         {/* 列表全选条 */}
         {renderedClusters.length > 0 && (
           <div className="no-print flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <label className="inline-flex max-sm:min-h-[40px] items-center gap-2 cursor-pointer select-none">
               <Checkbox
                 checked={allVisibleChecked}
                 aria-label="全选当前列表"
@@ -2441,10 +2599,11 @@ export function MistakesPage() {
               type="button"
               aria-label="清除拍照搜题结果"
               onClick={() => {
+                searchRequestSeqRef.current += 1;
                 setImageSearchState(null);
                 resetFocusAndScroll();
               }}
-              className="shrink-0 rounded-[4px] p-0.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/40 cursor-pointer"
+              className="shrink-0 rounded-[4px] p-0.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -2515,7 +2674,10 @@ export function MistakesPage() {
                         className="absolute inset-y-0 left-0 w-[3px] bg-[var(--brand)]"
                       />
                     )}
-                    <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
+                    <div
+                      className="max-sm:-m-2 max-sm:flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:p-2 sm:pt-0.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <Checkbox
                         checked={checked}
                         aria-label={`选择错题 ${m.title}`}
@@ -2531,7 +2693,7 @@ export function MistakesPage() {
                         setSelectedClusterKey(cluster.key);
                         setNarrowPane('detail');
                       }}
-                      className="min-w-0 flex-1 rounded-[3px] text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/45"
+                      className="min-w-0 flex-1 rounded-[3px] text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                     >
                       {/* 第 1 层：标题 + 命中程度 / 含图 / 收藏 */}
                       <span className="flex items-start justify-between gap-1.5">
@@ -2558,8 +2720,8 @@ export function MistakesPage() {
                               含图
                             </Badge>
                           )}
-                          {m.favorite && (
-                            <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />
+                          {cluster.members.some((member) => member.favorite) && (
+                            <Star className="h-3.5 w-3.5 shrink-0 fill-[var(--verdict-review)] text-[var(--verdict-review)]" />
                           )}
                         </span>
                       </span>
@@ -2594,11 +2756,11 @@ export function MistakesPage() {
                           {m.source?.page ? ` · P${m.source.page}` : ''}
                         </span>
                       )}
-                      <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                      <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
                         <span>{formatDateTime(cluster.latestCreatedAt)}</span>
-                        {cluster.classNames.length > 0 && <span>· {cluster.classNames[0]}</span>}
-                        {m.paperQuestionId && <span>· 已联原题</span>}
-                        {(m.similarItems?.length ?? 0) > 0 && <span>· 变式 {m.similarItems.length}</span>}
+                        {cluster.classNames.length > 0 && <span>{cluster.classNames[0]}</span>}
+                        {m.paperQuestionId && <span>已联原题</span>}
+                        {(m.similarItems?.length ?? 0) > 0 && <span>变式 {m.similarItems.length}</span>}
                       </span>
                     </button>
                   </li>
@@ -2652,7 +2814,7 @@ export function MistakesPage() {
                   aria-label="批量归入目标专题"
                   value={bulkTopicId}
                   onChange={(e) => setBulkTopicId(e.target.value)}
-                  className="h-7 max-sm:min-h-[40px] flex-1 text-[11px]"
+                  className="sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-[11px] max-sm:text-sm"
                 >
                   <option value="">归入专题…</option>
                   {topics.map((t) => (
@@ -2732,7 +2894,7 @@ export function MistakesPage() {
           </div>
         ) : (
           <MistakeDetailPane
-            key={selectedCluster.key}
+            key={`${selectedCluster.key}:${selectedCluster.primary.id}`}
             cluster={selectedCluster}
             topics={topics}
             inWorksheet={selectedCluster.memberIds.some((id) => checkedIds.has(id))}
@@ -2749,9 +2911,9 @@ export function MistakesPage() {
               setPrintOpen(true);
             }}
             onUpdated={patchLocalMistakeCaches}
-            onRequestDelete={(item) => {
+            onRequestDelete={(cluster) => {
               setDeleteError(undefined);
-              setDeleteTarget({ kind: 'mistake', item });
+              setDeleteTarget({ kind: 'mistake', cluster });
             }}
           />
         )}
@@ -2775,7 +2937,7 @@ export function MistakesPage() {
               {worksheetItems.map((m, idx) => (
                 <li
                   key={`print-${m.id}`}
-                  className="print-item space-y-2 border-b border-[#E4E1D9] pb-5 last:border-b-0"
+                  className="print-item space-y-2 border-b border-[#DCE2EC] pb-5 last:border-b-0"
                 >
                   <div className="flex items-center gap-2 text-sm font-semibold">
                     <span className="font-mono-data">{idx + 1}.</span>
@@ -2790,22 +2952,22 @@ export function MistakesPage() {
                     mode={m.figureMode}
                   />
                   {printWithAnswers ? (
-                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1D7A4D] pl-3 text-xs">
+                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1E6B4B] pl-3 text-xs">
                       {m.studentWrongLatex && (
                         <div>
-                          <span className="font-semibold text-[#C83E2B]">典型错解：</span>
+                          <span className="font-semibold text-[#A83A2A]">典型错解：</span>
                           <MathText text={m.studentWrongLatex} />
                         </div>
                       )}
                       {m.analysisLatex && (
                         <div>
-                          <span className="font-semibold text-[#1D7A4D]">解析讲评：</span>
+                          <span className="font-semibold text-[#1E6B4B]">解析讲评：</span>
                           <MathText text={m.analysisLatex} />
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="h-28 rounded-[4px] border border-dashed border-[#CFCBC0]" />
+                    <div className="h-28 rounded-[4px] border border-dashed border-[#BFC9D9]" />
                   )}
                 </li>
               ))}
@@ -3136,10 +3298,22 @@ export function MistakesPage() {
                       variant="ghost"
                       className="h-6 px-2 text-[11px] text-[var(--brand-ink)]"
                       onClick={() => {
+                        searchRequestSeqRef.current += 1;
+                        consumedDeepLinkRef.current = null;
+                        pendingDeepLinkRef.current = `id:${item.id}`;
                         setNewMistakeOpen(false);
                         resetNewMistakeDraft();
                         setImageSearchState(null);
-                        patchSearchParams(setSearchParams, { q: null, id: item.id });
+                        patchSearchParams(setSearchParams, {
+                          q: null,
+                          classId: null,
+                          studentId: null,
+                          topic: null,
+                          fav: null,
+                          mistakeId: null,
+                          questionResultId: null,
+                          id: item.id,
+                        });
                         setNarrowPane('detail');
                         push(`已跳转到已有错题「${item.title}」`, 'info');
                       }}
@@ -3432,12 +3606,14 @@ export function MistakesPage() {
         title={
           deleteTarget?.kind === 'topic'
             ? `确认删除专题「${deleteTarget.item.title}」？`
-            : `确认永久删除错题「${deleteTarget?.item.title ?? ''}」？`
+            : `确认永久删除错题「${deleteTarget?.cluster.primary.title ?? ''}」？`
         }
         description={
           deleteTarget?.kind === 'topic'
             ? '删除专题不会删除其下错题，但会移除所有错题对该专题的归类标签。'
-            : '该操作不可撤销，关联的批注记录也将一并移除。'
+            : deleteTarget && deleteTarget.cluster.memberIds.length > 1
+              ? `将移除该共性错题下的全部 ${deleteTarget.cluster.memberIds.length} 条学生错题记录，关联批注与变式题也将一并移除，操作不可撤销。`
+              : '该操作不可撤销，关联的批注记录也将一并移除。'
         }
         confirmLabel="确认删除"
         loading={deleteMistakeMutation.isPending || deleteTopicMutation.isPending || deleteLock.locked}
@@ -3447,7 +3623,7 @@ export function MistakesPage() {
           setDeleteError(undefined);
           deleteLock.trigger(() => {
             if (deleteTarget.kind === 'topic') deleteTopicMutation.mutate(deleteTarget.item.id);
-            else deleteMistakeMutation.mutate(deleteTarget.item.id);
+            else deleteMistakeMutation.mutate(deleteTarget.cluster);
           });
         }}
       />

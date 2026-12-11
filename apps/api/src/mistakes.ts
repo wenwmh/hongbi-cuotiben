@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { listIn, listLite } from '@hongbi/db';
+import type { SearchFilter } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
@@ -451,6 +452,7 @@ export async function searchMistakesByImage(
   params: {
     actorId: string;
     ownerId: string;
+    filter?: Pick<SearchFilter, 'classId' | 'studentId' | 'topicId' | 'favorite'>;
     input: z.output<typeof mistakeImageSearchInput>;
     signal?: AbortSignal;
   },
@@ -460,7 +462,7 @@ export async function searchMistakesByImage(
   scored: ScoredSearchItem<'mistakes'>[];
 }> {
   const { workflow, limitAi, limitUpload, recordAiUsage } = ctx;
-  const { actorId, ownerId, input } = params;
+  const { actorId, ownerId, filter, input } = params;
 
   limitUpload(actorId);
   const buf = decodeValidatedImageBuffer(input.imageData, input.imageMime);
@@ -503,17 +505,18 @@ export async function searchMistakesByImage(
   }
 
   const { queryText, summary } = parsed.data;
+  const searchFilter: SearchFilter = { ownerId, ...filter };
   let scored = await searchScored(
     ctx,
     'mistakes',
-    { ownerId },
+    searchFilter,
     { q: queryText, mode: 'hybrid', limit: input.limit },
   );
   if (scored.length === 0) {
     scored = await searchScored(
       ctx,
       'mistakes',
-      { ownerId },
+      searchFilter,
       { q: queryText, mode: 'keyword', limit: input.limit },
     );
   }
@@ -579,7 +582,15 @@ export function mistakeRoutes(ctx: Context) {
     const [enriched] = await attachSources([row]);
     return enriched;
   }
-  app.get(prefix + '/topics', async (req) => db.list('topics', { ownerId: (await teacher(req)).id }));
+  app.get(
+    prefix + '/topics',
+    { schema: { querystring: z.object({ classId: id.optional() }) } },
+    async (req) => {
+      const a = await teacher(req);
+      const targetOwnerId = await resolveTargetOwnerId(a, req.query.classId);
+      return db.list('topics', { ownerId: targetOwnerId });
+    },
+  );
   app.post(prefix + '/topics', { schema: { body: topic.pick({ title: true }) } }, async (req, reply) => {
     const a = await teacher(req);
     return reply
@@ -654,11 +665,11 @@ export function mistakeRoutes(ctx: Context) {
       const targetOwnerId = await resolveTargetOwnerId(a, classId);
       const cleaned = normalizeLatexForSearch(q ?? '');
       if (cleaned) {
-        // 带关键词时走带分值检索，返回真实命中程度与高亮词元
+        // 带关键词时走带分值检索，并将 classId/studentId 直接下推至检索层避免先截断后过滤假零
         const scored = await searchScored(
           ctx,
           'mistakes',
-          { ownerId: targetOwnerId, topicId, favorite, mastered },
+          { ownerId: targetOwnerId, topicId, classId, studentId, favorite, mastered },
           { q: (q ?? '').trim(), mode: 'keyword', limit: 200 },
         );
         const enriched = await attachSources(
@@ -689,17 +700,18 @@ export function mistakeRoutes(ctx: Context) {
       const a = await teacher(req);
       const { classId, studentId } = req.body;
       const targetOwnerId = await resolveTargetOwnerId(a, classId);
-      const searchLimit = classId || studentId ? Math.max(req.body.limit, 100) : req.body.limit;
       const scored = await searchScored(
         ctx,
         'mistakes',
         {
           ownerId: targetOwnerId,
           topicId: req.body.topicId,
+          classId,
+          studentId,
           favorite: req.body.favorite,
           mastered: req.body.mastered,
         },
-        { ...req.body, limit: searchLimit },
+        req.body,
       );
       const enriched = await attachSources(
         scored.map((x) => x.row),
@@ -851,6 +863,9 @@ export function mistakeRoutes(ctx: Context) {
       for (const tm of teacherMistakeByQrId.values()) {
         if (tm.paperQuestionId) pqIds.add(tm.paperQuestionId);
       }
+      for (const sm of studentMistakeByQrId.values()) {
+        if (sm.paperQuestionId) pqIds.add(sm.paperQuestionId);
+      }
       const rawPqs =
         pqIds.size > 0
           ? await listIn(db, 'paperQuestions', 'id', [...pqIds], { ownerId: cls.ownerId }, { lite: true })
@@ -900,12 +915,22 @@ export function mistakeRoutes(ctx: Context) {
             : undefined;
 
         let figureImageUrl: string | null = null;
+        let figureMode: ClassStudentMistakeItem['figureMode'] = 'auto';
         if (tm?.figureImageKey) {
           figureImageUrl = `/api/mistakes/${encodeURIComponent(tm.id)}/figure`;
+          figureMode = tm.figureMode;
         } else if (pq?.figureImageKey) {
           figureImageUrl = `/api/papers/${encodeURIComponent(pq.paperId)}/questions/${encodeURIComponent(pq.id)}/figure`;
+          figureMode = pq.figureMode;
         } else if (sm?.figureImageKey) {
           figureImageUrl = `/api/classes/${encodeURIComponent(cls.id)}/students/${encodeURIComponent(studentUser.id)}/mistakes/${encodeURIComponent(qr.id)}/figure`;
+          figureMode = sm.figureMode;
+        } else if (tm?.figureSvg) {
+          figureMode = tm.figureMode;
+        } else if (pq?.figureSvg) {
+          figureMode = pq.figureMode;
+        } else if (sm?.figureSvg) {
+          figureMode = sm.figureMode;
         }
 
         const returned = Boolean(
@@ -937,7 +962,7 @@ export function mistakeRoutes(ctx: Context) {
           analysisLatex: tm?.analysisLatex || pq?.analysisLatex || dq?.analysisLatex || qr.comment || '',
           comment: qr.comment || '',
           figureSvg: tm?.figureSvg ?? pq?.figureSvg ?? sm?.figureSvg ?? null,
-          figureMode: tm?.figureMode ?? pq?.figureMode ?? sm?.figureMode ?? 'auto',
+          figureMode,
           hasFigureImage: Boolean(figureImageUrl),
           figureImageUrl,
           batchId: batch.id,
@@ -1001,8 +1026,8 @@ export function mistakeRoutes(ctx: Context) {
         throw new HttpError(404, '未找到对应错题记录');
       }
       const [tmRows, smRows] = await Promise.all([
-        db.list('mistakes', { ownerId: cls.ownerId, questionResultId: qr.id }),
-        db.list('mistakes', { ownerId: req.params.studentId, questionResultId: qr.id }),
+        listLite(db, 'mistakes', { ownerId: cls.ownerId, questionResultId: qr.id }),
+        listLite(db, 'mistakes', { ownerId: req.params.studentId, questionResultId: qr.id }),
       ]);
       const tm = tmRows[0];
       const sm = smRows[0];
@@ -1025,6 +1050,8 @@ export function mistakeRoutes(ctx: Context) {
     { schema: { body: mistakeImageSearchInput } },
     async (req, reply) => {
       const a = await teacher(req);
+      const { classId, studentId, topicId, favorite } = req.body;
+      const targetOwnerId = await resolveTargetOwnerId(a, classId);
       const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
         req,
         reply,
@@ -1033,13 +1060,18 @@ export function mistakeRoutes(ctx: Context) {
       try {
         const res = await searchMistakesByImage(ctx, {
           actorId: a.id,
-          ownerId: a.id,
+          ownerId: targetOwnerId,
+          filter: { classId, studentId, topicId, favorite },
           input: req.body,
           signal,
         });
-        const items = await attachSources(
-          res.scored.map((x) => x.row),
-          new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+        const items = filterEnrichedByClassAndStudent(
+          await attachSources(
+            res.scored.map((x) => x.row),
+            new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+          ),
+          classId,
+          studentId,
         );
         return {
           extractedQuery: res.extractedQuery,

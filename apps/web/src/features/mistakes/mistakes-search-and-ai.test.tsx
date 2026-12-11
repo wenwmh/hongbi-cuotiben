@@ -371,13 +371,104 @@ describe('教师端班级高频错题池：共性归集、单一混合搜索、�
     const listAfter = screen.getByRole('list', { name: '错题列表' });
     expect(listAfter.querySelectorAll('mark').length).toBeGreaterThan(0);
 
-    // 拍照搜题 -> 显示识别横幅并命中同类错题
+    // 拍照搜题 -> 透传当前班级/学生筛选、显示识别横幅并命中同类错题
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'q.png', {
       type: 'image/png',
     });
     fireEvent.change(screen.getByLabelText('上传拍照搜题图片'), { target: { files: [pngFile] } });
     expect(await screen.findByText(/平面直角坐标系两点距离公式/)).toBeInTheDocument();
     expect(screen.getByText(/命中 1 道同类错题/)).toBeInTheDocument();
+    expect(mockMistakesApi.searchMistakesByImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        classId: 'cls-1',
+        studentId: 'stu-lin',
+      }),
+    );
+  });
+
+  it('共性错题簇内收藏、专题标签、绑定原题与删除同步作用于全簇全部成员，绝不拆碎簇', async () => {
+    mockApi.listTopics.mockResolvedValue([
+      { id: 't1', ownerId: 'u1', title: '解析几何', createdAt: oldIso },
+    ]);
+    mockApi.bulkMistakes.mockResolvedValue({ updated: 2 });
+    mockApi.indexMistake.mockResolvedValueOnce({
+      mistake: mCoordStu1,
+      candidates: [
+        {
+          id: 'pq-bound-9',
+          paperId: 'paper-1',
+          ownerId: 'u1',
+          orderIndex: 0,
+          no: '9',
+          kind: 'written',
+          maxScore: 8,
+          stemLatex: '在平面直角坐标系中，求 $A(1,2)$ 与 $B(4,6)$ 两点间距离。',
+          optionsJson: [],
+          answerLatex: '5',
+          analysisLatex: '两点间距离公式',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          figureImageKey: null,
+          figureMode: 'auto',
+          knowledgePoints: ['解析几何'],
+          rubric: [],
+          normalizedText: '',
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: oldIso,
+          updatedAt: oldIso,
+        },
+      ],
+    });
+    mockApi.updateMistake.mockImplementation(async (id: string, patch: Record<string, unknown>) => ({
+      ...(id === mCoordStu2.id ? mCoordStu2 : mCoordStu1),
+      ...patch,
+    }));
+
+    renderPage('/mistakes');
+    expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
+
+    // 1. 取消收藏全簇（mCoord 初始 favorite: true）-> 走 bulkMistakes 作用于全簇成员
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }));
+    await waitFor(() => {
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'unfavorite',
+      });
+    });
+
+    // 2. 详情区打专题标签 -> 走 bulkMistakes add_topic 作用于全簇
+    const detailPane = document.querySelector('[data-slot="mistakes-detail-pane"]') as HTMLElement;
+    fireEvent.click(await within(detailPane).findByRole('button', { name: '解析几何' }));
+    await waitFor(() => {
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'add_topic',
+        topicId: 't1',
+      });
+    });
+
+    // 3. 绑定题库原题 -> 对簇内全部成员同步 updateMistake({ paperQuestionId })
+    fireEvent.click(screen.getByRole('button', { name: /查相似题库原题/ }));
+    expect(await screen.findByText(/相似 #1/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '归并绑定' }));
+    await waitFor(() => {
+      expect(mockApi.updateMistake).toHaveBeenCalledWith('m-coord', { paperQuestionId: 'pq-bound-9' });
+      expect(mockApi.updateMistake).toHaveBeenCalledWith('m-coord-2', { paperQuestionId: 'pq-bound-9' });
+    });
+
+    // 4. 删除共性簇 -> 弹窗明示全部 2 条学生错题记录并调用 bulkMistakes delete
+    fireEvent.click(screen.getByRole('button', { name: '删除错题' }));
+    const alert = await screen.findByRole('alertdialog');
+    expect(within(alert).getByText(/全部 2 条学生错题记录/)).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'delete',
+      });
+    });
   });
 });
 

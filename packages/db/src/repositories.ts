@@ -6,6 +6,8 @@ export interface SearchFilter {
   ownerId: string;
   paperId?: string;
   topicId?: string;
+  classId?: string;
+  studentId?: string;
   favorite?: boolean;
   mastered?: boolean;
   embeddingSpace?: string;

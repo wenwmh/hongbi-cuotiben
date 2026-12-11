@@ -317,9 +317,24 @@ export async function searchScored<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      const extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
         (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
       );
+      if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
+        const resultIds = extra
+          .map((r) => ('questionResultId' in r ? r.questionResultId : null))
+          .filter((rid): rid is string => Boolean(rid));
+        const sources = await db.mistakeSourcesByResultIds(resultIds, f.ownerId);
+        extra = extra.filter((r) => {
+          const rid = 'questionResultId' in r ? r.questionResultId : null;
+          if (!rid) return false;
+          const src = sources.get(rid);
+          if (!src) return false;
+          if (f.classId && src.classId !== f.classId) return false;
+          if (f.studentId && src.studentId !== f.studentId) return false;
+          return true;
+        });
+      }
       const seen = new Set(pool.map((r) => r.id));
       for (const r of extra) {
         if (!seen.has(r.id)) {
@@ -425,9 +440,24 @@ export async function search<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      const extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
         (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
       );
+      if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
+        const resultIds = extra
+          .map((r) => ('questionResultId' in r ? r.questionResultId : null))
+          .filter((rid): rid is string => Boolean(rid));
+        const sources = await db.mistakeSourcesByResultIds(resultIds, f.ownerId);
+        extra = extra.filter((r) => {
+          const rid = 'questionResultId' in r ? r.questionResultId : null;
+          if (!rid) return false;
+          const src = sources.get(rid);
+          if (!src) return false;
+          if (f.classId && src.classId !== f.classId) return false;
+          if (f.studentId && src.studentId !== f.studentId) return false;
+          return true;
+        });
+      }
       const seen = new Set(pool.map((r) => r.id));
       for (const r of extra) {
         if (!seen.has(r.id)) {
