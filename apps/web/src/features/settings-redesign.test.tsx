@@ -165,14 +165,23 @@ describe('教师端教学偏好瘦身回归套件', () => {
     expect(screen.queryByRole('link', { name: /前往管理后台配置 AI 引擎/ })).toBeNull();
   });
 
-  it('未配置全校引擎时给出管理员接入提示；管理员额外看到前往 /admin/engines 的入口', async () => {
+  it('未配置全校引擎（或管理员仅看见他人历史私有引擎）时给出未接入提示；管理员额外看到前往 /admin/engines 的入口', async () => {
     mockApi.me.mockResolvedValue(ADMIN_USER);
-    mockApi.listProviders.mockResolvedValue([]);
+    // 列表虽非空，但仅有其他教师遗留的 shared: false 私有引擎 -> 绝不能误报「已就绪」
+    mockApi.listProviders.mockResolvedValue([
+      {
+        ...PROVIDER_ONE,
+        id: 'p-other-priv',
+        ownerId: 'u-other-teacher',
+        shared: false,
+      },
+    ]);
     renderSettings('/settings');
 
     expect(
       await screen.findByText('当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/AI 阅卷服务已就绪/)).toBeNull();
     const adminLink = screen.getByRole('link', { name: /前往管理后台配置 AI 引擎/ });
     expect(adminLink).toHaveAttribute('href', '/admin/engines');
   });
@@ -257,8 +266,14 @@ describe('教师端教学偏好瘦身回归套件', () => {
     });
   });
 
-  it('修改密码表单保持 12 位下限、两次一致校验，成功后清空', async () => {
-    mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
+  it('修改密码表单保持 12 位下限、两次一致校验、同帧防重提交锁与 pending 输入禁用，成功后清空', async () => {
+    let resolvePwd!: (val: { ok: boolean }) => void;
+    mockApi.updatePassword.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePwd = resolve;
+        }),
+    );
     renderSettings('/settings');
 
     const oldPwd = await screen.findByLabelText(/当前密码/);
@@ -280,15 +295,23 @@ describe('教师端教学偏好瘦身回归套件', () => {
     fireEvent.click(submitPwd);
     expect(mockApi.updatePassword).not.toHaveBeenCalled();
 
-    // 合法 12+ 位密码提交成功并清空表单
+    // 合法 12+ 位密码同帧连续两次提交：useSubmitLock 必须拦截第二次请求，pending 期间禁用密码框
     fireEvent.change(confirmPwd, { target: { value: 'NewStrongPass2026!' } });
-    fireEvent.click(submitPwd);
+    const form = submitPwd.closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
     await waitFor(() => {
+      expect(mockApi.updatePassword).toHaveBeenCalledTimes(1);
       expect(mockApi.updatePassword).toHaveBeenCalledWith({
         oldPassword: 'OldPassword1234',
         newPassword: 'NewStrongPass2026!',
       });
     });
+    expect(oldPwd).toBeDisabled();
+    expect(newPwd).toBeDisabled();
+    expect(confirmPwd).toBeDisabled();
+
+    resolvePwd({ ok: true });
     await waitFor(() => {
       expect((oldPwd as HTMLInputElement).value).toBe('');
       expect((newPwd as HTMLInputElement).value).toBe('');

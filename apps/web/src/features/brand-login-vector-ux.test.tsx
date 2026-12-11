@@ -388,7 +388,7 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
 
     mockApi.me.mockResolvedValueOnce(studentUser);
     const studentView = renderRouterAt('/student/assignments');
-    expect(await screen.findByText('知行学社')).toBeInTheDocument();
+    expect((await screen.findAllByText('知行学社')).length).toBeGreaterThan(0);
     studentView.unmount();
   });
 

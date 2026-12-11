@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PromptScope } from '@hongbi/schema';
 import { ArrowRight, Check, KeyRound, Scale, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { api, type PrefsPatchInput } from '@/lib/api';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Badge, Button, cn, Field, Input } from '@/components/ui/primitives';
 import { Switch } from '@/components/ui/controls';
 import { useToast } from '@/app/providers';
@@ -68,7 +69,10 @@ export function SettingsPage() {
 
   const me = meQuery.data;
   const isAdmin = me?.role === 'admin';
-  const hasUsableEngine = (providersQuery.data ?? []).length > 0;
+  const hasUsableEngine = (providersQuery.data ?? []).some(
+    (p) => p.shared || (me ? p.ownerId === me.id : false),
+  );
+  const pwdLock = useSubmitLock();
 
   const updatePrefsMutation = useMutation({
     mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
@@ -89,6 +93,7 @@ export function SettingsPage() {
       push('密码修改成功，其他设备的旧登录态已自动吊销', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
+    onSettled: () => pwdLock.release(),
   });
 
   const handleSetDefaultPrompt = (scope: PromptScope, templateId: string) => {
@@ -342,6 +347,7 @@ export function SettingsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (pwdLock.lockedRef.current || changePasswordMutation.isPending) return;
               const nextErrors: Partial<
                 Record<'oldPassword' | 'nextPassword' | 'confirmPassword', string>
               > = {};
@@ -367,7 +373,7 @@ export function SettingsPage() {
                 push(nextErrors.confirmPassword, 'error');
                 return;
               }
-              changePasswordMutation.mutate();
+              pwdLock.trigger(() => changePasswordMutation.mutate());
             }}
             className="mt-4 max-w-xl space-y-4"
           >
@@ -380,6 +386,7 @@ export function SettingsPage() {
               <Input
                 type="password"
                 autoComplete="current-password"
+                disabled={changePasswordMutation.isPending || pwdLock.locked}
                 value={oldPassword}
                 onChange={(e) => {
                   setOldPassword(e.target.value);
@@ -399,6 +406,7 @@ export function SettingsPage() {
               <Input
                 type="password"
                 autoComplete="new-password"
+                disabled={changePasswordMutation.isPending || pwdLock.locked}
                 value={nextSelfPassword}
                 onChange={(e) => {
                   setNextSelfPassword(e.target.value);
@@ -423,6 +431,7 @@ export function SettingsPage() {
               <Input
                 type="password"
                 autoComplete="new-password"
+                disabled={changePasswordMutation.isPending || pwdLock.locked}
                 value={confirmSelfPassword}
                 onChange={(e) => {
                   setConfirmSelfPassword(e.target.value);
@@ -439,7 +448,11 @@ export function SettingsPage() {
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
                 建议使用字母、数字与符号组合，长度不少于 12 位
               </p>
-              <Button type="submit" variant="primary" loading={changePasswordMutation.isPending}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={changePasswordMutation.isPending || pwdLock.locked}
+              >
                 <KeyRound className="h-3.5 w-3.5" />
                 更新我的密码
               </Button>

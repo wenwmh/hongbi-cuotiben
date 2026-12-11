@@ -10,6 +10,7 @@ import {
 } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
+import { EngineFormModal } from '@/components/EngineFormModal';
 
 const mockApi = vi.hoisted(() => ({
   brand: vi.fn(),
@@ -365,5 +366,74 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
     await waitFor(() => {
       expect(mockAdminApi.syncEnginesPricing).toHaveBeenCalledWith({ onlyZeroCost: true });
     });
+  });
+
+  it('编辑已有引擎仅提交最小 updateProvider diff（不误覆盖加密密钥），手输模型 ID 自动命中本地目录回填单价，且非管理员隐藏本机 Ollama', async () => {
+    mockApi.updateProvider.mockResolvedValueOnce({
+      ...sampleEngines[0],
+      name: '全校主阅卷引擎 v2',
+    });
+
+    const adminView = renderAt('/admin/engines');
+
+    // ① 点击已有引擎「编辑」并仅改显示名称后点「保存修改」 -> updateProvider 仅含变更字段，绝不附带空 apiKey
+    const editBtn = await screen.findByRole('button', { name: '编辑' });
+    fireEvent.click(editBtn);
+    const editDialog = await screen.findByRole('dialog');
+    const editNameInput = within(editDialog).getByLabelText(/显示名称/) as HTMLInputElement;
+    expect(editNameInput.value).toBe('全校主阅卷引擎');
+    fireEvent.change(editNameInput, { target: { value: '全校主阅卷引擎 v2' } });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(mockApi.updateProvider).toHaveBeenCalledTimes(1);
+      expect(mockApi.updateProvider).toHaveBeenCalledWith('eng-1', {
+        name: '全校主阅卷引擎 v2',
+      });
+    });
+    expect('apiKey' in (mockApi.updateProvider.mock.calls[0][1] as Record<string, unknown>)).toBe(
+      false,
+    );
+
+    // ② 新建模式下直接手输模型 ID `deepseek-chat` -> 自动命中本地定价目录并回填单价 0.27 / 1.1
+    fireEvent.click(screen.getByRole('button', { name: '接入 AI 引擎' }));
+    const createDialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(mockApi.getModelCatalog).toHaveBeenCalled());
+    fireEvent.change(within(createDialog).getByLabelText(/批改模型/), {
+      target: { value: 'deepseek-chat' },
+    });
+    await waitFor(() => {
+      expect(within(createDialog).getByTestId('model-pricing-hint')).toHaveTextContent(
+        '$0.27 / $1.1',
+      );
+    });
+    fireEvent.click(
+      within(createDialog).getByRole('button', { name: /高级选项：向量模型与计费覆写/ }),
+    );
+    expect((within(createDialog).getByLabelText(/输入单价/) as HTMLInputElement).value).toBe(
+      '0.27',
+    );
+    expect((within(createDialog).getByLabelText(/输出单价/) as HTMLInputElement).value).toBe('1.1');
+    adminView.unmount();
+
+    // ③ 单独渲染 EngineFormModal 传 isAdmin={false}（普通教师上下文）时隐藏 adminOnly 本机 Ollama 选项
+    mockApi.me.mockResolvedValue(teacherUser);
+    const teacherClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <AppProviders client={teacherClient}>
+        <EngineFormModal
+          open
+          onOpenChange={vi.fn()}
+          editingEngine={null}
+          isAdmin={false}
+        />
+      </AppProviders>,
+    );
+    const nonAdminDialog = await screen.findByRole('dialog');
+    const nonAdminPresetSelect = within(nonAdminDialog).getByLabelText(/接入方式 \/ 服务商预设/);
+    expect(within(nonAdminPresetSelect).queryByRole('option', { name: '本机 Ollama' })).toBeNull();
+    expect(
+      within(nonAdminPresetSelect).getByRole('option', { name: 'Anthropic Claude' }),
+    ).toBeInTheDocument();
   });
 });

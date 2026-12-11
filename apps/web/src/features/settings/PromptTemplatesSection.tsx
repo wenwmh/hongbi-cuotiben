@@ -429,7 +429,7 @@ export function PromptTemplatesSection({
   return (
     <section className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[200px] flex-1">
           <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[var(--ink-primary)]">
             <BookOpenText className="h-4 w-4 text-[var(--brand)]" />
             Prompt 模板库

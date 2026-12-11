@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
@@ -535,16 +535,65 @@ describe('工作台端到端交互测试', () => {
       expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
       deskView.unmount();
 
-      // 3. 教师端双栏审卷与试卷校对页：100% 全屏无壳专注态（卸载顶栏，但仍保留全局命令面板与快捷键速查挂载）
-      const gradeView = renderAt('/batches/b1/submissions/s1');
-      expect(await screen.findByText('第 14 题')).toBeInTheDocument();
-      expect(document.querySelector('[data-slot="teacher-desk-bar"]')).toBeNull();
-      expect(screen.queryByRole('navigation', { name: '教师端主导航' })).toBeNull();
-      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-      expect(await screen.findByPlaceholderText(/输入页面或命令/)).toBeInTheDocument();
-      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-      await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
-      gradeView.unmount();
+      // 3. 教师端双栏审卷与试卷校对页：单一 JSX 树进出 100% 全屏无壳专注态时绝不卸载 BatchLayout 重连 EventSource
+      const origEventSource = globalThis.EventSource;
+      const createdStreams: Array<{ url: string; closed: boolean }> = [];
+      class MockEventSource {
+        url: string;
+        closed = false;
+        onopen: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(url: string) {
+          this.url = url;
+          createdStreams.push(this);
+        }
+        addEventListener() {}
+        removeEventListener() {}
+        close() {
+          this.closed = true;
+        }
+      }
+      globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+      try {
+        const sseClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sseRouter = createAppRouter(['/batches/b1']);
+        const sseView = render(
+          <AppProviders client={sseClient}>
+            <RouterProvider router={sseRouter} />
+          </AppProviders>,
+        );
+        expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+
+        // 进入双栏审卷全屏无壳态：顶栏消失，命令面板仍可唤起，且 BatchLayout 未卸载（EventSource 仍仅 1 条未断开）
+        await act(async () => {
+          await sseRouter.navigate('/batches/b1/submissions/s1');
+        });
+        expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).toBeNull();
+        expect(screen.queryByRole('navigation', { name: '教师端主导航' })).toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        expect(await screen.findByPlaceholderText(/输入页面或命令/)).toBeInTheDocument();
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
+
+        // 返回批次详情案头态：顶栏恢复，BatchLayout 依旧未卸载重连
+        await act(async () => {
+          await sseRouter.navigate('/batches/b1');
+        });
+        expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+        sseView.unmount();
+      } finally {
+        globalThis.EventSource = origEventSource;
+      }
 
       mockApi.getPaper.mockResolvedValueOnce({
         id: 'p-focus',

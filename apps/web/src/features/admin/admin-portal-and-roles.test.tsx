@@ -592,28 +592,52 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     expect(screen.queryByRole('button', { name: /接入 AI 引擎/ })).toBeNull();
   });
 
-  it('学生端 StudentShell 在桌面端（左侧栏）与手机端（顶栏+底栏）均复用 BrandLockup 与完整导航', async () => {
+  it('学生端 StudentShell 单一响应式树：无左侧栏，桌面轻顶栏与手机安全区顶栏+底栏均带 no-print，窗口缩放/打印不卸载 <Outlet />', async () => {
     mockApi.me.mockResolvedValue(studentUser);
     setViewportWidth(1440);
     const view = renderAt('/student/assignments');
 
-    // 桌面端：无 228px 左侧栏，改为 52px 轻顶栏 + BrandLockup("学生空间") + 中部 2 项导航 + 右侧班级与账号/退出登录
+    // 1. 桌面顶栏（hidden md:block no-print）：无 228px 左侧栏，含 BrandLockup("学生空间") + 中部 2 项导航 + 右侧班级与账号/退出登录
     expect(await screen.findByText('学生空间')).toBeInTheDocument();
-    expect(screen.getByText('唯智学鉴工坊')).toBeInTheDocument();
     expect(screen.queryByRole('complementary')).toBeNull();
-    const desktopNav = screen.getByRole('navigation', { name: '学生端主导航' });
+    const desktopBar = document.querySelector('[data-slot="student-desktop-bar"]') as HTMLElement;
+    expect(desktopBar).not.toBeNull();
+    expect(desktopBar.className).toContain('hidden');
+    expect(desktopBar.className).toContain('md:block');
+    expect(desktopBar.className).toContain('no-print');
+    expect(within(desktopBar).getByText('唯智学鉴工坊')).toBeInTheDocument();
+    const desktopNav = within(desktopBar).getByRole('navigation', { name: '学生端主导航' });
     expect(within(desktopNav).getByRole('link', { name: '我的作业' })).toBeInTheDocument();
     expect(within(desktopNav).getByRole('link', { name: '个人错题本' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '班级与账号' })).toHaveAttribute('href', '/student/profile');
-    expect(screen.queryByRole('navigation', { name: '底部导航' })).toBeNull();
+    expect(within(desktopBar).getByRole('link', { name: '班级与账号' })).toHaveAttribute(
+      'href',
+      '/student/profile',
+    );
 
-    // 切换到手机竖屏（390px）：切换为顶部 BrandLockup + 底部固定 3 栏 Tab
-    act(() => setViewportWidth(390));
-    const mobileNav = await screen.findByRole('navigation', { name: '底部导航' });
+    // 2. 手机顶栏与底栏（md:hidden no-print）：顶栏安全区 padding 在外层、内层独立 h-12 防 iOS 刘海屏坍缩
+    const mobileBar = document.querySelector('[data-slot="student-mobile-bar"]') as HTMLElement;
+    expect(mobileBar).not.toBeNull();
+    expect(mobileBar.className).toContain('md:hidden');
+    expect(mobileBar.className).toContain('no-print');
+    expect(mobileBar.className).toContain('pt-[env(safe-area-inset-top)]');
+    expect(mobileBar.className).not.toContain('h-12');
+    expect(mobileBar.querySelector('.h-12')).not.toBeNull();
+    expect(within(mobileBar).getByText('唯智学鉴工坊')).toBeInTheDocument();
+
+    const mobileNav = screen.getByRole('navigation', { name: '底部导航' });
+    expect(mobileNav.className).toContain('md:hidden');
+    expect(mobileNav.className).toContain('no-print');
     expect(within(mobileNav).getByRole('link', { name: '作业' })).toBeInTheDocument();
     expect(within(mobileNav).getByRole('link', { name: '错题本' })).toBeInTheDocument();
     expect(within(mobileNav).getByRole('link', { name: '我的' })).toBeInTheDocument();
-    expect(screen.getByText('唯智学鉴工坊')).toBeInTheDocument();
+
+    // 3. 根容器与唯一共享 <main> 均带 print-flow，且缩放到 A4 打印版心（688px）或手机（390px）绝不卸载 <Outlet />
+    const mainEl = document.querySelector('main') as HTMLElement;
+    expect(mainEl.className).toContain('print-flow');
+    const headingBeforeResize = await screen.findByRole('heading', { name: '我的作业' });
+    act(() => setViewportWidth(688));
+    act(() => setViewportWidth(390));
+    expect(screen.getByRole('heading', { name: '我的作业' })).toBe(headingBeforeResize);
     view.unmount();
   });
 });
