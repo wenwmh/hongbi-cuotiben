@@ -10,12 +10,17 @@ import {
   extractPaperFromDocxText,
   extractSingleQuestion,
   getBuiltinPromptTemplate,
+  hasNaturalQuestionOrder,
+  inferMergedQuestionNo,
   isBuiltinPromptId,
+  mergeQuestionStemsSmart,
+  mergeSubquestionBlocksSmart,
   normalizeVisionImage,
   paperMarkdown,
   paperTex,
   parseDocxQuestionsLocally,
   prepareQuestion,
+  sortQuestionsNaturally,
 } from '@hongbi/pi-grader';
 import type { PreparedDocxQuestion } from '@hongbi/pi-grader';
 import {
@@ -694,6 +699,23 @@ export function paperRoutes(ctx: Context) {
           createdAt: old?.createdAt ?? now(),
           updatedAt: now(),
         });
+        const noChanged = !old || normalizeQuestionNo(old.no) !== normalizeQuestionNo(next.no);
+        if (noChanged) {
+          const allAfterSave = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+          if (allAfterSave.length > 1 && allAfterSave.every((q) => hasNaturalQuestionOrder(q.no))) {
+            const naturallyOrdered = sortQuestionsNaturally(allAfterSave);
+            for (const [idx, row] of naturallyOrdered.entries()) {
+              if (row.orderIndex !== idx) {
+                const reindexed = await tx.put('paperQuestions', {
+                  ...row,
+                  orderIndex: idx,
+                  updatedAt: now(),
+                });
+                if (reindexed.id === saved.id) saved = reindexed;
+              }
+            }
+          }
+        }
       } else if (qid) {
         await tx.remove('paperQuestions', qid);
         // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
@@ -903,9 +925,15 @@ export function paperRoutes(ctx: Context) {
             bad('只能合并相邻连续的题目');
           }
         }
-        const targetNo = req.body.no?.trim() || picked[0].no;
+        const remainingOutside = all.filter((q) => !idSet.has(q.id));
+        const targetNo =
+          req.body.no?.trim() ||
+          inferMergedQuestionNo(
+            picked.map((q) => q.no),
+            remainingOutside.map((q) => q.no),
+          );
         const normNo = normalizeQuestionNo(targetNo);
-        if (all.some((q) => !idSet.has(q.id) && normalizeQuestionNo(q.no) === normNo)) {
+        if (remainingOutside.some((q) => normalizeQuestionNo(q.no) === normNo)) {
           bad('合并后的题号与现有题目冲突');
         }
         const [first, ...rest] = picked;
@@ -918,21 +946,44 @@ export function paperRoutes(ctx: Context) {
           ...item,
           id: allocatedRubricIds[idx],
         }));
+        const resolvedMaxScore =
+          req.body.maxScore !== undefined
+            ? Math.round(req.body.maxScore * 100) / 100
+            : Math.round(picked.reduce((s, q) => s + q.maxScore, 0) * 100) / 100;
+        const useSmartDedup = req.body.dedupSharedStem !== false;
+        const mergedStem = useSmartDedup
+          ? mergeQuestionStemsSmart(picked.map((q) => ({ no: q.no, stemLatex: q.stemLatex })))
+          : picked
+              .map((q) => q.stemLatex.trim())
+              .filter(Boolean)
+              .join('\n\n');
+        const mergedAnswer = useSmartDedup
+          ? mergeSubquestionBlocksSmart(
+              picked.map((q) => ({ no: q.no, text: q.answerLatex })),
+              '\n',
+            )
+          : picked
+              .map((q) => q.answerLatex)
+              .filter(Boolean)
+              .join('\n');
+        const mergedAnalysis = useSmartDedup
+          ? mergeSubquestionBlocksSmart(
+              picked.map((q) => ({ no: q.no, text: q.analysisLatex })),
+              '\n\n',
+            )
+          : picked
+              .map((q) => q.analysisLatex)
+              .filter(Boolean)
+              .join('\n\n');
         const merged = prepareQuestion(
           questionInput.parse({
             no: targetNo,
             kind: first.kind,
-            maxScore: picked.reduce((s, q) => s + q.maxScore, 0),
-            stemLatex: picked.map((q) => q.stemLatex).join('\n\n'),
+            maxScore: resolvedMaxScore,
+            stemLatex: mergedStem || first.stemLatex,
             optionsJson: picked.flatMap((q) => q.optionsJson),
-            answerLatex: picked
-              .map((q) => q.answerLatex)
-              .filter(Boolean)
-              .join('\n'),
-            analysisLatex: picked
-              .map((q) => q.analysisLatex)
-              .filter(Boolean)
-              .join('\n\n'),
+            answerLatex: mergedAnswer,
+            analysisLatex: mergedAnalysis,
             figureSvg: picked.find((q) => q.figureSvg)?.figureSvg ?? null,
             figureTikz: picked.find((q) => q.figureTikz)?.figureTikz ?? null,
             figureCaption: picked.find((q) => q.figureCaption)?.figureCaption ?? null,
@@ -945,7 +996,7 @@ export function paperRoutes(ctx: Context) {
           .map((q) => q.figureImageKey)
           .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
         for (const r of rest) await tx.remove('paperQuestions', r.id);
-        const saved = await tx.put('paperQuestions', {
+        let saved = await tx.put('paperQuestions', {
           ...merged,
           id: first.id,
           ownerId: p.ownerId,
@@ -958,9 +1009,16 @@ export function paperRoutes(ctx: Context) {
           createdAt: first.createdAt,
           updatedAt: now(),
         });
-        const remaining = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const remainingRaw = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const remaining =
+          req.body.no?.trim() && remainingRaw.every((q) => hasNaturalQuestionOrder(q.no))
+            ? sortQuestionsNaturally(remainingRaw)
+            : remainingRaw;
         for (const [idx, row] of remaining.entries()) {
-          if (row.orderIndex !== idx) await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+          if (row.orderIndex !== idx) {
+            const reindexed = await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+            if (reindexed.id === saved.id) saved = reindexed;
+          }
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });

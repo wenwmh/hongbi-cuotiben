@@ -810,8 +810,10 @@ export const splitPaperQuestionInput = z.strictObject({
     .max(12),
 });
 export const mergePaperQuestionsInput = z.strictObject({
-  questionIds: z.array(id).min(2).max(12),
+  questionIds: z.array(id).min(2).max(50),
   no: questionNo.optional(),
+  maxScore: z.number().min(0).max(1000).optional(),
+  dedupSharedStem: z.boolean().optional(),
 });
 export const promotePaperInput = z
   .strictObject({

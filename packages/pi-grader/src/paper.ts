@@ -1,6 +1,6 @@
 import { allocateUniqueIds, figureBbox, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
 import type { FigureBbox } from '@hongbi/schema';
-import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
+import { naturalQuestionCompare, normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, ModelRequest, PageImage } from './client.js';
 import { windows } from './grading.js';
@@ -223,7 +223,7 @@ export async function extractPaper(input: EngineInput) {
   if (rows.size === 0) {
     throw new Error('未在原卷中识别到可提取的题目，请检查是否为空白页或纯答题卡');
   }
-  return [...rows.values()];
+  return sortQuestionsNaturally([...rows.values()]);
 }
 
 const texText = (s: string) =>
@@ -618,7 +618,7 @@ export function parseDocxQuestionsLocally(
       figureImageId: d.figureImageId,
     });
   }
-  return out;
+  return sortQuestionsNaturally(out);
 }
 
 const docxExtractedQuestionSchema = questionInput.extend({
@@ -748,7 +748,7 @@ export async function extractPaperFromDocxText(
       }
     }
   }
-  return [...rows.values()];
+  return sortQuestionsNaturally([...rows.values()]);
 }
 
 const singleQuestionModelSchema = z.object({
@@ -878,4 +878,509 @@ export async function extractSingleQuestion(
     figureCaption: parsed.figureCaption?.trim() || null,
     normalizedText,
   };
+}
+
+export interface ParsedHierarchicalQuestionNo {
+  raw: string;
+  parentNo: string;
+  normalizedParentNo: string;
+  subLabel: string | null;
+  subIndex: number | null;
+}
+
+const ROMAN_SUB_INDEX: Record<string, number> = {
+  i: 1,
+  ii: 2,
+  iii: 3,
+  iv: 4,
+  v: 5,
+  vi: 6,
+  vii: 7,
+  viii: 8,
+  ix: 9,
+  x: 10,
+  xi: 11,
+  xii: 12,
+};
+
+const CN_SUB_INDEX: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+};
+
+function normalizeQuestionWidthPreservingCircled(raw: string): string {
+  let out = '';
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0xff10 && cp <= 0xff19) {
+      out += String.fromCodePoint(cp - 0xff10 + 0x30);
+    } else if (cp >= 0xff21 && cp <= 0xff3a) {
+      out += String.fromCodePoint(cp - 0xff21 + 0x41);
+    } else if (cp >= 0xff41 && cp <= 0xff5a) {
+      out += String.fromCodePoint(cp - 0xff41 + 0x61);
+    } else if (cp >= 0x2474 && cp <= 0x2487) {
+      // ⑴..⒇ -> (1)..(20)
+      out += `(${cp - 0x2474 + 1})`;
+    } else if (cp >= 0x2488 && cp <= 0x249b) {
+      // ⒈..⒛ -> .1 ... .20
+      out += `.${cp - 0x2488 + 1}`;
+    } else if (ch === '\u3000') {
+      out += ' ';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function parseSubTokenIndex(token: string): { subIndex: number | null; normalizedNumeric: boolean } {
+  if (/^\d+$/.test(token)) {
+    const n = Number(token);
+    return { subIndex: n >= 1 ? n : null, normalizedNumeric: n >= 1 };
+  }
+  const cp = token.codePointAt(0) ?? 0;
+  if ([...token].length === 1 && cp >= 0x2460 && cp <= 0x2473) {
+    return { subIndex: cp - 0x2460 + 1, normalizedNumeric: true };
+  }
+  if ([...token].length === 1 && cp >= 0x2160 && cp <= 0x216b) {
+    return { subIndex: cp - 0x2160 + 1, normalizedNumeric: false };
+  }
+  if ([...token].length === 1 && cp >= 0x2170 && cp <= 0x217b) {
+    return { subIndex: cp - 0x2170 + 1, normalizedNumeric: false };
+  }
+  const lower = token.toLowerCase();
+  if (lower in ROMAN_SUB_INDEX && (token.length > 1 || /^[IVX]+$/.test(token) || lower === 'i')) {
+    return { subIndex: ROMAN_SUB_INDEX[lower], normalizedNumeric: false };
+  }
+  if (token in CN_SUB_INDEX) {
+    return { subIndex: CN_SUB_INDEX[token], normalizedNumeric: false };
+  }
+  return { subIndex: null, normalizedNumeric: false };
+}
+
+/**
+ * 解析常见 K12 层级题号（18(1)、18（1）、18-1、18.1、18①、第20(2)题 等）：
+ * - 小问返回 `{ parentNo: '18', subLabel: '(1)', subIndex: 1 }`；
+ * - 独立单题返回 `{ parentNo: '1', subLabel: null, subIndex: null }`。
+ */
+export function parseHierarchicalQuestionNo(rawNo: string): ParsedHierarchicalQuestionNo {
+  const trimmed = rawNo.trim();
+  const stripped = normalizeQuestionWidthPreservingCircled(trimmed)
+    .replace(/^第\s*/u, '')
+    .replace(/\s*题$/u, '')
+    .trim();
+  const baseFallback = stripped || trimmed;
+
+  const mainMatch = stripped.match(/^(\d+|[一二三四五六七八九十百]+)\s*(.+)$/u);
+  if (!mainMatch) {
+    return {
+      raw: trimmed,
+      parentNo: baseFallback,
+      normalizedParentNo: normalizeQuestionNo(baseFallback),
+      subLabel: null,
+      subIndex: null,
+    };
+  }
+
+  const parentNo = mainMatch[1];
+  const rest = mainMatch[2].trim();
+
+  let token: string | null = null;
+  let tail = '';
+
+  const bracketMatch = rest.match(
+    /^[（([【]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[一二三四五六七八九十]+)\s*[)）\]】](.*)$/u,
+  );
+  if (bracketMatch) {
+    token = bracketMatch[1];
+    tail = bracketMatch[2] ?? '';
+  } else {
+    const sepMatch = rest.match(
+      /^[-._、/]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z])(.*)$/u,
+    );
+    if (sepMatch) {
+      token = sepMatch[1];
+      tail = sepMatch[2] ?? '';
+    } else {
+      const circledMatch = rest.match(/^([①-⑳])(.*)$/u);
+      if (circledMatch) {
+        token = circledMatch[1];
+        tail = circledMatch[2] ?? '';
+      } else {
+        const letterMatch = rest.match(/^([a-fA-F])$/u);
+        if (letterMatch) {
+          token = letterMatch[1];
+          tail = '';
+        }
+      }
+    }
+  }
+
+  if (!token) {
+    return {
+      raw: trimmed,
+      parentNo: baseFallback,
+      normalizedParentNo: normalizeQuestionNo(baseFallback),
+      subLabel: null,
+      subIndex: null,
+    };
+  }
+
+  const { subIndex, normalizedNumeric } = parseSubTokenIndex(token);
+  const cleanTail = tail.trim();
+  const headLabel = normalizedNumeric && subIndex !== null ? `(${subIndex})` : `(${token})`;
+  return {
+    raw: trimmed,
+    parentNo,
+    normalizedParentNo: normalizeQuestionNo(parentNo),
+    subLabel: cleanTail ? `${headLabel}${cleanTail}` : headLabel,
+    subIndex: cleanTail ? null : subIndex,
+  };
+}
+
+export function hasNaturalQuestionOrder(rawNo: string): boolean {
+  const s = normalizeQuestionWidthPreservingCircled(rawNo.trim())
+    .replace(/^[第\s(（【[]+/u, '')
+    .trim();
+  return /^(?:\d+|[一二三四五六七八九十百]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+(?=$|[^a-zA-Z]))/u.test(s);
+}
+
+/** 当所有题号均可解析出自然题号序时，按自然题号顺序（1, 2, …, 18(1), 18(2), 19(1)）稳定排序 */
+export function sortQuestionsNaturally<T extends { no: string }>(items: readonly T[]): T[] {
+  if (items.length <= 1 || !items.every((item) => hasNaturalQuestionOrder(item.no))) {
+    return [...items];
+  }
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const cmp = naturalQuestionCompare(a.item.no, b.item.no);
+      return cmp !== 0 ? cmp : a.index - b.index;
+    })
+    .map(({ item }) => item);
+}
+
+/**
+ * 推断合并题目后的默认目标题号：
+ * 若被合并的全部题目共享同一父题号（如 20(1), 20(2), 20(3) -> 20），且试卷其余题目中不存在父题号 20 或其他残留 20(x) 小问，
+ * 则自动推断为父题号 `20`；否则回退 `pickedNos[0]`。
+ */
+export function inferMergedQuestionNo(
+  pickedNos: readonly string[],
+  remainingNos: readonly string[] = [],
+): string {
+  if (pickedNos.length === 0) return '1';
+  const fallback = pickedNos[0].trim() || '1';
+  if (pickedNos.length < 2) return fallback;
+
+  const parsedPicked = pickedNos.map(parseHierarchicalQuestionNo);
+  const firstParentNorm = parsedPicked[0].normalizedParentNo;
+  const allSameParentSub =
+    Boolean(firstParentNorm) &&
+    parsedPicked.every((p) => p.subLabel !== null && p.normalizedParentNo === firstParentNorm);
+  if (!allSameParentSub) return fallback;
+
+  const hasResidualOrConflict = remainingNos.some((remNo) => {
+    const parsedRem = parseHierarchicalQuestionNo(remNo);
+    const bareNorm = normalizeQuestionNo(remNo.trim().replace(/^第\s*/u, '').replace(/\s*题$/u, ''));
+    return bareNorm === firstParentNorm || parsedRem.normalizedParentNo === firstParentNorm;
+  });
+
+  return hasResidualOrConflict ? fallback : parsedPicked[0].parentNo;
+}
+
+const LEADING_SUB_MARKER_RE =
+  /^(?:[（([【]\s*(?:\d+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[一二三四五六七八九十]+)\s*[)）\]】]|[①-⑳]|第\s*[（(]?\s*(?:\d+|[一二三四五六七八九十]+)\s*[)）]?\s*问|\d+\s*(?:[)）]|[、．]|\.(?!\d)))/u;
+
+const LEADING_FIRST_SUB_MARKER_RE =
+  /^(?:[（([【]\s*(?:1|①|Ⅰ|ⅰ|i|I|一|a|A)\s*[)）\]】]|①|第\s*[（(]?\s*(?:1|一)\s*[)）]?\s*问|1\s*(?:[)）]|[、．]|\.(?!\d)))/u;
+
+export function startsWithSubquestionMarker(text: string): boolean {
+  return LEADING_SUB_MARKER_RE.test(text.trimStart());
+}
+
+function hasBalancedMathDelimiters(text: string): boolean {
+  let dollarCount = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      const next = text[i + 1];
+      if (next === '(') parenDepth += 1;
+      else if (next === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (next === '[') bracketDepth += 1;
+      else if (next === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (ch === '$') {
+      dollarCount += 1;
+    }
+  }
+  return dollarCount % 2 === 0 && parenDepth === 0 && bracketDepth === 0;
+}
+
+function normalizeStemMatchChar(ch: string): string {
+  switch (ch) {
+    case '，':
+      return ',';
+    case '：':
+      return ':';
+    case '；':
+      return ';';
+    case '（':
+      return '(';
+    case '）':
+      return ')';
+    case '？':
+      return '?';
+    case '！':
+      return '!';
+    case '。':
+      return '。';
+    default:
+      return ch;
+  }
+}
+
+function isSentenceBoundaryChar(rawChar: string, text: string, index: number): boolean {
+  if ('。；：？！;:?!'.includes(rawChar)) return true;
+  if (rawChar === '.') {
+    const prev = index > 0 ? text[index - 1] : '';
+    const next = index + 1 < text.length ? text[index + 1] : '';
+    if (/\d/.test(prev) && /\d/.test(next)) return false;
+    return next === '' || /\s/.test(next);
+  }
+  return false;
+}
+
+interface StemCutCandidate {
+  positions: number[];
+  kind: 'newline' | 'punct' | 'submarker';
+}
+
+function findSharedStemCut(
+  stems: readonly string[],
+  areSiblingSubquestions: boolean,
+): StemCutCandidate | null {
+  const k = stems.length;
+  const pos = new Array<number>(k).fill(0);
+  const candidates: StemCutCandidate[] = [];
+
+  while (pos.every((p, idx) => p < stems[idx].length)) {
+    // 若首题在此处已经进入第 (1) 问正文（且非整段开头），在此截断公共大题干，把 (1) 留给首题子问并交由后续依赖去重剥离
+    if (
+      pos[0] > 0 &&
+      LEADING_FIRST_SUB_MARKER_RE.test(stems[0].slice(pos[0])) &&
+      hasBalancedMathDelimiters(stems[0].slice(0, pos[0])) &&
+      pos.every((p, idx) => stems[idx].slice(p).trim().length > 0)
+    ) {
+      candidates.push({ positions: [...pos], kind: 'submarker' });
+      break;
+    }
+
+    if (pos.every((p, idx) => /\s/.test(stems[idx][p]))) {
+      let allHadNewline = true;
+      for (let i = 0; i < k; i++) {
+        let sawNl = false;
+        while (pos[i] < stems[i].length && /\s/.test(stems[i][pos[i]])) {
+          if (stems[i][pos[i]] === '\n') sawNl = true;
+          pos[i] += 1;
+        }
+        if (!sawNl) allHadNewline = false;
+      }
+      if (
+        pos.every((p, idx) => p < stems[idx].length) &&
+        hasBalancedMathDelimiters(stems[0].slice(0, pos[0]))
+      ) {
+        if (allHadNewline) {
+          candidates.push({ positions: [...pos], kind: 'newline' });
+        } else if (stems.every((s, idx) => startsWithSubquestionMarker(s.slice(pos[idx])))) {
+          candidates.push({ positions: [...pos], kind: 'submarker' });
+        }
+      }
+      continue;
+    }
+
+    const c0 = normalizeStemMatchChar(stems[0][pos[0]]);
+    if (!pos.every((p, idx) => normalizeStemMatchChar(stems[idx][p]) === c0)) {
+      break;
+    }
+
+    const boundaryHere = isSentenceBoundaryChar(stems[0][pos[0]], stems[0], pos[0]);
+    for (let i = 0; i < k; i++) pos[i] += 1;
+
+    if (boundaryHere) {
+      const afterWs = pos.map((p, idx) => {
+        let cur = p;
+        while (cur < stems[idx].length && /\s/.test(stems[idx][cur])) cur += 1;
+        return cur;
+      });
+      if (
+        afterWs.every((p, idx) => p < stems[idx].length) &&
+        hasBalancedMathDelimiters(stems[0].slice(0, afterWs[0]))
+      ) {
+        candidates.push({ positions: afterWs, kind: 'punct' });
+      }
+    }
+  }
+
+  for (let idx = candidates.length - 1; idx >= 0; idx--) {
+    const cand = candidates[idx];
+    const prefix = stems[0].slice(0, cand.positions[0]).trim();
+    const compactLen = prefix.replace(/\s+/g, '').length;
+    if (!prefix) continue;
+    if (areSiblingSubquestions) {
+      if (compactLen >= 5) return cand;
+    } else if (
+      compactLen >= 16 &&
+      (cand.kind === 'newline' ||
+        stems.every((s, i) => startsWithSubquestionMarker(s.slice(cand.positions[i]))))
+    ) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+/** 若 target 开头完整复制了 prior（兼容空白符差异）且后续仍有自身设问文本，返回剥离 prior 后的剩余部分 */
+function stripLeadingCopiedText(target: string, prior: string): string {
+  const cleanPrior = prior.trim();
+  const cleanTarget = target.trim();
+  if (!cleanPrior || !cleanTarget) return cleanTarget;
+
+  let ti = 0;
+  let pi = 0;
+  while (pi < cleanPrior.length && ti < cleanTarget.length) {
+    if (/\s/.test(cleanPrior[pi]) && /\s/.test(cleanTarget[ti])) {
+      while (pi < cleanPrior.length && /\s/.test(cleanPrior[pi])) pi += 1;
+      while (ti < cleanTarget.length && /\s/.test(cleanTarget[ti])) ti += 1;
+      continue;
+    }
+    if (normalizeStemMatchChar(cleanPrior[pi]) !== normalizeStemMatchChar(cleanTarget[ti])) {
+      return cleanTarget;
+    }
+    pi += 1;
+    ti += 1;
+  }
+  if (pi < cleanPrior.length) return cleanTarget;
+  const remainder = cleanTarget.slice(ti).trim();
+  if (!remainder || !hasBalancedMathDelimiters(cleanTarget.slice(0, ti))) {
+    return cleanTarget;
+  }
+  return remainder;
+}
+
+/**
+ * 智能合并多道题干：
+ * - 合并同一大题多个小问（如 20(1), 20(2), 20(3)）时，自动剥离由 SUBQUESTION_STEM_RULE 重复复制的公共大题干与前问依赖原文，
+ *   仅保留 1 份公共大题干并按序清晰拼接各小问独有设问（未带 (1)/(2) 标号时自动补齐 `（1）…` / `（2）…`）；
+ * - 合并完全不同题干的独立题时，完整保留全部内容并用空行连接，绝不误删。
+ */
+export function mergeQuestionStemsSmart(
+  items: ReadonlyArray<{ no: string; stemLatex: string }>,
+): string {
+  const cleaned = items
+    .map((item) => ({
+      no: item.no,
+      stem: item.stemLatex.replace(/\r\n?/g, '\n').trim(),
+    }))
+    .filter((item) => item.stem.length > 0);
+
+  if (cleaned.length === 0) return '';
+  if (cleaned.length === 1) return cleaned[0].stem;
+
+  const compactFirst = cleaned[0].stem.replace(/\s+/g, ' ');
+  if (cleaned.every((item) => item.stem.replace(/\s+/g, ' ') === compactFirst)) {
+    return cleaned[0].stem;
+  }
+
+  const parsedNos = cleaned.map((item) => parseHierarchicalQuestionNo(item.no));
+  const firstParent = parsedNos[0].normalizedParentNo;
+  const areSiblingSubquestions =
+    Boolean(firstParent) &&
+    parsedNos.every((p) => p.subLabel !== null && p.normalizedParentNo === firstParent);
+
+  const stems = cleaned.map((item) => item.stem);
+  const cut = findSharedStemCut(stems, areSiblingSubquestions);
+
+  let sharedStem: string | null = null;
+  let tails: string[];
+
+  if (cut) {
+    sharedStem = stems[0].slice(0, cut.positions[0]).trim();
+    tails = stems.map((s, idx) => s.slice(cut.positions[idx]).trim());
+  } else {
+    tails = [...stems];
+  }
+
+  if (sharedStem !== null || areSiblingSubquestions) {
+    // 逆序剥离后问中因“依赖前一问”而整段附上的前问原文
+    for (let i = tails.length - 1; i >= 1; i--) {
+      const strippedPrev = stripLeadingCopiedText(tails[i], tails[i - 1]);
+      if (strippedPrev !== tails[i]) {
+        tails[i] = strippedPrev;
+        continue;
+      }
+      for (let j = 0; j < i - 1; j++) {
+        const next = stripLeadingCopiedText(tails[i], tails[j]);
+        if (next !== tails[i]) {
+          tails[i] = next;
+        }
+      }
+    }
+
+    const formattedSubquestions = tails
+      .map((tail, idx) => {
+        const t = tail.trim();
+        if (!t) return '';
+        if (startsWithSubquestionMarker(t)) return t;
+        const subNum = parsedNos[idx].subIndex ?? idx + 1;
+        return `（${subNum}）${t}`;
+      })
+      .filter(Boolean);
+
+    return [sharedStem, ...formattedSubquestions].filter(Boolean).join('\n');
+  }
+
+  return stems.join('\n\n');
+}
+
+/**
+ * 合并多道小问的参考答案或解析文本：
+ * 若被合并题目均为层级小问，为未带小问标号的非空段落自动冠以 `（1）…` / `（2）…` 分段前缀。
+ */
+export function mergeSubquestionBlocksSmart(
+  items: ReadonlyArray<{ no: string; text: string }>,
+  separator = '\n',
+): string {
+  const entries = items
+    .map((item, index) => ({
+      index,
+      parsedNo: parseHierarchicalQuestionNo(item.no),
+      text: item.text.replace(/\r\n?/g, '\n').trim(),
+    }))
+    .filter((entry) => entry.text.length > 0);
+
+  if (entries.length === 0) return '';
+  const allSubquestions =
+    items.length >= 2 && items.every((item) => parseHierarchicalQuestionNo(item.no).subLabel !== null);
+  if (!allSubquestions) {
+    return entries.map((e) => e.text).join(separator);
+  }
+  return entries
+    .map((e) => {
+      if (startsWithSubquestionMarker(e.text)) return e.text;
+      const subNum = e.parsedNo.subIndex ?? e.index + 1;
+      return `（${subNum}）${e.text}`;
+    })
+    .join(separator);
 }
