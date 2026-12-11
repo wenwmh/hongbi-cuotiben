@@ -67,7 +67,10 @@ export interface LightboxImageItem {
   title?: string;
 }
 
-/** 移动端友好的深墨全屏图片检视器：支持缩放、多图切换、Esc 与 >= 44px 触控热区 */
+const LIGHTBOX_FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-stage)]';
+
+/** 移动端友好的深墨全屏图片检视器：支持缩放、多图切换、Esc、Tab 焦点陷阱、关闭恢复焦点与 >= 44px 硬像素热区 */
 export function StudentImageLightbox({
   items,
   initialIndex = 0,
@@ -81,6 +84,11 @@ export function StudentImageLightbox({
 }) {
   const [index, setIndex] = useState(initialIndex);
   const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const isActive = open && items.length > 0;
 
   useEffect(() => {
     if (open) {
@@ -90,11 +98,50 @@ export function StudentImageLightbox({
   }, [open, initialIndex, items.length]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!isActive) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+
+    return () => {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && document.contains(prev)) {
+        prev.focus();
+      }
+    };
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+      } else if (e.key === 'Tab') {
+        const container = dialogRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !container.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !container.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       } else if (e.key === 'ArrowLeft' && items.length > 1) {
         setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
         setZoom(1);
@@ -105,9 +152,9 @@ export function StudentImageLightbox({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, items.length, onClose]);
+  }, [isActive, items.length, onClose]);
 
-  if (!open || items.length === 0) return null;
+  if (!isActive) return null;
   const current = items[Math.min(index, items.length - 1)];
 
   const cycleZoom = () => {
@@ -116,6 +163,7 @@ export function StudentImageLightbox({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={current.title || '图片预览'}
@@ -137,16 +185,23 @@ export function StudentImageLightbox({
             type="button"
             aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
             onClick={cycleZoom}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer"
+            className={cn(
+              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer',
+              LIGHTBOX_FOCUS_RING,
+            )}
           >
             {zoom > 1 ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
             <span className="font-mono-data">{Math.round(zoom * 100)}%</span>
           </button>
           <button
+            ref={closeBtnRef}
             type="button"
             aria-label="关闭大图预览"
             onClick={onClose}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] text-white transition-colors hover:bg-white/16 cursor-pointer"
+            className={cn(
+              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] text-white transition-colors hover:bg-white/16 cursor-pointer',
+              LIGHTBOX_FOCUS_RING,
+            )}
           >
             <X className="h-5 w-5" />
           </button>
@@ -182,7 +237,10 @@ export function StudentImageLightbox({
               setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
               setZoom(1);
             }}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer"
+            className={cn(
+              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+              LIGHTBOX_FOCUS_RING,
+            )}
           >
             <ChevronLeft className="h-4 w-4" />
             上一张
@@ -194,7 +252,10 @@ export function StudentImageLightbox({
               setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
               setZoom(1);
             }}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer"
+            className={cn(
+              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+              LIGHTBOX_FOCUS_RING,
+            )}
           >
             下一张
             <ChevronRight className="h-4 w-4" />
@@ -326,7 +387,7 @@ export function StudentUploadThumbList({
                   disabled={disabled}
                   aria-label={`删除第 ${idx + 1} 页`}
                   onClick={() => onRemove(idx)}
-                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
+                  className="absolute right-1.5 top-1.5 inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -349,7 +410,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页前移`}
                       onClick={() => onMove(idx, -1)}
                       className={cn(
-                        'inline-flex h-8 w-8 items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -360,7 +421,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页后移`}
                       onClick={() => onMove(idx, 1)}
                       className={cn(
-                        'inline-flex h-8 w-8 items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronRight className="h-4 w-4" />

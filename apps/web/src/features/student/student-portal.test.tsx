@@ -282,7 +282,7 @@ const sampleReturnedDetail: StudentAssignmentDetailView = {
         comment: '漏了二次项系数 $m \\ne 0$ 的限制',
         stepScores: [
           { step: '判别式非负列式', score: 4, maxScore: 5, note: '列式正确' },
-          { step: '讨论最高次项系数', score: 0, maxScore: 5, note: '遗漏 m != 0' },
+          { step: '讨论最高次项系数', score: 0, maxScore: 5, note: '遗漏 $m \\ne 0$' },
         ],
         errorTag: 'case_miss',
         stemLatex: '已知方程 $mx^2 + 2x - 1 = 0$ 有两个不相等实根，求 $m$ 的取值范围。',
@@ -686,20 +686,22 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
       );
     });
 
-    // 点击第 18 题（qr-3）的「去错题本订正 →」，自动跳转到错题本并聚焦对应错题 mis-2！
+    // 点击第 18 题（qr-3）的「去错题本订正 →」，自动跳转到错题本聚焦 mis-2 并一次性消费深链参数
     const mistakeLinks = screen.getAllByRole('link', { name: /去错题本订正/ });
     expect(mistakeLinks).toHaveLength(2);
     fireEvent.click(mistakeLinks[1]);
     await waitFor(() => {
       expect(hiddenView.router.state.location.pathname).toBe('/student/mistakes');
-      expect(hiddenView.router.state.location.search).toContain('questionResultId=qr-3');
     });
     expect(
       await screen.findByRole('heading', { name: '二次函数闭区间最小值反求端点' }),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(hiddenView.router.state.location.search).toBe('');
+    });
     hiddenView.unmount();
 
-    // 2. showAnswers = true：渲染参考答案折叠块并可展开
+    // 2. showAnswers = true：渲染参考答案折叠块并可展开，且步骤批注 st.note 支持 KaTeX 渲染
     mockStudentApi.getMyAssignment.mockResolvedValueOnce({
       ...sampleReturnedDetail,
       feedback: {
@@ -716,6 +718,7 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
     renderAt('/student/assignments/asgn-returned');
     expect(screen.queryByText('本次作业暂未公开参考答案')).toBeNull();
+    expect(screen.queryByText('（遗漏 $m \\ne 0$）')).toBeNull();
     const toggleBtn = await screen.findByRole('button', { name: '查看参考答案与解析' });
     fireEvent.click(toggleBtn);
     expect(await screen.findByText(/二次方程要求首项系数非零/)).toBeInTheDocument();
@@ -861,16 +864,30 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(body.image?.mime).toBe('image/png');
     expect(body.image?.data.length).toBeGreaterThan(0);
 
-    // 订正记录展示手写照片缩略图，点击可打开 StudentImageLightbox 大图检视并缩放
-    const corrPhoto = await screen.findByAltText('第 1 次订正照片');
+    // 订正记录缩略图为语义化 <button>，打开 StudentImageLightbox 自动聚焦关闭按钮、支持 Tab 焦点陷阱且关闭后恢复焦点
+    const corrThumbBtn = await screen.findByRole('button', { name: '放大查看第 1 次订正照片' });
+    const corrPhoto = within(corrThumbBtn).getByAltText('第 1 次订正照片');
     expect(corrPhoto).toHaveAttribute('src', '/api/student/mistakes/mis-1/corrections/0/image');
-    fireEvent.click(corrPhoto);
+    corrThumbBtn.focus();
+    expect(document.activeElement).toBe(corrThumbBtn);
+    fireEvent.click(corrThumbBtn);
+
     const lightbox = await screen.findByRole('dialog', { name: '第 1 次订正照片' });
-    expect(lightbox).toBeInTheDocument();
-    fireEvent.click(within(lightbox).getByRole('button', { name: '放大图片' }));
+    const closeBtn = within(lightbox).getByRole('button', { name: '关闭大图预览' });
+    const zoomBtn = within(lightbox).getByRole('button', { name: '放大图片' });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Tab 从末尾按钮回绕至首个按钮，Shift+Tab 从首个按钮回绕至末尾按钮
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(zoomBtn);
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.click(zoomBtn);
     expect(within(lightbox).getByText('150%')).toBeInTheDocument();
-    fireEvent.click(within(lightbox).getByRole('button', { name: '关闭大图预览' }));
+    fireEvent.click(closeBtn);
     expect(screen.queryByRole('dialog', { name: '第 1 次订正照片' })).toBeNull();
+    expect(document.activeElement).toBe(corrThumbBtn);
 
     // 对历史订正记录发起 AI 复批
     fireEvent.click(screen.getByRole('button', { name: 'AI 复批' }));
@@ -881,6 +898,135 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
     expect(await screen.findByText('✓ 订正正确')).toBeInTheDocument();
     expect(screen.getByText(/分类严谨，首项系数限制已补齐/)).toBeInTheDocument();
+  });
+
+  it('回归 1：通过 ?questionResultId=qr-3 深链进入错题本后切到另一题并点击收藏/掌握，焦点保持在新题不跳回旧深链，未命中深链回退首题', async () => {
+    mockStudentApi.patchMyMistake
+      .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true })
+      .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true, mastered: true });
+
+    const deepView = renderAt('/student/mistakes?questionResultId=qr-3');
+    expect(
+      await screen.findByRole('heading', { name: '二次函数闭区间最小值反求端点' }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(deepView.router.state.location.search).toBe('');
+    });
+
+    // 手动切到第 1 题 mis-1
+    fireEvent.click(
+      within(screen.getByRole('list', { name: '错题目录' })).getByText('含参一元二次方程根的讨论'),
+    );
+    expect(
+      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+
+    // 点击收藏与标为已掌握（触发 invalidateQueries 重拉列表），焦点绝不跳回 qr-3 (mis-2)
+    fireEvent.click(screen.getByRole('button', { name: '收藏此错题' }));
+    await waitFor(() => {
+      expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('mis-1', { favorite: true });
+    });
+    expect(
+      screen.getByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '标为已掌握' }));
+    await waitFor(() => {
+      expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('mis-1', { mastered: true });
+    });
+    expect(
+      screen.getByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '待继续攻克' })).toBeInTheDocument();
+    deepView.unmount();
+
+    // 未命中任何条目的深链参数平滑回退首题并清理 URL
+    const missView = renderAt('/student/mistakes?questionResultId=qr-non-existent');
+    expect(
+      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(missView.router.state.location.search).toBe('');
+    });
+  });
+
+  it('回归 2：在「待订正」筛选下直接对默认首题（selectedId=null）提交 AI 检查订正，列表重拉移除该题后复批结果稳固驻留且不出现「第 0 题」', async () => {
+    let uncorrectedFetchCount = 0;
+    mockStudentApi.listMyMistakes.mockImplementation(async (params?: { corrected?: boolean }) => {
+      if (params?.corrected === false) {
+        uncorrectedFetchCount += 1;
+        // 初次切入「待订正」返回 [mis-1, mis-2]；提交订正触发重拉后仅剩 [mis-2]
+        return uncorrectedFetchCount === 1 ? sampleMistakes : [sampleMistakes[1]];
+      }
+      return sampleMistakes;
+    });
+
+    const checkedMistake: StudentMistakeView = {
+      ...sampleMistakes[0],
+      corrected: true,
+      correctionCount: 1,
+      corrections: [
+        {
+          index: 0,
+          createdAt: '2026-04-07T09:30:00.000Z',
+          answer: '$m > -1$ 且 $m \\ne 0$',
+          hasImage: false,
+          imageMime: null,
+          aiReview: {
+            verdict: 'correct',
+            summary: '首项系数非零与判别式大于零双条件完备！',
+            missingPoints: [],
+            suggestMastered: true,
+            model: 'shared-v1',
+            checkedAt: '2026-04-07T09:30:05.000Z',
+          },
+        },
+      ],
+    };
+    mockMistakesApi.checkStudentMistakeCorrection.mockResolvedValueOnce({
+      review: checkedMistake.corrections[0].aiReview,
+      mistake: checkedMistake,
+    });
+
+    renderAt('/student/mistakes');
+    expect(
+      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+
+    // 切到「待订正」筛选（此时 selectedId 被 resetFocus 置为 null，右侧默认显示首题 mis-1）
+    fireEvent.click(screen.getByRole('button', { name: '待订正' }));
+    await waitFor(() => {
+      expect(uncorrectedFetchCount).toBe(1);
+    });
+    expect(
+      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+
+    // 不点击左侧列表，直接对默认首题填写订正并点「AI 检查订正」
+    fireEvent.change(screen.getByLabelText('订正答案与解题思路'), {
+      target: { value: '$m > -1$ 且 $m \\ne 0$' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'AI 检查订正' }));
+
+    // 等待重拉完成（此时列表已不含 mis-1）
+    await waitFor(() => {
+      expect(uncorrectedFetchCount).toBeGreaterThanOrEqual(2);
+    });
+
+    // 刚提交的错题书页与 AI 复批摘要必须稳固驻留，绝不被重拉抹掉，且不出现「第 0 题」
+    expect(
+      screen.getByRole('heading', { name: '含参一元二次方程根的讨论' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('✓ 订正正确')).toBeInTheDocument();
+    expect(screen.getByText(/首项系数非零与判别式大于零双条件完备/)).toBeInTheDocument();
+    expect(screen.queryByText(/第\s*0\s*题/)).toBeNull();
+    expect(screen.getByText('当前题已订正 · 本筛选剩余 1 题')).toBeInTheDocument();
+
+    // 点击页脚「下一题」可顺畅跳至当前筛选剩余的首题 mis-2
+    fireEvent.click(screen.getByRole('button', { name: '下一题' }));
+    expect(
+      await screen.findByRole('heading', { name: '二次函数闭区间最小值反求端点' }),
+    ).toBeInTheDocument();
   });
 
   it('我的班级与账号页：展示多班名录、6 位班级码进班、ConfirmDialog 退班二次确认及 12 位密码修改', async () => {

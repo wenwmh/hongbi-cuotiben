@@ -133,7 +133,7 @@ export function StudentAssignmentsPage() {
                 aria-pressed={active}
                 onClick={() => setTab(t.value)}
                 className={cn(
-                  'relative inline-flex flex-1 items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors sm:flex-initial cursor-pointer',
+                  'relative inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-medium transition-colors sm:min-h-[40px] sm:flex-initial cursor-pointer',
                   active
                     ? 'text-[var(--brand-ink)] font-semibold'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -178,7 +178,7 @@ export function StudentAssignmentsPage() {
           <Button
             variant="secondary"
             size="sm"
-            className="mt-3"
+            className="mt-3 min-h-[36px]"
             onClick={() => {
               void assignmentsQuery.refetch();
               void classesQuery.refetch();
@@ -222,7 +222,7 @@ export function StudentAssignmentsPage() {
                       if (quickJoinError) setQuickJoinError(null);
                     }}
                     placeholder="输入 6 位数字班级码"
-                    className="font-mono-data h-10 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pl-9 text-sm tracking-[0.18em] placeholder:font-sans placeholder:text-sm placeholder:tracking-normal"
+                    className="font-mono-data min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pl-9 tracking-[0.18em] max-sm:text-[16px] sm:h-10 sm:min-h-[40px] sm:text-sm placeholder:font-sans placeholder:tracking-normal max-sm:placeholder:text-[16px] sm:placeholder:text-sm"
                   />
                 </div>
                 <Button
@@ -231,7 +231,7 @@ export function StudentAssignmentsPage() {
                   size="lg"
                   loading={joinLock.locked || quickJoinMutation.isPending}
                   disabled={joinLock.locked || quickJoinMutation.isPending}
-                  className="h-10 shrink-0 rounded-[3px] px-5"
+                  className="min-h-[44px] shrink-0 rounded-[3px] px-5 sm:min-h-[40px]"
                 >
                   <Plus className="h-4 w-4" />
                   加入班级
@@ -243,17 +243,14 @@ export function StudentAssignmentsPage() {
             <div className="mt-6 flex flex-wrap items-center gap-4 border-t border-[var(--border-default)] pt-4 text-xs text-[var(--ink-secondary)]">
               <Link
                 to="/student/mistakes"
-                className="inline-flex items-center gap-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
+                className="inline-flex min-h-[36px] items-center gap-1.5 py-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
               >
                 <BookMarked className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>个人错题本</span>
               </Link>
-              <span aria-hidden="true" className="text-[var(--border-strong)]">
-                ·
-              </span>
               <Link
                 to="/student/profile"
-                className="inline-flex items-center gap-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
+                className="inline-flex min-h-[36px] items-center gap-1.5 py-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
               >
                 <Users className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>我的班级</span>
@@ -289,7 +286,7 @@ export function StudentAssignmentsPage() {
                     variant="secondary"
                     size="sm"
                     onClick={() => setTab('returned')}
-                    className="rounded-[3px]"
+                    className="min-h-[38px] rounded-[3px] px-3"
                   >
                     查看已发还作业（{counts.returned}）
                   </Button>
@@ -297,7 +294,7 @@ export function StudentAssignmentsPage() {
                 {allItems.length === 0 && (
                   <Link
                     to="/student/profile"
-                    className="text-xs font-medium text-[var(--brand-ink)] hover:underline"
+                    className="inline-flex min-h-[36px] items-center py-1.5 text-xs font-medium text-[var(--brand-ink)] hover:underline"
                   >
                     输入班级码加入新班级 →
                   </Link>
@@ -323,63 +320,44 @@ export function StudentAssignmentsPage() {
                         {item.title}
                       </h2>
 
-                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-muted)]">
+                      {/* 元信息采用干净间距排布，消除手机端折行时行尾残留悬空孤点 · */}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
                         <span className="font-medium text-[var(--ink-secondary)]">
                           {item.className || '班级作业'}
                         </span>
 
                         {!isTodo && !isReturned && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-[var(--brand-ink)]">{stateMeta.label}</span>
-                          </>
+                          <span className="text-[var(--brand-ink)]">{stateMeta.label}</span>
                         )}
 
-                        {item.status === 'closed' && !isReturned && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>已截止</span>
-                          </>
-                        )}
+                        {item.status === 'closed' && !isReturned && <span>已截止</span>}
 
                         {dueMeta && !isReturned && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={cn(
-                                dueMeta.tone === 'wrong' &&
-                                  'font-medium text-[var(--verdict-wrong)]',
-                                dueMeta.tone === 'review' &&
-                                  'font-medium text-[var(--verdict-review)]',
-                              )}
-                            >
-                              {dueMeta.label}
-                            </span>
-                          </>
+                          <span
+                            className={cn(
+                              dueMeta.tone === 'wrong' &&
+                                'font-medium text-[var(--verdict-wrong)]',
+                              dueMeta.tone === 'review' &&
+                                'font-medium text-[var(--verdict-review)]',
+                            )}
+                          >
+                            {dueMeta.label}
+                          </span>
                         )}
 
                         {item.attachmentCount > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Paperclip className="h-3 w-3 shrink-0" />
-                              {item.attachmentCount} 个附件
-                            </span>
-                          </>
+                          <span className="inline-flex items-center gap-1">
+                            <Paperclip className="h-3 w-3 shrink-0" />
+                            {item.attachmentCount} 个附件
+                          </span>
                         )}
 
                         {item.fileCount > 0 && !isReturned && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>已交 {item.fileCount} 页</span>
-                          </>
+                          <span>已交 {item.fileCount} 页</span>
                         )}
 
                         {isReturned && item.returnedAt && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>发还于 {formatDateTime(item.returnedAt)}</span>
-                          </>
+                          <span>发还于 {formatDateTime(item.returnedAt)}</span>
                         )}
                       </div>
 

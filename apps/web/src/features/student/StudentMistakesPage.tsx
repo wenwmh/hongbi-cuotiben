@@ -102,16 +102,20 @@ export function StudentMistakesPage() {
   const deepLinkMistakeId = searchParams.get('id');
   const deepLinkQuestionResultId = searchParams.get('questionResultId');
 
-  const resetFocus = () => {
-    setSelectedId(null);
-    setPinnedDetail(null);
-    setMobileDetailOpen(false);
+  const clearDeepLinkParams = () => {
     if (searchParams.has('id') || searchParams.has('questionResultId')) {
       const next = new URLSearchParams(searchParams);
       next.delete('id');
       next.delete('questionResultId');
       setSearchParams(next, { replace: true });
     }
+  };
+
+  const resetFocus = () => {
+    setSelectedId(null);
+    setPinnedDetail(null);
+    setMobileDetailOpen(false);
+    clearDeepLinkParams();
     if (listTopRef.current) {
       listTopRef.current.scrollTop = 0;
     }
@@ -161,27 +165,27 @@ export function StudentMistakesPage() {
   const mistakes = imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
 
   const activeMistake = useMemo(() => {
-    const targetId =
-      selectedId ??
+    const deepMatchedId =
       (deepLinkMistakeId && mistakes.some((m) => m.id === deepLinkMistakeId)
         ? deepLinkMistakeId
-        : deepLinkQuestionResultId
-          ? mistakes.find((m) => m.source?.questionResultId === deepLinkQuestionResultId)?.id ??
-            null
-          : mistakes[0]?.id ?? null);
+        : null) ??
+      (deepLinkQuestionResultId
+        ? mistakes.find((m) => m.source?.questionResultId === deepLinkQuestionResultId)?.id ?? null
+        : null);
+
+    const targetId = selectedId ?? deepMatchedId ?? mistakes[0]?.id ?? null;
 
     if (!targetId) {
-      return pinnedDetail && mobileDetailOpen ? pinnedDetail : null;
+      return pinnedDetail ?? null;
     }
     if (pinnedDetail && pinnedDetail.id === targetId) {
       return pinnedDetail;
     }
-    return mistakes.find((m) => m.id === targetId) ?? null;
+    return mistakes.find((m) => m.id === targetId) ?? mistakes[0] ?? null;
   }, [
     mistakes,
     selectedId,
     pinnedDetail,
-    mobileDetailOpen,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
   ]);
@@ -191,9 +195,11 @@ export function StudentMistakesPage() {
     return mistakes.findIndex((m) => m.id === activeMistake.id);
   }, [mistakes, activeMistake]);
 
+  // 一次性消费深链参数 ?id= / ?questionResultId=（未命中回退首题），消费后立即从 URL 清理以防后续刷新劫持焦点
   useEffect(() => {
     if (!deepLinkMistakeId && !deepLinkQuestionResultId) return;
-    if (mistakes.length === 0) return;
+    if (!imageSearchState && !mistakesQuery.isSuccess) return;
+
     const matched = mistakes.find(
       (m) =>
         (deepLinkMistakeId && m.id === deepLinkMistakeId) ||
@@ -202,8 +208,23 @@ export function StudentMistakesPage() {
     if (matched) {
       setSelectedId(matched.id);
       setMobileDetailOpen(true);
+    } else if (mistakes.length > 0) {
+      setSelectedId(mistakes[0].id);
     }
-  }, [deepLinkMistakeId, deepLinkQuestionResultId, mistakes]);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('id');
+    next.delete('questionResultId');
+    setSearchParams(next, { replace: true });
+  }, [
+    deepLinkMistakeId,
+    deepLinkQuestionResultId,
+    mistakes,
+    mistakesQuery.isSuccess,
+    imageSearchState,
+    searchParams,
+    setSearchParams,
+  ]);
 
   useEffect(() => {
     if (mobileDetailOpen && !activeMistake) {
@@ -215,9 +236,12 @@ export function StudentMistakesPage() {
     mutationFn: ({ id, patch }: { id: string; patch: { favorite?: boolean; mastered?: boolean } }) =>
       studentApi.patchMyMistake(id, patch),
     onSuccess: (updated) => {
-      setPinnedDetail((cur) =>
-        cur?.id === updated.id || activeMistake?.id === updated.id ? updated : cur,
-      );
+      if (activeMistake?.id === updated.id || selectedId === updated.id) {
+        setSelectedId(updated.id);
+        setPinnedDetail(updated);
+      } else {
+        setPinnedDetail((cur) => (cur?.id === updated.id ? updated : cur));
+      }
       setImageSearchState((prev) =>
         prev
           ? {
@@ -247,6 +271,7 @@ export function StudentMistakesPage() {
     setSelectedId(id);
     setPinnedDetail(null);
     setMobileDetailOpen(true);
+    clearDeepLinkParams();
   };
 
   const uncorrectedCount = useMemo(
@@ -315,7 +340,7 @@ export function StudentMistakesPage() {
                   resetFocus();
                 }}
                 placeholder="搜题号、知识点或公式…"
-                className="h-9 rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 pr-8 text-xs"
+                className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 pr-9 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
               />
               {searchInput && (
                 <button
@@ -326,7 +351,7 @@ export function StudentMistakesPage() {
                     setImageSearchState(null);
                     resetFocus();
                   }}
-                  className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-1 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:min-h-[28px] sm:min-w-[28px] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -351,7 +376,7 @@ export function StudentMistakesPage() {
               title="拍下题目照片，在错题本中找同类错题"
               disabled={imageSearchMutation.isPending}
               onClick={() => imageSearchInputRef.current?.click()}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] cursor-pointer"
             >
               {imageSearchMutation.isPending ? (
                 <Spinner className="h-3.5 w-3.5" />
@@ -377,7 +402,7 @@ export function StudentMistakesPage() {
                   setImageSearchState(null);
                   resetFocus();
                 }}
-                className="shrink-0 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -403,7 +428,7 @@ export function StudentMistakesPage() {
                     resetFocus();
                   }}
                   className={cn(
-                    'relative flex-1 py-2 text-center text-xs font-medium transition-colors cursor-pointer',
+                    'relative inline-flex min-h-[42px] flex-1 items-center justify-center py-2 text-center text-xs font-medium transition-colors sm:min-h-[36px] cursor-pointer',
                     active
                       ? 'text-[var(--brand-ink)] font-semibold'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -435,7 +460,7 @@ export function StudentMistakesPage() {
               <Button
                 variant="secondary"
                 size="sm"
-                className="mt-3"
+                className="mt-3 min-h-[36px]"
                 onClick={() => void mistakesQuery.refetch()}
               >
                 重试
@@ -460,7 +485,7 @@ export function StudentMistakesPage() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="mt-3"
+                  className="mt-3 min-h-[36px]"
                   onClick={() => {
                     setFilter('all');
                     setSearchInput('');
@@ -588,14 +613,19 @@ export function StudentMistakesPage() {
               onBack={() => {
                 setMobileDetailOpen(false);
                 setPinnedDetail(null);
+                clearDeepLinkParams();
               }}
               onNavigatePrev={
                 activeIndex > 0 ? () => openMistake(mistakes[activeIndex - 1].id) : undefined
               }
               onNavigateNext={
-                activeIndex >= 0 && activeIndex < mistakes.length - 1
-                  ? () => openMistake(mistakes[activeIndex + 1].id)
-                  : undefined
+                activeIndex < 0
+                  ? mistakes.length > 0
+                    ? () => openMistake(mistakes[0].id)
+                    : undefined
+                  : activeIndex < mistakes.length - 1
+                    ? () => openMistake(mistakes[activeIndex + 1].id)
+                    : undefined
               }
               onToggleFavorite={() =>
                 patchLock.trigger(() =>
@@ -615,6 +645,7 @@ export function StudentMistakesPage() {
               }
               patching={patchLock.locked || patchMutation.isPending}
               onCorrected={(updated) => {
+                setSelectedId(updated.id);
                 setPinnedDetail(updated);
                 setImageSearchState((prev) =>
                   prev
@@ -883,20 +914,24 @@ function MistakeWorkbookSheet({
   return (
     <div className="space-y-2.5">
       {/* 手机竖屏返回目录顶条（< 768px） */}
-      <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2 md:hidden">
+      <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-1.5 md:hidden">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex h-9 items-center gap-1.5 rounded-[3px] px-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[3px] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" />
           返回错题目录
         </button>
-        {pageIndex >= 0 && totalCount > 0 && (
+        {pageIndex >= 0 && totalCount > 0 ? (
           <span className="font-mono-data text-xs text-[var(--ink-muted)]">
             {pageIndex + 1} / {totalCount}
           </span>
-        )}
+        ) : pageIndex < 0 ? (
+          <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+            剩余 {totalCount} 题
+          </span>
+        ) : null}
       </div>
 
       {/* 单张纯白练习册书页（#FFFFFF）：全部认知环节用 1px 细线排在同一张纸上，零框套框 */}
@@ -936,7 +971,7 @@ function MistakeWorkbookSheet({
               aria-pressed={mistake.favorite}
               onClick={onToggleFavorite}
               className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-[3px] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer',
+                'inline-flex min-h-[38px] items-center gap-1.5 rounded-[3px] border px-3 text-xs font-medium transition-colors disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer',
                 mistake.favorite
                   ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                   : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -957,7 +992,7 @@ function MistakeWorkbookSheet({
               aria-pressed={mistake.mastered}
               onClick={onToggleMastered}
               className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-[3px] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 cursor-pointer',
+                'inline-flex min-h-[38px] items-center gap-1.5 rounded-[3px] border px-3 text-xs font-medium transition-colors disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer',
                 mistake.mastered
                   ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
                   : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -977,7 +1012,7 @@ function MistakeWorkbookSheet({
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
-          <div className="font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]">
+          <div className="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]">
             <MathText text={mistake.stemLatex} />
           </div>
 
@@ -1003,7 +1038,7 @@ function MistakeWorkbookSheet({
           </div>
 
           {mistake.studentWrongLatex ? (
-            <div className="border-l-2 border-[var(--verdict-wrong-border)] pl-3.5 font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
+            <div className="max-w-full overflow-x-auto border-l-2 border-[var(--verdict-wrong-border)] pl-3.5 font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
               <MathText text={mistake.studentWrongLatex} />
             </div>
           ) : (
@@ -1028,7 +1063,7 @@ function MistakeWorkbookSheet({
                   type="button"
                   aria-expanded={analysisExpanded}
                   onClick={() => setAnalysisExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="inline-flex min-h-[36px] items-center gap-1 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   {analysisExpanded ? (
                     <>
@@ -1044,7 +1079,7 @@ function MistakeWorkbookSheet({
                 </button>
               </div>
               {analysisExpanded && (
-                <div className="mt-2 border-t border-[var(--verdict-wrong-border)]/60 pt-2 text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
+                <div className="mt-2 max-w-full overflow-x-auto border-t border-[var(--verdict-wrong-border)]/60 pt-2 text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
                   <MathText text={mistake.analysisLatex} />
                 </div>
               )}
@@ -1081,7 +1116,7 @@ function MistakeWorkbookSheet({
                         <span className="font-mono-data font-medium text-[var(--ink-primary)]">
                           第 {corr.index + 1} 次订正
                         </span>
-                        <span>·</span>
+                        <span aria-hidden="true">·</span>
                         <span className="font-mono-data">{formatDateTime(corr.createdAt)}</span>
                       </div>
                       {!corr.aiReview && (
@@ -1089,7 +1124,7 @@ function MistakeWorkbookSheet({
                           type="button"
                           size="sm"
                           variant="secondary"
-                          className="h-7 rounded-[3px] px-2.5 text-[11px]"
+                          className="min-h-[36px] rounded-[3px] px-2.5 text-[11px] sm:min-h-[30px]"
                           loading={checkingIndex === corr.index}
                           disabled={checkingIndex !== null || recheckLock.locked}
                           onClick={() => triggerRecheckExisting(corr.index)}
@@ -1101,7 +1136,7 @@ function MistakeWorkbookSheet({
                     </div>
 
                     {corr.answer && (
-                      <div className="font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
+                      <div className="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
                         <MathText text={corr.answer} />
                       </div>
                     )}
@@ -1113,7 +1148,9 @@ function MistakeWorkbookSheet({
                     )}
 
                     {imgUrl && (
-                      <div
+                      <button
+                        type="button"
+                        aria-label={`放大查看第 ${corr.index + 1} 次订正照片`}
                         onClick={() => {
                           setLightboxItems([
                             {
@@ -1123,7 +1160,7 @@ function MistakeWorkbookSheet({
                           ]);
                           setLightboxOpen(true);
                         }}
-                        className="group inline-block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] cursor-zoom-in"
+                        className="group inline-block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                       >
                         <SafeImage
                           src={imgUrl}
@@ -1133,7 +1170,7 @@ function MistakeWorkbookSheet({
                           fallbackClassName="min-w-[160px] rounded-none border-0"
                           className="max-h-48 w-auto max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
                         />
-                      </div>
+                      </button>
                     )}
 
                     {corr.aiReview && verdictUi && (
@@ -1161,14 +1198,14 @@ function MistakeWorkbookSheet({
                               AI 复批 · {formatDateTime(corr.aiReview.checkedAt)}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             {corr.aiReview.suggestMastered && !mistake.mastered && (
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="brand"
                                 disabled={patching}
-                                className="h-7 rounded-[3px] px-2.5 text-[11px]"
+                                className="min-h-[36px] rounded-[3px] px-2.5 text-[11px] sm:min-h-[30px]"
                                 onClick={onToggleMastered}
                               >
                                 <CheckCheck className="h-3 w-3" />
@@ -1179,14 +1216,14 @@ function MistakeWorkbookSheet({
                               type="button"
                               disabled={checkingIndex !== null || recheckLock.locked}
                               onClick={() => triggerRecheckExisting(corr.index)}
-                              className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer"
+                              className="inline-flex min-h-[36px] items-center px-1.5 py-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50 sm:min-h-[30px] cursor-pointer"
                             >
                               {checkingIndex === corr.index ? '复批中…' : '重新复批'}
                             </button>
                           </div>
                         </div>
 
-                        <div className="leading-relaxed text-[var(--ink-primary)]">
+                        <div className="max-w-full overflow-x-auto leading-relaxed text-[var(--ink-primary)]">
                           <MathText text={corr.aiReview.summary} />
                         </div>
 
@@ -1197,7 +1234,7 @@ function MistakeWorkbookSheet({
                             </p>
                             <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--ink-secondary)]">
                               {corr.aiReview.missingPoints.map((pt, ptIdx) => (
-                                <li key={ptIdx}>
+                                <li key={ptIdx} className="max-w-full overflow-x-auto">
                                   <MathText text={pt} />
                                 </li>
                               ))}
@@ -1231,79 +1268,78 @@ function MistakeWorkbookSheet({
                   if (formError) setFormError(null);
                 }}
                 placeholder="在纸页写下正确的推导步骤，或直接拍下手写订正过程…"
-                className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] text-sm"
+                className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:text-sm"
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-              <div>
-                <label
-                  htmlFor={`corr-note-${mistake.id}`}
-                  className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
-                >
-                  反思笔记（选填）
-                </label>
-                <Input
-                  id={`corr-note-${mistake.id}`}
-                  disabled={isSubmitting}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="例如：含参二次方程第一步先检验首项系数非零"
-                  className="h-9 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] text-xs"
-                />
-              </div>
+            {/* 反思笔记独立占满一行，避免在 768px / 1440px 下被右侧按钮挤压截断占位符 */}
+            <div>
+              <label
+                htmlFor={`corr-note-${mistake.id}`}
+                className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
+              >
+                反思笔记（选填）
+              </label>
+              <Input
+                id={`corr-note-${mistake.id}`}
+                disabled={isSubmitting}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="例如：含参二次方程第一步先检验首项系数非零"
+                className="min-h-[42px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
+              />
+            </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={cameraRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  aria-label="拍订正照片"
-                  className="hidden"
-                  onChange={(e) => {
-                    void handleSelectImage(e.target.files?.[0]);
-                    e.target.value = '';
-                  }}
-                />
-                <input
-                  ref={albumRef}
-                  type="file"
-                  accept="image/*"
-                  aria-label="选择订正照片"
-                  className="hidden"
-                  onChange={(e) => {
-                    void handleSelectImage(e.target.files?.[0]);
-                    e.target.value = '';
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  disabled={isSubmitting}
-                  onClick={() => cameraRef.current?.click()}
-                  className="h-9 rounded-[3px] text-xs"
-                >
-                  <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  拍订正照片
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  disabled={isSubmitting}
-                  onClick={() => albumRef.current?.click()}
-                  className="h-9 rounded-[3px] text-xs"
-                >
-                  <ImagePlus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                  从相册选图
-                </Button>
-              </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={cameraRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                aria-label="拍订正照片"
+                className="hidden"
+                onChange={(e) => {
+                  void handleSelectImage(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={albumRef}
+                type="file"
+                accept="image/*"
+                aria-label="选择订正照片"
+                className="hidden"
+                onChange={(e) => {
+                  void handleSelectImage(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={isSubmitting}
+                onClick={() => cameraRef.current?.click()}
+                className="min-h-[40px] rounded-[3px] text-xs sm:min-h-[36px]"
+              >
+                <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
+                拍订正照片
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={isSubmitting}
+                onClick={() => albumRef.current?.click()}
+                className="min-h-[40px] rounded-[3px] text-xs sm:min-h-[36px]"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                从相册选图
+              </Button>
             </div>
 
             {imageFile && (
-              <div className="relative inline-flex max-w-full items-center gap-3 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2 pr-9">
+              <div className="relative inline-flex max-w-full items-center gap-3 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2 pr-10">
                 {imagePreviewUrl ? (
                   <img
                     src={imagePreviewUrl}
@@ -1328,7 +1364,7 @@ function MistakeWorkbookSheet({
                   aria-label="清除订正照片"
                   disabled={isSubmitting}
                   onClick={clearSelectedImage}
-                  className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--ink-muted)] hover:bg-[var(--verdict-wrong)] hover:text-white cursor-pointer"
+                  className="absolute right-1 top-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-[2px] text-[var(--ink-muted)] hover:bg-[var(--verdict-wrong)] hover:text-white cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1344,7 +1380,7 @@ function MistakeWorkbookSheet({
                 size="lg"
                 loading={correctionMutation.isPending}
                 disabled={isSubmitting}
-                className="h-10 w-full rounded-[3px] text-xs font-medium sm:text-sm"
+                className="min-h-[44px] w-full rounded-[3px] text-xs font-medium sm:min-h-[40px] sm:text-sm"
               >
                 <Send className="h-3.5 w-3.5" />
                 提交本次订正
@@ -1356,7 +1392,7 @@ function MistakeWorkbookSheet({
                 loading={submitAndCheckMutation.isPending}
                 disabled={isSubmitting}
                 onClick={handleSubmitAndAiCheck}
-                className="h-10 w-full rounded-[3px] text-xs font-semibold sm:text-sm"
+                className="min-h-[44px] w-full rounded-[3px] text-xs font-semibold sm:min-h-[40px] sm:text-sm"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 AI 检查订正
@@ -1365,32 +1401,36 @@ function MistakeWorkbookSheet({
           </form>
         </section>
 
-        {/* 页脚：活页页码与前后翻题（Opus 05 .foot 韵律） */}
-        {totalCount > 1 && (
-          <footer className="mt-6 flex items-center justify-between border-t border-[var(--border-default)] pt-3.5">
+        {/* 页脚：活页页码与前后翻题（支持当前驻留题已移出当前筛选列表时的友好提示与顺畅跳下一题） */}
+        {(totalCount > 1 || pageIndex < 0) && (
+          <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-3.5">
             <span className="font-mono-data text-xs text-[var(--ink-muted)]">
-              第 {pageIndex + 1} 题，共 {totalCount} 题
+              {pageIndex < 0
+                ? `当前题已订正 · 本筛选剩余 ${totalCount} 题`
+                : `第 ${pageIndex + 1} 题，共 ${totalCount} 题`}
             </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={!onNavigatePrev}
-                onClick={onNavigatePrev}
-                className="inline-flex h-7 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                上一题
-              </button>
-              <button
-                type="button"
-                disabled={!onNavigateNext}
-                onClick={onNavigateNext}
-                className="inline-flex h-7 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
-              >
-                下一题
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            {(totalCount > 1 || (pageIndex < 0 && totalCount > 0)) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!onNavigatePrev}
+                  onClick={onNavigatePrev}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  上一题
+                </button>
+                <button
+                  type="button"
+                  disabled={!onNavigateNext}
+                  onClick={onNavigateNext}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
+                >
+                  下一题
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </footer>
         )}
       </article>

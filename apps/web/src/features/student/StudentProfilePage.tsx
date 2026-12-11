@@ -218,7 +218,7 @@ export function StudentProfilePage() {
               loading={logoutLock.locked || logoutMutation.isPending}
               disabled={logoutLock.locked || logoutMutation.isPending}
               onClick={() => logoutLock.trigger(() => logoutMutation.mutate())}
-              className="h-9 rounded-[3px]"
+              className="min-h-[40px] rounded-[3px] sm:min-h-[36px]"
             >
               <LogOut className="h-3.5 w-3.5" />
               退出登录
@@ -250,6 +250,7 @@ export function StudentProfilePage() {
                   type="button"
                   variant="secondary"
                   size="sm"
+                  className="min-h-[36px]"
                   onClick={() => void classesQuery.refetch()}
                 >
                   重新加载
@@ -285,7 +286,7 @@ export function StudentProfilePage() {
                           setLeaveError(null);
                           setLeavingClass(cls);
                         }}
-                        className="rounded-[3px] px-2 py-1 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                        className="inline-flex min-h-[36px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
                       >
                         退出班级
                       </button>
@@ -318,7 +319,7 @@ export function StudentProfilePage() {
                     if (joinFeedback) setJoinFeedback(null);
                   }}
                   placeholder="请输入 6 位数字班级码"
-                  className="font-mono-data h-9 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pl-8 text-sm tracking-[0.18em] placeholder:font-sans placeholder:text-xs placeholder:tracking-normal"
+                  className="font-mono-data min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pl-8 tracking-[0.18em] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm placeholder:font-sans placeholder:tracking-normal max-sm:placeholder:text-[16px] sm:placeholder:text-xs"
                 />
               </div>
               <Button
@@ -327,7 +328,7 @@ export function StudentProfilePage() {
                 size="md"
                 loading={joinLock.locked || joinMutation.isPending}
                 disabled={joinLock.locked || joinMutation.isPending}
-                className="h-9 shrink-0 rounded-[3px] px-4 text-xs font-semibold"
+                className="min-h-[44px] shrink-0 rounded-[3px] px-4 text-xs font-semibold sm:min-h-[36px]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 加入班级
@@ -370,7 +371,7 @@ export function StudentProfilePage() {
                   if (pwdError) setPwdError(null);
                 }}
                 placeholder="请输入当前登录密码"
-                className="h-9 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF]"
+                className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
               />
             </div>
 
@@ -394,13 +395,13 @@ export function StudentProfilePage() {
                       if (pwdError) setPwdError(null);
                     }}
                     placeholder="不少于 12 位的新密码"
-                    className="h-9 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pr-9"
+                    className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pr-10 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
                   />
                   <button
                     type="button"
                     aria-label={showNewPassword ? '隐藏新密码' : '显示新密码'}
                     onClick={() => setShowNewPassword((v) => !v)}
-                    className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                    className="absolute right-1 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] sm:min-h-[30px] sm:min-w-[30px] cursor-pointer"
                   >
                     {showNewPassword ? (
                       <EyeOff className="h-3.5 w-3.5" />
@@ -429,7 +430,7 @@ export function StudentProfilePage() {
                     if (pwdError) setPwdError(null);
                   }}
                   placeholder="再次输入新密码"
-                  className="h-9 rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF]"
+                  className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
                 />
               </div>
             </div>
@@ -442,7 +443,7 @@ export function StudentProfilePage() {
               size="md"
               loading={pwdLock.locked || passwordMutation.isPending}
               disabled={pwdLock.locked || passwordMutation.isPending}
-              className="h-9 w-full rounded-[3px] sm:w-auto sm:px-5"
+              className="min-h-[44px] w-full rounded-[3px] sm:min-h-[38px] sm:w-auto sm:px-5"
             >
               更新登录密码
             </Button>

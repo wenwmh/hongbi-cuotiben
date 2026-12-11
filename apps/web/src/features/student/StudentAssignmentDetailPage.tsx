@@ -283,10 +283,18 @@ export function StudentAssignmentDetailPage() {
           无法加载作业详情：{(detailQuery.error as Error | undefined)?.message || '作业不存在'}
         </p>
         <div className="mt-4 flex justify-center gap-2">
-          <Button variant="secondary" onClick={() => navigate('/student/assignments')}>
+          <Button
+            variant="secondary"
+            className="min-h-[38px]"
+            onClick={() => navigate('/student/assignments')}
+          >
             返回作业列表
           </Button>
-          <Button variant="primary" onClick={() => void detailQuery.refetch()}>
+          <Button
+            variant="primary"
+            className="min-h-[38px]"
+            onClick={() => void detailQuery.refetch()}
+          >
             重试
           </Button>
         </div>
@@ -322,7 +330,7 @@ export function StudentAssignmentDetailPage() {
       <div className="no-print hidden md:flex md:items-center md:justify-between">
         <Link
           to="/student/assignments"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+          className="inline-flex min-h-[32px] items-center gap-1.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           返回我的作业
@@ -337,9 +345,8 @@ export function StudentAssignmentDetailPage() {
         {/* ==================== 纸眉：作业标题与校样朱砂落款总分 ==================== */}
         <header className="flex items-start justify-between gap-4 sm:gap-8">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-muted)]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-muted)]">
               <span className="font-medium text-[var(--ink-secondary)]">{detail.className}</span>
-              <span aria-hidden="true">·</span>
               {isReturnedWithFeedback ? (
                 <span className="font-medium tracking-[0.06em] text-[var(--brand-ink)]">
                   批改成绩单
@@ -347,12 +354,7 @@ export function StudentAssignmentDetailPage() {
               ) : (
                 <span className="text-[var(--brand-ink)]">{stateMeta.label}</span>
               )}
-              {detail.status === 'closed' && !isReturnedWithFeedback && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>已截止关闭</span>
-                </>
-              )}
+              {detail.status === 'closed' && !isReturnedWithFeedback && <span>已截止关闭</span>}
             </div>
 
             <h1 className="mt-1.5 font-editorial-serif text-xl font-semibold leading-snug text-[var(--ink-primary)] sm:text-[23px]">
@@ -440,14 +442,14 @@ export function StudentAssignmentDetailPage() {
                     if (isImage) {
                       const imgIdx = attachmentImageItems.findIndex((x) => x.url === url);
                       return (
-                        <div
+                        <button
                           key={att.index}
-                          className="group overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)]"
+                          type="button"
+                          aria-label={`放大查看附件：${att.name}`}
+                          onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
+                          className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                         >
-                          <div
-                            onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
-                            className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-subtle)] cursor-zoom-in"
-                          >
+                          <div className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-subtle)]">
                             <SafeImage
                               src={url}
                               alt={att.name}
@@ -457,19 +459,15 @@ export function StudentAssignmentDetailPage() {
                               className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                             />
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
-                            className="block w-full border-t border-[var(--border-default)] px-2.5 py-1.5 text-left cursor-pointer"
-                          >
+                          <div className="border-t border-[var(--border-default)] px-2.5 py-1.5">
                             <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
                               {att.name}
                             </p>
                             <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
                               {formatFileSize(att.bytes)} · 点击放大
                             </p>
-                          </button>
-                        </div>
+                          </div>
+                        </button>
                       );
                     }
                     return (
@@ -478,7 +476,7 @@ export function StudentAssignmentDetailPage() {
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-2.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)]"
+                        className="flex min-h-[48px] items-center gap-2.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)]"
                       >
                         <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
                         <div className="min-w-0 flex-1">
@@ -525,7 +523,7 @@ export function StudentAssignmentDetailPage() {
                       setResubmitExpanded((v) => !v);
                       setFormError(null);
                     }}
-                    className="rounded-[3px]"
+                    className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {resubmitExpanded ? '收起改交表单' : '重新上传并改交'}
@@ -545,14 +543,14 @@ export function StudentAssignmentDetailPage() {
                     if (isImage) {
                       const imgIdx = submittedImageItems.findIndex((x) => x.url === url);
                       return (
-                        <div
+                        <button
                           key={f.index}
-                          className="overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left"
+                          type="button"
+                          aria-label={`放大查看已交答卷：${f.name}`}
+                          onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
+                          className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                         >
-                          <div
-                            onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                            className="aspect-[4/3] w-full bg-[var(--bg-subtle)] cursor-zoom-in"
-                          >
+                          <div className="aspect-[4/3] w-full bg-[var(--bg-subtle)]">
                             <SafeImage
                               src={url}
                               alt={f.name}
@@ -562,14 +560,10 @@ export function StudentAssignmentDetailPage() {
                               className="h-full w-full object-cover"
                             />
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                            className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] cursor-pointer"
-                          >
+                          <span className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
                             {f.name}
-                          </button>
-                        </div>
+                          </span>
+                        </button>
                       );
                     }
                     return (
@@ -578,7 +572,7 @@ export function StudentAssignmentDetailPage() {
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
+                        className="flex min-h-[44px] items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
                       >
                         <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
                         <span className="truncate">{f.name}</span>
@@ -647,7 +641,7 @@ export function StudentAssignmentDetailPage() {
                       type="button"
                       disabled={isSubmitting}
                       onClick={() => cameraInputRef.current?.click()}
-                      className="flex min-h-[74px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-3 py-3 text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 cursor-pointer"
+                      className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-3 py-3 text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 cursor-pointer"
                     >
                       <Camera className="h-5 w-5 text-[var(--brand)]" />
                       <span className="text-sm font-semibold">拍照上传</span>
@@ -658,7 +652,7 @@ export function StudentAssignmentDetailPage() {
                       type="button"
                       disabled={isSubmitting}
                       onClick={() => albumInputRef.current?.click()}
-                      className="flex min-h-[74px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-3 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer"
+                      className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-3 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer"
                     >
                       <ImagePlus className="h-5 w-5 text-[var(--ink-secondary)]" />
                       <span className="text-sm font-semibold">相册选图</span>
@@ -669,7 +663,7 @@ export function StudentAssignmentDetailPage() {
                       type="button"
                       disabled={isSubmitting}
                       onClick={() => pdfInputRef.current?.click()}
-                      className="col-span-2 flex min-h-[48px] items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2.5 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer sm:col-span-1 sm:min-h-[74px] sm:flex-col sm:gap-1 sm:py-3"
+                      className="col-span-2 flex min-h-[48px] items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2.5 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer sm:col-span-1 sm:min-h-[76px] sm:flex-col sm:gap-1 sm:py-3"
                     >
                       <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
                       <span className="text-sm font-semibold">上传 PDF</span>
@@ -699,7 +693,7 @@ export function StudentAssignmentDetailPage() {
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
                       placeholder="例如：第 14 题的第二问写了两种解法，请老师指正"
-                      className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] text-sm"
+                      className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:text-sm"
                     />
                   </div>
 
@@ -759,7 +753,7 @@ export function StudentAssignmentDetailPage() {
                     size="lg"
                     loading={isSubmitting}
                     disabled={isSubmitting}
-                    className="h-11 w-full rounded-[3px] text-sm font-semibold"
+                    className="min-h-[44px] w-full rounded-[3px] text-sm font-semibold"
                   >
                     <Upload className="h-4 w-4" />
                     {uploadStage
@@ -817,7 +811,7 @@ export function StudentAssignmentDetailPage() {
                     size="sm"
                     disabled={detailQuery.isFetching}
                     onClick={() => void detailQuery.refetch()}
-                    className="shrink-0 rounded-[3px]"
+                    className="min-h-[38px] shrink-0 rounded-[3px] sm:min-h-[32px]"
                   >
                     <RefreshCw
                       className={cn('h-3.5 w-3.5', detailQuery.isFetching && 'animate-spin')}
@@ -843,16 +837,16 @@ export function StudentAssignmentDetailPage() {
                         if (isImage) {
                           const imgIdx = submittedImageItems.findIndex((x) => x.url === url);
                           return (
-                            <div
+                            <button
                               key={f.index}
-                              className="overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left"
+                              type="button"
+                              aria-label={`放大查看已交原卷：${f.name}`}
+                              onClick={() =>
+                                openLightbox(submittedImageItems, Math.max(0, imgIdx))
+                              }
+                              className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                             >
-                              <div
-                                onClick={() =>
-                                  openLightbox(submittedImageItems, Math.max(0, imgIdx))
-                                }
-                                className="aspect-[4/3] w-full bg-[var(--bg-subtle)] cursor-zoom-in"
-                              >
+                              <div className="aspect-[4/3] w-full bg-[var(--bg-subtle)]">
                                 <SafeImage
                                   src={url}
                                   alt={f.name}
@@ -862,16 +856,10 @@ export function StudentAssignmentDetailPage() {
                                   className="h-full w-full object-cover"
                                 />
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openLightbox(submittedImageItems, Math.max(0, imgIdx))
-                                }
-                                className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] cursor-pointer"
-                              >
+                              <span className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
                                 {f.name}
-                              </button>
-                            </div>
+                              </span>
+                            </button>
                           );
                         }
                         return (
@@ -880,7 +868,7 @@ export function StudentAssignmentDetailPage() {
                             href={url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="flex items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
+                            className="flex min-h-[44px] items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
                           >
                             <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
                             <span className="truncate">{f.name}</span>
@@ -919,7 +907,7 @@ export function StudentAssignmentDetailPage() {
                     loading={pdfDownloading === 'compact'}
                     disabled={pdfDownloading !== null}
                     onClick={() => void handleDownloadPdf('compact')}
-                    className="h-9 rounded-[3px] text-xs"
+                    className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
                   >
                     <Download className="h-3.5 w-3.5" />
                     下载红笔批注 PDF
@@ -931,7 +919,7 @@ export function StudentAssignmentDetailPage() {
                     disabled={pdfDownloading !== null}
                     onClick={() => void handleDownloadPdf('detailed')}
                     title="下载附带逐题讲评的详细红笔批注 PDF"
-                    className="h-9 rounded-[3px] px-3 text-xs"
+                    className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
                   >
                     含讲评版
                   </Button>
@@ -942,7 +930,7 @@ export function StudentAssignmentDetailPage() {
                       size="md"
                       aria-expanded={paperViewerOpen}
                       onClick={() => setPaperViewerOpen((v) => !v)}
-                      className="h-9 rounded-[3px] px-3 text-xs"
+                      className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
                     >
                       {paperViewerOpen ? (
                         <ChevronUp className="h-3.5 w-3.5" />
@@ -956,7 +944,7 @@ export function StudentAssignmentDetailPage() {
 
                 <Link
                   to="/student/mistakes"
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:underline"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:underline"
                 >
                   <BookMarked className="h-3.5 w-3.5 text-[var(--brand)]" />
                   <span>查看我的错题</span>
@@ -973,7 +961,7 @@ export function StudentAssignmentDetailPage() {
                       size="sm"
                       disabled={currentPage <= 1}
                       onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      className="rounded-[3px]"
+                      className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                       上一页
@@ -986,14 +974,16 @@ export function StudentAssignmentDetailPage() {
                       size="sm"
                       disabled={currentPage >= feedback.pageCount}
                       onClick={() => setCurrentPage((p) => Math.min(feedback.pageCount, p + 1))}
-                      className="rounded-[3px]"
+                      className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
                     >
                       下一页
                       <ChevronRight className="h-3.5 w-3.5" />
                     </Button>
                   </div>
 
-                  <div
+                  <button
+                    type="button"
+                    aria-label={`全屏放大查看答卷原卷第 ${currentPage} 页`}
                     onClick={() => {
                       const pages: LightboxImageItem[] = Array.from(
                         { length: feedback.pageCount },
@@ -1004,7 +994,7 @@ export function StudentAssignmentDetailPage() {
                       );
                       openLightbox(pages, currentPage - 1);
                     }}
-                    className="block w-full overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] cursor-zoom-in"
+                    className="block w-full overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                   >
                     <SafeImage
                       src={studentApi.myAssignmentPageUrl(detail.id, currentPage, 'preview')}
@@ -1013,7 +1003,7 @@ export function StudentAssignmentDetailPage() {
                       fallbackClassName="min-h-[220px] rounded-none border-0"
                       className="mx-auto max-h-[440px] w-full object-contain"
                     />
-                  </div>
+                  </button>
                   <p className="mt-1.5 text-center text-[11px] text-[var(--ink-muted)]">
                     点击答卷可全屏放大检视高清原卷
                   </p>
@@ -1045,7 +1035,7 @@ export function StudentAssignmentDetailPage() {
                     aria-pressed={questionFilter === 'all'}
                     onClick={() => setQuestionFilter('all')}
                     className={cn(
-                      'border-b-2 pb-1 font-medium transition-colors cursor-pointer',
+                      'inline-flex min-h-[38px] items-center border-b-2 py-1.5 font-medium transition-colors sm:min-h-[32px] cursor-pointer',
                       questionFilter === 'all'
                         ? 'border-[var(--brand)] text-[var(--brand-ink)] font-semibold'
                         : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -1058,7 +1048,7 @@ export function StudentAssignmentDetailPage() {
                     aria-pressed={questionFilter === 'wrong'}
                     onClick={() => setQuestionFilter('wrong')}
                     className={cn(
-                      'border-b-2 pb-1 font-medium transition-colors cursor-pointer',
+                      'inline-flex min-h-[38px] items-center border-b-2 py-1.5 font-medium transition-colors sm:min-h-[32px] cursor-pointer',
                       questionFilter === 'wrong'
                         ? 'border-[var(--verdict-wrong)] text-[var(--verdict-wrong)] font-semibold'
                         : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -1169,14 +1159,14 @@ function FeedbackQuestionProofRow({
         </div>
       </div>
 
-      {/* 原题题干与选项（直印纸面） */}
+      {/* 原题题干与选项（直印纸面，外层横向安全滚动防长公式硬切） */}
       {item.stemLatex && (
-        <div className="mt-2.5 font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
+        <div className="mt-2.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
           <MathText text={item.stemLatex} />
           {item.optionsJson.length > 0 && (
             <div className="mt-2 space-y-1 pl-2 text-[13.5px] text-[var(--ink-secondary)]">
               {item.optionsJson.map((opt, idx) => (
-                <div key={idx}>
+                <div key={idx} className="max-w-full overflow-x-auto">
                   <MathText text={opt} />
                 </div>
               ))}
@@ -1205,7 +1195,7 @@ function FeedbackQuestionProofRow({
           )}
         >
           <p className="text-[11px] tracking-[0.1em] text-[var(--ink-muted)]">我的作答</p>
-          <div className="mt-0.5 font-editorial-serif text-[14.5px] leading-[1.9] text-[#1A2A44]">
+          <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
             <MathText text={item.studentAnswerLatex} />
           </div>
         </div>
@@ -1214,18 +1204,18 @@ function FeedbackQuestionProofRow({
       {/* 批改评语（错题浅朱砂点破，满分安静行文，无边框灰盒） */}
       {item.comment &&
         (isWrongOrPartial ? (
-          <div className="mt-2.5 rounded-[2px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2 text-[13px] leading-[1.8] text-[var(--ink-primary)]">
+          <div className="mt-2.5 max-w-full overflow-x-auto rounded-[2px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2 text-[13px] leading-[1.8] text-[var(--ink-primary)]">
             <span className="mr-2 font-medium text-[var(--verdict-wrong)]">批改评语</span>
             <MathText text={item.comment} />
           </div>
         ) : (
-          <div className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+          <div className="mt-2 max-w-full overflow-x-auto text-xs leading-relaxed text-[var(--ink-secondary)]">
             <span className="mr-1.5 font-medium text-[var(--verdict-correct)]">批改评语：</span>
             <MathText text={item.comment} />
           </div>
         ))}
 
-      {/* 步骤采分明细（平面细线对齐，零外框） */}
+      {/* 步骤采分明细（平面细线对齐，步骤批注同步支持 LaTeX 渲染） */}
       {item.stepScores.length > 0 && (
         <ul className="mt-3 space-y-1 border-t border-dashed border-[var(--border-default)] pt-2.5 text-xs">
           {item.stepScores.map((st, idx) => {
@@ -1235,7 +1225,7 @@ function FeedbackQuestionProofRow({
                 key={st.stepId ?? `${st.step}-${idx}`}
                 className="flex items-baseline justify-between gap-3"
               >
-                <div className="min-w-0 flex-1 text-[var(--ink-secondary)]">
+                <div className="min-w-0 max-w-full flex-1 overflow-x-auto text-[var(--ink-secondary)]">
                   <MathText text={st.step} />
                   {st.note && (
                     <span
@@ -1244,7 +1234,7 @@ function FeedbackQuestionProofRow({
                         lostPoints ? 'text-[var(--verdict-wrong)]' : 'text-[var(--ink-muted)]',
                       )}
                     >
-                      （{st.note}）
+                      （<MathText text={st.note} />）
                     </span>
                   )}
                 </div>
@@ -1272,7 +1262,7 @@ function FeedbackQuestionProofRow({
               type="button"
               aria-expanded={answerOpen}
               onClick={() => setAnswerOpen((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand-ink)] hover:underline cursor-pointer"
+              className="inline-flex min-h-[38px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--brand-ink)] hover:underline sm:min-h-[32px] cursor-pointer"
             >
               {answerOpen ? (
                 <ChevronUp className="h-3.5 w-3.5" />
@@ -1288,7 +1278,7 @@ function FeedbackQuestionProofRow({
           {isWrongOrPartial && (
             <Link
               to={`/student/mistakes?questionResultId=${encodeURIComponent(item.id)}`}
-              className="no-print inline-flex items-center gap-1 text-xs font-medium text-[var(--verdict-wrong)] transition-colors hover:text-[var(--brand-ink)] hover:underline"
+              className="no-print inline-flex min-h-[38px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--verdict-wrong)] transition-colors hover:text-[var(--brand-ink)] hover:underline sm:min-h-[32px]"
             >
               <span>去错题本订正</span>
               <span aria-hidden="true">→</span>
@@ -1304,7 +1294,7 @@ function FeedbackQuestionProofRow({
               <p className="text-[11px] font-medium tracking-[0.08em] text-[var(--verdict-correct)]">
                 参考答案
               </p>
-              <div className="mt-0.5 font-editorial-serif text-[var(--ink-primary)]">
+              <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[var(--ink-primary)]">
                 <MathText text={item.answerLatex} />
               </div>
             </div>
@@ -1314,7 +1304,7 @@ function FeedbackQuestionProofRow({
               <p className="text-[11px] font-medium tracking-[0.08em] text-[var(--verdict-correct)]">
                 详细解析
               </p>
-              <div className="mt-0.5 text-[var(--ink-primary)]">
+              <div className="mt-0.5 max-w-full overflow-x-auto text-[var(--ink-primary)]">
                 <MathText text={item.analysisLatex} />
               </div>
             </div>
@@ -1327,7 +1317,7 @@ function FeedbackQuestionProofRow({
               <ul className="mt-1 space-y-1 text-xs text-[var(--ink-secondary)]">
                 {item.rubric.map((rb, idx) => (
                   <li key={rb.id ?? idx} className="flex justify-between gap-2">
-                    <span>
+                    <span className="min-w-0 max-w-full flex-1 overflow-x-auto">
                       <MathText text={rb.step} />
                     </span>
                     <span className="font-mono-data shrink-0 font-medium">
