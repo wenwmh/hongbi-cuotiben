@@ -67,7 +67,7 @@ export interface LightboxImageItem {
   title?: string;
 }
 
-/** 移动端友好的全屏图片查看器：支持缩放、多图切换、Esc 与 44px 关闭按钮 */
+/** 移动端友好的深墨全屏图片检视器：支持缩放、多图切换、Esc 与 >= 44px 触控热区 */
 export function StudentImageLightbox({
   items,
   initialIndex = 0,
@@ -119,25 +119,25 @@ export function StudentImageLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={current.title || '图片预览'}
-      className="fixed inset-0 z-50 flex flex-col bg-black/92 text-white"
+      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-stage)]/96 text-white backdrop-blur-xs"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))]">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-medium text-white/90">
+          <p className="truncate text-xs font-medium tracking-wide text-white/92">
             {current.title || '图片预览'}
           </p>
           {items.length > 1 && (
-            <p className="font-mono-data text-[11px] text-white/60">
+            <p className="font-mono-data mt-0.5 text-[11px] text-white/60">
               {index + 1} / {items.length}
             </p>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
             onClick={cycleZoom}
-            className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-2.5 text-xs text-white/90 hover:bg-white/10 cursor-pointer"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer"
           >
             {zoom > 1 ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
             <span className="font-mono-data">{Math.round(zoom * 100)}%</span>
@@ -146,7 +146,7 @@ export function StudentImageLightbox({
             type="button"
             aria-label="关闭大图预览"
             onClick={onClose}
-            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-white hover:bg-white/15 cursor-pointer"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] text-white transition-colors hover:bg-white/16 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -154,7 +154,7 @@ export function StudentImageLightbox({
       </div>
 
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3 sm:p-6"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
@@ -169,12 +169,12 @@ export function StudentImageLightbox({
             transform: `scale(${zoom})`,
             transformOrigin: 'center center',
           }}
-          className="max-h-full max-w-full rounded-[4px] object-contain transition-transform duration-150 cursor-zoom-in"
+          className="max-h-full max-w-full rounded-[3px] object-contain shadow-2xl transition-transform duration-150 cursor-zoom-in"
         />
       </div>
 
       {items.length > 1 && (
-        <div className="flex shrink-0 items-center justify-center gap-4 border-t border-white/10 px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))]">
+        <div className="flex shrink-0 items-center justify-center gap-3 border-t border-white/10 px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))]">
           <button
             type="button"
             aria-label="上一张"
@@ -182,7 +182,7 @@ export function StudentImageLightbox({
               setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
               setZoom(1);
             }}
-            className="inline-flex h-11 items-center gap-1 rounded-lg bg-white/10 px-4 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer"
           >
             <ChevronLeft className="h-4 w-4" />
             上一张
@@ -194,7 +194,7 @@ export function StudentImageLightbox({
               setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
               setZoom(1);
             }}
-            className="inline-flex h-11 items-center gap-1 rounded-lg bg-white/10 px-4 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer"
           >
             下一张
             <ChevronRight className="h-4 w-4" />
@@ -293,9 +293,9 @@ export function StudentUploadThumbList({
           return (
             <div
               key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
-              className="group relative flex flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+              className="group relative flex flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
-              <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-canvas)]">
+              <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
                 {previewUrl ? (
                   <img
                     src={previewUrl}
@@ -312,13 +312,13 @@ export function StudentUploadThumbList({
                   />
                 ) : (
                   <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
-                    <FileText className="h-7 w-7 text-[var(--brand)]/80" />
+                    <FileText className="h-7 w-7 text-[var(--brand)]" />
                     <span className="text-[11px] font-medium">
                       {isPdf ? 'PDF 文档' : isHeic ? 'HEIC 照片' : '图片文件'}
                     </span>
                   </div>
                 )}
-                <span className="font-mono-data absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                <span className="font-mono-data absolute left-1.5 top-1.5 rounded-[3px] bg-[var(--bg-stage)]/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
                   第 {idx + 1} 页
                 </span>
                 <button
@@ -326,13 +326,13 @@ export function StudentUploadThumbList({
                   disabled={disabled}
                   aria-label={`删除第 ${idx + 1} 页`}
                   onClick={() => onRemove(idx)}
-                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white hover:bg-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
+                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5">
+              <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]" title={file.name}>
                     {file.name}
@@ -342,14 +342,14 @@ export function StudentUploadThumbList({
                   </p>
                 </div>
                 {files.length > 1 && (
-                  <div className="flex shrink-0 items-center gap-0.5">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
                       disabled={disabled || idx === 0}
                       aria-label={`将第 ${idx + 1} 页前移`}
                       onClick={() => onMove(idx, -1)}
                       className={cn(
-                        'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex h-8 w-8 items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -360,7 +360,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页后移`}
                       onClick={() => onMove(idx, 1)}
                       className={cn(
-                        'inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex h-8 w-8 items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronRight className="h-4 w-4" />
