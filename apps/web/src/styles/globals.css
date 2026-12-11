@@ -45,6 +45,65 @@
   font-family: var(--font-serif);
 }
 
+/* 5 级注意力字号阶梯工具类（对比度 >= 4.5:1，移动端输入仍独立保持 max-sm:text-[16px]） */
+.type-page-title {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+@media (min-width: 640px) {
+  .type-page-title {
+    font-size: 24px;
+  }
+}
+
+.type-metric-anchor {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  line-height: 1.15;
+  font-weight: 700;
+}
+
+@media (min-width: 640px) {
+  .type-metric-anchor {
+    font-size: 24px;
+  }
+}
+
+.type-content-hero {
+  font-size: 15.5px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+@media (min-width: 640px) {
+  .type-content-hero {
+    font-size: 16px;
+  }
+}
+
+.type-body-prose {
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+@media (min-width: 640px) {
+  .type-body-prose {
+    font-size: 14px;
+  }
+}
+
+.type-meta {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
 /* KaTeX 混排防上下分式裁切与窄屏长公式横向安全滚动 */
 .math-text {
   line-height: 1.75;

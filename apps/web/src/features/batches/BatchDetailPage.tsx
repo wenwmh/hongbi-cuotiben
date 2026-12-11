@@ -96,6 +96,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
+import { formatAssessmentDisplayTitle } from './BatchesPage';
 import { useBatchStream } from './BatchLayout';
 import { QuestionLectureDrawer } from './QuestionLectureDrawer';
 import { PromotePaperModal } from './PromotePaperModal';
@@ -1499,9 +1500,10 @@ export function BatchDetailPage() {
   const showUploadDropzone = !assignmentDetail || manualUploadExpanded || uploading;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      {/* 顶部任务栏（去工程参数胶囊） */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3.5 sm:px-7">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* 顶部任务栏（与下方 max-w-[1120px] 内容体严格同轴对齐） */}
+      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+        <div className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/batches"
@@ -1512,8 +1514,8 @@ export function BatchDetailPage() {
           </Link>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate font-serif text-lg font-semibold text-[var(--ink-primary)]">
-                {assignmentDetail?.title ?? batch.title}
+              <h1 className="truncate font-serif text-[20px] sm:text-[22px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                {formatAssessmentDisplayTitle(assignmentDetail?.title ?? batch.title, batch.createdAt)}
               </h1>
               {connection === 'connected' && summary.running > 0 && (
                 <Badge tone="info" pulse>
@@ -1717,11 +1719,12 @@ export function BatchDetailPage() {
             <Trash2 className="h-3.5 w-3.5" />
           </IconButton>
         </div>
+        </div>
       </header>
 
       {/* 主体 */}
-      <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-        <div className="mx-auto max-w-6xl space-y-5">
+      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto w-full max-w-[1120px] space-y-5">
         {(assignmentsListQuery.isError || assignmentDetailQuery.isError) && (
           <div
             data-slot="assignment-detail-error-banner"
@@ -2192,15 +2195,15 @@ export function BatchDetailPage() {
                           const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
                           return (
                             <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
-                              <td className="px-4 py-3">
-                                <p className="font-medium text-[var(--ink-primary)]">{sub.label}</p>
-                                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                              <td className="px-4 py-3.5">
+                                <p className="text-[15px] font-semibold text-[var(--ink-primary)]">{sub.label}</p>
+                                <p className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
                                   {sub.studentId
                                     ? `关联学生：${boundName ?? sub.studentId.slice(0, 8)}`
                                     : '未绑定学生账号'}
                                 </p>
                               </td>
-                              <td className="px-4 py-3 font-mono-data text-[var(--ink-secondary)]">
+                              <td className="px-4 py-3.5 font-mono-data text-[12.5px] text-[var(--ink-secondary)]">
                                 {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
                               </td>
                               <td className="px-4 py-3">
@@ -2230,12 +2233,12 @@ export function BatchDetailPage() {
                                   />
                                 )}
                               </td>
-                              <td className="px-4 py-3 font-mono-data text-sm font-semibold text-[var(--ink-primary)]">
+                              <td className="px-4 py-3.5 font-mono-data text-[16px] font-bold tabular-nums text-[var(--ink-primary)]">
                                 {sub.totalScore !== null ? (
                                   <>
                                     {formatScore(sub.totalScore)}
                                     {sub.maxScore !== null && (
-                                      <span className="text-xs font-normal text-[var(--ink-muted)]">
+                                      <span className="text-[12.5px] font-normal text-[var(--ink-muted)]">
                                         {' '}
                                         / {formatScore(sub.maxScore)}
                                       </span>

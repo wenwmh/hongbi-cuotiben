@@ -1,12 +1,13 @@
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowLeft, BookMarked, ClipboardList, LogOut, UserRound } from 'lucide-react';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn } from '@/components/ui/primitives';
 import { BrandLockup } from '@/components/BrandLockup';
-import { PageTransition } from '@/components/ui/motion';
+import { TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
 const STUDENT_CENTER_NAV = [
@@ -38,6 +39,7 @@ export function StudentShell() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
 
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -110,7 +112,9 @@ export function StudentShell() {
                       />
                       <span className="whitespace-nowrap">{item.label}</span>
                       {isActive && (
-                        <span
+                        <motion.span
+                          layoutId={reducedMotion ? undefined : 'student-desktop-nav-indicator'}
+                          transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                           aria-hidden="true"
                           className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
                         />
@@ -189,12 +193,10 @@ export function StudentShell() {
         </div>
       </header>
 
-      {/* 单一共享滚动主体：桌面与手机缩放或 Ctrl+P 打印时绝不卸载 <Outlet /> */}
+      {/* 单一共享滚动主体：桌面与手机缩放或 Ctrl+P 打印时绝不卸载 <Outlet />，且路由切换不触发整页上浮 */}
       <main className="print-flow flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-clip">
         <div className="print-flow mx-auto w-full max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7">
-          <PageTransition key={location.pathname} className="overflow-visible">
-            <Outlet />
-          </PageTransition>
+          <Outlet />
         </div>
       </main>
 
@@ -220,7 +222,9 @@ export function StudentShell() {
                 {({ isActive }) => (
                   <>
                     {isActive && (
-                      <span
+                      <motion.span
+                        layoutId={reducedMotion ? undefined : 'student-mobile-tab-indicator'}
+                        transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                         className="absolute top-0 left-1/2 h-[2px] w-8 -translate-x-1/2 rounded-b-full bg-[var(--brand)]"
                         aria-hidden="true"
                       />

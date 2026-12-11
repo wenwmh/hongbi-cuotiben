@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { normalizeQuestionNo } from '@hongbi/schema';
@@ -103,7 +103,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { AnimatedLayoutItem, ClearCelebration, EASE_EDITORIAL } from '@/components/ui/motion';
+import {
+  AnimatedLayoutItem,
+  ClearCelebration,
+  ContentSoftSwap,
+  EASE_EDITORIAL,
+} from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
 type ResultItem = EnrichedSubmissionResult;
@@ -260,6 +265,86 @@ function invalidateBatchAndAssignmentCaches(
   void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
 }
 
+const INVALID_QUESTION_NO_RE =
+  /(?:未显示|未知|无题号|未标号|未识别|不明|null|undefined|unknown|n\/a|none)/i;
+
+/** 题号显示保护：空值或非题号描述词统一优雅渲染为「未标号题」，彻底消灭「第 题号未显示 题」 */
+export function formatQuestionHeading(questionNo: string | null | undefined): string {
+  const raw = (questionNo ?? '').trim();
+  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) {
+    return '未标号题';
+  }
+  const stripped = raw.replace(/^第\s*/, '').replace(/\s*题$/, '').trim();
+  if (!stripped || INVALID_QUESTION_NO_RE.test(stripped)) {
+    return '未标号题';
+  }
+  return `第 ${stripped} 题`;
+}
+
+/** 显示层净化函数：将历史 AI 评语/摘录中泄漏的内部字段名自然转为中文，兼容线上历史数据 */
+export function sanitizeGradingDisplayText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\bmax_score\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '满分')
+    .replace(/\bstep_scores\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '步骤分')
+    .replace(/\bneeds_review\b(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '待复核')
+    .replace(/(?<![\\a-zA-Z0-9_])score(?![a-zA-Z0-9_])(?:\s*(?=[\u4e00-\u9fa5]))?/gi, '得分');
+}
+
+function normalizeForDedupe(text: string): string {
+  return sanitizeGradingDisplayText(text)
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s$，,。.;；:：!！?？、()（）[\]【】'"`~·\-—_]+/g, '');
+}
+
+/** 智能去重：识别原题与 AI 批改评语完全一致或高度重合时返回 true，避免同段长文重复贴两遍 */
+export function isRedundantStemVsComment(stem: string, comment: string): boolean {
+  const a = normalizeForDedupe(stem);
+  const b = normalizeForDedupe(comment);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 12 && longer.includes(shorter) && shorter.length / longer.length >= 0.72) {
+    return true;
+  }
+  if (shorter.length >= 20) {
+    const bigramsA = new Set<string>();
+    for (let i = 0; i < a.length - 1; i++) bigramsA.add(a.slice(i, i + 2));
+    let hit = 0;
+    const totalB = Math.max(1, b.length - 1);
+    for (let i = 0; i < b.length - 1; i++) {
+      if (bigramsA.has(b.slice(i, i + 2))) hit += 1;
+    }
+    const overlap = (2 * hit) / (bigramsA.size + totalB);
+    if (overlap >= 0.82) return true;
+  }
+  return false;
+}
+
+function extractTriageFocusSummary(item: ResultItem): string {
+  if (item.recheck?.status === 'pending') {
+    return '自动复核与主审存在分歧，请对比下方复核建议并一键裁定';
+  }
+  const cleanComment = sanitizeGradingDisplayText(item.comment).trim();
+  if (cleanComment) {
+    const sentences = cleanComment
+      .split(/[。！？\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const keySentence =
+      sentences.find((s) => /(?:未显示|模糊|待复核|无法|存疑|待确认|分值未知|截断|涂改|跳步|分歧|核对)/.test(s)) ??
+      sentences[0];
+    if (keySentence) {
+      return keySentence.length > 68 ? `${keySentence.slice(0, 68)}…` : keySentence;
+    }
+  }
+  return 'AI 对本题把握不足，请对照左侧原卷确认并直接赋分';
+}
+
+const LONG_STEM_THRESHOLD = 130;
+
 function defaultSplitParts(item: ResultItem): SplitPartDraft[] {
   const half1 = Math.floor((item.maxScore / 2) * 2) / 2;
   const half2 = Math.max(0, Number((item.maxScore - half1).toFixed(2)));
@@ -352,6 +437,7 @@ function QuestionResultCard({
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [stemExpandedManual, setStemExpandedManual] = useState(false);
+  const [longStemExpanded, setLongStemExpanded] = useState(false);
   const [refStepsOpen, setRefStepsOpen] = useState(false);
   const [rubricDrafts, setRubricDrafts] = useState<RubricAllocationDraft[] | null>(null);
   const [rubricDraftSourceSig, setRubricDraftSourceSig] = useState<string | null>(null);
@@ -667,12 +753,16 @@ function QuestionResultCard({
     !resolveRecheckMutation.isPending &&
     !undoPendingExternal;
 
+  const questionTitle = formatQuestionHeading(item.questionNo);
+  const scoreMaxPending =
+    item.maxScore === 0 && (item.score === null || item.status === 'needs_review');
+
   const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
     patchMutation.mutate({
       body: { verdict, score },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
-      label: `第 ${item.questionNo} 题已标为${label}`,
+      label: `${questionTitle}已标为${label}`,
     });
   };
 
@@ -904,9 +994,22 @@ function QuestionResultCard({
   const refKeySteps = !item.paperQuestion ? (item.draftQuestion?.keySteps ?? EMPTY_STRINGS) : EMPTY_STRINGS;
   const hasRefSection = Boolean(refAnswerLatex) || refKeySteps.length > 0;
   const hasStudentSection = Boolean(item.studentAnswerLatex) || studentSteps.length > 0;
-  const recognizedStemLatex = !item.paperQuestion
+  const rawRecognizedStem = !item.paperQuestion
     ? item.wrongExcerptLatex?.trim() || item.draftQuestion?.stemLatex?.trim() || ''
     : '';
+  const sanitizedCommentDisplay = useMemo(
+    () => sanitizeGradingDisplayText(commentInput),
+    [commentInput],
+  );
+  const recognizedStemLatex = useMemo(() => {
+    if (!rawRecognizedStem) return '';
+    if (isRedundantStemVsComment(rawRecognizedStem, item.comment)) return '';
+    return sanitizeGradingDisplayText(rawRecognizedStem);
+  }, [rawRecognizedStem, item.comment]);
+  const triageFocusSummary = useMemo(
+    () => (item.status === 'needs_review' ? extractTriageFocusSummary(item) : null),
+    [item],
+  );
   const showPaperStemExpanded = selected || stemExpandedManual;
   const commentLabel = item.teacherOverridden || commentDirty ? '教师评语' : 'AI 批改评语';
   const openCommentEditor = () => {
@@ -940,7 +1043,7 @@ function QuestionResultCard({
         tabIndex={0}
         data-compact-row="true"
         data-result-id={item.id}
-        aria-label={`展开第 ${item.questionNo} 题（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
+        aria-label={`展开${questionTitle}（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
         onClick={onSelect}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -951,15 +1054,15 @@ function QuestionResultCard({
         className="group flex min-w-0 items-center justify-between gap-2 px-5 py-2.5 text-xs transition-colors hover:bg-[var(--bg-subtle)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] cursor-pointer"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          <span className="shrink-0 font-serif text-[13.5px] font-semibold text-[var(--ink-primary)]">
-            第 {item.questionNo} 题
+          <span className="shrink-0 font-serif text-[14.5px] font-semibold text-[var(--ink-primary)]">
+            {questionTitle}
           </span>
-          <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+          <span className="shrink-0 font-mono-data text-[12px] text-[var(--ink-muted)]">
             {pageLabel}
           </span>
           <span
             className={cn(
-              'shrink-0 text-[11px] font-medium',
+              'shrink-0 text-[12px] font-medium',
               vMeta.tone === 'correct'
                 ? 'text-[var(--verdict-correct)]'
                 : vMeta.tone === 'wrong'
@@ -971,10 +1074,10 @@ function QuestionResultCard({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="whitespace-nowrap font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
-            {formatScore(item.score)} / {formatScore(item.maxScore)}
+          <span className="whitespace-nowrap font-mono-data text-[13.5px] font-semibold text-[var(--ink-primary)]">
+            {scoreMaxPending ? '分值待定' : `${formatScore(item.score)} / ${formatScore(item.maxScore)}`}
           </span>
-          <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[11px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
+          <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[12px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
             展开
             <ChevronDown className="h-3 w-3" />
           </span>
@@ -997,11 +1100,11 @@ function QuestionResultCard({
             : 'hover:bg-[var(--bg-subtle)]/40',
       )}
     >
-      {/* 1. 题号与右对齐赋分控件行（无边框直排） */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 1. 题号主标与右对齐放大赋分锚点行 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-serif text-[15px] font-semibold text-[var(--ink-primary)]">
-            第 {item.questionNo} 题
+          <span className="font-serif text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
+            {questionTitle}
           </span>
           {distinctPages.length > 1 ? (
             <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -1011,11 +1114,11 @@ function QuestionResultCard({
                   <button
                     key={p}
                     type="button"
-                    aria-label={`第 ${item.questionNo} 题跳转到第 ${p} 页`}
+                    aria-label={`${questionTitle}跳转到第 ${p} 页`}
                     aria-pressed={activePage}
                     onClick={() => onJumpPage(p)}
                     className={cn(
-                      'border-b px-1 font-mono-data text-[11px] leading-tight transition-colors cursor-pointer',
+                      'border-b px-1 font-mono-data text-[12px] leading-tight transition-colors cursor-pointer',
                       activePage
                         ? 'border-[var(--brand)] font-semibold text-[var(--brand)]'
                         : 'border-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -1034,14 +1137,14 @@ function QuestionResultCard({
                 onJumpPage(item.page || 1);
               }}
               title={`定位到原卷第 ${item.page || 1} 页`}
-              className="border-b border-transparent px-0.5 font-mono-data text-[11px] leading-tight text-[var(--ink-muted)] hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
+              className="border-b border-transparent px-0.5 font-mono-data text-[12px] leading-tight text-[var(--ink-muted)] hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
             >
               P{item.page}
             </button>
           )}
           <span
             className={cn(
-              'text-xs font-medium',
+              'text-[12.5px] font-semibold',
               vMeta.tone === 'correct'
                 ? 'text-[var(--verdict-correct)]'
                 : vMeta.tone === 'wrong'
@@ -1057,12 +1160,12 @@ function QuestionResultCard({
             </Badge>
           )}
           {item.teacherOverridden && (
-            <span className="text-[11px] text-[var(--ink-muted)]">已人工改判</span>
+            <span className="text-[12px] text-[var(--ink-muted)]">已人工改判</span>
           )}
           {item.recheck?.status === 'agreed' && (
             <span
               title="自动复核核验一致"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--verdict-correct)]"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--verdict-correct)]"
             >
               <ShieldCheck className="h-3 w-3" />
               复核一致
@@ -1071,17 +1174,17 @@ function QuestionResultCard({
           {item.recheck?.status === 'pending' && (
             <span
               title="自动复核发现分歧，待裁定"
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--verdict-review)]"
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--verdict-review)]"
             >
               <ShieldAlert className="h-3 w-3" />
               复核分歧
             </span>
           )}
           {item.recheck?.status === 'adopted_primary' && (
-            <span className="text-[11px] text-[var(--ink-muted)]">已采纳主审</span>
+            <span className="text-[12px] text-[var(--ink-muted)]">已采纳主审</span>
           )}
           {item.recheck?.status === 'adopted_recheck' && (
-            <span className="text-[11px] text-[var(--brand)]">已采纳复核</span>
+            <span className="text-[12px] text-[var(--brand)]">已采纳复核</span>
           )}
 
           {showErrorTagSelector && (
@@ -1104,12 +1207,12 @@ function QuestionResultCard({
                     body: { errorTag: nextTag },
                     allowUndo: true,
                     label: nextTag
-                      ? `第 ${item.questionNo} 题错因已标为「${getErrorTagMeta(nextTag)?.label ?? nextTag}」`
-                      : `已清除第 ${item.questionNo} 题错因标签`,
+                      ? `${questionTitle}错因已标为「${getErrorTagMeta(nextTag)?.label ?? nextTag}」`
+                      : `已清除${questionTitle}错因标签`,
                   });
                 }}
                 className={cn(
-                  'h-6 max-sm:min-h-[36px] w-auto min-w-[92px] max-w-[144px] rounded-[3px] px-2 text-[11px] font-medium',
+                  'h-6 max-sm:min-h-[36px] w-auto min-w-[92px] max-w-[144px] rounded-[3px] px-2 text-[12px] font-medium',
                   activeErrorTag
                     ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/75 text-[var(--verdict-wrong)]'
                     : 'border-[var(--border-default)] bg-transparent text-[var(--ink-secondary)]',
@@ -1119,8 +1222,8 @@ function QuestionResultCard({
           )}
         </div>
 
-        {/* 右侧：1 键秒改控件 + 分数输入 */}
-        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        {/* 右侧：1 键秒改控件 + 18px 等宽得分大锚点 */}
+        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           <motion.button
             type="button"
             disabled={busy}
@@ -1134,7 +1237,7 @@ function QuestionResultCard({
             title={`标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`}
             onClick={() => quickGrade('correct', item.maxScore, `满分（${formatScore(item.maxScore)}分）`)}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'correct'
                 ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct)] text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
@@ -1156,7 +1259,7 @@ function QuestionResultCard({
             title="标为错误（0 分，快捷键 W）"
             onClick={() => quickGrade('wrong', 0, '0 分')}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'wrong'
                 ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong)] text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
@@ -1178,7 +1281,7 @@ function QuestionResultCard({
             title="标为未作答（0 分）"
             onClick={() => quickGrade('blank', 0, '未作答')}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'blank'
                 ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] font-medium text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -1207,38 +1310,202 @@ function QuestionResultCard({
                   commitScore();
                 }
               }}
-              aria-label={`第 ${item.questionNo} 题得分`}
+              aria-label={`${questionTitle}得分`}
               data-score-input
-              className="h-7 max-sm:min-h-[40px] w-14 max-sm:w-16 rounded-[3px] text-right font-mono-data sm:text-xs max-sm:text-[16px] font-semibold"
+              className="h-8 max-sm:min-h-[40px] w-16 rounded-[3px] text-right font-mono-data text-[16px] sm:text-[18px] max-sm:text-[16px] font-bold tabular-nums"
             />
-            <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-              /{formatScore(item.maxScore)}
-            </span>
+            {scoreMaxPending ? (
+              <span
+                data-slot="score-max-pending"
+                className="whitespace-nowrap rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--verdict-review)]"
+              >
+                分值待定
+              </span>
+            ) : (
+              <span className="font-mono-data text-[13px] font-medium text-[var(--ink-muted)]">
+                / {formatScore(item.maxScore)}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 2. 原题题干与高清配图（直接排在纸面上，零套框） */}
+      {/* 2. 存疑题置顶「一句话裁定焦点」（1 秒直达存疑原因，不必在字墙里大海捞针） */}
+      {triageFocusSummary && (
+        <div
+          data-slot="needs-review-focus"
+          className="flex items-start gap-2 rounded-[4px] border border-[var(--verdict-review-border)] border-l-[3px] border-l-[var(--verdict-review)] bg-[var(--verdict-review-tint)]/85 px-3 py-2"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
+          <div className="min-w-0 flex-1">
+            <span className="mr-1.5 text-[12px] font-semibold text-[var(--verdict-review)]">
+              待裁定焦点
+            </span>
+            <span className="text-[13.5px] font-medium leading-snug text-[var(--ink-primary)]">
+              <MathText text={triageFocusSummary} />
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 3. 学生作答（真正的视觉主角 16px-17px）与参考答案对照 */}
+      {(hasStudentSection || hasRefSection) && (
+        <div
+          className={cn(
+            'grid grid-cols-1 gap-3 border-t border-[var(--border-default)]/65 pt-3',
+            hasStudentSection && hasRefSection && 'sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-default)]/65',
+          )}
+        >
+          {hasStudentSection && (
+            <div data-slot="student-answer-hero" className="space-y-1.5">
+              <div className="flex items-baseline gap-2">
+                <span className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
+                  学生作答
+                </span>
+                <span className="text-[12px] text-[var(--ink-muted)]">识别自答卷</span>
+              </div>
+              {item.studentAnswerLatex ? (
+                <div className="py-2 font-serif text-[16px] sm:text-[17px] font-semibold leading-relaxed text-[var(--brand-ink)]">
+                  <MathText text={item.studentAnswerLatex} />
+                </div>
+              ) : (
+                <p className="py-1 text-[13px] text-[var(--ink-muted)]">（详见下方手写步骤）</p>
+              )}
+              {studentSteps.length > 0 && (
+                <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={stepsOpen}
+                    onClick={() => setStepsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-left text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <span>AI 抄录了 {studentSteps.length} 步手写过程</span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
+                        stepsOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {stepsOpen && (
+                    <ol className="mt-1.5 divide-y divide-[var(--border-default)]/50 border-t border-[var(--border-default)]/50 pt-1">
+                      {studentSteps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-2 py-1.5 text-[13.5px] leading-relaxed">
+                          <span className="mt-0.5 w-4 shrink-0 font-mono-data text-[12px] text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 font-serif text-[var(--ink-primary)]">
+                            <MathText text={step} />
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasRefSection && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={cn('space-y-1.5', hasStudentSection && 'sm:pl-4')}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[12px] font-semibold tracking-wide text-[var(--verdict-correct)]">
+                  参考答案
+                </span>
+                {!item.paperQuestion && item.draftQuestion && (
+                  <span className="text-[12px] font-medium text-[var(--brand)]">
+                    定锚标准
+                  </span>
+                )}
+              </div>
+              {refAnswerLatex ? (
+                <div className="py-1.5 font-serif text-[14px] leading-relaxed text-[var(--ink-secondary)]">
+                  <MathText text={refAnswerLatex} />
+                </div>
+              ) : (
+                <p className="text-[12px] text-[var(--ink-muted)]">（见下方参考步骤）</p>
+              )}
+              {refKeySteps.length > 0 && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={refStepsOpen}
+                    onClick={() => setRefStepsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-left text-[12px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
+                  >
+                    <span>展开参考步骤（{refKeySteps.length} 步）</span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                        refStepsOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {refStepsOpen && (
+                    <ol className="mt-1 space-y-1 border-t border-[var(--border-default)]/50 pt-1 text-[12.5px] text-[var(--ink-secondary)]">
+                      {refKeySteps.map((ks, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                          <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 font-serif">
+                            <MathText text={ks} />
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. 原题 / 识别原题（退居次级配角 13px；与评语高度重合时自动去重隐藏，超长默认折叠至 3 行） */}
       {item.paperQuestion && (
-        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 pt-0.5">
+        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
               原题
             </span>
-            {!selected && (
+            {!selected ? (
               <button
                 type="button"
                 aria-expanded={showPaperStemExpanded}
                 onClick={() => setStemExpandedManual((v) => !v)}
-                className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
+                className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
               >
                 {showPaperStemExpanded ? '收起题干' : '展开题干'}
               </button>
+            ) : (
+              item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+              !item.paperQuestion.figureImageKey &&
+              !item.paperQuestion.figureSvg && (
+                <button
+                  type="button"
+                  aria-expanded={longStemExpanded}
+                  onClick={() => setLongStemExpanded((v) => !v)}
+                  className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+                >
+                  {longStemExpanded ? '收起全文' : '展开全文'}
+                </button>
+              )
             )}
           </div>
           {showPaperStemExpanded ? (
-            <div className="space-y-2 font-serif text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
-              <div>
+            <div className="space-y-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              <div
+                className={cn(
+                  item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+                    !item.paperQuestion.figureImageKey &&
+                    !item.paperQuestion.figureSvg &&
+                    !longStemExpanded &&
+                    'line-clamp-3',
+                )}
+              >
                 <MathText text={item.paperQuestion.stemLatex} />
               </div>
               {(item.paperQuestion.figureImageKey || item.paperQuestion.figureSvg) && (
@@ -1259,7 +1526,7 @@ function QuestionResultCard({
               )}
             </div>
           ) : (
-            <div className="line-clamp-1 font-serif text-xs text-[var(--ink-secondary)]">
+            <div className="line-clamp-1 text-[13px] text-[var(--ink-secondary)]">
               <MathText text={item.paperQuestion.stemLatex} />
             </div>
           )}
@@ -1267,129 +1534,34 @@ function QuestionResultCard({
       )}
 
       {!item.paperQuestion && recognizedStemLatex && (
-        <div className="space-y-1 pt-0.5">
-          <p className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-            识别原题
-          </p>
-          <div className="font-serif text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
+        <div
+          data-slot="recognized-stem-block"
+          onClick={(e) => e.stopPropagation()}
+          className="space-y-1 border-t border-[var(--border-default)]/65 pt-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
+              识别原题
+            </p>
+            {recognizedStemLatex.length > LONG_STEM_THRESHOLD && (
+              <button
+                type="button"
+                aria-expanded={longStemExpanded}
+                onClick={() => setLongStemExpanded((v) => !v)}
+                className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+              >
+                {longStemExpanded ? '收起全文' : '展开全文'}
+              </button>
+            )}
+          </div>
+          <div
+            className={cn(
+              'text-[13px] leading-relaxed text-[var(--ink-secondary)]',
+              recognizedStemLatex.length > LONG_STEM_THRESHOLD && !longStemExpanded && 'line-clamp-3',
+            )}
+          >
             <MathText text={recognizedStemLatex} />
           </div>
-        </div>
-      )}
-
-      {/* 3. 学生作答摘录与参考答案（1px 细分割线排布，绝不套灰框/绿框） */}
-      {(hasStudentSection || hasRefSection) && (
-        <div
-          className={cn(
-            'grid grid-cols-1 gap-3 border-t border-[var(--border-default)]/65 pt-2.5',
-            hasStudentSection && hasRefSection && 'sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-default)]/65',
-          )}
-        >
-          {hasStudentSection && (
-            <div className="space-y-1.5 text-xs">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-                  学生作答
-                </span>
-                <span className="text-[10.5px] text-[var(--ink-muted)]">识别自答卷</span>
-              </div>
-              {item.studentAnswerLatex ? (
-                <div className="font-serif text-[13.5px] leading-[1.8] text-[var(--brand-ink)]">
-                  <MathText text={item.studentAnswerLatex} />
-                </div>
-              ) : (
-                <p className="text-[11px] text-[var(--ink-muted)]">（详见下方手写步骤）</p>
-              )}
-              {studentSteps.length > 0 && (
-                <div onClick={(e) => e.stopPropagation()} className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={stepsOpen}
-                    onClick={() => setStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
-                  >
-                    <FileText className="h-3 w-3 text-[var(--ink-muted)]" />
-                    <span>AI 抄录了 {studentSteps.length} 步手写过程</span>
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
-                        stepsOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  {stepsOpen && (
-                    <ol className="mt-1.5 divide-y divide-[var(--border-default)]/50 border-t border-[var(--border-default)]/50 pt-1">
-                      {studentSteps.map((step, idx) => (
-                        <li key={idx} className="flex items-start gap-2 py-1 text-xs leading-relaxed">
-                          <span className="mt-0.5 w-4 shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                            {idx + 1}.
-                          </span>
-                          <div className="min-w-0 flex-1 font-serif text-[var(--ink-primary)]">
-                            <MathText text={step} />
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasRefSection && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={cn('space-y-1.5 text-xs', hasStudentSection && 'sm:pl-3.5')}
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--verdict-correct)]">
-                  参考答案
-                </span>
-                {!item.paperQuestion && item.draftQuestion && (
-                  <span className="text-[10.5px] font-medium text-[var(--brand)]">
-                    定锚标准
-                  </span>
-                )}
-              </div>
-              {refAnswerLatex ? (
-                <div className="font-serif text-[13.5px] leading-[1.8] text-[var(--ink-primary)]">
-                  <MathText text={refAnswerLatex} />
-                </div>
-              ) : (
-                <p className="text-[11px] text-[var(--ink-muted)]">（见下方参考步骤）</p>
-              )}
-              {refKeySteps.length > 0 && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={refStepsOpen}
-                    onClick={() => setRefStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
-                  >
-                    <span>展开参考步骤（{refKeySteps.length} 步）</span>
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                        refStepsOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  {refStepsOpen && (
-                    <ol className="mt-1 space-y-1 border-t border-[var(--border-default)]/50 pt-1 text-[11px] text-[var(--ink-secondary)]">
-                      {refKeySteps.map((ks, idx) => (
-                        <li key={idx} className="flex items-start gap-1.5 leading-snug">
-                          <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                            {idx + 1}.
-                          </span>
-                          <div className="min-w-0 flex-1 font-serif">
-                            <MathText text={ks} />
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -1769,11 +1941,11 @@ function QuestionResultCard({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
               {commentLabel}
             </span>
             {commentDirty && (
-              <span className="text-[10.5px] font-medium text-[var(--verdict-review)]">
+              <span className="text-[12px] font-medium text-[var(--verdict-review)]">
                 · 未保存
               </span>
             )}
@@ -1797,7 +1969,7 @@ function QuestionResultCard({
                   if (commentDirty) commitComment();
                   setCommentEditing(false);
                 }}
-                className="text-[11px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                className="text-[12px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
               >
                 完成
               </button>
@@ -1806,7 +1978,7 @@ function QuestionResultCard({
                 type="button"
                 disabled={busy}
                 onClick={openCommentEditor}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
               >
                 <Pencil className="h-3 w-3" />
                 编辑评语
@@ -1819,7 +1991,8 @@ function QuestionResultCard({
           <div
             role="button"
             tabIndex={0}
-            aria-label={`编辑第 ${item.questionNo} 题评语`}
+            data-slot="grading-comment-display"
+            aria-label={`编辑${questionTitle}评语`}
             onClick={openCommentEditor}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -1828,18 +2001,18 @@ function QuestionResultCard({
               }
             }}
             className={cn(
-              'border-l-2 pl-2.5 py-0.5 text-xs leading-relaxed transition-colors cursor-text',
-              commentInput.trim()
+              'border-l-2 pl-3 py-1 text-[14px] leading-relaxed transition-colors cursor-text',
+              sanitizedCommentDisplay.trim()
                 ? item.verdict === 'correct'
                   ? 'border-[var(--verdict-correct)]/55 text-[var(--ink-primary)] hover:border-[var(--verdict-correct)]'
                   : 'border-[var(--verdict-wrong)]/65 text-[var(--ink-primary)] hover:border-[var(--verdict-wrong)]'
                 : 'border-[var(--border-strong)] text-[var(--ink-muted)] hover:border-[var(--brand)]',
             )}
           >
-            {commentInput.trim() ? (
-              <MathText text={commentInput} />
+            {sanitizedCommentDisplay.trim() ? (
+              <MathText text={sanitizedCommentDisplay} />
             ) : (
-              <span>暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
+              <span className="text-[13px]">暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
             )}
           </div>
         ) : (
@@ -2194,6 +2367,7 @@ export function SubmissionGradePage() {
     queryKey: ['submission', submissionId],
     queryFn: () => api.getSubmission(submissionId!),
     enabled: Boolean(submissionId),
+    placeholderData: keepPreviousData,
   });
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],
@@ -2934,7 +3108,7 @@ export function SubmissionGradePage() {
       .map((r) => ({
         id: r.id,
         y: r.anchorY!,
-        label: `第 ${r.questionNo} 题`,
+        label: formatQuestionHeading(r.questionNo),
         selected: r.id === selectedResultId,
         tone:
           r.status === 'needs_review'
@@ -3011,7 +3185,7 @@ export function SubmissionGradePage() {
   const subMeta = getSubmissionStatusMeta(submission.status);
   const anchor =
     selectedResult && selectedResult.page === page && selectedResult.anchorY !== null
-      ? { y: selectedResult.anchorY, label: `第 ${selectedResult.questionNo} 题` }
+      ? { y: selectedResult.anchorY, label: formatQuestionHeading(selectedResult.questionNo) }
       : null;
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
@@ -3310,18 +3484,26 @@ export function SubmissionGradePage() {
         )}
       >
         <Panel id="viewer" defaultSize="56%" minSize="30%" className="min-w-0">
-          <PageViewer
-            documentKey={submission.id}
-            imageUrl={imageUrl}
-            page={page}
-            totalPages={Math.max(1, submission.pageCount)}
-            onPageChange={handleViewerPageChange}
-            anchor={anchor}
-            pageAnchors={pageAnchors}
-            onSelectAnchor={handleSelectAnchor}
-            focusAnchorSeq={focusAnchorSeq}
-            preloadUrls={preloadUrls}
-          />
+          <ContentSoftSwap
+            swapKey={submission.id}
+            className={cn(
+              'h-full w-full transition-opacity duration-150',
+              subQuery.isPlaceholderData && 'opacity-65',
+            )}
+          >
+            <PageViewer
+              documentKey={submission.id}
+              imageUrl={imageUrl}
+              page={page}
+              totalPages={Math.max(1, submission.pageCount)}
+              onPageChange={handleViewerPageChange}
+              anchor={anchor}
+              pageAnchors={pageAnchors}
+              onSelectAnchor={handleSelectAnchor}
+              focusAnchorSeq={focusAnchorSeq}
+              preloadUrls={preloadUrls}
+            />
+          </ContentSoftSwap>
         </Panel>
 
         <Separator className="hb-resize-handle hidden lg:block" aria-label="拖拽调节左右分栏宽度" />
@@ -3413,7 +3595,8 @@ export function SubmissionGradePage() {
             ref={cardsScrollRef}
             data-slot="grade-cards-scroll"
             className={cn(
-              'flex-1 overflow-y-auto bg-[var(--bg-surface)]',
+              'flex-1 overflow-y-auto bg-[var(--bg-surface)] transition-opacity duration-150',
+              subQuery.isPlaceholderData && 'opacity-60',
               isLiveGrading && results.length === 0
                 ? 'flex items-center justify-center p-5'
                 : submission.status === 'failed' || filteredResults.length === 0
@@ -3508,7 +3691,7 @@ export function SubmissionGradePage() {
                 </div>
               )
             ) : (
-              <AnimatePresence initial={false}>
+              <AnimatePresence key={submission.id} initial={false}>
                 {filteredResults.map((item) => {
                   // 始终基于完整有序题单判断紧邻下一题（仅当紧邻题存在且在当前视图可见时允许合并，严禁隔题合并）
                   const fullIdx = results.findIndex((r) => r.id === item.id);
@@ -3556,7 +3739,7 @@ export function SubmissionGradePage() {
                       aiCallScope={aiCallScope}
                       regradingPending={isRegradingPending}
                       undoPendingExternal={undoPendingResultId === item.id}
-                      submissionDone={submission.status === 'done'}
+                      submissionDone={submission.status === 'done' && !subQuery.isPlaceholderData}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
                         setSelectedResultId(item.id);
@@ -3639,7 +3822,7 @@ export function SubmissionGradePage() {
           setRegradeTemplateId('');
           setRegradeFormError(undefined);
         }}
-        title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」第 ${regradeTarget?.questionNo ?? ''} 题`}
+        title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」${formatQuestionHeading(regradeTarget?.questionNo)}`}
         description="单题重批默认以高清原卷识别并仅锁定这一题（不锁整卷），其余题目仍可正常改分。"
         widthClass="max-w-lg"
         footer={
@@ -3747,7 +3930,7 @@ export function SubmissionGradePage() {
           setSplitFieldErrors({});
           setSplitFormError(undefined);
         }}
-        title={`原地拆题 · 第 ${splitTarget?.questionNo ?? ''} 题`}
+        title={`原地拆题 · ${formatQuestionHeading(splitTarget?.questionNo)}`}
         description="把合并的大题拆成多个小问（如 19 → 19(1), 19(2)），可选择拆完立即对各小问触发 AI 定向重批。"
         maxWidth="max-w-xl"
         footer={
@@ -4202,7 +4385,7 @@ export function SubmissionGradePage() {
             setCalibrateFormError(undefined);
           }
         }}
-        title={`以第 ${calibrateItem?.questionNo ?? ''} 题判例校准全班`}
+        title={`以${formatQuestionHeading(calibrateItem?.questionNo)}判例校准全班`}
         description={
           calibrateIncludeOverridden
             ? '将以你刚刚确认的本题判分为标尺，对本批次其余答卷的同一题号发起对齐重批（将同时重批覆盖其他已人工改判成绩，当前锚点判例本身除外）。'
@@ -4323,7 +4506,7 @@ export function SubmissionGradePage() {
             setDeleteError(undefined);
           }
         }}
-        title={`删除第 ${deleteTarget?.questionNo ?? ''} 题`}
+        title={`删除${formatQuestionHeading(deleteTarget?.questionNo)}`}
         description="删除多余或误识别题目后，将自动重算本卷总分并清理对应自动错题，此操作不可撤销。"
         confirmLabel="确认删除"
         loading={deleteResultMutation.isPending || deleteLock.locked}

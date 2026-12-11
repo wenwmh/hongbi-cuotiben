@@ -554,6 +554,60 @@ export function computeNaturalFileOrder(files: ReadonlyArray<Pick<File, 'name'>>
     .map((x) => x.index);
 }
 
+const RANDOM_OR_OPAQUE_FILENAME_RE =
+  /(?:^|[\s._-])(?:mmexport|wx_camera|wechat|screenshot|粘贴页面|image|blob)\d*/i;
+const LONG_HASH_OR_TIMESTAMP_RE = /(?:[0-9a-f]{8,}|\d{9,})/i;
+
+/**
+ * 判断一组文件名是否包含可区分的自然页码特征（例如「第1页/第2页」「page1/page2」「scan_01/scan_02」）。
+ * 微信导出随机名（mmexport171...）、纯十六进制哈希、粘贴截图或无序号照片返回 false，
+ * 交由后台静默缩略图智能排页处理。
+ */
+export function hasDistinguishableNaturalOrder(
+  files: ReadonlyArray<Pick<File, 'name'>>,
+): boolean {
+  if (files.length < 2) return true;
+  const parsed = files.map((f) => pageOrderKey(f.name));
+  const explicitPages = parsed
+    .map((p) => p.explicitPage)
+    .filter((n): n is number => n !== null);
+  if (explicitPages.length >= 2 && new Set(explicitPages).size >= 2) {
+    return true;
+  }
+
+  const smallSeqNumbers: number[] = [];
+  for (const item of parsed) {
+    if (item.explicitPage !== null) {
+      smallSeqNumbers.push(item.explicitPage);
+      continue;
+    }
+    if (
+      RANDOM_OR_OPAQUE_FILENAME_RE.test(item.norm) ||
+      LONG_HASH_OR_TIMESTAMP_RE.test(item.norm)
+    ) {
+      return false;
+    }
+    const nums = item.norm.match(/\d+/g);
+    if (!nums || nums.length === 0) continue;
+    const lastNum = Number(nums[nums.length - 1]);
+    if (Number.isInteger(lastNum) && lastNum >= 0 && lastNum <= 99) {
+      smallSeqNumbers.push(lastNum);
+    }
+  }
+
+  return smallSeqNumbers.length >= Math.min(files.length, 2) && new Set(smallSeqNumbers).size >= 2;
+}
+
+/** 立即返回按自然页序排列后的文件数组、映射下标及是否发生重排 */
+export function sortFilesNaturally<T extends Pick<File, 'name'>>(
+  files: readonly T[],
+): { ordered: T[]; order: number[]; changed: boolean } {
+  const order = computeNaturalFileOrder(files);
+  const changed = !order.every((origIdx, pos) => origIdx === pos);
+  const ordered = order.map((idx) => files[idx]).filter((f): f is T => Boolean(f));
+  return { ordered, order, changed };
+}
+
 /**
  * 按稳定对象/ID 合并异步排序结果到最新列表：
  * - 仅重排仍存在于 current 中的目标子集；

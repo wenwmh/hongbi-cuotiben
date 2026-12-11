@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ArrowDownAZ,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -11,7 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { compressImageForSort, computeNaturalFileOrder, resolveAllowedMime } from '@/lib/files';
+import {
+  compressImageForSort,
+  hasDistinguishableNaturalOrder,
+  resolveAllowedMime,
+  sortFilesNaturally,
+} from '@/lib/files';
 import { Button } from '@/components/ui/primitives';
 import { IconButton } from '@/components/ui/icon-button';
 import { EASE_EDITORIAL } from '@/components/ui/motion';
@@ -39,7 +44,7 @@ interface FileThumbStripProps {
 /**
  * 多页试卷缩略图条：
  * - 按 File 对象引用增量 diff 创建/回收 ObjectURL（纯重排真正 0 闪烁不重新解码，卸载严格配对 revoke，兼容 StrictMode）
- * - 支持自然页序瞬间整理 + AI 视觉智能排页序（卷头/页码/题号识别）+ 一键撤销
+ * - 默认自动按自然文件名/页码静默排好序；对无序号图片（2..12 张）后台静默智能排页，支持低调提示与一键撤销
  * - framer-motion layout 平滑重排动画 + 28px 舒适命中区 + Radix Tooltip
  */
 export function FileThumbStrip({
@@ -56,11 +61,15 @@ export function FileThumbStrip({
   const [urlSnapshot, setUrlSnapshot] = useState<Map<File, string>>(() => new Map());
   const [failedPreviewFiles, setFailedPreviewFiles] = useState<Set<File>>(() => new Set());
   const [sortingAi, setSortingAi] = useState(false);
+  const [silentSorting, setSilentSorting] = useState(false);
   const [hints, setHints] = useState<Map<File, PageHint>>(() => new Map());
   const [sortNote, setSortNote] = useState<string | null>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const undoOrderRef = useRef<File[] | null>(null);
   const [canUndo, setCanUndo] = useState(false);
+  const lastAutoNaturalSigRef = useRef<string | null>(null);
+  const completedAutoAiSigRef = useRef<string | null>(null);
+  const inFlightAutoAiSigRef = useRef<string | null>(null);
 
   const keyMapRef = useRef<WeakMap<File, string>>(new WeakMap());
   const keySeqRef = useRef(0);
@@ -129,6 +138,9 @@ export function FileThumbStrip({
   const canReorder = Boolean(onReorderFiles || onReorder);
   const filesRef = useRef(files);
   filesRef.current = files;
+  const fileSetSig = files.map(fileKey).sort().join('|');
+  const fileSetSigRef = useRef(fileSetSig);
+  fileSetSigRef.current = fileSetSig;
 
   const commitOrderedFiles = (ordered: File[], fallbackOrder?: number[]) => {
     if (onReorderFiles) {
@@ -147,23 +159,120 @@ export function FileThumbStrip({
     }
   };
 
-  const applyNaturalSort = () => {
+  // 默认静默自动排页：新文件集合进入时立即按自然文件名/页码排好序；若无明显序号且为 2..12 张图片，后台静默智能排页
+  useEffect(() => {
     if (!canReorder || files.length < 2) return;
-    const order = computeNaturalFileOrder(files);
-    const unchanged = order.every((origIdx, pos) => origIdx === pos);
-    if (unchanged) {
-      push('当前已按文件名页码自然顺序排列', 'info');
-      return;
+    const capturedSig = fileSetSig;
+
+    if (lastAutoNaturalSigRef.current !== capturedSig) {
+      lastAutoNaturalSigRef.current = capturedSig;
+      const { ordered, order, changed } = sortFilesNaturally(files);
+      if (changed) {
+        undoOrderRef.current = [...files];
+        setCanUndo(true);
+        setSortNote('已自动理顺页序');
+        commitOrderedFiles(ordered, order);
+      }
     }
-    undoOrderRef.current = [...files];
-    setCanUndo(true);
-    setSortNote('已按文件名数字/页码自然序整理');
-    commitOrderedFiles(
-      order.map((idx) => files[idx]).filter(Boolean),
-      order,
-    );
-    push('已按自然页序重排页面', 'success');
-  };
+
+    const sortableImages = files.filter((f) => {
+      const m = resolveAllowedMime(f);
+      return m && m !== 'application/pdf' && m !== 'image/heic';
+    });
+    const shouldSilentAiSort =
+      enableAiSort &&
+      sortableImages.length >= 2 &&
+      sortableImages.length <= 12 &&
+      !hasDistinguishableNaturalOrder(files) &&
+      completedAutoAiSigRef.current !== capturedSig &&
+      inFlightAutoAiSigRef.current !== capturedSig;
+
+    if (!shouldSilentAiSort) return;
+
+    let cancelled = false;
+    inFlightAutoAiSigRef.current = capturedSig;
+    const snapshotFiles = [...files];
+
+    void (async () => {
+      setSilentSorting(true);
+      try {
+        const sortable: Array<{
+          file: File;
+          payload: { mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string };
+        }> = [];
+        for (const f of snapshotFiles) {
+          const compressed = await compressImageForSort(f);
+          if (cancelled || fileSetSigRef.current !== capturedSig) return;
+          if (compressed) sortable.push({ file: f, payload: compressed });
+        }
+        if (sortable.length < 2 || sortable.length > 12) {
+          completedAutoAiSigRef.current = capturedSig;
+          return;
+        }
+        const res = await api.sortPages(
+          sortable.map((item, idx) => ({
+            index: idx,
+            name: item.file.name,
+            mime: item.payload.mime,
+            data: item.payload.data,
+          })),
+        );
+        if (cancelled || fileSetSigRef.current !== capturedSig) return;
+        completedAutoAiSigRef.current = capturedSig;
+
+        const nextHints = new Map<File, PageHint>();
+        for (const p of res.pages) {
+          const entry = sortable[p.index];
+          if (entry) {
+            nextHints.set(entry.file, {
+              pageLabel: p.pageLabel,
+              questionRange: p.questionRange,
+              rotationDeg: p.rotationDeg,
+              reason: p.reason,
+            });
+          }
+        }
+        if (nextHints.size > 0) setHints(nextHints);
+
+        const sortedFiles = res.order
+          .map((localIdx) => sortable[localIdx]?.file)
+          .filter((f): f is File => Boolean(f));
+        const sortedSet = new Set(sortedFiles);
+        const live = filesRef.current;
+        const nextOrdered = [...sortedFiles, ...live.filter((f) => !sortedSet.has(f))];
+        const changedByAi =
+          nextOrdered.length === live.length && nextOrdered.some((f, i) => f !== live[i]);
+        if (changedByAi) {
+          if (!undoOrderRef.current) {
+            undoOrderRef.current = [...live];
+          }
+          setCanUndo(true);
+          setSortNote('已自动理顺页序');
+          commitOrderedFiles(nextOrdered);
+        }
+      } catch {
+        // 后台静默排页失败时保持用户现有顺序，不弹出干扰性报错
+        if (!cancelled && fileSetSigRef.current === capturedSig) {
+          completedAutoAiSigRef.current = capturedSig;
+        }
+      } finally {
+        if (inFlightAutoAiSigRef.current === capturedSig) {
+          inFlightAutoAiSigRef.current = null;
+        }
+        if (!cancelled) {
+          setSilentSorting(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (inFlightAutoAiSigRef.current === capturedSig) {
+        inFlightAutoAiSigRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileSetSig, canReorder, enableAiSort]);
 
   const applyAiSort = async () => {
     if (!canReorder || files.length < 2 || sortingAi) return;
@@ -180,7 +289,7 @@ export function FileThumbStrip({
         if (compressed) sortable.push({ origIndex: i, file: snapshotFiles[i], payload: compressed });
       }
       if (sortable.length < 2) {
-        push('AI 智能排页序需要至少 2 张图片（PDF 请先按自然页序整理）', 'info');
+        push('AI 智能排页序需要至少 2 张图片', 'info');
         return;
       }
       if (sortable.length > 20) {
@@ -215,7 +324,7 @@ export function FileThumbStrip({
       const snapshotOrdered = [...sortedFiles, ...snapshotFiles.filter((f) => !sortedSet.has(f))];
       undoOrderRef.current = [...filesRef.current];
       setCanUndo(true);
-      setSortNote(res.note || 'AI 已按卷头、页码与题号重排页序');
+      setSortNote(res.note ? `已自动理顺页序 · ${res.note}` : '已自动理顺页序');
       commitOrderedFiles(snapshotOrdered);
       push(res.note || 'AI 已完成智能排页序', 'success');
     } catch (err) {
@@ -252,38 +361,62 @@ export function FileThumbStrip({
       return m && m !== 'application/pdf' && m !== 'image/heic';
     }).length >= 2;
 
+  const showStatusStrip =
+    canReorder && files.length >= 2 && (Boolean(sortNote) || canUndo || sortingAi || silentSorting || hasImageForAi);
+
   return (
     <div className="space-y-2.5">
-      {canReorder && files.length >= 2 && (
-        <div className="relative overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-2.5 py-1.5">
-          {sortingAi && (
+      {showStatusStrip && (
+        <div
+          data-slot="thumb-sort-status"
+          className="relative overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 px-3 py-1.5"
+        >
+          {(sortingAi || silentSorting) && (
             <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--brand)]/25">
               <div className="hb-indeterminate h-full w-1/3 bg-[var(--brand)]" />
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button size="sm" variant="secondary" onClick={applyNaturalSort} disabled={sortingAi}>
-                <ArrowDownAZ className="h-3.5 w-3.5" />
-                自然页序整理
-              </Button>
-              {hasImageForAi && (
-                <Button size="sm" variant="brand" loading={sortingAi} onClick={() => void applyAiSort()}>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  {sortingAi ? '正在识别页码与题号…' : 'AI 智能排页序'}
-                </Button>
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+              {sortingAi || silentSorting ? (
+                <span className="inline-flex items-center gap-1.5 text-[var(--brand)]">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  <span>{sortingAi ? '正在识别页码与题号…' : '正在后台静默理顺页序…'}</span>
+                </span>
+              ) : sortNote ? (
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--ink-secondary)]" title={sortNote}>
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-correct)]" />
+                  <span className="truncate">{sortNote}</span>
+                </span>
+              ) : (
+                <span className="text-[var(--ink-muted)]">已默认按自然页序排列，可随时左右微调</span>
               )}
               {canUndo && (
-                <Button size="sm" variant="ghost" onClick={undoSort} disabled={sortingAi}>
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  撤销排序
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="撤销排序"
+                  onClick={undoSort}
+                  disabled={sortingAi}
+                  className="h-6 px-2 text-[12px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  撤销
                 </Button>
               )}
             </div>
-            {sortNote && (
-              <span className="truncate text-[11px] text-[var(--ink-muted)]" title={sortNote}>
-                {sortNote}
-              </span>
+            {hasImageForAi && (
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={sortingAi}
+                disabled={silentSorting}
+                onClick={() => void applyAiSort()}
+                className="h-6 shrink-0 px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--brand)]"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {sortingAi ? '正在识别…' : 'AI 智能排页序'}
+              </Button>
             )}
           </div>
         </div>

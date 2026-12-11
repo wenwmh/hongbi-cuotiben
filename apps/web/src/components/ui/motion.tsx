@@ -9,13 +9,17 @@ export const TRANSITION_SNAPPY = {
   ease: EASE_EDITORIAL,
 } as const;
 
-export const TRANSITION_LAYOUT = {
-  layout: { duration: 0.22, ease: EASE_EDITORIAL },
-  opacity: { duration: 0.16, ease: EASE_EDITORIAL },
-  y: { duration: 0.18, ease: EASE_EDITORIAL },
+export const TRANSITION_CONTENT_SOFT = {
+  duration: 0.12,
+  ease: EASE_EDITORIAL,
 } as const;
 
-/** 路由级视图轻盈淡入过渡，仅 4px / 160ms，不阻塞内部滚动，打印模式无副作用 */
+export const TRANSITION_LAYOUT = {
+  layout: { duration: 0.2, ease: EASE_EDITORIAL },
+  opacity: { duration: 0.14, ease: EASE_EDITORIAL },
+} as const;
+
+/** 局部视图轻盈柔化过渡：彻底去除整页 y 轴上浮位移，仅做 120ms 轻透明度衔接，不阻塞内部滚动 */
 export function PageTransition({
   children,
   className,
@@ -26,9 +30,9 @@ export function PageTransition({
   const reduced = useReducedMotion();
   return (
     <motion.div
-      initial={reduced ? false : { opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={reduced ? { duration: 0 } : TRANSITION_SNAPPY}
+      initial={reduced ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
       className={cn(
         'print-flow flex min-h-0 flex-1 flex-col overflow-hidden print:!transform-none',
         className,
@@ -39,7 +43,31 @@ export function PageTransition({
   );
 }
 
-/** 列表首次进场容器（配合 StaggerItem 实现 35ms/项、封顶 280ms 的纸墨入场） */
+/** 固定外壳内的局部内容柔化切换（如审卷台切上下卷、班级页切班时只柔化内容体，外壳零抖动） */
+export function ContentSoftSwap({
+  swapKey,
+  children,
+  className,
+}: {
+  swapKey: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const reduced = useReducedMotion();
+  return (
+    <motion.div
+      key={swapKey}
+      initial={reduced ? false : { opacity: 0.4 }}
+      animate={{ opacity: 1 }}
+      transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
+      className={className}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+/** 列表首次进场容器（配合 StaggerItem 实现克制透明度入场） */
 export function StaggerList({
   children,
   className,
@@ -50,7 +78,7 @@ export function StaggerList({
   return <div className={className}>{children}</div>;
 }
 
-/** 列表项首次轻盈入场：每项错峰 35ms，封顶 280ms；减弱动态时直接可见 */
+/** 列表项首次轻盈入场：无整块垂直上浮，仅克制淡入；减弱动态时直接可见 */
 export function StaggerItem({
   children,
   index = 0,
@@ -58,12 +86,12 @@ export function StaggerItem({
   ...props
 }: HTMLMotionProps<'div'> & { index?: number }) {
   const reduced = useReducedMotion();
-  const delay = reduced ? 0 : Math.min(index * 0.035, 0.28);
+  const delay = reduced ? 0 : Math.min(index * 0.025, 0.16);
   return (
     <motion.div
-      initial={reduced ? false : { opacity: 0, y: 5 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={reduced ? { duration: 0 } : { duration: 0.18, delay, ease: EASE_EDITORIAL }}
+      initial={reduced ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={reduced ? { duration: 0 } : { duration: 0.14, delay, ease: EASE_EDITORIAL }}
       className={className}
       {...props}
     >
@@ -103,7 +131,7 @@ export function CollapseMotion({
   );
 }
 
-/** 题卡 / 缩略图 / 列表项平滑布局过渡，拆题、合题、排页序自动丝滑重排 */
+/** 题卡 / 缩略图 / 列表项平滑布局过渡，拆题、合题、排页序自动丝滑重排（零垂直上浮弹跳） */
 export function AnimatedLayoutItem({
   children,
   className,
@@ -113,9 +141,9 @@ export function AnimatedLayoutItem({
   return (
     <motion.div
       layout={reduced ? undefined : 'position'}
-      initial={reduced ? false : { opacity: 0, y: 5 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={reduced ? undefined : { opacity: 0, scale: 0.98 }}
+      initial={reduced ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={reduced ? undefined : { opacity: 0 }}
       transition={reduced ? { duration: 0 } : TRANSITION_LAYOUT}
       className={className}
       {...props}

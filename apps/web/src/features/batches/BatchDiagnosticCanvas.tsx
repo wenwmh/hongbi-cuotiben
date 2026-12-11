@@ -1,13 +1,29 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { ErrorTag, Submission } from '@hongbi/schema';
-import { ArrowRight, Eye, EyeOff, Presentation, Send } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
 import type { BatchQuestionStat } from '@/lib/api';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
 import { ERROR_TAG_META, formatPercent, formatScore } from '@/lib/format';
 import { MathText } from '@/components/MathText';
 import { Button, buttonVariants } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
+
+const INVALID_QUESTION_NO_RE =
+  /(?:未显示|未知|无题号|未标号|未识别|不明|null|undefined|unknown|n\/a|none)/i;
+
+function formatCompactQuestionLabel(questionNo: string): string {
+  const raw = (questionNo ?? '').trim();
+  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) return '未标号题';
+  const stripped = raw.replace(/^第\s*/, '').replace(/\s*题$/, '').trim();
+  return `第 ${stripped || raw} 题`;
+}
+
+function formatQuestionHashLabel(questionNo: string): string {
+  const raw = (questionNo ?? '').trim();
+  if (!raw || INVALID_QUESTION_NO_RE.test(raw) || raw.length > 16) return '未标号题';
+  return `#${raw}`;
+}
 
 export function BatchTriageCallout({
   batchId,
@@ -299,12 +315,22 @@ export function BatchDiagnosticOverview({
     };
   }, [doneSubs, clearCount]);
 
-  const topMissed = useMemo(() => {
+  // 严格过滤掉失分人数 === 0 或失分率 === 0 的满分题，绝不用 0% 满分题充数
+  const missedStats = useMemo(() => {
     const enriched = stats as readonly EnrichedBatchQuestionStat[];
-    return [...enriched]
+    return enriched.filter((row) => {
+      const wrongCount = row.wrongCount ?? Math.round(row.errorRate * row.count);
+      return wrongCount > 0 && row.errorRate > 0;
+    });
+  }, [stats]);
+
+  const topMissed = useMemo(() => {
+    return [...missedStats]
       .sort((a, b) => b.errorRate - a.errorRate || (b.wrongCount ?? 0) - (a.wrongCount ?? 0))
       .slice(0, 4);
-  }, [stats]);
+  }, [missedStats]);
+
+  const isSmallSample = doneSubs.length > 0 && doneSubs.length < 3;
 
   const publishControls = hasClassId && !isOnlineAssignment && (
     <div className="flex items-center gap-1.5">
@@ -329,22 +355,227 @@ export function BatchDiagnosticOverview({
     </div>
   );
 
+  // 少样本自适应（done < 3，如随手直批 1–2 份卷）：绝不画假大空的半屏数轴点阵，直接端上聚焦的答卷速览面板
+  if (isSmallSample) {
+    const singleSub = doneSubs.length === 1 ? doneSubs[0] : null;
+    const singleCorrectCount =
+      singleSub && stats.length > 0 ? Math.max(0, stats.length - missedStats.length) : null;
+
+    return (
+      <section
+        data-slot="small-sample-focus-panel"
+        className="overflow-hidden rounded-[6px] border border-[var(--border-default)] border-t-2 border-t-[var(--brand)] bg-[var(--bg-surface)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/65 px-5 py-2.5">
+          <h2 className="text-[13px] font-semibold tracking-wide text-[var(--ink-secondary)]">
+            {doneSubs.length === 1 ? '单卷批改速览' : `答卷批改速览（${doneSubs.length} 份）`}
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {missedStats.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenLecture(null)}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+              >
+                <Presentation className="h-3.5 w-3.5" />
+                课堂讲评
+              </button>
+            )}
+            {publishControls}
+          </div>
+        </div>
+
+        <div className="divide-y divide-[var(--border-default)]">
+          {doneSubs.map((sub) => {
+            const hasPendingMax =
+              (sub.maxScore === null || sub.maxScore === 0) &&
+              (sub.totalScore === null || sub.totalScore === 0) &&
+              sub.needsReviewCount > 0;
+            const targetUrl = `/batches/${batchId}/submissions/${sub.id}${
+              sub.needsReviewCount > 0 ? '?filter=review' : ''
+            }`;
+
+            return (
+              <div
+                key={sub.id}
+                data-slot="small-sample-focus-row"
+                className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="truncate font-serif text-[18px] sm:text-[20px] font-semibold text-[var(--ink-primary)]">
+                      {sub.label}
+                    </h3>
+                    {sub.needsReviewCount > 0 ? (
+                      <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[12px] font-semibold text-[var(--verdict-wrong)]">
+                        {sub.needsReviewCount} 题待裁定
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--verdict-correct)]">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        已核清
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-[var(--ink-muted)]">
+                    <span className="font-mono-data">
+                      {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
+                    </span>
+                    {singleSub && singleCorrectCount !== null && (
+                      <>
+                        <span aria-hidden="true" className="text-[var(--border-strong)]">
+                          ·
+                        </span>
+                        <span>
+                          正确{' '}
+                          <b className="font-mono-data font-semibold text-[var(--verdict-correct)]">
+                            {singleCorrectCount}
+                          </b>{' '}
+                          题
+                        </span>
+                        <span>
+                          失分{' '}
+                          <b
+                            className={cn(
+                              'font-mono-data font-semibold',
+                              missedStats.length > 0
+                                ? 'text-[var(--verdict-wrong)]'
+                                : 'text-[var(--ink-primary)]',
+                            )}
+                          >
+                            {missedStats.length}
+                          </b>{' '}
+                          题
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-5 sm:justify-end">
+                  <div className="text-left sm:text-right">
+                    <div className="text-[12px] text-[var(--ink-muted)]">卷面得分</div>
+                    {hasPendingMax ? (
+                      <div className="font-mono-data text-[20px] font-bold leading-tight text-[var(--verdict-review)]">
+                        待核分
+                      </div>
+                    ) : sub.totalScore !== null ? (
+                      <div className="font-mono-data text-[26px] sm:text-[28px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
+                        {formatScore(sub.totalScore)}
+                        {sub.maxScore !== null && sub.maxScore > 0 && (
+                          <span className="ml-1 text-[15px] font-normal text-[var(--ink-muted)]">
+                            / {formatScore(sub.maxScore)}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="font-mono-data text-[24px] font-bold text-[var(--ink-muted)]">
+                        —
+                      </div>
+                    )}
+                  </div>
+
+                  <Button
+                    size="md"
+                    variant={sub.needsReviewCount > 0 ? 'brand' : 'primary'}
+                    className="shrink-0"
+                    onClick={() => navigate(targetUrl)}
+                  >
+                    {sub.needsReviewCount > 0 ? '进入裁定 / 改分' : '进入审卷 / 核对'}
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 若存在失分题，仅在下方附一行清爽紧凑的失分题直跳速览 */}
+        {stats.length > 0 && (
+          <div
+            data-slot="small-sample-missed-strip"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-5 py-2.5 text-[13px]"
+          >
+            {missedStats.length === 0 ? (
+              <span className="inline-flex items-center gap-1.5 text-[var(--verdict-correct)] font-medium">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {doneSubs.length === 1 ? '本卷全部题目均无失分' : '当前答卷全部题目均无失分'}
+              </span>
+            ) : (
+              <>
+                <span className="shrink-0 text-[12px] font-medium text-[var(--ink-secondary)]">
+                  {doneSubs.length === 1 ? '本卷失分题速览：' : '失分题速览：'}
+                </span>
+                {missedStats.slice(0, 8).map((row) => {
+                  const rowKey = row.paperQuestionId ?? row.questionNo;
+                  const sample =
+                    singleSub
+                      ? row.samples?.find((sp) => sp.submissionId === singleSub.id && sp.resultId)
+                      : null;
+                  const chipLabel = `${formatQuestionHashLabel(row.questionNo)}${
+                    row.maxScore != null
+                      ? ` (${formatScore(row.averageScore)}/${formatScore(row.maxScore)})`
+                      : ''
+                  }`;
+
+                  if (sample?.resultId && singleSub) {
+                    const params = new URLSearchParams({ resultId: sample.resultId });
+                    if (sample.page && sample.page >= 1) params.set('page', String(sample.page));
+                    return (
+                      <Link
+                        key={rowKey}
+                        to={`/batches/${batchId}/submissions/${singleSub.id}?${params.toString()}`}
+                        className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)]"
+                      >
+                        {chipLabel}
+                      </Link>
+                    );
+                  }
+                  return (
+                    <button
+                      key={rowKey}
+                      type="button"
+                      onClick={() => onOpenLecture(rowKey)}
+                      className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)] cursor-pointer"
+                    >
+                      {chipLabel}
+                    </button>
+                  );
+                })}
+                {missedStats.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenLecture(null)}
+                    className="text-[12px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                  >
+                    查看全部 {missedStats.length} 道失分题 →
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <section
       data-slot="batch-diagnostic-overview"
       className="overflow-hidden rounded-[6px] border border-[var(--border-default)] border-t-[var(--ink-primary)] bg-[var(--bg-surface)]"
     >
-      <div className="grid grid-cols-1 divide-y divide-[var(--border-default)] lg:grid-cols-[1fr_340px] lg:divide-x lg:divide-y-0">
-        {/* 左栏：分数分布点阵 + 核心统计行（无有效正满分时降级渲染精简统计头与发布操作栏） */}
+      <div className="grid grid-cols-1 divide-y divide-[var(--border-default)] lg:grid-cols-[1fr_360px] lg:divide-x lg:divide-y-0">
+        {/* 左栏：分数分布点阵 + 核心统计行（仅 done >= 3 时展开） */}
         <div data-slot="student-dot-plot" className="flex flex-col justify-between p-5">
           {plotModel ? (
             <>
               <div>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-[13px] font-semibold tracking-wide text-[var(--ink-primary)]">
+                  <h2 className="text-[14px] font-semibold tracking-wide text-[var(--ink-primary)]">
                     分数分布
                   </h2>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ink-muted)]">
                     <span className="inline-flex items-center gap-1.5">
                       <i className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--ink-primary)]" />
                       已核清
@@ -380,7 +611,7 @@ export function BatchDiagnosticOverview({
                     />
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-5 -translate-x-1/2 whitespace-nowrap font-mono-data text-[10.5px] text-[var(--brand)]"
+                      className="pointer-events-none absolute -top-5 -translate-x-1/2 whitespace-nowrap font-mono-data text-[12px] font-medium text-[var(--brand)]"
                       style={{ left: `${plotModel.meanLabelPct}%` }}
                     >
                       平均 {formatScore(Math.round(plotModel.mean * 100) / 100)}
@@ -432,7 +663,7 @@ export function BatchDiagnosticOverview({
                   </div>
 
                   {/* 数轴刻度 */}
-                  <div className="relative mt-1.5 h-4 font-mono-data text-[10px] text-[var(--ink-muted)]">
+                  <div className="relative mt-1.5 h-4 font-mono-data text-[11px] text-[var(--ink-muted)]">
                     {plotModel.ticks.map((t, idx) => (
                       <span
                         key={t.value}
@@ -452,11 +683,11 @@ export function BatchDiagnosticOverview({
                   </div>
 
                   {/* 分段人数条 */}
-                  <div className="mt-2.5 grid grid-cols-5 gap-2 border-t border-[var(--border-default)]/60 pt-2.5 text-center text-[11px] text-[var(--ink-muted)]">
+                  <div className="mt-2.5 grid grid-cols-5 gap-2 border-t border-[var(--border-default)]/60 pt-2.5 text-center text-[12px] text-[var(--ink-muted)]">
                     {plotModel.bands.map((b) => (
                       <div key={b.label}>
                         <span>{b.label}</span>
-                        <span className="ml-1 font-mono-data font-medium text-[var(--ink-primary)]">
+                        <span className="ml-1 font-mono-data font-semibold text-[var(--ink-primary)]">
                           {b.count}
                         </span>
                       </div>
@@ -465,42 +696,42 @@ export function BatchDiagnosticOverview({
                 </div>
               </div>
 
-              {/* 核心统计行（取代旧版大色块 KPI 卡片） */}
+              {/* 二级数字主锚点统计行 */}
               <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-default)] pt-3.5">
                 <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2">
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">平均分</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">平均分</div>
+                    <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {formatScore(Math.round(plotModel.mean * 100) / 100)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">中位数</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">中位数</div>
+                    <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {formatScore(Math.round(plotModel.median * 100) / 100)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">最高 / 满分</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">最高 / 满分</div>
+                    <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {formatScore(plotModel.highest)}
-                      <small className="ml-1 text-xs font-normal text-[var(--ink-muted)]">
+                      <small className="ml-1 text-[13px] font-normal text-[var(--ink-muted)]">
                         / {formatScore(plotModel.refMax)}
                       </small>
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">及格率</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">及格率</div>
+                    <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {plotModel.passRate}
-                      <small className="ml-0.5 text-xs font-normal text-[var(--ink-muted)]">%</small>
+                      <small className="ml-0.5 text-[13px] font-normal text-[var(--ink-muted)]">%</small>
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">已核进度</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">已核进度</div>
+                    <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {plotModel.clearCount}
-                      <small className="ml-1 text-xs font-normal text-[var(--ink-muted)]">
+                      <small className="ml-1 text-[13px] font-normal text-[var(--ink-muted)]">
                         / {plotModel.doneCount} 份
                       </small>
                     </div>
@@ -513,27 +744,27 @@ export function BatchDiagnosticOverview({
           ) : (
             <>
               <div>
-                <h2 className="text-[13px] font-semibold tracking-wide text-[var(--ink-primary)]">
+                <h2 className="text-[14px] font-semibold tracking-wide text-[var(--ink-primary)]">
                   批改概览
                 </h2>
-                <p className="mt-2 text-xs text-[var(--ink-muted)]">
+                <p className="mt-2 text-[13px] text-[var(--ink-muted)]">
                   已完成 {doneSubs.length} 份答卷（本批题目未计分或暂未生成有效满分分布）。
                 </p>
               </div>
               <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-default)] pt-3.5">
                 <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2">
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">已完成</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">已完成</div>
+                    <div className="font-mono-data text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {doneSubs.length}
-                      <small className="ml-1 text-xs font-normal text-[var(--ink-muted)]">份</small>
+                      <small className="ml-1 text-[13px] font-normal text-[var(--ink-muted)]">份</small>
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] tracking-wider text-[var(--ink-muted)]">已核进度</div>
-                    <div className="font-mono-data text-[19px] font-medium leading-tight text-[var(--ink-primary)]">
+                    <div className="text-[12px] text-[var(--ink-muted)]">已核进度</div>
+                    <div className="font-mono-data text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {clearCount}
-                      <small className="ml-1 text-xs font-normal text-[var(--ink-muted)]">
+                      <small className="ml-1 text-[13px] font-normal text-[var(--ink-muted)]">
                         / {doneSubs.length} 份
                       </small>
                     </div>
@@ -546,28 +777,36 @@ export function BatchDiagnosticOverview({
           )}
         </div>
 
-        {/* 右栏：最该讲的高频错题 */}
+        {/* 右栏：最该讲的高频错题（严禁 0% 满分题充数，题干限 2 行，空题干优雅显示「第 N 题」） */}
         <div data-slot="top-missed-questions" className="flex flex-col justify-between p-5">
           <div>
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-[13px] font-semibold tracking-wide text-[var(--ink-primary)]">
+              <h2 className="text-[14px] font-semibold tracking-wide text-[var(--ink-primary)]">
                 最该讲的高频错题
               </h2>
               <button
                 type="button"
                 disabled={stats.length === 0}
                 onClick={() => onOpenLecture(null)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand)] hover:underline disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--brand)] hover:underline disabled:opacity-40 cursor-pointer"
               >
                 <Presentation className="h-3.5 w-3.5" />
                 课堂讲评
               </button>
             </div>
 
-            {topMissed.length === 0 ? (
-              <p className="py-10 text-center text-xs text-[var(--ink-muted)]">
+            {stats.length === 0 ? (
+              <p className="py-10 text-center text-[13px] text-[var(--ink-muted)]">
                 正在汇总逐题失分情况…
               </p>
+            ) : topMissed.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
+                <CheckCircle2 className="h-5 w-5 text-[var(--verdict-correct)]" />
+                <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  全班全部题目均无失分
+                </p>
+                <p className="text-[12px] text-[var(--ink-muted)]">暂无需要集中讲评的高频错题</p>
+              </div>
             ) : (
               <div className="mt-3 divide-y divide-[var(--border-default)]/70">
                 {topMissed.map((row) => {
@@ -578,30 +817,38 @@ export function BatchDiagnosticOverview({
                     .filter(([tag, cnt]) => Boolean(ERROR_TAG_META[tag]) && cnt > 0)
                     .sort((a, b) => b[1] - a[1])[0];
                   const lossPct = Math.min(100, Math.max(0, Math.round(row.errorRate * 100)));
+                  const hasStem = Boolean(row.stemLatex && row.stemLatex.trim());
 
                   return (
                     <button
                       key={rowKey}
                       type="button"
-                      aria-label={`讲评第 ${row.questionNo} 题（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
+                      aria-label={`讲评${formatCompactQuestionLabel(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
                       onClick={() => onOpenLecture(rowKey)}
                       className="group block w-full rounded-[3px] py-2.5 text-left first:pt-1 last:pb-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] cursor-pointer"
                     >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
-                          <span className="mr-1.5 font-mono-data font-semibold text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
-                            #{row.questionNo}
-                          </span>
-                          {row.stemLatex ? (
-                            <span className="text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                              <MathText text={row.stemLatex} />
-                            </span>
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="line-clamp-2 min-w-0 flex-1 text-[13.5px] leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
+                          {hasStem ? (
+                            <>
+                              <span className="mr-1.5 font-mono-data font-semibold text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
+                                {formatQuestionHashLabel(row.questionNo)}
+                              </span>
+                              <span className="text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                                <MathText text={row.stemLatex!} />
+                              </span>
+                            </>
                           ) : (
-                            <span>点击打开讲评对照</span>
+                            <span className="font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                              {formatCompactQuestionLabel(row.questionNo)}
+                            </span>
                           )}
                         </div>
-                        <span className="shrink-0 font-mono-data text-xs font-medium text-[var(--ink-primary)]">
-                          失分 {formatPercent(row.errorRate)}
+                        <span className="shrink-0 font-mono-data text-[15.5px] font-bold tabular-nums text-[var(--verdict-wrong)]">
+                          <span className="mr-0.5 font-sans text-[11px] font-medium text-[var(--ink-muted)]">
+                            失分
+                          </span>
+                          {formatPercent(row.errorRate)}
                         </span>
                       </div>
 
@@ -612,7 +859,7 @@ export function BatchDiagnosticOverview({
                         />
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
                         <span>
                           均分 {formatScore(row.averageScore)}
                           {row.maxScore != null ? ` / ${formatScore(row.maxScore)}` : ''}
