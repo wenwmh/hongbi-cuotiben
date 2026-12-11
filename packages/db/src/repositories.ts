@@ -6,6 +6,8 @@ export interface SearchFilter {
   ownerId: string;
   paperId?: string;
   topicId?: string;
+  classId?: string;
+  studentId?: string;
   favorite?: boolean;
   mastered?: boolean;
   embeddingSpace?: string;
@@ -20,6 +22,9 @@ export interface MistakeSourceRecord {
   submissionLabel: string;
   questionNo: string;
   page: number | null;
+  classId?: string | null;
+  className?: string;
+  studentId?: string | null;
 }
 export interface Repositories {
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;

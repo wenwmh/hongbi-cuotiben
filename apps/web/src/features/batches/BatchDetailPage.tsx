@@ -941,6 +941,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       const okCount = report.filter((r) => r.ok).length;
       const failCount = report.length - okCount;
       if (failCount === 0) push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
@@ -955,6 +956,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push(`已将 ${res.queued} 份失败答卷重新加入批改队列`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -968,6 +970,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('已重新启动该答卷的整卷批改', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -984,6 +987,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('答卷已删除', 'info');
     },
     onError: (err) => setDeleteSubError((err as Error).message),
@@ -998,6 +1002,7 @@ export function BatchDetailPage() {
       if (batchId) queryClient.removeQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('阅卷任务已删除', 'info');
       navigate('/batches', { replace: true });
     },
@@ -1012,6 +1017,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('发布设置已更新', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -1075,6 +1081,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       void queryClient.invalidateQueries({ queryKey: ['submission'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(`已按题号回绑试卷，成功关联 ${res.matched} 条题次结果与对应错题`, 'success');
@@ -1146,6 +1153,7 @@ export function BatchDetailPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('批次共享草稿标准已保存，后续批改与重批将立即采用', 'success');
     },
     onError: (err, vars) => {
@@ -1305,6 +1313,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push(`已从草稿标准固化为正式试卷（共 ${res.questionCount} 题）并回绑 ${res.matched} 条题次结果`, 'success');
     },
@@ -1340,6 +1349,7 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       if (res.queued === 0) {
         push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {

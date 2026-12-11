@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import type { MistakeView, StudentMistakeView } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
-import { MistakesPage } from '@/features/mistakes/MistakesPage';
+import { MistakesPage, clusterMistakes } from '@/features/mistakes/MistakesPage';
 import { StudentMistakesPage } from '@/features/student/StudentMistakesPage';
 import {
   formatDeduplicatedMistakeSource,
@@ -14,6 +14,8 @@ import {
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
+  listClasses: vi.fn(),
+  listClassStudents: vi.fn(),
   listTopics: vi.fn(),
   listMistakes: vi.fn(),
   searchMistakes: vi.fn(),
@@ -217,7 +219,41 @@ describe('错题本纯工具函数', () => {
   });
 });
 
-describe('教师端错题本：命中程度、焦点重置、来源去重、拍照搜题与 AI 订正复批', () => {
+describe('教师端班级高频错题池：共性归集、单一混合搜索、焦点重置、班级学生联动与拍照搜题', () => {
+  const mCoordStu2: MistakeView = {
+    ...mCoord,
+    id: 'm-coord-2',
+    questionResultId: 'qr-1b',
+    paperQuestionId: 'pq-coord',
+    studentWrongLatex: '写成 $4$',
+    createdAt: recentIso,
+    updatedAt: recentIso,
+    source: {
+      batchId: 'b1',
+      batchTitle: '期中数学检测',
+      submissionId: 's2',
+      submissionLabel: '周明远',
+      questionResultId: 'qr-1b',
+      questionNo: '12',
+      page: 1,
+      classId: 'cls-1',
+      className: '八年级 3 班',
+      studentId: 'stu-zhou',
+    },
+  };
+  const mCoordStu1: MistakeView = {
+    ...mCoord,
+    paperQuestionId: 'pq-coord',
+    source: {
+      ...mCoord.source!,
+      batchTitle: '期中数学检测',
+      submissionLabel: '林知夏',
+      classId: 'cls-1',
+      className: '八年级 3 班',
+      studentId: 'stu-lin',
+    },
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue({
@@ -228,38 +264,58 @@ describe('教师端错题本：命中程度、焦点重置、来源去重、拍�
       prefs: {},
       createdAt: oldIso,
     });
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'cls-1', ownerId: 'u1', name: '八年级 3 班', code: '382914', createdAt: oldIso },
+    ]);
+    mockApi.listClassStudents.mockResolvedValue([
+      { id: 'stu-lin', username: '林知夏', role: 'student', disabled: false, prefs: {}, createdAt: oldIso },
+      { id: 'stu-zhou', username: '周明远', role: 'student', disabled: false, prefs: {}, createdAt: oldIso },
+    ]);
     mockApi.listTopics.mockResolvedValue([]);
-    mockApi.listMistakes.mockResolvedValue([mCoord, mQuad]);
-    mockApi.updateMistake.mockResolvedValue({ ...mCoord, mastered: true });
+    mockApi.listMistakes.mockResolvedValue([mCoordStu1, mCoordStu2, mQuad]);
+    mockApi.updateMistake.mockResolvedValue({ ...mCoordStu1, favorite: true });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('展示真实总览计数（切智能语义不归零）、来源去重、待复盘提醒与 ?id= 深链', async () => {
+  it('自动归集同题共性失分学生、移除学生个人刷题/工程模式控件，并支持 ?id= 深链一次性消费', async () => {
+    const clusters = clusterMistakes([mCoordStu1, mCoordStu2, mQuad], 'freq');
+    expect(clusters).toHaveLength(2);
+    expect(clusters[0].errorCount).toBe(2);
+    expect(clusters[0].studentNames).toEqual(['林知夏', '周明远']);
+
     renderPage('/mistakes?id=m-quad');
 
-    // ?id=m-quad 深链直接聚焦 mQuad
+    // ?id=m-quad 深链首次命中 mQuad
     expect(await screen.findByRole('heading', { name: mQuad.title })).toBeInTheDocument();
 
-    // 真实总览计数：共 2 题 · 待攻克 1 · 已掌握 1
-    expect(screen.getByText(/共 2 题 · 待攻克 1 · 已掌握 1/)).toBeInTheDocument();
+    // 已彻底移除模仿学生刷题的分段控件、主流程标为已掌握与工程三档搜索模式
+    expect(screen.queryByRole('button', { name: '全部状态' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '待攻克' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '已掌握' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '标为已掌握' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /智能语义/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /AI 精排/ })).toBeNull();
+    expect(screen.queryByText(/本地免配置向量/)).toBeNull();
 
-    // 来源去重：不出现重复两份「整卷批改 · 12-09 22:58」
+    // 头部总览展示共性错题与高频统计，列表中清晰展示「共 2 人失分：林知夏、周明远」
+    expect(screen.getByText(/共 2 道共性错题 · 高频共错 1 道/)).toBeInTheDocument();
     const list = screen.getByRole('list', { name: '错题列表' });
     const items = within(list).getAllByRole('listitem');
-    expect(within(items[0]).getByText('来源：整卷批改 · 12-09 22:58 · P1')).toBeInTheDocument();
-    expect(within(items[0]).getByText(/待复盘 · \d+ 天未练/)).toBeInTheDocument();
+    expect(items).toHaveLength(2);
+    expect(within(items[0]).getByText('共 2 人失分：林知夏、周明远')).toBeInTheDocument();
 
-    // 切到「智能语义」未搜时，头部依然保留真实总览统计，绝不归零
-    fireEvent.click(screen.getByRole('button', { name: /智能语义/ }));
-    expect(screen.getByText(/共 2 题 · 待攻克 1 · 已掌握 1/)).toBeInTheDocument();
+    // 切换排序至「最新归集」时严格重置焦点到新列表第 1 项，不残留旧深链焦点
+    fireEvent.click(screen.getByRole('button', { name: '最新归集' }));
+    expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
+    expect(screen.getByText('典型学生错解抽样')).toBeInTheDocument();
   });
 
-  it('搜索后自动重置焦点至第 1 条结果、渲染命中程度徽标与高亮，并支持拍照搜题与 AI 复批闭环', async () => {
+  it('单一混合搜索框直连 hybrid 检索、展示命中程度与高亮、每次新搜索严格重置焦点，并支持 URL ?classId=&studentId= 穿透与拍照搜题', async () => {
     const searchResult: MistakeView = {
-      ...mCoord,
+      ...mCoordStu1,
       matchMeta: {
         score: 96,
         tier: 'exact',
@@ -279,69 +335,139 @@ describe('教师端错题本：命中程度、焦点重置、来源去重、拍�
         },
       ],
     });
-    mockMistakesApi.checkMistakeCorrection.mockResolvedValueOnce({
-      review: {
-        verdict: 'correct',
-        summary: '距离公式代入完全正确，结果 $5$ 无误。',
-        missingPoints: [],
-        suggestMastered: true,
-        model: 'mock-v1',
-        checkedAt: recentIso,
-      },
-      mistake: {
-        ...mCoord,
-        corrections: [
-          {
-            ...mCoord.corrections[0],
-            aiReview: {
-              verdict: 'correct',
-              summary: '距离公式代入完全正确，结果 $5$ 无误。',
-              missingPoints: [],
-              suggestMastered: true,
-              model: 'mock-v1',
-              checkedAt: recentIso,
-            },
-          },
-        ],
-      },
-    });
 
-    renderPage('/mistakes');
-    expect(await screen.findByRole('heading', { name: mCoord.title })).toBeInTheDocument();
+    renderPage('/mistakes?classId=cls-1&studentId=stu-lin');
+    expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
+    expect(screen.getByText(/正在查看学生/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockApi.listMistakes).toHaveBeenCalledWith(
+        expect.objectContaining({ classId: 'cls-1', studentId: 'stu-lin' }),
+      );
+    });
 
     // 先手动选中第 2 条
     const list = screen.getByRole('list', { name: '错题列表' });
     fireEvent.click(within(list).getByRole('button', { name: mQuad.title }));
     expect(await screen.findByRole('heading', { name: mQuad.title })).toBeInTheDocument();
 
-    // 切智能语义并搜索 -> 焦点自动重置回第 1 条 mCoord，展示命中程度徽标与 <mark> 高亮
-    fireEvent.click(screen.getByRole('button', { name: /智能语义/ }));
-    fireEvent.change(screen.getByPlaceholderText(/本地免配置向量/), { target: { value: '坐标系' } });
-    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    // 直接在单一搜索框提交搜索 -> 自动走 hybrid 检索、重置焦点回第 1 条、渲染命中程度与 <mark> 高亮
+    fireEvent.change(screen.getByPlaceholderText('搜索题干、公式片段或考点…'), {
+      target: { value: '坐标系' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
 
-    expect(await screen.findByRole('heading', { name: mCoord.title })).toBeInTheDocument();
-    expect(screen.getByText('精准命中 96%')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockApi.searchMistakes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          q: '坐标系',
+          mode: 'hybrid',
+          classId: 'cls-1',
+          studentId: 'stu-lin',
+        }),
+      );
+    });
+    expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
+    expect(screen.getAllByText('精准命中 96%').length).toBeGreaterThanOrEqual(1);
     const listAfter = screen.getByRole('list', { name: '错题列表' });
     expect(listAfter.querySelectorAll('mark').length).toBeGreaterThan(0);
 
-    // 拍照搜题 -> 显示横幅
+    // 拍照搜题 -> 透传当前班级/学生筛选、显示识别横幅并命中同类错题
     const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'q.png', {
       type: 'image/png',
     });
     fireEvent.change(screen.getByLabelText('上传拍照搜题图片'), { target: { files: [pngFile] } });
     expect(await screen.findByText(/平面直角坐标系两点距离公式/)).toBeInTheDocument();
     expect(screen.getByText(/命中 1 道同类错题/)).toBeInTheDocument();
+    expect(mockMistakesApi.searchMistakesByImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        classId: 'cls-1',
+        studentId: 'stu-lin',
+      }),
+    );
+  });
 
-    // 点击已有订正记录的「AI 复批」 -> 展示复批卡 + 1 键标为已掌握
-    fireEvent.click(screen.getByRole('button', { name: 'AI 复批' }));
-    expect(await screen.findByText('✓ 订正正确')).toBeInTheDocument();
-    expect(screen.getByText(/距离公式代入完全正确/)).toBeInTheDocument();
-    // 复批卡片里的「标为已掌握」快捷按钮可用
-    const masterBtns = screen.getAllByRole('button', { name: '标为已掌握' });
-    expect(masterBtns.length).toBeGreaterThanOrEqual(2);
-    fireEvent.click(masterBtns[masterBtns.length - 1]);
+  it('共性错题簇内收藏、专题标签、绑定原题与删除同步作用于全簇全部成员，绝不拆碎簇', async () => {
+    mockApi.listTopics.mockResolvedValue([
+      { id: 't1', ownerId: 'u1', title: '解析几何', createdAt: oldIso },
+    ]);
+    mockApi.bulkMistakes.mockResolvedValue({ updated: 2 });
+    mockApi.indexMistake.mockResolvedValueOnce({
+      mistake: mCoordStu1,
+      candidates: [
+        {
+          id: 'pq-bound-9',
+          paperId: 'paper-1',
+          ownerId: 'u1',
+          orderIndex: 0,
+          no: '9',
+          kind: 'written',
+          maxScore: 8,
+          stemLatex: '在平面直角坐标系中，求 $A(1,2)$ 与 $B(4,6)$ 两点间距离。',
+          optionsJson: [],
+          answerLatex: '5',
+          analysisLatex: '两点间距离公式',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          figureImageKey: null,
+          figureMode: 'auto',
+          knowledgePoints: ['解析几何'],
+          rubric: [],
+          normalizedText: '',
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: oldIso,
+          updatedAt: oldIso,
+        },
+      ],
+    });
+    mockApi.updateMistake.mockImplementation(async (id: string, patch: Record<string, unknown>) => ({
+      ...(id === mCoordStu2.id ? mCoordStu2 : mCoordStu1),
+      ...patch,
+    }));
+
+    renderPage('/mistakes');
+    expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
+
+    // 1. 取消收藏全簇（mCoord 初始 favorite: true）-> 走 bulkMistakes 作用于全簇成员
+    fireEvent.click(screen.getByRole('button', { name: '已收藏' }));
     await waitFor(() => {
-      expect(mockApi.updateMistake).toHaveBeenCalledWith('m-coord', { mastered: true });
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'unfavorite',
+      });
+    });
+
+    // 2. 详情区打专题标签 -> 走 bulkMistakes add_topic 作用于全簇
+    const detailPane = document.querySelector('[data-slot="mistakes-detail-pane"]') as HTMLElement;
+    fireEvent.click(await within(detailPane).findByRole('button', { name: '解析几何' }));
+    await waitFor(() => {
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'add_topic',
+        topicId: 't1',
+      });
+    });
+
+    // 3. 绑定题库原题 -> 对簇内全部成员同步 updateMistake({ paperQuestionId })
+    fireEvent.click(screen.getByRole('button', { name: /查相似题库原题/ }));
+    expect(await screen.findByText(/相似 #1/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '归并绑定' }));
+    await waitFor(() => {
+      expect(mockApi.updateMistake).toHaveBeenCalledWith('m-coord', { paperQuestionId: 'pq-bound-9' });
+      expect(mockApi.updateMistake).toHaveBeenCalledWith('m-coord-2', { paperQuestionId: 'pq-bound-9' });
+    });
+
+    // 4. 删除共性簇 -> 弹窗明示全部 2 条学生错题记录并调用 bulkMistakes delete
+    fireEvent.click(screen.getByRole('button', { name: '删除错题' }));
+    const alert = await screen.findByRole('alertdialog');
+    expect(within(alert).getByText(/全部 2 条学生错题记录/)).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(mockApi.bulkMistakes).toHaveBeenCalledWith({
+        ids: ['m-coord', 'm-coord-2'],
+        action: 'delete',
+      });
     });
   });
 });

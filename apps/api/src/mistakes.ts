@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { listLite } from '@hongbi/db';
+import { listIn, listLite } from '@hongbi/db';
+import type { SearchFilter } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
+  naturalQuestionCompare,
   normalizeLatexForSearch,
   sanitizeSvg,
 } from '@hongbi/grading-core';
 import { deadline, normalizeVisionImage } from '@hongbi/pi-grader';
 import type { PageImage } from '@hongbi/pi-grader';
 import {
+  classStudentMistakesResponse,
   correctionAiReview,
   correctionCheckInput,
   id,
@@ -21,11 +24,19 @@ import {
   mistakeHintStepStatus,
   mistakeImageSearchInput,
   mistakeIndexResult,
+  normalizeQuestionNo,
   teacherCorrectionInput,
   topic,
   z,
 } from '@hongbi/schema';
-import type { CorrectionAiReview, Mistake, MistakeMatchMeta, MistakeSource, MistakeView } from '@hongbi/schema';
+import type {
+  ClassStudentMistakeItem,
+  CorrectionAiReview,
+  Mistake,
+  MistakeMatchMeta,
+  MistakeSource,
+  MistakeView,
+} from '@hongbi/schema';
 import {
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
@@ -441,6 +452,7 @@ export async function searchMistakesByImage(
   params: {
     actorId: string;
     ownerId: string;
+    filter?: Pick<SearchFilter, 'classId' | 'studentId' | 'topicId' | 'favorite'>;
     input: z.output<typeof mistakeImageSearchInput>;
     signal?: AbortSignal;
   },
@@ -450,7 +462,7 @@ export async function searchMistakesByImage(
   scored: ScoredSearchItem<'mistakes'>[];
 }> {
   const { workflow, limitAi, limitUpload, recordAiUsage } = ctx;
-  const { actorId, ownerId, input } = params;
+  const { actorId, ownerId, filter, input } = params;
 
   limitUpload(actorId);
   const buf = decodeValidatedImageBuffer(input.imageData, input.imageMime);
@@ -493,17 +505,18 @@ export async function searchMistakesByImage(
   }
 
   const { queryText, summary } = parsed.data;
+  const searchFilter: SearchFilter = { ownerId, ...filter };
   let scored = await searchScored(
     ctx,
     'mistakes',
-    { ownerId },
+    searchFilter,
     { q: queryText, mode: 'hybrid', limit: input.limit },
   );
   if (scored.length === 0) {
     scored = await searchScored(
       ctx,
       'mistakes',
-      { ownerId },
+      searchFilter,
       { q: queryText, mode: 'keyword', limit: input.limit },
     );
   }
@@ -559,6 +572,8 @@ export function mistakeRoutes(ctx: Context) {
         questionResultId: rec.questionResultId,
         questionNo: rec.questionNo,
         page: rec.page,
+        ...(rec.classId ? { classId: rec.classId, className: rec.className ?? '' } : {}),
+        ...(rec.studentId ? { studentId: rec.studentId } : {}),
       };
       return withMeta({ ...stripped, source });
     });
@@ -567,7 +582,15 @@ export function mistakeRoutes(ctx: Context) {
     const [enriched] = await attachSources([row]);
     return enriched;
   }
-  app.get(prefix + '/topics', async (req) => db.list('topics', { ownerId: (await teacher(req)).id }));
+  app.get(
+    prefix + '/topics',
+    { schema: { querystring: z.object({ classId: id.optional() }) } },
+    async (req) => {
+      const a = await teacher(req);
+      const targetOwnerId = await resolveTargetOwnerId(a, req.query.classId);
+      return db.list('topics', { ownerId: targetOwnerId });
+    },
+  );
   app.post(prefix + '/topics', { schema: { body: topic.pick({ title: true }) } }, async (req, reply) => {
     const a = await teacher(req);
     return reply
@@ -604,12 +627,32 @@ export function mistakeRoutes(ctx: Context) {
     });
     return reply.code(204).send();
   });
+  async function resolveTargetOwnerId(a: Actor, classId?: string): Promise<string> {
+    if (!classId) return a.id;
+    const cls = exists(await db.get('classes', classId));
+    own(a, cls.ownerId);
+    return cls.ownerId;
+  }
+  function filterEnrichedByClassAndStudent(
+    items: StrippedMistakeView[],
+    classId?: string,
+    studentId?: string,
+  ): StrippedMistakeView[] {
+    if (!classId && !studentId) return items;
+    return items.filter(
+      (item) =>
+        (!classId || item.source?.classId === classId) &&
+        (!studentId || item.source?.studentId === studentId),
+    );
+  }
   app.get(
     prefix + '/mistakes',
     {
       schema: {
         querystring: z.object({
           topicId: id.optional(),
+          classId: id.optional(),
+          studentId: id.optional(),
           favorite: z.stringbool().optional(),
           mastered: z.stringbool().optional(),
           q: z.string().max(4000).optional(),
@@ -618,23 +661,26 @@ export function mistakeRoutes(ctx: Context) {
     },
     async (req) => {
       const a = await teacher(req),
-        { topicId, favorite, mastered, q } = req.query;
+        { topicId, classId, studentId, favorite, mastered, q } = req.query;
+      const targetOwnerId = await resolveTargetOwnerId(a, classId);
       const cleaned = normalizeLatexForSearch(q ?? '');
       if (cleaned) {
-        // 带关键词时走带分值检索，返回真实命中程度与高亮词元
+        // 带关键词时走带分值检索，并将 classId/studentId 直接下推至检索层避免先截断后过滤假零
         const scored = await searchScored(
           ctx,
           'mistakes',
-          { ownerId: a.id, topicId, favorite, mastered },
+          { ownerId: targetOwnerId, topicId, classId, studentId, favorite, mastered },
           { q: (q ?? '').trim(), mode: 'keyword', limit: 200 },
         );
-        return attachSources(
+        const enriched = await attachSources(
           scored.map((x) => x.row),
           new Map(scored.map((x) => [x.row.id, x.matchMeta])),
         );
+        return filterEnrichedByClassAndStudent(enriched, classId, studentId);
       }
-      const rows = await listLite(db, 'mistakes', { ownerId: a.id, favorite, mastered });
-      return attachSources(rows.filter((m) => !topicId || m.topicIds.includes(topicId)));
+      const rows = await listLite(db, 'mistakes', { ownerId: targetOwnerId, favorite, mastered });
+      const enriched = await attachSources(rows.filter((m) => !topicId || m.topicIds.includes(topicId)));
+      return filterEnrichedByClassAndStudent(enriched, classId, studentId);
     },
   );
   app.post(
@@ -643,6 +689,8 @@ export function mistakeRoutes(ctx: Context) {
       schema: {
         body: searchBody.extend({
           topicId: id.optional(),
+          classId: id.optional(),
+          studentId: id.optional(),
           favorite: z.boolean().optional(),
           mastered: z.boolean().optional(),
         }),
@@ -650,21 +698,351 @@ export function mistakeRoutes(ctx: Context) {
     },
     async (req) => {
       const a = await teacher(req);
+      const { classId, studentId } = req.body;
+      const targetOwnerId = await resolveTargetOwnerId(a, classId);
       const scored = await searchScored(
         ctx,
         'mistakes',
         {
-          ownerId: a.id,
+          ownerId: targetOwnerId,
           topicId: req.body.topicId,
+          classId,
+          studentId,
           favorite: req.body.favorite,
           mastered: req.body.mastered,
         },
         req.body,
       );
-      return attachSources(
+      const enriched = await attachSources(
         scored.map((x) => x.row),
         new Map(scored.map((x) => [x.row.id, x.matchMeta])),
       );
+      return filterEnrichedByClassAndStudent(enriched, classId, studentId).slice(0, req.body.limit);
+    },
+  );
+  app.get(
+    prefix + '/classes/:id/students/:studentId/mistakes',
+    {
+      schema: {
+        params: z.object({ id, studentId: id }),
+        response: { 200: classStudentMistakesResponse },
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const cls = exists(await db.get('classes', req.params.id));
+      own(a, cls.ownerId);
+      const memberships = await db.list('memberships', {
+        classId: cls.id,
+        studentId: req.params.studentId,
+      });
+      if (memberships.length === 0) {
+        throw new HttpError(404, '该学生不属于当前班级');
+      }
+      const studentUser = exists(await db.get('users', req.params.studentId));
+
+      // P0 隐私隔离与管理员跨教师兼容：严格按 cls.ownerId 与 cls.id 限定，绝不硬编码 a.id，绝不跨班/跨教师
+      const rawClassBatches = await db.list('batches', {
+        ownerId: cls.ownerId,
+        classId: cls.id,
+      });
+      const classBatches = rawClassBatches.filter(
+        (b) => b.ownerId === cls.ownerId && b.classId === cls.id,
+      );
+      if (classBatches.length === 0) {
+        return {
+          classId: cls.id,
+          className: cls.name,
+          studentId: studentUser.id,
+          studentUsername: studentUser.username,
+          summary: {
+            totalCount: 0,
+            returnedCount: 0,
+            correctedCount: 0,
+            pendingCount: 0,
+            masteredCount: 0,
+          },
+          items: [],
+        };
+      }
+
+      const batchById = new Map(classBatches.map((b) => [b.id, b]));
+      const batchIds = [...batchById.keys()];
+
+      const [rawSubs, rawAssignments] = await Promise.all([
+        listIn(db, 'submissions', 'batchId', batchIds, { studentId: studentUser.id }),
+        listIn(db, 'assignments', 'batchId', batchIds, { ownerId: cls.ownerId, classId: cls.id }),
+      ]);
+      const subs = rawSubs.filter(
+        (s) => s.studentId === studentUser.id && batchById.has(s.batchId),
+      );
+      if (subs.length === 0) {
+        return {
+          classId: cls.id,
+          className: cls.name,
+          studentId: studentUser.id,
+          studentUsername: studentUser.username,
+          summary: {
+            totalCount: 0,
+            returnedCount: 0,
+            correctedCount: 0,
+            pendingCount: 0,
+            masteredCount: 0,
+          },
+          items: [],
+        };
+      }
+
+      const subById = new Map(subs.map((s) => [s.id, s]));
+      const asgnByBatchId = new Map(
+        rawAssignments
+          .filter((asgn) => asgn.ownerId === cls.ownerId && asgn.classId === cls.id)
+          .map((asgn) => [asgn.batchId, asgn]),
+      );
+      const assignmentIds = [...asgnByBatchId.values()].map((asgn) => asgn.id);
+
+      const [rawQrs, rawAsSubs] = await Promise.all([
+        listIn(db, 'questionResults', 'submissionId', [...subById.keys()]),
+        assignmentIds.length > 0
+          ? listIn(db, 'assignmentSubmissions', 'assignmentId', assignmentIds, {
+              studentId: studentUser.id,
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const qrs = rawQrs.filter((qr) => subById.has(qr.submissionId));
+      const thisClassQrIds = qrs.map((qr) => qr.id);
+      const thisClassQrIdSet = new Set(thisClassQrIds);
+
+      const [rawTeacherMistakes, rawStudentMistakes] = await Promise.all([
+        thisClassQrIds.length > 0
+          ? listIn(
+              db,
+              'mistakes',
+              'questionResultId',
+              thisClassQrIds,
+              { ownerId: cls.ownerId },
+              { lite: true },
+            )
+          : Promise.resolve([]),
+        thisClassQrIds.length > 0
+          ? listIn(
+              db,
+              'mistakes',
+              'questionResultId',
+              thisClassQrIds,
+              { ownerId: studentUser.id },
+              { lite: true },
+            )
+          : Promise.resolve([]),
+      ]);
+
+      const teacherMistakeByQrId = new Map(
+        rawTeacherMistakes
+          .filter(
+            (m) =>
+              m.ownerId === cls.ownerId &&
+              Boolean(m.questionResultId && thisClassQrIdSet.has(m.questionResultId)),
+          )
+          .map((m) => [m.questionResultId!, m]),
+      );
+      const studentMistakeByQrId = new Map(
+        rawStudentMistakes
+          .filter(
+            (m) =>
+              m.ownerId === studentUser.id &&
+              Boolean(m.questionResultId && thisClassQrIdSet.has(m.questionResultId)),
+          )
+          .map((m) => [m.questionResultId!, m]),
+      );
+
+      const pqIds = new Set<string>();
+      for (const qr of qrs) {
+        if (qr.paperQuestionId) pqIds.add(qr.paperQuestionId);
+      }
+      for (const tm of teacherMistakeByQrId.values()) {
+        if (tm.paperQuestionId) pqIds.add(tm.paperQuestionId);
+      }
+      for (const sm of studentMistakeByQrId.values()) {
+        if (sm.paperQuestionId) pqIds.add(sm.paperQuestionId);
+      }
+      const rawPqs =
+        pqIds.size > 0
+          ? await listIn(db, 'paperQuestions', 'id', [...pqIds], { ownerId: cls.ownerId }, { lite: true })
+          : [];
+      const pqById = new Map(rawPqs.filter((pq) => pq.ownerId === cls.ownerId).map((pq) => [pq.id, pq]));
+
+      const asSubByAsgnId = new Map(
+        rawAsSubs
+          .filter((asSub) => asSub.studentId === studentUser.id)
+          .map((asSub) => [asSub.assignmentId, asSub]),
+      );
+
+      const candidateQrs = qrs.filter(
+        (qr) =>
+          qr.verdict !== 'correct' ||
+          teacherMistakeByQrId.has(qr.id) ||
+          studentMistakeByQrId.has(qr.id),
+      );
+
+      const sortedQrs = [...candidateQrs].sort((qa, qb) => {
+        const subA = subById.get(qa.submissionId)!;
+        const subB = subById.get(qb.submissionId)!;
+        const batchA = batchById.get(subA.batchId)!;
+        const batchB = batchById.get(subB.batchId)!;
+        const batchTimeCmp = batchB.createdAt.localeCompare(batchA.createdAt);
+        if (batchTimeCmp !== 0) return batchTimeCmp;
+        const subTimeCmp = subB.createdAt.localeCompare(subA.createdAt);
+        if (subTimeCmp !== 0) return subTimeCmp;
+        if (qa.orderIndex !== qb.orderIndex) return qa.orderIndex - qb.orderIndex;
+        return naturalQuestionCompare(qa.questionNo, qb.questionNo) || qa.id.localeCompare(qb.id);
+      });
+
+      const items: ClassStudentMistakeItem[] = sortedQrs.map((qr) => {
+        const sub = subById.get(qr.submissionId)!;
+        const batch = batchById.get(sub.batchId)!;
+        const asgn = asgnByBatchId.get(batch.id);
+        const asSub = asgn ? asSubByAsgnId.get(asgn.id) : undefined;
+        const tm = teacherMistakeByQrId.get(qr.id);
+        const sm = studentMistakeByQrId.get(qr.id);
+        const pqId = tm?.paperQuestionId ?? qr.paperQuestionId ?? sm?.paperQuestionId ?? null;
+        const pq = pqId ? pqById.get(pqId) : undefined;
+        const dq =
+          !pq && batch.draftStandard?.status === 'ready'
+            ? batch.draftStandard.questions.find(
+                (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(qr.questionNo),
+              )
+            : undefined;
+
+        let figureImageUrl: string | null = null;
+        let figureMode: ClassStudentMistakeItem['figureMode'] = 'auto';
+        if (tm?.figureImageKey) {
+          figureImageUrl = `/api/mistakes/${encodeURIComponent(tm.id)}/figure`;
+          figureMode = tm.figureMode;
+        } else if (pq?.figureImageKey) {
+          figureImageUrl = `/api/papers/${encodeURIComponent(pq.paperId)}/questions/${encodeURIComponent(pq.id)}/figure`;
+          figureMode = pq.figureMode;
+        } else if (sm?.figureImageKey) {
+          figureImageUrl = `/api/classes/${encodeURIComponent(cls.id)}/students/${encodeURIComponent(studentUser.id)}/mistakes/${encodeURIComponent(qr.id)}/figure`;
+          figureMode = sm.figureMode;
+        } else if (tm?.figureSvg) {
+          figureMode = tm.figureMode;
+        } else if (pq?.figureSvg) {
+          figureMode = pq.figureMode;
+        } else if (sm?.figureSvg) {
+          figureMode = sm.figureMode;
+        }
+
+        const returned = Boolean(
+          sm ||
+            (asSub &&
+              asSub.state === 'returned' &&
+              (!asSub.submissionId || asSub.submissionId === sub.id)),
+        );
+        const correctionCount = sm?.corrections.length ?? 0;
+        const studentMastered = Boolean(sm?.mastered);
+        const studentCorrected = Boolean(correctionCount > 0 || studentMastered);
+        const latestCorrection =
+          sm && sm.corrections.length > 0 ? sm.corrections[sm.corrections.length - 1] : undefined;
+        const latestAnswer = latestCorrection?.answer?.trim() || null;
+        const latestNote = latestCorrection?.note?.trim() || latestAnswer;
+
+        return {
+          questionResultId: qr.id,
+          teacherMistakeId: tm?.id ?? null,
+          paperQuestionId: pq?.id ?? null,
+          title: tm?.title ?? sm?.title ?? `第 ${qr.questionNo} 题`,
+          questionNo: qr.questionNo,
+          page: qr.page >= 1 ? qr.page : null,
+          verdict: qr.verdict,
+          errorTag: qr.errorTag,
+          stemLatex:
+            tm?.stemLatex || pq?.stemLatex || dq?.stemLatex || qr.wrongExcerptLatex || sm?.stemLatex || '',
+          studentWrongLatex: qr.studentAnswerLatex || tm?.studentWrongLatex || sm?.studentWrongLatex || '',
+          analysisLatex: tm?.analysisLatex || pq?.analysisLatex || dq?.analysisLatex || qr.comment || '',
+          comment: qr.comment || '',
+          figureSvg: tm?.figureSvg ?? pq?.figureSvg ?? sm?.figureSvg ?? null,
+          figureMode,
+          hasFigureImage: Boolean(figureImageUrl),
+          figureImageUrl,
+          batchId: batch.id,
+          batchTitle: asgn?.title || batch.title,
+          submissionId: sub.id,
+          score: qr.score,
+          maxScore: qr.maxScore,
+          createdAt: tm?.createdAt ?? sm?.createdAt ?? qr.updatedAt ?? sub.createdAt,
+          returned,
+          studentCorrected,
+          studentMastered,
+          correctionCount,
+          latestCorrectionAt: latestCorrection?.createdAt ?? null,
+          latestCorrectionAnswer: latestAnswer,
+          latestCorrectionNote: latestNote ?? null,
+          latestCorrectionHasImage: Boolean(latestCorrection?.imageKey),
+          latestAiVerdict: latestCorrection?.aiReview?.verdict ?? null,
+          latestAiSummary: latestCorrection?.aiReview?.summary ?? null,
+        };
+      });
+
+      const totalCount = items.length;
+      const returnedCount = items.filter((item) => item.returned).length;
+      const correctedCount = items.filter((item) => item.studentCorrected).length;
+      const pendingCount = totalCount - correctedCount;
+      const masteredCount = items.filter((item) => item.studentMastered).length;
+
+      return {
+        classId: cls.id,
+        className: cls.name,
+        studentId: studentUser.id,
+        studentUsername: studentUser.username,
+        summary: {
+          totalCount,
+          returnedCount,
+          correctedCount,
+          pendingCount,
+          masteredCount,
+        },
+        items,
+      };
+    },
+  );
+  app.get(
+    prefix + '/classes/:id/students/:studentId/mistakes/:resultId/figure',
+    { schema: { params: z.object({ id, studentId: id, resultId: id }) } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const cls = exists(await db.get('classes', req.params.id));
+      own(a, cls.ownerId);
+      const memberships = await db.list('memberships', {
+        classId: cls.id,
+        studentId: req.params.studentId,
+      });
+      if (memberships.length === 0) throw new HttpError(404, '该学生不属于当前班级');
+      const qr = exists(await db.get('questionResults', req.params.resultId));
+      const sub = exists(await db.get('submissions', qr.submissionId));
+      if (sub.studentId !== req.params.studentId) throw new HttpError(404, '未找到对应错题记录');
+      const batch = exists(await db.get('batches', sub.batchId));
+      if (batch.ownerId !== cls.ownerId || batch.classId !== cls.id) {
+        throw new HttpError(404, '未找到对应错题记录');
+      }
+      const [tmRows, smRows] = await Promise.all([
+        listLite(db, 'mistakes', { ownerId: cls.ownerId, questionResultId: qr.id }),
+        listLite(db, 'mistakes', { ownerId: req.params.studentId, questionResultId: qr.id }),
+      ]);
+      const tm = tmRows[0];
+      const sm = smRows[0];
+      const pqId = tm?.paperQuestionId ?? qr.paperQuestionId ?? sm?.paperQuestionId ?? null;
+      const pq = pqId ? await db.get('paperQuestions', pqId) : undefined;
+      const validPq = pq && pq.ownerId === cls.ownerId ? pq : undefined;
+      const figureKey = tm?.figureImageKey ?? validPq?.figureImageKey ?? sm?.figureImageKey ?? null;
+      if (!figureKey) throw new HttpError(404, '该错题没有原图配图');
+      const buf = await storage.get(figureKey).catch(() => undefined);
+      if (!buf) throw new HttpError(404, '原图配图不存在');
+      return reply
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Cache-Control', 'private, max-age=300')
+        .type(detectImageMime(buf) ?? 'image/jpeg')
+        .send(buf);
     },
   );
   app.post(
@@ -672,6 +1050,8 @@ export function mistakeRoutes(ctx: Context) {
     { schema: { body: mistakeImageSearchInput } },
     async (req, reply) => {
       const a = await teacher(req);
+      const { classId, studentId, topicId, favorite } = req.body;
+      const targetOwnerId = await resolveTargetOwnerId(a, classId);
       const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
         req,
         reply,
@@ -680,13 +1060,18 @@ export function mistakeRoutes(ctx: Context) {
       try {
         const res = await searchMistakesByImage(ctx, {
           actorId: a.id,
-          ownerId: a.id,
+          ownerId: targetOwnerId,
+          filter: { classId, studentId, topicId, favorite },
           input: req.body,
           signal,
         });
-        const items = await attachSources(
-          res.scored.map((x) => x.row),
-          new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+        const items = filterEnrichedByClassAndStudent(
+          await attachSources(
+            res.scored.map((x) => x.row),
+            new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+          ),
+          classId,
+          studentId,
         );
         return {
           extractedQuery: res.extractedQuery,

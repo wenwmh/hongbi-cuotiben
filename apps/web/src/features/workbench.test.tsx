@@ -722,9 +722,9 @@ describe('工作台端到端交互测试', () => {
     });
     expect((screen.getByLabelText('编辑错题标题') as HTMLInputElement).value).toBe('我的未保存新标题');
 
-    // 建立向量索引并展示 Top-3 相似题库原题（直接消费 PaperQuestion[] 真实契约）
-    fireEvent.click(screen.getByRole('button', { name: /建立向量索引/ }));
-    expect(await screen.findByText(/最相似 #1/)).toBeInTheDocument();
+    // 查相似题库原题并展示相似原题候选（直接消费 PaperQuestion[] 真实契约，零工程词）
+    fireEvent.click(screen.getByRole('button', { name: /查相似题库原题/ }));
+    expect(await screen.findByText(/相似 #1/)).toBeInTheDocument();
   });
 
   it('FileThumbStrip 在 StrictMode 下成对创建与撤销 ObjectURL 且渲染有效图片地址', () => {
@@ -1135,11 +1135,11 @@ describe('工作台端到端交互测试', () => {
       createdAt: '2026-04-01T00:00:00Z',
       updatedAt: '2026-04-01T00:00:00Z',
     };
-    const m2 = { ...m1, id: 'm2', title: '错题二', mastered: true };
-    mockApi.listMistakes.mockImplementation(async (params?: { mastered?: boolean }) => {
-      if (params?.mastered === false) return [m1];
-      if (params?.mastered === true) return [m2];
-      return [m1, m2];
+    const m2 = { ...m1, id: 'm2', title: '错题二', stemLatex: '$x + 2 = 5$', favorite: false };
+    const m1Fav = { ...m1, favorite: true };
+    mockApi.listMistakes.mockImplementation(async (params?: { favorite?: boolean }) => {
+      if (params?.favorite === true) return [m1Fav];
+      return [m1Fav, m2];
     });
     mockApi.bulkMistakes.mockResolvedValueOnce({ updated: 1 });
 
@@ -1149,8 +1149,8 @@ describe('工作台端到端交互测试', () => {
     fireEvent.click(screen.getByLabelText('选择错题 错题二'));
     expect(screen.getByText('已选 2 道')).toBeInTheDocument();
 
-    // 切到「待攻克」隐藏 m2 -> 已选自动收敛为 1 道，批量删除需二次确认且只传 ['m1']
-    fireEvent.click(screen.getByRole('button', { name: '待攻克' }));
+    // 切到「★ 收藏」隐藏 m2 -> 已选自动收敛为 1 道，批量删除需二次确认且只传 ['m1']
+    fireEvent.click(screen.getByRole('button', { name: '★ 收藏' }));
     await waitFor(() => expect(screen.getByText('已选 1 道')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     expect(mockApi.bulkMistakes).not.toHaveBeenCalled();
@@ -1174,27 +1174,26 @@ describe('工作台端到端交互测试', () => {
     }
     expect(checkedFlowAncestors).toBeGreaterThanOrEqual(5);
 
-    // 验证 #10 语义搜索第二次查询挂起加载中时，渲染行数为 0，批量栏立即隐藏且练习卷入口禁用，绝不打开 0 题练习卷或误删上次结果
+    // 验证 #10 单一混合搜索第二次查询挂起加载中时，渲染行数为 0，批量栏立即隐藏且练习卷入口禁用，绝不打开 0 题练习卷或误删上次结果
     const deferred: { resolve?: (rows: (typeof m1)[]) => void } = {};
     mockApi.searchMistakes
-      .mockResolvedValueOnce([m1])
+      .mockResolvedValueOnce([m1Fav])
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
             deferred.resolve = resolve;
           }),
       );
-    fireEvent.click(screen.getByRole('button', { name: /智能语义/ }));
-    const searchInput = screen.getByPlaceholderText(/本地免配置向量/);
+    const searchInput = screen.getByPlaceholderText('搜索题干、公式片段或考点…');
     fireEvent.change(searchInput, { target: { value: '方程' } });
-    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     fireEvent.click(await screen.findByLabelText('选择错题 错题一'));
     expect(screen.getByText('已选 1 道')).toBeInTheDocument();
     expect(screen.getByTitle('生成可打印错题练习卷')).not.toBeDisabled();
 
     // 发起第二次检索进入加载态 -> 列表隐藏，批量栏同步消失且练习卷入口禁用
     fireEvent.change(searchInput, { target: { value: '二次函数' } });
-    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     await waitFor(() => expect(screen.queryByText(/已选 1 道/)).toBeNull());
     expect(screen.getByTitle('生成可打印错题练习卷')).toBeDisabled();
     deferred.resolve?.([]);

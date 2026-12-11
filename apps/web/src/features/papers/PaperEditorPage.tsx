@@ -265,6 +265,9 @@ function QuestionEditorPane({
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push(`第 ${no.trim()} 题已保存并同步整卷 LaTeX`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -283,6 +286,8 @@ function QuestionEditorPane({
             }
           : prev,
       );
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push(updated.figureMode === 'svg' ? '已切换为矢量配图显示' : '已切换为高清原图显示', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -294,6 +299,9 @@ function QuestionEditorPane({
       setDeleteOpen(false);
       setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('题目已删除', 'info');
       onDeleted();
     },
@@ -321,6 +329,9 @@ function QuestionEditorPane({
         return { ...prev, questions: nextQuestions };
       });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       if (created[0]) onSelectQuestion(created[0].id, true);
       push(`已拆分为 ${created.length} 道小问`, 'success');
     },
@@ -349,6 +360,9 @@ function QuestionEditorPane({
         return { ...prev, questions: nextQuestions };
       });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       onSelectQuestion(merged.id, true);
       push(`已合并为第 ${merged.no} 题`, 'success');
     },
@@ -397,9 +411,6 @@ function QuestionEditorPane({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2.5">
           <div className="flex items-center gap-2">
             <span className="font-mono-data text-sm font-bold">第 {no || '?'} 题</span>
-            <Badge tone={question.embedding ? 'correct' : 'neutral'}>
-              {question.embedding ? '已建向量索引' : '未建向量'}
-            </Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
@@ -435,7 +446,8 @@ function QuestionEditorPane({
             <Button
               size="sm"
               variant="ghost"
-              className="text-[var(--verdict-wrong)]"
+              aria-label="删除本题"
+              className="text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:min-w-[40px]"
               onClick={() => {
                 setDeleteError(undefined);
                 setDeleteOpen(true);
@@ -452,8 +464,15 @@ function QuestionEditorPane({
 
         <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">题号</label>
-            <Input value={no} onChange={(e) => setNo(e.target.value)} className="h-8 font-mono-data text-xs" />
+            <label htmlFor={`q-${question.id}-no`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+              题号
+            </label>
+            <Input
+              id={`q-${question.id}-no`}
+              value={no}
+              onChange={(e) => setNo(e.target.value)}
+              className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+            />
           </div>
           <Field label="题型">
             <Select
@@ -464,7 +483,7 @@ function QuestionEditorPane({
                 setKind(nextKind);
                 if (nextKind === 'written') setRubricOpen(true);
               }}
-              className="h-8 text-xs"
+              className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-sm"
             >
               {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
                 <option key={k} value={k}>
@@ -474,81 +493,100 @@ function QuestionEditorPane({
             </Select>
           </Field>
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">满分</label>
+            <label htmlFor={`q-${question.id}-max-score`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+              满分
+            </label>
             <Input
+              id={`q-${question.id}-max-score`}
               value={maxScoreText}
               onChange={(e) => setMaxScoreText(e.target.value)}
-              className="h-8 font-mono-data text-xs"
+              className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
             />
           </div>
         </div>
 
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+          <label
+            htmlFor={`q-${question.id}-stem`}
+            className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+          >
             题干 LaTeX 源码 *
           </label>
           <Textarea
+            id={`q-${question.id}-stem`}
             rows={5}
             value={stemLatex}
             onChange={(e) => setStemLatex(e.target.value)}
-            className="font-mono-data text-xs"
+            className="font-mono-data sm:text-xs max-sm:text-[16px]"
           />
         </div>
 
         {kind === 'choice' && (
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">选项（每行一个，支持 LaTeX）</label>
+            <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+              选项（每行一个，支持 LaTeX）
+            </label>
             <Textarea
+              id={`q-${question.id}-options`}
               rows={3}
               value={optionsText}
               onChange={(e) => setOptionsText(e.target.value)}
               placeholder={'A. $x = 1$\nB. $x = 2$'}
-              className="font-mono-data text-xs"
+              className="font-mono-data sm:text-xs max-sm:text-[16px]"
             />
           </div>
         )}
 
         <div>
-          <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">参考答案 LaTeX</label>
+          <label htmlFor={`q-${question.id}-answer`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+            参考答案 LaTeX
+          </label>
           <Textarea
+            id={`q-${question.id}-answer`}
             rows={2}
             value={answerLatex}
             onChange={(e) => setAnswerLatex(e.target.value)}
-            className="font-mono-data text-xs"
+            className="font-mono-data sm:text-xs max-sm:text-[16px]"
           />
         </div>
 
         <div>
-          <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">解析 LaTeX</label>
+          <label htmlFor={`q-${question.id}-analysis`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+            解析 LaTeX
+          </label>
           <Textarea
+            id={`q-${question.id}-analysis`}
             rows={3}
             value={analysisLatex}
             onChange={(e) => setAnalysisLatex(e.target.value)}
-            className="font-mono-data text-xs"
+            className="font-mono-data sm:text-xs max-sm:text-[16px]"
           />
         </div>
 
         <div>
-          <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">知识点标签（逗号分隔）</label>
+          <label htmlFor={`q-${question.id}-kp`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+            知识点标签（逗号分隔）
+          </label>
           <Input
+            id={`q-${question.id}-kp`}
             value={kpText}
             onChange={(e) => setKpText(e.target.value)}
             placeholder="二次根式, 因式分解, 勾股定理"
-            className="h-8 text-xs"
+            className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
           />
         </div>
 
         {/* 采分点（Rubric）编辑区：解答题默认展开，客观题可按需折叠/添加 */}
         <section
           aria-label="采分点编辑区"
-          className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 p-2.5 space-y-2"
+          className="border-t border-[var(--border-default)] pt-3 space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               aria-expanded={rubricOpen}
               onClick={() => setRubricOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-[3px] text-xs font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
             >
               <ChevronRight
                 className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
@@ -559,7 +597,7 @@ function QuestionEditorPane({
               <span>采分点（Rubric）</span>
               {rubricDrafts.length > 0 && <Badge tone="neutral">{rubricDrafts.length} 步</Badge>}
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`font-mono-data text-[11px] ${
                   rubricSumMismatch
@@ -575,7 +613,7 @@ function QuestionEditorPane({
                 variant="secondary"
                 disabled={rubricDrafts.length >= 30 || saveMutation.isPending}
                 onClick={addRubricRow}
-                className="h-6 px-2 text-[11px]"
+                className="sm:h-6 max-sm:min-h-[36px] px-2 text-[11px]"
               >
                 <Plus className="h-3 w-3" />
                 添加采分点
@@ -586,7 +624,7 @@ function QuestionEditorPane({
           {rubricAnalysis.firstError && (
             <div
               role="alert"
-              className="flex items-center gap-1.5 rounded-md border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-wrong)]"
+              className="flex items-center gap-1.5 rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-wrong)]"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               <span>{rubricAnalysis.firstError}</span>
@@ -596,7 +634,7 @@ function QuestionEditorPane({
           {rubricSumMismatch && (
             <div
               role="status"
-              className="flex items-center gap-1.5 rounded-md border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-review)]"
+              className="flex items-center gap-1.5 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-review)]"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               <span>
@@ -607,174 +645,191 @@ function QuestionEditorPane({
           )}
 
           {rubricOpen && (
-            <div className="space-y-2 pt-0.5">
+            <div className="pt-0.5">
               {rubricDrafts.length === 0 ? (
-                <p className="rounded border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--ink-muted)]">
+                <p className="rounded-[6px] border border-dashed border-[var(--border-default)] px-3 py-2 text-[11px] text-[var(--ink-muted)]">
                   暂未设置采分点。点击「添加采分点」可拆解解答题步骤分，AI 阅卷将逐项输出过程分。
                 </p>
               ) : (
-                rubricDrafts.map((row, idx) => (
-                  <div
-                    key={row.id}
-                    className={`rounded-md border bg-[var(--bg-surface)] p-2 space-y-1.5 ${
-                      rubricAnalysis.invalidRowIndices.has(idx)
-                        ? 'border-[var(--verdict-wrong-border)]'
-                        : 'border-[var(--border-default)]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-5 shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
-                        {idx + 1}.
-                      </span>
-                      <Input
-                        aria-label={`采分点 ${idx + 1} 步骤描述`}
-                        disabled={saveMutation.isPending}
-                        value={row.step}
-                        onChange={(e) =>
-                          setRubricDrafts((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, step: e.target.value } : x)),
-                          )
-                        }
-                        placeholder="步骤描述（支持 $LaTeX$，如：列出判别式 $\Delta \ge 0$）"
-                        className="h-7 flex-1 text-xs"
-                      />
-                      <div className="flex items-center gap-1 shrink-0">
+                <div className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
+                  {rubricDrafts.map((row, idx) => (
+                    <div
+                      key={row.id}
+                      className={`py-2.5 space-y-1.5 ${
+                        rubricAnalysis.invalidRowIndices.has(idx)
+                          ? 'border-l-2 border-l-[var(--verdict-wrong)] pl-2'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-5 shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                          {idx + 1}.
+                        </span>
                         <Input
-                          aria-label={`采分点 ${idx + 1} 分值`}
+                          aria-label={`采分点 ${idx + 1} 步骤描述`}
                           disabled={saveMutation.isPending}
-                          type="number"
-                          min="0"
-                          step="0.5"
-                          value={row.pointsText}
+                          value={row.step}
                           onChange={(e) =>
                             setRubricDrafts((prev) =>
-                              prev.map((x, i) => (i === idx ? { ...x, pointsText: e.target.value } : x)),
+                              prev.map((x, i) => (i === idx ? { ...x, step: e.target.value } : x)),
                             )
                           }
-                          className="h-7 w-16 text-right font-mono-data text-xs"
+                          placeholder="步骤描述（支持 $LaTeX$，如：列出判别式 $\Delta \ge 0$）"
+                          className="sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-xs max-sm:text-[16px]"
                         />
-                        <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Input
+                            aria-label={`采分点 ${idx + 1} 分值`}
+                            disabled={saveMutation.isPending}
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            value={row.pointsText}
+                            onChange={(e) =>
+                              setRubricDrafts((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, pointsText: e.target.value } : x)),
+                              )
+                            }
+                            className="sm:h-7 max-sm:min-h-[40px] w-16 text-right font-mono-data sm:text-xs max-sm:text-[16px]"
+                          />
+                          <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={saveMutation.isPending}
+                          aria-label={`删除采分点 ${idx + 1}`}
+                          onClick={() => setRubricDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                          className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={saveMutation.isPending}
-                        aria-label={`删除采分点 ${idx + 1}`}
-                        onClick={() => setRubricDrafts((prev) => prev.filter((_, i) => i !== idx))}
-                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="pl-6">
+                        <Input
+                          aria-label={`采分点 ${idx + 1} 判分细则`}
+                          disabled={saveMutation.isPending}
+                          value={row.rule}
+                          onChange={(e) =>
+                            setRubricDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, rule: e.target.value } : x)),
+                            )
+                          }
+                          placeholder="判分细则（可选，如：等价变形即可给分，漏等号扣 1 分）"
+                          className="sm:h-7 max-sm:min-h-[40px] sm:text-[11px] max-sm:text-[16px]"
+                        />
+                      </div>
                     </div>
-                    <div className="pl-6">
-                      <Input
-                        aria-label={`采分点 ${idx + 1} 判分细则`}
-                        disabled={saveMutation.isPending}
-                        value={row.rule}
-                        onChange={(e) =>
-                          setRubricDrafts((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, rule: e.target.value } : x)),
-                          )
-                        }
-                        placeholder="判分细则（可选，如：等价变形即可给分，漏等号扣 1 分）"
-                        className="h-7 bg-[var(--bg-subtle)]/50 text-[11px]"
-                      />
-                    </div>
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
             </div>
           )}
         </section>
 
-        <details className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs">
+        <details className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs">
           <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
             重绘矢量配图源码（SVG / TikZ，不抠脏图）
           </summary>
           <div className="mt-2.5 space-y-2">
             <div>
-              <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">图注（可选）</label>
+              <label htmlFor={`q-${question.id}-fig-caption`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                图注（可选）
+              </label>
               <Input
+                id={`q-${question.id}-fig-caption`}
                 value={figureCaption}
                 onChange={(e) => setFigureCaption(e.target.value)}
-                className="h-7 bg-white text-xs"
+                className="sm:h-7 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">SVG 矢量源码（网页渲染）</label>
+              <label htmlFor={`q-${question.id}-fig-svg`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                SVG 矢量源码（网页渲染）
+              </label>
               <Textarea
+                id={`q-${question.id}-fig-svg`}
                 rows={4}
                 value={figureSvg}
                 onChange={(e) => setFigureSvg(e.target.value)}
                 placeholder="<svg viewBox='0 0 240 160' ...>...</svg>"
-                className="bg-white font-mono-data text-[11px]"
+                className="bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">TikZ 源码（导出 .tex 使用）</label>
+              <label htmlFor={`q-${question.id}-fig-tikz`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                TikZ 源码（导出 .tex 使用）
+              </label>
               <Textarea
+                id={`q-${question.id}-fig-tikz`}
                 rows={3}
                 value={figureTikz}
                 onChange={(e) => setFigureTikz(e.target.value)}
                 placeholder="\begin{tikzpicture}...\end{tikzpicture}"
-                className="bg-white font-mono-data text-[11px]"
+                className="bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]"
               />
             </div>
           </div>
         </details>
       </div>
 
-      {/* 右栏：KaTeX + 重绘矢量图实时预览 */}
+      {/* 右栏：单页纸面 KaTeX + 矢量图实时预览（无框套框） */}
       <div className="overflow-y-auto bg-[var(--bg-canvas)] p-5 space-y-4">
-        <Card className="p-5 space-y-3">
-          <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2.5">
-            <span className="font-mono-data text-sm font-bold text-[var(--ink-primary)]">
-              第 {no || '?'} 题（{formatScore(Number(maxScoreText))} 分）
-            </span>
-            <Badge tone="neutral">{getQuestionKindLabel(kind)}</Badge>
-          </div>
-
-          <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
-            <MathText text={stemLatex} emptyFallback="在左侧输入题干 LaTeX 即时渲染…" />
-          </div>
-
-          <QuestionFigure
-            imageUrl={question.figureImageKey ? api.paperQuestionFigureUrl(paperId, question.id) : null}
-            svg={figureSvg}
-            mode={figureMode}
-            caption={figureCaption}
-            onModeChange={(nextMode) => {
-              setFigureMode(nextMode);
-              figureModeMutation.mutate(nextMode);
-            }}
-          />
-
-          {previewOptions.length > 0 && (
-            <ul className="space-y-1.5 pl-1 text-sm">
-              {previewOptions.map((opt, idx) => (
-                <li key={idx} className="rounded bg-[var(--bg-subtle)] px-2.5 py-1.5">
-                  <MathText text={opt} />
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {answerLatex && (
-            <div className="rounded-md border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/55 p-3 text-xs space-y-1">
-              <p className="font-semibold text-[var(--verdict-correct)]">参考答案</p>
-              <MathText text={answerLatex} />
+        <Card className="divide-y divide-[var(--border-default)]">
+          <div className="space-y-3 p-5">
+            <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2.5">
+              <span className="font-mono-data text-sm font-bold text-[var(--ink-primary)]">
+                第 {no || '?'} 题（{formatScore(Number(maxScoreText))} 分）
+              </span>
+              <Badge tone="neutral">{getQuestionKindLabel(kind)}</Badge>
             </div>
-          )}
 
-          {analysisLatex && (
-            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs space-y-1">
-              <p className="font-semibold text-[var(--ink-secondary)]">解析</p>
-              <MathText text={analysisLatex} />
+            <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
+              <MathText text={stemLatex} emptyFallback="在左侧输入题干 LaTeX 即时渲染…" />
+            </div>
+
+            <QuestionFigure
+              imageUrl={question.figureImageKey ? api.paperQuestionFigureUrl(paperId, question.id) : null}
+              svg={figureSvg}
+              mode={figureMode}
+              caption={figureCaption}
+              onModeChange={(nextMode) => {
+                setFigureMode(nextMode);
+                figureModeMutation.mutate(nextMode);
+              }}
+            />
+
+            {previewOptions.length > 0 && (
+              <ul className="space-y-1.5 pl-1 text-sm">
+                {previewOptions.map((opt, idx) => (
+                  <li key={idx} className="border-b border-[var(--border-default)] py-1.5 last:border-b-0">
+                    <MathText text={opt} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {(answerLatex || analysisLatex) && (
+            <div className="space-y-3 p-5 text-xs">
+              {answerLatex && (
+                <div className="border-l-2 border-[var(--verdict-correct)] pl-3 space-y-1">
+                  <p className="font-semibold text-[var(--verdict-correct)]">参考答案</p>
+                  <MathText text={answerLatex} />
+                </div>
+              )}
+
+              {analysisLatex && (
+                <div className="border-l-2 border-[var(--brand-border)] pl-3 space-y-1">
+                  <p className="font-semibold text-[var(--ink-secondary)]">解析</p>
+                  <MathText text={analysisLatex} />
+                </div>
+              )}
             </div>
           )}
 
           {previewRubric.length > 0 && (
-            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden text-xs">
-              <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2">
+            <div className="text-xs">
+              <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-2.5">
                 <span className="font-semibold text-[var(--ink-primary)]">采分点明细（Rubric）</span>
                 <span
                   className={`font-mono-data text-[11px] ${
@@ -785,17 +840,17 @@ function QuestionEditorPane({
                 </span>
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/50 text-[11px] text-[var(--ink-secondary)]">
+                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
                   <tr>
-                    <th className="px-3 py-1.5">步骤</th>
+                    <th className="px-5 py-1.5">步骤</th>
                     <th className="px-3 py-1.5 w-16 text-right">分值</th>
-                    <th className="px-3 py-1.5">判分细则</th>
+                    <th className="px-5 py-1.5">判分细则</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-default)]">
                   {previewRubric.map((row, idx) => (
                     <tr key={row.id}>
-                      <td className="px-3 py-2 text-[var(--ink-primary)]">
+                      <td className="px-5 py-2 text-[var(--ink-primary)]">
                         <span className="mr-1.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
                           {idx + 1}.
                         </span>
@@ -804,7 +859,7 @@ function QuestionEditorPane({
                       <td className="px-3 py-2 text-right font-mono-data font-medium text-[var(--ink-primary)] whitespace-nowrap">
                         {formatScore(row.points)} 分
                       </td>
-                      <td className="px-3 py-2 text-[var(--ink-secondary)]">
+                      <td className="px-5 py-2 text-[var(--ink-secondary)]">
                         {row.rule ? <MathText text={row.rule} /> : <span className="text-[var(--ink-muted)]">—</span>}
                       </td>
                     </tr>
@@ -913,7 +968,7 @@ function QuestionEditorPane({
           className="space-y-3"
         >
           {splitDrafts.map((d, idx) => (
-            <div key={idx} className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
+            <div key={idx} className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
               <div className="flex items-start gap-2">
                 <div className="flex-1">
                   <Field
@@ -933,7 +988,7 @@ function QuestionEditorPane({
                           return next;
                         });
                       }}
-                      className="h-8 font-mono-data text-xs"
+                      className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
                     />
                   </Field>
                 </div>
@@ -960,18 +1015,19 @@ function QuestionEditorPane({
                           return next;
                         });
                       }}
-                      className="h-8 font-mono-data text-xs"
+                      className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
                     />
                   </Field>
                 </div>
                 {splitDrafts.length > 2 && (
                   <button
                     type="button"
+                    aria-label={`移除小问 ${idx + 1}`}
                     onClick={() => {
                       setSplitDrafts((prev) => prev.filter((_, i) => i !== idx));
                       setSplitFieldErrors({});
                     }}
-                    className="mt-6 rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                    className="mt-6 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -997,7 +1053,7 @@ function QuestionEditorPane({
                       return next;
                     });
                   }}
-                  className="font-mono-data text-xs bg-white"
+                  className="font-mono-data sm:text-xs max-sm:text-[16px] bg-white"
                 />
               </Field>
               <Field label="参考答案（可选）">
@@ -1008,7 +1064,7 @@ function QuestionEditorPane({
                       prev.map((x, i) => (i === idx ? { ...x, answerLatex: e.target.value } : x)),
                     )
                   }
-                  className="h-8 font-mono-data text-xs bg-white"
+                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px] bg-white"
                 />
               </Field>
             </div>
@@ -1315,7 +1371,7 @@ function PaperPhotoCaptureDialog({
             setDragOver(false);
             handleImageFile(e.dataTransfer.files?.[0]);
           }}
-          className={`rounded-lg border border-dashed p-3 transition-colors ${
+          className={`rounded-[6px] border border-dashed p-3 transition-colors ${
             dragOver
               ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
               : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
@@ -1374,20 +1430,20 @@ function PaperPhotoCaptureDialog({
           <div
             role="status"
             data-slot="photo-duplicate-warning"
-            className="rounded-md border border-amber-300 bg-amber-50/85 p-3 text-xs text-amber-950 space-y-1.5"
+            className="rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] p-3 text-xs text-[var(--ink-primary)] space-y-2"
           >
-            <div className="flex items-center gap-1.5 font-semibold text-amber-900">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <div className="flex items-center gap-1.5 font-semibold text-[var(--verdict-review)]">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-review)]" />
               <span>题库中发现 {similarList.length} 道高度相似原题，请注意避免重复录入</span>
             </div>
-            <ul className="space-y-1">
+            <ul className="divide-y divide-[var(--verdict-review-border)]/60 border-t border-[var(--verdict-review-border)]/60">
               {similarList.map((item) => (
                 <li
                   key={item.id}
-                  className="flex items-center justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 text-[11px]"
+                  className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
                 >
                   <div className="min-w-0 flex-1 truncate">
-                    <span className="font-semibold text-amber-900">
+                    <span className="font-semibold text-[var(--verdict-review)]">
                       {item.paperTitle} · 第 {item.no} 题
                     </span>
                     <span className="ml-2 text-[var(--ink-secondary)]">
@@ -1406,14 +1462,18 @@ function PaperPhotoCaptureDialog({
           <div className="space-y-3">
             <div className="grid grid-cols-3 gap-2.5">
               <Field label="题号" required>
-                <Input value={no} onChange={(e) => setNo(e.target.value)} className="h-8 font-mono-data text-xs" />
+                <Input
+                  value={no}
+                  onChange={(e) => setNo(e.target.value)}
+                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+                />
               </Field>
               <Field label="题型">
                 <Select
                   aria-label="识别题型"
                   value={kind}
                   onChange={(e) => setKind(e.target.value as PaperQuestion['kind'])}
-                  className="h-8 text-xs"
+                  className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-sm"
                 >
                   {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
                     <option key={k} value={k}>
@@ -1426,7 +1486,7 @@ function PaperPhotoCaptureDialog({
                 <Input
                   value={maxScoreText}
                   onChange={(e) => setMaxScoreText(e.target.value)}
-                  className="h-8 font-mono-data text-xs"
+                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
             </div>
@@ -1436,10 +1496,10 @@ function PaperPhotoCaptureDialog({
                 rows={3}
                 value={stemLatex}
                 onChange={(e) => setStemLatex(e.target.value)}
-                className="font-mono-data text-xs"
+                className="font-mono-data sm:text-xs max-sm:text-[16px]"
               />
             </Field>
-            <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+            <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
               <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">公式实时渲染预览</p>
               <MathText text={stemLatex} emptyFallback="题干预览…" />
             </div>
@@ -1450,13 +1510,13 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={optionsText}
                   onChange={(e) => setOptionsText(e.target.value)}
-                  className="font-mono-data text-xs"
+                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
             )}
 
             {recognized.croppedFigure && (
-              <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3 space-y-2">
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
                     <Checkbox
@@ -1475,12 +1535,15 @@ function PaperPhotoCaptureDialog({
                       className="max-h-36 rounded-[4px] border border-[var(--border-default)] bg-white object-contain"
                     />
                     <div className="flex-1">
-                      <label className="mb-1 block text-[11px] text-[var(--ink-secondary)]">图注（可选）</label>
+                      <label htmlFor="photo-capture-fig-caption" className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                        图注（可选）
+                      </label>
                       <Input
+                        id="photo-capture-fig-caption"
                         value={figureCaption}
                         onChange={(e) => setFigureCaption(e.target.value)}
                         placeholder="如：几何示意图"
-                        className="h-8 bg-white text-xs"
+                        className="sm:h-8 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]"
                       />
                     </div>
                   </div>
@@ -1494,7 +1557,7 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={answerLatex}
                   onChange={(e) => setAnswerLatex(e.target.value)}
-                  className="font-mono-data text-xs"
+                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
               <Field label="解题解析">
@@ -1502,7 +1565,7 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={analysisLatex}
                   onChange={(e) => setAnalysisLatex(e.target.value)}
-                  className="font-mono-data text-xs"
+                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
                 />
               </Field>
             </div>
@@ -1512,7 +1575,7 @@ function PaperPhotoCaptureDialog({
                 value={kpText}
                 onChange={(e) => setKpText(e.target.value)}
                 placeholder="二次函数, 配方法"
-                className="h-8 text-xs"
+                className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
               />
             </Field>
           </div>
@@ -1610,6 +1673,8 @@ export function PaperEditorPage() {
       );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('已转正入正式题库', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -1654,6 +1719,7 @@ export function PaperEditorPage() {
     },
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
       setSelectedQid(created.id);
       push(`已新增第 ${created.no} 题`, 'success');
     },
@@ -1748,22 +1814,25 @@ export function PaperEditorPage() {
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/papers"
-            className="rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            aria-label="返回试卷与题库"
+            className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           {editingMeta ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Input
+                aria-label="试卷名称"
                 value={metaTitle}
                 onChange={(e) => setMetaTitle(e.target.value)}
-                className="h-7 w-56 text-xs"
+                className="sm:h-7 max-sm:min-h-[40px] w-56 max-sm:w-full sm:text-xs max-sm:text-[16px]"
               />
               <Input
+                aria-label="学科"
                 value={metaSubject}
                 onChange={(e) => setMetaSubject(e.target.value)}
                 placeholder="学科"
-                className="h-7 w-24 text-xs"
+                className="sm:h-7 max-sm:min-h-[40px] w-24 max-sm:flex-1 sm:text-xs max-sm:text-[16px]"
               />
               <Button size="sm" variant="primary" loading={updateMetaMutation.isPending} onClick={() => updateMetaMutation.mutate()}>
                 保存
@@ -1774,17 +1843,20 @@ export function PaperEditorPage() {
             </div>
           ) : (
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1
-                  onClick={() => {
-                    setMetaTitle(paper.title);
-                    setMetaSubject(paper.subject);
-                    setEditingMeta(true);
-                  }}
-                  title="点击编辑名称与学科"
-                  className="cursor-pointer truncate font-display text-base font-semibold text-[var(--ink-primary)] hover:text-[var(--brand)]"
-                >
-                  {paper.title}
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="min-w-0 truncate font-display text-base font-semibold text-[var(--ink-primary)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMetaTitle(paper.title);
+                      setMetaSubject(paper.subject);
+                      setEditingMeta(true);
+                    }}
+                    title="点击编辑名称与学科"
+                    className="max-w-full truncate rounded-[3px] text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                  >
+                    {paper.title}
+                  </button>
                 </h1>
                 {paper.subject && <Badge tone="neutral">{paper.subject}</Badge>}
                 <Badge tone={meta.tone} pulse={meta.pulse}>
@@ -1836,7 +1908,7 @@ export function PaperEditorPage() {
                   if (val === currentPaperTemplateId) return;
                   updateTemplateMutation.mutate(val);
                 }}
-                className="w-44"
+                className="w-44 max-sm:min-h-[40px] max-sm:text-sm"
               />
               {extractTemplatesQuery.isError && (
                 <Button
@@ -1852,7 +1924,12 @@ export function PaperEditorPage() {
           )}
           {paper.status === 'done' && (
             <>
-              <Button size="sm" variant="secondary" onClick={() => setPhotoCaptureOpen(true)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="max-sm:min-h-[40px]"
+                onClick={() => setPhotoCaptureOpen(true)}
+              >
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
                 拍照录题
               </Button>
@@ -1918,7 +1995,7 @@ export function PaperEditorPage() {
                       {indexMutation.isPending ? '正在提交检索索引任务…' : '重建检索索引'}
                     </span>
                     <span className="text-[11px] font-normal leading-snug text-[var(--ink-muted)] whitespace-normal">
-                      系统已自动建立本地索引，更换外部向量模型后可手动重建
+                      系统已自动建立检索索引，题库变更后可按需手动刷新
                     </span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -2155,9 +2232,9 @@ export function PaperEditorPage() {
               id="paper-editor"
               defaultSize={effectiveShowSourceViewer ? '66%' : '100%'}
               minSize="40%"
-              className="flex min-w-0 overflow-hidden"
+              className="flex min-w-0 flex-col sm:flex-row overflow-hidden"
             >
-              <div className="w-32 shrink-0 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 space-y-1 sm:w-36 lg:w-40">
+              <div className="flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-sidebar)]/55 p-2 sm:w-36 sm:overflow-y-auto sm:border-b-0 sm:border-r lg:w-40">
                 <div className="flex items-center justify-between px-1 pb-1">
                   <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
                     题单（{questions.length}）
@@ -2193,29 +2270,31 @@ export function PaperEditorPage() {
                     </IconButton>
                   </div>
                 </div>
-                {questions.map((q) => {
-                  const active = q.id === activeQ?.id;
-                  return (
-                    <motion.button
-                      layout="position"
-                      transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
-                      key={q.id}
-                      type="button"
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => setSelectedQid(q.id)}
-                      className={`flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs cursor-pointer ${
-                        active
-                          ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
-                          : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
-                      }`}
-                    >
-                      <span className="truncate font-mono-data">第 {q.no} 题</span>
-                      <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                        {formatScore(q.maxScore)}
-                      </span>
-                    </motion.button>
-                  );
-                })}
+                <div className="flex items-center gap-1 overflow-x-auto sm:flex-col sm:items-stretch sm:overflow-x-visible sm:space-y-1">
+                  {questions.map((q) => {
+                    const active = q.id === activeQ?.id;
+                    return (
+                      <motion.button
+                        layout="position"
+                        transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+                        key={q.id}
+                        type="button"
+                        aria-current={active ? 'true' : undefined}
+                        onClick={() => setSelectedQid(q.id)}
+                        className={`flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-md border px-2 py-1.5 max-sm:min-h-[36px] sm:w-full text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer ${
+                          active
+                            ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
+                            : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/5'
+                        }`}
+                      >
+                        <span className="truncate font-mono-data">第 {q.no} 题</span>
+                        <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                          {formatScore(q.maxScore)}
+                        </span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
               </div>
 
               {activeQ ? (
@@ -2267,6 +2346,7 @@ export function PaperEditorPage() {
         existingQuestions={questions}
         onAdded={(created) => {
           void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+          void queryClient.invalidateQueries({ queryKey: ['papers'] });
           setSelectedQid(created.id);
         }}
       />
@@ -2296,7 +2376,7 @@ export function PaperEditorPage() {
           </>
         }
       >
-        <pre className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 font-mono-data text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+        <pre className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 font-mono-data text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
           {paper.fullLatex || '（暂无整卷源码）'}
         </pre>
       </ModalDialog>

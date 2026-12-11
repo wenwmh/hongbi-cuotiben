@@ -99,6 +99,7 @@ export function PromotePaperModal({
       }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       onPromoted?.(res);
     },
     onError: (err) => setFormError((err as Error).message),

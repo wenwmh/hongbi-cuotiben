@@ -362,7 +362,10 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
     await waitFor(() => expect(mockApi.deleteMistake).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
 
-    // 2. 删除专题 -> 同样走 alertdialog
+    // 2. 删除专题 -> 未选中态不渲染隐形删除按钮；选中专题后清晰呈现可见删除按钮并走 alertdialog
+    expect(screen.queryByRole('button', { name: '删除专题 二次函数' })).toBeNull();
+    const listPane = document.querySelector('[data-slot="mistakes-list-pane"]') as HTMLElement;
+    fireEvent.click(within(listPane).getByRole('button', { name: '二次函数' }));
     fireEvent.click(screen.getByRole('button', { name: '删除专题 二次函数' }));
     const topicAlert = await screen.findByRole('alertdialog');
     expect(screen.queryByRole('dialog')).toBeNull();

@@ -60,7 +60,7 @@ import {
   validatePromptTemplateId,
   withLockedDefaultPrompt,
 } from './prompts.js';
-import { buildHybridScored, search, searchBody } from './search.js';
+import { buildHybridScored, searchBody, searchScored } from './search.js';
 
 const RECOGNIZE_QUESTION_TIMEOUT_MS = 60_000;
 const RECOGNIZE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
@@ -1054,9 +1054,16 @@ export function paperRoutes(ctx: Context) {
     async (req) => {
       const a = await teacher(req),
         p = req.body.paperId ? await read(a, req.body.paperId) : null;
-      return (await search(ctx, 'paperQuestions', { ownerId: p?.ownerId ?? a.id, paperId: p?.id }, req.body)).map(
-        stripEmbedding,
+      const scored = await searchScored(
+        ctx,
+        'paperQuestions',
+        { ownerId: p?.ownerId ?? a.id, paperId: p?.id },
+        req.body,
       );
+      return scored.map(({ row, matchMeta }) => ({
+        ...stripEmbedding(row),
+        matchMeta,
+      }));
     },
   );
 }

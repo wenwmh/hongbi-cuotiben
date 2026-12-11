@@ -385,7 +385,7 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
     };
     mockApi.listMistakes.mockResolvedValue([bareLatexMistake, baseMistake, svgMistake]);
 
-    renderRoutes('/mistakes');
+    renderRoutes('/mistakes?id=m-bare');
 
     expect(await screen.findByRole('heading', { name: bareLatexMistake.title })).toBeInTheDocument();
 

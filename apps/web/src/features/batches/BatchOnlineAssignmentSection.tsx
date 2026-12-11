@@ -140,6 +140,7 @@ export function useOnlineAssignmentActions({
     void queryClient.invalidateQueries({ queryKey: ['assignments'] });
     void queryClient.invalidateQueries({ queryKey: ['batch', detail.batchId] });
     void queryClient.invalidateQueries({ queryKey: ['batches'] });
+    void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
   };
 
   const toggleStatusMutation = useMutation({
@@ -176,6 +177,7 @@ export function useOnlineAssignmentActions({
       const targetId = detail?.id;
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       if (targetId) queryClient.removeQueries({ queryKey: ['assignment', targetId] });
       setDeleteOpen(false);
       setDeleteError(null);

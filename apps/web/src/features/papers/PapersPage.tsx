@@ -2,23 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Plus,
+  AlertCircle,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
   FileCode2,
+  FileText,
+  Plus,
+  RotateCw,
   Search,
-  Sparkles,
+  Trash2,
   Upload,
   X,
-  ArrowRight,
-  Clock,
-  RotateCw,
-  Trash2,
-  ClipboardCheck,
-  AlertCircle,
-  CheckCircle2,
-  FileText,
 } from 'lucide-react';
-import { DOCX_MIME, type Paper } from '@hongbi/schema';
-import { api, type SearchMode } from '@/lib/api';
+import { DOCX_MIME, type Paper, type PaperQuestionView } from '@hongbi/schema';
+import { api } from '@/lib/api';
 import {
   buildPromptSelectOptions,
   resolveEffectiveDefaultPromptId,
@@ -28,6 +28,7 @@ import {
   fileToBase64,
   isDocxFile,
   mergeReorderedItems,
+  prepareSingleQuestionPhoto,
   prepareUploadPayloads,
   stripExtension,
 } from '@/lib/files';
@@ -37,6 +38,8 @@ import {
   getPaperStatusMeta,
   getQuestionKindLabel,
 } from '@/lib/format';
+import { matchTierBadgeClass } from '@/lib/mistakesApi';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { MathText } from '@/components/MathText';
@@ -47,9 +50,9 @@ import {
   Badge,
   Button,
   Card,
+  DialogActionBar,
   EmptyState,
   Field,
-  DialogActionBar,
   Input,
   ModalDialog,
   Select,
@@ -57,6 +60,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton, Switch } from '@/components/ui/controls';
+import { cn } from '@/components/ui/utils';
 import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
@@ -73,13 +77,19 @@ export function PapersPage() {
   const answerInputRef = useRef<HTMLInputElement>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
   const answerDocxInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const photoSearchInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
   const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
+  const searchRequestSeqRef = useRef(0);
+  const autoTriggeredInitialSearchRef = useRef(false);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'papers');
   const setTab = (next: PapersTab) => {
+    setSelectedQuestionId(null);
     patchSearchParams(setSearchParams, { tab: next === 'papers' ? null : next });
   };
+
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
@@ -98,15 +108,15 @@ export function PapersPage() {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [sourceFilter, setSourceFilter] = useState<'all' | 'library' | 'draft'>('all');
 
-  // 题库检索状态（支持零配置智能语义 / 聊天模型 AI 精排 / 中文模糊关键词）
-  const [searchMode, setSearchMode] = useState<SearchMode>('hybrid');
+  // 单一混合搜索状态（默认走 hybrid 混合检索，支持拍照搜题与重新搜索严格重置焦点）
   const searchInput = parseSearchParam(searchParams.get('q'));
   const setSearchInput = (val: string) => {
     patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
-  const [searchResults, setSearchResults] = useState<Awaited<ReturnType<typeof api.searchQuestions>> | null>(
-    null,
-  );
+  const [searchResults, setSearchResults] = useState<PaperQuestionView[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [photoSearchSummary, setPhotoSearchSummary] = useState<string | null>(null);
+  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
 
   const handlePickDocxFile = (file: File | undefined) => {
     if (!file) return;
@@ -210,7 +220,6 @@ export function PapersPage() {
       });
     },
     onSuccess: (created) => {
-      // 乐观置顶新创建的试卷卡片，停留在列表页实时追踪进度，不再强制切入详情空白等待页
       queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
         const list = prev ?? [];
         if (list.some((item) => item.id === created.id)) {
@@ -276,6 +285,8 @@ export function PapersPage() {
         prevPaperStatusesRef.current.set(res.paper.id, res.paper.status);
       }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       setCreateOpen(false);
       setTitle('');
       setSubject('');
@@ -324,6 +335,8 @@ export function PapersPage() {
     onSuccess: () => {
       setDeleteTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('试卷已删除', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -333,24 +346,119 @@ export function PapersPage() {
     mutationFn: (id: string) => api.updatePaper(id, { sourceKind: 'library' }),
     onSuccess: (updated) => {
       queryClient.setQueryData<Paper[]>(['papers'], (prev) =>
-        prev ? prev.map((item) => (item.id === updated.id ? { ...item, ...updated, sourceKind: 'library' } : item)) : prev,
+        prev
+          ? prev.map((item) => (item.id === updated.id ? { ...item, ...updated, sourceKind: 'library' } : item))
+          : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push(`「${updated.title}」已转正入正式题库`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
 
   const searchMutation = useMutation({
-    mutationFn: () =>
-      api.searchQuestions({
-        q: searchInput.trim(),
-        mode: searchMode,
+    mutationFn: async ({ query, seq }: { query: string; seq: number }) => {
+      const items = await api.searchQuestions({
+        q: query,
+        mode: 'hybrid',
         limit: 30,
-      }),
-    onSuccess: (res) => setSearchResults(res),
-    onError: (err) => push((err as Error).message, 'error'),
+      });
+      return { items, seq };
+    },
+    onMutate: () => {
+      setSearchError(null);
+      setSelectedQuestionId(null);
+    },
+    onSuccess: ({ items, seq }) => {
+      if (seq !== searchRequestSeqRef.current) return;
+      setSearchError(null);
+      setSearchResults(items);
+      setSelectedQuestionId(items[0]?.id ?? null);
+    },
+    onError: (err, variables) => {
+      if (err instanceof StaleSessionError) return;
+      if (variables.seq !== searchRequestSeqRef.current) return;
+      const msg = (err as Error).message || '检索失败，请重试';
+      setSearchResults(null);
+      setSelectedQuestionId(null);
+      setSearchError(msg);
+      push(msg, 'error');
+    },
   });
+
+  const photoSearchMutation = useMutation({
+    mutationFn: async ({ file, seq }: { file: File; seq: number }) => {
+      const prepared = await prepareSingleQuestionPhoto(file);
+      const recognized = await api.recognizeQuestion({ image: prepared, checkDuplicates: true });
+      const queryText = [
+        recognized.question.title,
+        recognized.question.stemLatex,
+        ...recognized.question.knowledgePoints,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 400);
+      const items = await api.searchQuestions({
+        q: queryText || recognized.question.stemLatex,
+        mode: 'hybrid',
+        limit: 30,
+      });
+      return {
+        seq,
+        summary: recognized.question.title || '拍照识别题目',
+        queryText: recognized.question.title || queryText.slice(0, 80),
+        items,
+      };
+    },
+    onMutate: () => {
+      setSearchError(null);
+      setSelectedQuestionId(null);
+    },
+    onSuccess: (res) => {
+      if (res.seq !== searchRequestSeqRef.current) return;
+      setSearchError(null);
+      setPhotoSearchSummary(res.summary);
+      patchSearchParams(setSearchParams, { tab: 'search', q: res.queryText || null });
+      setSearchResults(res.items);
+      setSelectedQuestionId(res.items[0]?.id ?? null);
+      push(
+        res.items.length > 0
+          ? `拍照识别完成，找到 ${res.items.length} 道相似题目`
+          : '已识别题目，题库中暂无高度相似的原题',
+        res.items.length > 0 ? 'success' : 'info',
+      );
+    },
+    onError: (err, variables) => {
+      if (err instanceof StaleSessionError) return;
+      if (variables.seq !== searchRequestSeqRef.current) return;
+      const msg = (err as Error).message || '拍照识别失败，请重试';
+      setSearchResults(null);
+      setSelectedQuestionId(null);
+      setSearchError(msg);
+      push(msg, 'error');
+    },
+  });
+
+  const triggerTextSearch = (query: string) => {
+    const seq = ++searchRequestSeqRef.current;
+    autoTriggeredInitialSearchRef.current = true;
+    setPhotoSearchSummary(null);
+    setSearchError(null);
+    setSelectedQuestionId(null);
+    searchMutation.mutate({ query, seq });
+  };
+
+  // 页面挂载或刷新时若 URL 已携带 tab=search 与非空 q，自动触发一次混合检索避免空屏
+  useEffect(() => {
+    if (autoTriggeredInitialSearchRef.current) return;
+    const trimmed = searchInput.trim();
+    if (tab === 'search' && trimmed) {
+      triggerTextSearch(trimmed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, searchInput]);
 
   // 监听试卷提取状态迁移：仅对从 queued/extracting 转为终态的条目弹出通知，避免首屏加载误弹
   useEffect(() => {
@@ -394,56 +502,203 @@ export function PapersPage() {
   );
   const visiblePapers = useMemo(() => {
     if (draftPapersCount === 0 || sourceFilter === 'all') return papers;
-    return papers.filter((p) => (sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft'));
+    return papers.filter((p) =>
+      sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft',
+    );
   }, [papers, draftPapersCount, sourceFilter]);
   const paperTitleMap = useMemo(() => new Map(papers.map((p) => [p.id, p.title])), [papers]);
 
+  const activeQuestionId = useMemo(() => {
+    if (!searchResults || searchResults.length === 0) return null;
+    if (selectedQuestionId && searchResults.some((q) => q.id === selectedQuestionId)) {
+      return selectedQuestionId;
+    }
+    return searchResults[0].id;
+  }, [searchResults, selectedQuestionId]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      searchInputRef.current?.focus();
+      return;
+    }
+    patchSearchParams(setSearchParams, { tab: 'search', q: trimmed });
+    triggerTextSearch(trimmed);
+  };
+
+  const handleClearSearch = () => {
+    searchRequestSeqRef.current += 1;
+    autoTriggeredInitialSearchRef.current = true;
+    setPhotoSearchSummary(null);
+    setSearchError(null);
+    setSearchResults(null);
+    setSelectedQuestionId(null);
+    patchSearchParams(setSearchParams, { q: null });
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
-        <div>
-          <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
-          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
-          </p>
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* 顶栏：普鲁士深群青纸面目录头 + 单一混合搜索框 + 提取新试卷主动作 */}
+      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-7 sm:py-4">
+          <div className="min-w-0">
+            <h1 className="font-serif text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+              上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
+            </p>
+          </div>
+
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                <Input
+                  ref={searchInputRef}
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="搜索题干、公式片段或考点…"
+                  aria-label="搜索题库题目"
+                  className="h-8 max-sm:min-h-[40px] pl-8 pr-7 sm:text-xs max-sm:text-[16px]"
+                />
+                {(searchInput || searchResults !== null || searchError) && (
+                  <button
+                    type="button"
+                    aria-label="清空题库搜索"
+                    onClick={handleClearSearch}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={photoSearchInputRef}
+                type="file"
+                accept="image/*"
+                aria-label="上传拍照搜题图片"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file && !photoSearchMutation.isPending) {
+                    const seq = ++searchRequestSeqRef.current;
+                    autoTriggeredInitialSearchRef.current = true;
+                    photoSearchMutation.mutate({ file, seq });
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                aria-label="拍照搜题"
+                title="拍照识别在题库中查相似题"
+                loading={photoSearchMutation.isPending}
+                disabled={photoSearchMutation.isPending}
+                onClick={() => photoSearchInputRef.current?.click()}
+                className="h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] px-2.5"
+              >
+                <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="secondary"
+                aria-label="检索题库"
+                loading={searchMutation.isPending}
+                className="h-8 max-sm:min-h-[40px] whitespace-nowrap"
+              >
+                <span className="sm:hidden">搜索</span>
+                <span className="hidden sm:inline">检索题库</span>
+              </Button>
+            </form>
+
+            <Button
+              variant="primary"
+              size="sm"
+              className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
+              onClick={() => setCreateOpen(true)}
+            >
+              <Plus className="h-4 w-4" />
+              提取新试卷
+            </Button>
+          </div>
         </div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}>
-          <Plus className="h-4 w-4" />
-          提取新试卷
-        </Button>
+
+        {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 sm:px-7">
+          <div role="group" aria-label="试卷库视图" className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-pressed={tab === 'papers'}
+              onClick={() => setTab('papers')}
+              className={cn(
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                tab === 'papers'
+                  ? 'text-[var(--brand-ink)] font-semibold'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              <span>已录入试卷（{papers.length}）</span>
+              {tab === 'papers' && (
+                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-pressed={tab === 'search'}
+              onClick={() => setTab('search')}
+              className={cn(
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                tab === 'search'
+                  ? 'text-[var(--brand-ink)] font-semibold'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span>题库检索与查重</span>
+              {tab === 'search' && (
+                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
+              )}
+            </button>
+          </div>
+
+          {tab === 'papers' && draftPapersCount > 0 && (
+            <div role="group" aria-label="试卷类型筛选" className="flex flex-wrap items-center gap-1 py-1">
+              {(
+                [
+                  { value: 'all', label: `全部 (${papers.length})` },
+                  { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
+                  { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
+                ] as const
+              ).map((opt) => {
+                const active = sourceFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSourceFilter(opt.value)}
+                    className={cn(
+                      'inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                      active
+                        ? 'border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)]'
+                        : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </header>
 
-      {/* 顶部模式切换：统一 SegmentedControl 滑块 */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-7 py-2.5 text-xs">
-        <SegmentedControl
-          aria-label="试卷库视图"
-          size="md"
-          value={tab}
-          onValueChange={setTab}
-          options={[
-            {
-              value: 'papers',
-              label: (
-                <span className="inline-flex items-center gap-1.5">
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  已录入试卷（{papers.length}）
-                </span>
-              ),
-            },
-            {
-              value: 'search',
-              label: (
-                <span className="inline-flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  题库混合语义检索 / 查重
-                </span>
-              ),
-            },
-          ]}
-        />
-      </div>
-
-      <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6">
         {tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -470,7 +725,7 @@ export function PapersPage() {
             <EmptyState
               icon={<FileCode2 className="h-7 w-7" />}
               title="还没有电子试卷"
-              description="上传空白试卷（可选附参考答案），自动转为可编辑电子题库与清晰矢量配图，供全班反复阅卷与检索。"
+              description="上传空白试卷（可选附参考答案），或直接导入 Word (.docx) 试卷，自动转为可编辑电子题库与清晰配图。"
               action={
                 <Button variant="primary" onClick={() => setCreateOpen(true)}>
                   <Plus className="h-4 w-4" />
@@ -479,23 +734,7 @@ export function PapersPage() {
               }
             />
           ) : (
-            <div className="space-y-4">
-              {draftPapersCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <SegmentedControl
-                    aria-label="试卷类型筛选"
-                    size="xs"
-                    value={sourceFilter}
-                    onValueChange={(v) => setSourceFilter(v as 'all' | 'library' | 'draft')}
-                    options={[
-                      { value: 'all', label: `全部 (${papers.length})` },
-                      { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
-                      { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
-                    ]}
-                  />
-                </div>
-              )}
-              <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {visiblePapers.map((p, index) => {
                 const meta = getPaperStatusMeta(p.status);
                 const isRunning = p.status === 'queued' || p.status === 'extracting';
@@ -503,20 +742,18 @@ export function PapersPage() {
                 return (
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
-                      className={`group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
-                        isRunning
-                          ? 'border-[var(--verdict-info-border)]/80'
-                          : isDraft
-                            ? 'border-[var(--verdict-review-border)]/80'
-                            : ''
-                      }`}
+                      className={cn(
+                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-2xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
+                        isRunning && 'border-[var(--verdict-info-border)]',
+                        !isRunning && isDraft && 'border-[var(--verdict-review-border)]',
+                      )}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
+                          <h2 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
                             <Link
                               to={`/papers/${p.id}`}
-                              className="after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none"
+                              className="rounded-[3px] after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                             >
                               {p.title}
                             </Link>
@@ -547,7 +784,7 @@ export function PapersPage() {
                             progressText={p.progressText}
                             pageCount={p.pageCount}
                             startedAt={resolveTaskStartedAt(p.createdAt, p.updatedAt)}
-                            className="mt-3 rounded-lg border border-[var(--verdict-info-border)]/70 bg-[var(--verdict-info-tint)]/35 px-3 py-2"
+                            className="mt-3 rounded-[4px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] px-3 py-2"
                           />
                         )}
                         {(p.status === 'failed' || p.error) && (
@@ -561,19 +798,21 @@ export function PapersPage() {
                         )}
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-y-2 border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
                         <span className="inline-flex items-center gap-1 font-mono-data">
                           <Clock className="h-3 w-3" />
                           {formatDateTime(p.createdAt)}
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                           {isDraft && p.status === 'done' && (
                             <Button
                               size="sm"
                               variant="secondary"
                               title="将草稿卷转正纳入正式题库"
-                              className="relative z-10"
-                              loading={promoteToLibraryMutation.isPending && promoteToLibraryMutation.variables === p.id}
+                              className="relative z-10 max-sm:min-h-[40px]"
+                              loading={
+                                promoteToLibraryMutation.isPending && promoteToLibraryMutation.variables === p.id
+                              }
                               onClick={() => promoteToLibraryMutation.mutate(p.id)}
                             >
                               <CheckCircle2 className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -585,7 +824,7 @@ export function PapersPage() {
                               size="sm"
                               variant="ghost"
                               title="用此试卷发起阅卷"
-                              className="relative z-10"
+                              className="relative z-10 max-sm:min-h-[40px]"
                               onClick={() => navigate(`/batches?paperId=${p.id}`)}
                             >
                               <ClipboardCheck className="h-3.5 w-3.5" />
@@ -597,7 +836,7 @@ export function PapersPage() {
                               size="sm"
                               variant="ghost"
                               loading={retryMutation.isPending}
-                              className="relative z-10"
+                              className="relative z-10 max-sm:min-h-[40px]"
                               onClick={() => retryMutation.mutate(p.id)}
                             >
                               <RotateCw className="h-3.5 w-3.5" />
@@ -608,7 +847,7 @@ export function PapersPage() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              className="relative z-10 text-[var(--verdict-wrong)]"
+                              className="relative z-10 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:ml-1 text-[var(--verdict-wrong)]"
                               aria-label={`删除试卷 ${p.title}`}
                               onClick={() => setDeleteTarget({ id: p.id, title: p.title })}
                             >
@@ -616,11 +855,12 @@ export function PapersPage() {
                             </Button>
                           )}
                           <span
-                            className={`inline-flex items-center gap-1 text-xs font-medium ${
+                            className={cn(
+                              'inline-flex items-center gap-1 text-xs font-medium',
                               isRunning
                                 ? 'text-[var(--verdict-info)] group-hover:text-[var(--brand)]'
-                                : 'text-[var(--ink-secondary)] group-hover:text-[var(--brand)]'
-                            }`}
+                                : 'text-[var(--ink-secondary)] group-hover:text-[var(--brand)]',
+                            )}
                           >
                             {isRunning ? '查看进度' : '校对'}
                             <ArrowRight className="h-3 w-3" />
@@ -631,112 +871,162 @@ export function PapersPage() {
                   </StaggerItem>
                 );
               })}
-              </StaggerList>
-            </div>
+            </StaggerList>
           )
         ) : (
           <div className="mx-auto max-w-4xl space-y-4">
-            <Card className="p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[var(--ink-primary)]">
-                  以题搜题 / 知识点查重（智能语义 + 关键词融合检索）
-                </p>
-                <SegmentedControl
-                  aria-label="题库检索模式"
-                  size="xs"
-                  value={searchMode}
-                  onValueChange={(m) => {
-                    setSearchMode(m);
-                    setSearchResults(null);
-                  }}
-                  options={[
-                    { value: 'hybrid', label: '智能语义（免配置）' },
-                    { value: 'rerank', label: 'AI 语义精排' },
-                    { value: 'keyword', label: '中文关键词' },
-                  ]}
-                />
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!searchInput.trim()) return;
-                  searchMutation.mutate();
-                }}
-                className="flex gap-2"
-              >
-                <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
-                  <Input
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="输入题干片段、LaTeX 公式或知识点，如：二次根式化简 \\sqrt{x^2}..."
-                    className="pl-9"
-                  />
+            {photoSearchSummary && (
+              <div className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-2.5 text-xs text-[var(--ink-primary)]">
+                <div>
+                  <span className="font-semibold text-[var(--brand-ink)]">拍照识别：</span>
+                  <span>「{photoSearchSummary}」</span>
+                  {searchResults && (
+                    <span className="ml-1.5 font-mono-data text-[var(--ink-secondary)]">
+                      · 匹配 {searchResults.length} 道题目
+                    </span>
+                  )}
                 </div>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={!searchInput.trim()}
-                  loading={searchMutation.isPending}
+                <button
+                  type="button"
+                  aria-label="清除拍照搜题提示"
+                  onClick={() => setPhotoSearchSummary(null)}
+                  className="rounded-[4px] p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
-                  检索题库
-                </Button>
-              </form>
-            </Card>
-
-            {searchResults === null ? (
-              <p className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                输入题目文本、公式片段或知识点并点击「检索题库」开始查重与相似题搜索（智能语义默认使用本地免配置向量 + 中文模糊检索；无需单独配置外接向量引擎）。
-              </p>
-            ) : searchResults.length === 0 ? (
-              <p className="py-12 text-center text-xs text-[var(--ink-muted)]">未检索到匹配的题目。</p>
-            ) : (
-              <div className="space-y-3">
-                {searchResults.map((q) => (
-                  <Card key={q.id} className="p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono-data font-bold">第 {q.no} 题</span>
-                        <Badge tone="neutral">{getQuestionKindLabel(q.kind)}</Badge>
-                        <Badge tone="neutral">{formatScore(q.maxScore)} 分</Badge>
-                        {paperTitleMap.get(q.paperId) && (
-                          <Badge tone="info">{paperTitleMap.get(q.paperId)}</Badge>
-                        )}
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => navigate(`/papers/${q.paperId}?q=${q.id}`)}
-                      >
-                        打开原卷
-                        <ArrowRight className="h-3 w-3" />
-                      </Button>
-                    </div>
-                    <div className="text-sm text-[var(--ink-primary)]">
-                      <MathText text={q.stemLatex} />
-                    </div>
-                    <QuestionFigure
-                      imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
-                      svg={q.figureSvg}
-                      mode={q.figureMode}
-                      caption={q.figureCaption}
-                    />
-                    {q.knowledgePoints.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {q.knowledgePoints.map((kp) => (
-                          <span
-                            key={kp}
-                            className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                          >
-                            #{kp}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </Card>
-                ))}
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
+            )}
+
+            {searchMutation.isPending || photoSearchMutation.isPending ? (
+              <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-5">
+                <Skeleton className="h-5 w-48" />
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+              </div>
+            ) : searchError ? (
+              <div
+                role="alert"
+                className="rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-6 py-8 text-center space-y-2"
+              >
+                <p className="text-sm font-medium text-[var(--verdict-wrong)]">题库检索失败</p>
+                <p className="text-xs text-[var(--ink-secondary)]">{searchError}</p>
+                {searchInput.trim() && (
+                  <div className="pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => triggerTextSearch(searchInput.trim())}
+                    >
+                      重试检索
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : searchResults === null ? (
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center">
+                <p className="text-sm font-medium text-[var(--ink-primary)]">在上方搜索框输入题干、公式片段或考点</p>
+                <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                  亦可点击右侧相机图标拍照搜题，快速在题库中查重与定位相似原题。
+                </p>
+              </div>
+            ) : searchResults.length === 0 ? (
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center text-xs text-[var(--ink-muted)]">
+                未检索到匹配的题目，可尝试缩短关键词或拍照搜题。
+              </div>
+            ) : (
+              <ul
+                aria-label="题库检索结果"
+                className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] divide-y divide-[var(--border-default)]"
+              >
+                {searchResults.map((q) => {
+                  const focused = q.id === activeQuestionId;
+                  const hasFigure = Boolean(q.figureImageKey || q.figureSvg);
+                  return (
+                    <li
+                      key={q.id}
+                      data-question-id={q.id}
+                      data-focused={focused ? 'true' : undefined}
+                      onClick={() => setSelectedQuestionId(q.id)}
+                      className={cn(
+                        'relative px-5 py-4 space-y-2.5 transition-colors',
+                        focused ? 'bg-[var(--brand-tint)]' : 'hover:bg-[var(--bg-subtle)]',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-current={focused ? 'true' : undefined}
+                        aria-label={`选中第 ${q.no} 题`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedQuestionId(q.id);
+                        }}
+                        className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
+                      />
+                      {focused && (
+                        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 w-[3px] bg-[var(--brand)]" />
+                      )}
+                      <div className="relative z-10 pointer-events-none flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono-data font-bold text-[var(--ink-primary)]">第 {q.no} 题</span>
+                          <Badge tone="neutral">{getQuestionKindLabel(q.kind)}</Badge>
+                          <Badge tone="neutral">{formatScore(q.maxScore)} 分</Badge>
+                          {paperTitleMap.get(q.paperId) && (
+                            <Badge tone="info">{paperTitleMap.get(q.paperId)}</Badge>
+                          )}
+                          {q.matchMeta && (
+                            <span
+                              className={cn(
+                                'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono-data text-[11px] font-medium leading-4',
+                                matchTierBadgeClass(q.matchMeta.tier),
+                              )}
+                            >
+                              {q.matchMeta.label} {q.matchMeta.score}%
+                            </span>
+                          )}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="pointer-events-auto relative z-10 max-sm:min-h-[40px]"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/papers/${q.paperId}?q=${q.id}`);
+                          }}
+                        >
+                          打开原卷
+                          <ArrowRight className="h-3 w-3" />
+                        </Button>
+                      </div>
+                      <div className="relative z-10 pointer-events-none text-sm leading-relaxed text-[var(--ink-primary)]">
+                        <MathText text={q.stemLatex} />
+                      </div>
+                      {hasFigure && (
+                        <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
+                          <QuestionFigure
+                            imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
+                            svg={q.figureSvg}
+                            mode={q.figureMode}
+                            caption={q.figureCaption}
+                          />
+                        </div>
+                      )}
+                      {q.knowledgePoints.length > 0 && (
+                        <div className="relative z-10 pointer-events-none flex flex-wrap gap-1 pt-0.5">
+                          {q.knowledgePoints.map((kp) => (
+                            <span
+                              key={kp}
+                              className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                            >
+                              #{kp}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
         )}
@@ -753,7 +1043,7 @@ export function PapersPage() {
         title={createMode === 'docx' ? 'Word (.docx) 原生直导试卷' : '上传试卷进行高保真 LaTeX 提取'}
         description={
           createMode === 'docx'
-            ? '直接解析 Word 公式（OMML → LaTeX）与内嵌高清配图，无需转 PDF 或视觉识别；支持 AI 纯文本智能结构化或本地零消耗拆题。'
+            ? '直接解析 Word 公式（OMML → LaTeX）与内嵌高清配图，无需转 PDF 或视觉识别；支持 AI 智能结构化或本地快速拆题。'
             : '支持空白试卷 PDF 或扫描图；可选一并上传参考答案。拖入或选择 .docx 文件将自动切换至 Word 直导模式。'
         }
         widthClass="max-w-3xl"
@@ -802,7 +1092,6 @@ export function PapersPage() {
               }, 0);
               return;
             }
-            // 同步锁定：同一帧内的第二次 requestSubmit / paste 也不能穿透。
             createPaperPendingRef.current = true;
             createMutation.mutate();
           }}
@@ -875,11 +1164,12 @@ export function PapersPage() {
                   const dropped = Array.from(e.dataTransfer.files ?? [])[0];
                   handlePickDocxFile(dropped);
                 }}
-                className={`rounded-lg border border-dashed p-3.5 space-y-2.5 transition-colors ${
+                className={cn(
+                  'rounded-[6px] border border-dashed p-3.5 space-y-2.5 transition-colors',
                   docxDragOver
-                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
-                }`}
+                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]',
+                )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[var(--ink-primary)]">
@@ -907,7 +1197,7 @@ export function PapersPage() {
                   />
                 </div>
                 {docxFile ? (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
                       <span className="truncate font-medium text-[var(--ink-primary)]">{docxFile.name}</span>
@@ -920,7 +1210,7 @@ export function PapersPage() {
                       aria-label="移除 Word 试卷"
                       disabled={isCreatePending}
                       onClick={() => setDocxFile(null)}
-                      className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                      className="rounded-[3px] p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -938,7 +1228,7 @@ export function PapersPage() {
               </div>
 
               {/* 可选配套答案 Word */}
-              <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+              <div className="rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析 Word (.docx)（可选）</span>
                   <Button
@@ -972,7 +1262,7 @@ export function PapersPage() {
                   />
                 </div>
                 {answerDocxFile && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs">
                     <span className="truncate text-[var(--ink-primary)]">{answerDocxFile.name}</span>
                     <button
                       type="button"
@@ -987,20 +1277,20 @@ export function PapersPage() {
                 )}
               </div>
 
-              {/* AI 纯文本结构化 / 本地零消耗双轨开关 */}
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-2.5">
+              {/* AI 智能结构化 / 本地快速拆题开关 */}
+              <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-[var(--ink-primary)]">
-                    使用 AI 智能结构化（纯文本极低消耗，未配引擎自动切本地拆题）
+                    使用智能结构化拆题（自动识别层级题号、知识点与采分点）
                   </p>
                   <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                     {docxUseAi
-                      ? '仅发送 Word 纯文本，零视觉图像消耗，自动识别层级题号、知识点与采分点。'
-                      : '纯本地确定性规则秒级拆题，完全不调用任何 AI 模型（零 Token）。'}
+                      ? '自动梳理小问层级、知识点标签与步骤采分点；未接入智能服务时自动回退本地规则。'
+                      : '纯本地确定性规则秒级拆题，即时完成导入。'}
                   </p>
                 </div>
                 <Switch
-                  aria-label="使用 AI 智能结构化"
+                  aria-label="使用智能结构化拆题"
                   checked={docxUseAi}
                   disabled={isCreatePending}
                   onCheckedChange={setDocxUseAi}
@@ -1039,17 +1329,23 @@ export function PapersPage() {
                   const list = Array.from(e.dataTransfer.files ?? []);
                   handleIncomingVisualFiles(list);
                 }}
-                className={`rounded-lg border border-dashed p-3.5 space-y-2 transition-colors ${
+                className={cn(
+                  'rounded-[6px] border border-dashed p-3.5 space-y-2 transition-colors',
                   sourceDragOver
-                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
-                }`}
+                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]',
+                )}
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-[var(--ink-primary)]">
                     原试卷 PDF / 图片 *（支持拖放、Ctrl/⌘+V 贴图，或直接拖入 .docx）
                   </span>
-                  <Button id="paper-source-picker" size="sm" variant="secondary" onClick={() => sourceInputRef.current?.click()}>
+                  <Button
+                    id="paper-source-picker"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => sourceInputRef.current?.click()}
+                  >
                     <Upload className="h-3.5 w-3.5" />
                     选择原卷
                   </Button>
@@ -1090,7 +1386,7 @@ export function PapersPage() {
               </div>
 
               {/* 可选参考答案文件 */}
-              <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+              <div className="rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选）</span>
                   <Button size="sm" variant="ghost" onClick={() => answerInputRef.current?.click()}>
@@ -1115,13 +1411,14 @@ export function PapersPage() {
                     {answerFiles.map((f, idx) => (
                       <span
                         key={`${f.name}_${idx}`}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px]"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px]"
                       >
                         {f.name}
                         <button
                           type="button"
+                          aria-label={`移除参考答案文件 ${f.name}`}
                           onClick={() => setAnswerFiles((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] rounded-[2px] cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1132,7 +1429,6 @@ export function PapersPage() {
               </div>
             </>
           )}
-
         </form>
       </ModalDialog>
 
@@ -1141,7 +1437,7 @@ export function PapersPage() {
         open={Boolean(deleteTarget)}
         onOpenChange={(v) => !v && setDeleteTarget(null)}
         title={`确认删除试卷「${deleteTarget?.title ?? ''}」？`}
-        description="将移除该试卷及下属全部结构化题目与向量索引（已批改的答卷结果和错题内容会保留本地快照）。"
+        description="将移除该试卷及下属全部结构化题目（已批改的答卷结果和错题内容会保留本地快照）。"
         confirmLabel="确认永久删除"
         loading={deleteMutation.isPending}
         onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}

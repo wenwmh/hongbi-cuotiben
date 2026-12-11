@@ -533,29 +533,175 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     });
   });
 
-  it('PapersPage：tab 与搜索词 q 同步 URL、重载恢复且非法 tab 安全回退', async () => {
+  it('PapersPage：tab 与搜索词 q 同步 URL、单一混合搜索、重载恢复且非法 tab 安全回退', async () => {
     const first = renderApp(['/papers']);
     expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /题库混合语义检索/ }));
+    // 已彻底移除三档工程搜索模式切换器
+    expect(screen.queryByRole('group', { name: /检索模式/ })).toBeNull();
+    expect(screen.queryByText(/本地免配置向量/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /题库检索与查重/ }));
     await waitFor(() => {
       expect(first.router.state.location.search).toBe('?tab=search');
     });
     expect(first.router.state.historyAction).toBe('REPLACE');
 
-    const input = screen.getByPlaceholderText(/输入题干片段/);
+    const input = screen.getByPlaceholderText('搜索题干、公式片段或考点…');
     fireEvent.change(input, { target: { value: '二次根式' } });
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
       expect(sp.get('tab')).toBe('search');
       expect(sp.get('q')).toBe('二次根式');
     });
+
+    // 单一混合搜索提交直连 mode='hybrid'，展示命中程度且重新搜索重置焦点至第 1 题
+    mockApi.searchQuestions
+      .mockResolvedValueOnce([
+        {
+          id: 'pq-hit-1',
+          paperId: 'p1',
+          ownerId: 'u1',
+          orderIndex: 0,
+          no: '8',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '化简二次根式 $\\sqrt{12}$',
+          optionsJson: [],
+          answerLatex: '$2\\sqrt{3}$',
+          analysisLatex: '',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          figureImageKey: null,
+          figureMode: 'auto',
+          knowledgePoints: ['二次根式'],
+          rubric: [],
+          normalizedText: '',
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: '2026-04-01T00:00:00Z',
+          updatedAt: '2026-04-01T00:00:00Z',
+          matchMeta: { score: 94, tier: 'exact', label: '精准命中', channels: ['keyword'], matchedTerms: ['二次根式'] },
+        },
+        {
+          id: 'pq-hit-2',
+          paperId: 'p1',
+          ownerId: 'u1',
+          orderIndex: 1,
+          no: '9',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '计算 $\\sqrt{18} - \\sqrt{8}$',
+          optionsJson: [],
+          answerLatex: '$\\sqrt{2}$',
+          analysisLatex: '',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          figureImageKey: null,
+          figureMode: 'auto',
+          knowledgePoints: ['二次根式'],
+          rubric: [],
+          normalizedText: '',
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: '2026-04-01T00:00:00Z',
+          updatedAt: '2026-04-01T00:00:00Z',
+          matchMeta: { score: 78, tier: 'high', label: '高度相关', channels: ['semantic'], matchedTerms: [] },
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'pq-hit-1',
+          paperId: 'p1',
+          ownerId: 'u1',
+          orderIndex: 0,
+          no: '8',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '化简二次根式 $\\sqrt{12}$',
+          optionsJson: [],
+          answerLatex: '$2\\sqrt{3}$',
+          analysisLatex: '',
+          figureSvg: null,
+          figureTikz: null,
+          figureCaption: null,
+          figureImageKey: null,
+          figureMode: 'auto',
+          knowledgePoints: ['二次根式'],
+          rubric: [],
+          normalizedText: '',
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: '2026-04-01T00:00:00Z',
+          updatedAt: '2026-04-01T00:00:00Z',
+          matchMeta: { score: 94, tier: 'exact', label: '精准命中', channels: ['keyword'], matchedTerms: ['二次根式'] },
+        },
+      ]);
+    fireEvent.click(screen.getByRole('button', { name: '检索题库' }));
+    expect(await screen.findByText('精准命中 94%')).toBeInTheDocument();
+    expect(mockApi.searchQuestions).toHaveBeenCalledWith(
+      expect.objectContaining({ q: '二次根式', mode: 'hybrid' }),
+    );
+    const secondCard = document.querySelector('[data-question-id="pq-hit-2"]') as HTMLElement;
+    fireEvent.click(secondCard);
+    expect(secondCard).toHaveAttribute('data-focused', 'true');
+    // 语义化选中按钮（非 <article tabIndex=0>），且内部「打开原卷」按钮键盘 Enter 不被容器 preventDefault 劫持
+    expect(secondCard.tagName).toBe('LI');
+    expect(secondCard).not.toHaveAttribute('tabindex');
+    const selectBtn = within(secondCard).getByRole('button', { name: '选中第 9 题' });
+    expect(selectBtn).toHaveAttribute('aria-current', 'true');
+    const openOriginBtn = within(secondCard).getByRole('button', { name: /打开原卷/ });
+    const enterNotPrevented = fireEvent.keyDown(openOriginBtn, { key: 'Enter' });
+    expect(enterNotPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '检索题库' }));
+    await waitFor(() => {
+      const firstCard = document.querySelector('[data-question-id="pq-hit-1"]') as HTMLElement;
+      expect(firstCard).toHaveAttribute('data-focused', 'true');
+    });
     first.unmount();
 
-    // 重载恢复 tab=search 与 q
+    // 重载恢复 tab=search 与 q，且挂载时自动触发一次混合检索（不留空屏）
+    mockApi.searchQuestions.mockClear();
+    mockApi.searchQuestions.mockResolvedValueOnce([
+      {
+        id: 'pq-hit-reload',
+        paperId: 'p1',
+        ownerId: 'u1',
+        orderIndex: 0,
+        no: '8',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '化简二次根式 $\\sqrt{12}$',
+        optionsJson: [],
+        answerLatex: '$2\\sqrt{3}$',
+        analysisLatex: '',
+        figureSvg: null,
+        figureTikz: null,
+        figureCaption: null,
+        figureImageKey: null,
+        figureMode: 'auto',
+        knowledgePoints: ['二次根式'],
+        rubric: [],
+        normalizedText: '',
+        embedding: null,
+        embeddingSpace: '',
+        createdAt: '2026-04-01T00:00:00Z',
+        updatedAt: '2026-04-01T00:00:00Z',
+        matchMeta: { score: 92, tier: 'exact', label: '精准命中', channels: ['keyword'], matchedTerms: ['二次根式'] },
+      },
+    ]);
     const reloaded = renderApp(['/papers?tab=search&q=%E4%BA%8C%E6%AC%A1%E6%A0%B9%E5%BC%8F']);
-    expect(await screen.findByPlaceholderText(/输入题干片段/)).toHaveValue('二次根式');
-    expect(screen.getByRole('button', { name: /题库混合语义检索/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByPlaceholderText('搜索题干、公式片段或考点…')).toHaveValue('二次根式');
+    expect(screen.getByRole('button', { name: /题库检索与查重/ })).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => {
+      expect(mockApi.searchQuestions).toHaveBeenCalledWith(
+        expect.objectContaining({ q: '二次根式', mode: 'hybrid' }),
+      );
+    });
+    expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
     reloaded.unmount();
 
     // 非法 tab 回退 papers
@@ -582,61 +728,60 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     fireEvent.click(screen.getByRole('button', { name: '返回错题列表' }));
     expect(rootEl).toHaveAttribute('data-narrow-pane', 'list');
 
-    // URL 参数同步：mastered + fav + topic + mode + q
-    fireEvent.click(screen.getByRole('button', { name: '待攻克' }));
+    // URL 参数同步：sort + fav + topic + q（已移除学生个人刷题 mastered 控件与工程 mode 切换）
+    expect(screen.queryByRole('button', { name: '待攻克' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /智能语义/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '最新归集' }));
     fireEvent.click(screen.getByRole('button', { name: '★ 收藏' }));
     fireEvent.click(screen.getByRole('button', { name: '二次函数' }));
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
-      expect(sp.get('mastered')).toBe('active');
+      expect(sp.get('sort')).toBe('latest');
       expect(sp.get('fav')).toBe('1');
       expect(sp.get('topic')).toBe('t1');
     });
     expect(first.router.state.historyAction).toBe('REPLACE');
 
-    // 点击「全部」原子同时清空 topic 与 fav（不互相覆盖）
-    fireEvent.click(screen.getByRole('button', { name: '全部' }));
+    // 点击「全部专题」原子同时清空 topic 与 fav（保留 sort）
+    fireEvent.click(screen.getByRole('button', { name: '全部专题' }));
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
       expect(sp.get('topic')).toBeNull();
       expect(sp.get('fav')).toBeNull();
-      expect(sp.get('mastered')).toBe('active');
+      expect(sp.get('sort')).toBe('latest');
     });
 
-    // 搜索提交写入 q，切智能语义写入 mode=hybrid
-    fireEvent.change(screen.getByPlaceholderText('搜索标题或题干…'), { target: { value: '抛物线' } });
-    fireEvent.click(screen.getByRole('button', { name: '查' }));
+    // 单一混合搜索提交写入 q
+    fireEvent.change(screen.getByPlaceholderText('搜索题干、公式片段或考点…'), { target: { value: '抛物线' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
-      expect(sp.get('q')).toBe('抛物线');
-    });
-    fireEvent.click(screen.getByRole('button', { name: /智能语义/ }));
-    await waitFor(() => {
-      const sp = new URLSearchParams(first.router.state.location.search);
-      expect(sp.get('mode')).toBe('hybrid');
       expect(sp.get('q')).toBe('抛物线');
     });
     first.unmount();
 
-    // 重载恢复全套筛选条件并透传给 listMistakes
-    mockApi.listMistakes.mockClear();
-    const reloaded = renderApp(['/mistakes?mastered=active&fav=1&topic=t1&q=%E6%8A%9B%E7%89%A9%E7%BA%BF']);
-    expect(await screen.findByRole('button', { name: '待攻克' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByPlaceholderText('搜索标题或题干…')).toHaveValue('抛物线');
+    // 重载恢复全套筛选条件并统一走混合检索 searchMistakes
+    mockApi.searchMistakes.mockClear();
+    mockApi.searchMistakes.mockResolvedValueOnce(sampleMistakes);
+    const reloaded = renderApp(['/mistakes?sort=latest&fav=1&topic=t1&q=%E6%8A%9B%E7%89%A9%E7%BA%BF']);
+    expect(await screen.findByRole('button', { name: '最新归集' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByPlaceholderText('搜索题干、公式片段或考点…')).toHaveValue('抛物线');
     await waitFor(() => {
-      expect(mockApi.listMistakes).toHaveBeenCalledWith({
-        topicId: 't1',
-        favorite: true,
-        mastered: false,
-        q: '抛物线',
-      });
+      expect(mockApi.searchMistakes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          q: '抛物线',
+          mode: 'hybrid',
+          topicId: 't1',
+          favorite: true,
+        }),
+      );
     });
     reloaded.unmount();
 
     // 非法参数安全回退默认，且不存在的 topicId 加载完毕后自动清理
-    const invalid = renderApp(['/mistakes?mode=invalid&mastered=oops&fav=yes&topic=ghost_topic']);
-    expect(await screen.findByRole('button', { name: '关键词' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: '全部状态' })).toHaveAttribute('aria-pressed', 'true');
+    const invalid = renderApp(['/mistakes?sort=invalid&fav=yes&topic=ghost_topic']);
+    expect(await screen.findByRole('button', { name: '高频优先' })).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => {
       const sp = new URLSearchParams(invalid.router.state.location.search);
       expect(sp.get('topic')).toBeNull();
