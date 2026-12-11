@@ -1,54 +1,55 @@
 :root {
-  /* 青瓷研墨 · 学术工坊（Porcelain Blue & Academic Ink） */
-  --bg-canvas: #F5F7FA;
-  --bg-sidebar: #EDF1F7;
+  /* 普鲁士深群青 · 深墨 · 冷瓷纸面（Prussian Blue & Cold Porcelain） */
+  --bg-canvas: #F3F5F8;
+  --bg-sidebar: #ECEFF4;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F8FAFD;
-  --bg-stage: #1E293B;
+  --bg-subtle: #F7F9FC;
+  --bg-stage: #11151C;
 
-  --border-default: #DCE3EE;
-  --border-strong: #C2CEE0;
+  --border-default: #DCE2EC;
+  --border-strong: #BFC9D9;
 
-  --ink-primary: #0F172A;
-  --ink-secondary: #475569;
-  --ink-muted: #516075;
+  --ink-primary: #11161F;
+  --ink-secondary: #435063;
+  --ink-muted: #556378;
 
-  /* 钴青蓝主品牌色（与错题朱红彻底解耦） */
-  --brand: #1D4ED8;
-  --brand-hover: #1E40AF;
-  --brand-accent: #1D4ED8;
-  --brand-tint: #EFF5FF;
-  --brand-ink: #1E3A8A;
-  --brand-border: #BFDBFE;
+  /* 普鲁士深群青品牌色（沉静印刷质感，与批改朱砂彻底解耦） */
+  --brand: #16324F;
+  --brand-hover: #0F253B;
+  --brand-accent: #1F456E;
+  --brand-tint: #EEF3F9;
+  --brand-ink: #10273F;
+  --brand-border: #C5D4E6;
 
-  --action-primary: #1D4ED8;
-  --action-primary-hover: #1E40AF;
+  /* 日常主操作采用沉稳深墨色，告别刺眼正蓝大色块 */
+  --action-primary: #141922;
+  --action-primary-hover: #232B3A;
 
-  /* 批改语义色（朱红仅用于错题批改标记、得分印章与危险操作） */
-  --verdict-correct: #15803D;
-  --verdict-correct-tint: #ECFDF3;
-  --verdict-correct-bg: #ECFDF3;
-  --verdict-correct-border: #BBF7D0;
+  /* 批改语义色（朱砂仅用于错题批改标记、扣分与危险操作） */
+  --verdict-correct: #1E6B4B;
+  --verdict-correct-tint: #EFF6F2;
+  --verdict-correct-bg: #EFF6F2;
+  --verdict-correct-border: #BFDCCB;
 
-  --verdict-wrong: #C83E2B;
-  --verdict-wrong-tint: #FEF2F2;
-  --verdict-wrong-bg: #FEF2F2;
-  --verdict-wrong-border: #FECACA;
+  --verdict-wrong: #A83A2A;
+  --verdict-wrong-tint: #FDF3F2;
+  --verdict-wrong-bg: #FDF3F2;
+  --verdict-wrong-border: #F2C9C4;
 
-  --verdict-review: #B45309;
-  --verdict-review-tint: #FEF7E8;
-  --verdict-review-bg: #FEF7E8;
-  --verdict-review-border: #FDE68A;
+  --verdict-review: #9A4D18;
+  --verdict-review-tint: #FAF4EF;
+  --verdict-review-bg: #FAF4EF;
+  --verdict-review-border: #E8D3C1;
 
-  --verdict-info: #1D4ED8;
-  --verdict-info-tint: #EFF5FF;
-  --verdict-info-bg: #EFF5FF;
-  --verdict-info-border: #BFDBFE;
+  --verdict-info: #1F456E;
+  --verdict-info-tint: #EEF3F9;
+  --verdict-info-bg: #EEF3F9;
+  --verdict-info-border: #C5D4E6;
 
-  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-  --font-display: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-display: "Inter", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* 克制微圆角尺度体系（全站统一，彻底杜绝大圆角泡泡） */
   --radius-seal: 3px;
@@ -62,7 +63,7 @@
   --duration-normal: 180ms;
   --duration-slow: 220ms;
 
-  --shadow-popover: 0 10px 28px -8px rgba(15, 23, 42, 0.14), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
-  --shadow-dialog: 0 24px 64px -20px rgba(15, 23, 42, 0.28), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
-  --shadow-sheet: -18px 0 48px -24px rgba(15, 23, 42, 0.32);
+  --shadow-popover: 0 10px 28px -8px rgba(17, 22, 31, 0.14), 0 2px 8px -2px rgba(17, 22, 31, 0.06);
+  --shadow-dialog: 0 24px 64px -20px rgba(17, 22, 31, 0.28), 0 8px 24px -12px rgba(17, 22, 31, 0.12);
+  --shadow-sheet: -18px 0 48px -24px rgba(17, 22, 31, 0.32);
 }

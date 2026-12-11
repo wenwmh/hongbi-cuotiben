@@ -117,8 +117,8 @@ export async function modelFor(
     }
   }
 
-  // 学生端（或显式开启共享回退）在未配置/个人偏好失效时，自动回退至有效全校 shared: true 共享引擎（优先管理员创建的最新引擎）
-  if (owner.role === 'student' || options?.fallbackShared) {
+  // 未命中显式/个人偏好引擎时，默认对全角色（student / teacher / admin）自动回退至有效全校 shared: true 共享引擎（优先管理员创建的最新共享引擎）
+  if (options?.fallbackShared !== false) {
     return loadFallbackSharedProvider(db, box, purpose);
   }
   return;

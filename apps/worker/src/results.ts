@@ -83,35 +83,33 @@ async function shouldAutoLocalEmbed(db: Repositories, ownerId: string): Promise<
     return !p.embeddingModel;
   }
 
-  // 学生端若未配置个人引擎，与 modelFor 对齐检查全校有效 shared 引擎
-  if (owner.role === 'student') {
-    const shared = await db.list('providers', { shared: true });
-    const activeShared: Array<{ embeddingModel: string | null; isAdmin: boolean; createdAt: string; id: string }> = [];
-    for (const p of shared) {
-      if (!p.shared) continue;
-      const creator = await db.get('users', p.ownerId);
-      if (!creator || creator.disabled) continue;
-      activeShared.push({
-        embeddingModel: p.embeddingModel,
-        isAdmin: creator.role === 'admin',
-        createdAt: p.createdAt,
-        id: p.id,
-      });
-    }
-    activeShared.sort((a, b) => {
-      const aEmbed = a.embeddingModel ? 0 : 1;
-      const bEmbed = b.embeddingModel ? 0 : 1;
-      if (aEmbed !== bEmbed) return aEmbed - bEmbed;
-      const aAdmin = a.isAdmin ? 0 : 1;
-      const bAdmin = b.isAdmin ? 0 : 1;
-      if (aAdmin !== bAdmin) return aAdmin - bAdmin;
-      const timeDiff = b.createdAt.localeCompare(a.createdAt);
-      if (timeDiff !== 0) return timeDiff;
-      return a.id.localeCompare(b.id);
+  // 若未配置个人引擎，对全角色与 modelFor 对齐检查全校有效 shared 引擎
+  const shared = await db.list('providers', { shared: true });
+  const activeShared: Array<{ embeddingModel: string | null; isAdmin: boolean; createdAt: string; id: string }> = [];
+  for (const p of shared) {
+    if (!p.shared) continue;
+    const creator = await db.get('users', p.ownerId);
+    if (!creator || creator.disabled) continue;
+    activeShared.push({
+      embeddingModel: p.embeddingModel,
+      isAdmin: creator.role === 'admin',
+      createdAt: p.createdAt,
+      id: p.id,
     });
-    if (activeShared.length > 0) {
-      return !activeShared[0].embeddingModel;
-    }
+  }
+  activeShared.sort((a, b) => {
+    const aEmbed = a.embeddingModel ? 0 : 1;
+    const bEmbed = b.embeddingModel ? 0 : 1;
+    if (aEmbed !== bEmbed) return aEmbed - bEmbed;
+    const aAdmin = a.isAdmin ? 0 : 1;
+    const bAdmin = b.isAdmin ? 0 : 1;
+    if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+    const timeDiff = b.createdAt.localeCompare(a.createdAt);
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  });
+  if (activeShared.length > 0) {
+    return !activeShared[0].embeddingModel;
   }
   return true;
 }

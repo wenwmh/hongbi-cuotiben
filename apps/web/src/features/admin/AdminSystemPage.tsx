@@ -104,7 +104,7 @@ export function AdminSystemPage() {
                 )}
               </div>
 
-              <dl className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 text-xs sm:grid-cols-2">
+              <dl className="grid grid-cols-1 gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-4 text-xs sm:grid-cols-2">
                 <div>
                   <dt className="text-[11px] text-[var(--ink-muted)]">品牌名称</dt>
                   <dd className="mt-0.5 font-medium text-[var(--ink-primary)]">{brand.name}</dd>
@@ -138,14 +138,14 @@ export function AdminSystemPage() {
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
                   <span>
                     <strong className="font-medium text-[var(--ink-primary)]">管理员端（/admin/*）</strong>
-                    ：仅系统管理员可访问，集中管理全站账号、全校共享 AI 引擎与班级只读巡检，并支持按需切换至教师工作台。
+                    ：仅系统管理员可访问，集中管理全站账号与配额、全校共享 AI 引擎及班级只读巡检，并支持按需进入教学视图。
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
                   <span>
                     <strong className="font-medium text-[var(--ink-primary)]">教师端（/batches 等）</strong>
-                    ：聚焦阅卷台、试卷与题库、错题本、班级管理与教学偏好，自动拦截管理员后台与学生空间访问。
+                    ：聚焦作业与阅卷、题库与错题、班级与教学偏好，自动拦截管理员后台与学生空间访问。
                   </span>
                 </li>
                 <li className="flex items-start gap-2">

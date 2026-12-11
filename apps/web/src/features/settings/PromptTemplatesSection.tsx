@@ -429,7 +429,7 @@ export function PromptTemplatesSection({
   return (
     <section className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[200px] flex-1">
           <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[var(--ink-primary)]">
             <BookOpenText className="h-4 w-4 text-[var(--brand)]" />
             Prompt 模板库
@@ -517,7 +517,7 @@ export function PromptTemplatesSection({
                         {t.description && (
                           <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">{t.description}</p>
                         )}
-                        <p className="line-clamp-3 rounded-lg border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
+                        <p className="line-clamp-3 rounded-[4px] border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
                           {t.body}
                         </p>
                       </div>
@@ -601,7 +601,7 @@ export function PromptTemplatesSection({
                         {t.description && (
                           <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">{t.description}</p>
                         )}
-                        <p className="line-clamp-3 rounded-lg border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
+                        <p className="line-clamp-3 rounded-[4px] border border-[var(--border-default)]/70 bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-line">
                           {t.body}
                         </p>
                       </div>

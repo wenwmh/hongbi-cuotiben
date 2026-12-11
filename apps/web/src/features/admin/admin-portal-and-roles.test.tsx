@@ -331,9 +331,19 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     await waitFor(() => {
       expect(teacherBlocked.router.state.location.pathname).toBe('/batches');
     });
-    // 教师侧栏无「用户管理」，含「教学偏好」
-    expect(await screen.findByRole('link', { name: '教学偏好' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '用户管理' })).toBeNull();
+    // 教师端只剩 3 个一级栏目；教学偏好收纳进账号下拉菜单
+    expect(await screen.findByRole('navigation', { name: '教师端主导航' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '题库与错题' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '班级' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '用户与配额' })).toBeNull();
+
+    const accountTrigger = screen.getByRole('button', { name: /账号菜单 teacher_lin/ });
+    fireEvent.keyDown(accountTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '教学偏好' }));
+    await waitFor(() => {
+      expect(teacherBlocked.router.state.location.pathname).toBe('/settings');
+    });
     teacherBlocked.unmount();
 
     // 2. 学生访问 /admin/classes 回落 /student/assignments
@@ -353,7 +363,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     });
     guestRedirect.unmount();
 
-    // 4. 管理员访问根路径 / 落到 /admin/overview；可点击「切换至教师工作台」进入 /batches 再「返回管理后台」
+    // 4. 管理员访问根路径 / 落到 /admin/overview；可点击「进入教学视图」进入 /batches 再切回管理后台
     mockApi.me.mockResolvedValue(adminUser);
     const adminFlow = renderAt('/');
     await waitFor(() => {
@@ -361,14 +371,14 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     });
     expect(await screen.findByText('管理员端')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '切换至教师工作台' }));
+    fireEvent.click(screen.getByRole('button', { name: '进入教学视图' }));
     await waitFor(() => {
       expect(adminFlow.router.state.location.pathname).toBe('/batches');
     });
-    expect(await screen.findByText('管理员（教学视角）')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '用户管理' })).toBeNull();
+    expect(await screen.findByRole('button', { name: '管理后台' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '用户与配额' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '返回管理后台' }));
+    fireEvent.click(screen.getByRole('button', { name: '管理后台' }));
     await waitFor(() => {
       expect(adminFlow.router.state.location.pathname).toBe('/admin/overview');
     });
@@ -576,31 +586,58 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     renderAt('/settings');
     expect(await screen.findByRole('heading', { name: '教学偏好' })).toBeInTheDocument();
     expect(
-      await screen.findByText('已启用全校共享 AI 引擎 · 老师开箱即用'),
+      await screen.findByText('AI 阅卷服务已就绪 · 由学校管理员统一接入与维护'),
     ).toBeInTheDocument();
+    // 教师端不再出现引擎接入按钮
+    expect(screen.queryByRole('button', { name: /接入 AI 引擎/ })).toBeNull();
   });
 
-  it('学生端 StudentShell 在桌面端（左侧栏）与手机端（顶栏+底栏）均复用 BrandLockup 与完整导航', async () => {
+  it('学生端 StudentShell 单一响应式树：无左侧栏，桌面轻顶栏与手机安全区顶栏+底栏均带 no-print，窗口缩放/打印不卸载 <Outlet />', async () => {
     mockApi.me.mockResolvedValue(studentUser);
     setViewportWidth(1440);
     const view = renderAt('/student/assignments');
 
-    // 桌面端：与教师端/管理员端同源左侧栏 + BrandLockup("学生端") + 3 项导航
-    expect(await screen.findByText('学生端')).toBeInTheDocument();
-    expect(screen.getByText('唯智学鉴工坊')).toBeInTheDocument();
-    const desktopNav = screen.getByRole('navigation', { name: '学生端主导航' });
+    // 1. 桌面顶栏（hidden md:block no-print）：无 228px 左侧栏，含 BrandLockup("学生空间") + 中部 2 项导航 + 右侧班级与账号/退出登录
+    expect(await screen.findByText('学生空间')).toBeInTheDocument();
+    expect(screen.queryByRole('complementary')).toBeNull();
+    const desktopBar = document.querySelector('[data-slot="student-desktop-bar"]') as HTMLElement;
+    expect(desktopBar).not.toBeNull();
+    expect(desktopBar.className).toContain('hidden');
+    expect(desktopBar.className).toContain('md:block');
+    expect(desktopBar.className).toContain('no-print');
+    expect(within(desktopBar).getByText('唯智学鉴工坊')).toBeInTheDocument();
+    const desktopNav = within(desktopBar).getByRole('navigation', { name: '学生端主导航' });
     expect(within(desktopNav).getByRole('link', { name: '我的作业' })).toBeInTheDocument();
     expect(within(desktopNav).getByRole('link', { name: '个人错题本' })).toBeInTheDocument();
-    expect(within(desktopNav).getByRole('link', { name: '我的班级与账号' })).toBeInTheDocument();
-    expect(screen.queryByRole('navigation', { name: '底部导航' })).toBeNull();
+    expect(within(desktopBar).getByRole('link', { name: '班级与账号' })).toHaveAttribute(
+      'href',
+      '/student/profile',
+    );
 
-    // 切换到手机竖屏（390px）：切换为顶部 BrandLockup + 底部固定 3 栏 Tab
-    act(() => setViewportWidth(390));
-    const mobileNav = await screen.findByRole('navigation', { name: '底部导航' });
+    // 2. 手机顶栏与底栏（md:hidden no-print）：顶栏安全区 padding 在外层、内层独立 h-12 防 iOS 刘海屏坍缩
+    const mobileBar = document.querySelector('[data-slot="student-mobile-bar"]') as HTMLElement;
+    expect(mobileBar).not.toBeNull();
+    expect(mobileBar.className).toContain('md:hidden');
+    expect(mobileBar.className).toContain('no-print');
+    expect(mobileBar.className).toContain('pt-[env(safe-area-inset-top)]');
+    expect(mobileBar.className).not.toContain('h-12');
+    expect(mobileBar.querySelector('.h-12')).not.toBeNull();
+    expect(within(mobileBar).getByText('唯智学鉴工坊')).toBeInTheDocument();
+
+    const mobileNav = screen.getByRole('navigation', { name: '底部导航' });
+    expect(mobileNav.className).toContain('md:hidden');
+    expect(mobileNav.className).toContain('no-print');
     expect(within(mobileNav).getByRole('link', { name: '作业' })).toBeInTheDocument();
     expect(within(mobileNav).getByRole('link', { name: '错题本' })).toBeInTheDocument();
     expect(within(mobileNav).getByRole('link', { name: '我的' })).toBeInTheDocument();
-    expect(screen.getByText('唯智学鉴工坊')).toBeInTheDocument();
+
+    // 3. 根容器与唯一共享 <main> 均带 print-flow，且缩放到 A4 打印版心（688px）或手机（390px）绝不卸载 <Outlet />
+    const mainEl = document.querySelector('main') as HTMLElement;
+    expect(mainEl.className).toContain('print-flow');
+    const headingBeforeResize = await screen.findByRole('heading', { name: '我的作业' });
+    act(() => setViewportWidth(688));
+    act(() => setViewportWidth(390));
+    expect(screen.getByRole('heading', { name: '我的作业' })).toBe(headingBeforeResize);
     view.unmount();
   });
 });

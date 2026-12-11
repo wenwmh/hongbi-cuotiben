@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
 import { RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
@@ -59,6 +59,23 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     api: { ...actual.api, ...mockApi },
+  };
+});
+
+const mockAdminApi = vi.hoisted(() => ({
+  getOverview: vi.fn(),
+  listClasses: vi.fn(),
+  listEngines: vi.fn(),
+  syncModelCatalog: vi.fn(),
+  syncEnginesPricing: vi.fn(),
+}));
+
+vi.mock('@/lib/adminApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/adminApi')>();
+  return {
+    ...actual,
+    ...mockAdminApi,
+    adminApi: { ...actual.adminApi, ...mockAdminApi },
   };
 });
 
@@ -469,21 +486,135 @@ describe('工作台端到端交互测试', () => {
     await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
   });
 
-  it('手动折叠与展开侧边栏后焦点落到新按钮，折叠态保留快捷键入口', async () => {
+  it('三端壳层分野：管理员端侧栏折叠/展开焦点衔接，教师端 3 栏轻顶栏（含试卷库/错题池切换）与审卷/校题 100% 全屏无壳态', async () => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
     try {
-      mockApi.listBatches.mockResolvedValue([]);
-      mockApi.listClasses.mockResolvedValue([]);
-      renderAt('/batches');
+      // 1. 管理员端唯一保留 228px 可折叠左侧栏，手动折叠与展开后焦点落到新按钮
+      mockApi.me.mockResolvedValue({ ...sampleTeacher, role: 'admin', username: 'sys_admin' });
+      mockAdminApi.getOverview.mockResolvedValue({
+        users: { total: 3, admins: 1, teachers: 1, students: 1, active: 3, disabled: 0 },
+        engines: { total: 1, shared: 1, private: 0, byKind: { 'openai-responses': 1 } },
+        teaching: { classes: 1, papers: 1, batches: 1, assignments: 0, submissions: 2, mistakes: 1 },
+        usage: { totalTokens: 1000, estimatedCostUsd: 0.01 },
+        brand: { name: '唯智学鉴工坊', mark: '唯', slogan: '错题有章法，学习更轻松', subtitle: '' },
+      });
+      mockAdminApi.listEngines.mockResolvedValue([]);
+      mockAdminApi.listClasses.mockResolvedValue([]);
+      const adminView = renderAt('/admin/overview');
       const collapse = await screen.findByRole('button', { name: '折叠侧边栏' });
+      expect(screen.getByRole('complementary')).toBeInTheDocument();
       fireEvent.click(collapse);
       const expand = await screen.findByRole('button', { name: '展开侧边栏' });
       await waitFor(() => expect(expand).toHaveFocus());
-      expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '进入教学视图' })).toBeInTheDocument();
       fireEvent.click(expand);
       const collapseAgain = await screen.findByRole('button', { name: '折叠侧边栏' });
       await waitFor(() => expect(collapseAgain).toHaveFocus());
+      adminView.unmount();
+
+      // 2. 教师端案头态：废除左侧栏，52px 轻顶栏仅 3 个一级栏目；/papers 与 /mistakes 均激活「题库与错题」并提供二级切换
+      mockApi.me.mockResolvedValue(sampleTeacher);
+      mockApi.listBatches.mockResolvedValue([]);
+      mockApi.listClasses.mockResolvedValue([]);
+      mockApi.listPapers.mockResolvedValue([]);
+      mockApi.listMistakes.mockResolvedValue([]);
+      const deskView = renderAt('/papers');
+      expect(await screen.findByRole('navigation', { name: '教师端主导航' })).toBeInTheDocument();
+      expect(screen.queryByRole('complementary')).toBeNull();
+      expect(screen.queryByRole('button', { name: '折叠侧边栏' })).toBeNull();
+      expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
+      expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.getByRole('link', { name: '试卷库' })).toHaveAttribute('aria-current', 'page');
+      fireEvent.click(screen.getByRole('link', { name: '错题池' }));
+      await waitFor(() => {
+        expect(screen.getByRole('link', { name: '错题池' })).toHaveAttribute('aria-current', 'page');
+      });
+      expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.getByRole('button', { name: '快捷跳转' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
+      deskView.unmount();
+
+      // 3. 教师端双栏审卷与试卷校对页：单一 JSX 树进出 100% 全屏无壳专注态时绝不卸载 BatchLayout 重连 EventSource
+      const origEventSource = globalThis.EventSource;
+      const createdStreams: Array<{ url: string; closed: boolean }> = [];
+      class MockEventSource {
+        url: string;
+        closed = false;
+        onopen: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(url: string) {
+          this.url = url;
+          createdStreams.push(this);
+        }
+        addEventListener() {}
+        removeEventListener() {}
+        close() {
+          this.closed = true;
+        }
+      }
+      globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+      try {
+        const sseClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sseRouter = createAppRouter(['/batches/b1']);
+        const sseView = render(
+          <AppProviders client={sseClient}>
+            <RouterProvider router={sseRouter} />
+          </AppProviders>,
+        );
+        expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+
+        // 进入双栏审卷全屏无壳态：顶栏消失，命令面板仍可唤起，且 BatchLayout 未卸载（EventSource 仍仅 1 条未断开）
+        await act(async () => {
+          await sseRouter.navigate('/batches/b1/submissions/s1');
+        });
+        expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).toBeNull();
+        expect(screen.queryByRole('navigation', { name: '教师端主导航' })).toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        expect(await screen.findByPlaceholderText(/输入页面或命令/)).toBeInTheDocument();
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
+
+        // 返回批次详情案头态：顶栏恢复，BatchLayout 依旧未卸载重连
+        await act(async () => {
+          await sseRouter.navigate('/batches/b1');
+        });
+        expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
+        expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
+        expect(createdStreams).toHaveLength(1);
+        expect(createdStreams[0].closed).toBe(false);
+        sseView.unmount();
+      } finally {
+        globalThis.EventSource = origEventSource;
+      }
+
+      mockApi.getPaper.mockResolvedValueOnce({
+        id: 'p-focus',
+        ownerId: 'u1',
+        title: '全屏校题专注卷',
+        subject: '数学',
+        sourceFiles: [{ key: 'k', mime: 'application/pdf', name: 'exam.pdf', bytes: 100 }],
+        answerFiles: [],
+        pageCount: 1,
+        status: 'done',
+        progressText: '',
+        error: null,
+        fullLatex: '\\documentclass{article}',
+        createdAt: '2026-04-01T00:00:00Z',
+        updatedAt: '2026-04-01T00:00:00Z',
+        questions: [],
+      });
+      const paperFocusView = renderAt('/papers/p-focus');
+      expect(await screen.findByText('全屏校题专注卷')).toBeInTheDocument();
+      expect(document.querySelector('[data-slot="teacher-desk-bar"]')).toBeNull();
+      paperFocusView.unmount();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth });
     }
@@ -855,11 +986,13 @@ describe('工作台端到端交互测试', () => {
     await waitFor(() => expect(mockApi.splitResult).toHaveBeenCalledTimes(1));
     splitView.unmount();
 
-    // 3. 设置页：分组服务商预设（不硬塞过时模型）& 行内校验联动
+    // 3. 管理员端 AI 引擎：分组服务商预设（不硬塞过时模型）& 行内校验联动
     mockApi.updatePassword.mockResolvedValueOnce({ ok: true });
-    renderAt('/settings');
-    expect(await screen.findByRole('heading', { name: 'AI 引擎' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /接入 AI 引擎/ }));
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, role: 'admin', username: 'sys_admin' });
+    mockAdminApi.listEngines.mockResolvedValue([]);
+    renderAt('/admin/engines');
+    expect(await screen.findByRole('heading', { name: 'AI 引擎中心' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /接入 AI 引擎/ }));
     const providerDialog = await screen.findByRole('dialog');
     fireEvent.click(within(providerDialog).getByRole('button', { name: '接入引擎' }));
     expect(await within(providerDialog).findByText('请填写批改模型标识')).toBeInTheDocument();

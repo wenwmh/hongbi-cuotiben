@@ -3305,7 +3305,7 @@ it('PR-1 P0#6: modelFor chains past deleted auxiliary providers and auto-falls b
   expect(stuCfg?.provider).toBe('p-admin-new');
   expect(stuCfg?.admin).toBe(true);
 
-  // 3. 教师端未显式开启 fallbackShared 时不自动回退共享；开启 options.fallbackShared 时可回退
+  // 3. 新教师与管理员未写 prefs.providerId（prefs: {}）时，各用途默认自动回退全校 shared: true 共享引擎；仅显式 fallbackShared: false 时禁止回退
   await db.put('users', {
     id: 'teacher-empty',
     username: 't_empty',
@@ -3314,10 +3314,15 @@ it('PR-1 P0#6: modelFor chains past deleted auxiliary providers and auto-falls b
     prefs: {},
     createdAt: t1,
   });
-  expect(await modelFor(db, box, 'teacher-empty', null, 'grade')).toBeUndefined();
-  expect((await modelFor(db, box, 'teacher-empty', null, 'grade', { fallbackShared: true }))?.model).toBe(
-    'admin-new-model',
-  );
+  for (const purpose of ['grade', 'paper', 'helper', 'embedding', 'recheck'] as const) {
+    const teacherFallback = await modelFor(db, box, 'teacher-empty', null, purpose);
+    expect(teacherFallback?.model).toBe('admin-new-model');
+    expect(teacherFallback?.provider).toBe('p-admin-new');
+  }
+  expect((await modelFor(db, box, 'admin-1', null, 'paper'))?.model).toBe('admin-new-model');
+  expect(
+    await modelFor(db, box, 'teacher-empty', null, 'grade', { fallbackShared: false }),
+  ).toBeUndefined();
 });
 
 it('PR-1 P0/P1#7: reclaims stale grading/extracting/regrading jobs, protects paperState done, preserves regrade aiMeta & failure SSE, aborts superseded solve, and detects embedding space changes', async () => {

@@ -1,64 +1,43 @@
-import { useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { motion, useReducedMotion } from 'framer-motion';
-import {
-  ClipboardCheck,
-  FileCode2,
-  BookmarkCheck,
-  Users,
-  SlidersHorizontal,
-  ShieldCheck,
-  PanelLeftClose,
-  LogOut,
-  Search,
-  Keyboard,
-} from 'lucide-react';
+import { ChevronDown, Keyboard, LogOut, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
-import { useBrand } from '@/lib/brand';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { cn, Badge } from '@/components/ui/primitives';
+import { cn } from '@/components/ui/primitives';
 import { BrandLockup } from '@/components/BrandLockup';
-import { EASE_EDITORIAL, PageTransition } from '@/components/ui/motion';
-import { IconButton } from '@/components/ui/icon-button';
+import { PageTransition } from '@/components/ui/motion';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useToast } from './providers';
 
-const NAV_ITEMS = [
-  { to: '/batches', label: '阅卷台', icon: ClipboardCheck },
-  { to: '/papers', label: '试卷与题库', icon: FileCode2 },
-  { to: '/mistakes', label: '错题本', icon: BookmarkCheck },
-  { to: '/classes', label: '班级管理', icon: Users },
-  { to: '/settings', label: '教学偏好', icon: SlidersHorizontal },
+/** 教师端三个一级栏目：案头态只保留这三条清晰路径。 */
+const PRIMARY_NAV = [
+  { to: '/batches', label: '作业与阅卷', matches: (p: string) => p === '/batches' || p.startsWith('/batches/') },
+  {
+    to: '/papers',
+    label: '题库与错题',
+    matches: (p: string) =>
+      p === '/papers' || p.startsWith('/papers/') || p === '/mistakes' || p.startsWith('/mistakes/'),
+  },
+  { to: '/classes', label: '班级', matches: (p: string) => p === '/classes' || p.startsWith('/classes/') },
 ] as const;
 
-const NARROW_DESKTOP_BP = 1280;
+const FULLSCREEN_ROUTE_PATTERNS = [/^\/batches\/[^/]+\/submissions\/[^/]+$/, /^\/papers\/[^/]+$/];
 
 export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
-  const brand = useBrand();
-  const reducedMotion = useReducedMotion();
-  const {
-    sidebarCollapsed,
-    setSidebarCollapsed,
-    setCommandPaletteOpen,
-    setShortcutsHelpOpen,
-  } = useWorkbenchStore();
-
-  const [isNarrowViewport, setIsNarrowViewport] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth <= NARROW_DESKTOP_BP,
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => setIsNarrowViewport(window.innerWidth <= NARROW_DESKTOP_BP);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+  const { setCommandPaletteOpen, setShortcutsHelpOpen } = useWorkbenchStore();
 
   const meQuery = useQuery({
     queryKey: ['me'],
@@ -66,18 +45,6 @@ export function AppShell() {
     staleTime: 60_000,
     retry: false,
   });
-
-  // 双栏阅卷核对页或三栏试卷 LaTeX 校对页自动折叠导航栏
-  const isFullscreenWorkbench =
-    /^\/batches\/[^/]+\/submissions\/[^/]+$/.test(location.pathname) ||
-    /^\/papers\/[^/]+$/.test(location.pathname);
-  const autoCollapsed = isFullscreenWorkbench || isNarrowViewport;
-  const previousAutoCollapsed = useRef(autoCollapsed);
-  useEffect(() => {
-    previousAutoCollapsed.current = autoCollapsed;
-  }, [autoCollapsed]);
-  const animateSidebar = previousAutoCollapsed.current === autoCollapsed;
-  const effectiveCollapsed = autoCollapsed || sidebarCollapsed;
 
   const clearSessionUi = () => {
     clearUndoTokens();
@@ -103,205 +70,175 @@ export function AppShell() {
   });
 
   const user = meQuery.data;
-  const expandSidebarButtonRef = useRef<HTMLButtonElement>(null);
-  const collapseSidebarButtonRef = useRef<HTMLButtonElement>(null);
-  const collapseSidebar = () => {
-    setSidebarCollapsed(true);
-    window.setTimeout(() => expandSidebarButtonRef.current?.focus(), 0);
-  };
-  const expandSidebar = () => {
-    setSidebarCollapsed(false);
-    window.setTimeout(() => collapseSidebarButtonRef.current?.focus(), 0);
-  };
+  const isAdmin = user?.role === 'admin';
+
+  /** 批次详情 ↔ 审卷切换时保持同一 key，避免 BatchLayout 重连 SSE。 */
+  const transitionKey =
+    location.pathname.match(/^\/batches\/[^/]+/)?.[0] ?? location.pathname;
+
+  const isFullscreenWorkbench = FULLSCREEN_ROUTE_PATTERNS.some((re) => re.test(location.pathname));
+
+  const showLibrarySwitch =
+    location.pathname === '/papers' ||
+    location.pathname.startsWith('/papers/') ||
+    location.pathname === '/mistakes' ||
+    location.pathname.startsWith('/mistakes/');
 
   return (
-    <div className="print-flow flex h-dvh w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      <aside
-        className={cn(
-          'no-print flex h-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-sidebar)]',
-          animateSidebar && 'transition-[width] duration-200 ease-[var(--ease-editorial)]',
-          effectiveCollapsed ? 'w-14' : 'w-[228px]',
-        )}
-      >
-        <div
-          className={cn(
-            'flex h-14 items-center border-b border-[var(--border-default)]',
-            effectiveCollapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
-          )}
+    <div className="print-flow flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {!isFullscreenWorkbench && (
+        <header
+          data-slot="teacher-desk-bar"
+          className="no-print relative z-30 flex h-[52px] shrink-0 items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 sm:gap-4 sm:px-5"
         >
-          {effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport ? (
-            <IconButton
-              ref={expandSidebarButtonRef}
-              aria-label="展开侧边栏"
-              tooltip="展开侧边栏"
-              size="md"
-              onClick={expandSidebar}
-              className="h-8 w-8 rounded-lg bg-[var(--brand)] font-display text-sm font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
-            >
-              {brand.mark}
-            </IconButton>
-          ) : (
-            <BrandLockup
-              roleLabel="教师端"
-              size="sm"
-              collapsed={effectiveCollapsed}
-              className="min-w-0 flex-1"
-            />
-          )}
-          {!effectiveCollapsed && !isFullscreenWorkbench && !isNarrowViewport && (
-            <IconButton
-              ref={collapseSidebarButtonRef}
-              aria-label="折叠侧边栏"
-              tooltip="折叠侧边栏"
-              onClick={collapseSidebar}
-            >
-              <PanelLeftClose className="h-4 w-4" />
-            </IconButton>
-          )}
-        </div>
+          <div className="flex min-w-0 shrink-0 items-center">
+            <BrandLockup size="sm" compactBelow="md" />
+          </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3" aria-label="主导航">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                title={effectiveCollapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  cn(
-                    'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[14px] font-medium transition-colors duration-150',
-                    isActive
-                      ? 'bg-[var(--bg-surface)] text-[var(--brand-ink)] shadow-2xs ring-1 ring-[var(--border-default)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-slate-900/[0.04] hover:text-[var(--ink-primary)]',
-                    effectiveCollapsed && 'justify-center px-0',
-                  )
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    {isActive && (
-                      <motion.span
-                        layoutId={reducedMotion ? undefined : 'nav-active-rail'}
-                        transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
-                        className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r bg-[var(--brand)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <Icon
-                      className={cn(
-                        'h-[18px] w-[18px] shrink-0',
-                        isActive ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)]',
-                      )}
+          <nav
+            aria-label="教师端主导航"
+            className="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1"
+          >
+            {PRIMARY_NAV.map((item) => {
+              const active = item.matches(location.pathname);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'relative inline-flex h-[52px] shrink-0 items-center px-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]/55 sm:px-3.5 sm:text-[13px]',
+                    active
+                      ? 'text-[var(--brand-ink)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  <span className="whitespace-nowrap">{item.label}</span>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-1.5 bottom-0 h-[2px] bg-[var(--brand)] sm:inset-x-3.5"
                     />
-                    {!effectiveCollapsed && <span className="truncate">{item.label}</span>}
-                  </>
-                )}
-              </NavLink>
-            );
-          })}
-        </nav>
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
 
-        <div className="space-y-1.5 border-t border-[var(--border-default)] p-2.5">
-          {user?.role === 'admin' && (
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             <button
               type="button"
-              onClick={() => navigate('/admin/overview')}
-              title="返回管理后台"
-              aria-label="返回管理后台"
-              className={cn(
-                'flex min-h-8 w-full items-center gap-2 rounded-md border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand)]/12 cursor-pointer',
-                effectiveCollapsed && 'justify-center px-0',
-              )}
+              onClick={() => setCommandPaletteOpen(true)}
+              title="快捷跳转 (Ctrl/⌘ + K)"
+              aria-label="快捷跳转"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-              {!effectiveCollapsed && <span className="truncate">返回管理后台</span>}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setCommandPaletteOpen(true)}
-            title="全局命令面板 (Ctrl/⌘ + K)"
-            className={cn(
-              'flex min-h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] cursor-pointer',
-              effectiveCollapsed && 'justify-center px-0',
-            )}
-          >
-            <span className="flex items-center gap-1.5">
               <Search className="h-3.5 w-3.5 shrink-0" />
-              {!effectiveCollapsed && <span>快捷跳转</span>}
-            </span>
-            {!effectiveCollapsed && (
-              <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1 font-mono-data text-[10px] text-[var(--ink-muted)]">
+              <span className="hidden lg:inline">快捷跳转</span>
+              <kbd className="hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1 font-mono-data text-[10px] text-[var(--ink-muted)] lg:inline">
                 ⌘K
               </kbd>
-            )}
-          </button>
+            </button>
 
-          {effectiveCollapsed && (
-            <div className="flex justify-center">
-              <IconButton
-                aria-label="快捷键速查"
-                tooltip="快捷键速查 (?)"
-                onClick={() => setShortcutsHelpOpen(true)}
+            <button
+              type="button"
+              onClick={() => setShortcutsHelpOpen(true)}
+              title="快捷键速查 (?)"
+              aria-label="快捷键速查"
+              className="hidden h-8 w-8 items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)] cursor-pointer sm:inline-flex"
+            >
+              <Keyboard className="h-4 w-4" />
+            </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin/overview')}
+                aria-label="管理后台"
+                title="返回管理后台"
+                className="inline-flex h-8 items-center gap-1.5 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand)]/10 cursor-pointer"
               >
-                <Keyboard className="h-3.5 w-3.5" />
-              </IconButton>
-            </div>
-          )}
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+                <span className="hidden sm:inline">管理后台</span>
+              </button>
+            )}
 
-          {!effectiveCollapsed && user && (
-            <div className="flex items-center justify-between gap-1.5 px-1 pt-1">
-              <div className="min-w-0">
-                <p className="truncate text-xs font-medium text-[var(--ink-primary)]">{user.username}</p>
-                {user.role === 'admin' ? (
-                  <p className="truncate text-[11px] font-medium text-[var(--brand-ink)]">
-                    管理员（教学视角）
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-[var(--ink-muted)]">教师工作台</p>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="快捷键速查"
-                  onClick={() => setShortcutsHelpOpen(true)}
-                  title="快捷键速查 (?)"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)] cursor-pointer"
-                >
-                  <Keyboard className="h-3.5 w-3.5" />
-                </button>
-                <Badge tone="brand">
-                  {user.role === 'admin' ? '管理员' : '教师'}
-                </Badge>
-              </div>
-            </div>
-          )}
-          <button
-            type="button"
-            disabled={logoutMutation.isPending}
-            onClick={() => logoutMutation.mutate()}
-            title="退出登录"
+            {user && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`账号菜单 ${user.username}`}
+                    className="inline-flex h-8 max-w-[6.75rem] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] cursor-pointer sm:max-w-[9.5rem] sm:gap-1.5"
+                  >
+                    <span className="truncate">{user.username}</span>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[188px]">
+                  <DropdownMenuLabel>
+                    {isAdmin ? '管理员（教学视角）' : '教师工作台'}
+                  </DropdownMenuLabel>
+                  <DropdownMenuItem onSelect={() => navigate('/settings')}>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    教学偏好
+                  </DropdownMenuItem>
+                  {isAdmin && (
+                    <DropdownMenuItem onSelect={() => navigate('/admin/overview')}>
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      返回管理后台
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    destructive
+                    disabled={logoutMutation.isPending}
+                    onSelect={() => logoutMutation.mutate()}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    {logoutMutation.isPending ? '退出中…' : '退出登录'}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        </header>
+      )}
+
+      {!isFullscreenWorkbench && showLibrarySwitch && (
+        <nav
+          aria-label="题库与错题子导航"
+          className="no-print flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 sm:px-5"
+        >
+          <Link
+            to="/papers"
+            aria-current={location.pathname.startsWith('/papers') ? 'page' : undefined}
             className={cn(
-              'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)] disabled:opacity-50 cursor-pointer',
-              effectiveCollapsed && 'justify-center px-0',
+              'inline-flex min-h-7 items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors',
+              location.pathname.startsWith('/papers')
+                ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--brand-ink)] shadow-2xs'
+                : 'border-transparent text-[var(--ink-muted)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--ink-primary)]',
             )}
           >
-            <LogOut className="h-4 w-4 shrink-0" />
-            {!effectiveCollapsed && <span>{logoutMutation.isPending ? '退出中…' : '退出登录'}</span>}
-          </button>
-        </div>
-      </aside>
+            试卷库
+          </Link>
+          <Link
+            to="/mistakes"
+            aria-current={location.pathname.startsWith('/mistakes') ? 'page' : undefined}
+            className={cn(
+              'inline-flex min-h-7 items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors',
+              location.pathname.startsWith('/mistakes')
+                ? 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--brand-ink)] shadow-2xs'
+                : 'border-transparent text-[var(--ink-muted)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--ink-primary)]',
+            )}
+          >
+            错题池
+          </Link>
+        </nav>
+      )}
 
-      <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 保持同批内 Outlet 稳定挂载（按批次元路径定 key），避免详情↔批改台切换时销毁 BatchLayout 重连 SSE */}
-        <PageTransition
-          key={
-            location.pathname.match(/^\/batches\/[^/]+/)?.[0] ?? location.pathname
-          }
-        >
+      <main className="print-flow flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <PageTransition key={transitionKey}>
           <Outlet />
         </PageTransition>
       </main>

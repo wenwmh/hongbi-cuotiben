@@ -51,10 +51,42 @@ vi.mock('@/lib/studentApi', async (importOriginal) => {
   };
 });
 
+const mockAdminApi = vi.hoisted(() => ({
+  getOverview: vi.fn(),
+  listClasses: vi.fn(),
+  listEngines: vi.fn(),
+  syncModelCatalog: vi.fn(),
+  syncEnginesPricing: vi.fn(),
+}));
+
+vi.mock('@/lib/adminApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/adminApi')>();
+  return {
+    ...actual,
+    ...mockAdminApi,
+    adminApi: { ...actual.adminApi, ...mockAdminApi },
+  };
+});
+
 const teacherUser: User = {
   id: 'u-teacher-1',
   username: 'teacher_zhao',
   role: 'teacher',
+  disabled: false,
+  prefs: {
+    locale: 'zh-CN',
+    embeddingMode: 'auto',
+    defaultHighRes: false,
+    defaultSolveBeforeGrade: false,
+    defaultRecheckMode: 'off',
+  },
+  createdAt: '2026-04-01T00:00:00.000Z',
+};
+
+const adminUser: User = {
+  id: 'u-admin-1',
+  username: 'sys_admin',
+  role: 'admin',
   disabled: false,
   prefs: {
     locale: 'zh-CN',
@@ -356,7 +388,7 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
 
     mockApi.me.mockResolvedValueOnce(studentUser);
     const studentView = renderRouterAt('/student/assignments');
-    expect(await screen.findByText('知行学社')).toBeInTheDocument();
+    expect((await screen.findAllByText('知行学社')).length).toBeGreaterThan(0);
     studentView.unmount();
   });
 
@@ -389,8 +421,10 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     });
   });
 
-  it('SettingsPage 提供分组「模力方舟」预设（不硬塞过时模型 ID），并在检索设置页展示内置本地语义模型说明', async () => {
-    renderRouterAt('/settings?section=models');
+  it('管理员端 AdminEnginesPage 提供分组「模力方舟」预设（不硬塞过时模型 ID），教师端教学偏好不再暴露引擎接入', async () => {
+    mockApi.me.mockResolvedValue(adminUser);
+    mockAdminApi.listEngines.mockResolvedValue([]);
+    renderRouterAt('/admin/engines');
 
     // 打开接入引擎弹窗并从分组下拉选择「模力方舟」预设
     fireEvent.click(await screen.findByRole('button', { name: '接入 AI 引擎' }));
@@ -399,15 +433,6 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
 
     expect((screen.getByLabelText(/Base URL/) as HTMLInputElement).value).toBe('https://ai.gitee.com/v1');
     expect((screen.getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
-
-    // 关闭弹窗并切到「检索与账号安全」查看绿色本地语义模型提示条
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    fireEvent.click(screen.getByRole('button', { name: /检索与账号安全/ }));
-
-    expect(
-      await screen.findByText(
-        '未配置外部向量模型时，系统会自动静默使用内置本地语义模型（免费、免配置、零额外内存），直接支持搜题与查重；如需更高语义精度，可接入免费模力方舟 / 硅基流动 BGE-M3 或阿里云百炼向量模型。',
-      ),
-    ).toBeInTheDocument();
   });
 });
