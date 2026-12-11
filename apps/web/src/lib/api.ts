@@ -757,8 +757,10 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  mistakeFigureUrl: (mistakeId: string) =>
-    `/api/mistakes/${encodeURIComponent(mistakeId)}/figure`,
+  mistakeFigureUrl: (mistakeId: string, cacheBust?: string | null) =>
+    `/api/mistakes/${encodeURIComponent(mistakeId)}/figure${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
+    }`,
   downloadPaperExport: (paperId: string, format: 'tex' | 'md' | 'json', title?: string) =>
     downloadEndpoint(
       `/papers/${encodeURIComponent(paperId)}/export?format=${format}`,

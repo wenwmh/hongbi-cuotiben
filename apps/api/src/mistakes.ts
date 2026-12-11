@@ -917,13 +917,13 @@ export function mistakeRoutes(ctx: Context) {
         let figureImageUrl: string | null = null;
         let figureMode: ClassStudentMistakeItem['figureMode'] = 'auto';
         if (tm?.figureImageKey) {
-          figureImageUrl = `/api/mistakes/${encodeURIComponent(tm.id)}/figure`;
+          figureImageUrl = `/api/mistakes/${encodeURIComponent(tm.id)}/figure?v=${encodeURIComponent(tm.figureImageKey)}`;
           figureMode = tm.figureMode;
         } else if (pq?.figureImageKey) {
-          figureImageUrl = `/api/papers/${encodeURIComponent(pq.paperId)}/questions/${encodeURIComponent(pq.id)}/figure`;
+          figureImageUrl = `/api/papers/${encodeURIComponent(pq.paperId)}/questions/${encodeURIComponent(pq.id)}/figure?v=${encodeURIComponent(pq.figureImageKey)}`;
           figureMode = pq.figureMode;
         } else if (sm?.figureImageKey) {
-          figureImageUrl = `/api/classes/${encodeURIComponent(cls.id)}/students/${encodeURIComponent(studentUser.id)}/mistakes/${encodeURIComponent(qr.id)}/figure`;
+          figureImageUrl = `/api/classes/${encodeURIComponent(cls.id)}/students/${encodeURIComponent(studentUser.id)}/mistakes/${encodeURIComponent(qr.id)}/figure?v=${encodeURIComponent(sm.figureImageKey)}`;
           figureMode = sm.figureMode;
         } else if (tm?.figureSvg) {
           figureMode = tm.figureMode;

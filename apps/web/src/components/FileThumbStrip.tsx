@@ -134,6 +134,27 @@ export function FileThumbStrip({
       }
       return pruned ? next : prev;
     });
+    setScannedOriginals((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Map<File, File>();
+      for (const [f, orig] of prev) {
+        if (active.has(f)) next.set(f, orig);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
+    setHints((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Map<File, PageHint>();
+      for (const [f, h] of prev) {
+        if (active.has(f)) next.set(f, h);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
+    setScanModalTarget((prev) => (prev && !active.has(prev) ? null : prev));
     if (changed || urlSnapshot.size !== cache.size) {
       setUrlSnapshot(new Map(cache));
     }
@@ -246,11 +267,15 @@ export function FileThumbStrip({
         if (silentRunIdRef.current !== runId || fileSetSigRef.current !== capturedSig) return;
         completedAutoAiSigRef.current = capturedSig;
 
+        const live = filesRef.current;
+        const liveByKey = new Map(live.map((f) => [fileKey(f), f]));
+
         const nextHints = new Map<File, PageHint>();
         for (const p of res.pages) {
           const entry = sortable[p.index];
           if (entry) {
-            nextHints.set(entry.file, {
+            const liveFile = liveByKey.get(fileKey(entry.file)) ?? entry.file;
+            nextHints.set(liveFile, {
               pageLabel: p.pageLabel,
               questionRange: p.questionRange,
               rotationDeg: p.rotationDeg,
@@ -261,10 +286,12 @@ export function FileThumbStrip({
         if (nextHints.size > 0) setHints(nextHints);
 
         const sortedFiles = res.order
-          .map((localIdx) => sortable[localIdx]?.file)
+          .map((localIdx) => {
+            const f = sortable[localIdx]?.file;
+            return f ? (liveByKey.get(fileKey(f)) ?? f) : undefined;
+          })
           .filter((f): f is File => Boolean(f));
         const sortedSet = new Set(sortedFiles);
-        const live = filesRef.current;
         const nextOrdered = [...sortedFiles, ...live.filter((f) => !sortedSet.has(f))];
         const changedByAi =
           nextOrdered.length === live.length && nextOrdered.some((f, i) => f !== live[i]);
@@ -327,11 +354,14 @@ export function FileThumbStrip({
           data: item.payload.data,
         })),
       );
+      const liveNow = filesRef.current;
+      const liveByKey = new Map(liveNow.map((f) => [fileKey(f), f]));
       const nextHints = new Map<File, PageHint>();
       for (const p of res.pages) {
         const entry = batch[p.index];
         if (entry) {
-          nextHints.set(entry.file, {
+          const liveFile = liveByKey.get(fileKey(entry.file)) ?? entry.file;
+          nextHints.set(liveFile, {
             pageLabel: p.pageLabel,
             questionRange: p.questionRange,
             rotationDeg: p.rotationDeg,
@@ -341,11 +371,14 @@ export function FileThumbStrip({
       }
       setHints(nextHints);
       const sortedFiles = res.order
-        .map((localIdx) => batch[localIdx]?.file)
+        .map((localIdx) => {
+          const f = batch[localIdx]?.file;
+          return f ? (liveByKey.get(fileKey(f)) ?? f) : undefined;
+        })
         .filter((f): f is File => Boolean(f));
       const sortedSet = new Set(sortedFiles);
-      const snapshotOrdered = [...sortedFiles, ...snapshotFiles.filter((f) => !sortedSet.has(f))];
-      undoOrderRef.current = [...filesRef.current];
+      const snapshotOrdered = [...sortedFiles, ...liveNow.filter((f) => !sortedSet.has(f))];
+      undoOrderRef.current = [...liveNow];
       setCanUndo(true);
       setSortNote(res.note ? `已自动理顺页序 · ${res.note}` : '已自动理顺页序');
       commitOrderedFiles(snapshotOrdered);
@@ -392,6 +425,24 @@ export function FileThumbStrip({
       const existingKey = keyMapRef.current.get(oldFile);
       if (existingKey) keyMapRef.current.set(nextFile, existingKey);
     }
+    // 同步映射撤销排序快照与页序提示，确保「先排页 -> 再扫描 -> 撤销排序」保留已扫描件并恢复原顺序
+    if (undoOrderRef.current) {
+      undoOrderRef.current = undoOrderRef.current.map((f) => replacements.get(f) ?? f);
+    }
+    setHints((prev) => {
+      if (prev.size === 0) return prev;
+      let moved = false;
+      const next = new Map(prev);
+      for (const [oldFile, nextFile] of replacements) {
+        const existing = next.get(oldFile);
+        if (existing) {
+          next.delete(oldFile);
+          next.set(nextFile, existing);
+          moved = true;
+        }
+      }
+      return moved ? next : prev;
+    });
     const live = filesRef.current;
     if (onReplaceFiles) {
       onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
@@ -413,6 +464,18 @@ export function FileThumbStrip({
     });
     commitFileReplacement(new Map([[sourceFile, scannedFile]]));
     push('已应用扫描白底效果', 'success');
+  };
+
+  const handleRestoreSingleOriginal = (scannedFile: File) => {
+    const orig = scannedOriginals.get(scannedFile);
+    if (!orig) return;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      next.delete(scannedFile);
+      return next;
+    });
+    commitFileReplacement(new Map([[scannedFile, orig]]));
+    push('已还原该页原始照片', 'info');
   };
 
   const handleBatchShadowClean = async () => {
@@ -597,7 +660,7 @@ export function FileThumbStrip({
         </div>
       )}
 
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2.5">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(108px,1fr))] max-sm:grid-cols-2 gap-2.5">
         <AnimatePresence initial={false}>
           {files.map((file, idx) => {
             const url = failedPreviewFiles.has(file) ? null : (urlSnapshot.get(file) ?? null);
@@ -662,7 +725,7 @@ export function FileThumbStrip({
                       </span>
                     )}
                   </div>
-                  <div className="absolute right-1 top-1 flex items-center gap-1 transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100">
+                  <div className="absolute right-1.5 top-1.5 flex items-center gap-1 max-sm:flex-col transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100">
                     {scannable && (
                       <IconButton
                         aria-label={`扫描裁边第 ${idx + 1} 页`}
@@ -670,9 +733,9 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning}
                         onClick={() => setScanModalTarget(file)}
-                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/75 hover:bg-[var(--brand)]"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
-                        <ScanLine className="h-3 w-3" />
+                        <ScanLine className="h-3.5 w-3.5" />
                       </IconButton>
                     )}
                     {onDetachPage && files.length > 1 && (
@@ -680,10 +743,11 @@ export function FileThumbStrip({
                         aria-label={`将第 ${idx + 1} 页拆出为独立答卷`}
                         tooltip="拆出为单独答卷"
                         tone="dark"
+                        disabled={batchScanning}
                         onClick={() => onDetachPage(idx)}
-                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/70 hover:bg-[var(--verdict-info)]"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--verdict-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
-                        <Scissors className="h-3 w-3" />
+                        <Scissors className="h-3.5 w-3.5" />
                       </IconButton>
                     )}
                     {onRemove && files.length > 1 && (
@@ -691,10 +755,11 @@ export function FileThumbStrip({
                         aria-label={`移除第 ${idx + 1} 页`}
                         tooltip="移除此页"
                         tone="dark"
+                        disabled={batchScanning}
                         onClick={() => onRemove(idx)}
-                        className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full bg-black/70 hover:bg-[var(--verdict-wrong)]"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
-                        <X className="h-3 w-3" />
+                        <X className="h-3.5 w-3.5" />
                       </IconButton>
                     )}
                   </div>
@@ -717,9 +782,9 @@ export function FileThumbStrip({
                   <IconButton
                     aria-label="往前移一页"
                     tooltip="前移一页"
-                    disabled={idx === 0 || sortingAi}
+                    disabled={idx === 0 || sortingAi || batchScanning}
                     onClick={() => handleMove(idx, -1)}
-                    className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px]"
+                    className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </IconButton>
@@ -732,9 +797,9 @@ export function FileThumbStrip({
                   <IconButton
                     aria-label="往后移一页"
                     tooltip="后移一页"
-                    disabled={idx === files.length - 1 || sortingAi}
+                    disabled={idx === files.length - 1 || sortingAi || batchScanning}
                     onClick={() => handleMove(idx, 1)}
-                    className="h-6 w-6 max-sm:min-h-[40px] max-sm:min-w-[40px]"
+                    className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </IconButton>
@@ -751,7 +816,15 @@ export function FileThumbStrip({
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setScanModalTarget(null);
           }}
-          file={scanModalTarget}
+          file={scanModalTarget ? (scannedOriginals.get(scanModalTarget) ?? scanModalTarget) : null}
+          onRestoreOriginal={
+            scanModalTarget && scannedOriginals.has(scanModalTarget)
+              ? () => {
+                  handleRestoreSingleOriginal(scanModalTarget);
+                  setScanModalTarget(null);
+                }
+              : undefined
+          }
           onApply={(scannedFile) => {
             if (scanModalTarget) {
               applySingleScannedFile(scanModalTarget, scannedFile);

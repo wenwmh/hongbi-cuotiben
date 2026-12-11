@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Crop, RotateCcw } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Crop, RotateCcw, SquareDashed } from 'lucide-react';
 import type { FigureBbox, PaperQuestion } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { Switch } from '@/components/ui/controls';
@@ -9,12 +9,20 @@ import { cn } from '@/components/ui/utils';
 const SOLID_FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]';
 
+const DUAL_CONTRAST_FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
+
 const MIN_BOX_SPAN = 14;
+const DRAW_THRESHOLD_PX = 4;
+const DEFAULT_KEYBOARD_BBOX: FigureBbox = [200, 200, 800, 800];
+
+type ResizeHandle = 'nw' | 'ne' | 'se' | 'sw' | 'n' | 'e' | 's' | 'w';
 
 type DragKind =
+  | { type: 'draw_pending'; startClientX: number; startClientY: number; startX: number; startY: number }
   | { type: 'draw'; startX: number; startY: number }
   | { type: 'move'; startX: number; startY: number; orig: FigureBbox }
-  | { type: 'handle'; handle: 'nw' | 'ne' | 'se' | 'sw' | 'n' | 'e' | 's' | 'w'; orig: FigureBbox };
+  | { type: 'handle'; handle: ResizeHandle; orig: FigureBbox };
 
 export interface FigureRecropModalProps {
   open: boolean;
@@ -47,7 +55,7 @@ function isValidBox(box: FigureBbox | null): box is FigureBbox {
 /**
  * 校对页 1 秒原卷拖框重裁配图弹窗：
  * - 清晰展示高清原卷大图并支持页码切换；
- * - 支持鼠标与触屏按下直接拖拽框选 0..1000 归一化选区，以及四角/四边微调与整框平移，带选区外暗罩；
+ * - 支持鼠标、触屏（4px 防误触阈值 + 单指针锁定 + 显式 44×44px 触控手柄）及全键盘（「默认选框」+ 方向键微调 8 手柄与选框平移）；
  * - 底部提供「自动去阴影白底增强」开关（默认开启）与「保存为本题配图」主按钮。
  */
 export function FigureRecropModal({
@@ -73,6 +81,7 @@ export function FigureRecropModal({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragKind | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -83,6 +92,7 @@ export function FigureRecropModal({
     setImgFailed(false);
     setDragging(false);
     dragRef.current = null;
+    activePointerIdRef.current = null;
   }, [open, initialPage, pageCount, questionId]);
 
   const toStageCoords = (clientX: number, clientY: number): [number, number] | null => {
@@ -102,6 +112,15 @@ export function FigureRecropModal({
     const pt = toStageCoords(clientX, clientY);
     if (!pt) return;
     const [px, py] = pt;
+
+    if (drag.type === 'draw_pending') {
+      const dist = Math.hypot(clientX - drag.startClientX, clientY - drag.startClientY);
+      if (dist < DRAW_THRESHOLD_PX) return;
+      dragRef.current = { type: 'draw', startX: drag.startX, startY: drag.startY };
+      setDragging(true);
+      setBbox(normalizeBox(drag.startX, drag.startY, px, py));
+      return;
+    }
 
     if (drag.type === 'draw') {
       setBbox(normalizeBox(drag.startX, drag.startY, px, py));
@@ -135,42 +154,104 @@ export function FigureRecropModal({
 
   const endDrag = () => {
     dragRef.current = null;
+    activePointerIdRef.current = null;
     setDragging(false);
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (saving || imgFailed) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerIdRef.current !== null) return;
     const pt = toStageCoords(e.clientX, e.clientY);
     if (!pt) return;
+    const pid = e.pointerId ?? 0;
     e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    dragRef.current = { type: 'draw', startX: pt[0], startY: pt[1] };
-    setDragging(true);
+    activePointerIdRef.current = pid;
+    e.currentTarget.setPointerCapture?.(pid);
+    // 超过 4px 拖动阈值才覆盖旧选框，防止框外误点丢失已拉好的框
+    dragRef.current = {
+      type: 'draw_pending',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startX: pt[0],
+      startY: pt[1],
+    };
     setErrorMsg(undefined);
-    setBbox([pt[0], pt[1], pt[0], pt[1]]);
   };
 
   const handleMovePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (saving || !isValidBox(bbox)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerIdRef.current !== null) return;
     const pt = toStageCoords(e.clientX, e.clientY);
     if (!pt) return;
+    const pid = e.pointerId ?? 0;
     e.stopPropagation();
     e.preventDefault();
-    stageRef.current?.setPointerCapture?.(e.pointerId);
+    activePointerIdRef.current = pid;
+    stageRef.current?.setPointerCapture?.(pid);
     dragRef.current = { type: 'move', startX: pt[0], startY: pt[1], orig: [...bbox] as FigureBbox };
     setDragging(true);
   };
 
   const startHandleDrag = (
-    handle: 'nw' | 'ne' | 'se' | 'sw' | 'n' | 'e' | 's' | 'w',
+    handle: ResizeHandle,
     e: React.PointerEvent<HTMLButtonElement>,
   ) => {
     if (saving || !isValidBox(bbox)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerIdRef.current !== null) return;
+    const pid = e.pointerId ?? 0;
     e.stopPropagation();
     e.preventDefault();
-    stageRef.current?.setPointerCapture?.(e.pointerId);
+    activePointerIdRef.current = pid;
+    stageRef.current?.setPointerCapture?.(pid);
     dragRef.current = { type: 'handle', handle, orig: [...bbox] as FigureBbox };
     setDragging(true);
+  };
+
+  const handleHandleKeyDown = (handle: ResizeHandle, e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (saving) return;
+    const step = e.shiftKey ? 30 : 10;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === 'ArrowLeft') dx = -step;
+    else if (e.key === 'ArrowRight') dx = step;
+    else if (e.key === 'ArrowUp') dy = -step;
+    else if (e.key === 'ArrowDown') dy = step;
+    else return;
+    e.preventDefault();
+    setBbox((prev) => {
+      if (!isValidBox(prev)) return prev;
+      let [x1, y1, x2, y2] = prev;
+      if (handle.includes('w') && dx !== 0) x1 = Math.min(x2 - MIN_BOX_SPAN, Math.max(0, x1 + dx));
+      if (handle.includes('e') && dx !== 0) x2 = Math.max(x1 + MIN_BOX_SPAN, Math.min(1000, x2 + dx));
+      if (handle.includes('n') && dy !== 0) y1 = Math.min(y2 - MIN_BOX_SPAN, Math.max(0, y1 + dy));
+      if (handle.includes('s') && dy !== 0) y2 = Math.max(y1 + MIN_BOX_SPAN, Math.min(1000, y2 + dy));
+      return [clamp1000(x1), clamp1000(y1), clamp1000(x2), clamp1000(y2)];
+    });
+  };
+
+  const handleBoxKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (saving) return;
+    const step = e.shiftKey ? 30 : 10;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === 'ArrowLeft') dx = -step;
+    else if (e.key === 'ArrowRight') dx = step;
+    else if (e.key === 'ArrowUp') dy = -step;
+    else if (e.key === 'ArrowDown') dy = step;
+    else return;
+    e.preventDefault();
+    setBbox((prev) => {
+      if (!isValidBox(prev)) return prev;
+      const [ox1, oy1, ox2, oy2] = prev;
+      const w = ox2 - ox1;
+      const h = oy2 - oy1;
+      const nx1 = clamp1000(Math.max(0, Math.min(1000 - w, ox1 + dx)));
+      const ny1 = clamp1000(Math.max(0, Math.min(1000 - h, oy1 + dy)));
+      return [nx1, ny1, clamp1000(nx1 + w), clamp1000(ny1 + h)];
+    });
   };
 
   const handleSave = async () => {
@@ -207,42 +288,42 @@ export function FigureRecropModal({
         onOpenChange(nextOpen);
       }}
       title={`从原卷框选配图 · 第 ${questionNo} 题`}
-      description="在原卷页面直接按下拖拽拉出矩形选框，拖动四角或四边即可精准微调，确保完整包含几何字母标注。"
+      description="在原卷页面直接按下拖拽拉出矩形选框，或点「默认选框」配合方向键精准微调，所见即所得裁剪。"
       widthClass="max-w-4xl"
       footer={
         <DialogActionBar error={errorMsg}>
-          <div className="mr-auto flex items-center gap-2.5">
+          <label
+            htmlFor="figure-recrop-clean-bg"
+            className="mr-auto inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs font-medium text-[var(--ink-primary)]"
+          >
             <Switch
               id="figure-recrop-clean-bg"
               checked={cleanBackground}
               onCheckedChange={setCleanBackground}
               disabled={saving}
             />
-            <label
-              htmlFor="figure-recrop-clean-bg"
-              className="cursor-pointer text-xs font-medium text-[var(--ink-primary)]"
+            <span>自动去阴影白底增强</span>
+          </label>
+          <div className="flex items-center justify-end gap-2 max-sm:w-full">
+            <Button
+              variant="secondary"
+              disabled={saving}
+              onClick={() => onOpenChange(false)}
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             >
-              自动去阴影白底增强
-            </label>
+              取消
+            </Button>
+            <Button
+              variant="brand"
+              loading={saving}
+              disabled={!validSelection}
+              onClick={() => void handleSave()}
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+            >
+              <Check className="h-3.5 w-3.5" />
+              保存为本题配图
+            </Button>
           </div>
-          <Button
-            variant="secondary"
-            disabled={saving}
-            onClick={() => onOpenChange(false)}
-            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-          >
-            取消
-          </Button>
-          <Button
-            variant="brand"
-            loading={saving}
-            disabled={!validSelection}
-            onClick={() => void handleSave()}
-            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-          >
-            <Check className="h-3.5 w-3.5" />
-            保存为本题配图
-          </Button>
         </DialogActionBar>
       }
     >
@@ -283,12 +364,12 @@ export function FigureRecropModal({
             </Button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-secondary)]">
             {validSelection ? (
               <>
-                <span className="inline-flex items-center gap-1 text-[var(--brand)] font-medium">
+                <span className="inline-flex items-center gap-1 font-medium text-[var(--brand)]">
                   <Crop className="h-3.5 w-3.5" />
-                  已框选配图区域（可拖边角微调）
+                  已框选配图区域（支持拖拽或方向键微调）
                 </span>
                 <Button
                   size="sm"
@@ -302,13 +383,28 @@ export function FigureRecropModal({
                 </Button>
               </>
             ) : (
-              <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选配图</span>
+              <>
+                <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选配图</span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={saving || imgFailed}
+                  onClick={() => {
+                    setErrorMsg(undefined);
+                    setBbox([...DEFAULT_KEYBOARD_BBOX]);
+                  }}
+                  className={cn('h-7 max-sm:min-h-[40px] px-2.5 text-xs', SOLID_FOCUS_RING)}
+                >
+                  <SquareDashed className="h-3.5 w-3.5" />
+                  默认选框
+                </Button>
+              </>
             )}
           </div>
         </div>
 
-        {/* 原卷大图 + 拖框选区覆盖层 */}
-        <div className="flex min-h-[300px] items-center justify-center overflow-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-3 sm:p-4">
+        {/* 原卷大图 + 拖框选区覆盖层（p-6 防止边界 44px 手柄被外框裁切） */}
+        <div className="flex min-h-[300px] items-center justify-center overflow-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-6">
           {imgFailed ? (
             <div className="flex flex-col items-center gap-2 py-12 text-center text-xs text-white/80">
               <p>原卷第 {activePage} 页加载失败</p>
@@ -327,17 +423,22 @@ export function FigureRecropModal({
               data-slot="figure-recrop-stage"
               onPointerDown={handleStagePointerDown}
               onPointerMove={(e) => {
-                if (!dragRef.current) return;
+                const pid = e.pointerId ?? 0;
+                if (!dragRef.current || activePointerIdRef.current !== pid) return;
                 e.preventDefault();
                 applyDragPointer(e.clientX, e.clientY);
               }}
               onPointerUp={(e) => {
-                if (!dragRef.current) return;
+                const pid = e.pointerId ?? 0;
+                if (!dragRef.current || activePointerIdRef.current !== pid) return;
                 applyDragPointer(e.clientX, e.clientY);
-                e.currentTarget.releasePointerCapture?.(e.pointerId);
+                e.currentTarget.releasePointerCapture?.(pid);
                 endDrag();
               }}
-              onPointerCancel={endDrag}
+              onPointerCancel={(e) => {
+                const pid = e.pointerId ?? 0;
+                if (activePointerIdRef.current === pid) endDrag();
+              }}
               className="relative inline-block max-w-full cursor-crosshair select-none touch-none"
             >
               <img
@@ -345,7 +446,7 @@ export function FigureRecropModal({
                 alt={`试卷第 ${activePage} 页原卷`}
                 draggable={false}
                 onError={() => setImgFailed(true)}
-                className="block max-h-[58dvh] w-auto max-w-full object-contain"
+                className="block max-h-[54dvh] w-auto max-w-full object-contain"
               />
 
               {validSelection && (
@@ -419,21 +520,24 @@ export function FigureRecropModal({
                     )}
                   </svg>
 
-                  {/* 内部平移热区 */}
+                  {/* 内部平移热区（支持键盘聚焦 + 方向键整框平移） */}
                   <div
-                    role="presentation"
+                    role="region"
+                    tabIndex={0}
+                    aria-label="选区位置微调，按方向键平移"
                     data-slot="figure-recrop-box"
                     onPointerDown={handleMovePointerDown}
+                    onKeyDown={handleBoxKeyDown}
                     style={{
                       left: `${bbox[0] / 10}%`,
                       top: `${bbox[1] / 10}%`,
                       width: `${(bbox[2] - bbox[0]) / 10}%`,
                       height: `${(bbox[3] - bbox[1]) / 10}%`,
                     }}
-                    className="absolute cursor-move touch-none"
+                    className={cn('absolute cursor-move touch-none', DUAL_CONTRAST_FOCUS_RING)}
                   />
 
-                  {/* 4 个角微调手柄（>= 44×44px 移动端命中区） */}
+                  {/* 4 个角微调手柄（显式 44×44px 触控命中区 + 键盘方向键微调） */}
                   {(
                     [
                       ['nw', bbox[0], bbox[1], '调整左上角', 'cursor-nwse-resize'],
@@ -447,9 +551,11 @@ export function FigureRecropModal({
                       type="button"
                       aria-label={label}
                       onPointerDown={(e) => startHandleDrag(handle, e)}
+                      onKeyDown={(e) => handleHandleKeyDown(handle, e)}
                       style={{ left: `${hx / 10}%`, top: `${hy / 10}%` }}
                       className={cn(
-                        'absolute z-10 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white',
+                        'absolute z-10 flex h-[44px] w-[44px] -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full bg-transparent',
+                        DUAL_CONTRAST_FOCUS_RING,
                         cursorCls,
                       )}
                     >
@@ -457,7 +563,7 @@ export function FigureRecropModal({
                     </button>
                   ))}
 
-                  {/* 4 条边中点微调手柄 */}
+                  {/* 4 条边中点微调手柄（显式 44×44px 触控命中区 + 键盘方向键微调） */}
                   {(
                     [
                       ['n', (bbox[0] + bbox[2]) / 2, bbox[1], '调整上边缘', 'cursor-ns-resize', 'h-2 w-6'],
@@ -471,9 +577,11 @@ export function FigureRecropModal({
                       type="button"
                       aria-label={label}
                       onPointerDown={(e) => startHandleDrag(handle, e)}
+                      onKeyDown={(e) => handleHandleKeyDown(handle, e)}
                       style={{ left: `${hx / 10}%`, top: `${hy / 10}%` }}
                       className={cn(
-                        'absolute z-10 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white',
+                        'absolute z-10 flex h-[44px] w-[44px] -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full bg-transparent',
+                        DUAL_CONTRAST_FOCUS_RING,
                         cursorCls,
                       )}
                     >

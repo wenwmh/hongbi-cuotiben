@@ -83,20 +83,16 @@ async function setupEnv() {
       [70, 900],
     ],
   });
-  const renderSpy = vi.spyOn(py, 'render').mockResolvedValue({
-    page_count: 1,
-    pages: [
-      {
-        page: 1,
-        width: 400,
-        height: 300,
-        rotation: 0,
-        matrix: [1, 0, 0, 1, 0, 0],
-        full: PNG_400.toString('base64'),
-        preview: PNG_400.toString('base64'),
-      },
-    ],
+  const renderSingleSpy = vi.spyOn(py, 'renderSinglePage').mockResolvedValue({
+    page: 1,
+    width: 400,
+    height: 300,
+    rotation: 0,
+    matrix: [1, 0, 0, 1, 0, 0],
+    full: PNG_400.toString('base64'),
+    preview: PNG_400.toString('base64'),
   });
+  const renderAllSpy = vi.spyOn(py, 'render');
 
   const workflow = new Workflow({
     db,
@@ -180,7 +176,8 @@ async function setupEnv() {
     loginAs,
     detectSpy,
     scanSpy,
-    renderSpy,
+    renderSingleSpy,
+    renderAllSpy,
   };
 }
 
@@ -253,15 +250,17 @@ it('allows both teacher and student to call /api/assets/detect-corners & /api/as
   expect(pdfReject.statusCode).toBe(400);
 });
 
-it('recrops paper question figure with ownership/page guards, updates figureImageKey & hasFigureImage, and cleans up retired key', async () => {
-  const { app, db, storage, teacher1, loginAs, renderSpy } = await setupEnv();
+it('recrops paper question figure with ownership/page guards, syncs linked mistakes & preserves embeddings, cleans retired keys, and renders single page on demand', async () => {
+  const { app, db, storage, teacher1, student1, loginAs, renderSingleSpy, renderAllSpy } = await setupEnv();
   const at = now();
   const paperId = randomUUID();
   const qid = randomUUID();
   const oldFigKey = `papers/${paperId}/figures/old-fig.jpg`;
+  const staleMistakeFigKey = `papers/${paperId}/figures/stale-mistake-fig.jpg`;
   const sourceKey = `originals/paper/${paperId}/page1.png`;
 
   storage.set(oldFigKey, Buffer.from('old-figure-bytes'));
+  storage.set(staleMistakeFigKey, Buffer.from('stale-mistake-figure-bytes'));
   storage.set(sourceKey, PNG_400);
   storage.set(pageKey('paper', paperId, 1, 'full'), PNG_400);
 
@@ -300,6 +299,41 @@ it('recrops paper question figure with ownership/page guards, updates figureImag
     figureMode: 'svg',
     knowledgePoints: ['全等三角形'],
     rubric: [],
+    normalizedText: '如图在三角形ABC中求证AB=AC',
+    embedding: null,
+    embeddingSpace: '',
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 关联教师侧错题（携带 embedding 与独立旧图键）与学生侧错题，验证重框配图时同步刷新 SSOT 且保留 embedding
+  const teacherMistakeId = randomUUID();
+  const studentMistakeId = randomUUID();
+  const sampleEmbedding = Array.from({ length: 1536 }, (_, idx) => (idx === 0 ? 0.5 : idx === 1 ? 0.25 : 0));
+  await db.put('mistakes', {
+    id: teacherMistakeId,
+    ownerId: teacher1.id,
+    title: '第 12 题全等证明',
+    stemLatex: '如图，在 $\\triangle ABC$ 中求证 $AB=AC$。',
+    figureSvg: null,
+    figureImageKey: staleMistakeFigKey,
+    figureMode: 'svg',
+    paperQuestionId: qid,
+    normalizedText: '如图在三角形ABC中求证AB=AC',
+    embedding: sampleEmbedding,
+    embeddingSpace: 'local-1536',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: studentMistakeId,
+    ownerId: student1.id,
+    title: '第 12 题全等证明',
+    stemLatex: '如图，在 $\\triangle ABC$ 中求证 $AB=AC$。',
+    figureSvg: null,
+    figureImageKey: oldFigKey,
+    figureMode: 'auto',
+    paperQuestionId: qid,
     normalizedText: '如图在三角形ABC中求证AB=AC',
     embedding: null,
     embeddingSpace: '',
@@ -352,7 +386,17 @@ it('recrops paper question figure with ownership/page guards, updates figureImag
   expect(body.figureImageKey).toMatch(new RegExp(`^papers/${paperId}/figures/recrop-${qid}-`));
   expect(body.figureImageKey).not.toBe(oldFigKey);
   expect(storage.has(oldFigKey)).toBe(false);
+  expect(storage.has(staleMistakeFigKey)).toBe(false);
   expect(storage.has(body.figureImageKey)).toBe(true);
+
+  // 验证关联教师与学生错题均已同步更新为新 figureImageKey、figureMode='image'，且未丢失 embedding
+  const syncedTeacherMistake = await db.get('mistakes', teacherMistakeId);
+  const syncedStudentMistake = await db.get('mistakes', studentMistakeId);
+  expect(syncedTeacherMistake?.figureImageKey).toBe(body.figureImageKey);
+  expect(syncedTeacherMistake?.figureMode).toBe('image');
+  expect(syncedTeacherMistake?.embedding).toEqual(sampleEmbedding);
+  expect(syncedStudentMistake?.figureImageKey).toBe(body.figureImageKey);
+  expect(syncedStudentMistake?.figureMode).toBe('image');
 
   // 验证 GET figure 返回新裁剪出的合法 JPEG
   const figGet = await app.inject({
@@ -365,7 +409,21 @@ it('recrops paper question figure with ownership/page guards, updates figureImag
   expect(figGet.rawPayload[0]).toBe(0xff);
   expect(figGet.rawPayload[1]).toBe(0xd8);
 
-  // 移除已落盘渲染页，验证降级调用 py.render 兜底渲染并再次重裁成功
+  // 移除已落盘渲染页，验证 GET /api/papers/:id/pages/1 能按需单页渲染返回 200 并回填缓存（绝不整本 render）
+  storage.delete(pageKey('paper', paperId, 1, 'full'));
+  storage.delete(pageKey('paper', paperId, 1, 'preview'));
+  const pageGet = await app.inject({
+    method: 'GET',
+    url: `/api/papers/${paperId}/pages/1?resolution=full`,
+    headers: { cookie: t1Cookie },
+  });
+  expect(pageGet.statusCode).toBe(200);
+  expect(renderSingleSpy).toHaveBeenCalledTimes(1);
+  expect(renderAllSpy).not.toHaveBeenCalled();
+  expect(storage.has(pageKey('paper', paperId, 1, 'full'))).toBe(true);
+  expect(storage.has(pageKey('paper', paperId, 1, 'preview'))).toBe(true);
+
+  // 再次清空缓存，验证 recrop-figure 也按需走单页渲染成功
   storage.delete(pageKey('paper', paperId, 1, 'full'));
   storage.delete(pageKey('paper', paperId, 1, 'preview'));
   const fallbackRes = await app.inject({
@@ -375,6 +433,7 @@ it('recrops paper question figure with ownership/page guards, updates figureImag
     payload: { page: 1, bbox: [150, 150, 820, 800], cleanBackground: false },
   });
   expect(fallbackRes.statusCode).toBe(200);
-  expect(renderSpy).toHaveBeenCalledTimes(1);
+  expect(renderSingleSpy).toHaveBeenCalledTimes(2);
+  expect(renderAllSpy).not.toHaveBeenCalled();
   expect(storage.has(pageKey('paper', paperId, 1, 'full'))).toBe(true);
 });

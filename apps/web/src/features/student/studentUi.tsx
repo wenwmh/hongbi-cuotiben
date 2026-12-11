@@ -332,6 +332,17 @@ export function StudentUploadThumbList({
       }
       return pruned ? next : prev;
     });
+    setScannedOriginals((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Map<File, File>();
+      for (const [f, orig] of prev) {
+        if (active.has(f)) next.set(f, orig);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
+    setScanModalTarget((prev) => (prev && !active.has(prev) ? null : prev));
     if (changed || urlMap.size !== cache.size) {
       setUrlMap(new Map(cache));
     }
@@ -366,6 +377,18 @@ export function StudentUploadThumbList({
       return next;
     });
     onReplaceFiles(filesRef.current.map((f) => (f === src ? nextFile : f)));
+  };
+
+  const restoreSingleOriginal = (scannedFile: File) => {
+    if (!onReplaceFiles) return;
+    const orig = scannedOriginals.get(scannedFile);
+    if (!orig) return;
+    setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      next.delete(scannedFile);
+      return next;
+    });
+    onReplaceFiles(filesRef.current.map((f) => (f === scannedFile ? orig : f)));
   };
 
   const handleBatchScan = async () => {
@@ -510,17 +533,17 @@ export function StudentUploadThumbList({
                       aria-label={`扫描裁边第 ${idx + 1} 页`}
                       title="扫描裁边"
                       onClick={() => setScanModalTarget(file)}
-                      className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/80 text-white transition-colors hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
+                      className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/80 text-white transition-colors hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                     >
                       <ScanLine className="h-4 w-4" />
                     </button>
                   )}
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={disabled || batchScanning}
                     aria-label={`删除第 ${idx + 1} 页`}
                     onClick={() => onRemove(idx)}
-                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -540,22 +563,22 @@ export function StudentUploadThumbList({
                   <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      disabled={disabled || idx === 0}
+                      disabled={disabled || batchScanning || idx === 0}
                       aria-label={`将第 ${idx + 1} 页前移`}
                       onClick={() => onMove(idx, -1)}
                       className={cn(
-                        'inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[36px] min-w-[36px] max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronLeft className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
-                      disabled={disabled || idx === files.length - 1}
+                      disabled={disabled || batchScanning || idx === files.length - 1}
                       aria-label={`将第 ${idx + 1} 页后移`}
                       onClick={() => onMove(idx, 1)}
                       className={cn(
-                        'inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[36px] min-w-[36px] max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronRight className="h-4 w-4" />
@@ -574,7 +597,15 @@ export function StudentUploadThumbList({
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setScanModalTarget(null);
           }}
-          file={scanModalTarget}
+          file={scanModalTarget ? (scannedOriginals.get(scanModalTarget) ?? scanModalTarget) : null}
+          onRestoreOriginal={
+            scanModalTarget && scannedOriginals.has(scanModalTarget)
+              ? () => {
+                  restoreSingleOriginal(scanModalTarget);
+                  setScanModalTarget(null);
+                }
+              : undefined
+          }
           onApply={(scannedFile) => {
             if (scanModalTarget) {
               applySingleScanned(scanModalTarget, scannedFile);

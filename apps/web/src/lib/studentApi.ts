@@ -383,8 +383,10 @@ export function myCorrectionImageUrl(mistakeId: string, index: number): string {
   return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
 }
 
-export function myMistakeFigureUrl(mistakeId: string): string {
-  return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/figure`;
+export function myMistakeFigureUrl(mistakeId: string, cacheBust?: string | null): string {
+  return `/api/student/mistakes/${encodeURIComponent(mistakeId)}/figure${
+    cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
+  }`;
 }
 
 export function downloadMyAssignmentPdf(

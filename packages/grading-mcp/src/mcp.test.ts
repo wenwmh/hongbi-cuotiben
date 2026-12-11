@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
+  computeFigureCropRect,
   cropPageFigure,
   createGradingMcp,
   executeTool,
@@ -291,4 +292,93 @@ it('cropPageFigure cleans shadowed paper backgrounds while keeping gray geometry
   expect(Math.abs(wLineR - 160)).toBeLessThan(12);
   expect(Math.abs(wLineG - 160)).toBeLessThan(12);
   expect(Math.abs(wLineB - 160)).toBeLessThan(12);
+});
+
+it('cropPageFigure supports paddingRatio=0 exact WYSIWYG crop and preserves gray shaded triangles on white & shadowed pages', async () => {
+  // 1) paddingRatio=0 精确零外扩：紧贴 bbox=[200,200,800,800] 外的黑字带绝不被吸入裁剪图
+  const pageW = 1000;
+  const pageH = 1000;
+  const exactRect = computeFigureCropRect(pageW, pageH, [200, 200, 800, 800], 0);
+  expect(exactRect).toEqual({ left: 200, top: 200, width: 600, height: 600 });
+  const defaultRect = computeFigureCropRect(pageW, pageH, [200, 200, 800, 800]);
+  expect(defaultRect).toEqual({ left: 180, top: 180, width: 640, height: 640 });
+
+  const exactBuf = Buffer.alloc(pageW * pageH * 3, 255);
+  // 在选框上方 190..199 与下方 801..810 画黑条模拟题干文字
+  for (let y = 188; y < 200; y++) {
+    for (let x = 200; x < 800; x++) {
+      const i = (y * pageW + x) * 3;
+      exactBuf[i] = 15;
+      exactBuf[i + 1] = 15;
+      exactBuf[i + 2] = 15;
+    }
+  }
+  const exactPng = await sharp(exactBuf, { raw: { width: pageW, height: pageH, channels: 3 } }).png().toBuffer();
+  const wysiwygJpg = await cropPageFigure(exactPng, [200, 200, 800, 800], {
+    paddingRatio: 0,
+    cleanBackground: false,
+  });
+  expect(wysiwygJpg).not.toBeNull();
+  const wysiwygRaw = await sharp(wysiwygJpg!).raw().toBuffer({ resolveWithObject: true });
+  expect(wysiwygRaw.info.width).toBe(600);
+  expect(wysiwygRaw.info.height).toBe(600);
+  // 顶部第 2 行全是白纸，绝无框外 y=190..199 黑字残留
+  const topSampleIdx = (2 * wysiwygRaw.info.width + 300) * 3;
+  expect(wysiwygRaw.data[topSampleIdx]).toBeGreaterThan(245);
+
+  // 2) 纯白电子 PDF 中央带大块灰色「求阴影面积」三角形（RGB=155,155,155）：零修改直通不漂白
+  const w = 480;
+  const h = 420;
+  const whiteTri = Buffer.alloc(w * h * 3, 255);
+  for (let y = 120; y < 300; y++) {
+    const halfSpan = Math.floor(((y - 120) / 180) * 120);
+    for (let x = 240 - halfSpan; x <= 240 + halfSpan; x++) {
+      const i = (y * w + x) * 3;
+      whiteTri[i] = 155;
+      whiteTri[i + 1] = 155;
+      whiteTri[i + 2] = 155;
+    }
+  }
+  const whiteTriPng = await sharp(whiteTri, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+  const whiteTriOut = await cropPageFigure(whiteTriPng, [0, 0, 1000, 1000], { paddingRatio: 0 });
+  expect(whiteTriOut).not.toBeNull();
+  const whiteTriRaw = await sharp(whiteTriOut!).raw().toBuffer({ resolveWithObject: true });
+  const wtCenter = (240 * whiteTriRaw.info.width + 240) * 3;
+  expect(whiteTriRaw.data[wtCenter]).toBeLessThan(175);
+  expect(whiteTriRaw.data[wtCenter]).toBeGreaterThan(135);
+
+  // 3) 带黄灰阴影的拍照几何图含大块灰色阴影三角形：阴影纸底提白 > 244，而灰阴影三角形内部保持灰阶不漂白
+  const shadowTri = Buffer.alloc(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3;
+      const t = (x / w + y / h) * 0.5;
+      shadowTri[i] = Math.round(226 - 50 * t);
+      shadowTri[i + 1] = Math.round(218 - 50 * t);
+      shadowTri[i + 2] = Math.round(196 - 48 * t);
+    }
+  }
+  for (let y = 120; y < 300; y++) {
+    const halfSpan = Math.floor(((y - 120) / 180) * 120);
+    for (let x = 240 - halfSpan; x <= 240 + halfSpan; x++) {
+      const i = (y * w + x) * 3;
+      shadowTri[i] = 148;
+      shadowTri[i + 1] = 148;
+      shadowTri[i + 2] = 148;
+    }
+  }
+  const shadowTriPng = await sharp(shadowTri, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+  const shadowTriOut = await cropPageFigure(shadowTriPng, [0, 0, 1000, 1000], { paddingRatio: 0 });
+  expect(shadowTriOut).not.toBeNull();
+  const shadowTriRaw = await sharp(shadowTriOut!).raw().toBuffer({ resolveWithObject: true });
+  const cornerIdx = (380 * shadowTriRaw.info.width + 440) * 3;
+  expect(
+    Math.min(shadowTriRaw.data[cornerIdx], shadowTriRaw.data[cornerIdx + 1], shadowTriRaw.data[cornerIdx + 2]),
+  ).toBeGreaterThan(244);
+  const stCenter = (240 * shadowTriRaw.info.width + 240) * 3;
+  const stLuma =
+    0.299 * shadowTriRaw.data[stCenter] +
+    0.587 * shadowTriRaw.data[stCenter + 1] +
+    0.114 * shadowTriRaw.data[stCenter + 2];
+  expect(stLuma).toBeLessThan(222);
 });

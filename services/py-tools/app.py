@@ -1015,6 +1015,18 @@ def _detect_document_corners(bgr: np.ndarray) -> tuple[list[list[float]], bool]:
     if best_quad is None:
         return [list(pt) for pt in DEFAULT_DOCUMENT_CORNERS], False
 
+    # Shrink detected quad slightly (~2.5px at working resolution) toward centroid
+    # so dark desk hairline borders do not leak into the warped scan edges.
+    centroid = best_quad.mean(axis=0)
+    inset_px = 2.5
+    shrunk_quad = best_quad.copy()
+    for i in range(4):
+        vec = centroid - best_quad[i]
+        dist = float(np.linalg.norm(vec))
+        if dist > inset_px * 4.0:
+            shrunk_quad[i] = best_quad[i] + vec * (inset_px / dist)
+    best_quad = shrunk_quad
+
     norm_corners: list[list[float]] = []
     for x, y in best_quad:
         nx = round(max(0.0, min(1000.0, float(x) / ww * 1000.0)), 1)
@@ -1023,15 +1035,44 @@ def _detect_document_corners(bgr: np.ndarray) -> tuple[list[list[float]], bool]:
     return norm_corners, True
 
 
-def _warp_perspective_quad(bgr: np.ndarray, norm_corners: list[tuple[float, float]] | list[list[float]]) -> tuple[np.ndarray, list[list[float]]]:
+def _validate_explicit_quad(px_pts: np.ndarray) -> np.ndarray:
+    """Validate user-supplied [tl, tr, br, bl] corners without overriding index 0 (tl).
+    If oriented counter-clockwise, keep pts[0] as tl and flip [0, 3, 2, 1].
+    Rejects concave or self-intersecting bowtie quads."""
+    pts = np.asarray(px_pts, dtype=np.float32).reshape(4, 2)
+    if not _is_convex_quad(pts):
+        raise DocumentError('corners must form a non-degenerate convex quadrilateral')
+    angles = _quad_interior_angles_deg(pts)
+    if len(angles) != 4 or not (355.0 <= sum(angles) <= 365.0):
+        raise DocumentError('corners must form a non-degenerate convex quadrilateral')
+    # Positive signed area in image coordinates (x right, y down) means clockwise.
+    cross_sum = 0.0
+    for i in range(4):
+        p0 = pts[i]
+        p1 = pts[(i + 1) % 4]
+        cross_sum += float(p0[0] * p1[1] - p1[0] * p0[1])
+    if cross_sum < 0.0:
+        pts = np.array([pts[0], pts[3], pts[2], pts[1]], dtype=np.float32)
+    return pts
+
+
+def _warp_perspective_quad(
+    bgr: np.ndarray,
+    norm_corners: list[tuple[float, float]] | list[list[float]],
+    *,
+    preserve_order: bool = False,
+) -> tuple[np.ndarray, list[list[float]]]:
     h, w = bgr.shape[:2]
     px_pts = np.array(
         [[float(pt[0]) * w / 1000.0, float(pt[1]) * h / 1000.0] for pt in norm_corners],
         dtype=np.float32,
     )
-    ordered = _order_quad_clockwise(px_pts)
-    if not _is_convex_quad(ordered):
-        raise DocumentError('corners must form a non-degenerate convex quadrilateral')
+    if preserve_order:
+        ordered = _validate_explicit_quad(px_pts)
+    else:
+        ordered = _order_quad_clockwise(px_pts)
+        if not _is_convex_quad(ordered):
+            raise DocumentError('corners must form a non-degenerate convex quadrilateral')
     area_ratio = _quad_area(ordered) / max(1.0, float(w * h))
     if area_ratio < 0.05:
         raise DocumentError('selected quadrilateral area is too small (minimum 5%)')
@@ -1137,46 +1178,150 @@ def _deskew_conservative(bgr: np.ndarray) -> np.ndarray:
 
 
 def _magic_color_shadow_clean(bgr: np.ndarray) -> np.ndarray:
-    """CamScanner-style magic-color shadow removal: illumination background division
-    that lifts uneven yellow/gray paper shadows to crisp white while preserving light
-    pencil lines, blue-black ink, and red annotations."""
+    """CamScanner-style magic-color shadow removal using page-level low-frequency
+    illumination estimation: lifts uneven yellow/gray desk-lamp shadows to crisp white
+    while preserving gray geometry shaded regions, colored chart fills, red stamps,
+    pencil lines, and dark/non-paper screenshots."""
     h, w = bgr.shape[:2]
-    sw = max(16, w // 4)
-    sh = max(16, h // 4)
-    small = cv2.resize(bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+    if w < 16 or h < 16:
+        return bgr.copy()
 
-    # Suppress strongly saturated colored ink strokes (e.g. red pen) before dilation
-    # so per-channel dilation estimates pure paper illumination instead of ink brightness.
-    s_max = small.max(axis=2)
-    s_min = small.min(axis=2)
-    s_chroma = s_max.astype(np.int16) - s_min.astype(np.int16)
-    ink_mask = (s_chroma > 55) & (s_min < 130)
-    bg_seed = small.copy()
-    if np.any(ink_mask):
-        bg_seed[ink_mask] = np.repeat(s_min[ink_mask, None], 3, axis=1)
+    # 1) Downsample to coarse working scale (max edge <= 320px) for fast paper analysis.
+    scale = min(1.0, 320.0 / float(max(h, w)))
+    sw = max(16, int(round(w * scale)))
+    sh = max(16, int(round(h * scale)))
+    small = cv2.resize(bgr, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
+    s_f = small.astype(np.float32)
+    s_luma = 0.114 * s_f[:, :, 0] + 0.587 * s_f[:, :, 1] + 0.299 * s_f[:, :, 2]
+    s_chroma = s_f.max(axis=2) - s_f.min(axis=2)
 
-    k_dil = max(9, min(31, (min(sw, sh) // 16) | 1))
-    dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil))
-    bg_small = cv2.dilate(bg_seed, dil_kernel)
-    bg_small = cv2.morphologyEx(bg_small, cv2.MORPH_CLOSE, dil_kernel)
-    k_blur = max(11, min(41, (min(sw, sh) // 10) | 1))
-    bg_small = cv2.GaussianBlur(bg_small, (k_blur, k_blur), 0)
+    # 2) Non-paper / dark-mode screenshot guard: if < 25% of pixels look like bright
+    # low-chroma paper, return original untouched so dark screenshots never blow out.
+    bright_paper_mask = (s_luma >= 95.0) & (s_chroma <= 65.0)
+    if float(bright_paper_mask.mean()) < 0.25:
+        return bgr.copy()
 
-    bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-    bg = np.maximum(bg, 32.0)
+    paper_lumas = s_luma[bright_paper_mask]
+    global_luma_p80 = float(np.percentile(paper_lumas, 80))
+    global_bgr_p85 = np.percentile(s_f[bright_paper_mask], 85, axis=0).astype(np.float32)
+    luma_floor = max(95.0, global_luma_p80 * 0.65)
+
+    # 3) Coarse page-level grid (8..12 cells per side): extract true low-chroma paper
+    # candidates per cell so colored bars, red stamps, and dark blocks never pollute bg.
+    grid_x = max(6, min(12, sw // 24))
+    grid_y = max(6, min(12, sh // 24))
+    cell_bgr = np.zeros((grid_y, grid_x, 3), dtype=np.float32)
+    cell_valid = np.zeros((grid_y, grid_x), dtype=bool)
+    coords_u = np.zeros((grid_y, grid_x), dtype=np.float32)
+    coords_v = np.zeros((grid_y, grid_x), dtype=np.float32)
+
+    for gy in range(grid_y):
+        y0 = (gy * sh) // grid_y
+        y1 = ((gy + 1) * sh) // grid_y
+        v_val = ((gy + 0.5) / grid_y) * 2.0 - 1.0
+        for gx in range(grid_x):
+            x0 = (gx * sw) // grid_x
+            x1 = ((gx + 1) * sw) // grid_x
+            u_val = ((gx + 0.5) / grid_x) * 2.0 - 1.0
+            coords_u[gy, gx] = u_val
+            coords_v[gy, gx] = v_val
+
+            c_luma = s_luma[y0:y1, x0:x1]
+            c_chroma = s_chroma[y0:y1, x0:x1]
+            c_pix = s_f[y0:y1, x0:x1]
+            cand = (c_chroma <= 42.0) & (c_luma >= luma_floor)
+            if cand.size > 0 and float(cand.mean()) >= 0.20:
+                cell_bgr[gy, gx] = np.percentile(c_pix[cand], 90, axis=0)
+                cell_valid[gy, gx] = True
+
+    if not np.any(cell_valid):
+        return bgr.copy()
+
+    # 4) Fit a smooth 2D quadratic illumination surface with IRLS outlier rejection so
+    # large neutral-gray geometry shaded blocks (e.g. 200x200px) are excluded and bridged
+    # by surrounding paper lighting instead of being mistaken for local background.
+    u_flat = coords_u.reshape(-1)
+    v_flat = coords_v.reshape(-1)
+    design_all = np.stack(
+        [np.ones_like(u_flat), u_flat, v_flat, u_flat * u_flat, u_flat * v_flat, v_flat * v_flat],
+        axis=1,
+    )
+    valid_flat = cell_valid.reshape(-1)
+    vals_flat = cell_bgr.reshape(-1, 3)
+    inlier = valid_flat.copy()
+    pred_flat = np.tile(global_bgr_p85, (design_all.shape[0], 1))
+
+    if int(inlier.sum()) >= 6:
+        reg = np.eye(6, dtype=np.float32) * 1e-3
+        reg[0, 0] = 0.0
+        for _ in range(3):
+            A = design_all[inlier]
+            Y = vals_flat[inlier]
+            coeffs = np.linalg.solve(A.T @ A + reg, A.T @ Y)
+            pred_flat = design_all @ coeffs
+            pred_luma = 0.114 * pred_flat[:, 0] + 0.587 * pred_flat[:, 1] + 0.299 * pred_flat[:, 2]
+            val_luma = 0.114 * vals_flat[:, 0] + 0.587 * vals_flat[:, 1] + 0.299 * vals_flat[:, 2]
+            res_luma = val_luma - pred_luma
+            res_cast = np.abs((vals_flat[:, 0] - vals_flat[:, 2]) - (pred_flat[:, 0] - pred_flat[:, 2]))
+            next_inlier = valid_flat & (res_luma >= -10.0) & (res_cast <= 18.0)
+            if int(next_inlier.sum()) >= 6:
+                inlier = next_inlier
+            else:
+                break
+        # Final fit on settled inliers
+        A = design_all[inlier]
+        Y = vals_flat[inlier]
+        coeffs = np.linalg.solve(A.T @ A + reg, A.T @ Y)
+        pred_flat = design_all @ coeffs
+    else:
+        mean_valid = vals_flat[valid_flat].mean(axis=0)
+        pred_flat = np.tile(mean_valid, (design_all.shape[0], 1))
+
+    # Clamp predicted fill values safely so corner extrapolation never collapses
+    interp_floor = np.maximum(32.0, global_bgr_p85 * 0.78)
+    inlier_floor = np.maximum(32.0, global_bgr_p85 * 0.62)
+    pred_clamped = np.clip(pred_flat, interp_floor, 255.0)
+    vals_clamped = np.clip(vals_flat, inlier_floor, 255.0)
+
+    bg_grid = np.where(inlier[:, None], vals_clamped, pred_clamped).reshape(grid_y, grid_x, 3).astype(np.float32)
+    bg_grid = cv2.GaussianBlur(bg_grid, (3, 3), 0)
+    bg_grid = np.maximum(bg_grid, inlier_floor)
+
+    del s_f, s_luma, s_chroma, bright_paper_mask, small
+
+    # 5) Upsample smooth illumination field and perform memory-lean in-place normalization.
+    bg = cv2.resize(bg_grid, (w, h), interpolation=cv2.INTER_LINEAR)
+    np.maximum(bg, 32.0, out=bg)
 
     img_f = bgr.astype(np.float32)
-    norm = np.clip((img_f / bg) * 255.0, 0.0, 255.0)
+    orig_chroma = img_f.max(axis=2) - img_f.min(axis=2)
+    np.divide(img_f, bg, out=img_f)
+    del bg
 
-    # Smoothly push bright low-chroma residual paper tint (> 230 luma) to pure white
-    # while leaving light gray pencil lines (< 230) and colored ink completely intact.
-    luma = 0.114 * norm[:, :, 0] + 0.587 * norm[:, :, 1] + 0.299 * norm[:, :, 2]
-    n_chroma = norm.max(axis=2) - norm.min(axis=2)
-    white_t = np.clip((luma - 230.0) / 15.0, 0.0, 1.0)
-    chroma_t = np.clip((24.0 - n_chroma) / 10.0, 0.0, 1.0)
+    # Hue-preserving highlight guard: for saturated/colored regions (bars, stamps, red pen)
+    # whose channel ratio exceeds 1.0, scale uniformly by max_ratio instead of clipping to white.
+    max_r = img_f.max(axis=2)
+    color_w = np.clip((orig_chroma - 26.0) / 14.0, 0.0, 1.0)
+    scale_down = 1.0 + color_w * np.maximum(0.0, max_r - 1.0)
+    img_f /= scale_down[:, :, None]
+    del max_r, color_w, scale_down, orig_chroma
+
+    np.clip(img_f, 0.0, 1.0, out=img_f)
+    img_f *= 255.0
+
+    # Smoothly push bright low-chroma residual paper tint (> 232 luma) to pure white
+    # while leaving light gray pencil lines, gray geometry shading, and colored ink intact.
+    luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+    n_chroma = img_f.max(axis=2) - img_f.min(axis=2)
+    white_t = np.clip((luma - 232.0) / 14.0, 0.0, 1.0)
+    chroma_t = np.clip((22.0 - n_chroma) / 8.0, 0.0, 1.0)
     alpha = (white_t * chroma_t)[:, :, None]
-    out = norm * (1.0 - alpha) + 255.0 * alpha
-    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+    del luma, n_chroma, white_t, chroma_t
+    img_f *= 1.0 - alpha
+    img_f += 255.0 * alpha
+    del alpha
+    np.clip(img_f, 0.0, 255.0, out=img_f)
+    return img_f.astype(np.uint8)
 
 
 @app.post('/image/detect-corners')
@@ -1221,7 +1366,7 @@ def scan_document(body: ScanDocumentInput):
         if body.mode == 'perspective_scan':
             if body.corners is None:
                 raise DocumentError('corners are required for perspective_scan mode')
-            bgr, used_corners = _warp_perspective_quad(bgr, body.corners)
+            bgr, used_corners = _warp_perspective_quad(bgr, body.corners, preserve_order=True)
             applied_warp = True
             confident = True
         elif body.mode == 'auto':

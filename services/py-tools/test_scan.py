@@ -197,3 +197,126 @@ def test_scan_rotation_and_invalid_corners_rejected():
     # perspective_scan 缺少 corners 返回 422
     missing = client.post('/image/scan', json={'data': payload, 'mode': 'perspective_scan'})
     assert missing.status_code == 422
+
+
+def test_shadow_clean_preserves_gray_geometry_shade_light_blue_bar_and_red_stamp():
+    """带阴影拍照卷中包含 200×200 灰色几何阴影区（BGR=(155,155,155)）、浅蓝统计柱（BGR=(235,210,190)）
+    与红色印章块（BGR=(40,40,210)）经 shadow_clean 后：纸底提亮至 > 242，而灰阴影、浅蓝柱与红印章
+    内部绝不被抹成纯白 [255,255,255]。"""
+    h, w = 800, 960
+    gx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    gy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    shade = 0.5 * gx + 0.5 * gy
+    # 渐暗发黄拍照纸底（RGB 顺序）：左上 (232,224,200) -> 右下 (172,164,142)
+    r = np.clip(232.0 - 60.0 * shade, 0, 255)
+    g = np.clip(224.0 - 60.0 * shade, 0, 255)
+    b = np.clip(200.0 - 58.0 * shade, 0, 255)
+    canvas = np.stack([r, g, b], axis=2).astype(np.uint8)
+
+    # 1) 200×200 灰色几何阴影区（BGR=(155,155,155) => RGB=(155,155,155)）
+    canvas[180:380, 100:300] = (155, 155, 155)
+    # 2) 140×200 浅蓝统计柱（BGR=(235,210,190) => RGB=(190,210,235)）
+    canvas[180:380, 410:550] = (190, 210, 235)
+    # 3) 140×140 红色印章块（BGR=(40,40,210) => RGB=(210,40,40)）
+    canvas[470:610, 620:760] = (210, 40, 40)
+
+    payload = _encode_pil(Image.fromarray(canvas, mode='RGB'), fmt='PNG')
+    res = client.post('/image/scan', json={'data': payload, 'mode': 'shadow_clean', 'deskew': False})
+    assert res.status_code == 200, res.text
+    out = _decode_rgb(res.json()['data'])
+
+    # 纸底左上与右下空白处均提亮至 > 242
+    tl_paper = out[30:90, 30:90].mean(axis=(0, 1))
+    br_paper = out[700:760, 840:920].mean(axis=(0, 1))
+    assert float(tl_paper.min()) > 242.0, f'top-left paper not white: {tl_paper}'
+    assert float(br_paper.min()) > 242.0, f'bottom-right paper not white: {br_paper}'
+
+    # 灰色几何阴影区中心绝不漂白成 [255,255,255]
+    gray_center = out[240:320, 160:240].mean(axis=(0, 1))
+    gray_luma = float(0.299 * gray_center[0] + 0.587 * gray_center[1] + 0.114 * gray_center[2])
+    assert gray_luma < 230.0, f'gray geometry shade washed out: {gray_center} (luma={gray_luma})'
+
+    # 浅蓝统计柱中心保留明显蓝色通道优势，绝不漂白成纯白
+    blue_center = out[240:320, 450:510].mean(axis=(0, 1))
+    assert float(blue_center[2] - blue_center[0]) > 20.0, f'light-blue bar washed out: {blue_center}'
+    assert float(blue_center.min()) < 235.0, f'light-blue bar clipped to white: {blue_center}'
+
+    # 红色印章块中心保留鲜明红色，绝不被 ink_mask 除爆成纯白
+    red_center = out[510:570, 660:720].mean(axis=(0, 1))
+    assert float(red_center[0]) > 190.0, f'red stamp channel weak: {red_center}'
+    assert float(red_center[0] - red_center[1]) > 110.0, f'red stamp washed out: {red_center}'
+    assert float(red_center[0] - red_center[2]) > 100.0, f'red stamp blue contrast lost: {red_center}'
+
+
+def test_shadow_clean_protects_dark_screenshot_from_bleaching():
+    """深色模式截图（背景 BGR=(30,32,36)）调用 shadow_clean 触发非纸面保护，绝不反相炸白。"""
+    h, w = 480, 640
+    # BGR=(30,32,36) => RGB=(36,32,30)
+    dark = np.full((h, w, 3), (36, 32, 30), dtype=np.uint8)
+    # 模拟少量浅色文字行
+    for y in range(80, 400, 60):
+        dark[y : y + 4, 80:460] = (225, 228, 232)
+
+    payload = _encode_pil(Image.fromarray(dark, mode='RGB'), fmt='PNG')
+    res = client.post('/image/scan', json={'data': payload, 'mode': 'shadow_clean', 'deskew': False})
+    assert res.status_code == 200, res.text
+    out = _decode_rgb(res.json()['data'])
+    bg_mean = float(out[20:60, 20:200].mean())
+    assert bg_mean < 55.0, f'dark screenshot background was bleached/inverted: mean={bg_mean}'
+
+
+def test_perspective_scan_preserves_explicit_tilted_42deg_quad_and_rejects_bowtie():
+    """倾斜 42° 的纸面显式传入 [tl, tr, br, bl]（即使 tr.x + tr.y < tl.x + tl.y）时，
+    严禁 argmin(x+y) 重排成横躺 90°；同时拒绝自交蝴蝶结四边形返回 422。"""
+    h, w = 900, 900
+    scene = np.full((h, w, 3), (45, 45, 50), dtype=np.uint8)
+    # 逆时针倾斜约 42° 的纸张四角（像素坐标）：
+    # tl=(160, 390) -> x+y=550; tr=(430, 120) -> x+y=550? 令 tr=(410, 100) -> x+y=510 < tl(550)!
+    tl = np.array([160.0, 390.0], dtype=np.float32)
+    tr = np.array([410.0, 100.0], dtype=np.float32)
+    br = np.array([760.0, 410.0], dtype=np.float32)
+    bl = np.array([510.0, 700.0], dtype=np.float32)
+    assert (tr[0] + tr[1]) < (tl[0] + tl[1])
+
+    quad_px = np.array([tl, tr, br, bl], dtype=np.int32)
+    cv2.fillConvexPoly(scene, quad_px, (238, 236, 230))
+    # 在纸张顶部边（靠近 tl-tr）画鲜红标记块，在底部边（靠近 bl-br）画鲜蓝标记块
+    top_mark = (0.42 * tl + 0.42 * tr + 0.08 * br + 0.08 * bl).astype(np.int32)
+    bot_mark = (0.08 * tl + 0.08 * tr + 0.42 * br + 0.42 * bl).astype(np.int32)
+    cv2.circle(scene, tuple(top_mark), 34, (220, 30, 30), -1)
+    cv2.circle(scene, tuple(bot_mark), 34, (30, 40, 220), -1)
+
+    norm_corners = [[float(pt[0]) / w * 1000.0, float(pt[1]) / h * 1000.0] for pt in (tl, tr, br, bl)]
+    payload = _encode_pil(Image.fromarray(scene, mode='RGB'), fmt='PNG')
+    res = client.post(
+        '/image/scan',
+        json={'data': payload, 'mode': 'perspective_scan', 'corners': norm_corners, 'deskew': False},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body['applied_warp'] is True
+    # 返回的 corners[0] 仍保持用户指定的 tl，未被 argmin(x+y) 抢换为 tr
+    assert abs(body['corners'][0][0] - norm_corners[0][0]) < 1.0
+    assert abs(body['corners'][0][1] - norm_corners[0][1]) < 1.0
+
+    out = _decode_rgb(body['data'])
+    oh, ow = out.shape[:2]
+    # 红标记应保持在拉正后图片的上部居中区域，蓝标记应保持在下部居中区域（证明未旋转 90°）
+    top_region = out[int(oh * 0.08) : int(oh * 0.24), int(ow * 0.42) : int(ow * 0.58)]
+    bot_region = out[int(oh * 0.76) : int(oh * 0.92), int(ow * 0.42) : int(ow * 0.58)]
+    # 取最饱和像素（红 / 蓝）校验方向
+    top_redness = (top_region[:, :, 0].astype(np.int16) - top_region[:, :, 2].astype(np.int16)).max()
+    bot_blueness = (bot_region[:, :, 2].astype(np.int16) - bot_region[:, :, 0].astype(np.int16)).max()
+    assert int(top_redness) > 100, f'top red marker rotated out of top edge: max_redness={top_redness}'
+    assert int(bot_blueness) > 100, f'bottom blue marker rotated out of bottom edge: max_blueness={bot_blueness}'
+
+    # 自交蝴蝶结四边形必须被拒绝返回 422
+    bowtie_res = client.post(
+        '/image/scan',
+        json={
+            'data': payload,
+            'mode': 'perspective_scan',
+            'corners': [[100.0, 100.0], [900.0, 900.0], [900.0, 100.0], [100.0, 900.0]],
+        },
+    )
+    assert bowtie_res.status_code == 422

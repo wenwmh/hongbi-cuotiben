@@ -1562,7 +1562,11 @@ function QuestionResultCard({
                   <QuestionFigure
                     imageUrl={
                       item.paperQuestion.figureImageKey
-                        ? api.paperQuestionFigureUrl(item.paperQuestion.paperId, item.paperQuestion.id)
+                        ? api.paperQuestionFigureUrl(
+                            item.paperQuestion.paperId,
+                            item.paperQuestion.id,
+                            item.paperQuestion.figureImageKey,
+                          )
                         : null
                     }
                     svg={item.paperQuestion.figureSvg}

@@ -815,15 +815,20 @@ export function paperRoutes(ctx: Context) {
   async function loadOrRenderPaperPage(
     p: Awaited<ReturnType<typeof read>>,
     targetPage: number,
+    resolution: 'preview' | 'full' = 'full',
   ): Promise<Buffer | undefined> {
-    const cachedFull = await storage.get(pageKey('paper', p.id, targetPage, 'full')).catch(() => undefined);
-    if (cachedFull && cachedFull.length > 0) return cachedFull;
-    const cachedPreview = await storage
-      .get(pageKey('paper', p.id, targetPage, 'preview'))
+    const primaryRes = resolution;
+    const fallbackRes = resolution === 'full' ? 'preview' : 'full';
+    const cachedPrimary = await storage
+      .get(pageKey('paper', p.id, targetPage, primaryRes))
       .catch(() => undefined);
-    if (cachedPreview && cachedPreview.length > 0) return cachedPreview;
+    if (cachedPrimary && cachedPrimary.length > 0) return cachedPrimary;
+    const cachedFallback = await storage
+      .get(pageKey('paper', p.id, targetPage, fallbackRes))
+      .catch(() => undefined);
+    if (cachedFallback && cachedFallback.length > 0) return cachedFallback;
 
-    // 兼容历史未落盘渲染页：按原卷文件顺序经 py-tools 渲染目标页并回写缓存
+    // 兼容历史未落盘渲染页：按原卷文件顺序经 py-tools 单页按需渲染并回写 full/preview 缓存
     let cursor = 0;
     for (const file of p.sourceFiles) {
       if (file.mime === DOCX_MIME) continue;
@@ -835,15 +840,23 @@ export function paperRoutes(ctx: Context) {
           : 1;
       if (filePages <= 0) continue;
       if (targetPage <= cursor + filePages) {
-        const rendered = await workflow.deps.py.render(raw, file.mime).catch(() => undefined);
-        const localIdx = targetPage - cursor - 1;
-        const pageImg = rendered?.pages[localIdx];
+        const localPage = targetPage - cursor;
+        const pageImg = await workflow.deps.py
+          .renderSinglePage(raw, file.mime, localPage)
+          .catch(() => undefined);
         if (!pageImg) return undefined;
-        const fullBuf = Buffer.from(pageImg.full || pageImg.preview, 'base64');
+        const fullBuf = pageImg.full ? Buffer.from(pageImg.full, 'base64') : Buffer.alloc(0);
+        const previewBuf = pageImg.preview ? Buffer.from(pageImg.preview, 'base64') : Buffer.alloc(0);
         if (fullBuf.length > 0) {
           await storage.put(pageKey('paper', p.id, targetPage, 'full'), fullBuf).catch(() => {});
         }
-        return fullBuf.length > 0 ? fullBuf : undefined;
+        if (previewBuf.length > 0) {
+          await storage.put(pageKey('paper', p.id, targetPage, 'preview'), previewBuf).catch(() => {});
+        }
+        if (resolution === 'preview') {
+          return previewBuf.length > 0 ? previewBuf : fullBuf.length > 0 ? fullBuf : undefined;
+        }
+        return fullBuf.length > 0 ? fullBuf : previewBuf.length > 0 ? previewBuf : undefined;
       }
       cursor += filePages;
     }
@@ -870,12 +883,13 @@ export function paperRoutes(ctx: Context) {
       }
       limitUpload(a.id);
 
-      const pageBuf = await loadOrRenderPaperPage(p, req.body.page);
+      const pageBuf = await loadOrRenderPaperPage(p, req.body.page, 'full');
       if (!pageBuf) {
         throw new HttpError(404, '原卷页图不存在，无法重裁配图');
       }
       const cropped = await cropPageFigure(pageBuf, req.body.bbox, {
         cleanBackground: req.body.cleanBackground ?? true,
+        paddingRatio: 0,
       });
       if (!cropped || cropped.length === 0) {
         return bad('框选区域过小或图片损坏，请适当放大选区后重试');
@@ -885,7 +899,7 @@ export function paperRoutes(ctx: Context) {
       await storage.put(nextFigureKey, cropped);
 
       let saved: typeof existingQ;
-      let retiredKey: string | null = null;
+      let retiredKeys: string[] = [];
       try {
         const txResult = await db.transaction(async (tx) => {
           const livePaper = exists(await tx.lock('papers', p.id));
@@ -895,27 +909,44 @@ export function paperRoutes(ctx: Context) {
           if (liveQ.paperId !== livePaper.id) {
             throw new HttpError(404, '题目不存在');
           }
+          const stamp = now();
           const updated = await tx.put('paperQuestions', {
             ...liveQ,
             figureImageKey: nextFigureKey,
             figureMode: 'image',
-            updatedAt: now(),
+            updatedAt: stamp,
           });
+          const retired = new Set<string>();
+          if (liveQ.figureImageKey && liveQ.figureImageKey !== nextFigureKey) {
+            retired.add(liveQ.figureImageKey);
+          }
+          // 同步刷新全部关联错题记录（含教师侧与学生侧），保持 SSOT 一致并保留 m.embedding
+          const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', [liveQ.id]);
+          for (const m of linkedMistakes) {
+            if (m.figureImageKey && m.figureImageKey !== nextFigureKey) {
+              retired.add(m.figureImageKey);
+            }
+            await tx.put('mistakes', {
+              ...m,
+              figureImageKey: nextFigureKey,
+              figureMode: 'image',
+              updatedAt: stamp,
+            });
+          }
           return {
             updated,
-            oldKey:
-              liveQ.figureImageKey && liveQ.figureImageKey !== nextFigureKey ? liveQ.figureImageKey : null,
+            retiredKeys: [...retired],
           };
         });
         saved = txResult.updated;
-        retiredKey = txResult.oldKey;
+        retiredKeys = txResult.retiredKeys;
       } catch (err) {
         await storage.delete(nextFigureKey).catch(() => {});
         throw err;
       }
 
-      if (retiredKey) {
-        await cleanupRetiredMistakeFigureKeys(db, storage, [retiredKey]).catch(() => {});
+      if (retiredKeys.length > 0) {
+        await cleanupRetiredMistakeFigureKeys(db, storage, retiredKeys).catch(() => {});
       }
       return {
         ...stripEmbedding(saved),
@@ -1235,9 +1266,11 @@ export function paperRoutes(ctx: Context) {
     async (req, reply) => {
       const p = await read(await teacher(req), req.params.id);
       exists(req.params.page <= p.pageCount ? p : undefined);
-      const buf = await storage
-        .get(pageKey('paper', p.id, req.params.page, req.query.resolution))
-        .catch(() => undefined);
+      const buf =
+        (await storage
+          .get(pageKey('paper', p.id, req.params.page, req.query.resolution))
+          .catch(() => undefined)) ??
+        (await loadOrRenderPaperPage(p, req.params.page, req.query.resolution));
       if (!buf) throw new HttpError(404, '试卷页图不存在');
       return reply.header('X-Content-Type-Options', 'nosniff').type('image/jpeg').send(buf);
     },

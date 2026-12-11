@@ -106,7 +106,7 @@ export async function saveUploads(storage: StorageAdapter, files: z.infer<typeof
 export const removeFiles = (storage: StorageAdapter, files: readonly { key: string }[]) =>
   Promise.allSettled(files.map((f) => storage.delete(f.key)));
 
-const SCAN_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
+const SCAN_IMAGE_MAX_BYTES = 15_000_000;
 
 function decodeScanBitmap(base64Data: string): Buffer {
   const raw = Buffer.from(base64Data, 'base64');

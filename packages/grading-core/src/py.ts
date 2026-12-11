@@ -232,6 +232,24 @@ export class PyToolsClient {
     pages.sort((a, b) => a.page - b.page);
     return { page_count: totalPages, pages };
   }
+  async renderSinglePage(
+    input: Buffer,
+    mime: string,
+    pageNum: number,
+    signal?: AbortSignal,
+  ): Promise<z.infer<typeof rendered>['pages'][number] | undefined> {
+    if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
+    if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > 200) return undefined;
+    const data = input.toString('base64');
+    const targetPage = mime === 'application/pdf' ? pageNum : 1;
+    const out = await this.call(
+      '/pdf/render',
+      { data, mime, start_page: targetPage, end_page: targetPage },
+      rendered,
+      signal,
+    );
+    return out.pages.find((p) => p.page === targetPage) ?? out.pages[0];
+  }
   async render(input: Buffer, mime: string, signal?: AbortSignal) {
     if (input.length > DOCUMENT_BYTES) throw new Error('Source too large');
     const data = input.toString('base64');

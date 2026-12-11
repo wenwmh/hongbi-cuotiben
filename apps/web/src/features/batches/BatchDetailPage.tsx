@@ -47,6 +47,7 @@ import {
 } from '@/lib/prompts';
 import {
   extractClipboardImageFiles,
+  isScannableRasterImage,
   matchStudentFromFilename,
   mergeReorderedItems,
   prepareUploadPayloads,
@@ -2820,10 +2821,16 @@ export function BatchDetailPage() {
             </div>
           )}
 
-          {pendingDrafts.length === 1 && singleMergedFiles.length > 1 && (
+          {pendingDrafts.length === 1 &&
+            (singleMergedFiles.length > 1 ||
+              (singleMergedFiles.length === 1 && isScannableRasterImage(singleMergedFiles[0]))) && (
             <div className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3">
               <div className="flex items-center justify-between text-xs text-[var(--ink-secondary)]">
-                <span>页面预览与顺序（可点击左右箭头调整页序，确保从第 1 页到末页连续）</span>
+                <span>
+                  {singleMergedFiles.length > 1
+                    ? '页面预览与顺序（可点击左右箭头调整页序，或一键扫描去阴影白底）'
+                    : '拍照答卷预览（支持一键去阴影白底或四角切边拉平）'}
+                </span>
                 <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
                   共 {singleMergedFiles.length} 个文件（PDF 页数批改后显示）
                 </span>

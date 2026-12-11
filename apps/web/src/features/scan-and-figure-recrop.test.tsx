@@ -183,8 +183,8 @@ describe('Item #62 PR3: FileThumbStrip 扫描净底/裁边弹窗 & PaperEditorPa
     expect(await screen.findByText('扫描裁边与去阴影白底')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /拖拽调整左上角/ })).toBeInTheDocument();
 
-    // 点击「预览对比」触发扫描预览
-    fireEvent.click(screen.getByRole('tab', { name: /预览对比/ }));
+    // 点击独立的「预览对比」开关按钮触发扫描预览
+    fireEvent.click(screen.getByRole('button', { name: /预览对比/ }));
     await waitFor(() => expect(mockApi.scanImage).toHaveBeenCalledTimes(2));
     expect(await screen.findByAltText('扫描白底效果预览')).toBeInTheDocument();
 
@@ -289,5 +289,126 @@ describe('Item #62 PR3: FileThumbStrip 扫描净底/裁边弹窗 & PaperEditorPa
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['papers'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['mistakes'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['class-student-mistakes'] });
+  });
+
+  it('FigureRecropModal 支持纯键盘「默认选框」+ 方向键微调手柄与平移选框并完整保存配图', async () => {
+    const initialQ = makeQuestion({ figureImageKey: null });
+    const updatedQ = makeQuestion({
+      figureImageKey: 'papers/paper-recrop-1/figures/recrop-kb-1.jpg',
+      figureMode: 'image',
+    });
+    const paperDetail: PaperDetail = {
+      id: 'paper-recrop-1',
+      ownerId: 'u-scan-1',
+      title: '键盘无障碍测试卷',
+      subject: '数学',
+      sourceKind: 'library',
+      promptTemplateId: null,
+      sourceFiles: [
+        { key: 'originals/paper/paper-recrop-1/p1.jpg', mime: 'image/jpeg', name: 'p1.jpg', bytes: 1024 },
+      ],
+      answerFiles: [],
+      status: 'done',
+      pageCount: 1,
+      progressText: '已完成',
+      error: null,
+      fullLatex: '',
+      createdAt: '2026-04-02T00:00:00.000Z',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+      questions: [initialQ],
+    };
+    mockApi.getPaper.mockResolvedValue(paperDetail);
+    mockApi.recropPaperQuestionFigure.mockResolvedValue({ ...updatedQ, hasFigureImage: true });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <AppProviders client={qc}>
+        <MemoryRouter initialEntries={['/papers/paper-recrop-1']}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /从原卷框选配图/ }));
+    expect(await screen.findByText(/从原卷框选配图 · 第 18 题/)).toBeInTheDocument();
+
+    // 1) 点击「默认选框」生成 [200, 200, 800, 800]
+    fireEvent.click(screen.getByRole('button', { name: /默认选框/ }));
+    const seHandle = await screen.findByRole('button', { name: '调整右下角' });
+    // 2) 方向键微调右下角：ArrowRight (+10) & Shift+ArrowDown (+30) => [200, 200, 810, 830]
+    fireEvent.keyDown(seHandle, { key: 'ArrowRight' });
+    fireEvent.keyDown(seHandle, { key: 'ArrowDown', shiftKey: true });
+    // 3) 方向键平移整个选框：ArrowLeft (-10) => [190, 200, 800, 830]
+    const boxRegion = screen.getByRole('region', { name: /选区位置微调/ });
+    fireEvent.keyDown(boxRegion, { key: 'ArrowLeft' });
+
+    fireEvent.click(screen.getByRole('button', { name: /保存为本题配图/ }));
+    await waitFor(() =>
+      expect(mockApi.recropPaperQuestionFigure).toHaveBeenCalledWith('paper-recrop-1', 'pq-geo-1', {
+        page: 1,
+        bbox: [190, 200, 800, 830],
+        cleanBackground: true,
+      }),
+    );
+  });
+
+  it('FileThumbStrip 先自动排页再扫描后点撤销排序：保留已扫描图片且恢复原顺序，且重开扫描读取原始底图', async () => {
+    // 故意以倒序 page_2 -> page_1 传入，触发自然自动排页为 [page_1, page_2]
+    const origPage2 = makeFile('page_2.jpg', 'image/jpeg', 'orig-content-2');
+    const origPage1 = makeFile('page_1.jpg', 'image/jpeg', 'orig-content-1');
+    let latestFiles: File[] = [];
+
+    function Harness() {
+      const [files, setFiles] = useState<File[]>([origPage2, origPage1]);
+      latestFiles = files;
+      return (
+        <FileThumbStrip
+          files={files}
+          onMove={vi.fn()}
+          onReorderFiles={setFiles}
+          onReplaceFiles={setFiles}
+          enableAiSort={false}
+        />
+      );
+    }
+
+    render(
+      <AppProviders>
+        <Harness />
+      </AppProviders>,
+    );
+
+    // 1) 自动按文件名理顺为 [origPage1, origPage2]，出现「撤销」按钮
+    await waitFor(() => expect(latestFiles.map((f) => f.name)).toEqual(['page_1.jpg', 'page_2.jpg']));
+    expect(screen.getByRole('button', { name: '撤销排序' })).toBeInTheDocument();
+
+    // 2) 执行一键扫描净底：两个文件均被替换为 *_scan.jpg
+    fireEvent.click(screen.getByRole('button', { name: /一键扫描净底/ }));
+    await waitFor(() => expect(mockApi.scanImage).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(latestFiles.map((f) => f.name)).toEqual(['page_1_scan.jpg', 'page_2_scan.jpg']),
+    );
+    const scannedPage1 = latestFiles[0];
+    const scannedPage2 = latestFiles[1];
+
+    // 3) 点击「撤销排序」：顺序恢复为 [page_2, page_1]，且两张均保留已扫描对象（未被退回未扫描原图）
+    fireEvent.click(screen.getByRole('button', { name: '撤销排序' }));
+    await waitFor(() => expect(latestFiles).toEqual([scannedPage2, scannedPage1]));
+
+    // 4) 对已扫描的第 1 张（当前为 scannedPage2）再次点击「扫描裁边」，弹窗读取的是原始未裁底图 origPage2，而非二次扫描件
+    mockApi.detectCorners.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /扫描裁边第 1 页/ }));
+    await waitFor(() => expect(mockApi.detectCorners).toHaveBeenCalledTimes(1));
+    // detectCorners 收到的 base64 应来自 origPage2（'orig-content-2'）而非 TINY_JPEG_B64
+    expect(mockApi.detectCorners).toHaveBeenCalledWith(btoa('orig-content-2'), expect.anything());
+    // 弹窗内还提供单张「还原原图」按钮
+    const modalRestoreBtn = await screen.findByRole('button', { name: /还原原图/ });
+    fireEvent.click(modalRestoreBtn);
+    await waitFor(() => expect(latestFiles[0]).toBe(origPage2));
+    expect(latestFiles[1]).toBe(scannedPage1);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Columns2,
   Crop,
@@ -7,6 +8,7 @@ import {
   RotateCw,
   ScanLine,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 import type { DocumentCorners, ScanImageOutput } from '@hongbi/schema';
 import { api } from '@/lib/api';
@@ -16,6 +18,9 @@ import { cn } from '@/components/ui/utils';
 
 const SOLID_FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]';
+
+const DUAL_CONTRAST_FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
 
 const FULL_PAGE_CORNERS: DocumentCorners = [
   [0, 0],
@@ -28,13 +33,14 @@ const CORNER_LABELS = ['左上角', '右上角', '右下角', '左下角'] as co
 
 type RotationDeg = 0 | 90 | 180 | 270;
 type ScanWorkMode = 'perspective_scan' | 'shadow_clean';
-type ViewTab = 'perspective_scan' | 'shadow_clean' | 'compare';
 
 export interface ScanDocumentModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   file: File | null;
   onApply: (scannedFile: File) => void;
+  /** 若该图片曾被扫描过，提供单张还原原图回调 */
+  onRestoreOriginal?: () => void;
 }
 
 function clampCoord(val: number): number {
@@ -48,39 +54,84 @@ function rotateCornersClockwise90(corners: DocumentCorners): DocumentCorners {
   return [rotated[3], rotated[0], rotated[1], rotated[2]];
 }
 
-async function createRotatedPreviewUrl(srcUrl: string, deg: RotationDeg): Promise<string | null> {
-  if (deg === 0 || typeof document === 'undefined') return null;
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('decode failed'));
-      el.src = srcUrl;
-    });
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    if (!w || !h) return null;
-    const maxEdge = 1400;
-    const scale = Math.min(1, maxEdge / Math.max(w, h));
-    const sw = Math.max(1, Math.round(w * scale));
-    const sh = Math.max(1, Math.round(h * scale));
-    const canvas = document.createElement('canvas');
-    const swap = deg === 90 || deg === 270;
-    canvas.width = swap ? sh : sw;
-    canvas.height = swap ? sw : sh;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate((deg * Math.PI) / 180);
-    ctx.drawImage(img, -sw / 2, -sh / 2, sw, sh);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+/**
+ * 校验 4 个顶点是否构成严格凸四边形（拒绝自交蝴蝶结或凹四边形）且面积 >= 5%。
+ */
+export function isConvexQuad(corners: DocumentCorners): boolean {
+  let pos = 0;
+  let neg = 0;
+  let area2 = 0;
+  for (let i = 0; i < 4; i++) {
+    const p0 = corners[i];
+    const p1 = corners[(i + 1) % 4];
+    const p2 = corners[(i + 2) % 4];
+    const v1x = p1[0] - p0[0];
+    const v1y = p1[1] - p0[1];
+    const v2x = p2[0] - p1[0];
+    const v2y = p2[1] - p1[1];
+    const cross = v1x * v2y - v1y * v2x;
+    if (!Number.isFinite(cross) || Math.abs(cross) < 1) return false;
+    if (cross > 0) pos++;
+    else neg++;
+    area2 += p0[0] * p1[1] - p1[0] * p0[1];
+  }
+  if (pos !== 4 && neg !== 4) return false;
+  const area = Math.abs(area2) * 0.5;
+  // 1000x1000 的 5% = 50_000
+  return area >= 50_000;
+}
+
+async function createRotatedPreviewBlobUrl(srcUrl: string, deg: RotationDeg): Promise<string> {
+  if (deg === 0) return srcUrl;
+  if (typeof document === 'undefined') {
+    throw new Error('当前环境不支持画布旋转预览');
+  }
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('图片解码失败，无法旋转预览'));
+    el.src = srcUrl;
+  });
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) {
+    throw new Error('图片尺寸无效，无法旋转预览');
+  }
+  const maxEdge = 1400;
+  const scale = Math.min(1, maxEdge / Math.max(w, h));
+  const sw = Math.max(1, Math.round(w * scale));
+  const sh = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  const swap = deg === 90 || deg === 270;
+  canvas.width = swap ? sh : sw;
+  canvas.height = swap ? sw : sh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
-    return dataUrl;
-  } catch {
-    return null;
+    throw new Error('画布上下文不可用，无法旋转预览');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((deg * Math.PI) / 180);
+  ctx.drawImage(img, -sw / 2, -sh / 2, sw, sh);
+
+  try {
+    const blob = await new Promise<Blob | null>((resolve) => {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88);
+      } else {
+        resolve(null);
+      }
+    });
+    if (!blob || typeof URL.createObjectURL !== 'function') {
+      throw new Error('旋转预览生成失败，请重试');
+    }
+    return URL.createObjectURL(blob);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }
 
@@ -99,24 +150,27 @@ function buildParamsKey(
 /**
  * 全能扫描王式本地 OpenCV 文档扫描弹窗：
  * - 打开时自动调用 /api/assets/detect-corners 识别四角，绘制高对比普鲁士群青选区线与 4 个可拖拽手柄；
- * - 支持鼠标与手机触屏 PointerEvent 流畅拖拽（热区 >= 44×44px）、旋转 90°、重置整页；
- * - 支持「切边拉平 + 白底扫描」「仅去阴影白底（不裁边）」「预览对比」三态切换。
+ * - 支持鼠标与手机触屏 PointerEvent 流畅拖拽（显式 44×44px 触控热区、抓取偏移防跳变、单指锁定）、原子旋转 90°、凸四边形校验；
+ * - 顶部拆分为「处理模式切换（切边拉平 + 白底 / 仅去阴影白底）」与独立「预览对比」开关按钮。
  */
 export function ScanDocumentModal({
   open,
   onOpenChange,
   file,
   onApply,
+  onRestoreOriginal,
 }: ScanDocumentModalProps) {
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
-  const [rotatedPreviewUrl, setRotatedPreviewUrl] = useState<string | null>(null);
+  // 原子绑定 { deg, url }：旋转图片就绪后再与 rotationDeg / corners 同步切换，绝不拿 0° 原图配 90° 坐标
+  const [rotatedView, setRotatedView] = useState<{ deg: RotationDeg; url: string } | null>(null);
+  const [rotating, setRotating] = useState(false);
   const [sourceB64, setSourceB64] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [confident, setConfident] = useState<boolean | null>(null);
   const [corners, setCorners] = useState<DocumentCorners>(FULL_PAGE_CORNERS);
   const [rotationDeg, setRotationDeg] = useState<RotationDeg>(0);
   const [workMode, setWorkMode] = useState<ScanWorkMode>('perspective_scan');
-  const [viewTab, setViewTab] = useState<ViewTab>('perspective_scan');
+  const [showCompare, setShowCompare] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewResult, setPreviewResult] = useState<{ key: string; output: ScanImageOutput } | null>(null);
   const [applying, setApplying] = useState(false);
@@ -125,36 +179,58 @@ export function ScanDocumentModal({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const initRunIdRef = useRef(0);
+  const rotateRunIdRef = useRef(0);
   const previewRunIdRef = useRef(0);
+  const rotatedBlobUrlRef = useRef<string | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const grabOffsetRef = useRef<[number, number]>([0, 0]);
+
+  const revokeRotatedBlob = () => {
+    if (rotatedBlobUrlRef.current && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(rotatedBlobUrlRef.current);
+    }
+    rotatedBlobUrlRef.current = null;
+  };
 
   // 打开或切换文件时创建 ObjectURL 并自动识别四角
   useEffect(() => {
     if (!open || !file) {
+      revokeRotatedBlob();
       setSourceUrl(null);
-      setRotatedPreviewUrl(null);
+      setRotatedView(null);
+      setRotating(false);
       setSourceB64(null);
       setPreviewResult(null);
+      setShowCompare(false);
       setErrorMsg(undefined);
       setDetecting(false);
       setApplying(false);
       setPreviewLoading(false);
+      activePointerIdRef.current = null;
+      setDraggingIdx(null);
       return;
     }
 
     const runId = ++initRunIdRef.current;
+    rotateRunIdRef.current += 1;
     const abortCtrl = new AbortController();
     const canBlob = typeof URL.createObjectURL === 'function';
     const nextUrl = canBlob ? URL.createObjectURL(file) : null;
 
+    revokeRotatedBlob();
     setSourceUrl(nextUrl);
-    setRotatedPreviewUrl(null);
+    setRotatedView(null);
+    setRotating(false);
     setSourceB64(null);
     setCorners(FULL_PAGE_CORNERS);
     setRotationDeg(0);
     setConfident(null);
+    setShowCompare(false);
     setPreviewResult(null);
     setErrorMsg(undefined);
     setDetecting(true);
+    activePointerIdRef.current = null;
+    setDraggingIdx(null);
 
     void (async () => {
       try {
@@ -165,15 +241,12 @@ export function ScanDocumentModal({
         if (initRunIdRef.current !== runId) return;
         setCorners(det.corners);
         setConfident(det.confident);
-        const initialMode: ScanWorkMode = det.confident ? 'perspective_scan' : 'shadow_clean';
-        setWorkMode(initialMode);
-        setViewTab(initialMode);
+        setWorkMode(det.confident ? 'perspective_scan' : 'shadow_clean');
       } catch (err) {
         if (initRunIdRef.current !== runId || abortCtrl.signal.aborted) return;
         setCorners(FULL_PAGE_CORNERS);
         setConfident(false);
         setWorkMode('shadow_clean');
-        setViewTab('shadow_clean');
         setErrorMsg((err as Error).message || '自动识边失败，可手动拖拽四角或直接去阴影白底');
       } finally {
         if (initRunIdRef.current === runId) {
@@ -184,35 +257,23 @@ export function ScanDocumentModal({
 
     return () => {
       abortCtrl.abort();
+      revokeRotatedBlob();
       if (nextUrl && typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(nextUrl);
       }
     };
   }, [open, file]);
 
-  // 旋转角度变化时本地生成对应角度的预览图，使 0..1000 四角坐标与后端旋转后坐标系 1:1 对齐
-  useEffect(() => {
-    if (!sourceUrl || rotationDeg === 0) {
-      setRotatedPreviewUrl(null);
-      return;
-    }
-    let cancelled = false;
-    void createRotatedPreviewUrl(sourceUrl, rotationDeg).then((url) => {
-      if (!cancelled) setRotatedPreviewUrl(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [sourceUrl, rotationDeg]);
-
+  const quadValid = useMemo(() => isConvexQuad(corners), [corners]);
   const currentParamsKey = useMemo(
     () => buildParamsKey(workMode, corners, rotationDeg),
     [workMode, corners, rotationDeg],
   );
 
-  // 切换到「预览对比」时按当前参数拉取扫描效果
+  // 开启「预览对比」时按当前参数拉取扫描效果
   useEffect(() => {
-    if (!open || viewTab !== 'compare' || !sourceB64) return;
+    if (!open || !showCompare || !sourceB64 || rotating) return;
+    if (workMode === 'perspective_scan' && !quadValid) return;
     if (previewResult && previewResult.key === currentParamsKey) return;
 
     const runId = ++previewRunIdRef.current;
@@ -248,17 +309,39 @@ export function ScanDocumentModal({
     return () => {
       abortCtrl.abort();
     };
-  }, [open, viewTab, sourceB64, workMode, corners, rotationDeg, currentParamsKey, previewResult]);
+  }, [
+    open,
+    showCompare,
+    sourceB64,
+    rotating,
+    workMode,
+    quadValid,
+    corners,
+    rotationDeg,
+    currentParamsKey,
+    previewResult,
+  ]);
 
-  const activeImageSrc = rotatedPreviewUrl ?? sourceUrl;
+  const activeImageSrc =
+    rotationDeg === 0 ? sourceUrl : rotatedView && rotatedView.deg === rotationDeg ? rotatedView.url : null;
 
-  const updateCornerFromPointer = (idx: number, clientX: number, clientY: number) => {
+  const toStageNorm = (clientX: number, clientY: number): [number, number] | null => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el) return null;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = clampCoord(((clientX - rect.left) / rect.width) * 1000);
-    const ny = clampCoord(((clientY - rect.top) / rect.height) * 1000);
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return [
+      ((clientX - rect.left) / rect.width) * 1000,
+      ((clientY - rect.top) / rect.height) * 1000,
+    ];
+  };
+
+  const updateCornerWithOffset = (idx: number, clientX: number, clientY: number) => {
+    const pt = toStageNorm(clientX, clientY);
+    if (!pt) return;
+    const [ox, oy] = grabOffsetRef.current;
+    const nx = clampCoord(pt[0] + ox);
+    const ny = clampCoord(pt[1] + oy);
     setCorners((prev) => {
       const next: DocumentCorners = [
         [...prev[0]],
@@ -271,7 +354,6 @@ export function ScanDocumentModal({
     });
     if (workMode !== 'perspective_scan') {
       setWorkMode('perspective_scan');
-      setViewTab('perspective_scan');
     }
   };
 
@@ -297,14 +379,47 @@ export function ScanDocumentModal({
     });
     if (workMode !== 'perspective_scan') {
       setWorkMode('perspective_scan');
-      setViewTab('perspective_scan');
     }
   };
 
-  const handleRotate90 = () => {
-    setRotationDeg((prev) => (((prev + 90) % 360) as RotationDeg));
-    setCorners((prev) => rotateCornersClockwise90(prev));
-    setPreviewResult(null);
+  const handleRotate90 = async () => {
+    if (!sourceUrl || rotating || detecting || applying) return;
+    const nextDeg = (((rotationDeg + 90) % 360) as RotationDeg);
+    const runId = ++rotateRunIdRef.current;
+    setErrorMsg(undefined);
+
+    if (nextDeg === 0) {
+      revokeRotatedBlob();
+      setRotatedView(null);
+      setRotationDeg(0);
+      setCorners((prev) => rotateCornersClockwise90(prev));
+      setPreviewResult(null);
+      return;
+    }
+
+    setRotating(true);
+    try {
+      const blobUrl = await createRotatedPreviewBlobUrl(sourceUrl, nextDeg);
+      if (rotateRunIdRef.current !== runId) {
+        if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(blobUrl);
+        return;
+      }
+      revokeRotatedBlob();
+      rotatedBlobUrlRef.current = blobUrl;
+      // 原子切换旋转后的图片 URL、角度与四角坐标
+      setRotatedView({ deg: nextDeg, url: blobUrl });
+      setRotationDeg(nextDeg);
+      setCorners((prev) => rotateCornersClockwise90(prev));
+      setPreviewResult(null);
+    } catch (err) {
+      if (rotateRunIdRef.current === runId) {
+        setErrorMsg((err as Error).message || '旋转图片失败，请重试');
+      }
+    } finally {
+      if (rotateRunIdRef.current === runId) {
+        setRotating(false);
+      }
+    }
   };
 
   const handleResetFullPage = () => {
@@ -313,7 +428,11 @@ export function ScanDocumentModal({
   };
 
   const handleApply = async () => {
-    if (!file || applying) return;
+    if (!file || applying || rotating) return;
+    if (workMode === 'perspective_scan' && !quadValid) {
+      setErrorMsg('四角选区存在交叉或面积过小，请调整四个圆点组成凸四边形');
+      return;
+    }
     setApplying(true);
     setErrorMsg(undefined);
     try {
@@ -342,7 +461,8 @@ export function ScanDocumentModal({
 
   const polygonPoints = corners.map(([x, y]) => `${x},${y}`).join(' ');
   const outerMaskPath = `M 0 0 H 1000 V 1000 H 0 Z M ${corners[0][0]} ${corners[0][1]} L ${corners[1][0]} ${corners[1][1]} L ${corners[2][0]} ${corners[2][1]} L ${corners[3][0]} ${corners[3][1]} Z`;
-  const busy = detecting || applying;
+  const busy = detecting || applying || rotating;
+  const invalidQuadNotice = workMode === 'perspective_scan' && !quadValid;
 
   return (
     <ModalDialog
@@ -357,142 +477,174 @@ export function ScanDocumentModal({
       widthClass="max-w-3xl"
       footer={
         <DialogActionBar error={errorMsg}>
-          <Button
-            variant="secondary"
-            disabled={applying}
-            onClick={() => onOpenChange(false)}
-            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-          >
-            取消
-          </Button>
-          <Button
-            variant="brand"
-            loading={applying}
-            disabled={detecting || !file}
-            onClick={() => void handleApply()}
-            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-          >
-            <Check className="h-3.5 w-3.5" />
-            应用扫描件
-          </Button>
+          {onRestoreOriginal && (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                onRestoreOriginal();
+                onOpenChange(false);
+              }}
+              className={cn(
+                'mr-auto max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                SOLID_FOCUS_RING,
+              )}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              还原原图
+            </Button>
+          )}
+          <div className="flex items-center justify-end gap-2 max-sm:w-full">
+            <Button
+              variant="secondary"
+              disabled={applying}
+              onClick={() => onOpenChange(false)}
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="brand"
+              loading={applying}
+              disabled={detecting || rotating || !file || invalidQuadNotice}
+              onClick={() => void handleApply()}
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+            >
+              <Check className="h-3.5 w-3.5" />
+              应用扫描件
+            </Button>
+          </div>
         </DialogActionBar>
       }
     >
       <div className="space-y-3" data-slot="scan-document-modal">
-        {/* 模式切换与快捷操作条 */}
+        {/* 顶部控制条：左侧 2 项模式 tablist，右侧独立「预览对比」开关与旋转/重置按钮 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2.5">
           <div
             role="tablist"
             aria-label="扫描处理模式"
-            className="inline-flex flex-wrap items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5"
+            className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 max-sm:w-full"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={viewTab === 'perspective_scan'}
+              aria-selected={workMode === 'perspective_scan'}
               disabled={busy}
               onClick={() => {
                 setWorkMode('perspective_scan');
-                setViewTab('perspective_scan');
+                setShowCompare(false);
               }}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-[3px] px-2.5 py-1.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50',
+                'inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 py-1.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50',
                 SOLID_FOCUS_RING,
-                viewTab === 'perspective_scan'
+                workMode === 'perspective_scan'
                   ? 'bg-[var(--brand)] text-white'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
               )}
             >
-              <Crop className="h-3.5 w-3.5" />
-              切边拉平 + 白底扫描
+              <Crop className="h-3.5 w-3.5 shrink-0" />
+              切边拉平 + 白底
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={viewTab === 'shadow_clean'}
+              aria-selected={workMode === 'shadow_clean'}
               disabled={busy}
               onClick={() => {
                 setWorkMode('shadow_clean');
-                setViewTab('shadow_clean');
+                setShowCompare(false);
               }}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-[3px] px-2.5 py-1.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50',
+                'inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] px-2.5 py-1.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50',
                 SOLID_FOCUS_RING,
-                viewTab === 'shadow_clean'
+                workMode === 'shadow_clean'
                   ? 'bg-[var(--brand)] text-white'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
               )}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              仅去阴影白底（不裁边）
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewTab === 'compare'}
-              disabled={busy || !sourceB64}
-              onClick={() => setViewTab('compare')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-[3px] px-2.5 py-1.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50',
-                SOLID_FOCUS_RING,
-                viewTab === 'compare'
-                  ? 'bg-[var(--brand)] text-white'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              预览对比
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              仅去阴影白底
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-sm:w-full max-sm:justify-between">
             <Button
               size="sm"
-              variant="secondary"
-              disabled={busy}
-              onClick={handleRotate90}
+              variant={showCompare ? 'brand' : 'secondary'}
+              aria-pressed={showCompare}
+              disabled={busy || !sourceB64 || invalidQuadNotice}
+              onClick={() => setShowCompare((prev) => !prev)}
               className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             >
-              <RotateCw className="h-3.5 w-3.5" />
-              旋转 90°
+              <Columns2 className="h-3.5 w-3.5" />
+              {showCompare ? '返回调整' : '预览对比'}
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={handleResetFullPage}
-              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-            >
-              <Maximize className="h-3.5 w-3.5" />
-              重置整页
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || !sourceUrl}
+                onClick={() => void handleRotate90()}
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                旋转 90°
+              </Button>
+              {workMode === 'perspective_scan' && !showCompare && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={handleResetFullPage}
+                  className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                >
+                  <Maximize className="h-3.5 w-3.5" />
+                  重置整页
+                </Button>
+              )}
+            </div>
           </div>
         </div>
 
+        {/* 凸四边形实时校验提示 */}
+        {invalidQuadNotice && (
+          <div
+            role="alert"
+            className="flex items-center gap-1.5 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-xs text-[var(--verdict-wrong)]"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>四角连线发生交叉或面积过小，请拖动四个圆点组成凸四边形后再预览或应用。</span>
+          </div>
+        )}
+
         {/* 识别状态轻提示 */}
-        {!detecting && confident === false && viewTab !== 'compare' && (
+        {!detecting && !invalidQuadNotice && confident === false && !showCompare && (
           <p className="text-xs text-[var(--ink-secondary)]">
-            未检测到明显桌面边界，已默认保留整页做白底净底；如需裁边拉平，可直接拖动四个圆点选定纸角。
+            未检测到明显桌面边界，已默认保留整页做白底净底；如需裁边拉平，可切至「切边拉平 + 白底」拖拽四角。
           </p>
         )}
 
-        {/* 主画布区：四角拖拽 或 扫描前后对比 */}
-        {viewTab === 'compare' ? (
+        {/* 主画布区：四角拖拽 或 扫描前后同屏对比 */}
+        {showCompare ? (
           <div
             data-slot="scan-compare-view"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            className="grid grid-cols-2 gap-2 sm:gap-3"
           >
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)]">
-                <span>原图{rotationDeg ? `（已旋转 ${rotationDeg}°）` : ''}</span>
-                <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">拍摄原件</span>
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--ink-secondary)]">
+                <span className="truncate">
+                  原图{rotationDeg ? `（${rotationDeg}°）` : ''}
+                </span>
+                <span className="hidden font-mono-data text-[11px] text-[var(--ink-muted)] sm:inline">
+                  拍摄原件
+                </span>
               </div>
-              <div className="flex min-h-[240px] max-h-[52dvh] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-2">
+              <div className="flex min-h-[180px] max-h-[44dvh] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-1.5 sm:min-h-[240px] sm:max-h-[52dvh] sm:p-2">
                 {activeImageSrc ? (
                   <img
                     src={activeImageSrc}
                     alt="原始拍照卷预览"
-                    className="max-h-[48dvh] w-auto max-w-full object-contain"
+                    className="max-h-[40dvh] w-auto max-w-full object-contain sm:max-h-[48dvh]"
                   />
                 ) : (
                   <span className="text-xs text-white/70">暂无预览</span>
@@ -500,14 +652,14 @@ export function ScanDocumentModal({
               </div>
             </div>
 
-            <div className="order-first space-y-1.5 sm:order-none">
-              <div className="flex items-center justify-between text-xs font-medium text-[var(--ink-primary)]">
-                <span>扫描白底效果</span>
-                <span className="font-mono-data text-[11px] text-[var(--brand)]">
-                  {workMode === 'perspective_scan' ? '切边拉平 + 白底' : '不裁边去阴影'}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--ink-primary)]">
+                <span className="truncate">扫描白底效果</span>
+                <span className="hidden font-mono-data text-[11px] text-[var(--brand)] sm:inline">
+                  {workMode === 'perspective_scan' ? '切边拉平 + 白底' : '仅去阴影白底'}
                 </span>
               </div>
-              <div className="flex min-h-[240px] max-h-[52dvh] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--brand-border)] bg-[var(--bg-subtle)] p-2">
+              <div className="flex min-h-[180px] max-h-[44dvh] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--brand-border)] bg-[var(--bg-subtle)] p-1.5 sm:min-h-[240px] sm:max-h-[52dvh] sm:p-2">
                 {previewLoading ? (
                   <div className="flex flex-col items-center gap-2 text-xs text-[var(--ink-secondary)]">
                     <Spinner className="h-5 w-5 text-[var(--brand)]" />
@@ -517,7 +669,7 @@ export function ScanDocumentModal({
                   <img
                     src={`data:image/jpeg;base64,${previewResult.output.data}`}
                     alt="扫描白底效果预览"
-                    className="max-h-[48dvh] w-auto max-w-full object-contain shadow-xs"
+                    className="max-h-[40dvh] w-auto max-w-full object-contain shadow-xs sm:max-h-[48dvh]"
                   />
                 ) : (
                   <span className="text-xs text-[var(--ink-muted)]">等待生成扫描预览</span>
@@ -526,11 +678,11 @@ export function ScanDocumentModal({
             </div>
           </div>
         ) : (
-          <div className="relative flex min-h-[280px] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-3 sm:p-4">
-            {detecting && (
+          <div className="relative flex min-h-[280px] items-center justify-center overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-6">
+            {(detecting || rotating) && (
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-[var(--bg-stage)]/75 text-xs text-white">
                 <Spinner className="h-5 w-5 text-white" />
-                <span>正在识别纸张四角边界…</span>
+                <span>{rotating ? '正在旋转预览图像…' : '正在识别纸张四角边界…'}</span>
               </div>
             )}
 
@@ -544,7 +696,7 @@ export function ScanDocumentModal({
                   src={activeImageSrc}
                   alt={file ? `待扫描图片：${file.name}` : '待扫描图片'}
                   draggable={false}
-                  className="block max-h-[54dvh] w-auto max-w-full object-contain"
+                  className="block max-h-[50dvh] w-auto max-w-full object-contain"
                 />
 
                 {/* 仅在切边拉平模式下显示暗罩与四角拖拽选区 */}
@@ -568,7 +720,7 @@ export function ScanDocumentModal({
                       <polygon
                         points={polygonPoints}
                         fill="none"
-                        stroke="#16324F"
+                        stroke={quadValid ? '#16324F' : '#C93B2B'}
                         strokeWidth={3}
                         vectorEffect="non-scaling-stroke"
                       />
@@ -581,24 +733,39 @@ export function ScanDocumentModal({
                         aria-label={`拖拽调整${CORNER_LABELS[idx]}坐标（${Math.round(cx)}, ${Math.round(cy)}）`}
                         data-corner-index={idx}
                         onPointerDown={(e) => {
+                          if (busy) return;
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          if (activePointerIdRef.current !== null) return;
+                          const pt = toStageNorm(e.clientX, e.clientY);
+                          if (!pt) return;
+                          const pid = e.pointerId ?? 0;
                           e.preventDefault();
-                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          activePointerIdRef.current = pid;
+                          // 记录抓取偏移，避免偏心按下瞬间手柄跳偏
+                          grabOffsetRef.current = [corners[idx][0] - pt[0], corners[idx][1] - pt[1]];
+                          e.currentTarget.setPointerCapture?.(pid);
                           setDraggingIdx(idx);
-                          updateCornerFromPointer(idx, e.clientX, e.clientY);
                         }}
                         onPointerMove={(e) => {
-                          if (draggingIdx !== idx) return;
+                          const pid = e.pointerId ?? 0;
+                          if (draggingIdx !== idx || activePointerIdRef.current !== pid) return;
                           e.preventDefault();
-                          updateCornerFromPointer(idx, e.clientX, e.clientY);
+                          updateCornerWithOffset(idx, e.clientX, e.clientY);
                         }}
                         onPointerUp={(e) => {
-                          if (draggingIdx === idx) {
+                          const pid = e.pointerId ?? 0;
+                          if (activePointerIdRef.current === pid) {
+                            activePointerIdRef.current = null;
                             setDraggingIdx(null);
-                            e.currentTarget.releasePointerCapture?.(e.pointerId);
+                            e.currentTarget.releasePointerCapture?.(pid);
                           }
                         }}
-                        onPointerCancel={() => {
-                          if (draggingIdx === idx) setDraggingIdx(null);
+                        onPointerCancel={(e) => {
+                          const pid = e.pointerId ?? 0;
+                          if (activePointerIdRef.current === pid) {
+                            activePointerIdRef.current = null;
+                            setDraggingIdx(null);
+                          }
                         }}
                         onKeyDown={(e) => handleCornerKeyDown(idx, e)}
                         style={{
@@ -606,17 +773,23 @@ export function ScanDocumentModal({
                           top: `${cy / 10}%`,
                         }}
                         className={cn(
-                          'absolute z-10 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full bg-transparent cursor-grab active:cursor-grabbing',
-                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white',
+                          'absolute z-10 flex h-[44px] w-[44px] -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full bg-transparent cursor-grab active:cursor-grabbing',
+                          DUAL_CONTRAST_FOCUS_RING,
                         )}
                       >
                         <span
                           className={cn(
-                            'flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#16324F] bg-white shadow-sm transition-transform',
-                            draggingIdx === idx && 'scale-125 border-[#16324F] ring-2 ring-white',
+                            'flex h-5 w-5 items-center justify-center rounded-full border-2 bg-white shadow-sm transition-transform',
+                            quadValid ? 'border-[#16324F]' : 'border-[#C93B2B]',
+                            draggingIdx === idx && 'scale-125 ring-2 ring-white',
                           )}
                         >
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#16324F]" />
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              quadValid ? 'bg-[#16324F]' : 'bg-[#C93B2B]',
+                            )}
+                          />
                         </span>
                       </button>
                     ))}

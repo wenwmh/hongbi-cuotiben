@@ -348,7 +348,11 @@ export function MistakeHintChatModal({
                   {(mistake.figureImageKey || mistake.figureSvg) && (
                     <div className="mt-3">
                       <QuestionFigure
-                        imageUrl={mistake.figureImageKey ? api.mistakeFigureUrl(mistake.id) : null}
+                        imageUrl={
+                          mistake.figureImageKey
+                            ? api.mistakeFigureUrl(mistake.id, mistake.figureImageKey)
+                            : null
+                        }
                         svg={mistake.figureSvg}
                         mode={mistake.figureMode}
                         compact
