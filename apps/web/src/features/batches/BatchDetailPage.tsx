@@ -25,7 +25,6 @@ import {
   ChevronDown,
   ChevronRight,
   Merge,
-  BookOpenText,
   SlidersHorizontal,
   Plus,
   Pencil,
@@ -33,17 +32,18 @@ import {
   Scale,
   Presentation,
   BookMarked,
+  Grid3X3,
 } from 'lucide-react';
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
 import type { DraftStandardQuestion, ErrorTag, PaperQuestion } from '@hongbi/schema';
 import { api, type BatchQuestionStat, type ExportPdfMode } from '@/lib/api';
+import { assignmentsApi } from '@/lib/assignmentsApi';
 import { batchReviewApi, type EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
 import {
   buildPromptSelectOptions,
   DEFAULT_GRADE_PROMPT_ID,
   filterTemplatesForOwner,
   resolveEffectiveDefaultPromptId,
-  resolvePromptTemplateName,
 } from '@/lib/prompts';
 import {
   extractClipboardImageFiles,
@@ -99,6 +99,17 @@ import { useToast } from '@/app/providers';
 import { useBatchStream } from './BatchLayout';
 import { QuestionLectureDrawer } from './QuestionLectureDrawer';
 import { PromotePaperModal } from './PromotePaperModal';
+import {
+  BatchDiagnosticOverview,
+  BatchTriageCallout,
+  StudentQuestionMatrix,
+} from './BatchDiagnosticCanvas';
+import {
+  BatchOnlineAssignmentBar,
+  BatchOnlineAssignmentRoster,
+  computeAssignmentRosterStats,
+  useOnlineAssignmentActions,
+} from './BatchOnlineAssignmentSection';
 
 interface DraftFileEntry {
   sourceId: string;
@@ -173,8 +184,8 @@ function defaultMergedLabel(files: File[]): string {
   return `${firstStem}（共${files.length}个文件）`;
 }
 
-type BatchDetailTab = 'submissions' | 'stats';
-const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'stats'];
+type BatchDetailTab = 'submissions' | 'matrix' | 'stats';
+const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'matrix', 'stats'];
 
 export function BatchDetailPage() {
   const { batchId } = useParams<{ batchId: string }>();
@@ -304,6 +315,7 @@ export function BatchDetailPage() {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<string | null>(null);
   const [reportDismissed, setReportDismissed] = useState(false);
+  const [manualUploadExpanded, setManualUploadExpanded] = useState(false);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const batchQuery = useQuery({
@@ -316,10 +328,41 @@ export function BatchDetailPage() {
     queryFn: () => api.getBatchStats(batchId!),
     enabled: Boolean(batchId),
   });
+  const assignmentsListQuery = useQuery({
+    queryKey: ['assignments'],
+    queryFn: () => assignmentsApi.listAssignments(),
+    enabled: Boolean(batchId),
+  });
+  const matchedAssignment = useMemo(
+    () =>
+      (Array.isArray(assignmentsListQuery.data) ? assignmentsListQuery.data : []).find(
+        (a) => a.batchId === batchId,
+      ) ?? null,
+    [assignmentsListQuery.data, batchId],
+  );
+  const assignmentDetailQuery = useQuery({
+    queryKey: ['assignment', matchedAssignment?.id],
+    queryFn: () => assignmentsApi.getAssignment(matchedAssignment!.id),
+    enabled: Boolean(matchedAssignment?.id),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data || !data.counts || !Array.isArray(data.roster)) return false;
+      const activeGrading =
+        data.counts.gradingCount > 0 ||
+        data.roster.some((row) => row.state === 'grading' && row.submissionStatus !== 'failed');
+      return activeGrading ? 3000 : false;
+    },
+  });
+  const assignmentDetail =
+    assignmentDetailQuery.data && Array.isArray(assignmentDetailQuery.data.roster)
+      ? assignmentDetailQuery.data
+      : null;
+  const assignmentActions = useOnlineAssignmentActions({ detail: assignmentDetail });
+
   const papersQuery = useQuery({
     queryKey: ['papers'],
     queryFn: api.listPapers,
-    enabled: linkPaperOpen,
+    enabled: linkPaperOpen || assignmentActions.editOpen,
   });
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],
@@ -358,10 +401,6 @@ export function BatchDetailPage() {
       ),
     [usableGradeTemplates, effectiveDefaultGradeId, batch?.promptTemplateId, gradeTemplatesLoadState],
   );
-  const activeTemplateName = useMemo(
-    () => resolvePromptTemplateName(usableGradeTemplates, batch?.promptTemplateId, 'grade', gradeTemplatesLoadState),
-    [usableGradeTemplates, batch?.promptTemplateId, gradeTemplatesLoadState],
-  );
 
   const rosterQuery = useQuery({
     queryKey: ['class', batch?.classId, 'students'],
@@ -391,16 +430,32 @@ export function BatchDetailPage() {
     return map;
   }, [submissions]);
 
+  const onlineSubmittedStudentIds = useMemo(
+    () =>
+      new Set(
+        (assignmentDetail?.roster ?? [])
+          .filter((r) => r.state !== 'not_submitted')
+          .map((r) => r.studentId),
+      ),
+    [assignmentDetail?.roster],
+  );
+
   const existingStudentIds = useMemo(
-    () => new Set(existingSubmissionsByStudent.keys()),
-    [existingSubmissionsByStudent],
+    () => new Set([...existingSubmissionsByStudent.keys(), ...onlineSubmittedStudentIds]),
+    [existingSubmissionsByStudent, onlineSubmittedStudentIds],
   );
 
   const isExistingStudentConflict = (studentId: string, draftLocalId?: string) => {
     if (!studentId) return false;
     const existing = existingSubmissionsByStudent.get(studentId);
-    if (!existing?.length) return false;
     const reqId = draftLocalId ? uploadRequests.current.get(draftLocalId) : undefined;
+    if (onlineSubmittedStudentIds.has(studentId)) {
+      if (reqId && existing?.length && existing.every((s) => s.requestId === reqId)) {
+        return false;
+      }
+      return true;
+    }
+    if (!existing?.length) return false;
     if (!reqId) return true;
     return existing.some((s) => s.requestId !== reqId);
   };
@@ -422,7 +477,7 @@ export function BatchDetailPage() {
     } else if (mode === 'per_file') {
       groups = entries.map((e) => [e]);
     } else if (!batch?.classId) {
-      // 自由批改：一次上传多张纯图片（或单文件）默认合并为 1 份多页整卷，直接全部交给同一个 Agent；
+      // 自由批改：一次上传多张纯图片（或单文件）默认合并为 1 份多页整卷，直接全部交给 AI 整卷批改；
       // 只有一次选择多份 PDF 时才默认拆为多份独立答卷
       groups = allImages || entries.length === 1 ? [entries] : entries.map((e) => [e]);
     } else if (rosterReady) {
@@ -460,7 +515,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(groupFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 个文件一次交由 Agent）` : '整卷直批（上传即开始）',
+          matchNote: group.length > 1 ? `整卷合并（共 ${group.length} 个文件一次交由 AI）` : '整卷直批（上传即开始）',
           needsDecision: false,
         };
       }
@@ -479,6 +534,7 @@ export function BatchDetailPage() {
       const match = resolveGroupStudentMatch(groupFiles, students);
       if (match.kind === 'unique') {
         const alreadyExists = existingStudentIds.has(match.student.id);
+        const isOnlineSubmitted = onlineSubmittedStudentIds.has(match.student.id);
         return {
           localId: id,
           entries: group,
@@ -486,7 +542,9 @@ export function BatchDetailPage() {
           studentId: alreadyExists ? '' : match.student.id,
           confirmedUnbound: false,
           matchNote: alreadyExists
-            ? `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
+            ? isOnlineSubmitted
+              ? `该学生（${match.student.username}）已交在线作业，请直接在名册送批或改选其他学生`
+              : `该学生（${match.student.username}）已有答卷，请改选其他学生或勾选不绑定`
             : group.length > 1
               ? `已自动归并同一学生的 ${group.length} 个文件：${match.student.username}`
               : `已精确匹配：${match.student.username}`,
@@ -588,7 +646,7 @@ export function BatchDetailPage() {
           entries: nextEntries,
           matchNote:
             !batch?.classId && nextEntries.length > 1
-              ? `整卷合并（共 ${nextEntries.length} 个文件一次交由 Agent）`
+              ? `整卷合并（共 ${nextEntries.length} 个文件一次交由 AI）`
               : d.matchNote,
         };
       }),
@@ -627,7 +685,7 @@ export function BatchDetailPage() {
                 entries: remaining,
                 matchNote:
                   !batch?.classId && remaining.length > 1
-                    ? `整卷合并（共 ${remaining.length} 个文件一次交由 Agent）`
+                    ? `整卷合并（共 ${remaining.length} 个文件一次交由 AI）`
                     : d.matchNote,
               },
               detachedDraft,
@@ -657,7 +715,7 @@ export function BatchDetailPage() {
                 studentId: sameStudent ? dst.studentId : batch?.classId ? (src.studentId ? '' : dst.studentId) : '',
                 needsDecision,
                 matchNote: !batch?.classId
-                  ? `整卷合并（共 ${mergedEntries.length} 个文件一次交由 Agent）`
+                  ? `整卷合并（共 ${mergedEntries.length} 个文件一次交由 AI）`
                   : sameStudent
                     ? `已合并同一学生的 ${mergedEntries.length} 个文件`
                     : '合并后请确认学生归属或勾选不绑定',
@@ -685,6 +743,9 @@ export function BatchDetailPage() {
       Boolean(deleteSubTarget) ||
       exportMenuOpen ||
       lectureOpen ||
+      assignmentActions.editOpen ||
+      assignmentActions.deleteOpen ||
+      assignmentActions.returnModalOpen ||
       hasBlockingShortcutOverlay()
     ) {
       return;
@@ -745,7 +806,7 @@ export function BatchDetailPage() {
           label: defaultMergedLabel(allFiles),
           studentId: '',
           confirmedUnbound: true,
-          matchNote: `整卷合并（共 ${allFiles.length} 个文件一次交由 Agent）`,
+          matchNote: `整卷合并（共 ${allFiles.length} 个文件一次交由 AI）`,
           needsDecision: false,
         },
       ]);
@@ -805,7 +866,7 @@ export function BatchDetailPage() {
             (duplicatePendingStudentIds.has(d.studentId) || isExistingStudentConflict(d.studentId, d.localId))),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent],
+    [pendingDrafts, batch?.classId, duplicatePendingStudentIds, existingSubmissionsByStudent, onlineSubmittedStudentIds],
   );
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
@@ -876,7 +937,10 @@ export function BatchDetailPage() {
       });
       setLastReport(report);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       const okCount = report.filter((r) => r.ok).length;
       const failCount = report.length - okCount;
       if (failCount === 0) push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
@@ -888,6 +952,9 @@ export function BatchDetailPage() {
     mutationFn: () => api.runBatchFailed(batchId!),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push(`已将 ${res.queued} 份失败答卷重新加入批改队列`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -898,6 +965,9 @@ export function BatchDetailPage() {
     mutationFn: (subId: string) => api.runSubmission(subId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('已重新启动该答卷的整卷批改', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -910,7 +980,10 @@ export function BatchDetailPage() {
       setDeleteSubTarget(null);
       setDeleteSubError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('答卷已删除', 'info');
     },
     onError: (err) => setDeleteSubError((err as Error).message),
@@ -921,7 +994,10 @@ export function BatchDetailPage() {
     mutationFn: () => api.deleteBatch(batchId!),
     onSuccess: () => {
       setDeleteBatchError(undefined);
+      queryClient.removeQueries({ queryKey: ['assignment'] });
+      if (batchId) queryClient.removeQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('阅卷任务已删除', 'info');
       navigate('/batches', { replace: true });
     },
@@ -934,6 +1010,8 @@ export function BatchDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       push('发布设置已更新', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -948,28 +1026,6 @@ export function BatchDetailPage() {
     onError: (err) => push((err as Error).message, 'error'),
     onSettled: () => summaryLock.release(),
   });
-
-  const scoreDistribution = useMemo(() => {
-    const buckets = [
-      { label: '优秀 (≥90%)', count: 0, tone: 'bg-[var(--verdict-correct)]' },
-      { label: '良好 (80–89%)', count: 0, tone: 'bg-[var(--verdict-info)]' },
-      { label: '中等 (70–79%)', count: 0, tone: 'bg-[var(--ink-secondary)]' },
-      { label: '及格 (60–69%)', count: 0, tone: 'bg-[var(--verdict-review)]' },
-      { label: '待提升 (<60%)', count: 0, tone: 'bg-[var(--verdict-wrong)]' },
-    ];
-    let scored = 0;
-    for (const s of submissions) {
-      if (s.status !== 'done' || s.totalScore === null || !s.maxScore || s.maxScore <= 0) continue;
-      scored++;
-      const pct = (s.totalScore / s.maxScore) * 100;
-      if (pct >= 90) buckets[0].count++;
-      else if (pct >= 80) buckets[1].count++;
-      else if (pct >= 70) buckets[2].count++;
-      else if (pct >= 60) buckets[3].count++;
-      else buckets[4].count++;
-    }
-    return { buckets, scored };
-  }, [submissions]);
 
   const copySummaryMarkdown = async () => {
     const s = batch?.aiSummary;
@@ -1016,6 +1072,9 @@ export function BatchDetailPage() {
       setLinkPaperFormError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['submission'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(`已按题号回绑试卷，成功关联 ${res.matched} 条题次结果与对应错题`, 'success');
@@ -1244,6 +1303,8 @@ export function BatchDetailPage() {
     onSuccess: (res, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       push(`已从草稿标准固化为正式试卷（共 ${res.questionCount} 题）并回绑 ${res.matched} 条题次结果`, 'success');
     },
@@ -1277,6 +1338,8 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId, 'stats'] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignment'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       if (res.queued === 0) {
         push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {
@@ -1412,28 +1475,40 @@ export function BatchDetailPage() {
     (p) => p.status === 'done' && p.ownerId === batch.ownerId,
   );
   const studentNameById = new Map((rosterQuery.data ?? []).map((u) => [u.id, u.username]));
+  const assignmentRosterStats = assignmentDetail
+    ? computeAssignmentRosterStats(assignmentDetail.roster)
+    : null;
+  const rosterSubmissionIdSet = new Set(
+    (assignmentDetail?.roster ?? [])
+      .map((r) => r.submissionId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const displayedSubmissions = assignmentDetail
+    ? submissions.filter((s) => !rosterSubmissionIdSet.has(s.id))
+    : submissions;
+  const showUploadDropzone = !assignmentDetail || manualUploadExpanded || uploading;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* 顶部任务栏 */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* 顶部任务栏（去工程参数胶囊） */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3.5 sm:px-7">
+        <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/batches"
-            className="rounded-md p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-            aria-label="返回阅卷台"
+            className="rounded-[4px] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            aria-label="返回作业与阅卷"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate font-display text-lg font-semibold text-[var(--ink-primary)]">
-                {batch.title}
+              <h1 className="truncate font-serif text-lg font-semibold text-[var(--ink-primary)]">
+                {assignmentDetail?.title ?? batch.title}
               </h1>
-              {connection === 'connected' && (
-                <Badge tone="correct">
+              {connection === 'connected' && summary.running > 0 && (
+                <Badge tone="info" pulse>
                   <Wifi className="h-3 w-3" />
-                  实时同步
+                  实时批改同步
                 </Badge>
               )}
               {connection === 'reconnecting' && (
@@ -1449,6 +1524,10 @@ export function BatchDetailPage() {
                     onClick={() => {
                       void batchQuery.refetch();
                       void statsQuery.refetch();
+                      void assignmentsListQuery.refetch();
+                      if (matchedAssignment?.id) {
+                        void assignmentDetailQuery.refetch();
+                      }
                     }}
                     className="h-6 px-2 text-[11px]"
                   >
@@ -1457,29 +1536,32 @@ export function BatchDetailPage() {
                   </Button>
                 </div>
               )}
-              <Badge tone="neutral">
-                <BookOpenText className="h-3 w-3" />
-                口径：{activeTemplateName}
-              </Badge>
-              {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
-              {batch.solveBeforeGrade &&
-                !batch.paper &&
-                !batch.referenceText.trim() &&
-                batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
-              {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
             </div>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--ink-muted)]">
+              <span>
+                {assignmentDetail
+                  ? `${assignmentDetail.className || '班级'} · 在线收卷与阅卷`
+                  : batch.classId
+                    ? '班级传卷批改'
+                    : '教师传卷批改'}
+              </span>
+              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                ·
+              </span>
               {batch.paper ? (
                 <span>
                   已关联试卷：
-                  <Link to={`/papers/${batch.paper.id}`} className="text-[var(--verdict-info)] hover:underline">
+                  <Link
+                    to={`/papers/${batch.paper.id}`}
+                    className="text-[var(--brand)] hover:underline"
+                  >
                     {batch.paper.title}
                   </Link>
                 </span>
               ) : (
-                '未绑定结构化试卷（可随时点击右侧“关联试卷”按题号一键升级高保真题干与统计）'
+                <span>未绑定题库试卷（可随时关联试卷或将本批题目沉淀进题库）</span>
               )}
-            </p>
+            </div>
           </div>
         </div>
 
@@ -1628,7 +1710,31 @@ export function BatchDetailPage() {
       </header>
 
       {/* 主体 */}
-      <div className="flex-1 overflow-y-auto px-7 py-5 space-y-5">
+      <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+        <div className="mx-auto max-w-6xl space-y-5">
+        {(assignmentsListQuery.isError || assignmentDetailQuery.isError) && (
+          <div
+            data-slot="assignment-detail-error-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
+          >
+            <span>
+              在线作业收发状态同步失败：
+              {((assignmentDetailQuery.error ?? assignmentsListQuery.error) as Error)?.message ?? '请稍后重试'}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void assignmentsListQuery.refetch();
+                if (matchedAssignment?.id) {
+                  void assignmentDetailQuery.refetch();
+                }
+              }}
+            >
+              重试同步
+            </Button>
+          </div>
+        )}
         {!batch.paperId &&
           (() => {
             const warnedSubs = batch.submissions.filter((s) => Boolean(s.answerSheetWarning));
@@ -1665,68 +1771,114 @@ export function BatchDetailPage() {
             );
           })()}
 
-        {/* 概览指标（班级模式显示发布控制，自由模式保持清爽 4 列） */}
-        <div className={`grid grid-cols-2 gap-3 ${batch.classId ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
-          <Card className="p-3.5">
-            <p className="text-xs text-[var(--ink-muted)]">答卷总数</p>
-            <p className="mt-1 font-mono-data text-2xl font-semibold">{summary.total}</p>
-          </Card>
-          <Card className="p-3.5">
-            <p className="text-xs text-[var(--ink-muted)]">后台批改中</p>
-            <p className="mt-1 font-mono-data text-2xl font-semibold text-[var(--verdict-info)]">
-              {summary.running}
-            </p>
-          </Card>
-          <Card className="p-3.5">
-            <p className="text-xs text-[var(--ink-muted)]">已完成出分</p>
-            <p className="mt-1 font-mono-data text-2xl font-semibold text-[var(--verdict-correct)]">
-              {summary.done}
-            </p>
-          </Card>
-          <Card className="p-3.5">
-            <p className="text-xs text-[var(--ink-muted)]">AI 存疑待确认</p>
-            <p className="mt-1 font-mono-data text-2xl font-semibold text-[var(--verdict-review)]">
-              {summary.needsReview} <span className="text-xs font-normal">题</span>
-            </p>
-          </Card>
-          {batch.classId && (
-            <Card className="p-3.5 flex flex-col justify-between gap-2">
-              <p className="text-xs text-[var(--ink-muted)]">成绩发布状态</p>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant={batch.published ? 'primary' : 'secondary'}
-                  loading={publishMutation.isPending}
-                  onClick={() => publishMutation.mutate({ published: !batch.published })}
-                >
-                  {batch.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                  {batch.published ? '已发布' : '未发布'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={publishMutation.isPending}
-                  onClick={() => publishMutation.mutate({ showAnswers: !batch.showAnswers })}
-                  title="是否向学生公开参考解析"
-                >
-                  {batch.showAnswers ? '含答案' : '隐答案'}
-                </Button>
-              </div>
-            </Card>
-          )}
-        </div>
+        {/* 第一行动焦点：待裁定分诊横幅 / 核清一键发还 */}
+        <BatchTriageCallout
+          batchId={batch.id}
+          submissions={submissions}
+          totalNeedsReview={summary.needsReview}
+          isOnlineAssignment={Boolean(assignmentDetail)}
+          returnableCount={assignmentRosterStats?.counts.ready_to_return ?? 0}
+          runningCount={Math.max(summary.running, assignmentRosterStats?.counts.grading ?? 0)}
+          onRequestBatchReturn={
+            assignmentDetail
+              ? () => {
+                  assignmentActions.setReturnModalError(undefined);
+                  assignmentActions.setReturnOpen(true);
+                }
+              : undefined
+          }
+        />
 
-        {/* PR #3C：无正式试卷且（无参考答案且开启定锚，或已有草稿标准）时，展示批次共享定锚卡片 */}
+        {/* 在线作业生命周期闭环条（当本批关联班级在线作业时自动呈现） */}
+        {assignmentDetail && (
+          <BatchOnlineAssignmentBar
+            detail={assignmentDetail}
+            papers={papersQuery.data ?? []}
+            actions={assignmentActions}
+          />
+        )}
+
+        {/* 主画布：Opus 04 学情诊断台（已出分时展示一人一点分数分布点阵 + 最该讲的高频错题；未出分时展示极简状态行） */}
+        {summary.done > 0 ? (
+          <BatchDiagnosticOverview
+            batchId={batch.id}
+            submissions={submissions}
+            stats={statsQuery.data ?? []}
+            hasClassId={Boolean(batch.classId)}
+            isOnlineAssignment={Boolean(assignmentDetail)}
+            published={batch.published}
+            showAnswers={batch.showAnswers}
+            publishPending={publishMutation.isPending}
+            onTogglePublish={() => publishMutation.mutate({ published: !batch.published })}
+            onToggleShowAnswers={() => publishMutation.mutate({ showAnswers: !batch.showAnswers })}
+            onOpenLecture={(questionKey) => {
+              setLectureInitialKey(questionKey);
+              setLectureOpen(true);
+            }}
+          />
+        ) : (
+          !assignmentDetail && (
+            <div
+              data-slot="batch-compact-status-bar"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono-data tabular-nums text-[var(--ink-secondary)]">
+                <span>
+                  答卷总数 <b className="font-semibold text-[var(--ink-primary)]">{summary.total}</b>
+                </span>
+                <span>
+                  批改中{' '}
+                  <b className={summary.running > 0 ? 'font-semibold text-[var(--verdict-info)]' : 'font-normal'}>
+                    {summary.running}
+                  </b>
+                </span>
+                <span>
+                  已完成 <b className="font-normal">{summary.done}</b>
+                </span>
+                {summary.failed > 0 && (
+                  <span className="text-[var(--verdict-wrong)]">
+                    失败 <b>{summary.failed}</b>
+                  </span>
+                )}
+              </div>
+
+              {batch.classId && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={batch.published ? 'primary' : 'secondary'}
+                    loading={publishMutation.isPending}
+                    onClick={() => publishMutation.mutate({ published: !batch.published })}
+                  >
+                    {batch.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    {batch.published ? '已发布' : '未发布'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={publishMutation.isPending}
+                    onClick={() => publishMutation.mutate({ showAnswers: !batch.showAnswers })}
+                    title="是否向学生公开参考解析"
+                  >
+                    {batch.showAnswers ? '含答案' : '隐答案'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {/* 本批共享参考答案与评分标准 */}
         {!batch.paper &&
           (Boolean(batch.draftStandard) ||
             (batch.solveBeforeGrade &&
               !batch.referenceText.trim() &&
               batch.referenceFiles.length === 0)) && (
-          <Card className="p-4 space-y-2.5 border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)]/35">
+          <Card className="space-y-2.5 border-[var(--border-default)] bg-[var(--bg-surface)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                  批次共享标准（Solve-Before-Grade）
+                  本批共享参考答案与评分标准
                 </span>
                 {batch.draftStandard?.status === 'solving' ? (
                   <Badge tone="info" pulse>
@@ -1810,74 +1962,96 @@ export function BatchDetailPage() {
           </Card>
         )}
 
-        {/* 拖放上传即刻批改区 */}
-        <div
-          ref={uploadDropzoneRef}
-          onDragOver={(e) => {
-            e.preventDefault();
-            if (!uploading) setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            prepareFiles(e.dataTransfer.files, 'auto');
-          }}
-          className={`flex flex-col items-center justify-center rounded-[6px] border-2 border-dashed px-6 py-5 text-center transition-colors ${
-            dragOver
-              ? 'border-[var(--brand)] bg-[var(--verdict-wrong-tint)]/45'
-              : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-          }`}
-        >
-          <Upload className="h-5 w-5 text-[var(--ink-muted)]" />
-          <p className="mt-1.5 text-sm font-medium text-[var(--ink-primary)]">
-            {uploadStatusText ?? '拖拽整套试卷照片或 PDF 到此处 — 自动合并为整卷一次性交给 Agent 批改'}
-          </p>
-          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            多张试卷照片默认合为 1 份多页整卷（≤8 页单窗一次读完，可预览调整页序）；多份 PDF 自动拆为独立答卷
-          </p>
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <Button
-              size="sm"
-              variant="brand"
-              disabled={uploading}
-              onClick={() => singleFileInputRef.current?.click()}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              上传 1 份多页整卷
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={uploading}
-              onClick={() => multiFileInputRef.current?.click()}
-            >
-              批量上传多份独立答卷
+        {/* 教师传卷 / 补传答卷投递区（在线作业默认折叠为单行，需要代传纸质卷时一键展开） */}
+        {assignmentDetail && !showUploadDropzone ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
+            <span className="inline-flex items-center gap-2">
+              <Upload className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+              <span>如有未用手机交卷的纸质答卷，可由老师直接代传并绑定学生</span>
+            </span>
+            <Button size="sm" variant="secondary" onClick={() => setManualUploadExpanded(true)}>
+              <Upload className="h-3.5 w-3.5" />
+              教师代传 / 补传答卷
             </Button>
           </div>
-          <input
-            ref={singleFileInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) prepareFiles(e.target.files, 'single');
-              e.target.value = '';
+        ) : (
+          <div
+            ref={uploadDropzoneRef}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!uploading) setDragOver(true);
             }}
-          />
-          <input
-            ref={multiFileInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) prepareFiles(e.target.files, 'per_file');
-              e.target.value = '';
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              prepareFiles(e.dataTransfer.files, 'auto');
             }}
-          />
-        </div>
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-5 py-3.5 transition-colors ${
+              dragOver
+                ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
+                : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <Upload className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-[13px]">
+                  {uploadStatusText ?? '拖入答卷照片或 PDF 补传批改'}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                  多张照片可合为 1 份多页整卷并预览调序；多份 PDF 自动拆为独立答卷
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="brand"
+                disabled={uploading}
+                onClick={() => singleFileInputRef.current?.click()}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                上传 1 份多页整卷
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={uploading}
+                onClick={() => multiFileInputRef.current?.click()}
+              >
+                批量上传多份独立答卷
+              </Button>
+              {assignmentDetail && !uploading && (
+                <Button size="sm" variant="ghost" onClick={() => setManualUploadExpanded(false)}>
+                  收起
+                </Button>
+              )}
+            </div>
+            <input
+              ref={singleFileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) prepareFiles(e.target.files, 'single');
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={multiFileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) prepareFiles(e.target.files, 'per_file');
+                e.target.value = '';
+              }}
+            />
+          </div>
+        )}
 
         {((lastReport && lastReport.some((r) => !r.ok) && !reportDismissed) || failedDrafts.length > 0) && (
           <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/50 p-3.5 text-xs">
@@ -1926,233 +2100,250 @@ export function BatchDetailPage() {
           </Card>
         )}
 
-        {/* 标签切换：答卷列表 / 班级逐题错率统计（统一 SegmentedControl 平滑滑块） */}
-        <div className="flex items-center justify-between">
-          <SegmentedControl
-            aria-label="批次视图切换"
-            size="md"
-            value={activeTab}
-            onValueChange={setActiveTab}
-            options={[
-              { value: 'submissions', label: `答卷与成绩（${submissions.length}）` },
-              {
-                value: 'stats',
-                label: (
-                  <span className="inline-flex items-center gap-1.5">
-                    <BarChart3 className="h-3.5 w-3.5" />
-                    逐题平均分与共性错题
-                  </span>
-                ),
-              },
-            ]}
-          />
+        {/* 视图切换：答卷名册 / 全班作答矩阵 / 逐题平均分与共性错题 */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="max-w-full overflow-x-auto">
+            <SegmentedControl<BatchDetailTab>
+              aria-label="批次视图切换"
+              size="sm"
+              value={activeTab}
+              onValueChange={setActiveTab}
+              options={[
+                {
+                  value: 'submissions',
+                  label: assignmentDetail
+                    ? `答卷与成绩（${assignmentDetail.roster.length}）`
+                    : `答卷与成绩（${submissions.length}）`,
+                },
+                {
+                  value: 'matrix',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <Grid3X3 className="h-3.5 w-3.5 hidden sm:inline" />
+                      全班作答矩阵
+                    </span>
+                  ),
+                },
+                {
+                  value: 'stats',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <BarChart3 className="h-3.5 w-3.5 hidden sm:inline" />
+                      逐题平均分与共性错题
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
         </div>
 
-        {activeTab === 'submissions' ? (
-          <Card className="overflow-hidden">
-            {submissions.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                暂无答卷。把学生试卷拖到上方虚线框内即可自动开始批改。
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
-                    <tr>
-                      <th className="px-4 py-2.5">学生 / 答卷</th>
-                      <th className="px-4 py-2.5">文件 / 页数</th>
-                      <th className="px-4 py-2.5">批改状态</th>
-                      <th className="px-4 py-2.5">得分</th>
-                      <th className="px-4 py-2.5 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-default)]">
-                    {submissions.map((sub) => {
-                      const meta = getSubmissionStatusMeta(sub.status);
-                      const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
-                      return (
-                        <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-[var(--ink-primary)]">{sub.label}</p>
-                            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                              {sub.studentId ? `关联学生：${boundName ?? sub.studentId.slice(0, 8)}` : '未绑定学生账号'}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 font-mono-data text-[var(--ink-secondary)]">
-                            {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge tone={meta.tone} pulse={meta.pulse}>
-                                {meta.label}
-                              </Badge>
-                              {sub.needsReviewCount > 0 && sub.status === 'done' && (
-                                <Badge tone="review">{sub.needsReviewCount} 题待确认</Badge>
-                              )}
-                            </div>
-                            {(sub.status === 'queued' || sub.status === 'grading') && (
-                              <CompactTaskProgress
-                                mode="grade"
-                                status={sub.status}
-                                progressText={sub.progressText}
-                                pageCount={sub.pageCount}
-                                startedAt={resolveTaskStartedAt(sub.createdAt, sub.updatedAt)}
-                                className="mt-2 max-w-xs"
-                              />
-                            )}
-                            {(sub.status === 'failed' || sub.error) && (
-                              <ErrorDiagnosticPanel
-                                error={sub.error}
-                                submissionLabel={sub.label}
-                                variant="inline"
-                              />
-                            )}
-                          </td>
-                          <td className="px-4 py-3 font-mono-data text-sm font-semibold text-[var(--ink-primary)]">
-                            {sub.totalScore !== null ? (
-                              <>
-                                {formatScore(sub.totalScore)}
-                                {sub.maxScore !== null && (
-                                  <span className="text-xs font-normal text-[var(--ink-muted)]">
-                                    {' '}
-                                    / {formatScore(sub.maxScore)}
-                                  </span>
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-[var(--ink-muted)]">—</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {(sub.status === 'queued' || sub.status === 'grading') && (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => navigate(`/batches/${batch.id}/submissions/${sub.id}`)}
-                                >
-                                  查看进度
-                                </Button>
-                              )}
-                              {sub.status === 'done' && (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant={sub.needsReviewCount > 0 ? 'brand' : 'secondary'}
-                                    onClick={() => navigate(`/batches/${batch.id}/submissions/${sub.id}`)}
-                                  >
-                                    {sub.needsReviewCount > 0 ? '去确认改分' : '查看/改分'}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    title="导出红笔批注 PDF"
-                                    onClick={() =>
-                                      void api
-                                        .downloadSubmissionPdf(sub.id, sub.label)
-                                        .catch((e) => push((e as Error).message, 'error'))
-                                    }
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                  </Button>
-                                </>
-                              )}
-                              {sub.status === 'failed' && (
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  onClick={() => navigate(`/batches/${batch.id}/submissions/${sub.id}`)}
-                                >
-                                  查看详情
-                                </Button>
-                              )}
-                              {(sub.status === 'failed' || sub.status === 'done') && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  title="整卷重新批改"
-                                  disabled={retrySubMutation.isPending || retrySubLock.locked}
-                                  onClick={() => retrySubLock.trigger(() => retrySubMutation.mutate(sub.id))}
-                                >
-                                  <RotateCw className="h-3.5 w-3.5" />
-                                  {sub.status === 'failed' ? '重试' : ''}
-                                </Button>
-                              )}
-                              {sub.status !== 'grading' && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  title="删除答卷"
-                                  className="text-[var(--verdict-wrong)]"
-                                  onClick={() => setDeleteSubTarget({ id: sub.id, label: sub.label })}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </Button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-        ) : (
+        {activeTab === 'matrix' ? (
+          <StudentQuestionMatrix
+            batchId={batch.id}
+            submissions={submissions}
+            stats={statsQuery.data ?? []}
+          />
+        ) : activeTab === 'submissions' ? (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              <Card className="p-4 lg:col-span-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">成绩分布概览</h3>
-                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                    已出分 {scoreDistribution.scored} 份
-                  </span>
-                </div>
-                {scoreDistribution.scored === 0 ? (
-                  <p className="py-6 text-center text-xs text-[var(--ink-muted)]">暂无已出分答卷</p>
+            {assignmentDetail && (
+              <BatchOnlineAssignmentRoster
+                detail={assignmentDetail}
+                actions={assignmentActions}
+              />
+            )}
+
+            {(!assignmentDetail || displayedSubmissions.length > 0) && (
+              <Card className="overflow-hidden">
+                {assignmentDetail && displayedSubmissions.length > 0 && (
+                  <div className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs font-medium text-[var(--ink-secondary)]">
+                    教师额外补传答卷（{displayedSubmissions.length}）
+                  </div>
+                )}
+                {displayedSubmissions.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
+                    暂无答卷。把学生试卷拖到上方虚线框内即可自动开始批改。
+                  </div>
                 ) : (
-                  <div className="space-y-2.5">
-                    {scoreDistribution.buckets.map((b) => {
-                      const pct = scoreDistribution.scored
-                        ? Math.round((b.count / scoreDistribution.scored) * 100)
-                        : 0;
-                      return (
-                        <div key={b.label} className="space-y-1 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[var(--ink-secondary)]">{b.label}</span>
-                            <span className="font-mono-data font-medium text-[var(--ink-primary)]">
-                              {b.count} 人（{pct}%）
-                            </span>
-                          </div>
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                            <div
-                              className={`h-full rounded-full transition-all duration-300 ${b.tone}`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <tr>
+                          <th className="px-4 py-2.5">学生 / 答卷</th>
+                          <th className="px-4 py-2.5">文件 / 页数</th>
+                          <th className="px-4 py-2.5">批改状态</th>
+                          <th className="px-4 py-2.5">得分</th>
+                          <th className="px-4 py-2.5 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-default)]">
+                        {displayedSubmissions.map((sub) => {
+                          const meta = getSubmissionStatusMeta(sub.status);
+                          const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
+                          return (
+                            <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
+                              <td className="px-4 py-3">
+                                <p className="font-medium text-[var(--ink-primary)]">{sub.label}</p>
+                                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                  {sub.studentId
+                                    ? `关联学生：${boundName ?? sub.studentId.slice(0, 8)}`
+                                    : '未绑定学生账号'}
+                                </p>
+                              </td>
+                              <td className="px-4 py-3 font-mono-data text-[var(--ink-secondary)]">
+                                {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge tone={meta.tone} pulse={meta.pulse}>
+                                    {meta.label}
+                                  </Badge>
+                                  {sub.needsReviewCount > 0 && sub.status === 'done' && (
+                                    <Badge tone="wrong">{sub.needsReviewCount} 题待裁定</Badge>
+                                  )}
+                                </div>
+                                {(sub.status === 'queued' || sub.status === 'grading') && (
+                                  <CompactTaskProgress
+                                    mode="grade"
+                                    status={sub.status}
+                                    progressText={sub.progressText}
+                                    pageCount={sub.pageCount}
+                                    startedAt={resolveTaskStartedAt(sub.createdAt, sub.updatedAt)}
+                                    className="mt-2 max-w-xs"
+                                  />
+                                )}
+                                {(sub.status === 'failed' || sub.error) && (
+                                  <ErrorDiagnosticPanel
+                                    error={sub.error}
+                                    submissionLabel={sub.label}
+                                    variant="inline"
+                                  />
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-mono-data text-sm font-semibold text-[var(--ink-primary)]">
+                                {sub.totalScore !== null ? (
+                                  <>
+                                    {formatScore(sub.totalScore)}
+                                    {sub.maxScore !== null && (
+                                      <span className="text-xs font-normal text-[var(--ink-muted)]">
+                                        {' '}
+                                        / {formatScore(sub.maxScore)}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="text-[var(--ink-muted)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  {(sub.status === 'queued' || sub.status === 'grading') && (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() =>
+                                        navigate(`/batches/${batch.id}/submissions/${sub.id}`)
+                                      }
+                                    >
+                                      查看进度
+                                    </Button>
+                                  )}
+                                  {sub.status === 'done' && (
+                                    <>
+                                      <Button
+                                        size="sm"
+                                        variant={sub.needsReviewCount > 0 ? 'brand' : 'secondary'}
+                                        onClick={() =>
+                                          navigate(
+                                            `/batches/${batch.id}/submissions/${sub.id}${
+                                              sub.needsReviewCount > 0 ? '?filter=review' : ''
+                                            }`,
+                                          )
+                                        }
+                                      >
+                                        {sub.needsReviewCount > 0 ? '去确认改分' : '查看/改分'}
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        title="导出红笔批注 PDF"
+                                        onClick={() =>
+                                          void api
+                                            .downloadSubmissionPdf(sub.id, sub.label)
+                                            .catch((e) => push((e as Error).message, 'error'))
+                                        }
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </>
+                                  )}
+                                  {sub.status === 'failed' && (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() =>
+                                        navigate(`/batches/${batch.id}/submissions/${sub.id}`)
+                                      }
+                                    >
+                                      查看详情
+                                    </Button>
+                                  )}
+                                  {(sub.status === 'failed' || sub.status === 'done') && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      title="整卷重新批改"
+                                      disabled={retrySubMutation.isPending || retrySubLock.locked}
+                                      onClick={() =>
+                                        retrySubLock.trigger(() => retrySubMutation.mutate(sub.id))
+                                      }
+                                    >
+                                      <RotateCw className="h-3.5 w-3.5" />
+                                      {sub.status === 'failed' ? '重试' : ''}
+                                    </Button>
+                                  )}
+                                  {sub.status !== 'grading' && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      title="删除答卷"
+                                      className="text-[var(--verdict-wrong)]"
+                                      onClick={() =>
+                                        setDeleteSubTarget({ id: sub.id, label: sub.label })
+                                      }
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </Card>
-
-              <Card className="p-4 lg:col-span-7 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                      AI 全班讲评总结
-                    </h3>
-                    <p className="text-[11px] text-[var(--ink-muted)]">
-                      {batch.aiSummary
-                        ? `生成于 ${formatDateTime(batch.aiSummary.generatedAt)}`
-                        : '基于全班高频错题与典型错因自动生成讲评提纲'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {batch.aiSummary && (
-                      <Button size="sm" variant="secondary" onClick={() => void copySummaryMarkdown()}>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <Card className="space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                    AI 全班讲评总结
+                  </h3>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    {batch.aiSummary
+                      ? `生成于 ${formatDateTime(batch.aiSummary.generatedAt)}`
+                      : '基于全班高频错题与典型错因自动生成讲评提纲'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {batch.aiSummary && (
+                    <Button size="sm" variant="secondary" onClick={() => void copySummaryMarkdown()}>
                         <Copy className="h-3.5 w-3.5" />
                         复制讲评稿
                       </Button>
@@ -2231,8 +2422,7 @@ export function BatchDetailPage() {
                       : '等待至少 1 份答卷批改完成后即可生成全班讲评总结。'}
                   </p>
                 )}
-              </Card>
-            </div>
+            </Card>
 
             <Card className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3">
@@ -2482,6 +2672,7 @@ export function BatchDetailPage() {
             </Card>
           </div>
         )}
+        </div>
       </div>
 
       {/* 批量上传前「文件 → 学生」严格核对弹窗 */}
@@ -2528,7 +2719,7 @@ export function BatchDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
               <span className="text-[var(--ink-secondary)]">
                 {pendingDrafts.length === 1
-                  ? `已合并为 1 份多页整卷（共 ${pendingDrafts[0].entries.length} 个文件），将一次性交给同一个 Agent 批改：`
+                  ? `已合并为 1 份多页整卷（共 ${pendingDrafts[0].entries.length} 个文件），将一次性交给 AI 整卷批改：`
                   : `当前拆分为 ${pendingDrafts.length} 份独立答卷（共 ${pendingDrafts.reduce((s, d) => s + d.entries.length, 0)} 个文件）：`}
               </span>
               <div className="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
@@ -2618,7 +2809,7 @@ export function BatchDetailPage() {
                               prev.map((d) => (d.localId === row.localId ? { ...d, label: e.target.value } : d)),
                             )
                           }
-                          className="h-7 text-xs"
+                          className="h-7 max-sm:h-9 sm:text-xs max-sm:text-[16px]"
                         />
                       </td>
                       {batch.classId && (
@@ -2649,10 +2840,11 @@ export function BatchDetailPage() {
                             <option value="">— 选择班级学生 —</option>
                             {(rosterQuery.data ?? []).map((s) => {
                               const conflict = isExistingStudentConflict(s.id, row.localId);
+                              const onlineConflict = conflict && onlineSubmittedStudentIds.has(s.id);
                               return (
                                 <option key={s.id} value={s.id} disabled={conflict}>
                                   {s.username}
-                                  {conflict ? '（已有答卷）' : ''}
+                                  {conflict ? (onlineConflict ? '（已交在线作业）' : '（已有答卷）') : ''}
                                 </option>
                               );
                             })}
@@ -2661,7 +2853,11 @@ export function BatchDetailPage() {
                       )}
                       <td className="px-3 py-2 text-[11px]">
                         {isDup ? (
-                          <span className="text-[var(--verdict-wrong)]">该学生重复或已有答卷</span>
+                          <span className="text-[var(--verdict-wrong)]">
+                            {onlineSubmittedStudentIds.has(row.studentId)
+                              ? '该学生已交在线作业'
+                              : '该学生重复或已有答卷'}
+                          </span>
                         ) : batch.classId && !row.studentId ? (
                           <div className="space-y-1.5">
                             <p className="text-[var(--verdict-review)]">{row.matchNote}</p>
@@ -2752,7 +2948,7 @@ export function BatchDetailPage() {
           }
         }}
         title="调整本批批改策略"
-        description="修改本批次的批改口径模板、高清读图（2400px）与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
+        description="修改本批次的批改口径模板、高清原卷识别与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
         widthClass="max-w-xl"
         footer={
           <DialogActionBar error={strategyFormError}>
@@ -2826,9 +3022,9 @@ export function BatchDetailPage() {
               className="mt-0.5"
             />
             <span>
-              <span id="strategy-high-res-label" className="font-medium">高清读图（2400px）</span>
+              <span id="strategy-high-res-label" className="font-medium">高清原卷识别</span>
               <span className="block text-[11px] text-[var(--ink-muted)]">
-                每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
+                看清连笔笔迹、几何辅助线与小字角标
               </span>
             </span>
           </label>
@@ -2879,7 +3075,7 @@ export function BatchDetailPage() {
               value={strategyInstructions}
               onChange={(e) => setStrategyInstructions(e.target.value)}
               placeholder="例如：第 19 题过程缺失但结果正确最多给一半分数"
-              className="text-xs"
+              className="sm:text-xs max-sm:text-[16px]"
             />
           </Field>
         </form>
@@ -3083,7 +3279,7 @@ export function BatchDetailPage() {
                       clearDraftFieldError(noKey);
                     }}
                     placeholder="题号"
-                    className="h-7 w-24 font-mono-data text-xs"
+                    className="h-7 max-sm:h-9 w-24 font-mono-data sm:text-xs max-sm:text-[16px]"
                   />
                   <div className="w-28">
                     <Select
@@ -3124,7 +3320,7 @@ export function BatchDetailPage() {
                         );
                         clearDraftFieldError(maxKey);
                       }}
-                      className="h-7 w-20 text-right font-mono-data text-xs"
+                      className="h-7 max-sm:h-9 w-20 text-right font-mono-data sm:text-xs max-sm:text-[16px]"
                     />
                     <span className="text-[11px] text-[var(--ink-muted)]">分</span>
                   </div>
@@ -3204,7 +3400,7 @@ export function BatchDetailPage() {
                       )
                     }
                     placeholder="题干 LaTeX（可选）"
-                    className="bg-white text-xs"
+                    className="bg-white sm:text-xs max-sm:text-[16px]"
                   />
                   <Textarea
                     aria-label={`草稿题 ${qIdx + 1} 标准答案`}
@@ -3218,7 +3414,7 @@ export function BatchDetailPage() {
                       )
                     }
                     placeholder="标准答案 LaTeX"
-                    className="bg-white text-xs"
+                    className="bg-white sm:text-xs max-sm:text-[16px]"
                   />
                 </div>
                 <Textarea
@@ -3263,7 +3459,7 @@ export function BatchDetailPage() {
                               clearDraftFieldError(stepKey);
                             }}
                             placeholder="采分点步骤"
-                            className="h-7 flex-1 bg-white text-xs"
+                            className="h-7 max-sm:h-9 flex-1 bg-white sm:text-xs max-sm:text-[16px]"
                           />
                           <Input
                             id={`draft-q-${q.localKey}-r-${rIdx}-points`}
@@ -3288,7 +3484,7 @@ export function BatchDetailPage() {
                               );
                               clearDraftFieldError(ptsKey);
                             }}
-                            className="h-7 w-16 bg-white text-right font-mono-data text-xs"
+                            className="h-7 max-sm:h-9 w-16 bg-white text-right font-mono-data sm:text-xs max-sm:text-[16px]"
                           />
                           <button
                             type="button"
@@ -3538,7 +3734,7 @@ export function BatchDetailPage() {
                 value={calibrateInstructions}
                 onChange={(e) => setCalibrateInstructions(e.target.value)}
                 placeholder="例如：只扣漏写定义域 1 分，其余步骤等价给满分"
-                className="text-xs"
+                className="sm:text-xs max-sm:text-[16px]"
               />
             </Field>
           </form>

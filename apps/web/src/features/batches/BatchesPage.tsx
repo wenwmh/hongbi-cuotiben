@@ -2,29 +2,33 @@ import { newRequestId } from '@/lib/requestId';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { BatchSummary } from '@hongbi/schema';
 import {
+  ArrowRight,
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCheck,
+  Paperclip,
   Plus,
   Search,
-  ClipboardCheck,
-  Users,
+  SlidersHorizontal,
   Sparkles,
-  ArrowRight,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  FileCode2,
-  Paperclip,
+  Trash2,
   Upload,
   X,
-  SlidersHorizontal,
-  BookOpenText,
-  Sparkle,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import {
+  assignmentsApi,
+  type AssignmentDetailView,
+  type AssignmentSummaryView,
+  type CreateAssignmentInput,
+} from '@/lib/assignmentsApi';
+import {
   buildPromptSelectOptions,
+  filterTemplatesForOwner,
   resolveEffectiveDefaultPromptId,
-  resolvePromptTemplateName,
 } from '@/lib/prompts';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -35,33 +39,45 @@ import {
   prepareUploadPayloads,
   validateUploadFile,
 } from '@/lib/files';
+import { localDateTimeInputToIso } from '@/features/classes/AssignmentFormModal';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
-import { CollapseMotion, StaggerItem, StaggerList } from '@/components/ui/motion';
 import {
-  Badge,
   Button,
   buttonVariants,
-  Card,
+  DialogActionBar,
   EmptyState,
   Field,
-  DialogActionBar,
   Input,
   ModalDialog,
   Select,
   Textarea,
 } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Checkbox, Skeleton } from '@/components/ui/controls';
+import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { IconButton } from '@/components/ui/icon-button';
+import { cn } from '@/components/ui/utils';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
-import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
+import { useSubmitLock } from '@/lib/useSubmitLock';
+import { parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
-type ModeFilter = 'all' | 'class' | 'free';
+type ModeFilter = 'all' | 'assignment' | 'upload' | 'free';
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
+type CreateMode = 'upload' | 'assignment';
 
-const MODE_FILTERS: readonly ModeFilter[] = ['all', 'class', 'free'];
+const MODE_FILTERS: readonly ModeFilter[] = ['all', 'assignment', 'upload', 'free'];
 const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'review', 'done', 'failed'];
+const MAX_ASSIGNMENT_ATTACHMENTS = 20;
+
+interface UnifiedAssessmentRow {
+  batchId: string;
+  title: string;
+  classId: string | null;
+  paperId: string | null;
+  createdAt: string;
+  batch: BatchSummary | null;
+  assignment: AssignmentSummaryView | null;
+}
 
 export function BatchesPage() {
   const navigate = useNavigate();
@@ -70,12 +86,18 @@ export function BatchesPage() {
   const { push } = useToast();
   const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
   const refFileInputRef = useRef<HTMLInputElement>(null);
+  const asgnFileInputRef = useRef<HTMLInputElement>(null);
 
   const search = parseSearchParam(searchParams.get('q'));
+  const filterClassId = parseIdParam(searchParams.get('classId')) ?? '';
   const modeFilter = parseEnumParam(searchParams.get('mode'), MODE_FILTERS, 'all');
   const statusFilter = parseEnumParam(searchParams.get('status'), STATUS_FILTERS, 'all');
+
   const setSearch = (val: string) => {
     patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
+  };
+  const setFilterClassId = (next: string) => {
+    patchSearchParams(setSearchParams, { classId: next || null });
   };
   const setModeFilter = (next: ModeFilter) => {
     patchSearchParams(setSearchParams, { mode: next === 'all' ? null : next });
@@ -83,45 +105,17 @@ export function BatchesPage() {
   const setStatusFilter = (next: StatusFilter) => {
     patchSearchParams(setSearchParams, { status: next === 'all' ? null : next });
   };
+
+  // 新建弹窗双模式（方式 A：教师传卷批改 | 方式 B：发布班级在线作业）
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<CreateMode>('upload');
+  const [createAdvancedOpen, setCreateAdvancedOpen] = useState(false);
+
+  // 方式 A：教师传卷表单状态
   const createBatchPendingRef = useRef(false);
+  const createRequestId = useRef(newRequestId());
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createFormError, setCreateFormError] = useState<string>();
-  const [quickFormError, setQuickFormError] = useState<string>();
-
-  // 1 步快速整卷直批状态
-  const [quickDragOver, setQuickDragOver] = useState(false);
-  const quickDragDepthRef = useRef(0);
-  const [quickFiles, setQuickFiles] = useState<File[]>([]);
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [quickTitle, setQuickTitle] = useState('');
-  const [quickProviderId, setQuickProviderId] = useState('');
-  const [quickInstructions, setQuickInstructions] = useState('');
-  const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
-  const [quickHighResOverride, setQuickHighResOverride] = useState<boolean | null>(null);
-  const [quickSolveOverride, setQuickSolveOverride] = useState<boolean | null>(null);
-  const [quickRecheckOverride, setQuickRecheckOverride] = useState<'off' | 'smart' | null>(null);
-  const [quickOptionsExpanded, setQuickOptionsExpanded] = useState(false);
-  const quickUploadedFiles = useRef(new Map<string, File[]>());
-  /** 若建批成功但第二步提交答卷失败，复用已创建的 batchId 防止重试反复生成空批次 */
-  const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
-  const quickRequestIds = useRef({ batch: newRequestId(), submission: newRequestId() });
-  // Preserve the original create payload after a lost response; recover the batch before applying edits.
-  const quickCreatePayload = useRef<Parameters<typeof api.createBatch>[0] | null>(null);
-  const quickGradePendingRef = useRef(false);
-  const quickCreatedStrategyRef = useRef<{
-    promptTemplateId: string | null | undefined;
-    highRes: boolean;
-    solveBeforeGrade: boolean;
-    recheckMode: 'off' | 'smart';
-    instructions: string;
-  } | null>(null);
-
-  // 新建任务表单
-  const createRequestId = useRef(newRequestId());
-  useEffect(() => {
-    if (createOpen) createRequestId.current = newRequestId();
-  }, [createOpen]);
   const [title, setTitle] = useState('');
   const [classId, setClassId] = useState('');
   const [paperId, setPaperId] = useState('');
@@ -134,12 +128,69 @@ export function BatchesPage() {
   const [instructions, setInstructions] = useState('');
   const [refFiles, setRefFiles] = useState<File[]>([]);
 
+  // 方式 B：班级在线作业表单状态
+  const asgnSubmitLock = useSubmitLock();
+  const [asgnClassId, setAsgnClassId] = useState('');
+  const [asgnTitle, setAsgnTitle] = useState('');
+  const [asgnDescription, setAsgnDescription] = useState('');
+  const [asgnDueAtLocal, setAsgnDueAtLocal] = useState('');
+  const [asgnPaperId, setAsgnPaperId] = useState('');
+  const [asgnAttachments, setAsgnAttachments] = useState<File[]>([]);
+  const [asgnAllowResubmit, setAsgnAllowResubmit] = useState(true);
+  const [asgnShowAnswers, setAsgnShowAnswers] = useState(false);
+  const [asgnClassError, setAsgnClassError] = useState<string>();
+  const [asgnTitleError, setAsgnTitleError] = useState<string>();
+  const [asgnDueAtError, setAsgnDueAtError] = useState<string>();
+  const [asgnAttachmentError, setAsgnAttachmentError] = useState<string>();
+  const [asgnFormError, setAsgnFormError] = useState<string>();
+
+  // 1 步快速整卷直批状态
+  const [quickDragOver, setQuickDragOver] = useState(false);
+  const quickDragDepthRef = useRef(0);
+  const [quickFiles, setQuickFiles] = useState<File[]>([]);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickAdvancedOpen, setQuickAdvancedOpen] = useState(false);
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickProviderId, setQuickProviderId] = useState('');
+  const [quickInstructions, setQuickInstructions] = useState('');
+  const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
+  const [quickHighResOverride, setQuickHighResOverride] = useState<boolean | null>(null);
+  const [quickSolveOverride, setQuickSolveOverride] = useState<boolean | null>(null);
+  const [quickRecheckOverride, setQuickRecheckOverride] = useState<'off' | 'smart' | null>(null);
+  const [quickFormError, setQuickFormError] = useState<string>();
+  const quickUploadedFiles = useRef(new Map<string, File[]>());
+  const [quickCreatedBatchId, setQuickCreatedBatchId] = useState<string | null>(null);
+  const quickRequestIds = useRef({ batch: newRequestId(), submission: newRequestId() });
+  const quickCreatePayload = useRef<Parameters<typeof api.createBatch>[0] | null>(null);
+  const quickGradePendingRef = useRef(false);
+  const quickCreatedStrategyRef = useRef<{
+    promptTemplateId: string | null | undefined;
+    highRes: boolean;
+    solveBeforeGrade: boolean;
+    recheckMode: 'off' | 'smart';
+    instructions: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (createOpen) createRequestId.current = newRequestId();
+  }, [createOpen]);
+
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const batchesQuery = useQuery({
     queryKey: ['batches'],
     queryFn: api.listBatches,
     refetchInterval: (query) =>
-      query.state.data?.some((b) => b.counts.running > 0) ? 3000 : false,
+      Array.isArray(query.state.data) && query.state.data.some((b) => b.counts.running > 0)
+        ? 3000
+        : false,
+  });
+  const assignmentsQuery = useQuery({
+    queryKey: ['assignments'],
+    queryFn: () => assignmentsApi.listAssignments(),
+    refetchInterval: (query) =>
+      Array.isArray(query.state.data) && query.state.data.some((a) => a.counts.gradingCount > 0)
+        ? 3000
+        : false,
   });
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
@@ -150,9 +201,64 @@ export function BatchesPage() {
   });
 
   const me = meQuery.data;
+  const allClasses = useMemo(
+    () => (Array.isArray(classesQuery.data) ? classesQuery.data : []),
+    [classesQuery.data],
+  );
+  const uploadClasses = useMemo(
+    () => allClasses.filter((c) => !me || c.ownerId === me.id),
+    [allClasses, me],
+  );
+  const assignmentClasses = useMemo(
+    () => (me?.role === 'admin' ? allClasses : uploadClasses),
+    [allClasses, uploadClasses, me?.role],
+  );
+  const selectedAsgnClass = useMemo(
+    () => assignmentClasses.find((c) => c.id === asgnClassId) ?? null,
+    [assignmentClasses, asgnClassId],
+  );
+  const asgnTargetOwnerId = selectedAsgnClass?.ownerId ?? me?.id;
+
+  const usablePapers = useMemo(
+    () =>
+      (Array.isArray(papersQuery.data) ? papersQuery.data : []).filter(
+        (p) => p.status === 'done' && (!me || p.ownerId === me.id),
+      ),
+    [papersQuery.data, me],
+  );
+  const asgnPapers = useMemo(
+    () =>
+      (Array.isArray(papersQuery.data) ? papersQuery.data : []).filter(
+        (p) => p.status === 'done' && (!asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId),
+      ),
+    [papersQuery.data, asgnTargetOwnerId],
+  );
+  const usableProviders = useMemo(
+    () =>
+      (Array.isArray(providersQuery.data) ? providersQuery.data : []).filter(
+        (p) => !me || p.ownerId === me.id || p.shared,
+      ),
+    [providersQuery.data, me],
+  );
+  const asgnProviders = useMemo(
+    () =>
+      (Array.isArray(providersQuery.data) ? providersQuery.data : []).filter(
+        (p) => !asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId || p.shared,
+      ),
+    [providersQuery.data, asgnTargetOwnerId],
+  );
   const showSetupBanner =
-    Boolean(me) && !setupBannerDismissed && providersQuery.isSuccess && (providersQuery.data?.length ?? 0) === 0;
-  const gradeTemplates = gradeTemplatesQuery.data ?? [];
+    Boolean(me) && !setupBannerDismissed && providersQuery.isSuccess && usableProviders.length === 0;
+
+  const rawGradeTemplates = Array.isArray(gradeTemplatesQuery.data) ? gradeTemplatesQuery.data : [];
+  const gradeTemplates = useMemo(
+    () => filterTemplatesForOwner(rawGradeTemplates, me?.id),
+    [rawGradeTemplates, me?.id],
+  );
+  const asgnGradeTemplates = useMemo(
+    () => filterTemplatesForOwner(rawGradeTemplates, asgnTargetOwnerId),
+    [rawGradeTemplates, asgnTargetOwnerId],
+  );
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
     : gradeTemplatesQuery.isError
@@ -162,18 +268,31 @@ export function BatchesPage() {
     () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
     [me?.prefs, gradeTemplates],
   );
+  const asgnEffectiveDefaultGradeId = useMemo(
+    () =>
+      resolveEffectiveDefaultPromptId(
+        'grade',
+        !asgnTargetOwnerId || asgnTargetOwnerId === me?.id ? me?.prefs : undefined,
+        asgnGradeTemplates,
+      ),
+    [asgnTargetOwnerId, me?.id, me?.prefs, asgnGradeTemplates],
+  );
   const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
   const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
   const defaultRecheckMode: 'off' | 'smart' =
     me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off';
+
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
+  const asgnPromptTemplateId = promptTemplateOverride ?? asgnEffectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
   const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
   const recheckMode = recheckModeOverride ?? defaultRecheckMode;
+
   const quickPromptTemplateId = quickPromptOverride ?? effectiveDefaultGradeId;
   const quickHighRes = quickHighResOverride ?? defaultHighRes;
   const quickSolveBeforeGrade = quickSolveOverride ?? defaultSolveBeforeGrade;
   const quickRecheckMode = quickRecheckOverride ?? defaultRecheckMode;
+
   const createPromptOptions = useMemo(
     () =>
       buildPromptSelectOptions(
@@ -185,6 +304,18 @@ export function BatchesPage() {
         gradeTemplatesLoadState,
       ),
     [gradeTemplates, effectiveDefaultGradeId, promptTemplateId, gradeTemplatesLoadState],
+  );
+  const asgnPromptOptions = useMemo(
+    () =>
+      buildPromptSelectOptions(
+        asgnGradeTemplates,
+        'grade',
+        asgnEffectiveDefaultGradeId,
+        undefined,
+        asgnPromptTemplateId,
+        gradeTemplatesLoadState,
+      ),
+    [asgnGradeTemplates, asgnEffectiveDefaultGradeId, asgnPromptTemplateId, gradeTemplatesLoadState],
   );
   const quickPromptOptions = useMemo(
     () =>
@@ -198,33 +329,97 @@ export function BatchesPage() {
       ),
     [gradeTemplates, effectiveDefaultGradeId, quickPromptTemplateId, gradeTemplatesLoadState],
   );
-  const quickTemplateName = useMemo(
-    () => resolvePromptTemplateName(gradeTemplates, quickPromptTemplateId, 'grade', gradeTemplatesLoadState),
-    [gradeTemplates, quickPromptTemplateId, gradeTemplatesLoadState],
-  );
-  const usableClasses = useMemo(
-    () => (classesQuery.data ?? []).filter((c) => !me || c.ownerId === me.id),
-    [classesQuery.data, me],
-  );
-  const usablePapers = useMemo(
-    () => (papersQuery.data ?? []).filter((p) => p.status === 'done' && (!me || p.ownerId === me.id)),
-    [papersQuery.data, me],
-  );
-  const usableProviders = useMemo(
-    () => (providersQuery.data ?? []).filter((p) => !me || p.ownerId === me.id || p.shared),
-    [providersQuery.data, me],
-  );
+
+  // 打开新建弹窗辅助函数
+  const openCreateModal = (initialMode?: CreateMode, presetClassId?: string) => {
+    const resolvedMode = initialMode ?? (modeFilter === 'assignment' ? 'assignment' : 'upload');
+    const defaultCls = presetClassId ?? filterClassId ?? '';
+    setCreateMode(resolvedMode);
+    setCreateAdvancedOpen(false);
+    setCreateTitleError(undefined);
+    setCreateFormError(undefined);
+    setAsgnClassError(undefined);
+    setAsgnTitleError(undefined);
+    setAsgnDueAtError(undefined);
+    setAsgnAttachmentError(undefined);
+    setAsgnFormError(undefined);
+    setClassId(defaultCls);
+    if (defaultCls) {
+      setAsgnClassId(defaultCls);
+    } else if (!asgnClassId && assignmentClasses[0]?.id) {
+      setAsgnClassId(assignmentClasses[0].id);
+    }
+    setCreateOpen(true);
+  };
+
+  // 支持从班级页点击「+ 给本班布置作业」（/batches?create=assignment&classId=xxx）直达
+  const urlCreateParam = searchParams.get('create');
+  useEffect(() => {
+    if (!urlCreateParam) return;
+    const requestedMode: CreateMode = urlCreateParam === 'assignment' ? 'assignment' : 'upload';
+    const targetCls = parseIdParam(searchParams.get('classId')) ?? '';
+    setCreateMode(requestedMode);
+    setCreateAdvancedOpen(false);
+    setClassId(targetCls);
+    if (targetCls) {
+      setAsgnClassId(targetCls);
+    } else if (assignmentClasses[0]?.id) {
+      setAsgnClassId(assignmentClasses[0].id);
+    }
+    setCreateOpen(true);
+    patchSearchParams(setSearchParams, { create: null });
+  }, [urlCreateParam, searchParams, assignmentClasses, setSearchParams]);
+
+  // 班级列表异步到达后，若在线作业班级尚未预填则自动选中首个班级
+  useEffect(() => {
+    if (!asgnClassId && (filterClassId || assignmentClasses[0]?.id)) {
+      setAsgnClassId(filterClassId || assignmentClasses[0]?.id || '');
+    }
+  }, [asgnClassId, filterClassId, assignmentClasses]);
+
+  // 切换在线作业目标班级后，若原先选中的试卷或私有模型/模板不属于该班级任课教师则自动重置
+  useEffect(() => {
+    if (!selectedAsgnClass) return;
+    if (asgnPaperId && papersQuery.isSuccess && !asgnPapers.some((p) => p.id === asgnPaperId)) {
+      setAsgnPaperId('');
+    }
+    if (providerId && providersQuery.isSuccess && createMode === 'assignment' && !asgnProviders.some((p) => p.id === providerId)) {
+      setProviderId('');
+    }
+    if (
+      promptTemplateOverride &&
+      gradeTemplatesQuery.isSuccess &&
+      createMode === 'assignment' &&
+      !asgnPromptOptions.some((o) => o.value === promptTemplateOverride)
+    ) {
+      setPromptTemplateOverride(null);
+    }
+  }, [
+    selectedAsgnClass,
+    asgnPaperId,
+    papersQuery.isSuccess,
+    asgnPapers,
+    providerId,
+    providersQuery.isSuccess,
+    createMode,
+    asgnProviders,
+    promptTemplateOverride,
+    gradeTemplatesQuery.isSuccess,
+    asgnPromptOptions,
+  ]);
 
   // 支持从试卷详情页点击“用此卷发起阅卷”（/batches?paperId=xxx）直接弹出预填
   const urlPaperId = searchParams.get('paperId');
   useEffect(() => {
-    if (!urlPaperId) return;
+    if (!urlPaperId || papersQuery.isLoading) return;
     const hit = usablePapers.find((p) => p.id === urlPaperId);
     setPaperId(urlPaperId);
+    setAsgnPaperId(urlPaperId);
     if (hit && !title) setTitle(`${hit.title} · 阅卷`);
+    setCreateMode('upload');
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { paperId: null });
-  }, [urlPaperId, usablePapers, title, setSearchParams]);
+  }, [urlPaperId, papersQuery.isLoading, usablePapers, title, setSearchParams]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -257,6 +452,7 @@ export function BatchesPage() {
     setQuickFiles(valid);
     setQuickTitle(`整卷批改 · ${stamp}`);
     setQuickInstructions('');
+    setQuickAdvancedOpen(false);
     setQuickCreatedBatchId(null);
     quickRequestIds.current = { batch: newRequestId(), submission: newRequestId() };
     quickCreatePayload.current = null;
@@ -267,7 +463,7 @@ export function BatchesPage() {
     return valid.length;
   };
 
-  // 支持在阅卷台或快速直批弹窗中直接 Ctrl/⌘+V 粘贴截图作为试卷页
+  // 支持直接 Ctrl/⌘+V 粘贴截图作为整卷直批试卷页
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if (createOpen || quickGradePendingRef.current) return;
@@ -289,12 +485,10 @@ export function BatchesPage() {
       const trimmedInstructions = quickInstructions.trim();
       const omitQuickPromptTemplate = gradeTemplatesQuery.isError && quickPromptOverride === null;
       const desiredTemplateId = omitQuickPromptTemplate ? undefined : quickPromptTemplateId || null;
-      // 先完成整组文件预算与 base64 校验，未通过绝不创建空批次
       const payloads = await prepareUploadPayloads(quickFiles);
 
       let batchId = quickCreatedBatchId;
       if (batchId) {
-        // 仅 getBatch 本身确认 404 时才重建批次；其余错误及后续 runSubmission 错误均保留旧 batchId
         let existing: Awaited<ReturnType<typeof api.getBatch>> | null = null;
         try {
           existing = await api.getBatch(batchId);
@@ -379,7 +573,6 @@ export function BatchesPage() {
             if (filesChanged || labelChanged) {
               const sourceRevision = filesChanged ? newRequestId() : undefined;
               if (sourceRevision) {
-                // Keep the confirmed files and the pending replacement until the next server read.
                 const confirmedRevision = sub.sourceRevision ?? quickRequestIds.current.submission;
                 quickUploadedFiles.current.clear();
                 if (uploadedFiles) quickUploadedFiles.current.set(confirmedRevision, uploadedFiles);
@@ -416,8 +609,6 @@ export function BatchesPage() {
         try {
           createdBatch = await api.createBatch(quickCreatePayload.current);
         } catch (err) {
-          // Clear cached payload only on deterministic non-conflict client errors (e.g. overly long title)
-          // so the user can edit fields and retry without re-sending the rejected payload.
           if (err instanceof ApiError && [400, 403, 404, 422].includes(err.status)) {
             quickCreatePayload.current = null;
           }
@@ -467,6 +658,7 @@ export function BatchesPage() {
       setQuickOpen(false);
       setQuickFiles([]);
       setQuickInstructions('');
+      setQuickAdvancedOpen(false);
       setQuickSolveOverride(null);
       setQuickRecheckOverride(null);
       setQuickHighResOverride(null);
@@ -486,7 +678,7 @@ export function BatchesPage() {
     },
   });
 
-  const createMutation = useMutation({
+  const createBatchMutation = useMutation({
     mutationFn: async () => {
       const uploadedRefs = refFiles.length > 0 ? await prepareUploadPayloads(refFiles) : [];
       const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
@@ -496,7 +688,7 @@ export function BatchesPage() {
         classId: classId || null,
         paperId: paperId || null,
         providerId: providerId || null,
-        ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
+        ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
         highRes,
         solveBeforeGrade,
         recheckMode,
@@ -511,6 +703,7 @@ export function BatchesPage() {
       setTitle('');
       setClassId('');
       setPaperId('');
+      setProviderId('');
       setPromptTemplateOverride(null);
       setHighResOverride(null);
       setSolveBeforeGradeOverride(null);
@@ -518,6 +711,7 @@ export function BatchesPage() {
       setReferenceText('');
       setInstructions('');
       setRefFiles([]);
+      setCreateAdvancedOpen(false);
       createRequestId.current = newRequestId();
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
@@ -528,24 +722,76 @@ export function BatchesPage() {
     },
   });
 
+  const createAssignmentMutation = useMutation({
+    mutationFn: async (payload: {
+      base: Omit<CreateAssignmentInput, 'attachments'>;
+      files: File[];
+    }): Promise<AssignmentDetailView> => {
+      const attachments = payload.files.length > 0 ? await prepareUploadPayloads(payload.files) : [];
+      return assignmentsApi.createAssignment({
+        ...payload.base,
+        attachments,
+      });
+    },
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: ['batches'] });
+      void queryClient.invalidateQueries({ queryKey: ['assignments'] });
+      queryClient.setQueryData(['assignment', created.id], created);
+      setCreateOpen(false);
+      setAsgnTitle('');
+      setAsgnDescription('');
+      setAsgnDueAtLocal('');
+      setAsgnPaperId('');
+      setAsgnAttachments([]);
+      setAsgnAllowResubmit(true);
+      setAsgnShowAnswers(false);
+      setProviderId('');
+      setPromptTemplateOverride(null);
+      setHighResOverride(null);
+      setSolveBeforeGradeOverride(null);
+      setRecheckModeOverride(null);
+      setReferenceText('');
+      setInstructions('');
+      setCreateAdvancedOpen(false);
+      push(`已发布班级作业「${created.title}」`, 'success');
+      navigate(`/batches/${created.batchId}`);
+    },
+    onError: (err) => setAsgnFormError((err as Error).message),
+    onSettled: () => asgnSubmitLock.release(),
+  });
+
+  const isCreateSubmitting =
+    createBatchMutation.isPending ||
+    createAssignmentMutation.isPending ||
+    asgnSubmitLock.locked;
+
   const resetCreateOverrides = () => {
     setPromptTemplateOverride(null);
     setHighResOverride(null);
     setSolveBeforeGradeOverride(null);
     setRecheckModeOverride(null);
   };
+
   const closeCreateDialog = () => {
-    if (createBatchPendingRef.current) return;
+    if (createBatchPendingRef.current || asgnSubmitLock.lockedRef.current || isCreateSubmitting) return;
     setCreateOpen(false);
+    setCreateAdvancedOpen(false);
     resetCreateOverrides();
     setCreateTitleError(undefined);
     setCreateFormError(undefined);
+    setAsgnClassError(undefined);
+    setAsgnTitleError(undefined);
+    setAsgnDueAtError(undefined);
+    setAsgnAttachmentError(undefined);
+    setAsgnFormError(undefined);
   };
+
   const closeQuickDialog = () => {
     if (quickGradePendingRef.current) return;
     setQuickOpen(false);
     setQuickFiles([]);
     setQuickInstructions('');
+    setQuickAdvancedOpen(false);
     setQuickSolveOverride(null);
     setQuickRecheckOverride(null);
     setQuickHighResOverride(null);
@@ -558,83 +804,393 @@ export function BatchesPage() {
     quickUploadedFiles.current.clear();
   };
 
-  const filtered = useMemo(() => {
-    const list = batchesQuery.data ?? [];
-    const q = search.trim().toLowerCase();
-    return list
-      .filter((b) => {
-        if (modeFilter === 'class' && !b.classId) return false;
-        if (modeFilter === 'free' && b.classId) return false;
-        if (statusFilter === 'running' && b.counts.running === 0) return false;
-        if (statusFilter === 'review' && b.counts.needsReview === 0) return false;
-        if (statusFilter === 'failed' && b.counts.failed === 0) return false;
-        if (statusFilter === 'done' && !(b.counts.total > 0 && b.counts.done === b.counts.total)) return false;
-        if (q) {
-          const clsName = b.classId ? (classMap.get(b.classId) ?? '') : '';
-          const pName = b.paperId ? (paperMap.get(b.paperId) ?? '') : '';
-          return (
-            b.title.toLowerCase().includes(q) ||
-            clsName.toLowerCase().includes(q) ||
-            pName.toLowerCase().includes(q)
-          );
+  const handlePickAsgnAttachments = (rawList: FileList | null) => {
+    if (!rawList || rawList.length === 0) return;
+    const nextValid: File[] = [];
+    const errors: string[] = [];
+    for (const file of Array.from(rawList)) {
+      const check = validateUploadFile(file);
+      if (check.ok) nextValid.push(file);
+      else errors.push(check.error);
+    }
+    setAsgnAttachmentError(errors.length > 0 ? errors[0] : undefined);
+    if (nextValid.length > 0) {
+      setAsgnAttachments((prev) => {
+        const merged = [...prev, ...nextValid];
+        if (merged.length > MAX_ASSIGNMENT_ATTACHMENTS) {
+          setAsgnAttachmentError(`最多上传 ${MAX_ASSIGNMENT_ATTACHMENTS} 个作业附件，已自动截断多余文件`);
+          return merged.slice(0, MAX_ASSIGNMENT_ATTACHMENTS);
         }
-        return true;
-      })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [batchesQuery.data, modeFilter, statusFilter, search, classMap, paperMap]);
+        return merged;
+      });
+    }
+    if (asgnFileInputRef.current) asgnFileInputRef.current.value = '';
+  };
+
+  const handleSubmitAssignment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (asgnSubmitLock.lockedRef.current) return;
+
+    if (!asgnClassId) {
+      setAsgnClassError('请选择要发布作业的目标班级');
+      setAsgnFormError(undefined);
+      window.setTimeout(() => document.getElementById('assignment-class')?.focus(), 0);
+      return;
+    }
+
+    const trimmedTitle = asgnTitle.trim();
+    if (!trimmedTitle) {
+      setAsgnTitleError('请填写作业标题');
+      setAsgnFormError(undefined);
+      window.setTimeout(() => document.getElementById('assignment-title')?.focus(), 0);
+      return;
+    }
+
+    const dueAtIso = localDateTimeInputToIso(asgnDueAtLocal);
+    if (dueAtIso === 'invalid') {
+      setAsgnDueAtError('截止时间格式无效，请重新选择');
+      setAsgnFormError(undefined);
+      window.setTimeout(() => document.getElementById('assignment-due-at')?.focus(), 0);
+      return;
+    }
+
+    setAsgnClassError(undefined);
+    setAsgnTitleError(undefined);
+    setAsgnDueAtError(undefined);
+    setAsgnAttachmentError(undefined);
+    setAsgnFormError(undefined);
+
+    const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
+    const base: Omit<CreateAssignmentInput, 'attachments'> = {
+      classId: asgnClassId,
+      title: trimmedTitle,
+      description: asgnDescription.trim(),
+      dueAt: dueAtIso,
+      allowResubmit: asgnAllowResubmit,
+      showAnswers: asgnShowAnswers,
+      paperId: asgnPaperId || null,
+      providerId: providerId || null,
+      ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
+      highRes,
+      solveBeforeGrade,
+      recheckMode,
+      referenceText: referenceText.trim(),
+      instructions: instructions.trim(),
+    };
+    asgnSubmitLock.trigger(() =>
+      createAssignmentMutation.mutate({ base, files: asgnAttachments }),
+    );
+  };
+
+  // 合流去重：按 batch.id === assignment.batchId 合并为唯一的作业/阅卷流
+  const unifiedRows = useMemo<UnifiedAssessmentRow[]>(() => {
+    const batches = Array.isArray(batchesQuery.data) ? batchesQuery.data : [];
+    const assignments = Array.isArray(assignmentsQuery.data) ? assignmentsQuery.data : [];
+    const assignmentByBatchId = new Map<string, AssignmentSummaryView>();
+    for (const a of assignments) {
+      assignmentByBatchId.set(a.batchId, a);
+    }
+
+    const rows: UnifiedAssessmentRow[] = [];
+    const seenBatchIds = new Set<string>();
+
+    for (const b of batches) {
+      seenBatchIds.add(b.id);
+      const asgn = assignmentByBatchId.get(b.id) ?? null;
+      rows.push({
+        batchId: b.id,
+        title: asgn?.title ?? b.title,
+        classId: asgn?.classId ?? b.classId,
+        paperId: asgn?.paperId ?? b.paperId,
+        createdAt: asgn?.createdAt ?? b.createdAt,
+        batch: b,
+        assignment: asgn,
+      });
+    }
+
+    for (const a of assignments) {
+      if (seenBatchIds.has(a.batchId)) continue;
+      seenBatchIds.add(a.batchId);
+      rows.push({
+        batchId: a.batchId,
+        title: a.title,
+        classId: a.classId,
+        paperId: a.paperId,
+        createdAt: a.createdAt,
+        batch: null,
+        assignment: a,
+      });
+    }
+
+    return rows.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+  }, [batchesQuery.data, assignmentsQuery.data]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return unifiedRows.filter((row) => {
+      if (filterClassId && row.classId !== filterClassId) return false;
+      if (modeFilter === 'assignment' && !row.assignment) return false;
+      if (modeFilter === 'upload' && row.assignment) return false;
+      if (modeFilter === 'free' && (row.assignment || row.classId)) return false;
+
+      const bc = row.batch?.counts;
+      const ac = row.assignment?.counts;
+      const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
+      const reviewCount = Math.max(bc?.needsReview ?? 0, ac?.needsReviewCount ?? 0);
+      const failedCount = bc?.failed ?? 0;
+      const isDone =
+        row.assignment && ac
+          ? ac.submittedCount > 0 &&
+            ac.gradingCount === 0 &&
+            ac.gradedCount >= ac.submittedCount &&
+            reviewCount === 0 &&
+            failedCount === 0 &&
+            (!bc || bc.done === bc.total)
+          : Boolean(bc && bc.total > 0 && bc.done === bc.total && failedCount === 0);
+
+      if (statusFilter === 'running' && runningCount === 0) return false;
+      if (statusFilter === 'review' && reviewCount === 0) return false;
+      if (statusFilter === 'failed' && failedCount === 0) return false;
+      if (statusFilter === 'done' && !isDone) return false;
+
+      if (q) {
+        const clsName =
+          (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? '';
+        const pName = row.paperId ? (paperMap.get(row.paperId) ?? '') : '';
+        const desc = row.assignment?.description ?? '';
+        return (
+          row.title.toLowerCase().includes(q) ||
+          clsName.toLowerCase().includes(q) ||
+          pName.toLowerCase().includes(q) ||
+          desc.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [unifiedRows, filterClassId, modeFilter, statusFilter, search, classMap, paperMap]);
+
+  const classFilterOptions = useMemo(() => {
+    const base = [{ value: '', label: '全部班级' }];
+    const seen = new Set<string>();
+    for (const c of assignmentClasses) {
+      seen.add(c.id);
+      base.push({ value: c.id, label: c.name });
+    }
+    if (filterClassId && !seen.has(filterClassId)) {
+      base.push({ value: filterClassId, label: classMap.get(filterClassId) ?? '当前班级' });
+    }
+    return base;
+  }, [assignmentClasses, filterClassId, classMap]);
+
+  const hasActiveFilter =
+    Boolean(search) || Boolean(filterClassId) || modeFilter !== 'all' || statusFilter !== 'all';
+
+  const renderAdvancedGradingSection = (formPrefix: string) => (
+    <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
+      <button
+        type="button"
+        aria-expanded={createAdvancedOpen}
+        onClick={() => setCreateAdvancedOpen((v) => !v)}
+        className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+          <span>高级批改策略（默认跟随教学偏好）</span>
+        </span>
+        {createAdvancedOpen ? (
+          <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]" />
+        ) : (
+          <ChevronRight className="h-4 w-4 text-[var(--ink-muted)]" />
+        )}
+      </button>
+
+      {createAdvancedOpen && (
+        <div className="space-y-3 border-t border-[var(--border-default)] px-3.5 py-3.5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="批改模型（可选）">
+              <Select
+                aria-label="批改模型"
+                value={providerId}
+                onValueChange={setProviderId}
+                options={[
+                  { value: '', label: '沿用默认批改模型' },
+                  ...(createMode === 'assignment' ? asgnProviders : usableProviders).map((p) => ({
+                    value: p.id,
+                    label: `${p.name}（${p.model}）`,
+                  })),
+                ]}
+              />
+            </Field>
+
+            <Field label="批改口径模板">
+              <Select
+                aria-label="批改口径模板"
+                value={createMode === 'assignment' ? asgnPromptTemplateId : promptTemplateId}
+                options={createMode === 'assignment' ? asgnPromptOptions : createPromptOptions}
+                onValueChange={(val) => setPromptTemplateOverride(val)}
+              />
+              {gradeTemplatesQuery.isError && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                  <span>自定义模板列表加载失败</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void gradeTemplatesQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
+              )}
+            </Field>
+          </div>
+
+          <div className="divide-y divide-[var(--border-default)]/70 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3">
+            <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+              <Checkbox
+                aria-labelledby={`${formPrefix}-high-res-label`}
+                checked={highRes}
+                onCheckedChange={(v) => setHighResOverride(Boolean(v))}
+                className="mt-0.5"
+              />
+              <span>
+                <span id={`${formPrefix}-high-res-label`} className="font-medium">
+                  高清原卷识别
+                </span>
+                <span className="block text-[11px] text-[var(--ink-muted)]">
+                  看清复杂连笔手写、几何辅助线与小字角标
+                </span>
+              </span>
+            </label>
+
+            <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+              <Checkbox
+                aria-labelledby={`${formPrefix}-solve-label`}
+                checked={solveBeforeGrade}
+                onCheckedChange={(v) => setSolveBeforeGradeOverride(Boolean(v))}
+                className="mt-0.5"
+              />
+              <span>
+                <span id={`${formPrefix}-solve-label`} className="font-medium">
+                  先独立求解，再统一评分
+                </span>
+                <span className="block text-[11px] text-[var(--ink-muted)]">
+                  无参考答案时先建立批次共享评分标准，避免不同答卷尺度漂移
+                </span>
+              </span>
+            </label>
+
+            <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+              <Checkbox
+                aria-labelledby={`${formPrefix}-recheck-label`}
+                checked={recheckMode === 'smart'}
+                onCheckedChange={(v) => setRecheckModeOverride(v ? 'smart' : 'off')}
+                className="mt-0.5"
+              />
+              <span>
+                <span id={`${formPrefix}-recheck-label`} className="font-medium">
+                  高分题与存疑题自动复核
+                </span>
+                <span className="block text-[11px] text-[var(--ink-muted)]">
+                  对解答题、高分题与存疑题二次独立核验，有分歧时交由教师裁定
+                </span>
+              </span>
+            </label>
+          </div>
+
+          {createMode === 'assignment' && (
+            <>
+              <Field id="assignment-instructions" label="补充批改要求（可选）">
+                <Textarea
+                  rows={2}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="例如：未写单位扣 1 分；方程题须验根。"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
+                />
+              </Field>
+              <Field id="assignment-reference-text" label="参考答案文本（可选）">
+                <Textarea
+                  rows={2}
+                  value={referenceText}
+                  onChange={(e) => setReferenceText(e.target.value)}
+                  placeholder="未关联题库试卷时，可直接粘贴简明参考答案或评分细则。"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
+                />
+              </Field>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-4 sm:px-7">
         <div>
-          <h1 className="font-display text-xl font-semibold text-[var(--ink-primary)]">阅卷台</h1>
+          <h1 className="font-serif text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
+            作业与阅卷
+          </h1>
           <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            上传学生已作答的试卷或作业照片，直接开始批改与核对
+            拖入答卷即刻整卷直批，或发布班级在线作业统一收卷、裁定与发还
           </p>
         </div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}>
+        <Button variant="primary" onClick={() => openCreateModal()}>
           <Plus className="h-4 w-4" />
-          新建阅卷任务
+          新建作业 / 阅卷
         </Button>
       </header>
 
-      {/* 筛选栏：模式 Segmented + 状态 Radix 下拉 + 弹性搜索框（1024px 工整不乱换行） */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-7 py-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* 筛选栏：收卷类型 + 班级 + 状态 + 搜索 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-5 py-2.5 sm:px-7">
+        <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
-            aria-label="任务模式筛选"
+            aria-label="收卷方式筛选"
             value={modeFilter}
             onValueChange={setModeFilter}
             options={[
-              { value: 'all', label: '全部任务' },
-              { value: 'class', label: '班级任务' },
-              { value: 'free', label: '自由批改' },
+              { value: 'all', label: '全部' },
+              { value: 'assignment', label: '在线作业' },
+              { value: 'upload', label: '教师传卷' },
+              { value: 'free', label: '自由直批' },
             ]}
           />
+
+          {(assignmentClasses.length > 0 || Boolean(filterClassId)) && (
+            <Select
+              aria-label="按班级筛选"
+              size="sm"
+              value={filterClassId}
+              onValueChange={setFilterClassId}
+              className="w-36"
+              options={classFilterOptions}
+            />
+          )}
 
           <Select
             aria-label="任务状态筛选"
             size="sm"
             value={statusFilter}
             onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-            className="w-36"
+            className="w-32"
             options={[
               { value: 'all', label: '全部状态' },
               { value: 'running', label: '批改中' },
-              { value: 'review', label: '有待确认' },
-              { value: 'done', label: '全部完成' },
+              { value: 'review', label: '待裁定' },
+              { value: 'done', label: '已完成' },
               { value: 'failed', label: '有失败' },
             ]}
           />
         </div>
 
-        <div className="relative min-w-[220px] flex-1 max-w-xs">
+        <div className="relative min-w-[210px] max-w-xs flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索任务、班级或关联试卷…"
-            className="h-8 pl-8 pr-8 text-xs"
+            placeholder="搜索作业、阅卷任务、班级或试卷…"
+            className="h-8 max-sm:h-9 pl-8 pr-8 sm:text-xs max-sm:text-[16px]"
           />
           {search && (
             <button
@@ -649,77 +1205,85 @@ export function BatchesPage() {
         </div>
       </div>
 
-      {/* 任务卡片网格 */}
-      <div className="flex-1 overflow-y-auto px-7 py-6 space-y-5">
-        {showSetupBanner && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <Sparkles className="h-4 w-4 shrink-0" />
-              <span>尚未配置 AI 引擎。选择服务商预设并填入 API Key，即可开始整卷直批。</span>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button size="sm" variant="brand" onClick={() => navigate('/settings')}>
-                去配置模型
-              </Button>
-              <IconButton
-                aria-label="暂时关闭模型配置引导"
-                tooltip="暂时关闭"
-                onClick={dismissSetupBanner}
-                className="text-[var(--verdict-review)] hover:bg-black/5"
-              >
-                <X className="h-3.5 w-3.5" />
-              </IconButton>
-            </div>
-          </div>
-        )}
-        {/* 1 步快速整卷批改直达条（drag depth 计数防子元素闪烁） */}
-        <div
-          onDragEnter={(e) => {
-            e.preventDefault();
-            quickDragDepthRef.current += 1;
-            setQuickDragOver(true);
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-          }}
-          onDragLeave={() => {
-            quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
-            if (quickDragDepthRef.current === 0) setQuickDragOver(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            quickDragDepthRef.current = 0;
-            setQuickDragOver(false);
-            openQuickFiles(e.dataTransfer.files);
-          }}
-          className={`flex flex-col gap-3 rounded-[6px] border-2 border-dashed px-5 py-4 transition-[border-color,background-color] duration-150 ${
-            quickDragOver
-              ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
-              : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <div
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-tint)] text-[var(--brand)] transition-transform duration-150 ${
-                  quickDragOver ? '-translate-y-0.5' : ''
-                }`}
-              >
-                <Upload className="h-5 w-5" />
+      {/* 主体：空引擎提示 + 极简整卷投递条 + 1px 细线目录表 */}
+      <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+        <div className="mx-auto max-w-6xl space-y-5">
+          {showSetupBanner && (
+            <div
+              data-slot="empty-engine-banner"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Sparkles className="h-4 w-4 shrink-0" />
+                <span>
+                  {me?.role === 'admin'
+                    ? '当前尚未接入全校 AI 阅卷引擎。前往管理后台配置共享引擎后，全校教师即可开始整卷批改。'
+                    : '当前尚未接入全校 AI 阅卷引擎，请联系学校管理员在管理后台配置'}
+                </span>
               </div>
-              <div>
-                <p className="text-sm font-semibold text-[var(--ink-primary)]">
+              <div className="flex shrink-0 items-center gap-2">
+                {me?.role === 'admin' && (
+                  <Button size="sm" variant="brand" onClick={() => navigate('/admin/engines')}>
+                    前往管理后台接入 AI 引擎 →
+                  </Button>
+                )}
+                <IconButton
+                  aria-label="暂时关闭引擎提示"
+                  tooltip="暂时关闭"
+                  onClick={dismissSetupBanner}
+                  className="text-[var(--verdict-review)] hover:bg-black/5"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
+            </div>
+          )}
+
+          {/* 极简一句话快速整卷直批投递条（零外露工程胶囊与复选框阵） */}
+          <div
+            data-slot="quick-grade-dropbar"
+            onDragEnter={(e) => {
+              e.preventDefault();
+              quickDragDepthRef.current += 1;
+              setQuickDragOver(true);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+            }}
+            onDragLeave={() => {
+              quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
+              if (quickDragDepthRef.current === 0) setQuickDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              quickDragDepthRef.current = 0;
+              setQuickDragOver(false);
+              openQuickFiles(e.dataTransfer.files);
+            }}
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-4 py-3.5 transition-colors duration-150',
+              quickDragOver
+                ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
+                : 'border-[var(--border-strong)] bg-[var(--bg-surface)]',
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[var(--brand-tint)] text-[var(--brand)]">
+                <Upload className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-[13px]">
                   {quickDragOver
                     ? '松开以添加整卷文件'
-                    : '快速整卷直批：拖入整套照片或 PDF，一次提交'}
+                    : '快速整卷直批 · 拖入答卷图片 / PDF 即刻整卷直批'}
                 </p>
-                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  支持 Ctrl/⌘+V 贴图、多页排序与智能排页；提交后直接进入批改台
+                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                  支持 Ctrl/⌘+V 贴图与多页智能排页，默认跟随你的教学偏好批改
                 </p>
               </div>
             </div>
-            <div className="relative inline-flex">
-              {/* Native file input directly receives pointer/keyboard activation without label double-trigger on WebKit. */}
+
+            <div className="relative inline-flex shrink-0">
               <input
                 type="file"
                 multiple
@@ -734,10 +1298,10 @@ export function BatchesPage() {
               <span
                 aria-hidden="true"
                 className={buttonVariants({
-                  variant: 'brand',
+                  variant: 'secondary',
                   size: 'sm',
                   className:
-                    'peer-hover:bg-[var(--brand-hover)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/40 peer-active:scale-[0.985]',
+                    'peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/40',
                 })}
               >
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />
@@ -746,571 +1310,743 @@ export function BatchesPage() {
             </div>
           </div>
 
-          {/* 轻量口径与高清直批状态条（不打断拖放直批，可按需一键切换） */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)]/70 pt-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
-              <span className="inline-flex items-center gap-1">
-                <BookOpenText className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                <span>当前口径：</span>
-                <span className="font-medium text-[var(--ink-primary)]">{quickTemplateName}</span>
-              </span>
-              {gradeTemplatesQuery.isError && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 px-1.5 text-[11px] text-[var(--verdict-wrong)]"
-                  onClick={() => void gradeTemplatesQuery.refetch()}
-                >
-                  重试加载模板
-                </Button>
-              )}
-              {quickHighRes ? (
-                <Badge tone="brand">
-                  <Sparkle className="h-3 w-3" />
-                  2400px 高清直批
-                </Badge>
-              ) : (
-                <Badge tone="neutral">标准清晰度</Badge>
-              )}
-              {quickSolveBeforeGrade && <Badge tone="info">先解后批定锚</Badge>}
-              {quickRecheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
-            </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-expanded={quickOptionsExpanded}
-              onClick={() => setQuickOptionsExpanded((v) => !v)}
-              className="h-6 px-2 text-[11px]"
+          {assignmentsQuery.isError && !(batchesQuery.isLoading || assignmentsQuery.isLoading) && (
+            <div
+              data-slot="assignments-error-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
             >
-              <SlidersHorizontal className="h-3 w-3" />
-              {quickOptionsExpanded ? '收起直批选项' : '调整口径 / 高清'}
-            </Button>
-          </div>
-
-          <CollapseMotion open={quickOptionsExpanded}>
-            <div className="grid grid-cols-1 items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 md:grid-cols-2">
-              <Field label="快速直批口径模板">
-                <Select
-                  aria-label="快速直批口径模板"
-                  size="sm"
-                  value={quickPromptTemplateId}
-                  options={quickPromptOptions}
-                  onValueChange={(val) => setQuickPromptOverride(val)}
-                />
-                {gradeTemplatesQuery.isError && (
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
-                    <span>自定义模板列表加载失败</span>
-                    <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
-                      重试
-                    </Button>
-                  </div>
-                )}
-              </Field>
-              <label className="flex items-start gap-2 pt-3 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:pt-4">
-                <Checkbox
-                  aria-labelledby="quick-panel-high-res-label"
-                  checked={quickHighRes}
-                  onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span id="quick-panel-high-res-label" className="font-medium">高清读图（2400px）</span>
-                  <span className="block text-[11px] text-[var(--ink-muted)]">
-                    每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
-                  </span>
-                </span>
-              </label>
-              <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
-                <Checkbox
-                  aria-labelledby="quick-panel-solve-label"
-                  checked={quickSolveBeforeGrade}
-                  onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span id="quick-panel-solve-label" className="font-medium">先独立求解，再统一评分</span>
-                  <span className="block text-[11px] text-[var(--ink-muted)]">
-                    无参考答案时生成共享标准与采分点，减少学生错解误导
-                  </span>
-                </span>
-              </label>
-              <label className="flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none md:col-span-2">
-                <Checkbox
-                  aria-labelledby="quick-panel-recheck-label"
-                  checked={quickRecheckMode === 'smart'}
-                  onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span id="quick-panel-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
-                  <span className="block text-[11px] text-[var(--ink-muted)]">
-                    独立复核解答题、≥6 分题与存疑题；有分歧时提示教师一键裁定
-                  </span>
-                </span>
-              </label>
-            </div>
-          </CollapseMotion>
-
-        </div>
-
-        {batchesQuery.isLoading ? (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Card key={i} className="p-5 space-y-3">
-                <div className="flex justify-between gap-2">
-                  <Skeleton className="h-5 w-44" />
-                  <Skeleton className="h-5 w-16" />
-                </div>
-                <Skeleton className="h-3.5 w-32" />
-                <div className="flex justify-between pt-3 border-t border-[var(--border-default)]">
-                  <Skeleton className="h-4 w-24" />
-                  <Skeleton className="h-4 w-20" />
-                </div>
-              </Card>
-            ))}
-          </div>
-        ) : batchesQuery.isError ? (
-          <EmptyState
-            icon={<ClipboardCheck className="h-6 w-6 text-[var(--verdict-wrong)]" />}
-            title="加载任务列表失败"
-            description={(batchesQuery.error as Error).message}
-            action={
-              <Button variant="secondary" onClick={() => void batchesQuery.refetch()}>
-                重试
+              <span>
+                班级在线作业列表同步失败：{(assignmentsQuery.error as Error)?.message ?? '请稍后重试'}
+              </span>
+              <Button size="sm" variant="secondary" onClick={() => void assignmentsQuery.refetch()}>
+                重试同步
               </Button>
-            }
-          />
-        ) : filtered.length === 0 ? (
-          search || modeFilter !== 'all' || statusFilter !== 'all' ? (
+            </div>
+          )}
+
+          {batchesQuery.isLoading || assignmentsQuery.isLoading ? (
+            <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="flex items-center justify-between gap-4 px-5 py-4">
+                  <div className="space-y-2">
+                    <Skeleton className="h-4 w-56" />
+                    <Skeleton className="h-3 w-40" />
+                  </div>
+                  <Skeleton className="h-4 w-28" />
+                </div>
+              ))}
+            </div>
+          ) : batchesQuery.isError &&
+            !(Array.isArray(assignmentsQuery.data) && assignmentsQuery.data.length > 0) ? (
             <EmptyState
-              icon={<Search className="h-6 w-6" />}
-              title="没有匹配的阅卷任务"
-              description="尝试调整筛选条件或清空搜索关键词。"
+              icon={<ClipboardCheck className="h-6 w-6 text-[var(--verdict-wrong)]" />}
+              title="加载作业与阅卷列表失败"
+              description={(batchesQuery.error as Error).message}
               action={
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setSearch('');
-                    setModeFilter('all');
-                    setStatusFilter('all');
-                  }}
-                >
-                  清除全部筛选
+                <Button variant="secondary" onClick={() => void batchesQuery.refetch()}>
+                  重试
                 </Button>
               }
             />
-          ) : (
-            <EmptyState
-              icon={<ClipboardCheck className="h-6 w-6" />}
-              title="还没有阅卷任务"
-              description="可直接拖拽试卷至上方「快速整卷直批」，或点击右上角新建班级/标准试卷阅卷任务。"
-              action={
-                <Button variant="primary" onClick={() => setCreateOpen(true)}>
-                  <Plus className="h-4 w-4" />
-                  新建首个阅卷任务
-                </Button>
-              }
-            />
-          )
-        ) : (
-          <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-            {filtered.map((batch, index) => {
-              const clsName = batch.classId ? classMap.get(batch.classId) : null;
-              const pName = batch.paperId ? paperMap.get(batch.paperId) : null;
-              const c = batch.counts;
-              const runningPercent =
-                c.running > 0
-                  ? Math.min(95, Math.max(12, Math.round((c.done / Math.max(1, c.total)) * 100)))
-                  : 100;
-              return (
-                <StaggerItem key={batch.id} index={index} className="flex">
-                  <Card
-                    className={`group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]/25 ${
-                      c.running > 0 ? 'border-[var(--verdict-info-border)]/80' : ''
-                    }`}
+          ) : filtered.length === 0 ? (
+            hasActiveFilter ? (
+              <EmptyState
+                icon={<Search className="h-6 w-6" />}
+                title="没有匹配的作业或阅卷任务"
+                description="尝试调整筛选条件或清空搜索关键词。"
+                action={
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      patchSearchParams(setSearchParams, {
+                        q: null,
+                        classId: null,
+                        mode: null,
+                        status: null,
+                      });
+                    }}
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <h2 className="line-clamp-2 font-display text-base font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                    清除全部筛选
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                icon={<ClipboardCheck className="h-6 w-6" />}
+                title="还没有作业或阅卷记录"
+                description="可直接拖入答卷至上方整卷直批，或点击右上角新建教师传卷批改 / 班级在线作业。"
+                action={
+                  <Button variant="primary" onClick={() => openCreateModal()}>
+                    <Plus className="h-4 w-4" />
+                    新建作业 / 阅卷
+                  </Button>
+                }
+              />
+            )
+          ) : (
+            <section
+              aria-label="作业与阅卷列表"
+              data-slot="assessment-ledger"
+              className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+            >
+              {filtered.map((row) => {
+                const clsName =
+                  (row.classId ? classMap.get(row.classId) : null) ??
+                  row.assignment?.className ??
+                  null;
+                const pName = row.paperId ? paperMap.get(row.paperId) : null;
+                const bc = row.batch?.counts;
+                const ac = row.assignment?.counts;
+                const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
+                const reviewTopics = bc?.needsReview ?? 0;
+                const reviewPapers = ac?.needsReviewCount ?? 0;
+                const failedCount = bc?.failed ?? 0;
+
+                const totalForProgress = bc ? Math.max(1, bc.total) : Math.max(1, ac?.submittedCount ?? 1);
+                const doneForProgress = bc ? bc.done : (ac?.gradedCount ?? 0);
+                const runningPercent =
+                  runningCount > 0
+                    ? Math.min(95, Math.max(12, Math.round((doneForProgress / totalForProgress) * 100)))
+                    : 100;
+
+                const isDuePast =
+                  Boolean(row.assignment?.dueAt) &&
+                  !Number.isNaN(Date.parse(row.assignment!.dueAt!)) &&
+                  Date.parse(row.assignment!.dueAt!) < Date.now();
+
+                return (
+                  <article
+                    key={row.batchId}
+                    data-slot="assessment-ledger-row"
+                    className="group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/75 focus-within:bg-[var(--bg-subtle)]/75 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]"
+                  >
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      {/* 左侧：标题 + 班级/类型与时间 */}
+                      <div className="min-w-0 flex-1">
+                        <h2 className="font-serif text-[15px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
                           <Link
-                            to={`/batches/${batch.id}`}
+                            to={`/batches/${row.batchId}`}
                             className="after:absolute after:inset-0 focus:outline-none"
                           >
-                            {batch.title}
+                            {row.title}
                           </Link>
                         </h2>
-                        <Badge tone={batch.classId ? 'info' : 'neutral'} className="shrink-0">
-                          {batch.classId ? (
-                            <span className="inline-flex items-center gap-1">
-                              <Users className="h-3 w-3" />
-                              {clsName ?? '班级任务'}
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-secondary)]">
+                          {row.assignment ? (
+                            <>
+                              <span className="font-medium text-[var(--brand-ink)]">
+                                {clsName ? `${clsName} · ` : ''}班级在线收卷
+                              </span>
+                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                ·
+                              </span>
+                              <span
+                                className={
+                                  row.assignment.status === 'open'
+                                    ? 'text-[var(--verdict-correct)]'
+                                    : 'text-[var(--ink-muted)]'
+                                }
+                              >
+                                {row.assignment.status === 'open' ? '收交中' : '已截止'}
+                              </span>
+                              {row.assignment.dueAt && (
+                                <>
+                                  <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                    ·
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      'inline-flex items-center gap-1 font-mono-data text-[11px]',
+                                      isDuePast && row.assignment.status === 'open'
+                                        ? 'font-medium text-[var(--verdict-review)]'
+                                        : 'text-[var(--ink-muted)]',
+                                    )}
+                                  >
+                                    <CalendarClock className="h-3 w-3" />
+                                    截止 {formatDateTime(row.assignment.dueAt)}
+                                  </span>
+                                </>
+                              )}
+                            </>
+                          ) : row.classId ? (
+                            <span className="font-medium text-[var(--ink-primary)]">
+                              {clsName ? `${clsName} · ` : ''}教师传卷
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1">
-                              <Sparkles className="h-3 w-3" />
-                              自由批改
-                            </span>
+                            <span className="text-[var(--ink-secondary)]">教师传卷 · 自由直批</span>
                           )}
-                        </Badge>
-                      </div>
 
-                      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
-                        {pName ? (
-                          <Badge tone="info">
-                            <FileCode2 className="h-3 w-3" />
-                            试卷：{pName}
-                          </Badge>
-                        ) : batch.referenceFiles.length > 0 || batch.referenceText ? (
-                          <Badge tone="neutral">已附参考答案</Badge>
-                        ) : (
-                          <Badge tone="neutral">AI 自主求解批改</Badge>
-                        )}
-                        {batch.highRes && <Badge tone="brand">2400px 高清</Badge>}
-                        {batch.solveBeforeGrade &&
-                          !batch.paperId &&
-                          !batch.referenceText.trim() &&
-                          batch.referenceFiles.length === 0 && <Badge tone="info">先解后批定锚</Badge>}
-                        {batch.recheckMode === 'smart' && <Badge tone="review">智能挑刺复核</Badge>}
-                        {batch.published && <Badge tone="correct">已发布成绩</Badge>}
-                      </div>
+                          {pName && (
+                            <>
+                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                                ·
+                              </span>
+                              <span className="truncate max-w-[200px] text-[var(--ink-muted)]">
+                                试卷：{pName}
+                              </span>
+                            </>
+                          )}
 
-                      <div className="mt-3 flex flex-wrap items-center gap-2.5 font-mono-data text-[11px]">
-                        <span className="text-[var(--ink-secondary)]">共 {c.total} 份</span>
-                        {c.running > 0 && <span className="text-[var(--verdict-info)]">批改中 {c.running}</span>}
-                        {c.done > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[var(--verdict-correct)]">
-                            <CheckCircle2 className="h-3 w-3" />
-                            完成 {c.done}
+                          <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                            ·
                           </span>
-                        )}
-                        {c.needsReview > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[var(--verdict-review)]">
-                            <AlertCircle className="h-3 w-3" />
-                            待确认 {c.needsReview} 题
+                          <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                            {formatDateTime(row.createdAt)}
                           </span>
-                        )}
-                        {c.failed > 0 && <span className="text-[var(--verdict-wrong)]">失败 {c.failed}</span>}
-                      </div>
-
-                      {c.running > 0 && (
-                        <div
-                          data-slot="batch-running-progress"
-                          className="mt-3 space-y-1.5 rounded-lg border border-[var(--verdict-info-border)]/70 bg-[var(--verdict-info-tint)]/35 px-3 py-2"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-medium text-[var(--verdict-info)]">
-                              后台批改进行中（已完成 {c.done}/{c.total} 份）
-                            </span>
-                            <span className="font-mono-data text-[10.5px] text-[var(--ink-muted)]">
-                              {runningPercent}%
-                            </span>
-                          </div>
-                          <div
-                            role="progressbar"
-                            aria-label={`${batch.title} 批改进度`}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={runningPercent}
-                            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--verdict-info-tint)] ring-1 ring-inset ring-[var(--verdict-info-border)]/70"
-                          >
-                            <div
-                              className="hb-progress-shimmer h-full rounded-full bg-[var(--verdict-info)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
-                              style={{ width: `${runningPercent}%` }}
-                            />
-                          </div>
                         </div>
-                      )}
+                      </div>
 
-                      {batch.instructions && (
-                        <p className="mt-2 line-clamp-2 text-xs text-[var(--ink-muted)]">{batch.instructions}</p>
-                      )}
+                      {/* 右侧：关键进度与朱砂待裁定提示 */}
+                      <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 font-mono-data text-xs tabular-nums sm:justify-end">
+                        {reviewTopics > 0 ? (
+                          <span className="font-semibold text-[var(--verdict-wrong)]">
+                            {reviewTopics} 题待裁定
+                          </span>
+                        ) : reviewPapers > 0 ? (
+                          <span className="font-semibold text-[var(--verdict-wrong)]">
+                            {reviewPapers} 份待裁定
+                          </span>
+                        ) : null}
+
+                        {runningCount > 0 && (
+                          <span className="font-medium text-[var(--verdict-info)]">
+                            批改中 {runningCount}
+                          </span>
+                        )}
+
+                        {failedCount > 0 && (
+                          <span className="font-medium text-[var(--verdict-wrong)]">
+                            失败 {failedCount}
+                          </span>
+                        )}
+
+                        {row.assignment && ac ? (
+                          <>
+                            <span className="text-[var(--ink-primary)]">
+                              已交 {ac.submittedCount}/{ac.studentCount}
+                            </span>
+                            {ac.returnedCount > 0 && (
+                              <span className="text-[var(--verdict-correct)]">
+                                {ac.submittedCount > 0 && ac.returnedCount >= ac.submittedCount
+                                  ? '已发还'
+                                  : `已发还 ${ac.returnedCount}`}
+                              </span>
+                            )}
+                          </>
+                        ) : bc ? (
+                          <>
+                            <span className="text-[var(--ink-secondary)]">
+                              已完成 {bc.done}/{bc.total} 份
+                            </span>
+                            {row.batch?.published && (
+                              <span className="text-[var(--verdict-correct)]">已发布</span>
+                            )}
+                          </>
+                        ) : null}
+
+                        <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />
+                      </div>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-[var(--border-default)] pt-3 text-[11px] text-[var(--ink-muted)]">
-                      <span className="inline-flex items-center gap-1 font-mono-data">
-                        <Clock className="h-3 w-3" />
-                        {formatDateTime(batch.createdAt)}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
-                        {c.running > 0 ? '查看进度' : '进入阅卷'}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </span>
-                    </div>
-                  </Card>
-                </StaggerItem>
-              );
-            })}
-          </StaggerList>
-        )}
+                    {runningCount > 0 && (
+                      <div data-slot="batch-running-progress" className="mt-2.5 flex items-center gap-3">
+                        <div
+                          role="progressbar"
+                          aria-label={`${row.title} 批改进度`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={runningPercent}
+                          className="h-[2px] flex-1 overflow-hidden bg-[var(--border-default)]"
+                        >
+                          <div
+                            className="hb-progress-shimmer h-full bg-[var(--brand)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
+                            style={{ width: `${runningPercent}%` }}
+                          />
+                        </div>
+                        <span className="font-mono-data text-[10.5px] text-[var(--ink-muted)]">
+                          {runningPercent}%
+                        </span>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+          )}
+        </div>
       </div>
 
-      {/* 新建任务弹窗：同时支持 关联结构化试卷 / 临时参考答案附件或文本 / 空白自由批改 */}
+      {/* 统一新建弹窗：分段切换「教师传卷批改」与「发布班级在线作业」 */}
       <ModalDialog
         open={createOpen}
-        preventClose={createMutation.isPending}
+        preventClose={isCreateSubmitting}
         onOpenChange={(open) => {
           if (open) setCreateOpen(true);
           else closeCreateDialog();
         }}
-        title="新建阅卷任务"
-        description="可关联试卷或参考答案；也可直接上传学生作业，由 AI 独立求解并批改。"
+        title="新建作业 / 阅卷"
+        description={
+          createMode === 'upload'
+            ? '由老师上传整叠扫描件或答卷照片，AI 自动完成逐题批改与全班学情诊断。'
+            : '向班级学生发布在线收卷任务，学生拍照或传 PDF 交卷后统一送批、核清发还。'
+        }
         widthClass="max-w-2xl"
         footer={
-          <DialogActionBar error={createFormError}>
-            <Button variant="secondary" disabled={createMutation.isPending} onClick={closeCreateDialog}>
+          <DialogActionBar error={createMode === 'upload' ? createFormError : asgnFormError}>
+            <Button variant="secondary" disabled={isCreateSubmitting} onClick={closeCreateDialog}>
               取消
             </Button>
-            <Button
-              type="submit"
-              form="create-batch-form"
-              variant="primary"
-              loading={createMutation.isPending}
-            >
-              创建并进入阅卷
-            </Button>
+            {createMode === 'upload' ? (
+              <Button
+                type="submit"
+                form="create-batch-form"
+                variant="primary"
+                loading={createBatchMutation.isPending}
+              >
+                创建并进入阅卷
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                form="create-assignment-form"
+                variant="brand"
+                loading={createAssignmentMutation.isPending || asgnSubmitLock.locked}
+              >
+                发布班级作业
+              </Button>
+            )}
           </DialogActionBar>
         }
       >
-        <form
-          id="create-batch-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (createBatchPendingRef.current) return;
-            if (!title.trim()) {
-              setCreateTitleError('请填写任务标题');
+        <div className="space-y-4">
+          <SegmentedControl<CreateMode>
+            aria-label="选择收卷方式"
+            value={createMode}
+            onValueChange={(next) => {
+              if (isCreateSubmitting) return;
+              setCreateMode(next);
               setCreateFormError(undefined);
-              window.setTimeout(() => document.getElementById('create-batch-title')?.focus(), 0);
-              return;
-            }
-            setCreateTitleError(undefined);
-            setCreateFormError(undefined);
-            createBatchPendingRef.current = true;
-            createMutation.mutate();
-          }}
-          className="space-y-4"
-        >
-          <Field id="create-batch-title" label="任务标题" required error={createTitleError}>
-            <Input
-              value={title}
-              onChange={(e) => {
-                setTitle(e.target.value);
-                if (createTitleError) setCreateTitleError(undefined);
+              setAsgnFormError(undefined);
+            }}
+            size="md"
+            fullWidth
+            options={[
+              { value: 'upload', label: '教师传卷批改' },
+              { value: 'assignment', label: '发布班级在线作业' },
+            ]}
+          />
+
+          {createMode === 'upload' ? (
+            <form
+              id="create-batch-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (createBatchPendingRef.current) return;
+                if (!title.trim()) {
+                  setCreateTitleError('请填写任务标题');
+                  setCreateFormError(undefined);
+                  window.setTimeout(() => document.getElementById('create-batch-title')?.focus(), 0);
+                  return;
+                }
+                setCreateTitleError(undefined);
+                setCreateFormError(undefined);
+                createBatchPendingRef.current = true;
+                createBatchMutation.mutate();
               }}
-              placeholder="例如：八年级 3 班数学期中测验"
-              autoFocus
-            />
-          </Field>
+              className="space-y-4"
+            >
+              <Field id="create-batch-title" label="任务标题" required error={createTitleError}>
+                <Input
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (createTitleError) setCreateTitleError(undefined);
+                  }}
+                  placeholder="例如：八年级 3 班数学期中测验"
+                  autoFocus
+                />
+              </Field>
 
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="归属班级（可选）">
-              <Select aria-label="归属班级" value={classId} onChange={(e) => setClassId(e.target.value)}>
-                <option value="">自由批改（不绑定班级）</option>
-                {usableClasses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}（{c.code}）
-                  </option>
-                ))}
-              </Select>
-            </Field>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="归属班级（可选）">
+                  <Select
+                    aria-label="归属班级"
+                    value={classId}
+                    onValueChange={setClassId}
+                    options={[
+                      { value: '', label: '自由批改（不绑定班级）' },
+                      ...uploadClasses.map((c) => ({
+                        value: c.id,
+                        label: `${c.name}（${c.code}）`,
+                      })),
+                    ]}
+                  />
+                </Field>
 
-            <Field label="关联结构化试卷（可选）">
-              <Select aria-label="关联结构化试卷" value={paperId} onChange={(e) => setPaperId(e.target.value)}>
-                <option value="">不关联（或事后一键回绑）</option>
-                {usablePapers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                    {p.subject ? ` · ${p.subject}` : ''}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
+                <Field label="关联题库试卷（可选）">
+                  <Select
+                    aria-label="关联结构化试卷"
+                    value={paperId}
+                    onValueChange={setPaperId}
+                    options={[
+                      { value: '', label: '不关联（或事后按题号回绑）' },
+                      ...usablePapers.map((p) => ({
+                        value: p.id,
+                        label: p.subject ? `${p.title} · ${p.subject}` : p.title,
+                      })),
+                    ]}
+                  />
+                </Field>
+              </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="批改模型（可选）">
-              <Select aria-label="批改模型" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-                <option value="">沿用默认批改模型</option>
-                {usableProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{p.model}）
-                  </option>
-                ))}
-              </Select>
-            </Field>
+              <div className="space-y-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--ink-primary)]">
+                    参考答案材料（可选，PDF / 图片 / Word 或文本）
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => refFileInputRef.current?.click()}
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                    附加答案文件
+                  </Button>
+                  <input
+                    ref={refFileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.docx"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const picked = Array.from(e.target.files ?? []);
+                      e.target.value = '';
+                      const mediaFiles: File[] = [];
+                      for (const f of picked) {
+                        if (isDocxFile(f)) {
+                          if (f.size === 0 || f.size > 15_000_000) {
+                            push(`Word 参考文档「${f.name}」为空或超过 15 MB 大小上限`, 'error');
+                            continue;
+                          }
+                          try {
+                            const res = await api.parseDocx(await fileToBase64(f));
+                            if (res.text.trim()) {
+                              const MAX_REF_TEXT_LEN = 100_000;
+                              let truncated = false;
+                              setReferenceText((prev) => {
+                                const merged = prev.trim() ? `${prev}\n\n${res.text}` : res.text;
+                                if (merged.length > MAX_REF_TEXT_LEN) {
+                                  truncated = true;
+                                  return merged.slice(0, MAX_REF_TEXT_LEN);
+                                }
+                                return merged;
+                              });
+                              if (truncated) {
+                                push(
+                                  `已从 Word 文档「${f.name}」导入参考文本，总字数超过 100,000 字上限，已自动保留前 100,000 字`,
+                                  'info',
+                                );
+                              } else {
+                                push(`已从 Word 文档「${f.name}」导入 ${res.paragraphs} 段参考文本`, 'success');
+                              }
+                            }
+                          } catch (err) {
+                            push((err as Error).message, 'error');
+                          }
+                        } else {
+                          mediaFiles.push(f);
+                        }
+                      }
+                      if (mediaFiles.length) setRefFiles((prev) => [...prev, ...mediaFiles]);
+                    }}
+                  />
+                </div>
 
-            <Field label="批改口径模板">
-              <Select
-                aria-label="批改口径模板"
-                value={promptTemplateId}
-                options={createPromptOptions}
-                onValueChange={(val) => setPromptTemplateOverride(val)}
-              />
-              {gradeTemplatesQuery.isError && (
-                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
-                  <span>自定义模板列表加载失败</span>
-                  <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
-                    重试
+                {refFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {refFiles.map((f, idx) => (
+                      <span
+                        key={`${f.name}_${idx}`}
+                        className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]"
+                      >
+                        {f.name}
+                        <button
+                          type="button"
+                          onClick={() => setRefFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <Textarea
+                  rows={2}
+                  value={referenceText}
+                  onChange={(e) => setReferenceText(e.target.value)}
+                  placeholder="也可直接粘贴标准答案或采分要求（支持 LaTeX），留空则按关联试卷或自主求解批改…"
+                  className="bg-[var(--bg-surface)] sm:text-xs max-sm:text-[16px]"
+                />
+              </div>
+
+              <Field label="附加阅卷口径（可选）">
+                <Input
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="例如：第 19 题过程缺失但结果正确最多给一半分数"
+                />
+              </Field>
+
+              {renderAdvancedGradingSection('create-batch')}
+            </form>
+          ) : (
+            <form id="create-assignment-form" onSubmit={handleSubmitAssignment} className="space-y-4">
+              {classesQuery.isLoading ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Skeleton className="h-9 w-full" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ) : assignmentClasses.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]">
+                  <span>你还没有创建班级，请先新建班级后再发布在线作业。</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setCreateOpen(false);
+                      navigate('/classes');
+                    }}
+                  >
+                    前往新建班级 →
                   </Button>
                 </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field id="assignment-class" label="目标班级" required error={asgnClassError}>
+                    <Select
+                      aria-label="目标班级"
+                      value={asgnClassId}
+                      onValueChange={(val) => {
+                        setAsgnClassId(val);
+                        if (asgnClassError) setAsgnClassError(undefined);
+                      }}
+                      options={[
+                        { value: '', label: '请选择班级…' },
+                        ...assignmentClasses.map((c) => ({
+                          value: c.id,
+                          label: `${c.name}（${c.code}）`,
+                        })),
+                      ]}
+                    />
+                  </Field>
+
+                  <Field id="assignment-paper" label="关联题库试卷（可选）">
+                    <Select
+                      aria-label="关联题库试卷"
+                      value={asgnPaperId}
+                      onValueChange={setAsgnPaperId}
+                      options={[
+                        { value: '', label: '不关联试卷（AI 自动识题批改）' },
+                        ...asgnPapers.map((p) => ({
+                          value: p.id,
+                          label: p.subject ? `${p.title}（${p.subject}）` : p.title,
+                        })),
+                      ]}
+                    />
+                  </Field>
+                </div>
               )}
-            </Field>
-          </div>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="create-high-res-label"
-              checked={highRes}
-              onCheckedChange={(v) => setHighResOverride(Boolean(v))}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="create-high-res-label" className="font-medium">高清读图（2400px）</span>
-              <span className="block text-[11px] text-[var(--ink-muted)]">
-                每窗读取 4 页，适合复杂笔迹、几何图、小指数与大考卷
-              </span>
-            </span>
-          </label>
+              <Field id="assignment-title" label="作业标题" required error={asgnTitleError}>
+                <Input
+                  value={asgnTitle}
+                  maxLength={200}
+                  onChange={(e) => {
+                    setAsgnTitle(e.target.value);
+                    if (asgnTitleError) setAsgnTitleError(undefined);
+                  }}
+                  placeholder="例如：八年级数学 · 二次函数周末练习"
+                  autoFocus
+                />
+              </Field>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="create-solve-label"
-              checked={solveBeforeGrade}
-              onCheckedChange={(v) => setSolveBeforeGradeOverride(Boolean(v))}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="create-solve-label" className="font-medium">无参考答案时，先独立求解再统一评分</span>
-              <span className="block text-[11px] text-[var(--ink-muted)]">
-                首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
-              </span>
-              {(Boolean(paperId) || Boolean(referenceText.trim()) || refFiles.length > 0) && (
-                <span className="mt-0.5 block text-[11px] text-[var(--verdict-review)]">
-                  当前已选择正式试卷或附加参考答案，此选项仅在无试卷且无参考答案时自动生效
-                </span>
-              )}
-            </span>
-          </label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field id="assignment-description" label="作业要求与说明">
+                  <Textarea
+                    rows={2}
+                    maxLength={4000}
+                    value={asgnDescription}
+                    onChange={(e) => setAsgnDescription(e.target.value)}
+                    placeholder="例如：完成讲义第 1–10 题，解答题须写出完整步骤。"
+                    className="sm:text-xs max-sm:text-[16px]"
+                  />
+                </Field>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="create-recheck-label"
-              checked={recheckMode === 'smart'}
-              onCheckedChange={(v) => setRecheckModeOverride(v ? 'smart' : 'off')}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="create-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
-              <span className="block text-[11px] text-[var(--ink-muted)]">
-                独立复核解答题、≥6 分题与存疑题；有分歧时提示教师裁定
-              </span>
-            </span>
-          </label>
-
-          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ink-primary)]">
-                临时参考答案材料（可选，PDF/图片或文本）
-              </span>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => refFileInputRef.current?.click()}
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-                附加答案文件
-              </Button>
-              <input
-                ref={refFileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.docx"
-                className="hidden"
-                onChange={async (e) => {
-                  const picked = Array.from(e.target.files ?? []);
-                  e.target.value = '';
-                  const mediaFiles: File[] = [];
-                  for (const f of picked) {
-                    if (isDocxFile(f)) {
-                      if (f.size === 0 || f.size > 15_000_000) {
-                        push(`Word 参考文档「${f.name}」为空或超过 15 MB 大小上限`, 'error');
-                        continue;
-                      }
-                      try {
-                        const res = await api.parseDocx(await fileToBase64(f));
-                        if (res.text.trim()) {
-                          const MAX_REF_TEXT_LEN = 100_000;
-                          let truncated = false;
-                          setReferenceText((prev) => {
-                            const merged = prev.trim() ? `${prev}\n\n${res.text}` : res.text;
-                            if (merged.length > MAX_REF_TEXT_LEN) {
-                              truncated = true;
-                              return merged.slice(0, MAX_REF_TEXT_LEN);
-                            }
-                            return merged;
-                          });
-                          if (truncated) {
-                            push(
-                              `已从 Word 文档「${f.name}」导入参考文本，总字数超过 100,000 字上限，已自动保留前 100,000 字`,
-                              'info',
-                            );
-                          } else {
-                            push(`已从 Word 文档「${f.name}」导入 ${res.paragraphs} 段参考文本`, 'success');
-                          }
-                        }
-                      } catch (err) {
-                        push((err as Error).message, 'error');
-                      }
-                    } else {
-                      mediaFiles.push(f);
-                    }
-                  }
-                  if (mediaFiles.length) setRefFiles((prev) => [...prev, ...mediaFiles]);
-                }}
-              />
-            </div>
-
-            {refFiles.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {refFiles.map((f, idx) => (
-                  <span
-                    key={`${f.name}_${idx}`}
-                    className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-white px-2 py-0.5 text-[11px]"
-                  >
-                    {f.name}
-                    <button
-                      type="button"
-                      onClick={() => setRefFiles((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                <Field
+                  id="assignment-due-at"
+                  label="截止时间（可选）"
+                  hint="留空表示不限截止时间，可随时手动停止收交。"
+                  error={asgnDueAtError}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="datetime-local"
+                      value={asgnDueAtLocal}
+                      onChange={(e) => {
+                        setAsgnDueAtLocal(e.target.value);
+                        if (asgnDueAtError) setAsgnDueAtError(undefined);
+                      }}
+                      className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                    />
+                    {asgnDueAtLocal && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setAsgnDueAtLocal('');
+                          setAsgnDueAtError(undefined);
+                        }}
+                      >
+                        清空
+                      </Button>
+                    )}
+                  </div>
+                </Field>
               </div>
-            )}
 
-            <Textarea
-              rows={3}
-              value={referenceText}
-              onChange={(e) => setReferenceText(e.target.value)}
-              placeholder="也可直接粘贴标准答案或采分要求（支持 LaTeX），留空则由模型按关联试卷或自主求解批改…"
-              className="bg-white text-xs"
-            />
-          </div>
+              {/* 作业题目附件 */}
+              <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
+                    <Paperclip className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                    <span>作业题目附件（可选）</span>
+                    {asgnAttachments.length > 0 && (
+                      <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                        {asgnAttachments.length} / {MAX_ASSIGNMENT_ATTACHMENTS}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {asgnAttachments.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isCreateSubmitting}
+                        onClick={() => {
+                          setAsgnAttachments([]);
+                          setAsgnAttachmentError(undefined);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        清空附件
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={isCreateSubmitting || asgnAttachments.length >= MAX_ASSIGNMENT_ATTACHMENTS}
+                      onClick={() => asgnFileInputRef.current?.click()}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      添加题目照片 / PDF
+                    </Button>
+                  </div>
+                </div>
+                <input
+                  ref={asgnFileInputRef}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => handlePickAsgnAttachments(e.target.files)}
+                />
+                {asgnAttachmentError && (
+                  <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+                    {asgnAttachmentError}
+                  </p>
+                )}
+                {asgnAttachments.length > 0 && (
+                  <FileThumbStrip
+                    files={asgnAttachments}
+                    onMove={(idx, delta) => {
+                      setAsgnAttachments((prev) => {
+                        const target = idx + delta;
+                        if (target < 0 || target >= prev.length) return prev;
+                        const copy = [...prev];
+                        const [item] = copy.splice(idx, 1);
+                        copy.splice(target, 0, item);
+                        return copy;
+                      });
+                    }}
+                    onReorderFiles={(ordered) =>
+                      setAsgnAttachments((curr) => mergeReorderedItems(curr, ordered))
+                    }
+                    onRemove={(idx) => {
+                      setAsgnAttachments((prev) => prev.filter((_, i) => i !== idx));
+                      setAsgnAttachmentError(undefined);
+                    }}
+                    enableAiSort={false}
+                  />
+                )}
+              </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">附加阅卷口径（可选）</label>
-            <Input
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              placeholder="例如：第 19 题过程缺失但结果正确最多给一半分数"
-            />
-          </div>
+              {/* 核心业务开关 */}
+              <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="assignment-allow-resubmit"
+                      className="block cursor-pointer text-xs font-medium text-[var(--ink-primary)]"
+                    >
+                      允许送批前改交
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      学生在老师送批前可重新拍照覆盖原卷。
+                    </p>
+                  </div>
+                  <Switch
+                    id="assignment-allow-resubmit"
+                    checked={asgnAllowResubmit}
+                    onCheckedChange={setAsgnAllowResubmit}
+                    disabled={isCreateSubmitting}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="assignment-show-answers"
+                      className="block cursor-pointer text-xs font-medium text-[var(--ink-primary)]"
+                    >
+                      发还时向学生公开参考答案与解析
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      关闭时发还后仅展示得分、批注与错题，不直接公开参考答案。
+                    </p>
+                  </div>
+                  <Switch
+                    id="assignment-show-answers"
+                    checked={asgnShowAnswers}
+                    onCheckedChange={setAsgnShowAnswers}
+                    disabled={isCreateSubmitting}
+                  />
+                </div>
+              </div>
 
-        </form>
+              {renderAdvancedGradingSection('create-asgn')}
+            </form>
+          )}
+        </div>
       </ModalDialog>
 
-      {/* 1 步快速整卷直批确认弹窗（提交中禁止误关丢失草稿与报错） */}
+      {/* 1 步快速整卷直批确认弹窗 */}
       <ModalDialog
         open={quickOpen}
         preventClose={quickGradeMutation.isPending}
@@ -1318,12 +2054,8 @@ export function BatchesPage() {
           if (open) setQuickOpen(true);
           else closeQuickDialog();
         }}
-        title={`快速整卷批改（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
-        description={
-          quickHighRes
-            ? '全部页面将作为一个整体送入 AI 批改引擎（2400px 高清原图直批 · 每窗 4 页）；可先预览并调整页序。'
-            : '全部页面将作为一个整体送入 AI 批改引擎（标准模式 · ≤8 页单窗）；可先预览并调整页序。'
-        }
+        title={`快速整卷直批（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
+        description="确认或调整页面顺序后提交，AI 将按你的教学偏好一次性整卷批改。"
         widthClass="max-w-3xl"
         footer={
           <DialogActionBar error={quickFormError}>
@@ -1377,109 +2109,143 @@ export function BatchesPage() {
             />
           )}
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">整卷名称</label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="整卷名称">
               <Input
                 value={quickTitle}
                 disabled={quickGradeMutation.isPending}
                 onChange={(e) => setQuickTitle(e.target.value)}
                 placeholder="例如：八年级数学期中卷"
               />
-            </div>
-            <Field label="批改模型">
-              <Select
-                aria-label="批改模型"
-                value={quickProviderId}
-                disabled={quickGradeMutation.isPending}
-                onChange={(e) => setQuickProviderId(e.target.value)}
-              >
-                <option value="">跟随个人默认模型</option>
-                {usableProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{p.model}
-                    {p.thinking && p.thinking !== 'off' ? ` · 推理:${p.thinking}` : ''}）
-                  </option>
-                ))}
-              </Select>
             </Field>
-            <Field label="批改口径模板">
-              <Select
-                aria-label="弹窗批改口径模板"
-                value={quickPromptTemplateId}
+            <Field label="本次补充要求（可选）">
+              <Input
+                value={quickInstructions}
                 disabled={quickGradeMutation.isPending}
-                options={quickPromptOptions}
-                onValueChange={(val) => setQuickPromptOverride(val)}
+                onChange={(e) => setQuickInstructions(e.target.value)}
+                placeholder="例如：请重点检查几何证明过程，步骤完整才给满分"
               />
-              {gradeTemplatesQuery.isError && (
-                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
-                  <span>自定义模板列表加载失败</span>
-                  <Button size="sm" variant="ghost" onClick={() => void gradeTemplatesQuery.refetch()}>
-                    重试
-                  </Button>
-                </div>
-              )}
             </Field>
           </div>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="quick-high-res-label"
-              disabled={quickGradeMutation.isPending}
-              checked={quickHighRes}
-              onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="quick-high-res-label" className="font-medium">高清读图（2400px）</span>
-              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                每窗 4 页，复杂笔迹与几何图更清晰
+          <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
+            <button
+              type="button"
+              aria-expanded={quickAdvancedOpen}
+              onClick={() => setQuickAdvancedOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>高级批改策略（默认跟随教学偏好）</span>
               </span>
-            </span>
-          </label>
+              {quickAdvancedOpen ? (
+                <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-[var(--ink-muted)]" />
+              )}
+            </button>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="quick-solve-label"
-              disabled={quickGradeMutation.isPending}
-              checked={quickSolveBeforeGrade}
-              onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="quick-solve-label" className="font-medium">先独立求解，再统一评分</span>
-              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                无参考答案时生成共享标准与采分点，减少学生错解误导
-              </span>
-            </span>
-          </label>
+            {quickAdvancedOpen && (
+              <div className="space-y-3 border-t border-[var(--border-default)] px-3.5 py-3.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="批改模型">
+                    <Select
+                      aria-label="批改模型"
+                      value={quickProviderId}
+                      disabled={quickGradeMutation.isPending}
+                      onValueChange={setQuickProviderId}
+                      options={[
+                        { value: '', label: '跟随个人默认模型' },
+                        ...usableProviders.map((p) => ({
+                          value: p.id,
+                          label: `${p.name}（${p.model}）`,
+                        })),
+                      ]}
+                    />
+                  </Field>
+                  <Field label="批改口径模板">
+                    <Select
+                      aria-label="弹窗批改口径模板"
+                      value={quickPromptTemplateId}
+                      disabled={quickGradeMutation.isPending}
+                      options={quickPromptOptions}
+                      onValueChange={(val) => setQuickPromptOverride(val)}
+                    />
+                    {gradeTemplatesQuery.isError && (
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                        <span>自定义模板列表加载失败</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void gradeTemplatesQuery.refetch()}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    )}
+                  </Field>
+                </div>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-            <Checkbox
-              aria-labelledby="quick-recheck-label"
-              disabled={quickGradeMutation.isPending}
-              checked={quickRecheckMode === 'smart'}
-              onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
-              className="mt-0.5"
-            />
-            <span>
-              <span id="quick-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
-              <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                独立找茬并标出分歧，供教师一键裁定
-              </span>
-            </span>
-          </label>
+                <div className="divide-y divide-[var(--border-default)]/70 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3">
+                  <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+                    <Checkbox
+                      aria-labelledby="quick-high-res-label"
+                      disabled={quickGradeMutation.isPending}
+                      checked={quickHighRes}
+                      onCheckedChange={(v) => setQuickHighResOverride(Boolean(v))}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span id="quick-high-res-label" className="font-medium">
+                        高清原卷识别
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                        看清复杂连笔手写与几何图形
+                      </span>
+                    </span>
+                  </label>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">批改口径或补充要求（可选）</label>
-            <Input
-              value={quickInstructions}
-              disabled={quickGradeMutation.isPending}
-              onChange={(e) => setQuickInstructions(e.target.value)}
-              placeholder="例如：请重点检查几何证明过程，步骤完整才给满分"
-            />
+                  <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+                    <Checkbox
+                      aria-labelledby="quick-solve-label"
+                      disabled={quickGradeMutation.isPending}
+                      checked={quickSolveBeforeGrade}
+                      onCheckedChange={(v) => setQuickSolveOverride(Boolean(v))}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span id="quick-solve-label" className="font-medium">
+                        先独立求解，再统一评分
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                        无参考答案时生成共享标准与采分点
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex cursor-pointer select-none items-start gap-2.5 py-2.5 text-xs text-[var(--ink-primary)]">
+                    <Checkbox
+                      aria-labelledby="quick-recheck-label"
+                      disabled={quickGradeMutation.isPending}
+                      checked={quickRecheckMode === 'smart'}
+                      onCheckedChange={(v) => setQuickRecheckOverride(v ? 'smart' : 'off')}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span id="quick-recheck-label" className="font-medium">
+                        高分题与存疑题自动复核
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
+                        二次独立核验并标出分歧供教师裁定
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
-
         </form>
       </ModalDialog>
     </div>

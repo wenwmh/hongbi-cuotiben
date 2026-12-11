@@ -46,9 +46,9 @@ export function RadixSelect({
   className,
   contentClassName,
 }: RadixSelectProps) {
+  const hasMatch = options.some((o) => o.value === value);
   const mappedValue = value === '' ? EMPTY_SENTINEL : value;
-  const hasEmptyOption = options.some((o) => o.value === '');
-  const selectValue = value === '' && !hasEmptyOption ? undefined : mappedValue;
+  const selectValue = hasMatch ? mappedValue : undefined;
 
   return (
     <SelectPrimitive.Root

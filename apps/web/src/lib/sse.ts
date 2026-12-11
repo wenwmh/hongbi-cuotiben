@@ -248,6 +248,8 @@ export function useBatchEvents(batchId: string | undefined) {
       if (anyChangedOrTerminal) {
         refreshQuery(queryClient, ['batch', batchId, 'stats']);
         refreshQuery(queryClient, ['batches']);
+        refreshQuery(queryClient, ['assignment']);
+        refreshQuery(queryClient, ['assignments']);
       }
     },
     onProgress: (ev) => {
@@ -290,6 +292,8 @@ export function useBatchEvents(batchId: string | undefined) {
           refreshQuery(queryClient, batchKey);
           refreshQuery(queryClient, ['batch', batchId, 'stats']);
           refreshQuery(queryClient, ['batches']);
+          refreshQuery(queryClient, ['assignment']);
+          refreshQuery(queryClient, ['assignments']);
           refreshQuery(queryClient, subKey);
         } else {
           if (queryClient.isFetching({ queryKey: batchKey }) > 0) refreshQuery(queryClient, batchKey);
@@ -300,9 +304,13 @@ export function useBatchEvents(batchId: string | undefined) {
         refreshQuery(queryClient, batchKey);
         refreshQuery(queryClient, ['batch', batchId, 'stats']);
         refreshQuery(queryClient, ['batches']);
+        refreshQuery(queryClient, ['assignment']);
+        refreshQuery(queryClient, ['assignments']);
       } else if (ev.type === 'batch_draft') {
         refreshQuery(queryClient, batchKey);
         refreshQuery(queryClient, ['batches']);
+        refreshQuery(queryClient, ['assignment']);
+        refreshQuery(queryClient, ['assignments']);
       }
     },
     onRecover: () => {
@@ -310,6 +318,8 @@ export function useBatchEvents(batchId: string | undefined) {
       refreshQuery(queryClient, ['batch', batchId]);
       refreshQuery(queryClient, ['batch', batchId, 'stats']);
       refreshQuery(queryClient, ['batches']);
+      refreshQuery(queryClient, ['assignment']);
+      refreshQuery(queryClient, ['assignments']);
       refreshQuery(queryClient, ['submission']);
     },
   });

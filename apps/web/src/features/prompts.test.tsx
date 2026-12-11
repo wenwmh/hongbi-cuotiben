@@ -383,18 +383,21 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    expect(await screen.findByText('初二几何严格版')).toBeInTheDocument();
-    expect(screen.getByText('2400px 高清直批')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    // 首屏彻底净化，不再外露口径、2400px 等工程胶囊与复选框阵
+    expect(screen.queryByText('初二几何严格版')).toBeNull();
+    expect(screen.queryByText('2400px 高清直批')).toBeNull();
+    expect(screen.queryByRole('button', { name: '调整口径 / 高清' })).toBeNull();
 
-    // 顶部快速直批轻量行支持展开切换
-    fireEvent.click(screen.getByRole('button', { name: '调整口径 / 高清' }));
-    expect(screen.getByRole('checkbox', { name: '高清读图（2400px）' })).toBeChecked();
-
-    // 打开新建任务弹窗，验证预选默认模板与高清勾选，然后切换后提交
-    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    // 打开统一新建弹窗并展开高级批改策略，验证预选默认模板与高清勾选，切换后提交
+    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
-    const highResCheckbox = within(dialog).getByRole('checkbox', { name: '高清读图（2400px）' });
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    const highResCheckbox = within(dialog).getByRole('checkbox', { name: '高清原卷识别' });
     expect(highResCheckbox).toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: '批改口径模板' })).toHaveTextContent(
+      '初二几何严格版',
+    );
 
     fireEvent.change(within(dialog).getByPlaceholderText(/八年级 3 班/), {
       target: { value: '九年级物理月考' },
@@ -426,16 +429,18 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     });
 
     renderAt('/batches/b1');
-    expect(await screen.findByText('口径：初二几何严格版')).toBeInTheDocument();
-    expect(screen.getByText('2400px 高清')).toBeInTheDocument();
+    const strategyBtn = await screen.findByRole('button', { name: '批改策略' });
+    // 页头不再外露口径与 2400px 工程胶囊，全部收纳进「批改策略」弹窗
+    expect(screen.queryByText('口径：初二几何严格版')).toBeNull();
+    expect(screen.queryByText('2400px 高清')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '批改策略' }));
+    fireEvent.click(strategyBtn);
     const dialog = await screen.findByRole('dialog');
     await selectRadixOption(
       within(dialog).getByRole('combobox', { name: '批改口径模板' }),
       /常规作业版/,
     );
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: '高清读图（2400px）' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '高清原卷识别' }));
     fireEvent.change(within(dialog).getByLabelText(/批次附加阅卷口径/), {
       target: { value: '计算结果等价即给满分' },
     });
@@ -850,8 +855,6 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     fireEvent.change(fileInput, { target: { files: [f1] } });
 
     const dialog = await screen.findByRole('dialog');
-    // 标准模式说明文案
-    expect(within(dialog).getByText(/标准模式 · ≤8 页单窗/)).toBeInTheDocument();
 
     const instructionsInput = within(dialog).getByPlaceholderText(/请重点检查几何证明过程/) as HTMLInputElement;
     fireEvent.change(instructionsInput, { target: { value: '初次口径' } });
@@ -874,13 +877,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
     expect(await within(dialogReopened).findByRole('alert')).toHaveTextContent('上传临时失败');
 
-    // 修改策略（换模板、勾选高清、改补充口径、改卷名与模型）并验证高清文案切换
+    // 修改策略（展开折叠区、换模板、勾选高清、改补充口径、改卷名与模型）
+    fireEvent.click(within(dialogReopened).getByRole('button', { name: /高级批改策略/ }));
     await selectRadixOption(
       within(dialogReopened).getByRole('combobox', { name: '弹窗批改口径模板' }),
       /常规作业版/,
     );
-    fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '高清读图（2400px）' }));
-    expect(within(dialogReopened).getByText(/2400px 高清原图直批 · 每窗 4 页/)).toBeInTheDocument();
+    fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '高清原卷识别' }));
     fireEvent.change(instructionsInput2, { target: { value: '修改后的口径' } });
     fireEvent.change(titleInput, { target: { value: '更正卷名' } });
     await selectRadixOption(within(dialogReopened).getByRole('combobox', { name: '批改模型' }), /备用模型/);
@@ -1056,12 +1059,12 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('自定义模板列表加载失败')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '重试加载模板' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
 
-    // 打开新建任务弹窗：选择器显示占位文案而非空白，且有「重试」按钮
-    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    // 打开统一新建弹窗并展开高级策略：选择器显示占位文案而非空白，且有「重试」按钮
+    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
     const selectTrigger = within(dialog).getByRole('combobox', { name: '批改口径模板' });
     expect(selectTrigger).toHaveTextContent('自定义模板列表加载失败');
     expect(within(dialog).getByRole('button', { name: '重试' })).toBeInTheDocument();
@@ -1076,7 +1079,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect('promptTemplateId' in submittedPayload).toBe(false);
     firstView.unmount();
 
-    // 验证点击重试会重新拉取模板列表并恢复显示默认模板名称
+    // 验证点击弹窗高级策略内「重试」会重新拉取模板列表并恢复显示默认模板名称
     const clientRetry = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mockApi.listPromptTemplates
       .mockRejectedValueOnce(new Error('模板服务暂不可用'))
@@ -1090,9 +1093,16 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    const topRetryBtn = await retryView.findByRole('button', { name: '重试加载模板' });
-    fireEvent.click(topRetryBtn);
-    expect(await retryView.findByText('初二几何严格版')).toBeInTheDocument();
+    fireEvent.click(await retryView.findByRole('button', { name: '新建作业 / 阅卷' }));
+    const retryDialog = await retryView.findByRole('dialog');
+    fireEvent.click(within(retryDialog).getByRole('button', { name: /高级批改策略/ }));
+    const retryBtn = await within(retryDialog).findByRole('button', { name: '重试' });
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(within(retryDialog).getByRole('combobox', { name: '批改口径模板' })).toHaveTextContent(
+        '初二几何严格版',
+      );
+    });
   });
 
   it('回归 8：试卷点击重新提取返回 queued 后即使后续 GET 延迟，提取模板下拉仍立刻保持锁定', async () => {

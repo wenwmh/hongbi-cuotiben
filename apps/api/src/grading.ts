@@ -604,25 +604,68 @@ export function gradingRoutes(ctx: Context) {
           exists(await db.get('users', studentId)).role !== 'student')
       )
         deny();
+      const preLinkedAsgn = studentId ? (await db.list('assignments', { batchId: b.id }))[0] : undefined;
+      if (preLinkedAsgn && studentId) {
+        requireState(req.body.files.length <= 20, '在线作业单份答卷最多上传 20 个文件');
+        const preExistingAs = (
+          await db.list('assignmentSubmissions', { assignmentId: preLinkedAsgn.id, studentId })
+        )[0];
+        if (
+          preExistingAs &&
+          (Boolean(preExistingAs.submissionId) || (preExistingAs.state as string) !== 'not_submitted')
+        ) {
+          requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
+        }
+      }
       const files = await saveUploads(storage, req.body.files, 'originals/submission/' + sid),
         at = now();
       const s = await db
         .transaction(async (tx) => {
           exists(await tx.lock('batches', b.id));
-          return (
-            (await findPrevious(tx)) ??
-            tx.put('submissions', {
-              id: sid,
-              batchId: b.id,
-              label,
+          const prev = await findPrevious(tx);
+          if (prev) return prev;
+          const linkedAsgn = (await tx.list('assignments', { batchId: b.id }))[0];
+          if (linkedAsgn && studentId) {
+            await tx.lock('assignments', linkedAsgn.id);
+            requireState(files.length <= 20, '在线作业单份答卷最多上传 20 个文件');
+            const existingAs = (
+              await tx.list('assignmentSubmissions', { assignmentId: linkedAsgn.id, studentId })
+            )[0];
+            if (
+              existingAs &&
+              (Boolean(existingAs.submissionId) || (existingAs.state as string) !== 'not_submitted')
+            ) {
+              requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
+            }
+          }
+          const createdSub = await tx.put('submissions', {
+            id: sid,
+            batchId: b.id,
+            label,
+            studentId,
+            requestId: requestId ?? null,
+            requestFingerprint,
+            sourceFiles: files,
+            createdAt: at,
+            updatedAt: at,
+          });
+          if (linkedAsgn && studentId) {
+            await tx.put('assignmentSubmissions', {
+              id: randomUUID(),
+              assignmentId: linkedAsgn.id,
               studentId,
-              requestId: requestId ?? null,
-              requestFingerprint,
-              sourceFiles: files,
-              createdAt: at,
+              submissionId: sid,
+              files,
+              note: '教师代传纸质答卷',
+              state: 'grading',
+              revision: 1,
+              teacherNote: '',
+              submittedAt: at,
+              returnedAt: null,
               updatedAt: at,
-            })
-          );
+            });
+          }
+          return createdSub;
         })
         .catch(async (e) => {
           await removeFiles(storage, files);
@@ -872,7 +915,7 @@ export function gradingRoutes(ctx: Context) {
               if (aAnchor !== bAnchor) return aAnchor - bAnchor;
               return b.updatedAt.localeCompare(a.updatedAt) || a.resultId.localeCompare(b.resultId);
             })
-            .slice(0, 50),
+            .slice(0, 500),
         };
       });
   });

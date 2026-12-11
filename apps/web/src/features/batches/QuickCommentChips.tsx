@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import type { User } from '@hongbi/schema';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -73,6 +73,18 @@ export function QuickCommentChips({
   const [customPhrases, setCustomPhrases] = useState<string[]>(() => loadCustomPhrases(storageKey));
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const addTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (adding) {
+      inputRef.current?.focus();
+    } else if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      addTriggerRef.current?.focus();
+    }
+  }, [adding]);
 
   useEffect(() => {
     setCustomPhrases(loadCustomPhrases(storageKey));
@@ -92,6 +104,7 @@ export function QuickCommentChips({
       (DEFAULT_QUICK_COMMENT_PHRASES as readonly string[]).includes(clean) ||
       customPhrases.includes(clean)
     ) {
+      restoreFocusRef.current = true;
       setDraft('');
       setAdding(false);
       onPick(clean);
@@ -100,8 +113,15 @@ export function QuickCommentChips({
     const next = [...customPhrases, clean].slice(0, 20);
     setCustomPhrases(next);
     saveCustomPhrases(storageKey, next);
+    restoreFocusRef.current = true;
     setDraft('');
     setAdding(false);
+  };
+
+  const handleCancelAdd = () => {
+    restoreFocusRef.current = true;
+    setAdding(false);
+    setDraft('');
   };
 
   const handleRemoveCustom = (target: string) => {
@@ -112,7 +132,7 @@ export function QuickCommentChips({
 
   return (
     <div
-      className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-2.5 py-2"
+      className="space-y-1.5 pt-1"
       data-testid="quick-comment-chips"
     >
       <div className="flex flex-wrap items-center gap-1.5">
@@ -160,6 +180,7 @@ export function QuickCommentChips({
         ))}
         {!adding && (
           <button
+            ref={addTriggerRef}
             type="button"
             disabled={disabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -174,6 +195,7 @@ export function QuickCommentChips({
       {adding && (
         <div className="flex items-center gap-1.5 pt-0.5">
           <input
+            ref={inputRef}
             type="text"
             value={draft}
             maxLength={40}
@@ -186,29 +208,25 @@ export function QuickCommentChips({
                 handleAdd();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
-                setAdding(false);
-                setDraft('');
+                handleCancelAdd();
               }
             }}
-            className="h-6 flex-1 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--ink-primary)] focus:border-[var(--brand)] focus:outline-none"
+            className="h-6 max-sm:h-9 flex-1 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 sm:text-[11px] max-sm:text-[16px] text-[var(--ink-primary)] focus:border-[var(--brand)] focus:outline-none"
           />
           <button
             type="button"
             disabled={!draft.trim()}
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleAdd}
-            className="h-6 rounded-[4px] bg-[var(--brand)] px-2 text-[11px] font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-40 cursor-pointer"
+            className="h-6 max-sm:h-9 rounded-[4px] bg-[var(--brand)] px-2 text-[11px] font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-40 cursor-pointer"
           >
             添加
           </button>
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setAdding(false);
-              setDraft('');
-            }}
-            className="h-6 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+            onClick={handleCancelAdd}
+            className="h-6 max-sm:h-9 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             取消
           </button>

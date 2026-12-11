@@ -310,7 +310,7 @@ describe('PR-D：双栏批改台紧凑已核题模式与 Ctrl/⌘+Z 安全撤销
     // r2（当前选中 + needs_review 存疑）与 r4（独立挑刺复核待裁定分歧）始终保持展开
     expect(document.querySelector('[data-result-card="expanded"][data-result-id="r2"]')).toBeTruthy();
     expect(document.querySelector('[data-result-card="expanded"][data-result-id="r4"]')).toBeTruthy();
-    expect(screen.getByText('独立挑刺复核存在分歧')).toBeInTheDocument();
+    expect(screen.getByText('自动复核存在分歧')).toBeInTheDocument();
 
     // 点击紧凑行 r3：立即选中并展开完整题卡，同步切到第 2 页；r2 因仍是 needs_review 依然保持展开
     fireEvent.click(compactR3);
@@ -488,6 +488,7 @@ describe('PR-D：双栏批改台紧凑已核题模式与 Ctrl/⌘+Z 安全撤销
 
     // 2. 焦点在评语 <textarea>：Ctrl+Z 与 Meta+Z 均必须放行原生撤销
     const cardR2 = document.querySelector('[data-result-card="expanded"][data-result-id="r2"]') as HTMLElement;
+    fireEvent.click(within(cardR2).getByRole('button', { name: '编辑评语' }));
     const commentTextarea = within(cardR2).getByPlaceholderText(/批改评语/) as HTMLTextAreaElement;
     commentTextarea.focus();
     const commentCtrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });

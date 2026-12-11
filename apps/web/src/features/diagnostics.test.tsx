@@ -561,7 +561,7 @@ describe('Issue #3 失败诊断闭环与批次详情粘贴守卫', () => {
     });
 
     renderAt('/batches/b1');
-    expect(await screen.findByText('批次共享标准（Solve-Before-Grade）')).toBeInTheDocument();
+    expect(await screen.findByText('本批共享参考答案与评分标准')).toBeInTheDocument();
     expect(screen.getByText('定锚失败')).toBeInTheDocument();
 
     const inlinePanel = screen.getByTestId('inline-error-diagnostic');
