@@ -287,7 +287,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.createBatch.mockRejectedValue(new ApiError(500, '服务端暂时不可用'));
     renderAt('/batches');
 
-    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
     const submit = within(dialog).getByRole('button', { name: '创建并进入阅卷' });
     expect(submit).toHaveAttribute('form', 'create-batch-form');
@@ -317,7 +317,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/任务标题/), { target: { value: '同帧防重复任务' } });
     const form = dialog.querySelector('form#create-batch-form')!;
@@ -473,7 +473,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull();
@@ -1065,8 +1065,9 @@ describe('工作台端到端交互测试', () => {
     expect(screen.queryByText('本卷已核清')).toBeNull();
     expect(screen.getByText('1 题重批中')).toBeInTheDocument();
 
-    // P1 #10: 3 题共享同一 callId，Token 汇总为 1,000 tok 而非 3,000 tok
-    expect(screen.getByText(/1,000 tok/)).toBeInTheDocument();
+    // PR 2: 教师全屏校样审卷页彻底撤除 Token 数量、耗时与美元账单胶囊
+    expect(screen.queryByText(/\btok\b/i)).toBeNull();
+    expect(screen.queryByText(/\$0\./)).toBeNull();
 
     // P1 #3: 切到「失分」仅可见第 1、3 题（第 2 题隐藏），第 1 题绝不可出现把第 1 和第 3 题隔题合并的「合下题」按钮
     fireEvent.click(screen.getByRole('button', { name: /失分/ }));

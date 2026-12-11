@@ -624,7 +624,7 @@ export function AssignmentFormModal({
                       checked={highRes}
                       onCheckedChange={(checked) => setHighResOverride(checked === true)}
                     />
-                    <span>高清读图（2400px）</span>
+                    <span>高清原卷识别</span>
                   </label>
                   <label className="inline-flex cursor-pointer items-center gap-2">
                     <Checkbox

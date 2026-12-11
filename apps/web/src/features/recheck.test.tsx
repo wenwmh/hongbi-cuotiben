@@ -310,13 +310,14 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    await screen.findByText('阅卷台');
+    await screen.findByText('作业与阅卷');
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'paper.png', {
       type: 'image/png',
     });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
     const recheckCb = within(dialog).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });
@@ -332,10 +333,11 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     await screen.findByText('grade-page');
   });
 
-  it('BatchDetailPage：展示智能挑刺复核徽标并在批改策略弹窗中切换 recheckMode', async () => {
+  it('BatchDetailPage：页头净化零工程徽标，并在批改策略弹窗中切换 recheckMode', async () => {
     renderAt('/batches/b-3d');
-    expect(await screen.findByText('智能挑刺复核')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /批改策略/ }));
+    const strategyBtn = await screen.findByRole('button', { name: /批改策略/ });
+    expect(screen.queryByText('智能挑刺复核')).toBeNull();
+    fireEvent.click(strategyBtn);
     const dialog = await screen.findByRole('dialog');
     const cb = within(dialog).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
@@ -447,8 +449,10 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: '新建阅卷任务' }));
+    const openBtns1 = await screen.findAllByRole('button', { name: '新建作业 / 阅卷' });
+    fireEvent.click(openBtns1[0]);
     const dialog1 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog1).getByRole('button', { name: /高级批改策略/ }));
     const cb1 = within(dialog1).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });
@@ -457,8 +461,9 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     expect(cb1).toHaveAttribute('data-state', 'unchecked');
     fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }));
 
-    fireEvent.click(screen.getByRole('button', { name: '新建阅卷任务' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
     const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: /高级批改策略/ }));
     const cb2 = within(dialog2).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });

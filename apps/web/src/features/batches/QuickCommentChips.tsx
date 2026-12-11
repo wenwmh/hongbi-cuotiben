@@ -112,7 +112,7 @@ export function QuickCommentChips({
 
   return (
     <div
-      className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-2.5 py-2"
+      className="space-y-1.5 pt-1"
       data-testid="quick-comment-chips"
     >
       <div className="flex flex-wrap items-center gap-1.5">

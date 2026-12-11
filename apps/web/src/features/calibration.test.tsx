@@ -502,13 +502,14 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
         </AppProviders>
       </MemoryRouter>,
     );
-    await screen.findByText('阅卷台');
+    await screen.findByText('作业与阅卷');
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'paper.png', {
       type: 'image/png',
     });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const quickDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(quickDialog).getByRole('button', { name: /高级批改策略/ }));
     const quickSolveCb = within(quickDialog).getByRole('checkbox', {
       name: '先独立求解，再统一评分',
     });

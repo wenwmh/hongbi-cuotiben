@@ -17,6 +17,11 @@ const mockApi = vi.hoisted(() => ({
   listPapers: vi.fn(),
   listProviders: vi.fn(),
   listPromptTemplates: vi.fn(),
+  listBatches: vi.fn(),
+  getBatch: vi.fn(),
+  getBatchStats: vi.fn(),
+  getSubmission: vi.fn(),
+  patchResult: vi.fn(),
 }));
 
 const mockAssignmentsApi = vi.hoisted(() => ({
@@ -309,7 +314,160 @@ const SAMPLE_DETAIL: AssignmentDetailView = {
   ],
 };
 
-describe('教师端班级作业发布、收交看板、核对发还联动与移出学生', () => {
+const SAMPLE_BATCH_SUMMARY = {
+  id: 'b-asgn-1',
+  ownerId: 'u1',
+  classId: 'c1',
+  paperId: 'p1',
+  providerId: null,
+  promptTemplateId: null,
+  highRes: true,
+  solveBeforeGrade: false,
+  recheckMode: 'smart' as const,
+  title: '第 3 周周末作业 · 二次函数图像与性质',
+  referenceText: '',
+  referenceFiles: [],
+  instructions: '',
+  published: false,
+  showAnswers: false,
+  summaryReport: '',
+  summaryStatus: 'idle' as const,
+  summaryError: null,
+  draftStandard: null,
+  createdAt: '2026-04-03T01:00:00.000Z',
+  counts: { total: 4, done: 3, running: 1, failed: 0, needsReview: 2 },
+};
+
+const SAMPLE_BATCH_DETAIL = {
+  ...SAMPLE_BATCH_SUMMARY,
+  paper: PAPERS[0],
+  submissions: [
+    {
+      id: 'sub-grading',
+      batchId: 'b-asgn-1',
+      ownerId: 'u1',
+      studentId: 'stu-grading',
+      requestId: 'req-g',
+      sourceRevision: null,
+      label: 'sun_qi',
+      sourceFiles: [],
+      pageCount: 2,
+      status: 'grading' as const,
+      progressText: '正在批改第 1 页',
+      totalScore: null,
+      maxScore: null,
+      needsReviewCount: 0,
+      error: null,
+      createdAt: '2026-04-03T02:15:00.000Z',
+      updatedAt: '2026-04-03T02:15:00.000Z',
+    },
+    {
+      id: 'sub-review',
+      batchId: 'b-asgn-1',
+      ownerId: 'u1',
+      studentId: 'stu-review',
+      requestId: 'req-r',
+      sourceRevision: null,
+      label: 'lin_yue',
+      sourceFiles: [],
+      pageCount: 2,
+      status: 'done' as const,
+      progressText: '',
+      totalScore: 84,
+      maxScore: 100,
+      needsReviewCount: 2,
+      error: null,
+      createdAt: '2026-04-03T02:20:00.000Z',
+      updatedAt: '2026-04-03T02:20:00.000Z',
+    },
+    {
+      id: 'sub-ready',
+      batchId: 'b-asgn-1',
+      ownerId: 'u1',
+      studentId: 'stu-ready',
+      requestId: 'req-ok',
+      sourceRevision: null,
+      label: 'wang_hao',
+      sourceFiles: [],
+      pageCount: 2,
+      status: 'done' as const,
+      progressText: '',
+      totalScore: 95,
+      maxScore: 100,
+      needsReviewCount: 0,
+      error: null,
+      createdAt: '2026-04-03T02:25:00.000Z',
+      updatedAt: '2026-04-03T02:25:00.000Z',
+    },
+    {
+      id: 'sub-returned',
+      batchId: 'b-asgn-1',
+      ownerId: 'u1',
+      studentId: 'stu-returned',
+      requestId: 'req-ret',
+      sourceRevision: null,
+      label: 'zhou_xin',
+      sourceFiles: [],
+      pageCount: 2,
+      status: 'done' as const,
+      progressText: '',
+      totalScore: 98,
+      maxScore: 100,
+      needsReviewCount: 0,
+      error: null,
+      createdAt: '2026-04-03T02:30:00.000Z',
+      updatedAt: '2026-04-03T02:30:00.000Z',
+    },
+  ],
+};
+
+const SAMPLE_BATCH_STATS = [
+  {
+    questionNo: '12',
+    paperQuestionId: 'pq-12',
+    stemLatex: '求抛物线 y=x^2-4x+3 的顶点坐标',
+    count: 3,
+    wrongCount: 2,
+    errorRate: 0.67,
+    averageScore: 5.5,
+    maxScore: 10,
+    errorTagCounts: { calculation: 2 },
+    samples: [
+      {
+        resultId: 'res-rev-12',
+        submissionId: 'sub-review',
+        label: 'lin_yue',
+        score: 4,
+        maxScore: 10,
+        verdict: 'review' as const,
+        status: 'needs_review' as const,
+        page: 2,
+      },
+      {
+        resultId: 'res-ok-12',
+        submissionId: 'sub-ready',
+        label: 'wang_hao',
+        score: 8,
+        maxScore: 10,
+        verdict: 'partial' as const,
+        status: 'ok' as const,
+        page: 2,
+      },
+      {
+        resultId: 'res-ret-12',
+        submissionId: 'sub-returned',
+        label: 'zhou_xin',
+        score: 10,
+        maxScore: 10,
+        verdict: 'correct' as const,
+        status: 'ok' as const,
+        page: 2,
+      },
+    ],
+  },
+];
+
+describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断台与跨卷连续裁定', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockApi.me.mockResolvedValue(TEACHER);
@@ -334,6 +492,9 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
       },
     ]);
     mockApi.listPromptTemplates.mockResolvedValue([]);
+    mockApi.listBatches.mockResolvedValue([SAMPLE_BATCH_SUMMARY]);
+    mockApi.getBatch.mockResolvedValue(SAMPLE_BATCH_DETAIL);
+    mockApi.getBatchStats.mockResolvedValue(SAMPLE_BATCH_STATS);
     mockAssignmentsApi.listAssignments.mockResolvedValue([SAMPLE_SUMMARY]);
     mockAssignmentsApi.getAssignment.mockResolvedValue(SAMPLE_DETAIL);
   });
@@ -342,17 +503,28 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     vi.restoreAllMocks();
   });
 
-  it('6 位班级码分享区：一键复制班级码与学生注册链接（预填 code），并保持「批量录入学生」常驻头部', async () => {
+  it('净化后的 ClassesPage：纯粹展示 6 位班级码分享条 + 学生花名册 + 移出学生 ConfirmDialog，并提供跳往合流工作台入口', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
+    mockAssignmentsApi.removeClassStudent
+      .mockRejectedValueOnce(new ApiError(500, '网络抖动，移出失败'))
+      .mockResolvedValueOnce(undefined);
 
-    renderAt('/classes');
+    const { router } = renderAt('/classes');
     expect(await screen.findByRole('heading', { name: '八年级 3 班' })).toBeInTheDocument();
     expect(screen.getByText('发到班级群，学生凭码自助注册并加入本班')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /批量录入学生/ })).toBeInTheDocument();
+
+    // 已彻底移除旧版「班级作业 / 学生花名册」双轨嵌套 Tab
+    expect(screen.queryByRole('button', { name: /班级作业/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /发布班级作业/ })).toBeNull();
+
+    // 快捷跳转入口指向合流后的 /batches?classId=c1
+    const viewBatchesLink = screen.getByRole('link', { name: /查看本班作业与阅卷/ });
+    expect(viewBatchesLink).toHaveAttribute('href', '/batches?classId=c1');
 
     fireEvent.click(screen.getByRole('button', { name: '复制班级码' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('382914'));
@@ -361,26 +533,95 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/login?mode=register&code=382914`),
     );
+
+    // 首屏直接呈现花名册，支持移出学生（ConfirmDialog 失败常驻重试、成功关闭）
+    expect(await screen.findByText('lin_yue')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '移出班级 lin_yue' }));
+    const alertDialog = await screen.findByRole('alertdialog');
+    expect(within(alertDialog).getByText(/确认将「lin_yue」移出班级/)).toBeInTheDocument();
+
+    fireEvent.click(within(alertDialog).getByRole('button', { name: '确认移出' }));
+    expect(await within(alertDialog).findByRole('alert')).toHaveTextContent('网络抖动，移出失败');
+
+    fireEvent.click(within(alertDialog).getByRole('button', { name: '确认移出' }));
+    await waitFor(() =>
+      expect(mockAssignmentsApi.removeClassStudent).toHaveBeenCalledWith('c1', 'stu2'),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    // 点击「给本班布置作业」自动跳转到 /batches 并唤起预选本班的「发布班级在线作业」弹窗
+    fireEvent.click(screen.getByRole('button', { name: /给本班布置作业/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches'));
+    const createDialog = await screen.findByRole('dialog');
+    expect(within(createDialog).getByRole('button', { name: '发布班级在线作业' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   });
 
-  it('发布班级作业弹窗：行内校验聚焦、同帧防重提、500 保留草稿重试，提交成功后进入作业交付看板', async () => {
+  it('合流列表页 BatchesPage：按 batchId 自动合并去重、零工程药丸，空引擎横条按普通教师与管理员分流引导', async () => {
+    window.localStorage.removeItem('hb.hideSetupBanner');
+    mockApi.listProviders.mockResolvedValue([]);
+
+    // 1. 普通教师：引导联系学校管理员，绝不出现死链 /settings 或诱导填 API Key
+    const teacherView = renderAt('/batches');
+    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(
+      await screen.findByText('当前尚未接入全校 AI 阅卷引擎，请联系学校管理员在管理后台配置'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/API Key/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /前往管理后台接入 AI 引擎/ })).toBeNull();
+
+    // 2. listBatches 与 listAssignments 同时返回 batchId='b-asgn-1' 时自动合并为唯一一行，且不挂任何工程胶囊
+    const ledger = document.querySelector('[data-slot="assessment-ledger"]') as HTMLElement;
+    expect(ledger).not.toBeNull();
+    const rows = ledger.querySelectorAll('[data-slot="assessment-ledger-row"]');
+    expect(rows).toHaveLength(1);
+    const links = within(ledger).getAllByRole('link');
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', '/batches/b-asgn-1');
+    expect(links[0]).toHaveTextContent('第 3 周周末作业 · 二次函数图像与性质');
+    expect(rows[0]).toHaveTextContent('班级在线收卷');
+    expect(rows[0]).toHaveTextContent('已交 5/6');
+    expect(screen.queryByText(/2400px/)).toBeNull();
+    expect(screen.queryByText(/智能挑刺复核/)).toBeNull();
+    teacherView.unmount();
+
+    // 3. 管理员：提供「前往管理后台接入 AI 引擎 →」按钮直达 /admin/engines
+    mockApi.me.mockResolvedValue({ ...TEACHER, role: 'admin' as const, username: 'admin_root' });
+    const adminView = renderAt('/batches');
+    const adminBtn = await screen.findByRole('button', { name: /前往管理后台接入 AI 引擎/ });
+    expect(adminBtn).toBeInTheDocument();
+    adminView.unmount();
+  });
+
+  it('统一新建弹窗「发布班级在线作业」模式：行内校验聚焦、同帧防重提、500 保留草稿重试，成功后直达 /batches/:batchId', async () => {
     const pendingCreate = deferred<AssignmentDetailView>();
     const createdDetail: AssignmentDetailView = {
       ...SAMPLE_DETAIL,
       id: 'a-created',
+      batchId: 'b-created',
       title: '一元二次方程巩固练习',
       description: '请写出完整解题步骤',
       showAnswers: true,
       allowResubmit: false,
+      batch: { ...SAMPLE_DETAIL.batch, id: 'b-created', title: '一元二次方程巩固练习' },
     };
-    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
+    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.getBatch.mockResolvedValue({
+      ...SAMPLE_BATCH_DETAIL,
+      id: 'b-created',
+      title: '一元二次方程巩固练习',
+    });
+    mockAssignmentsApi.listAssignments.mockResolvedValue([
+      { ...SAMPLE_SUMMARY, id: 'a-created', batchId: 'b-created', title: '一元二次方程巩固练习' },
+    ]);
     mockAssignmentsApi.createAssignment
       .mockReturnValueOnce(pendingCreate.promise)
       .mockResolvedValueOnce(createdDetail);
     mockAssignmentsApi.getAssignment.mockResolvedValue(createdDetail);
 
-    const { router } = renderAt('/classes');
-    fireEvent.click(await screen.findByRole('button', { name: '发布班级作业' }));
+    const { router } = renderAt('/batches?create=assignment&classId=c1');
     const dialog = await screen.findByRole('dialog');
     const footer = dialog.querySelector('[data-slot="dialog-footer"]') as HTMLElement;
     expect(footer).not.toBeNull();
@@ -393,7 +634,7 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     await waitFor(() => expect(document.activeElement).toBe(titleInput));
     expect(mockAssignmentsApi.createAssignment).not.toHaveBeenCalled();
 
-    // 2. 填写完整表单（含要求、两个开关、可折叠批改口径区）
+    // 2. 填写完整表单（含要求、两个开关、可折叠高级批改策略）
     fireEvent.change(titleInput, { target: { value: '一元二次方程巩固练习' } });
     fireEvent.change(within(dialog).getByLabelText(/作业要求与说明/), {
       target: { value: '请写出完整解题步骤' },
@@ -406,8 +647,7 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     fireEvent.click(allowResubmitSwitch);
     fireEvent.click(showAnswersSwitch);
 
-    // 展开批改口径折叠区
-    fireEvent.click(within(dialog).getByRole('button', { name: /批改口径与模型设置/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
     fireEvent.change(within(dialog).getByLabelText(/补充批改要求/), {
       target: { value: '漏写验根扣 2 分' },
     });
@@ -425,7 +665,7 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(screen.getByRole('dialog')).toBeInTheDocument();
 
-    // 4. 服务端 500 报错常驻底栏且保留草稿，原地重试成功并切入作业详情 URL
+    // 4. 服务端 500 报错常驻底栏且保留草稿，原地重试成功并导航至 /batches/b-created
     await act(async () => {
       pendingCreate.reject(new ApiError(500, '保存作业失败，请稍后重试'));
       await pendingCreate.promise.catch(() => {});
@@ -448,13 +688,12 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     );
 
     await waitFor(() => {
-      const sp = new URLSearchParams(router.state.location.search);
-      expect(sp.get('assignmentId')).toBe('a-created');
+      expect(router.state.location.pathname).toBe('/batches/b-created');
+      expect(screen.getByRole('heading', { name: '一元二次方程巩固练习' })).toBeInTheDocument();
     });
-    expect(await screen.findByRole('heading', { name: '一元二次方程巩固练习' })).toBeInTheDocument();
   });
 
-  it('作业交付看板：全班状态矩阵筛选、批量/单人送批、存疑题拦截发还与跳过明细、核清后发还及跳转双栏秒改台', async () => {
+  it('BatchDetailPage 在线作业诊断与收发闭环：分诊横条、一人一点分数分布、全班作答矩阵深链、送批与拦截发还、控制条操作', async () => {
     mockAssignmentsApi.gradeAssignment
       .mockResolvedValueOnce({
         queuedIds: ['stu-submitted'],
@@ -475,27 +714,46 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
       .mockResolvedValueOnce({ returnedIds: ['stu-ready'], skipped: [] })
       .mockResolvedValueOnce({ returnedIds: ['stu-returned'], skipped: [] });
 
-    const { router } = renderAt('/classes');
+    mockAssignmentsApi.updateAssignment
+      .mockResolvedValueOnce({ ...SAMPLE_DETAIL, status: 'closed' })
+      .mockResolvedValueOnce({ ...SAMPLE_DETAIL, status: 'closed', showAnswers: true });
+    mockAssignmentsApi.deleteAssignment.mockResolvedValueOnce(undefined);
 
-    // 从作业列表点击进入交付看板
-    const cardBtn = await screen.findByRole('button', { name: /第 3 周周末作业/ });
-    expect(cardBtn).toHaveTextContent('已交 5 / 全班 6');
-    expect(cardBtn).toHaveTextContent('待核对 1');
-    fireEvent.click(cardBtn);
-
-    await waitFor(() => {
-      expect(new URLSearchParams(router.state.location.search).get('assignmentId')).toBe('a1');
-    });
+    const { router } = renderAt('/batches/b-asgn-1');
+    expect(await screen.findByRole('heading', { name: SAMPLE_DETAIL.title })).toBeInTheDocument();
     expect(await screen.findByText('周末作业题面.pdf')).toBeInTheDocument();
 
-    // 验证各状态行展示与双栏秒改台直达链接
-    const reviewRow = document.querySelector('[data-student-id="stu-review"]') as HTMLElement;
+    // 1. 待裁定分诊横条 + 分数分布点阵（3 名已完成学生 = 3 颗圆点）
+    const triage = document.querySelector('[data-slot="batch-triage-callout"]') as HTMLElement;
+    expect(triage).not.toBeNull();
+    expect(triage).toHaveTextContent('1 份答卷共 2 处存疑待你裁定');
+    expect(within(triage).getByRole('button', { name: /开始连续裁定/ })).toBeInTheDocument();
+
+    const dots = document.querySelectorAll('[data-slot="student-score-dot"]');
+    expect(dots).toHaveLength(3);
+
+    // 2. 切到「全班作答矩阵」验证一格一题直达深链 (?resultId=...&page=...)
+    fireEvent.click(screen.getByRole('button', { name: /全班作答矩阵/ }));
+    const matrix = await screen.findByRole('table', { name: '全班作答矩阵' });
+    const reviewCell = within(matrix).getByRole('link', { name: /lin_yue · 第 12 题：待裁定/ });
+    expect(reviewCell).toHaveAttribute(
+      'href',
+      '/batches/b-asgn-1/submissions/sub-review?resultId=res-rev-12&page=2',
+    );
+    fireEvent.click(screen.getByRole('button', { name: /答卷与成绩/ }));
+
+    // 3. 在线作业收交名册各状态行与跳转链接
+    const reviewRow = (await waitFor(() =>
+      document.querySelector('[data-student-id="stu-review"]'),
+    )) as HTMLElement;
     expect(reviewRow).not.toBeNull();
     expect(within(reviewRow).getByText('待核 2 题')).toBeInTheDocument();
     expect(within(reviewRow).getByText('请先核清存疑题')).toBeInTheDocument();
     expect(within(reviewRow).getByRole('button', { name: /发还/ })).toBeDisabled();
-    const reviewLink = within(reviewRow).getByRole('link', { name: '去核对' });
-    expect(reviewLink).toHaveAttribute('href', '/batches/b-asgn-1/submissions/sub-review');
+    expect(within(reviewRow).getByRole('link', { name: '去核对' })).toHaveAttribute(
+      'href',
+      '/batches/b-asgn-1/submissions/sub-review?filter=review',
+    );
 
     const submittedRow = document.querySelector('[data-student-id="stu-submitted"]') as HTMLElement;
     expect(within(submittedRow).getByText('改交 v2')).toBeInTheDocument();
@@ -508,25 +766,14 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
     );
 
     const readyRow = document.querySelector('[data-student-id="stu-ready"]') as HTMLElement;
-    expect(within(readyRow).getByRole('link', { name: '去核对 / 改分' })).toHaveAttribute(
-      'href',
-      '/batches/b-asgn-1/submissions/sub-ready',
-    );
     expect(within(readyRow).getByRole('button', { name: '发还' })).not.toBeDisabled();
-
     const returnedRow = document.querySelector('[data-student-id="stu-returned"]') as HTMLElement;
-    expect(within(returnedRow).getByRole('link', { name: '去核对 / 改分' })).toHaveAttribute(
-      'href',
-      '/batches/b-asgn-1/submissions/sub-returned',
-    );
 
-    // 1. 批量送批 -> 展示跳过提示条
-    fireEvent.click(screen.getByRole('button', { name: /批量送批已交作业（1）/ }));
+    // 4. 批量送批 & 单人送批
+    fireEvent.click(screen.getByRole('button', { name: /送批新交答卷（1）/ }));
     await waitFor(() => expect(mockAssignmentsApi.gradeAssignment).toHaveBeenCalledWith('a1'));
-    const gradeFeedback = await screen.findByRole('status');
-    expect(gradeFeedback).toHaveTextContent('zhao_lei：该学生尚未提交作业');
+    expect(await screen.findByRole('status')).toHaveTextContent('zhao_lei：该学生尚未提交作业');
 
-    // 2. 单人送批
     fireEvent.click(within(submittedRow).getByRole('button', { name: '送批' }));
     await waitFor(() =>
       expect(mockAssignmentsApi.gradeAssignment).toHaveBeenCalledWith('a1', {
@@ -534,24 +781,23 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
       }),
     );
 
-    // 3. 批量发还确认弹窗（填写统一评语 + 跳过原因明细展示）
-    fireEvent.click(screen.getByRole('button', { name: /批量发还已核清答卷（1）/ }));
+    // 5. 批量发还确认弹窗（附统一评语 + 存疑拦截跳过明细）+ 单人发还 / 更新发还
+    fireEvent.click(screen.getByRole('button', { name: /发还已核清答卷给学生（1）/ }));
     const returnDialog = await screen.findByRole('dialog');
     expect(within(returnDialog).getByText(/含存疑题或未批完的答卷会自动拦截跳过/)).toBeInTheDocument();
     fireEvent.change(within(returnDialog).getByLabelText(/统一发还评语/), {
       target: { value: '请重点复习顶点坐标配方' },
     });
     fireEvent.click(within(returnDialog).getByRole('button', { name: /确认发还（1 份）/ }));
-
     await waitFor(() =>
       expect(mockAssignmentsApi.returnAssignment).toHaveBeenCalledWith('a1', {
         teacherNote: '请重点复习顶点坐标配方',
       }),
     );
-    const returnFeedback = await screen.findByRole('status');
-    expect(returnFeedback).toHaveTextContent('lin_yue：仍有 2 道存疑题未核对，请先核清后再发还');
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'lin_yue：仍有 2 道存疑题未核对，请先核清后再发还',
+    );
 
-    // 4. 核清行单人发还 & 已发还行更新发还
     fireEvent.click(within(readyRow).getByRole('button', { name: '发还' }));
     await waitFor(() =>
       expect(mockAssignmentsApi.returnAssignment).toHaveBeenCalledWith('a1', {
@@ -566,23 +812,13 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
       }),
     );
 
-    // 5. 状态筛选：仅看「待核对」只留 lin_yue
+    // 6. 状态筛选：仅看「待裁定」只保留 lin_yue
     const filterGroup = screen.getByRole('group', { name: '按交付状态筛选' });
-    fireEvent.click(within(filterGroup).getByRole('button', { name: /待核对/ }));
+    fireEvent.click(within(filterGroup).getByRole('button', { name: /待裁定/ }));
     expect(document.querySelector('[data-student-id="stu-review"]')).not.toBeNull();
     expect(document.querySelector('[data-student-id="stu-ready"]')).toBeNull();
-    expect(document.querySelector('[data-student-id="stu-not-sub"]')).toBeNull();
-  });
 
-  it('作业控制条：切换收交状态、公开答案开关、删除作业走 ConfirmDialog', async () => {
-    mockAssignmentsApi.updateAssignment
-      .mockResolvedValueOnce({ ...SAMPLE_DETAIL, status: 'closed' })
-      .mockResolvedValueOnce({ ...SAMPLE_DETAIL, status: 'closed', showAnswers: true });
-    mockAssignmentsApi.deleteAssignment.mockResolvedValueOnce(undefined);
-
-    const { router } = renderAt('/classes?classId=c1&assignmentId=a1');
-    expect(await screen.findByRole('heading', { name: SAMPLE_DETAIL.title })).toBeInTheDocument();
-
+    // 7. 控制条：停止收交、公开答案开关、删除作业走 ConfirmDialog 并返回 /batches
     fireEvent.click(screen.getByRole('button', { name: '停止收交' }));
     await waitFor(() =>
       expect(mockAssignmentsApi.updateAssignment).toHaveBeenCalledWith('a1', { status: 'closed' }),
@@ -593,45 +829,152 @@ describe('教师端班级作业发布、收交看板、核对发还联动与移�
       expect(mockAssignmentsApi.updateAssignment).toHaveBeenCalledWith('a1', { showAnswers: true }),
     );
 
-    // 删除走 ConfirmDialog (alertdialog)
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除作业' }));
     const confirmDialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(mockAssignmentsApi.deleteAssignment).toHaveBeenCalledWith('a1'));
-    await waitFor(() => {
-      expect(new URLSearchParams(router.state.location.search).get('assignmentId')).toBeNull();
-    });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches'));
   });
 
-  it('学生花名册 Tab：切换同步 ?tab=roster，移出学生走 ConfirmDialog（失败常驻重试、成功刷新）', async () => {
-    mockAssignmentsApi.removeClassStudent
-      .mockRejectedValueOnce(new ApiError(500, '网络抖动，移出失败'))
-      .mockResolvedValueOnce(undefined);
+  it('SubmissionGradePage 校样边批台：?filter=review 跨卷连续裁定流，本卷最后一题核清后一键直达下一份待裁定答卷', async () => {
+    const batchWithTwoReviews = {
+      ...SAMPLE_BATCH_DETAIL,
+      submissions: [
+        { ...SAMPLE_BATCH_DETAIL.submissions[1], id: 'sub-review-1', label: 'lin_yue', needsReviewCount: 1 },
+        { ...SAMPLE_BATCH_DETAIL.submissions[2], id: 'sub-review-2', label: 'chen_hao', needsReviewCount: 1 },
+      ],
+    };
+    const sub1Initial = {
+      ...batchWithTwoReviews.submissions[0],
+      results: [
+        {
+          id: 'r-ok',
+          submissionId: 'sub-review-1',
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '1',
+          page: 1,
+          pages: [1],
+          studentAnswer: 'A',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
+          recheck: null,
+          verdict: 'correct' as const,
+          score: 5,
+          maxScore: 5,
+          comment: '',
+          confidence: 0.98,
+          status: 'ok' as const,
+          teacherOverridden: false,
+          mistakeId: null,
+          aiMeta: { provider: 'gpt-5', tokens: 1200, durationMs: 4200, costUsd: 0.02, callId: 'c1' },
+          paperQuestion: null,
+          updatedAt: '2026-04-03T02:20:00.000Z',
+        },
+        {
+          id: 'r-rev',
+          submissionId: 'sub-review-1',
+          paperQuestionId: null,
+          orderIndex: 1,
+          questionNo: '12',
+          page: 1,
+          pages: [1],
+          studentAnswer: '(2, -1)',
+          studentSteps: [],
+          stepScores: [],
+          stepScoresOverridden: false,
+          errorTag: null,
+          recheck: null,
+          verdict: 'review' as const,
+          score: null,
+          maxScore: 10,
+          comment: '字迹涂改请教师确认',
+          confidence: 0.55,
+          status: 'needs_review' as const,
+          teacherOverridden: false,
+          mistakeId: null,
+          aiMeta: { provider: 'gpt-5', tokens: 1200, durationMs: 4200, costUsd: 0.02, callId: 'c1' },
+          paperQuestion: null,
+          updatedAt: '2026-04-03T02:20:00.000Z',
+        },
+      ],
+    };
+    const sub2Detail = {
+      ...batchWithTwoReviews.submissions[1],
+      results: [
+        {
+          ...sub1Initial.results[1],
+          id: 'r-rev-2',
+          submissionId: 'sub-review-2',
+          questionNo: '15',
+        },
+      ],
+    };
 
-    const { router } = renderAt('/classes');
-    expect(await screen.findByRole('heading', { name: '八年级 3 班' })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /学生花名册/ }));
-    await waitFor(() => {
-      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe('roster');
+    let sub1Resolved = false;
+    mockApi.getBatch.mockImplementation(async () =>
+      sub1Resolved
+        ? {
+            ...batchWithTwoReviews,
+            submissions: [
+              { ...batchWithTwoReviews.submissions[0], needsReviewCount: 0, totalScore: 94 },
+              batchWithTwoReviews.submissions[1],
+            ],
+          }
+        : batchWithTwoReviews,
+    );
+    mockApi.getSubmission.mockImplementation(async (subId: string) => {
+      if (subId === 'sub-review-2') return sub2Detail;
+      return sub1Resolved
+        ? {
+            ...sub1Initial,
+            needsReviewCount: 0,
+            totalScore: 94,
+            results: [
+              sub1Initial.results[0],
+              {
+                ...sub1Initial.results[1],
+                verdict: 'correct' as const,
+                score: 10,
+                status: 'ok' as const,
+                teacherOverridden: true,
+              },
+            ],
+          }
+        : sub1Initial;
+    });
+    mockApi.patchResult.mockImplementation(async () => {
+      sub1Resolved = true;
+      return {
+        ...sub1Initial.results[1],
+        verdict: 'correct' as const,
+        score: 10,
+        status: 'ok' as const,
+        teacherOverridden: true,
+      };
     });
 
-    expect(await screen.findByText('lin_yue')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '移出班级 lin_yue' }));
+    const { router } = renderAt('/batches/b-asgn-1/submissions/sub-review-1?filter=review');
+    expect(await screen.findByText('第 12 题')).toBeInTheDocument();
+    // ?filter=review 仅展示待裁定题，且顶栏绝不泄露 Token/美元账单
+    expect(screen.queryByText('第 1 题')).toBeNull();
+    expect(screen.queryByText(/\btok\b/i)).toBeNull();
 
-    const alertDialog = await screen.findByRole('alertdialog');
-    expect(within(alertDialog).getByText(/确认将「lin_yue」移出班级/)).toBeInTheDocument();
-
-    // 首次失败错误常驻在 ConfirmDialog 内
-    fireEvent.click(within(alertDialog).getByRole('button', { name: '确认移出' }));
-    expect(await within(alertDialog).findByRole('alert')).toHaveTextContent('网络抖动，移出失败');
-
-    // 原地重试成功
-    fireEvent.click(within(alertDialog).getByRole('button', { name: '确认移出' }));
+    // 判完本卷唯一待裁定题 -> 展现「本卷存疑已全部核清」跨卷连续裁定面板
+    fireEvent.click(screen.getByRole('button', { name: /满分/ }));
     await waitFor(() =>
-      expect(mockAssignmentsApi.removeClassStudent).toHaveBeenCalledWith('c1', 'stu2'),
+      expect(mockApi.patchResult).toHaveBeenCalledWith('r-rev', { verdict: 'correct', score: 10 }),
     );
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(await screen.findByText('本卷存疑已全部核清')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /继续裁定：chen_hao/ }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/batches/b-asgn-1/submissions/sub-review-2');
+      expect(new URLSearchParams(router.state.location.search).get('filter')).toBe('review');
+    });
+    expect(await screen.findByText('第 15 题')).toBeInTheDocument();
   });
 });
 

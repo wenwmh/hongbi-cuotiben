@@ -483,8 +483,15 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
       .mockResolvedValueOnce({ id: 'r2', questionNo: '21', page: 1 });
 
     renderAt('/batches/b1/submissions/s1');
-    expect(await screen.findByText(/6 秒可撤销/)).toBeInTheDocument();
-    expect(screen.queryByText(/3 秒可撤销/)).toBeNull();
+    expect(await screen.findByText('第 1 题')).toBeInTheDocument();
+    // 顶栏净化为极简一行文档条，快捷键提示收纳在 ? 弹窗且对齐「6 秒可撤销」
+    expect(screen.queryByText(/点「满分/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '快捷键速查' }));
+    const helpDialog = await screen.findByRole('dialog');
+    expect(within(helpDialog).getAllByText(/支持 6 秒撤销/).length).toBeGreaterThanOrEqual(2);
+    expect(within(helpDialog).queryByText(/3 秒/)).toBeNull();
+    fireEvent.keyDown(helpDialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: '补漏题' }));
     const dialog = await screen.findByRole('dialog');
@@ -583,11 +590,17 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
     expect(await within(resetFooter).findByRole('alert')).toHaveTextContent('密码策略拒绝');
   });
 
-  it('BatchesPage：快速直批展开面板文案与 PR #9 教师语言保持一致', async () => {
+  it('BatchesPage：首屏零外露工程胶囊，新建弹窗折叠高级策略文案与教师语言保持一致', async () => {
     renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '调整口径 / 高清' }));
-    expect(screen.getByRole('checkbox', { name: '高清读图（2400px）' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: '先独立求解，再统一评分' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: '高分题与存疑题自动复核' })).toBeChecked();
+    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '调整口径 / 高清' })).toBeNull();
+    expect(screen.queryByText(/2400px/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    expect(within(dialog).getByRole('checkbox', { name: '高清原卷识别' })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: '先独立求解，再统一评分' })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: '高分题与存疑题自动复核' })).toBeChecked();
   });
 });
