@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { listLite } from '@hongbi/db';
+import { listIn, listLite } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
-  naturalQuestionCompare,
   pageKey,
 } from '@hongbi/grading-core';
 import {
+  comparePaperQuestionNos,
   extractPaperFromDocxText,
   extractSingleQuestion,
   getBuiltinPromptTemplate,
@@ -906,6 +906,15 @@ export function paperRoutes(ctx: Context) {
       if (idSet.size !== req.body.questionIds.length || idSet.size < 2) {
         bad('请至少选择 2 道不同的题目进行合并');
       }
+      let autoLocalEmbed = false;
+      const prePaper = await db.get('papers', req.params.id);
+      const targetOwnerId = prePaper?.ownerId ?? a.id;
+      try {
+        const target = await workflow.resolveEmbeddingTarget(targetOwnerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
       return db.transaction(async (tx) => {
         const p = exists(await tx.lock('papers', req.params.id));
         own(a, p.ownerId);
@@ -941,6 +950,14 @@ export function paperRoutes(ctx: Context) {
         if (combinedRubric.length > 30) {
           bad(`合并后采分点总数（${combinedRubric.length}）超过上限 30 条，请先精简后再合并`);
         }
+        const combinedOptions = picked.flatMap((q) => q.optionsJson);
+        if (combinedOptions.length > 40) {
+          bad(`合并后选项总数（${combinedOptions.length}）超过上限 40 项，请先精简后再合并`);
+        }
+        const mergedKnowledgePoints = [...new Set(picked.flatMap((q) => q.knowledgePoints))].slice(
+          0,
+          100,
+        );
         const allocatedRubricIds = allocateUniqueIds(combinedRubric.map((item) => item.id));
         const mergedRubric = combinedRubric.map((item, idx) => ({
           ...item,
@@ -981,13 +998,13 @@ export function paperRoutes(ctx: Context) {
             kind: first.kind,
             maxScore: resolvedMaxScore,
             stemLatex: mergedStem || first.stemLatex,
-            optionsJson: picked.flatMap((q) => q.optionsJson),
+            optionsJson: combinedOptions,
             answerLatex: mergedAnswer,
             analysisLatex: mergedAnalysis,
             figureSvg: picked.find((q) => q.figureSvg)?.figureSvg ?? null,
             figureTikz: picked.find((q) => q.figureTikz)?.figureTikz ?? null,
             figureCaption: picked.find((q) => q.figureCaption)?.figureCaption ?? null,
-            knowledgePoints: [...new Set(picked.flatMap((q) => q.knowledgePoints))],
+            knowledgePoints: mergedKnowledgePoints,
             rubric: mergedRubric,
           }),
         );
@@ -995,7 +1012,21 @@ export function paperRoutes(ctx: Context) {
         const retiredMergeFigureKeys = picked
           .map((q) => q.figureImageKey)
           .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
+        const restIds = rest.map((r) => r.id);
+        if (restIds.length > 0) {
+          const stamp = now();
+          const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', restIds);
+          for (const m of linkedMistakes) {
+            await tx.put('mistakes', { ...m, paperQuestionId: first.id, updatedAt: stamp });
+          }
+          const linkedResults = await listIn(tx, 'questionResults', 'paperQuestionId', restIds);
+          for (const qr of linkedResults) {
+            await tx.put('questionResults', { ...qr, paperQuestionId: first.id, updatedAt: stamp });
+          }
+        }
         for (const r of rest) await tx.remove('paperQuestions', r.id);
+        const textUnchanged =
+          first.normalizedText === merged.normalizedText && first.embedding !== null;
         let saved = await tx.put('paperQuestions', {
           ...merged,
           id: first.id,
@@ -1004,14 +1035,22 @@ export function paperRoutes(ctx: Context) {
           orderIndex: first.orderIndex,
           figureImageKey: figureHolder?.figureImageKey ?? null,
           figureMode: figureHolder?.figureMode ?? first.figureMode,
-          embedding: null,
-          embeddingSpace: '',
+          embedding: textUnchanged
+            ? first.embedding
+            : autoLocalEmbed
+              ? localTextEmbedding1536(merged.normalizedText || merged.stemLatex)
+              : null,
+          embeddingSpace: textUnchanged
+            ? first.embeddingSpace
+            : autoLocalEmbed
+              ? LOCAL_EMBEDDING_SPACE
+              : '',
           createdAt: first.createdAt,
           updatedAt: now(),
         });
         const remainingRaw = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         const remaining =
-          req.body.no?.trim() && remainingRaw.every((q) => hasNaturalQuestionOrder(q.no))
+          remainingRaw.length > 1 && remainingRaw.every((q) => hasNaturalQuestionOrder(q.no))
             ? sortQuestionsNaturally(remainingRaw)
             : remainingRaw;
         for (const [idx, row] of remaining.entries()) {
@@ -1037,11 +1076,21 @@ export function paperRoutes(ctx: Context) {
       const p = exists(await tx.lock('papers', req.params.id));
       own(a, p.ownerId);
       requireState(p.status === 'done', '试卷尚未完成');
-      const all = await tx.list('paperQuestions', { paperId: p.id });
-      const sorted = [...all].sort((x, y) => naturalQuestionCompare(x.no, y.no));
+      const current = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+      const sorted = [...current].sort((x, y) => comparePaperQuestionNos(x.no, y.no));
+      const unchanged = sorted.every(
+        (row, idx) => row.id === current[idx]?.id && row.orderIndex === idx,
+      );
+      if (unchanged) {
+        return sorted.map(stripEmbedding);
+      }
       const out = [];
       for (const [orderIndex, row] of sorted.entries()) {
-        out.push(await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }));
+        out.push(
+          row.orderIndex === orderIndex
+            ? row
+            : await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }),
+        );
       }
       await tx.put('papers', { ...p, fullLatex: paperTex(p.title, out), updatedAt: now() });
       return out.map(stripEmbedding);

@@ -16,6 +16,9 @@ export interface OutlineQuestionItem {
   id: string;
   no: string;
   maxScore: number;
+  kind?: 'choice' | 'boolean' | 'fill' | 'written';
+  optionsJson?: readonly string[];
+  optionsCount?: number;
 }
 
 export interface OutlineSingleNode<Q extends OutlineQuestionItem = OutlineQuestionItem> {
@@ -99,7 +102,9 @@ const ROMAN_SUB_INDEX: Record<string, number> = {
   xii: 12,
 };
 
-const CN_NUMS: Record<string, number> = {
+const CN_DIGIT: Record<string, number> = {
+  零: 0,
+  〇: 0,
   一: 1,
   二: 2,
   三: 3,
@@ -109,11 +114,49 @@ const CN_NUMS: Record<string, number> = {
   七: 7,
   八: 8,
   九: 9,
-  十: 10,
 };
+
+function parseChineseNumber(raw: string): number | null {
+  if (!raw || !/^[零〇一二三四五六七八九十百]+$/u.test(raw)) return null;
+  if (!raw.includes('十') && !raw.includes('百')) {
+    let val = 0;
+    for (const ch of raw) {
+      if (!(ch in CN_DIGIT)) return null;
+      val = val * 10 + CN_DIGIT[ch];
+    }
+    return val;
+  }
+  let total = 0;
+  let current = 0;
+  let hasCurrent = false;
+  for (const ch of raw) {
+    if (ch in CN_DIGIT) {
+      current = CN_DIGIT[ch];
+      hasCurrent = true;
+    } else if (ch === '百') {
+      total += (hasCurrent ? current : 1) * 100;
+      current = 0;
+      hasCurrent = false;
+    } else if (ch === '十') {
+      total += (hasCurrent ? current : 1) * 10;
+      current = 0;
+      hasCurrent = false;
+    } else {
+      return null;
+    }
+  }
+  if (hasCurrent) total += current;
+  return total;
+}
 
 function roundScore(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function isChoiceOrBooleanQuestion(q: OutlineQuestionItem): boolean {
+  if (q.kind === 'choice' || q.kind === 'boolean') return true;
+  const optCount = q.optionsCount ?? q.optionsJson?.length ?? 0;
+  return optCount > 0;
 }
 
 function normalizeWidthPreservingCircled(raw: string): string {
@@ -158,8 +201,9 @@ function parseSubTokenIndex(token: string): { subIndex: number | null; normalize
   if (lower in ROMAN_SUB_INDEX && (token.length > 1 || /^[IVX]+$/.test(token) || lower === 'i')) {
     return { subIndex: ROMAN_SUB_INDEX[lower], normalizedNumeric: false };
   }
-  if (token in CN_NUMS) {
-    return { subIndex: CN_NUMS[token], normalizedNumeric: false };
+  const cn = parseChineseNumber(token);
+  if (cn !== null && cn >= 1) {
+    return { subIndex: cn, normalizedNumeric: false };
   }
   return { subIndex: null, normalizedNumeric: false };
 }
@@ -167,7 +211,7 @@ function parseSubTokenIndex(token: string): { subIndex: number | null; normalize
 /**
  * 解析常见 K12 层级题号（支持 18(1)、18（1）、18-1、18.1、18①、第 20(2) 题 等）：
  * - 小问返回 `{ parentNo: '18', subLabel: '(1)', subIndex: 1 }`
- * - 独立单题返回 `{ parentNo: '1', subLabel: null, subIndex: null }`
+ * - 独立单题（含中文大题分节前缀 `一、1`..`一、8`）返回 `{ subLabel: null, subIndex: null }`
  */
 export function parseHierarchicalQuestionNo(rawNo: string): ParsedQuestionNo {
   const trimmed = rawNo.trim();
@@ -177,25 +221,45 @@ export function parseHierarchicalQuestionNo(rawNo: string): ParsedQuestionNo {
     .trim();
   const baseFallback = stripped || trimmed;
 
-  const mainMatch = stripped.match(/^(\d+|[一二三四五六七八九十百]+)\s*(.+)$/u);
-  if (!mainMatch) {
-    return {
-      raw: trimmed,
-      parentNo: baseFallback,
-      normalizedParentNo: normalizeQuestionNo(baseFallback),
-      subLabel: null,
-      subIndex: null,
-    };
+  const sectionQuestionMatch = stripped.match(
+    /^([零〇一二三四五六七八九十百]+\s*、\s*\d+)\s*(.*)$/u,
+  );
+  let parentNo: string;
+  let rest: string;
+  if (sectionQuestionMatch) {
+    const sectionQuestionNo = sectionQuestionMatch[1].replace(/\s+/gu, '');
+    const afterSectionQ = sectionQuestionMatch[2].trim();
+    if (!afterSectionQ) {
+      return {
+        raw: trimmed,
+        parentNo: sectionQuestionNo,
+        normalizedParentNo: normalizeQuestionNo(sectionQuestionNo),
+        subLabel: null,
+        subIndex: null,
+      };
+    }
+    parentNo = sectionQuestionNo;
+    rest = afterSectionQ;
+  } else {
+    const mainMatch = stripped.match(/^(\d+|[零〇一二三四五六七八九十百]+)\s*(.+)$/u);
+    if (!mainMatch) {
+      return {
+        raw: trimmed,
+        parentNo: baseFallback,
+        normalizedParentNo: normalizeQuestionNo(baseFallback),
+        subLabel: null,
+        subIndex: null,
+      };
+    }
+    parentNo = mainMatch[1];
+    rest = mainMatch[2].trim();
   }
-
-  const parentNo = mainMatch[1];
-  const rest = mainMatch[2].trim();
 
   let token: string | null = null;
   let tail = '';
 
   const bracketMatch = rest.match(
-    /^[（([【]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[一二三四五六七八九十]+)\s*[)）\]】](.*)$/u,
+    /^[（([【]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[零〇一二三四五六七八九十百]+)\s*[)）\]】](.*)$/u,
   );
   if (bracketMatch) {
     token = bracketMatch[1];
@@ -293,7 +357,9 @@ export function buildQuestionOutline<Q extends OutlineQuestionItem>(
           (child) => Math.abs(child.question.maxScore - firstScore) < 1e-6,
         );
         const uniformScore = allSameScore ? roundScore(firstScore) : null;
-        const suspectedRepeatedScore = uniformScore !== null && uniformScore >= 4;
+        const hasChoiceOrBoolean = children.some((child) => isChoiceOrBooleanQuestion(child.question));
+        const suspectedRepeatedScore =
+          !hasChoiceOrBoolean && uniformScore !== null && uniformScore >= 4;
         const suggestedSharedScore = suspectedRepeatedScore ? uniformScore : null;
         const firstSub = children[0].subLabel;
         const lastSub = children[children.length - 1].subLabel;
@@ -381,17 +447,39 @@ const LEADING_SUB_MARKER_RE =
 const LEADING_FIRST_SUB_MARKER_RE =
   /^(?:[（([【]\s*(?:1|①|Ⅰ|ⅰ|i|I|一|a|A)\s*[)）\]】]|①|第\s*[（(]?\s*(?:1|一)\s*[)）]?\s*问|1\s*(?:[)）]|[、．]|\.(?!\d)))/u;
 
+const FIRST_SUB_FORBIDDEN_SUFFIX_RE =
+  /^(?:所示|可知|可得|得|[，,、。；：？！;:?!)）\]】=+\-*/])/u;
+
+const FIRST_SUB_FORBIDDEN_PREFIX_RE =
+  /(?:如图|图|表|条件|式|命题|步骤|材料|结论|方程|不等式|[a-zA-Z0-9])[ \t]*$/u;
+
 export function startsWithSubquestionMarker(text: string): boolean {
   return LEADING_SUB_MARKER_RE.test(text.trimStart());
 }
 
 function hasBalancedMathDelimiters(text: string): boolean {
-  let dollarCount = 0;
+  let inInlineMath = false;
+  let inDisplayMath = false;
   let parenDepth = 0;
   let bracketDepth = 0;
+  let braceDepth = 0;
+  let envDepth = 0;
+
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\') {
+      const beginMatch = text.slice(i).match(/^\\begin\s*\{[^}]+\}/);
+      if (beginMatch) {
+        envDepth += 1;
+        i += beginMatch[0].length - 1;
+        continue;
+      }
+      const endMatch = text.slice(i).match(/^\\end\s*\{[^}]+\}/);
+      if (endMatch) {
+        envDepth = Math.max(0, envDepth - 1);
+        i += endMatch[0].length - 1;
+        continue;
+      }
       const next = text[i + 1];
       if (next === '(') parenDepth += 1;
       else if (next === ')') parenDepth = Math.max(0, parenDepth - 1);
@@ -400,9 +488,67 @@ function hasBalancedMathDelimiters(text: string): boolean {
       i += 1;
       continue;
     }
-    if (ch === '$') dollarCount += 1;
+    if (ch === '$') {
+      if (text[i + 1] === '$' && !inInlineMath) {
+        inDisplayMath = !inDisplayMath;
+        i += 1;
+      } else if (!inDisplayMath) {
+        inInlineMath = !inInlineMath;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+    }
   }
-  return dollarCount % 2 === 0 && parenDepth === 0 && bracketDepth === 0;
+
+  return (
+    !inInlineMath &&
+    !inDisplayMath &&
+    parenDepth === 0 &&
+    bracketDepth === 0 &&
+    braceDepth === 0 &&
+    envDepth === 0
+  );
+}
+
+function isValidFirstSubMarkerAt(stem: string, offset: number): boolean {
+  if (offset <= 0 || offset >= stem.length) return false;
+  const slice = stem.slice(offset);
+  const match = LEADING_FIRST_SUB_MARKER_RE.exec(slice);
+  if (!match) return false;
+
+  const afterMarker = slice.slice(match[0].length).trimStart();
+  if (!afterMarker || FIRST_SUB_FORBIDDEN_SUFFIX_RE.test(afterMarker)) {
+    return false;
+  }
+
+  const before = stem.slice(0, offset);
+  if (FIRST_SUB_FORBIDDEN_PREFIX_RE.test(before)) {
+    return false;
+  }
+
+  if (/\n[ \t]*$/u.test(before)) {
+    return true;
+  }
+  if (/[。；：？！;:?!][ \t]*$/u.test(before)) {
+    return true;
+  }
+  if (/(?<!\d)\.[ \t]+$/u.test(before)) {
+    return true;
+  }
+  return false;
+}
+
+function hasLaterFirstSubMarker(stem: string, fromOffset: number): boolean {
+  for (let idx = fromOffset + 1; idx < stem.length; idx++) {
+    if (isValidFirstSubMarkerAt(stem, idx) && hasBalancedMathDelimiters(stem.slice(0, idx))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function normalizeStemMatchChar(ch: string): string {
@@ -453,12 +599,14 @@ function findSharedStemCut(
   while (pos.every((p, idx) => p < stems[idx].length)) {
     if (
       pos[0] > 0 &&
-      LEADING_FIRST_SUB_MARKER_RE.test(stems[0].slice(pos[0])) &&
+      isValidFirstSubMarkerAt(stems[0], pos[0]) &&
       hasBalancedMathDelimiters(stems[0].slice(0, pos[0])) &&
       pos.every((p, idx) => stems[idx].slice(p).trim().length > 0)
     ) {
       candidates.push({ positions: [...pos], kind: 'submarker' });
-      break;
+      if (!hasLaterFirstSubMarker(stems[0], pos[0])) {
+        break;
+      }
     }
 
     if (pos.every((p, idx) => /\s/.test(stems[idx][p]))) {
@@ -591,14 +739,13 @@ export function mergeQuestionStemsSmart(
   }
 
   if (sharedStem !== null || areSiblingSubquestions) {
-    for (let i = tails.length - 1; i >= 1; i--) {
-      const strippedPrev = stripLeadingCopiedText(tails[i], tails[i - 1]);
-      if (strippedPrev !== tails[i]) {
-        tails[i] = strippedPrev;
-        continue;
-      }
-      for (let j = 0; j < i - 1; j++) {
-        const next = stripLeadingCopiedText(tails[i], tails[j]);
+    const origTails = [...tails];
+    for (let i = 1; i < tails.length; i++) {
+      for (let j = 0; j < i; j++) {
+        let next = stripLeadingCopiedText(tails[i], origTails[j]);
+        if (next === tails[i] && tails[j] !== origTails[j]) {
+          next = stripLeadingCopiedText(tails[i], tails[j]);
+        }
         if (next !== tails[i]) {
           tails[i] = next;
         }
@@ -656,7 +803,9 @@ export function analyzeQuestionsMerge<Q extends OutlineQuestionItem & { stemLate
     effectivePicked.length >= 2 &&
     effectivePicked.every((q) => Math.abs(q.maxScore - firstScore) < 1e-6);
   const uniformScore = allSameScore && firstScore > 0 ? roundScore(firstScore) : null;
-  const suspectedRepeatedScore = uniformScore !== null && uniformScore >= 4;
+  const hasChoiceOrBoolean = effectivePicked.some((q) => isChoiceOrBooleanQuestion(q));
+  const suspectedRepeatedScore =
+    !hasChoiceOrBoolean && uniformScore !== null && uniformScore >= 4;
   const recommendedMaxScore =
     suspectedRepeatedScore && uniformScore !== null ? uniformScore : sumScore;
 
@@ -685,15 +834,37 @@ function hasNaturalOrderToken(rawNo: string): boolean {
   const s = normalizeWidthPreservingCircled(rawNo.trim())
     .replace(/^[第\s(（【[]+/u, '')
     .trim();
-  return /^(?:\d+|[一二三四五六七八九十百]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+(?=$|[^a-zA-Z]))/u.test(s);
+  return /^(?:\d+|[零〇一二三四五六七八九十百]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+(?=$|[^a-zA-Z]))/u.test(s);
+}
+
+function preprocessQuestionNoForSort(raw: string): string {
+  let out = '';
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0x2460 && cp <= 0x2473) {
+      out += `(${cp - 0x2460 + 1})`;
+    } else if (cp >= 0x2474 && cp <= 0x2487) {
+      out += `(${cp - 0x2474 + 1})`;
+    } else if (cp >= 0x2488 && cp <= 0x249b) {
+      out += `.${cp - 0x2488 + 1}`;
+    } else if (cp >= 0x2160 && cp <= 0x216b) {
+      out += `(${cp - 0x2160 + 1})`;
+    } else if (cp >= 0x2170 && cp <= 0x217b) {
+      out += `(${cp - 0x2170 + 1})`;
+    } else {
+      out += ch;
+    }
+  }
+  return out.normalize('NFKC').replace(/^[第\s]+|[题\s]+$/gu, '');
 }
 
 function questionSortKey(raw: string): Array<number | string> {
-  const s = raw.normalize('NFKC').replace(/^[第\s]+|[题\s]+$/g, '');
-  const parts = s.match(/\d+|[一二三四五六七八九十]+|[ivxIVX]+|[a-zA-Z]+/g) ?? [s];
+  const s = preprocessQuestionNoForSort(raw);
+  const parts = s.match(/\d+|[零〇一二三四五六七八九十百]+|[ivxIVX]+|[a-zA-Z]+/gu) ?? [s];
   return parts.map((p) => {
     if (/^\d+$/.test(p)) return Number(p);
-    if (p in CN_NUMS) return CN_NUMS[p];
+    const cn = parseChineseNumber(p);
+    if (cn !== null) return cn;
     const lower = p.toLowerCase();
     if (lower in ROMAN_SUB_INDEX) return ROMAN_SUB_INDEX[lower];
     return lower;

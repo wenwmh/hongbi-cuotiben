@@ -593,6 +593,136 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
   expect(partial18Res.json().no).toBe('18(1)');
   expect(partial18Res.json().maxScore).toBe(4);
 
+  // 合并前先为 20(2) 与 20(3) 建立真实关联的答卷批改结果与错题记录，验证合并删除 rest 题目时自动迁移不丢外键
+  await db.put('batches', {
+    id: 'batch-merge-rel-1',
+    ownerId: teacher.id,
+    paperId: 'paper-smart-merge-1',
+    title: '合并迁移验证批次',
+    published: false,
+    showAnswers: false,
+    highRes: false,
+    solveBeforeGrade: false,
+    recheckMode: 'off',
+    promptTemplateId: null,
+    instructions: '',
+    aiSummary: null,
+    draftStandard: null,
+    createdAt: at,
+  });
+  await db.put('submissions', {
+    id: 'sub-merge-rel-1',
+    batchId: 'batch-merge-rel-1',
+    studentId: null,
+    label: '李明',
+    sourceFiles: [{ key: 'sub-k1', mime: 'image/png', name: 's1.png', bytes: 128 }],
+    pageCount: 1,
+    status: 'done',
+    totalScore: 6,
+    maxScore: 18,
+    needsReviewCount: 0,
+    progressText: '',
+    error: null,
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    id: 'qr-merge-20-2',
+    submissionId: 'sub-merge-rel-1',
+    paperQuestionId: q20_2.id,
+    orderIndex: 0,
+    questionNo: '20(2)',
+    page: 1,
+    pages: [1],
+    anchorY: null,
+    verdict: 'wrong',
+    score: 0,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: '$S = 6$',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: 'calculation',
+    comment: '底乘高未除以 2',
+    wrongExcerptLatex: null,
+    teacherOverridden: false,
+    aiMeta: null,
+    recheck: null,
+    updatedAt: at,
+  });
+  await db.put('questionResults', {
+    id: 'qr-merge-20-3',
+    submissionId: 'sub-merge-rel-1',
+    paperQuestionId: q20_3.id,
+    orderIndex: 1,
+    questionNo: '20(3)',
+    page: 1,
+    pages: [1],
+    anchorY: null,
+    verdict: 'partial',
+    score: 2,
+    maxScore: 6,
+    status: 'ok',
+    studentAnswerLatex: '$P(2, 0)$',
+    studentSteps: [],
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: 'strategy',
+    comment: '对称点坐标算错',
+    wrongExcerptLatex: null,
+    teacherOverridden: false,
+    aiMeta: null,
+    recheck: null,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'mistake-merge-20-2',
+    ownerId: teacher.id,
+    title: '第 20(2) 题错题',
+    stemLatex: q20_2.stemLatex,
+    questionResultId: 'qr-merge-20-2',
+    paperQuestionId: q20_2.id,
+    studentWrongLatex: '$S = 6$',
+    analysisLatex: '面积公式漏乘 1/2',
+    figureSvg: null,
+    figureImageKey: null,
+    figureMode: 'auto',
+    topicIds: [],
+    favorite: false,
+    mastered: false,
+    corrections: [],
+    similarItems: [],
+    normalizedText: '面积',
+    embedding: null,
+    embeddingSpace: '',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await db.put('mistakes', {
+    id: 'mistake-merge-20-3',
+    ownerId: teacher.id,
+    title: '第 20(3) 题错题',
+    stemLatex: q20_3.stemLatex,
+    questionResultId: 'qr-merge-20-3',
+    paperQuestionId: q20_3.id,
+    studentWrongLatex: '$P(2, 0)$',
+    analysisLatex: '轴对称最短路径',
+    figureSvg: null,
+    figureImageKey: null,
+    figureMode: 'auto',
+    topicIds: [],
+    favorite: false,
+    mastered: false,
+    corrections: [],
+    similarItems: [],
+    normalizedText: '最短路径',
+    embedding: null,
+    embeddingSpace: '',
+    createdAt: at,
+    updatedAt: at,
+  });
+
   // 一次合并 20(1) + 20(2) + 20(3) 三道小问（不显式传 no，传入 maxScore: 6 覆盖 6+6+6=18）
   const merge20Res = await teacher.req('POST', '/api/papers/paper-smart-merge-1/questions/merge', {
     questionIds: [q20_1.id, q20_2.id, q20_3.id],
@@ -600,6 +730,7 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
   });
   expect(merge20Res.statusCode).toBe(200);
   const merged20 = merge20Res.json();
+  expect(merged20.id).toBe(q20_1.id);
   expect(merged20.no).toBe('20');
   expect(merged20.maxScore).toBe(6);
   // 公共大题干仅保留 1 份，绝不重复粘贴 3 遍
@@ -617,6 +748,20 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
   // 保留全部采分点不报错阻断
   expect(merged20.rubric).toHaveLength(3);
 
+  // 验证原关联到 20(2)/20(3) 的 mistakes 与 questionResults 已迁移指向合并后新题 ID，且本地 1536 维向量已重算非空
+  const migratedQr2 = await db.get('questionResults', 'qr-merge-20-2');
+  const migratedQr3 = await db.get('questionResults', 'qr-merge-20-3');
+  const migratedMistake2 = await db.get('mistakes', 'mistake-merge-20-2');
+  const migratedMistake3 = await db.get('mistakes', 'mistake-merge-20-3');
+  expect(migratedQr2?.paperQuestionId).toBe(merged20.id);
+  expect(migratedQr3?.paperQuestionId).toBe(merged20.id);
+  expect(migratedMistake2?.paperQuestionId).toBe(merged20.id);
+  expect(migratedMistake3?.paperQuestionId).toBe(merged20.id);
+
+  const rawMergedInDb = await db.get('paperQuestions', merged20.id);
+  expect(rawMergedInDb?.embeddingSpace).toBe(LOCAL_EMBEDDING_SPACE);
+  expect(rawMergedInDb?.embedding).toHaveLength(1536);
+
   const afterDetail = (await teacher.req('GET', '/api/papers/paper-smart-merge-1')).json();
   expect(afterDetail.questions.map((q: { no: string }) => q.no)).toEqual([
     '1',
@@ -625,4 +770,12 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
     '18(3)',
     '20',
   ]);
+
+  // /sort 在顺序无变化时直接返回，不重复刷写 papers.updatedAt；乱序带圈题号 [1①, 1②, 2, 10, 11, 12] 排序精准
+  const paperBeforeNoopSort = await db.get('papers', 'paper-smart-merge-1');
+  await new Promise((r) => setTimeout(r, 5));
+  const noopSortRes = await teacher.req('POST', '/api/papers/paper-smart-merge-1/questions/sort');
+  expect(noopSortRes.statusCode).toBe(200);
+  const paperAfterNoopSort = await db.get('papers', 'paper-smart-merge-1');
+  expect(paperAfterNoopSort?.updatedAt).toBe(paperBeforeNoopSort?.updatedAt);
 });

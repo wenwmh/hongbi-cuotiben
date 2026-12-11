@@ -9,6 +9,7 @@ import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
   mergeQuestionStemsSmart,
+  naturalQuestionCompareClient,
   parseHierarchicalQuestionNo,
 } from '@/lib/questionOutline';
 
@@ -18,6 +19,7 @@ const mockApi = vi.hoisted(() => ({
   listPromptTemplates: vi.fn(),
   mergePaperQuestions: vi.fn(),
   updatePaperQuestion: vi.fn(),
+  deletePaperQuestion: vi.fn(),
   sortPaperQuestions: vi.fn(),
   paperPageUrl: vi.fn((pid: string, page: number) => `/api/papers/${pid}/pages/${page}`),
   paperQuestionFigureUrl: vi.fn((pid: string, qid: string) => `/api/papers/${pid}/questions/${qid}/figure`),
@@ -167,6 +169,49 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
       recommendedMaxScore: 6,
       hasSharedStemDedup: true,
     });
+
+    // 中文大题节号 一、1..一、8 选择题绝不误聚合成“第 一 题”或误判重复赋分
+    const sectionChoices = Array.from({ length: 8 }, (_, idx) =>
+      makeQuestion(idx, `一、${idx + 1}`, 5, `选择题 ${idx + 1}`, {
+        kind: 'choice',
+        optionsJson: ['A. 1', 'B. 2', 'C. 3', 'D. 4'],
+      }),
+    );
+    const sectionOutline = buildQuestionOutline(sectionChoices);
+    expect(sectionOutline.compositeGroupCount).toBe(0);
+    expect(sectionOutline.suspectedGroupCount).toBe(0);
+    expect(sectionOutline.parentGroupCount).toBe(8);
+    expect(sectionOutline.calibratedTotalScore).toBe(40);
+
+    // 即便子问带括号 16(1)..16(4)，只要是选择题/判断题也绝不误判为疑似重复分
+    const clozeChoices = Array.from({ length: 4 }, (_, idx) =>
+      makeQuestion(idx, `16(${idx + 1})`, 5, `完形第 ${idx + 1} 空`, {
+        kind: 'choice',
+        optionsJson: ['A', 'B', 'C', 'D'],
+      }),
+    );
+    const clozeOutline = buildQuestionOutline(clozeChoices);
+    expect(clozeOutline.compositeGroupCount).toBe(1);
+    expect(clozeOutline.suspectedGroupCount).toBe(0);
+    expect(analyzeQuestionsMerge(clozeChoices, clozeChoices).suspectedRepeatedScore).toBe(false);
+
+    // 自然题号排序：带圈题号与复合中文数字
+    expect(
+      ['2', '10', '11', '1①', '12', '1②'].sort(naturalQuestionCompareClient),
+    ).toEqual(['1①', '1②', '2', '10', '11', '12']);
+    expect(
+      ['一', '十', '二十', '十二', '十一'].sort(naturalQuestionCompareClient),
+    ).toEqual(['一', '十', '十一', '十二', '二十']);
+
+    // 行间公式 $$...$$ / \begin{cases} 与 "如图①所示" 去重不断裂
+    const mathStem =
+      '如图①所示，函数 $$f(a) = a^2 - 2a + 1$$ 与 $$g(x) = \\begin{cases} x, & x > 0 \\\\ -x, & x \\le 0 \\end{cases}$$。';
+    expect(
+      mergeQuestionStemsSmart([
+        { no: '19(1)', stemLatex: `${mathStem}\n（1）求 $f(1)$；` },
+        { no: '19(2)', stemLatex: `${mathStem}\n（2）求 $g(-2)$。` },
+      ]),
+    ).toBe(`${mathStem}\n（1）求 $f(1)$；\n（2）求 $g(-2)$。`);
   });
 
   it('PaperEditorPage：渲染全卷总分看板与父子缩进树，移除手动排序按钮，点击第 20 题父组「合题」默认预填 20 与共享 6 分并去重合并', async () => {
@@ -351,6 +396,148 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
         questionIds: ['pq-5', 'pq-6', 'pq-7'],
         no: '20',
         maxScore: 6,
+        dedupSharedStem: true,
+      });
+    });
+  });
+
+  it('PaperEditorPage 回归：支持两位小数满分（如 4.8）提交、多选 aria-pressed 与父组半选 indeterminate、方向键切换分值方案、删除当前锚点题后 Shift+Click 连选及未保存修改自动保存后合题', async () => {
+    let currentPaper: PaperDetail = {
+      id: 'paper-outline-1',
+      ownerId: 'u-outline-1',
+      title: '无障碍与边界回归卷',
+      subject: '数学',
+      sourceKind: 'library',
+      promptTemplateId: null,
+      sourceFiles: [{ key: 'k-docx', mime: DOCX_MIME, name: 'a11y.docx', bytes: 2048 }],
+      answerFiles: [],
+      status: 'done',
+      fullLatex: '',
+      pageCount: 0,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00.000Z',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+      questions: buildSamplePaperQuestions(),
+    };
+    mockApi.getPaper.mockImplementation(async () => currentPaper);
+    mockApi.deletePaperQuestion.mockImplementation(async (qid: string) => {
+      currentPaper = {
+        ...currentPaper,
+        questions: currentPaper.questions
+          .filter((q) => q.id !== qid)
+          .map((q, idx) => ({ ...q, orderIndex: idx })),
+      };
+    });
+    mockApi.updatePaperQuestion.mockImplementation(async (qid: string, patch: Partial<PaperQuestion>) => {
+      let updated!: PaperQuestion;
+      currentPaper = {
+        ...currentPaper,
+        questions: currentPaper.questions.map((q) => {
+          if (q.id !== qid) return q;
+          updated = { ...q, ...patch };
+          return updated;
+        }),
+      };
+      return updated;
+    });
+    mockApi.mergePaperQuestions.mockImplementation(async (_pid: string, body: { maxScore: number; no: string }) => {
+      const merged: PaperQuestion = {
+        ...currentPaper.questions[1],
+        no: body.no,
+        maxScore: body.maxScore,
+      };
+      return merged;
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers/paper-outline-1']}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText('全卷总分 60 分')).toBeInTheDocument();
+
+    // 1. 开启多选：验证单题/子问 aria-pressed 与父组复选框半选 indeterminate (aria-checked="mixed")
+    const multiBtn = screen.getByRole('button', { name: '多选' });
+    fireEvent.click(multiBtn);
+    expect(multiBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const q1Btn = screen.getByRole('button', { name: /第 1 题/ });
+    expect(q1Btn).toHaveAttribute('aria-pressed', 'true');
+
+    const group20El = document.querySelector('[data-slot="outline-parent-group"][data-parent-no="20"]') as HTMLElement;
+    const group20Checkbox = within(group20El).getByRole('checkbox', { name: '全选第 20 题所有小问' });
+    expect(group20Checkbox).toHaveAttribute('aria-checked', 'false');
+
+    const sub20_1 = within(group20El).getByRole('button', { name: /^\(1\)/ });
+    fireEvent.click(sub20_1);
+    expect(sub20_1).toHaveAttribute('aria-pressed', 'true');
+    // 仅选中 20(1) 时，第 20 题父组复选框处于半选 indeterminate 状态
+    expect(group20Checkbox).toHaveAttribute('aria-checked', 'mixed');
+
+    // 退出多选模式
+    fireEvent.click(multiBtn);
+    expect(multiBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // 2. 点击第 1 题设为锚点并删除第 1 题后，直接 Shift+Click 第 18(2) 题仍能自动回退锚点正常连选
+    fireEvent.click(screen.getByRole('button', { name: /第 1 题/ }));
+    fireEvent.click(screen.getByRole('button', { name: '删除本题' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1');
+    });
+    expect(await screen.findByText('全卷总分 57 分')).toBeInTheDocument();
+
+    const group18El = document.querySelector('[data-slot="outline-parent-group"][data-parent-no="18"]') as HTMLElement;
+    const sub18_2 = within(group18El).getByRole('button', { name: /^\(2\)/ });
+    // 删除 pq-1 后当前激活题自动落到第 2 题（pq-2），Shift+Click 18(2) 连选 [2, 18(1), 18(2)] 共 3 题
+    fireEvent.click(sub18_2, { shiftKey: true });
+    expect(await screen.findByRole('button', { name: /已选 3 题 · 合并为 1 题/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    // 3. 当前编辑题有未保存修改时点击「合题」，先自动保存当前题再打开弹窗，并支持方向键切换分值与 4.8 小数分提交
+    fireEvent.click(within(group18El).getByRole('button', { name: /^\(1\)/ }));
+    const stemInput = screen.getByLabelText(/题干 LaTeX 源码/) as HTMLTextAreaElement;
+    fireEvent.change(stemInput, {
+      target: { value: '解不等式组公共条件：已知关于 $x$ 的不等式组。\n（1）解不等式①（已修订）；' },
+    });
+
+    fireEvent.click(within(group18El).getByTitle('将 18(1)–(2) 合并为第 18 题'));
+    await waitFor(() => {
+      expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
+        'pq-3',
+        expect.objectContaining({
+          stemLatex: '解不等式组公共条件：已知关于 $x$ 的不等式组。\n（1）解不等式①（已修订）；',
+        }),
+      );
+    });
+
+    const mergeDialog = await screen.findByRole('dialog');
+    expect(within(mergeDialog).getByText(/已修订/)).toBeInTheDocument();
+
+    // 方向键切换 radiogroup 分值方案
+    const sharedRadio = within(mergeDialog).getByRole('radio', { name: /按原卷大题共享总分：6 分/ });
+    const sumRadio = within(mergeDialog).getByRole('radio', { name: /按各小问累加：12 分/ });
+    const scoreInput = within(mergeDialog).getByLabelText(/合并后满分/) as HTMLInputElement;
+    fireEvent.keyDown(sharedRadio, { key: 'ArrowRight' });
+    expect(scoreInput.value).toBe('12');
+    expect(sumRadio).toHaveAttribute('aria-checked', 'true');
+
+    // 输入两位/一位非 0.5 倍数小数分 4.8，点击确认合并畅通无阻
+    fireEvent.change(scoreInput, { target: { value: '4.8' } });
+    fireEvent.click(within(mergeDialog).getByRole('button', { name: '确认合并' }));
+
+    await waitFor(() => {
+      expect(mockApi.mergePaperQuestions).toHaveBeenCalledWith('paper-outline-1', {
+        questionIds: ['pq-3', 'pq-4'],
+        no: '18',
+        maxScore: 4.8,
         dedupSharedStem: true,
       });
     });

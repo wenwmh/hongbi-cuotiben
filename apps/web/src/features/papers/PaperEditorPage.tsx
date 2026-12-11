@@ -64,6 +64,14 @@ import { MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   Badge,
   Button,
   Card,
@@ -91,6 +99,34 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/app/providers';
+
+const SOLID_FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]';
+
+interface ActiveQuestionEditorHandle {
+  questionId: string;
+  isDirty: () => boolean;
+  saveBeforeMerge: () => Promise<PaperQuestion>;
+}
+
+function estimateTextareaRows(
+  text: string,
+  minRows: number,
+  maxRows: number,
+  colsPerLine = 64,
+): number {
+  if (!text) return minRows;
+  const lines = text.split('\n');
+  let totalRows = 0;
+  for (const line of lines) {
+    let cols = 0;
+    for (const ch of line) {
+      cols += (ch.codePointAt(0) ?? 0) > 0xff ? 2 : 1;
+    }
+    totalRows += Math.max(1, Math.ceil(cols / colsPerLine));
+  }
+  return Math.min(maxRows, Math.max(minRows, totalRows));
+}
 
 interface PaperSplitDraft {
   no: string;
@@ -185,6 +221,7 @@ function QuestionEditorPane({
   onDeleted,
   onSelectQuestion,
   onRequestMerge,
+  editorHandleRef,
 }: {
   paperId: string;
   question: PaperQuestion;
@@ -192,6 +229,7 @@ function QuestionEditorPane({
   onDeleted: () => void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
+  editorHandleRef?: React.MutableRefObject<ActiveQuestionEditorHandle | null>;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -265,7 +303,15 @@ function QuestionEditorPane({
         rubric: rubricAnalysis.normalized,
       });
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            }
+          : prev,
+      );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
@@ -359,6 +405,84 @@ function QuestionEditorPane({
     Number.isFinite(parsedMaxScore) &&
     Math.abs(rubricSum - parsedMaxScore) > 0.01;
 
+  const normalizedKps = useMemo(
+    () =>
+      kpText
+        .split(/[,，、\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [kpText],
+  );
+
+  const isDirty = useMemo(() => {
+    const baseRubric = question.rubric ?? [];
+    const rubricChanged =
+      Boolean(rubricAnalysis.firstError) ||
+      rubricAnalysis.normalized.length !== baseRubric.length ||
+      rubricAnalysis.normalized.some((item, idx) => {
+        const orig = baseRubric[idx];
+        return (
+          !orig ||
+          item.step !== orig.step.trim() ||
+          Math.abs(item.points - orig.points) > 1e-6 ||
+          (item.rule ?? '') !== (orig.rule ?? '').trim()
+        );
+      });
+    return (
+      no.trim() !== question.no.trim() ||
+      kind !== question.kind ||
+      maxScoreText.trim() === '' ||
+      !Number.isFinite(parsedMaxScore) ||
+      Math.abs(parsedMaxScore - question.maxScore) > 1e-6 ||
+      stemLatex.trim() !== question.stemLatex.trim() ||
+      previewOptions.length !== question.optionsJson.length ||
+      previewOptions.some((opt, idx) => opt !== question.optionsJson[idx]?.trim()) ||
+      answerLatex.trim() !== question.answerLatex.trim() ||
+      analysisLatex.trim() !== question.analysisLatex.trim() ||
+      (figureSvg.trim() || null) !== (question.figureSvg?.trim() || null) ||
+      (figureTikz.trim() || null) !== (question.figureTikz?.trim() || null) ||
+      (figureCaption.trim() || null) !== (question.figureCaption?.trim() || null) ||
+      figureMode !== (question.figureMode ?? 'auto') ||
+      normalizedKps.length !== question.knowledgePoints.length ||
+      normalizedKps.some((kp, idx) => kp !== question.knowledgePoints[idx]?.trim()) ||
+      rubricChanged
+    );
+  }, [
+    question,
+    no,
+    kind,
+    maxScoreText,
+    parsedMaxScore,
+    stemLatex,
+    previewOptions,
+    answerLatex,
+    analysisLatex,
+    figureSvg,
+    figureTikz,
+    figureCaption,
+    figureMode,
+    normalizedKps,
+    rubricAnalysis,
+  ]);
+
+  if (editorHandleRef) {
+    editorHandleRef.current = {
+      questionId: question.id,
+      isDirty: () => isDirty,
+      saveBeforeMerge: () => saveMutation.mutateAsync(),
+    };
+  }
+  useEffect(() => {
+    return () => {
+      if (editorHandleRef && editorHandleRef.current?.questionId === question.id) {
+        editorHandleRef.current = null;
+      }
+    };
+  }, [editorHandleRef, question.id]);
+
+  const stemRows = useMemo(() => estimateTextareaRows(stemLatex, 5, 8, 46), [stemLatex]);
+  const answerRows = useMemo(() => estimateTextareaRows(answerLatex, 2, 6, 50), [answerLatex]);
+
   const addRubricRow = () => {
     if (saveMutation.isPending) return;
     setRubricOpen(true);
@@ -397,6 +521,7 @@ function QuestionEditorPane({
               size="sm"
               variant="ghost"
               title="将当前题拆分为多个小问"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               onClick={() => {
                 setSplitDrafts(defaultPaperSplitDrafts(question));
                 setSplitFieldErrors({});
@@ -412,6 +537,7 @@ function QuestionEditorPane({
                 size="sm"
                 variant="ghost"
                 title={`将第 ${question.no} 题与第 ${nextQuestion.no} 题合并`}
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => onRequestMerge([question, nextQuestion])}
               >
                 <Merge className="h-3.5 w-3.5" />
@@ -422,7 +548,10 @@ function QuestionEditorPane({
               size="sm"
               variant="ghost"
               aria-label="删除本题"
-              className="text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:min-w-[40px]"
+              className={cn(
+                'text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:min-w-[40px]',
+                SOLID_FOCUS_RING,
+              )}
               onClick={() => {
                 setDeleteError(undefined);
                 setDeleteOpen(true);
@@ -430,7 +559,13 @@ function QuestionEditorPane({
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
-            <Button size="sm" variant="primary" loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+            <Button
+              size="sm"
+              variant="primary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+              loading={saveMutation.isPending}
+              onClick={() => saveMutation.mutate()}
+            >
               <Save className="h-3.5 w-3.5" />
               保存本题
             </Button>
@@ -446,7 +581,7 @@ function QuestionEditorPane({
               id={`q-${question.id}-no`}
               value={no}
               onChange={(e) => setNo(e.target.value)}
-              className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+              className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
             />
           </div>
           <Field label="题型">
@@ -458,7 +593,7 @@ function QuestionEditorPane({
                 setKind(nextKind);
                 if (nextKind === 'written') setRubricOpen(true);
               }}
-              className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
+              className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
             >
               {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
                 <option key={k} value={k}>
@@ -475,7 +610,7 @@ function QuestionEditorPane({
               id={`q-${question.id}-max-score`}
               value={maxScoreText}
               onChange={(e) => setMaxScoreText(e.target.value)}
-              className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+              className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
             />
           </div>
         </div>
@@ -489,10 +624,10 @@ function QuestionEditorPane({
           </label>
           <Textarea
             id={`q-${question.id}-stem`}
-            rows={5}
+            rows={stemRows}
             value={stemLatex}
             onChange={(e) => setStemLatex(e.target.value)}
-            className="font-mono-data sm:text-xs max-sm:text-[16px]"
+            className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
           />
         </div>
 
@@ -507,7 +642,7 @@ function QuestionEditorPane({
               value={optionsText}
               onChange={(e) => setOptionsText(e.target.value)}
               placeholder={'A. $x = 1$\nB. $x = 2$'}
-              className="font-mono-data sm:text-xs max-sm:text-[16px]"
+              className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
             />
           </div>
         )}
@@ -518,10 +653,10 @@ function QuestionEditorPane({
           </label>
           <Textarea
             id={`q-${question.id}-answer`}
-            rows={2}
+            rows={answerRows}
             value={answerLatex}
             onChange={(e) => setAnswerLatex(e.target.value)}
-            className="font-mono-data sm:text-xs max-sm:text-[16px]"
+            className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
           />
         </div>
 
@@ -534,7 +669,7 @@ function QuestionEditorPane({
             rows={3}
             value={analysisLatex}
             onChange={(e) => setAnalysisLatex(e.target.value)}
-            className="font-mono-data sm:text-xs max-sm:text-[16px]"
+            className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
           />
         </div>
 
@@ -547,7 +682,7 @@ function QuestionEditorPane({
             value={kpText}
             onChange={(e) => setKpText(e.target.value)}
             placeholder="二次根式, 因式分解, 勾股定理"
-            className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
+            className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
           />
         </div>
 
@@ -561,7 +696,10 @@ function QuestionEditorPane({
               type="button"
               aria-expanded={rubricOpen}
               onClick={() => setRubricOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-[3px] text-xs font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+              className={cn(
+                'inline-flex max-sm:min-h-[40px] items-center gap-1.5 rounded-[3px] text-xs font-medium text-[var(--ink-primary)] hover:text-[var(--brand)] cursor-pointer',
+                SOLID_FOCUS_RING,
+              )}
             >
               <ChevronRight
                 className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
@@ -588,7 +726,7 @@ function QuestionEditorPane({
                 variant="secondary"
                 disabled={rubricDrafts.length >= 30 || saveMutation.isPending}
                 onClick={addRubricRow}
-                className="sm:h-6 max-sm:min-h-[36px] px-2 text-[11px]"
+                className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}
               >
                 <Plus className="h-3 w-3" />
                 添加采分点
@@ -650,7 +788,7 @@ function QuestionEditorPane({
                             )
                           }
                           placeholder="步骤描述（支持 $LaTeX$，如：列出判别式 $\Delta \ge 0$）"
-                          className="sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-xs max-sm:text-[16px]"
+                          className={cn('sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                         />
                         <div className="flex items-center gap-1 shrink-0">
                           <Input
@@ -658,14 +796,14 @@ function QuestionEditorPane({
                             disabled={saveMutation.isPending}
                             type="number"
                             min="0"
-                            step="0.5"
+                            step="0.01"
                             value={row.pointsText}
                             onChange={(e) =>
                               setRubricDrafts((prev) =>
                                 prev.map((x, i) => (i === idx ? { ...x, pointsText: e.target.value } : x)),
                               )
                             }
-                            className="sm:h-7 max-sm:min-h-[40px] w-16 text-right font-mono-data sm:text-xs max-sm:text-[16px]"
+                            className={cn('sm:h-7 max-sm:min-h-[40px] w-16 text-right font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                           />
                           <span className="text-[11px] text-[var(--ink-muted)]">分</span>
                         </div>
@@ -674,7 +812,10 @@ function QuestionEditorPane({
                           disabled={saveMutation.isPending}
                           aria-label={`删除采分点 ${idx + 1}`}
                           onClick={() => setRubricDrafts((prev) => prev.filter((_, i) => i !== idx))}
-                          className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                          className={cn(
+                            'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer',
+                            SOLID_FOCUS_RING,
+                          )}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -690,7 +831,7 @@ function QuestionEditorPane({
                             )
                           }
                           placeholder="判分细则（可选，如：等价变形即可给分，漏等号扣 1 分）"
-                          className="sm:h-7 max-sm:min-h-[40px] sm:text-[11px] max-sm:text-[16px]"
+                          className={cn('sm:h-7 max-sm:min-h-[40px] sm:text-[11px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
                         />
                       </div>
                     </div>
@@ -702,7 +843,12 @@ function QuestionEditorPane({
         </section>
 
         <details className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs">
-          <summary className="cursor-pointer font-medium text-[var(--ink-primary)]">
+          <summary
+            className={cn(
+              'cursor-pointer rounded-[3px] font-medium text-[var(--ink-primary)] max-sm:py-2',
+              SOLID_FOCUS_RING,
+            )}
+          >
             重绘矢量配图源码（SVG / TikZ，不抠脏图）
           </summary>
           <div className="mt-2.5 space-y-2">
@@ -714,7 +860,7 @@ function QuestionEditorPane({
                 id={`q-${question.id}-fig-caption`}
                 value={figureCaption}
                 onChange={(e) => setFigureCaption(e.target.value)}
-                className="sm:h-7 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]"
+                className={cn('sm:h-7 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </div>
             <div>
@@ -727,7 +873,7 @@ function QuestionEditorPane({
                 value={figureSvg}
                 onChange={(e) => setFigureSvg(e.target.value)}
                 placeholder="<svg viewBox='0 0 240 160' ...>...</svg>"
-                className="bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]"
+                className={cn('bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </div>
             <div>
@@ -740,7 +886,7 @@ function QuestionEditorPane({
                 value={figureTikz}
                 onChange={(e) => setFigureTikz(e.target.value)}
                 placeholder="\begin{tikzpicture}...\end{tikzpicture}"
-                className="bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]"
+                className={cn('bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </div>
           </div>
@@ -883,6 +1029,7 @@ function QuestionEditorPane({
           <DialogActionBar error={splitFormError}>
             <Button
               variant="secondary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               disabled={splitMutation.isPending || splitLock.locked}
               onClick={() => {
                 setSplitOpen(false);
@@ -896,6 +1043,7 @@ function QuestionEditorPane({
               type="submit"
               form="paper-split-form"
               variant="brand"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               loading={splitMutation.isPending || splitLock.locked}
             >
               确认拆分为 {splitDrafts.length} 题
@@ -905,6 +1053,7 @@ function QuestionEditorPane({
       >
         <form
           id="paper-split-form"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             if (splitLock.lockedRef.current) return;
@@ -963,7 +1112,7 @@ function QuestionEditorPane({
                           return next;
                         });
                       }}
-                      className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+                      className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                     />
                   </Field>
                 </div>
@@ -976,8 +1125,8 @@ function QuestionEditorPane({
                   >
                     <Input
                       type="number"
-                      min="0.5"
-                      step="0.5"
+                      min="0.01"
+                      step="0.01"
                       value={d.maxScore}
                       onChange={(e) => {
                         setSplitDrafts((prev) =>
@@ -990,7 +1139,7 @@ function QuestionEditorPane({
                           return next;
                         });
                       }}
-                      className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+                      className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                     />
                   </Field>
                 </div>
@@ -1002,7 +1151,10 @@ function QuestionEditorPane({
                       setSplitDrafts((prev) => prev.filter((_, i) => i !== idx));
                       setSplitFieldErrors({});
                     }}
-                    className="mt-6 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                    className={cn(
+                      'mt-6 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer',
+                      SOLID_FOCUS_RING,
+                    )}
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1028,7 +1180,7 @@ function QuestionEditorPane({
                       return next;
                     });
                   }}
-                  className="font-mono-data sm:text-xs max-sm:text-[16px] bg-white"
+                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px] bg-white', SOLID_FOCUS_RING)}
                 />
               </Field>
               <Field label="参考答案（可选）">
@@ -1039,7 +1191,7 @@ function QuestionEditorPane({
                       prev.map((x, i) => (i === idx ? { ...x, answerLatex: e.target.value } : x)),
                     )
                   }
-                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px] bg-white"
+                  className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px] bg-white', SOLID_FOCUS_RING)}
                 />
               </Field>
             </div>
@@ -1047,6 +1199,7 @@ function QuestionEditorPane({
           <Button
             size="sm"
             variant="secondary"
+            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             disabled={splitDrafts.length >= 10}
             onClick={() => {
               const base = question.no.replace(/[（(]\d+[)）]$/, '');
@@ -1086,6 +1239,9 @@ function PaperSmartMergeDialog({
     [targetQuestions, allQuestions],
   );
   const mergeLock = useSubmitLock();
+  const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const sharedRadioRef = useRef<HTMLButtonElement>(null);
+  const sumRadioRef = useRef<HTMLButtonElement>(null);
   const [mergeNo, setMergeNo] = useState(() => analysis.inferredTargetNo);
   const [mergeMaxScoreText, setMergeMaxScoreText] = useState(() => String(analysis.recommendedMaxScore));
   const [dedupSharedStem, setDedupSharedStem] = useState(true);
@@ -1135,200 +1291,287 @@ function PaperSmartMergeDialog({
     Math.abs(parsedScore - analysis.sumScore) < 1e-6;
   const previewStem = dedupSharedStem ? analysis.dedupPreviewStem : analysis.rawConcatStem;
 
+  const handleRadioKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (analysis.uniformScore === null) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (isSharedSelected) {
+        setMergeMaxScoreText(String(analysis.sumScore));
+        setMergeScoreError(undefined);
+        sumRadioRef.current?.focus();
+      } else {
+        setMergeMaxScoreText(String(analysis.uniformScore));
+        setMergeScoreError(undefined);
+        sharedRadioRef.current?.focus();
+      }
+    }
+  };
+
   return (
-    <ModalDialog
+    <Dialog
       open={open}
-      preventClose={busy}
       onOpenChange={(next) => {
         if (!next && busy) return;
         onOpenChange(next);
       }}
-      title={`智能合并题目（共 ${analysis.picked.length} 题）`}
-      description="自动识别父题号、校验原卷共享分值并剥离重复公共大题干，合并后同步更新整卷 LaTeX。"
-      widthClass="max-w-xl"
-      footer={
-        <DialogActionBar error={mergeFormError}>
-          <Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form="paper-smart-merge-form"
-            variant="brand"
-            disabled={!analysis.areContiguous}
-            loading={busy}
-          >
-            确认合并
-          </Button>
-        </DialogActionBar>
-      }
     >
-      <form
-        id="paper-smart-merge-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (mergeLock.lockedRef.current || !analysis.areContiguous) return;
-          const trimmedNo = mergeNo.trim();
-          const scoreVal = Number(mergeMaxScoreText);
-          let hasErr = false;
-          if (!trimmedNo) {
-            setMergeNoError('请填写合并后题号');
-            hasErr = true;
-          } else {
-            setMergeNoError(undefined);
-          }
-          if (mergeMaxScoreText.trim() === '' || !Number.isFinite(scoreVal) || scoreVal < 0 || scoreVal > 1000) {
-            setMergeScoreError('满分须在 0–1000 分之间');
-            hasErr = true;
-          } else {
-            setMergeScoreError(undefined);
-          }
-          setMergeFormError(undefined);
-          if (hasErr) return;
-          mergeLock.trigger(() =>
-            mergeMutation.mutate({
-              no: trimmedNo,
-              maxScore: Math.round(scoreVal * 100) / 100,
-              dedupSharedStem,
-            }),
-          );
-        }}
-        className="space-y-3.5"
-      >
-        {/* 即将合并的 2..N 道题清单 */}
-        <div
-          data-slot="merge-question-manifest"
-          className="flex flex-wrap items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs"
-        >
-          {analysis.picked.map((q, idx) => (
-            <span key={q.id} className="inline-flex items-center gap-1.5">
-              {idx > 0 && <span className="font-mono-data text-[var(--ink-muted)]">+</span>}
-              <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data font-medium text-[var(--ink-primary)]">
-                <span>{q.no}</span>
-                <span className="text-[10px] text-[var(--ink-muted)]">{formatScore(q.maxScore)}分</span>
-              </span>
-            </span>
-          ))}
-          <span className="mx-0.5 font-mono-data font-semibold text-[var(--brand)]">→</span>
-          <span className="inline-flex items-center rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 py-0.5 font-mono-data font-semibold text-[var(--brand-ink)]">
-            第 {mergeNo.trim() || '?'} 题
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field id="paper-merge-no" label="合并后题号" required error={mergeNoError}>
-            <Input
-              value={mergeNo}
-              onChange={(e) => {
-                setMergeNo(e.target.value);
-                if (mergeNoError) setMergeNoError(undefined);
-              }}
-              className="sm:h-9 max-sm:min-h-[40px] font-mono-data max-sm:text-[16px]"
-            />
-          </Field>
-          <Field
-            id="paper-merge-max-score"
-            label="合并后满分（分）"
-            required
-            error={mergeScoreError}
-          >
-            <Input
-              type="number"
-              min="0"
-              max="1000"
-              step="0.5"
-              value={mergeMaxScoreText}
-              onChange={(e) => {
-                setMergeMaxScoreText(e.target.value);
-                if (mergeScoreError) setMergeScoreError(undefined);
-              }}
-              className="sm:h-9 max-sm:min-h-[40px] font-mono-data max-sm:text-[16px]"
-            />
-          </Field>
-        </div>
-
-        {/* 同分小问智能分值二选一卡片（6 分共享 vs 18 分累加） */}
-        {analysis.uniformScore !== null && (
-          <div className="space-y-1.5" role="radiogroup" aria-label="快捷分值计算方案">
-            <p className="text-xs font-medium text-[var(--ink-secondary)]">快捷分值方案（点击切换，也可在上方直接输入任意分值）</p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={isSharedSelected}
-                onClick={() => {
-                  setMergeMaxScoreText(String(analysis.uniformScore));
-                  setMergeScoreError(undefined);
-                }}
-                className={cn(
-                  'flex flex-col items-start gap-1 rounded-[6px] border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                  isSharedSelected
-                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75 shadow-2xs'
-                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
-                )}
-              >
-                <div className="flex w-full items-center justify-between gap-1.5">
-                  <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
-                    按原卷大题共享总分：{formatScore(analysis.uniformScore)} 分
-                  </span>
-                  {analysis.suspectedRepeatedScore && <Badge tone="review">推荐</Badge>}
-                </div>
-                <span className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                  适用于原卷仅标大题总分、提取时重复赋给各小问
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="radio"
-                aria-checked={isSumSelected}
-                onClick={() => {
-                  setMergeMaxScoreText(String(analysis.sumScore));
-                  setMergeScoreError(undefined);
-                }}
-                className={cn(
-                  'flex flex-col items-start gap-1 rounded-[6px] border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                  isSumSelected
-                    ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75 shadow-2xs'
-                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
-                )}
-              >
-                <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
-                  按各小问累加：{formatScore(analysis.sumScore)} 分
-                </span>
-                <span className="font-mono-data text-[11px] leading-snug text-[var(--ink-muted)]">
-                  {analysis.picked.map((q) => formatScore(q.maxScore)).join(' + ')} ={' '}
-                  {formatScore(analysis.sumScore)} 分
-                </span>
-              </button>
-            </div>
-          </div>
+      <DialogContent
+        className={cn(
+          'max-w-xl',
+          "[&>button[aria-label='关闭']]:max-sm:min-h-[40px] [&>button[aria-label='关闭']]:max-sm:min-w-[40px]",
+          "[&>button[aria-label='关闭']]:focus-visible:ring-[var(--brand)] [&>button[aria-label='关闭']]:focus-visible:ring-offset-1 [&>button[aria-label='关闭']]:focus-visible:ring-offset-[var(--bg-surface)]",
         )}
-
-        {/* 公共大题干自动去重开关 + 实时预览 */}
-        <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
-              <Checkbox
-                checked={dedupSharedStem}
-                onCheckedChange={(v) => setDedupSharedStem(Boolean(v))}
-              />
-              <span>自动合并去重公共大题干</span>
-            </label>
-            {analysis.hasSharedStemDedup && dedupSharedStem && (
-              <Badge tone="correct">已剥离重复大题干</Badge>
-            )}
-          </div>
-          <div
-            data-slot="merge-stem-preview"
-            className="max-h-36 overflow-y-auto rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-line"
+        hideClose={busy}
+        onOpenAutoFocus={(e) => {
+          if (mergeNo.trim() && confirmButtonRef.current && !confirmButtonRef.current.disabled) {
+            e.preventDefault();
+            confirmButtonRef.current.focus();
+          }
+        }}
+        onEscapeKeyDown={(e) => {
+          if (busy) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{`智能合并题目（共 ${analysis.picked.length} 题）`}</DialogTitle>
+          <DialogDescription>
+            自动识别父题号、校验原卷共享分值并剥离重复公共大题干，合并后同步更新整卷 LaTeX。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
+          <form
+            id="paper-smart-merge-form"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (mergeLock.lockedRef.current || !analysis.areContiguous) return;
+              const trimmedNo = mergeNo.trim();
+              const scoreVal = Number(mergeMaxScoreText);
+              let hasErr = false;
+              if (!trimmedNo) {
+                setMergeNoError('请填写合并后题号');
+                hasErr = true;
+              } else {
+                setMergeNoError(undefined);
+              }
+              if (
+                mergeMaxScoreText.trim() === '' ||
+                !Number.isFinite(scoreVal) ||
+                scoreVal < 0 ||
+                scoreVal > 1000
+              ) {
+                setMergeScoreError('满分须在 0–1000 分之间');
+                hasErr = true;
+              } else {
+                setMergeScoreError(undefined);
+              }
+              setMergeFormError(undefined);
+              if (hasErr) return;
+              mergeLock.trigger(() =>
+                mergeMutation.mutate({
+                  no: trimmedNo,
+                  maxScore: Math.round(scoreVal * 100) / 100,
+                  dedupSharedStem,
+                }),
+              );
+            }}
+            className="space-y-3.5"
           >
-            <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">合并后题干预览</p>
-            <MathText text={previewStem} emptyFallback="（暂无题干）" />
-          </div>
+            {/* 即将合并的 2..N 道题清单（平铺底线分隔，无双层外框） */}
+            <div
+              data-slot="merge-question-manifest"
+              className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-default)] pb-2.5 text-xs"
+            >
+              {analysis.picked.map((q, idx) => (
+                <span key={q.id} className="inline-flex items-center gap-1.5">
+                  {idx > 0 && <span className="font-mono-data text-[var(--ink-muted)]">+</span>}
+                  <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono-data font-medium text-[var(--ink-primary)]">
+                    <span>{q.no}</span>
+                    <span className="text-[10px] text-[var(--ink-muted)]">{formatScore(q.maxScore)}分</span>
+                  </span>
+                </span>
+              ))}
+              <span className="mx-0.5 font-mono-data font-semibold text-[var(--brand)]">→</span>
+              <span className="inline-flex items-center rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 py-0.5 font-mono-data font-semibold text-[var(--brand-ink)]">
+                第 {mergeNo.trim() || '?'} 题
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field id="paper-merge-no" label="合并后题号" required error={mergeNoError}>
+                <Input
+                  value={mergeNo}
+                  onChange={(e) => {
+                    setMergeNo(e.target.value);
+                    if (mergeNoError) setMergeNoError(undefined);
+                  }}
+                  className={cn('sm:h-9 max-sm:min-h-[40px] font-mono-data max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                />
+              </Field>
+              <Field
+                id="paper-merge-max-score"
+                label="合并后满分（分）"
+                required
+                error={mergeScoreError}
+              >
+                <Input
+                  type="number"
+                  min="0"
+                  max="1000"
+                  step="0.01"
+                  value={mergeMaxScoreText}
+                  onChange={(e) => {
+                    setMergeMaxScoreText(e.target.value);
+                    if (mergeScoreError) setMergeScoreError(undefined);
+                  }}
+                  className={cn('sm:h-9 max-sm:min-h-[40px] font-mono-data max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                />
+              </Field>
+            </div>
+
+            {/* 同分小问智能分值二选一卡片（6 分共享 vs 18 分累加，支持方向键切换与单选圆点指示） */}
+            {analysis.uniformScore !== null && (
+              <div className="space-y-1.5" role="radiogroup" aria-label="快捷分值计算方案">
+                <p className="text-xs font-medium text-[var(--ink-secondary)]">
+                  快捷分值方案（点击或方向键切换，也可在上方直接输入任意分值）
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    ref={sharedRadioRef}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSharedSelected}
+                    tabIndex={isSharedSelected || !isSumSelected ? 0 : -1}
+                    onKeyDown={handleRadioKeyDown}
+                    onClick={() => {
+                      setMergeMaxScoreText(String(analysis.uniformScore));
+                      setMergeScoreError(undefined);
+                    }}
+                    className={cn(
+                      'flex flex-col items-start gap-1 rounded-[6px] border p-2.5 max-sm:min-h-[44px] text-left transition-colors cursor-pointer',
+                      SOLID_FOCUS_RING,
+                      isSharedSelected
+                        ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75 shadow-2xs'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
+                    )}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                            isSharedSelected
+                              ? 'border-[var(--brand)] bg-[var(--brand)]'
+                              : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
+                          )}
+                        >
+                          {isSharedSelected && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                        </span>
+                        <span>按原卷大题共享总分：{formatScore(analysis.uniformScore)} 分</span>
+                      </span>
+                      {analysis.suspectedRepeatedScore && <Badge tone="review">推荐</Badge>}
+                    </div>
+                    <span className="pl-5 text-[11px] leading-snug text-[var(--ink-muted)]">
+                      适用于原卷仅标大题总分、提取时重复赋给各小问
+                    </span>
+                  </button>
+
+                  <button
+                    ref={sumRadioRef}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSumSelected}
+                    tabIndex={isSumSelected ? 0 : -1}
+                    onKeyDown={handleRadioKeyDown}
+                    onClick={() => {
+                      setMergeMaxScoreText(String(analysis.sumScore));
+                      setMergeScoreError(undefined);
+                    }}
+                    className={cn(
+                      'flex flex-col items-start gap-1 rounded-[6px] border p-2.5 max-sm:min-h-[44px] text-left transition-colors cursor-pointer',
+                      SOLID_FOCUS_RING,
+                      isSumSelected
+                        ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75 shadow-2xs'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                          isSumSelected
+                            ? 'border-[var(--brand)] bg-[var(--brand)]'
+                            : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
+                        )}
+                      >
+                        {isSumSelected && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                      </span>
+                      <span>按各小问累加：{formatScore(analysis.sumScore)} 分</span>
+                    </span>
+                    <span className="pl-5 font-mono-data text-[11px] leading-snug text-[var(--ink-muted)]">
+                      {analysis.picked.map((q) => formatScore(q.maxScore)).join(' + ')} ={' '}
+                      {formatScore(analysis.sumScore)} 分
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 公共大题干自动去重开关 + 单层实时预览框（无框套框） */}
+            <div className="space-y-2 border-t border-[var(--border-default)] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex max-sm:min-h-[40px] items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
+                  <Checkbox
+                    checked={dedupSharedStem}
+                    onCheckedChange={(v) => setDedupSharedStem(Boolean(v))}
+                    className={cn('data-[state=unchecked]:border-[var(--ink-muted)]', SOLID_FOCUS_RING)}
+                  />
+                  <span>自动合并去重公共大题干</span>
+                </label>
+                {analysis.hasSharedStemDedup && dedupSharedStem && (
+                  <Badge tone="correct">已剥离重复大题干</Badge>
+                )}
+              </div>
+              <div
+                data-slot="merge-stem-preview"
+                className="max-h-40 overflow-y-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-line"
+              >
+                <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">合并后题干预览</p>
+                <MathText text={previewStem} emptyFallback="（暂无题干）" />
+              </div>
+            </div>
+          </form>
         </div>
-      </form>
-    </ModalDialog>
+        <DialogFooter>
+          <DialogActionBar error={mergeFormError}>
+            <Button
+              variant="secondary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+              disabled={busy}
+              onClick={() => onOpenChange(false)}
+            >
+              取消
+            </Button>
+            <Button
+              ref={confirmButtonRef}
+              type="submit"
+              form="paper-smart-merge-form"
+              variant="brand"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+              disabled={!analysis.areContiguous}
+              loading={busy}
+            >
+              确认合并
+            </Button>
+          </DialogActionBar>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -1507,13 +1750,19 @@ function PaperPhotoCaptureDialog({
       widthClass="max-w-3xl"
       footer={
         <DialogActionBar error={formError}>
-          <Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+          <Button
+            variant="secondary"
+            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
             取消
           </Button>
           <Button
             type="submit"
             form="paper-photo-capture-form"
             variant="primary"
+            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             disabled={!recognized || recognizeMutation.isPending}
             loading={saveMutation.isPending || saveLock.locked}
           >
@@ -1564,6 +1813,7 @@ function PaperPhotoCaptureDialog({
             <Button
               size="sm"
               variant="secondary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               disabled={busy}
               onClick={() => fileInputRef.current?.click()}
             >
@@ -1638,7 +1888,7 @@ function PaperPhotoCaptureDialog({
                 <Input
                   value={no}
                   onChange={(e) => setNo(e.target.value)}
-                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+                  className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 />
               </Field>
               <Field label="题型">
@@ -1646,7 +1896,7 @@ function PaperPhotoCaptureDialog({
                   aria-label="识别题型"
                   value={kind}
                   onChange={(e) => setKind(e.target.value as PaperQuestion['kind'])}
-                  className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
+                  className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 >
                   {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(([k, lbl]) => (
                     <option key={k} value={k}>
@@ -1659,7 +1909,7 @@ function PaperPhotoCaptureDialog({
                 <Input
                   value={maxScoreText}
                   onChange={(e) => setMaxScoreText(e.target.value)}
-                  className="sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]"
+                  className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 />
               </Field>
             </div>
@@ -1669,7 +1919,7 @@ function PaperPhotoCaptureDialog({
                 rows={3}
                 value={stemLatex}
                 onChange={(e) => setStemLatex(e.target.value)}
-                className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </Field>
             <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
@@ -1683,7 +1933,7 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={optionsText}
                   onChange={(e) => setOptionsText(e.target.value)}
-                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 />
               </Field>
             )}
@@ -1691,10 +1941,11 @@ function PaperPhotoCaptureDialog({
             {recognized.croppedFigure && (
               <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
+                  <label className="inline-flex max-sm:min-h-[40px] items-center gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer select-none">
                     <Checkbox
                       checked={keepCroppedFigure}
                       onCheckedChange={(v) => setKeepCroppedFigure(Boolean(v))}
+                      className={cn('data-[state=unchecked]:border-[var(--ink-muted)]', SOLID_FOCUS_RING)}
                     />
                     <span>保留自动裁剪原图配图</span>
                   </label>
@@ -1716,7 +1967,7 @@ function PaperPhotoCaptureDialog({
                         value={figureCaption}
                         onChange={(e) => setFigureCaption(e.target.value)}
                         placeholder="如：几何示意图"
-                        className="sm:h-8 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]"
+                        className={cn('sm:h-8 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                       />
                     </div>
                   </div>
@@ -1730,7 +1981,7 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={answerLatex}
                   onChange={(e) => setAnswerLatex(e.target.value)}
-                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 />
               </Field>
               <Field label="解题解析">
@@ -1738,7 +1989,7 @@ function PaperPhotoCaptureDialog({
                   rows={2}
                   value={analysisLatex}
                   onChange={(e) => setAnalysisLatex(e.target.value)}
-                  className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                 />
               </Field>
             </div>
@@ -1748,7 +1999,7 @@ function PaperPhotoCaptureDialog({
                 value={kpText}
                 onChange={(e) => setKpText(e.target.value)}
                 placeholder="二次函数, 配方法"
-                className="sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
+                className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </Field>
           </div>
@@ -1793,6 +2044,27 @@ export function PaperEditorPage() {
   const [mergeTargets, setMergeTargets] = useState<PaperQuestion[]>([]);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const lastAutoSortSigRef = useRef<string>('');
+  const prevPaperIdRef = useRef(paperId);
+  const activeEditorHandleRef = useRef<ActiveQuestionEditorHandle | null>(null);
+
+  // 切换路由 /papers/:paperA -> :paperB 时彻底重置当卷 UI 局部状态，防跨卷串状态
+  useEffect(() => {
+    setPage(1);
+    setCollapsedGroups({});
+    setMultiSelectMode(false);
+    setSelectedQids([]);
+    setSelectionAnchorQid(null);
+    setMergeDialogOpen(false);
+    setMergeTargets([]);
+    setEditingMeta(false);
+    lastAutoSortSigRef.current = '';
+    if (prevPaperIdRef.current !== paperId) {
+      prevPaperIdRef.current = paperId;
+      setSelectedQid(
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('q') : null,
+      );
+    }
+  }, [paperId]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const paperQuery = useQuery({
@@ -1846,15 +2118,23 @@ export function PaperEditorPage() {
     setSelectedQid(questions[0].id);
   }, [questions, selectedQid]);
 
-  // 剔除已被删除/合并掉的多选 ID，保持批量选择状态干净
+  // 剔除已被删除/合并掉的多选 ID 与悬空锚点，并在仅剩 <=1 题时自动退出多选模式
   useEffect(() => {
-    if (!selectedQids.length) return;
     const validSet = new Set(questions.map((q) => q.id));
-    setSelectedQids((prev) => {
-      const next = prev.filter((id) => validSet.has(id));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [questions, selectedQids.length]);
+    if (selectedQids.length) {
+      setSelectedQids((prev) => {
+        const next = prev.filter((id) => validSet.has(id));
+        return next.length === prev.length ? prev : next;
+      });
+    }
+    if (selectionAnchorQid && !validSet.has(selectionAnchorQid)) {
+      setSelectionAnchorQid(null);
+    }
+    if (multiSelectMode && questions.length <= 1) {
+      setMultiSelectMode(false);
+      setSelectedQids([]);
+    }
+  }, [questions, selectedQids.length, selectionAnchorQid, multiSelectMode]);
 
   const outline = useMemo(() => buildQuestionOutline(questions), [questions]);
   const selectedQidSet = useMemo(() => new Set(selectedQids), [selectedQids]);
@@ -1877,7 +2157,7 @@ export function PaperEditorPage() {
     const groups = outline.nodes.filter(
       (n): n is OutlineGroupNode<PaperQuestion> => n.kind === 'group',
     );
-    return groups.length > 0 && groups.every((g) => Boolean(collapsedGroups[g.normalizedParentNo]));
+    return groups.length > 0 && groups.every((g) => Boolean(collapsedGroups[g.key]));
   }, [outline.nodes, collapsedGroups]);
 
   // 静默自然题号顺序维护：当检测到历史题单存在自然序乱序时自动后台对齐，无需人工点击排序按钮
@@ -1956,6 +2236,7 @@ export function PaperEditorPage() {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       setSelectedQid(created.id);
+      setSelectionAnchorQid(created.id);
       push(`已新增第 ${created.no} 题`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -1999,11 +2280,19 @@ export function PaperEditorPage() {
           description={(paperQuery.error as Error)?.message ?? '试卷不存在'}
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button variant="primary" onClick={() => void paperQuery.refetch()}>
+              <Button
+                variant="primary"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                onClick={() => void paperQuery.refetch()}
+              >
                 <RotateCw className="h-3.5 w-3.5" />
                 重新加载
               </Button>
-              <Button variant="secondary" onClick={() => navigate('/papers')}>
+              <Button
+                variant="secondary"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                onClick={() => navigate('/papers')}
+              >
                 返回试卷与题库
               </Button>
             </div>
@@ -2024,6 +2313,22 @@ export function PaperEditorPage() {
 
   const openSmartMerge = (targets: PaperQuestion[]) => {
     if (targets.length < 2) return;
+    const handle = activeEditorHandleRef.current;
+    if (handle && targets.some((q) => q.id === handle.questionId) && handle.isDirty()) {
+      void handle
+        .saveBeforeMerge()
+        .then((savedQuestion) => {
+          const updatedTargets = targets.map((q) =>
+            q.id === savedQuestion.id ? savedQuestion : q,
+          );
+          setMergeTargets(updatedTargets);
+          setMergeDialogOpen(true);
+        })
+        .catch(() => {
+          // saveMutation 已弹出具体错误提示，阻止打开合并弹窗以免静默丢失未保存改动
+        });
+      return;
+    }
     setMergeTargets(targets);
     setMergeDialogOpen(true);
   };
@@ -2035,17 +2340,21 @@ export function PaperEditorPage() {
 
   const handleOutlineQuestionClick = (qid: string, shiftKey: boolean) => {
     if (shiftKey && questions.length > 1) {
-      const anchorId = selectionAnchorQid ?? activeQ?.id ?? qid;
-      const anchorIdx = questions.findIndex((q) => q.id === anchorId);
+      const validAnchorId =
+        selectionAnchorQid && questions.some((q) => q.id === selectionAnchorQid)
+          ? selectionAnchorQid
+          : (activeQ?.id ?? qid);
+      const anchorIdx = questions.findIndex((q) => q.id === validAnchorId);
       const targetIdx = questions.findIndex((q) => q.id === qid);
       if (anchorIdx >= 0 && targetIdx >= 0) {
         const start = Math.min(anchorIdx, targetIdx);
         const end = Math.max(anchorIdx, targetIdx);
         const rangeIds = questions.slice(start, end + 1).map((q) => q.id);
         setMultiSelectMode(true);
+        setMobileOutlineOpen(true);
         setSelectedQids(rangeIds);
         setSelectedQid(qid);
-        if (!selectionAnchorQid) setSelectionAnchorQid(anchorId);
+        setSelectionAnchorQid(validAnchorId);
         return;
       }
     }
@@ -2117,7 +2426,10 @@ export function PaperEditorPage() {
           <Link
             to="/papers"
             aria-label="返回试卷与题库"
-            className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
+            className={cn(
+              'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
+              SOLID_FOCUS_RING,
+            )}
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
@@ -2127,19 +2439,30 @@ export function PaperEditorPage() {
                 aria-label="试卷名称"
                 value={metaTitle}
                 onChange={(e) => setMetaTitle(e.target.value)}
-                className="sm:h-7 max-sm:min-h-[40px] w-56 max-sm:w-full sm:text-xs max-sm:text-[16px]"
+                className={cn('sm:h-7 max-sm:min-h-[40px] w-56 max-sm:w-full sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
               <Input
                 aria-label="学科"
                 value={metaSubject}
                 onChange={(e) => setMetaSubject(e.target.value)}
                 placeholder="学科"
-                className="sm:h-7 max-sm:min-h-[40px] w-24 max-sm:flex-1 sm:text-xs max-sm:text-[16px]"
+                className={cn('sm:h-7 max-sm:min-h-[40px] w-24 max-sm:flex-1 sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
-              <Button size="sm" variant="primary" loading={updateMetaMutation.isPending} onClick={() => updateMetaMutation.mutate()}>
+              <Button
+                size="sm"
+                variant="primary"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                loading={updateMetaMutation.isPending}
+                onClick={() => updateMetaMutation.mutate()}
+              >
                 保存
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setEditingMeta(false)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                onClick={() => setEditingMeta(false)}
+              >
                 取消
               </Button>
             </div>
@@ -2155,7 +2478,10 @@ export function PaperEditorPage() {
                       setEditingMeta(true);
                     }}
                     title="点击编辑名称与学科"
-                    className="max-w-full truncate rounded-[3px] text-left hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                    className={cn(
+                      'inline-flex max-sm:min-h-[40px] items-center max-w-full truncate rounded-[3px] text-left hover:text-[var(--brand)] cursor-pointer',
+                      SOLID_FOCUS_RING,
+                    )}
                   >
                     {paper.title}
                   </button>
@@ -2175,7 +2501,7 @@ export function PaperEditorPage() {
                       variant="ghost"
                       disabled={paperQuery.isFetching}
                       onClick={() => void paperQuery.refetch()}
-                      className="h-6 px-2 text-[11px]"
+                      className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}
                     >
                       <RotateCw className="h-3 w-3" />
                       刷新状态
@@ -2210,13 +2536,13 @@ export function PaperEditorPage() {
                   if (val === currentPaperTemplateId) return;
                   updateTemplateMutation.mutate(val);
                 }}
-                className="w-44 max-sm:min-h-[40px] max-sm:text-[16px]"
+                className={cn('w-44 max-sm:min-h-[40px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
               {extractTemplatesQuery.isError && (
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="text-[11px] text-[var(--verdict-wrong)]"
+                  className={cn('max-sm:min-h-[40px] text-[11px] text-[var(--verdict-wrong)]', SOLID_FOCUS_RING)}
                   onClick={() => void extractTemplatesQuery.refetch()}
                 >
                   重试
@@ -2229,7 +2555,7 @@ export function PaperEditorPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                className="max-sm:min-h-[40px]"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => setPhotoCaptureOpen(true)}
               >
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -2240,19 +2566,28 @@ export function PaperEditorPage() {
                   size="sm"
                   variant="ghost"
                   onClick={() => setShowSourceViewer((v) => !v)}
-                  className="hidden lg:inline-flex"
+                  className={cn('hidden lg:inline-flex', SOLID_FOCUS_RING)}
                 >
                   <PanelLeft className="h-3.5 w-3.5" />
                   {showSourceViewer ? '收起原卷' : '展开原卷'}
                 </Button>
               )}
-              <Button size="sm" variant="secondary" onClick={() => setShowFullLatex(true)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                onClick={() => setShowFullLatex(true)}
+              >
                 <Code2 className="h-3.5 w-3.5" />
                 整卷 LaTeX
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="secondary">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                  >
                     <Download className="h-3.5 w-3.5" />
                     导出 / 更多
                     <ChevronDown className="h-3 w-3 opacity-70" />
@@ -2305,6 +2640,7 @@ export function PaperEditorPage() {
               <Button
                 size="sm"
                 variant="brand"
+                className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => navigate(`/batches?paperId=${paper.id}`)}
               >
                 <ClipboardCheck className="h-3.5 w-3.5" />
@@ -2318,6 +2654,7 @@ export function PaperEditorPage() {
               variant="ghost"
               title="按当前提取模板重新提取整卷"
               aria-label="重新提取整卷"
+              className={cn('max-sm:min-h-[40px] max-sm:min-w-[40px]', SOLID_FOCUS_RING)}
               disabled={updateTemplateMutation.isPending}
               loading={retryMutation.isPending}
               onClick={() => retryMutation.mutate()}
@@ -2352,6 +2689,7 @@ export function PaperEditorPage() {
           <Button
             size="sm"
             variant="brand"
+            className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             loading={promoteDraftToLibraryMutation.isPending}
             onClick={() => promoteDraftToLibraryMutation.mutate()}
           >
@@ -2372,11 +2710,16 @@ export function PaperEditorPage() {
               submissionLabel={paper.title}
               actions={
                 <>
-                  <Button variant="secondary" onClick={() => navigate('/papers')}>
+                  <Button
+                    variant="secondary"
+                    className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                    onClick={() => navigate('/papers')}
+                  >
                     返回试卷库
                   </Button>
                   <Button
                     variant="primary"
+                    className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                     disabled={updateTemplateMutation.isPending}
                     loading={retryMutation.isPending}
                     onClick={() => retryMutation.mutate()}
@@ -2406,6 +2749,7 @@ export function PaperEditorPage() {
                 size="xs"
                 value={extractNarrowPane}
                 onValueChange={setExtractNarrowPane}
+                className="max-sm:[&_button]:min-h-[40px] max-sm:[&_button]:px-3 [&_button]:focus-visible:ring-[var(--brand)] [&_button]:focus-visible:ring-offset-1 [&_button]:focus-visible:ring-offset-[var(--bg-surface)]"
                 options={[
                   { value: 'progress', label: '提取进度' },
                   { value: 'viewer', label: `原卷预览（${paper.pageCount} 页）` },
@@ -2478,6 +2822,7 @@ export function PaperEditorPage() {
                 size="xs"
                 value={narrowPane}
                 onValueChange={setNarrowPane}
+                className="max-sm:[&_button]:min-h-[40px] max-sm:[&_button]:px-3 [&_button]:focus-visible:ring-[var(--brand)] [&_button]:focus-visible:ring-offset-1 [&_button]:focus-visible:ring-offset-[var(--bg-surface)]"
                 options={[
                   { value: 'editor', label: '题目编辑' },
                   { value: 'viewer', label: `原卷对照（${Math.max(1, paper.pageCount)} 页）` },
@@ -2539,7 +2884,7 @@ export function PaperEditorPage() {
               <aside
                 data-slot="paper-question-outline"
                 aria-label="试卷题目树状大纲"
-                className="flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-sidebar)]/60 sm:w-52 sm:border-b-0 sm:border-r lg:w-60 overflow-hidden"
+                className="flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-sidebar)]/60 sm:w-[216px] sm:border-b-0 sm:border-r lg:w-[248px] overflow-hidden"
               >
                 {/* 顶部常驻：整卷总分与题量看板 */}
                 <div
@@ -2553,7 +2898,7 @@ export function PaperEditorPage() {
                     >
                       全卷总分 {formatScore(outline.totalScore)} 分
                     </span>
-                    <div className="flex shrink-0 items-center gap-0.5">
+                    <div className="flex shrink-0 items-center gap-1">
                       {questions.length > 1 && (
                         <button
                           type="button"
@@ -2564,12 +2909,14 @@ export function PaperEditorPage() {
                               clearMultiSelect();
                             } else {
                               setMultiSelectMode(true);
+                              setMobileOutlineOpen(true);
                               setSelectedQids(activeQ ? [activeQ.id] : []);
                               setSelectionAnchorQid(activeQ?.id ?? null);
                             }
                           }}
                           className={cn(
-                            'inline-flex h-6 items-center rounded-[4px] border px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+                            'inline-flex sm:h-6 max-sm:min-h-[40px] items-center rounded-[4px] border px-1.5 max-sm:px-3 text-[11px] max-sm:text-xs font-medium transition-colors cursor-pointer',
+                            SOLID_FOCUS_RING,
                             multiSelectMode
                               ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
                               : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -2579,19 +2926,14 @@ export function PaperEditorPage() {
                         </button>
                       )}
                       <IconButton
-                        aria-label="拍照录题"
-                        tooltip="拍照识别单题录入"
-                        onClick={() => setPhotoCaptureOpen(true)}
-                        className="h-6 w-6 text-[var(--brand)]"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                      </IconButton>
-                      <IconButton
                         aria-label="手动加题"
                         tooltip="新增一道题目"
                         disabled={addQuestionMutation.isPending || addQuestionLock.locked}
                         onClick={() => addQuestionLock.trigger(() => addQuestionMutation.mutate())}
-                        className="h-6 w-6 text-[var(--verdict-info)]"
+                        className={cn(
+                          'sm:h-6 sm:w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-info)]',
+                          SOLID_FOCUS_RING,
+                        )}
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </IconButton>
@@ -2606,18 +2948,23 @@ export function PaperEditorPage() {
                       {outline.compositeGroupCount > 0 && (
                         <button
                           type="button"
+                          aria-expanded={!allCompositeCollapsed}
+                          aria-controls="paper-outline-tree-list"
                           onClick={() => {
                             if (allCompositeCollapsed) {
                               setCollapsedGroups({});
                             } else {
                               const next: Record<string, boolean> = {};
                               for (const node of outline.nodes) {
-                                if (node.kind === 'group') next[node.normalizedParentNo] = true;
+                                if (node.kind === 'group') next[node.key] = true;
                               }
                               setCollapsedGroups(next);
                             }
                           }}
-                          className="text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
+                          className={cn(
+                            'inline-flex max-sm:min-h-[40px] max-sm:px-1.5 items-center rounded-[3px] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer',
+                            SOLID_FOCUS_RING,
+                          )}
                         >
                           {allCompositeCollapsed ? '展开小问' : '折叠小问'}
                         </button>
@@ -2625,8 +2972,13 @@ export function PaperEditorPage() {
                       {questions.length > 0 && (
                         <button
                           type="button"
+                          aria-expanded={mobileOutlineOpen}
+                          aria-controls="paper-outline-tree-list"
                           onClick={() => setMobileOutlineOpen((v) => !v)}
-                          className="sm:hidden text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
+                          className={cn(
+                            'sm:hidden inline-flex min-h-[40px] px-1.5 items-center rounded-[3px] text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer',
+                            SOLID_FOCUS_RING,
+                          )}
                         >
                           {mobileOutlineOpen ? '收起题单' : '展开题单'}
                         </button>
@@ -2637,10 +2989,10 @@ export function PaperEditorPage() {
                   {outline.suspectedGroupCount > 0 && (
                     <div
                       data-slot="outline-repeated-score-hint"
-                      className="flex items-center justify-between gap-1.5 rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2 py-1 text-[11px] leading-tight text-[var(--verdict-review)]"
+                      className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2 py-1 text-[11px] leading-tight text-[var(--verdict-review)]"
                     >
                       <span
-                        className="min-w-0 leading-snug"
+                        className="whitespace-nowrap leading-snug"
                         title={`检出 ${outline.suspectedGroupCount} 组小问疑似重复计入大题分，按共享分校准后约 ${formatScore(outline.calibratedTotalScore)} 分`}
                       >
                         疑似重复分 {outline.suspectedGroupCount} 组（校准 {formatScore(outline.calibratedTotalScore)} 分）
@@ -2651,7 +3003,10 @@ export function PaperEditorPage() {
                           onClick={() =>
                             openSmartMerge(firstSuspectedGroup.children.map((c) => c.question))
                           }
-                          className="shrink-0 rounded-[3px] border border-[var(--verdict-review-border)] bg-white/85 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--verdict-review)] hover:bg-white cursor-pointer"
+                          className={cn(
+                            'inline-flex max-sm:min-h-[40px] max-sm:px-2.5 items-center justify-center shrink-0 rounded-[3px] border border-[var(--verdict-review-border)] bg-white/85 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--verdict-review)] hover:bg-white cursor-pointer',
+                            SOLID_FOCUS_RING,
+                          )}
                         >
                           合第{firstSuspectedGroup.parentNo}题
                         </button>
@@ -2662,8 +3017,9 @@ export function PaperEditorPage() {
 
                 {/* Gradescope 式「父组 → 子问」缩进大纲树 */}
                 <div
+                  id="paper-outline-tree-list"
                   className={cn(
-                    'flex-1 overflow-y-auto p-1.5 space-y-0.5 max-sm:max-h-36',
+                    'flex-1 overflow-y-auto p-1.5 space-y-0.5 max-sm:max-h-[232px]',
                     !mobileOutlineOpen && 'max-sm:hidden',
                   )}
                 >
@@ -2679,9 +3035,11 @@ export function PaperEditorPage() {
                           key={q.id}
                           type="button"
                           aria-current={active ? 'true' : undefined}
+                          aria-pressed={multiSelectMode ? checked : undefined}
                           onClick={(e) => handleOutlineQuestionClick(q.id, e.shiftKey)}
                           className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-[5px] border px-2 py-1.5 max-sm:min-h-[36px] text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+                            'flex w-full items-center justify-between gap-2 rounded-[5px] border px-2 py-1.5 max-sm:min-h-[40px] text-xs transition-colors cursor-pointer',
+                            SOLID_FOCUS_RING,
                             multiSelectMode && checked
                               ? 'border-[var(--brand)] bg-[var(--brand-tint)] font-semibold text-[var(--brand-ink)]'
                               : active
@@ -2697,7 +3055,7 @@ export function PaperEditorPage() {
                                   'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border',
                                   checked
                                     ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
-                                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)]',
+                                    : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
                                 )}
                               >
                                 {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
@@ -2712,16 +3070,23 @@ export function PaperEditorPage() {
                       );
                     }
 
-                    const collapsed = Boolean(collapsedGroups[node.normalizedParentNo]);
+                    const collapsed = Boolean(collapsedGroups[node.key]);
                     const groupChildIds = node.children.map((c) => c.question.id);
-                    const allGroupSelected = groupChildIds.every((id) => selectedQidSet.has(id));
+                    const selectedGroupCount = groupChildIds.reduce(
+                      (cnt, id) => cnt + (selectedQidSet.has(id) ? 1 : 0),
+                      0,
+                    );
+                    const allGroupSelected =
+                      groupChildIds.length > 0 && selectedGroupCount === groupChildIds.length;
+                    const someGroupSelected = selectedGroupCount > 0 && !allGroupSelected;
                     const hasActiveChild = groupChildIds.includes(activeQ?.id ?? '');
+                    const groupChildrenDomId = `outline-group-children-${node.key}`;
 
                     return (
                       <div key={node.key} data-slot="outline-parent-group" data-parent-no={node.parentNo}>
                         <div
                           className={cn(
-                            'flex items-center justify-between gap-1 rounded-[5px] px-1.5 py-1 text-xs transition-colors',
+                            'flex items-center justify-between gap-1 rounded-[5px] px-1.5 py-1 max-sm:min-h-[40px] text-xs transition-colors',
                             collapsed && hasActiveChild
                               ? 'bg-[var(--brand-tint)]/75 text-[var(--brand-ink)]'
                               : 'text-[var(--ink-primary)] hover:bg-black/[0.035]',
@@ -2729,23 +3094,40 @@ export function PaperEditorPage() {
                         >
                           <div className="flex min-w-0 flex-1 items-center gap-1">
                             {multiSelectMode && (
-                              <Checkbox
-                                aria-label={`全选第 ${node.parentNo} 题所有小问`}
-                                checked={allGroupSelected}
-                                onCheckedChange={() => toggleGroupSelection(groupChildIds)}
-                                className="h-3.5 w-3.5"
-                              />
+                              <span className="inline-flex shrink-0 items-center justify-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:-ml-1.5">
+                                <Checkbox
+                                  aria-label={`全选第 ${node.parentNo} 题所有小问`}
+                                  checked={
+                                    allGroupSelected
+                                      ? true
+                                      : someGroupSelected
+                                        ? 'indeterminate'
+                                        : false
+                                  }
+                                  onCheckedChange={() => toggleGroupSelection(groupChildIds)}
+                                  className={cn(
+                                    'relative h-3.5 w-3.5 max-sm:after:absolute max-sm:after:-inset-[13px] max-sm:after:content-[""]',
+                                    'data-[state=unchecked]:border-[var(--ink-muted)]',
+                                    'data-[state=indeterminate]:border-[var(--brand)] data-[state=indeterminate]:bg-[var(--brand)] [&[data-state=indeterminate]_svg]:hidden data-[state=indeterminate]:before:block data-[state=indeterminate]:before:h-[2px] data-[state=indeterminate]:before:w-2 data-[state=indeterminate]:before:rounded-full data-[state=indeterminate]:before:bg-white',
+                                    SOLID_FOCUS_RING,
+                                  )}
+                                />
+                              </span>
                             )}
                             <button
                               type="button"
                               aria-expanded={!collapsed}
+                              aria-controls={groupChildrenDomId}
                               onClick={() =>
                                 setCollapsedGroups((prev) => ({
                                   ...prev,
-                                  [node.normalizedParentNo]: !prev[node.normalizedParentNo],
+                                  [node.key]: !prev[node.key],
                                 }))
                               }
-                              className="flex min-w-0 flex-1 items-center gap-1 rounded-[3px] py-0.5 text-left font-mono-data text-xs font-semibold text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                              className={cn(
+                                'flex min-w-0 flex-1 max-sm:min-h-[40px] items-center gap-1 rounded-[3px] py-0.5 text-left font-mono-data text-xs font-semibold text-[var(--ink-primary)] cursor-pointer',
+                                SOLID_FOCUS_RING,
+                              )}
                             >
                               {collapsed ? (
                                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -2760,7 +3142,7 @@ export function PaperEditorPage() {
                             {node.suspectedRepeatedScore ? (
                               <span
                                 title={`各小问均为 ${formatScore(node.uniformScore!)} 分，疑似重复计入原卷大题总分`}
-                                className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1 py-0.2 font-mono-data text-[10px] font-semibold tabular-nums text-[var(--verdict-review)]"
+                                className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1 py-0.5 leading-none font-mono-data text-[10px] font-semibold tabular-nums text-[var(--verdict-review)]"
                               >
                                 {formatScore(node.subtotalScore)}分?
                               </span>
@@ -2777,7 +3159,10 @@ export function PaperEditorPage() {
                                 e.stopPropagation();
                                 openSmartMerge(node.children.map((c) => c.question));
                               }}
-                              className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-tight text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand)] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                              className={cn(
+                                'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2.5 items-center justify-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10px] max-sm:text-[11px] font-semibold leading-tight text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand)] hover:text-white cursor-pointer',
+                                SOLID_FOCUS_RING,
+                              )}
                             >
                               合题
                             </button>
@@ -2785,7 +3170,12 @@ export function PaperEditorPage() {
                         </div>
 
                         {!collapsed && (
-                          <div className="border-l border-[var(--border-strong)] ml-2.5 pl-2 space-y-0.5 py-0.5">
+                          <div
+                            id={groupChildrenDomId}
+                            role="group"
+                            aria-label={`第 ${node.parentNo} 题小问`}
+                            className="border-l border-[var(--ink-muted)]/45 ml-2.5 pl-2 space-y-0.5 py-0.5"
+                          >
                             {node.children.map((child) => {
                               const q = child.question;
                               const active = q.id === activeQ?.id;
@@ -2797,10 +3187,12 @@ export function PaperEditorPage() {
                                   key={q.id}
                                   type="button"
                                   aria-current={active ? 'true' : undefined}
+                                  aria-pressed={multiSelectMode ? checked : undefined}
                                   title={`第 ${q.no} 题（${formatScore(q.maxScore)} 分）`}
                                   onClick={(e) => handleOutlineQuestionClick(q.id, e.shiftKey)}
                                   className={cn(
-                                    'flex w-full items-center justify-between gap-2 rounded-[4px] border px-2 py-1 max-sm:min-h-[36px] text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+                                    'flex w-full items-center justify-between gap-2 rounded-[4px] border px-2 py-1 max-sm:min-h-[40px] text-xs transition-colors cursor-pointer',
+                                    SOLID_FOCUS_RING,
                                     multiSelectMode && checked
                                       ? 'border-[var(--brand)] bg-[var(--brand-tint)] font-semibold text-[var(--brand-ink)]'
                                       : active
@@ -2816,7 +3208,7 @@ export function PaperEditorPage() {
                                           'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border',
                                           checked
                                             ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
-                                            : 'border-[var(--border-strong)] bg-[var(--bg-surface)]',
+                                            : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
                                         )}
                                       >
                                         {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
@@ -2852,7 +3244,10 @@ export function PaperEditorPage() {
                           <button
                             type="button"
                             onClick={clearMultiSelect}
-                            className="shrink-0 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            className={cn(
+                              'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 items-center justify-center rounded-[3px] shrink-0 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer',
+                              SOLID_FOCUS_RING,
+                            )}
                           >
                             取消
                           </button>
@@ -2860,7 +3255,7 @@ export function PaperEditorPage() {
                         <Button
                           size="sm"
                           variant="brand"
-                          className="w-full max-sm:min-h-[38px] text-xs"
+                          className={cn('w-full max-sm:min-h-[40px] text-xs', SOLID_FOCUS_RING)}
                           onClick={() => openSmartMerge(pickedForBatch)}
                         >
                           <Merge className="h-3.5 w-3.5" />
@@ -2879,14 +3274,20 @@ export function PaperEditorPage() {
                           <button
                             type="button"
                             onClick={() => setSelectedQids(activeQ ? [activeQ.id] : [])}
-                            className="font-semibold underline underline-offset-2 cursor-pointer"
+                            className={cn(
+                              'inline-flex max-sm:min-h-[40px] max-sm:px-2 items-center rounded-[3px] font-semibold underline underline-offset-2 cursor-pointer',
+                              SOLID_FOCUS_RING,
+                            )}
                           >
                             重新连选
                           </button>
                           <button
                             type="button"
                             onClick={clearMultiSelect}
-                            className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            className={cn(
+                              'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer',
+                              SOLID_FOCUS_RING,
+                            )}
                           >
                             退出
                           </button>
@@ -2898,11 +3299,16 @@ export function PaperEditorPage() {
                       data-slot="outline-batch-merge-bar"
                       className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)]"
                     >
-                      <span className="truncate">勾选或 Shift+点击连选相邻题</span>
+                      <span className="truncate">
+                        勾选<span className="max-sm:hidden">或 Shift+点击连选</span>相邻题
+                      </span>
                       <button
                         type="button"
                         onClick={clearMultiSelect}
-                        className="shrink-0 font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                        className={cn(
+                          'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 items-center justify-center rounded-[3px] shrink-0 font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer',
+                          SOLID_FOCUS_RING,
+                        )}
                       >
                         退出
                       </button>
@@ -2916,9 +3322,14 @@ export function PaperEditorPage() {
                   paperId={paper.id}
                   question={activeQ}
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
-                  onDeleted={() => setSelectedQid(null)}
+                  editorHandleRef={activeEditorHandleRef}
+                  onDeleted={() => {
+                    setSelectedQid(null);
+                    setSelectionAnchorQid(null);
+                  }}
                   onSelectQuestion={(qid, rebuild) => {
                     setSelectedQid(qid);
+                    setSelectionAnchorQid(qid);
                     if (rebuild) setEditorRevision((v) => v + 1);
                   }}
                   onRequestMerge={openSmartMerge}
@@ -2930,12 +3341,17 @@ export function PaperEditorPage() {
                     title="试卷中暂无题目"
                     action={
                       <div className="flex flex-wrap items-center justify-center gap-2">
-                        <Button variant="secondary" onClick={() => setPhotoCaptureOpen(true)}>
+                        <Button
+                          variant="secondary"
+                          className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+                          onClick={() => setPhotoCaptureOpen(true)}
+                        >
                           <Camera className="h-4 w-4 text-[var(--brand)]" />
                           拍照录题
                         </Button>
                         <Button
                           variant="primary"
+                          className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                           loading={addQuestionMutation.isPending || addQuestionLock.locked}
                           disabled={addQuestionMutation.isPending || addQuestionLock.locked}
                           onClick={() => addQuestionLock.trigger(() => addQuestionMutation.mutate())}
@@ -2962,6 +3378,7 @@ export function PaperEditorPage() {
           void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
           void queryClient.invalidateQueries({ queryKey: ['papers'] });
           setSelectedQid(created.id);
+          setSelectionAnchorQid(created.id);
         }}
       />
 
@@ -2985,13 +3402,19 @@ export function PaperEditorPage() {
         widthClass="max-w-3xl"
         footer={
           <>
-            <Button size="sm" variant="secondary" onClick={() => void copyFullLatex()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
+              onClick={() => void copyFullLatex()}
+            >
               {copiedTex ? <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedTex ? '已复制' : '复制全文'}
             </Button>
             <Button
               size="sm"
               variant="primary"
+              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               onClick={() =>
                 void api.downloadPaperExport(paper.id, 'tex', paper.title).catch((e) => push((e as Error).message, 'error'))
               }

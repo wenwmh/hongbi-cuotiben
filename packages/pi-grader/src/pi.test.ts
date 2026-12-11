@@ -55,6 +55,8 @@ import {
   inferMergedQuestionNo,
   mergeQuestionStemsSmart,
   mergeSubquestionBlocksSmart,
+  comparePaperQuestionNos,
+  sortQuestionsNaturally,
 } from './index.js';
 import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
@@ -5037,4 +5039,96 @@ it('Item #62 PR-2: enforces subquestion score allocation & bans internal field l
     ['10. 填空第十题', '2. 选择第二题', '1. 选择第一题'].join('\n'),
   );
   expect(localDocxSorted.map((q) => q.no)).toEqual(['1', '2', '10']);
+
+  // 5. 对抗审查回归（P0-1 / P0-2 / P0-3 / P1-1 / P1-2 / P1-9）：
+  // (a) 行间公式 $$f(a) = a^2 - 2a + 1$$ 与 \begin{cases} 分段函数绝不被误判闭合切碎
+  const displayMathStem =
+    '已知含参二次函数 $$f(a) = a^2 - 2a + 1$$ 及分段函数 $$g(x) = \\begin{cases} x^2 - 1, & x \\ge 1; \\\\ 2x + (a - 1), & x < 1 \\end{cases}$$。';
+  const mergedDisplayMath = mergeQuestionStemsSmart([
+    { no: '19(1)', stemLatex: `${displayMathStem}\n（1）求 $f(3)$ 与 $g(0)$ 的值；` },
+    { no: '19(2)', stemLatex: `${displayMathStem}\n（2）求 $g(x)$ 在 $[-1, 2]$ 上的值域。` },
+  ]);
+  expect(mergedDisplayMath).toBe(
+    [
+      displayMathStem,
+      '（1）求 $f(3)$ 与 $g(0)$ 的值；',
+      '（2）求 $g(x)$ 在 $[-1, 2]$ 上的值域。',
+    ].join('\n'),
+  );
+
+  // (b) 含 "如图①所示" / "如图（1）" / "铜(I)" 的公共大题干绝不从词中劈断或提前终止去重
+  const figureRefStem =
+    '如图①所示，在如图（1）的电解池装置中盛有含铜(I)离子的电解液，电极间距为 $d$。';
+  const mergedFigureRef = mergeQuestionStemsSmart([
+    { no: '21(1)', stemLatex: `${figureRefStem}（1）写出阳极电极反应式；` },
+    { no: '21(2)', stemLatex: `${figureRefStem}（2）计算转移 $0.2\\text{ mol}$ 电子时的质量变化。` },
+  ]);
+  expect(mergedFigureRef).toBe(
+    [
+      figureRefStem,
+      '（1）写出阳极电极反应式；',
+      '（2）计算转移 $0.2\\text{ mol}$ 电子时的质量变化。',
+    ].join('\n'),
+  );
+
+  // (c) 20(3) 同时复制了 (1)+(2) 而 20(2) 未复制 (1) 时，(1) 与 (2) 均完整剥离不重复
+  const mergedSkipCopy = mergeQuestionStemsSmart([
+    { no: '20(1)', stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；` },
+    { no: '20(2)', stemLatex: `${sharedIntro}\n（2）求菱形 $ABCD$ 的面积；` },
+    {
+      no: '20(3)',
+      stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；\n（2）求菱形 $ABCD$ 的面积；\n（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。`,
+    },
+  ]);
+  expect(mergedSkipCopy.match(/求对角线 \$BD\$ 的长/g)).toHaveLength(1);
+  expect(mergedSkipCopy.match(/求菱形 \$ABCD\$ 的面积/g)).toHaveLength(1);
+  expect(mergedSkipCopy).toContain('（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。');
+
+  // (d) 带圈数字与复合中文数字自然排序：1①, 1② 紧邻排在 2 之前绝不粘连成 11/12，十一..二十按数值升序
+  const circledSorted = sortQuestionsNaturally(
+    ['2', '10', '11', '1①', '12', '1②'].map((no) => ({ no })),
+  );
+  expect(circledSorted.map((q) => q.no)).toEqual(['1①', '1②', '2', '10', '11', '12']);
+
+  const extractedCircled = await extractPaper({
+    pages: pages(1),
+    ask: async () => ({
+      questions: ['2', '10', '11', '1①', '12', '1②'].map((no) => ({
+        no,
+        kind: 'written',
+        maxScore: 4,
+        stemLatex: `题${no}`,
+        rubric: [],
+      })),
+    }),
+  });
+  expect(extractedCircled.map((q) => q.no)).toEqual(['1①', '1②', '2', '10', '11', '12']);
+
+  const chineseSorted = sortQuestionsNaturally(
+    ['一', '十', '二十', '十二', '十一'].map((no) => ({ no })),
+  );
+  expect(chineseSorted.map((q) => q.no)).toEqual(['一', '十', '十一', '十二', '二十']);
+  expect(comparePaperQuestionNos('18Ⅺ', '18Ⅻ')).toBeLessThan(0);
+
+  // (e) 中文大题节号 "一、1".."一、8" 属于独立单题，绝不被解析成父题 "一" 的子小问
+  for (let n = 1; n <= 8; n++) {
+    expect(parseHierarchicalQuestionNo(`一、${n}`)).toMatchObject({
+      parentNo: `一、${n}`,
+      subLabel: null,
+      subIndex: null,
+    });
+  }
+  expect(parseHierarchicalQuestionNo('一(1)')).toMatchObject({
+    parentNo: '一',
+    subLabel: '(1)',
+    subIndex: 1,
+  });
+
+  // (f) mergeSubquestionBlocksSmart：答案写 "2、3、4" 时仍正常冠以（1），绝不误判为已带第 2 问标号
+  expect(
+    mergeSubquestionBlocksSmart([
+      { no: '18(1)', text: '2、3、4' },
+      { no: '18(2)', text: '9' },
+    ]),
+  ).toBe('（1）2、3、4\n（2）9');
 });
