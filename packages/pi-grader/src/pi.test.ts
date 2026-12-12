@@ -61,6 +61,8 @@ import {
   stripFigureOptionNarration,
   normalizeChoiceOptions,
   prepareQuestion,
+  optionLayoutSchema,
+  answerSourceSchema,
 } from './index.js';
 import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
@@ -5852,4 +5854,90 @@ it('PR #56 Review 2B regressions: cross-window parts merge unique IDs, orphan fl
     verdict: 'correct',
     status: 'ok',
   });
+});
+
+it('aligns OptionLayout, StructuredOption/QuestionPart figureImageKey, AnswerSource (teacher), and ExportableQuestion with @hongbi/schema', async () => {
+  expect(optionLayoutSchema.parse('auto')).toBe('auto');
+  expect(optionLayoutSchema.parse('inline-4')).toBe('inline-4');
+  expect(optionLayoutSchema.parse('grid-2')).toBe('grid-2');
+  expect(optionLayoutSchema.parse('list')).toBe('list');
+  expect(optionLayoutSchema.parse('in_stem_figure')).toBe('in_stem_figure');
+  // Legacy / occasional model aliases auto-map cleanly
+  expect(optionLayoutSchema.parse('inline')).toBe('inline-4');
+  expect(optionLayoutSchema.parse('grid_2x2')).toBe('grid-2');
+  expect(answerSourceSchema.parse('teacher')).toBe('teacher');
+
+  const extractPrompt = composeExtractPrompt();
+  expect(extractPrompt).toContain('"auto" | "inline-4" | "grid-2" | "list"');
+  expect(extractPrompt).not.toContain('"grid_2x2"');
+
+  const extracted = await extractPaper({
+    pages: pages(1),
+    ask: async () => ({
+      questions: [
+        {
+          no: '1',
+          kind: 'choice',
+          maxScore: 3,
+          stemLatex: '下列数中最大的是（ ）',
+          optionsJson: ['A. 1', 'B. 2', 'C. 3', 'D. 4'],
+          optionLayout: 'inline',
+          answerLatex: 'D',
+          answerSource: 'teacher',
+        },
+        {
+          no: '2',
+          kind: 'written',
+          maxScore: 6,
+          stemLatex: '已知函数 $f(x)=x^2$。',
+          parts: [
+            {
+              partNo: '(1)',
+              kind: 'choice',
+              maxScore: 3,
+              stemLatex: '判断单调性',
+              structuredOptions: [
+                { key: 'A', contentLatex: '递增' },
+                { key: 'B', contentLatex: '递减' },
+              ],
+              optionLayout: 'grid_2x2',
+              answerLatex: 'A',
+            },
+            {
+              partNo: '(2)',
+              kind: 'written',
+              maxScore: 3,
+              stemLatex: '求 $f(2)$',
+              answerLatex: '4',
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  expect(extracted).toHaveLength(2);
+  expect(extracted[0].optionLayout).toBe('inline-4');
+  expect(extracted[0].answerSource).toBe('teacher');
+  expect(extracted[0].structuredOptions).toEqual([
+    { key: 'A', contentLatex: '1', figureSvg: null, figureImageKey: null },
+    { key: 'B', contentLatex: '2', figureSvg: null, figureImageKey: null },
+    { key: 'C', contentLatex: '3', figureSvg: null, figureImageKey: null },
+    { key: 'D', contentLatex: '4', figureSvg: null, figureImageKey: null },
+  ]);
+
+  expect(extracted[1].parts[0].optionLayout).toBe('grid-2');
+  expect(extracted[1].parts[0].figureImageKey).toBeNull();
+  expect(extracted[1].parts[0].structuredOptions).toEqual([
+    { key: 'A', contentLatex: '递增', figureSvg: null, figureImageKey: null },
+    { key: 'B', contentLatex: '递减', figureSvg: null, figureImageKey: null },
+  ]);
+  expect(extracted[1].parts[1].optionLayout).toBe('auto');
+  expect(extracted[1].parts[1].figureImageKey).toBeNull();
+
+  const tex = paperTex('对齐测试卷', extracted);
+  expect(tex).toContain('A. 1');
+  expect(tex).toContain('(1) 判断单调性');
+  const md = paperMarkdown('对齐测试卷', extracted);
+  expect(md).toContain('A. 递增');
 });

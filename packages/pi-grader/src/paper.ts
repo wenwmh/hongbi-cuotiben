@@ -1,5 +1,18 @@
-import { allocateUniqueIds, figureBbox, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
-import type { FigureBbox } from '@hongbi/schema';
+import {
+  allocateUniqueIds,
+  answerSource as schemaAnswerSource,
+  figureBbox,
+  normalizeQuestionNo,
+  questionInput,
+  z,
+} from '@hongbi/schema';
+import type {
+  AnswerSource as SchemaAnswerSource,
+  FigureBbox,
+  OptionLayout as SchemaOptionLayout,
+  QuestionPart as SchemaQuestionPart,
+  StructuredOption as SchemaStructuredOption,
+} from '@hongbi/schema';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, ModelRequest, PageImage } from './client.js';
@@ -33,14 +46,36 @@ export const structuredOptionSchema = z.object({
     .nullable()
     .optional()
     .default(null),
+  figureImageKey: z
+    .string()
+    .max(512)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
 });
-export type StructuredOption = z.output<typeof structuredOptionSchema>;
+export type StructuredOption = SchemaStructuredOption;
 
-export const optionLayoutSchema = z.enum(['inline', 'grid_2x2', 'list', 'in_stem_figure']);
-export type OptionLayout = z.output<typeof optionLayoutSchema>;
+export function normalizeOptionLayout(
+  raw: SchemaOptionLayout | 'inline' | 'grid_2x2' | undefined,
+): SchemaOptionLayout | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === 'inline') return 'inline-4';
+  if (raw === 'grid_2x2') return 'grid-2';
+  return raw;
+}
 
-export const answerSourceSchema = z.enum(['official', 'ai_generated', 'none']);
-export type AnswerSource = z.output<typeof answerSourceSchema>;
+export const optionLayoutSchema = z
+  .enum(['auto', 'inline-4', 'grid-2', 'list', 'in_stem_figure', 'inline', 'grid_2x2'])
+  .transform((val): SchemaOptionLayout => {
+    if (val === 'inline') return 'inline-4';
+    if (val === 'grid_2x2') return 'grid-2';
+    return val;
+  });
+export type OptionLayout = SchemaOptionLayout;
+
+export const answerSourceSchema = schemaAnswerSource;
+export type AnswerSource = SchemaAnswerSource;
 
 const extractedRubricItem = z.object({
   id: z.string().optional(),
@@ -73,8 +108,8 @@ export const questionPartSchema = z.object({
     .max(100000)
     .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
     .default(''),
-  structuredOptions: z.array(structuredOptionSchema).max(40).default([]),
-  optionLayout: optionLayoutSchema.optional().default('list'),
+  structuredOptions: z.array(structuredOptionSchema).max(20).default([]),
+  optionLayout: optionLayoutSchema.optional().default('auto'),
   answerLatex: z
     .string()
     .max(100000)
@@ -93,21 +128,16 @@ export const questionPartSchema = z.object({
     .nullable()
     .optional()
     .default(null),
+  figureImageKey: z
+    .string()
+    .max(512)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
 });
 
-export interface QuestionPart {
-  id: string;
-  partNo: string;
-  kind: ExtractedQuestion['kind'];
-  maxScore: number;
-  stemLatex: string;
-  structuredOptions: StructuredOption[];
-  optionLayout: OptionLayout;
-  answerLatex: string;
-  analysisLatex: string;
-  rubric: ExtractedQuestion['rubric'];
-  figureSvg: string | null;
-}
+export type QuestionPart = SchemaQuestionPart;
 
 const lenientFigureBbox = z
   .array(z.number())
@@ -129,7 +159,7 @@ const extractedQuestionSchema = questionInput.extend({
   maxScore: z.number().nonnegative().max(100000).optional(),
   rubric: z.array(extractedRubricItem).max(30).default([]),
   parts: z.array(questionPartSchema).max(20).optional().default([]),
-  structuredOptions: z.array(structuredOptionSchema).max(40).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
   optionLayout: optionLayoutSchema.optional(),
   answerSource: answerSourceSchema.optional(),
   figureKind: figureKindSchema.optional().catch(undefined),
@@ -217,26 +247,30 @@ function parseRawOptionList(rawOptions: readonly string[]): Array<{ key: string;
 export function normalizeChoiceOptions(input: {
   kind: ExtractedQuestion['kind'];
   optionsJson: readonly string[];
-  structuredOptions?: readonly StructuredOption[];
-  optionLayout?: OptionLayout;
+  structuredOptions?: readonly (Omit<StructuredOption, 'figureImageKey'> & {
+    figureImageKey?: string | null;
+  })[];
+  optionLayout?: OptionLayout | 'inline' | 'grid_2x2';
   hasFigure: boolean;
 }): {
   optionsJson: string[];
   structuredOptions: StructuredOption[];
   optionLayout: OptionLayout;
 } {
+  const normalizedLayout = normalizeOptionLayout(input.optionLayout);
   const cleanOptions = input.optionsJson.map((s) => s.trim()).filter(Boolean);
   const cleanStructured: StructuredOption[] = (input.structuredOptions ?? []).map((o) => ({
     key: o.key.trim().toUpperCase(),
     contentLatex: o.contentLatex.trim(),
     figureSvg: sanitizeSvg(o.figureSvg),
+    figureImageKey: o.figureImageKey ?? null,
   }));
 
   if (input.kind !== 'choice') {
     return {
       optionsJson: cleanOptions,
       structuredOptions: cleanStructured,
-      optionLayout: input.optionLayout ?? 'list',
+      optionLayout: normalizedLayout ?? 'list',
     };
   }
 
@@ -247,12 +281,12 @@ export function normalizeChoiceOptions(input: {
   const structuredAreBareShells =
     cleanStructured.length >= 2 &&
     cleanStructured.every(
-      (o) => SHELL_OPTION_CONTENT_RE.test(o.contentLatex) && !o.figureSvg,
+      (o) => SHELL_OPTION_CONTENT_RE.test(o.contentLatex) && !o.figureSvg && !o.figureImageKey,
     );
 
   // 图形选择题：仅当确实有配图且选项为空或空壳（["A","B","C","D"]/"见图"）时才归为 in_stem_figure，绝不因误标清空真实文字选项
   const explicitInStemValid =
-    input.optionLayout === 'in_stem_figure' &&
+    normalizedLayout === 'in_stem_figure' &&
     input.hasFigure &&
     (cleanOptions.length === 0 || optionsAreBareShells) &&
     (cleanStructured.length === 0 || structuredAreBareShells);
@@ -271,13 +305,18 @@ export function normalizeChoiceOptions(input: {
           : ['A', 'B', 'C', 'D'];
     return {
       optionsJson: [],
-      structuredOptions: keys.map((key) => ({ key, contentLatex: '', figureSvg: null })),
+      structuredOptions: keys.map((key) => ({
+        key,
+        contentLatex: '',
+        figureSvg: null,
+        figureImageKey: null,
+      })),
       optionLayout: 'in_stem_figure',
     };
   }
 
   const safeLayout: OptionLayout =
-    input.optionLayout && input.optionLayout !== 'in_stem_figure' ? input.optionLayout : 'list';
+    normalizedLayout && normalizedLayout !== 'in_stem_figure' ? normalizedLayout : 'list';
 
   // 普通文字选择题：双向补齐 structuredOptions 与 optionsJson
   if (cleanStructured.length > 0 && cleanOptions.length === 0) {
@@ -297,6 +336,7 @@ export function normalizeChoiceOptions(input: {
         key: o.key,
         contentLatex: o.content,
         figureSvg: null,
+        figureImageKey: null,
       })),
       optionLayout: safeLayout,
     };
@@ -390,9 +430,11 @@ function normalizeQuestionParts(
     rawParts.map((p) => p.id),
     'p-',
   );
+  const seenPartNos = new Set<string>();
   let parts: QuestionPart[] = rawParts.map((p, idx) => {
     const cleanSvg = sanitizeSvg(p.figureSvg);
-    const partHasFigure = Boolean(cleanSvg || parentHasFigure);
+    const cleanImageKey = p.figureImageKey ?? null;
+    const partHasFigure = Boolean(cleanSvg || cleanImageKey || parentHasFigure);
     const normalizedOpts = normalizeChoiceOptions({
       kind: p.kind,
       optionsJson: [],
@@ -400,21 +442,30 @@ function normalizeQuestionParts(
       optionLayout: p.optionLayout,
       hasFigure: partHasFigure,
     });
+    let partNo = p.partNo.trim() || `(${idx + 1})`;
+    if (seenPartNos.has(normalizeQuestionNo(partNo))) {
+      let suffix = 2;
+      while (seenPartNos.has(normalizeQuestionNo(`${partNo}-${suffix}`))) suffix += 1;
+      partNo = `${partNo}-${suffix}`;
+    }
+    seenPartNos.add(normalizeQuestionNo(partNo));
+    const cleanedPartStem = stripFigureOptionNarration(p.stemLatex.trim(), {
+      kind: p.kind,
+      hasFigure: partHasFigure,
+    });
     return {
       id: partIds[idx],
-      partNo: p.partNo.trim() || `(${idx + 1})`,
+      partNo,
       kind: p.kind,
       maxScore: p.maxScore,
-      stemLatex: stripFigureOptionNarration(p.stemLatex.trim(), {
-        kind: p.kind,
-        hasFigure: partHasFigure,
-      }),
+      stemLatex: cleanedPartStem || partNo,
       structuredOptions: normalizedOpts.structuredOptions,
       optionLayout: normalizedOpts.optionLayout,
       answerLatex: p.answerLatex.trim(),
       analysisLatex: p.analysisLatex.trim(),
       rubric: normalizeRubric(p.rubric),
       figureSvg: cleanSvg,
+      figureImageKey: cleanImageKey,
     };
   });
 
@@ -536,23 +587,29 @@ function inferFigureKind(
 
 export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQuestionFigureMeta) {
   const cleanSvg = sanitizeSvg(q.figureSvg);
-  const parts = figureMeta?.parts ? [...figureMeta.parts] : [];
+  const parts = figureMeta?.parts ? [...figureMeta.parts] : [...(q.parts ?? [])];
   const hasFigure = Boolean(
     cleanSvg ||
       q.figureTikz?.trim() ||
       figureMeta?.figureBbox ||
       figureMeta?.diagramSpec ||
-      (figureMeta?.figureKind && figureMeta.figureKind !== 'none'),
+      q.diagramSpec ||
+      (figureMeta?.figureKind && figureMeta.figureKind !== 'none') ||
+      (q.figureKind && q.figureKind !== 'none'),
   );
   const cleanedStem = stripFigureOptionNarration(q.stemLatex, { kind: q.kind, hasFigure });
   const normOpts = normalizeChoiceOptions({
     kind: q.kind,
     optionsJson: q.optionsJson,
-    structuredOptions: figureMeta?.structuredOptions,
-    optionLayout: figureMeta?.optionLayout,
+    structuredOptions: figureMeta?.structuredOptions ?? q.structuredOptions,
+    optionLayout: figureMeta?.optionLayout ?? q.optionLayout,
     hasFigure,
   });
-  const figureKind = inferFigureKind(figureMeta?.figureKind, hasFigure, figureMeta?.diagramSpec);
+  const figureKind = inferFigureKind(
+    figureMeta?.figureKind ?? (q.figureKind && q.figureKind !== 'none' ? q.figureKind : undefined),
+    hasFigure,
+    figureMeta?.diagramSpec ?? q.diagramSpec,
+  );
   const hasAnyAnswer = Boolean(
     q.answerLatex.trim() ||
       q.analysisLatex.trim() ||
@@ -560,7 +617,7 @@ export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQues
   );
   const answerSource: AnswerSource = !hasAnyAnswer
     ? 'none'
-    : (figureMeta?.answerSource ?? 'official');
+    : (figureMeta?.answerSource ?? (q.answerSource && q.answerSource !== 'none' ? q.answerSource : 'official'));
 
   let figureMode = q.figureMode;
   if (figureMode === 'auto') {
@@ -630,15 +687,25 @@ const FIGURE_KIND_PRIORITY: Record<FigureKind, number> = {
   none: 0,
 };
 
+function mergeAnswerSource(...sources: readonly AnswerSource[]): AnswerSource {
+  if (sources.includes('teacher')) return 'teacher';
+  if (sources.includes('official')) return 'official';
+  if (sources.includes('ai_generated')) return 'ai_generated';
+  return 'none';
+}
+
 function structuredOptionsRichness(opts: readonly StructuredOption[]): number {
-  const nonEmptyChars = opts.reduce((s, o) => s + o.contentLatex.trim().length + (o.figureSvg ? 40 : 0), 0);
+  const nonEmptyChars = opts.reduce(
+    (s, o) => s + o.contentLatex.trim().length + (o.figureSvg || o.figureImageKey ? 40 : 0),
+    0,
+  );
   return opts.length * 10_000 + nonEmptyChars;
 }
 
 function optionsRichness(opts: readonly string[], structOpts: readonly StructuredOption[]): number {
   const strChars = opts.reduce((s, o) => s + o.trim().length, 0);
   const structChars = structOpts.reduce(
-    (s, o) => s + o.contentLatex.trim().length + (o.figureSvg ? 40 : 0),
+    (s, o) => s + o.contentLatex.trim().length + (o.figureSvg || o.figureImageKey ? 40 : 0),
     0,
   );
   const count = Math.max(opts.length, structOpts.length);
@@ -657,14 +724,24 @@ function mergeOptionLayout(
       const parsed = parseRawOptionList([o])[0];
       return parsed && !SHELL_OPTION_CONTENT_RE.test(parsed.content);
     }) ||
-    mergedStructured.some((o) => !SHELL_OPTION_CONTENT_RE.test(o.contentLatex) || Boolean(o.figureSvg));
+    mergedStructured.some(
+      (o) => !SHELL_OPTION_CONTENT_RE.test(o.contentLatex) || Boolean(o.figureSvg || o.figureImageKey),
+    );
 
   if ((existingLayout === 'in_stem_figure' || incomingLayout === 'in_stem_figure') && hasFigure && !hasRichTextOptions) {
     return 'in_stem_figure';
   }
-  const exNonDefault = existingLayout !== 'list' && existingLayout !== 'in_stem_figure' ? existingLayout : null;
-  const inNonDefault = incomingLayout !== 'list' && incomingLayout !== 'in_stem_figure' ? incomingLayout : null;
-  return exNonDefault ?? inNonDefault ?? 'list';
+  const exSpecific =
+    existingLayout !== 'auto' && existingLayout !== 'list' && existingLayout !== 'in_stem_figure'
+      ? existingLayout
+      : null;
+  const inSpecific =
+    incomingLayout !== 'auto' && incomingLayout !== 'list' && incomingLayout !== 'in_stem_figure'
+      ? incomingLayout
+      : null;
+  if (exSpecific ?? inSpecific) return (exSpecific ?? inSpecific)!;
+  if (existingLayout === 'list' || incomingLayout === 'list') return 'list';
+  return existingLayout === 'auto' || incomingLayout === 'auto' ? 'auto' : 'list';
 }
 
 function mergeQuestionParts(
@@ -715,6 +792,7 @@ function mergeQuestionParts(
           ? p.structuredOptions
           : prev.structuredOptions;
       const chosenFig = pickRicherNullable(prev.figureSvg, p.figureSvg);
+      const chosenFigImageKey = prev.figureImageKey ?? p.figureImageKey ?? null;
       byKey.set(k, {
         ...prev,
         kind: prev.kind === 'written' && p.kind !== 'written' ? p.kind : prev.kind,
@@ -724,13 +802,14 @@ function mergeQuestionParts(
         analysisLatex: pickRicherText(prev.analysisLatex, p.analysisLatex),
         rubric: chosenRubric,
         figureSvg: chosenFig,
+        figureImageKey: chosenFigImageKey,
         structuredOptions: chosenStructOpts,
         optionLayout: mergeOptionLayout(
           prev.optionLayout,
           p.optionLayout,
           [],
           chosenStructOpts,
-          Boolean(chosenFig),
+          Boolean(chosenFig || chosenFigImageKey),
         ),
       });
     }
@@ -837,12 +916,7 @@ function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQu
     structuredOptions,
     hasFigure,
   );
-  const answerSource =
-    existing.answerSource === 'official' || incoming.answerSource === 'official'
-      ? 'official'
-      : existing.answerSource === 'ai_generated' || incoming.answerSource === 'ai_generated'
-        ? 'ai_generated'
-        : 'none';
+  const answerSource = mergeAnswerSource(existing.answerSource, incoming.answerSource);
   // 若从 illustration 升级为 programmatic 且带 diagramSpec，重置 figureMode 为 'auto' 以便 Stage 2 编译
   const baseFigureMode =
     isProgrammaticDiagramKind(figureKind) && existing.figureMode === 'image'
@@ -1028,6 +1102,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
           analysisLatex: c.q.analysisLatex.trim(),
           rubric: c.q.rubric,
           figureSvg: c.q.figureSvg && c.q.figureSvg !== parent.figureSvg ? c.q.figureSvg : null,
+          figureImageKey: null,
         };
       });
 
@@ -1073,12 +1148,10 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
       const knowledgePoints = [
         ...new Set([...parent.knowledgePoints, ...childQs.flatMap((c) => c.q.knowledgePoints)]),
       ].slice(0, 20);
-      const answerSource: AnswerSource =
-        parent.answerSource === 'official' || childQs.some((c) => c.q.answerSource === 'official')
-          ? 'official'
-          : parent.answerSource === 'ai_generated' || childQs.some((c) => c.q.answerSource === 'ai_generated')
-            ? 'ai_generated'
-            : 'none';
+      const answerSource: AnswerSource = mergeAnswerSource(
+        parent.answerSource,
+        ...childQs.map((c) => c.q.answerSource),
+      );
       const figSvg = parent.figureSvg ?? childQs.map((c) => c.q.figureSvg).find(Boolean) ?? null;
       const figTikz = parent.figureTikz ?? childQs.map((c) => c.q.figureTikz).find(Boolean) ?? null;
       const figBbox = parent.figureBbox ?? childQs.find((c) => c.q.figureBbox)?.q.figureBbox;
@@ -1265,6 +1338,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
       analysisLatex: s.q.analysisLatex.trim(),
       rubric: didRescaleScores ? rescaleRubricToTarget(s.q.rubric, partScores[idx]) : s.q.rubric,
       figureSvg: s.q.figureSvg && s.q.figureSvg !== figureSvg ? s.q.figureSvg : null,
+      figureImageKey: null,
     }));
 
     const combinedAnswer = mergeSubquestionBlocksSmart(
@@ -1276,11 +1350,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
     const knowledgePoints = [
       ...new Set(siblings.flatMap((s) => s.q.knowledgePoints)),
     ].slice(0, 20);
-    const answerSource: AnswerSource = siblings.some((s) => s.q.answerSource === 'official')
-      ? 'official'
-      : siblings.some((s) => s.q.answerSource === 'ai_generated')
-        ? 'ai_generated'
-        : 'none';
+    const answerSource: AnswerSource = mergeAnswerSource(...siblings.map((s) => s.q.answerSource));
 
     const parentStemLatex =
       sharedStem || (cleanedPartStems[0] === first.stemLatex.trim() ? `第 ${parentNo} 题` : first.stemLatex);
@@ -1392,6 +1462,8 @@ export async function extractPaper(input: EngineInput) {
       const q = questionInput.parse({
         ...rawQ,
         maxScore: calibratedParentMaxScore,
+        parts,
+        structuredOptions: rawQ.structuredOptions,
         rubric: normalizeRubric(rawQ.rubric),
       });
       const key = normalizeQuestionNo(q.no);
@@ -1511,7 +1583,10 @@ const texText = (s: string) =>
           : '\\' + c,
   );
 
-export type ExportableQuestion = ExtractedQuestion & {
+export type ExportableQuestion = Omit<
+  ExtractedQuestion,
+  'parts' | 'optionLayout' | 'structuredOptions'
+> & {
   parts?: readonly QuestionPart[];
   optionLayout?: OptionLayout;
   structuredOptions?: readonly StructuredOption[];
@@ -1970,7 +2045,7 @@ const docxExtractedQuestionSchema = questionInput.extend({
   maxScore: z.number().nonnegative().max(100000).optional(),
   rubric: z.array(extractedRubricItem).max(30).default([]),
   parts: z.array(questionPartSchema).max(20).optional().default([]),
-  structuredOptions: z.array(structuredOptionSchema).max(40).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
   optionLayout: optionLayoutSchema.optional(),
   answerSource: answerSourceSchema.optional(),
   figureKind: figureKindSchema.optional().catch(undefined),
@@ -2097,11 +2172,18 @@ export async function extractPaperFromDocxText(
         { parentStem: cleanedStem, deferSinglePartZeroFill: chunks.length > 1 },
       );
 
+      const cleanedStructuredOptions = rawQ.structuredOptions.map((o) => ({
+        ...o,
+        contentLatex: stripImgTags(o.contentLatex),
+      }));
+
       const q = questionInput.parse({
         ...rawQ,
         maxScore: calibratedParentMaxScore,
         stemLatex: cleanedStem,
         optionsJson: cleanedOptions,
+        structuredOptions: cleanedStructuredOptions,
+        parts,
         answerLatex: cleanedAnswer,
         analysisLatex: cleanedAnalysis,
         figureSvg: validFigId ? null : rawQ.figureSvg,
@@ -2119,10 +2201,7 @@ export async function extractPaperFromDocxText(
       const prepared: PreparedDocxQuestion = {
         ...prepareQuestion(q, {
           parts,
-          structuredOptions: rawQ.structuredOptions.map((o) => ({
-            ...o,
-            contentLatex: stripImgTags(o.contentLatex),
-          })),
+          structuredOptions: cleanedStructuredOptions,
           optionLayout: rawQ.optionLayout,
           answerSource: defaultAnswerSource,
           figureKind: rawQ.figureKind ?? (validFigId ? 'illustration' : 'none'),
@@ -2199,7 +2278,7 @@ const singleQuestionModelSchema = z.object({
   figureKind: figureKindSchema.optional().catch(undefined),
   diagramSpec: lenientDiagramSpec,
   parts: z.array(questionPartSchema).max(20).optional().default([]),
-  structuredOptions: z.array(structuredOptionSchema).max(40).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
   optionLayout: optionLayoutSchema.optional(),
   answerSource: answerSourceSchema.optional(),
   figureCaption: z

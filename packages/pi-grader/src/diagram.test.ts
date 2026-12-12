@@ -279,10 +279,10 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
     figureSvg: null,
   });
   expect(extracted[0].structuredOptions).toEqual([
-    { key: 'A', contentLatex: '', figureSvg: null },
-    { key: 'B', contentLatex: '', figureSvg: null },
-    { key: 'C', contentLatex: '', figureSvg: null },
-    { key: 'D', contentLatex: '', figureSvg: null },
+    { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null },
+    { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: null },
+    { key: 'C', contentLatex: '', figureSvg: null, figureImageKey: null },
+    { key: 'D', contentLatex: '', figureSvg: null, figureImageKey: null },
   ]);
 
   // Q21: geometry compiles via renderDiagram and wins figureMode='svg' over dirty crop
