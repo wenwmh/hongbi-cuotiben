@@ -1328,16 +1328,18 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     });
     expect(return2.statusCode).toBe(200);
 
-    // 验证教师侧与学生侧按 (ownerId, questionId) 严格去冗余归并：均只有 1 条记录，attemptCount=2，mastered 重置为 false
+    // 验证教师侧按 (ownerId, questionResultId) 保留逐份答卷错题（不跨考试/学生互相覆盖），
+    // 学生侧按 (studentId, questionId) 跨已发还考试去冗余归并（只有 1 条记录，attemptCount=2，mastered 重置为 false）
     const teacherQ1Mistakes = await env.db.list('mistakes', {
       ownerId: teacher.user.id,
       questionId: compositeQ.id,
     });
-    expect(teacherQ1Mistakes).toHaveLength(1);
-    expect(teacherQ1Mistakes[0].attemptCount).toBe(2);
-    expect(teacherQ1Mistakes[0].historyResultIds).toEqual([qr1Exam1.id, qr1Exam2.id]);
-    expect(teacherQ1Mistakes[0].mastered).toBe(false);
-    expect(teacherQ1Mistakes[0].questionResultId).toBe(qr1Exam2.id);
+    expect(teacherQ1Mistakes).toHaveLength(2);
+    expect(new Set(teacherQ1Mistakes.map((m) => m.questionResultId))).toEqual(
+      new Set([qr1Exam1.id, qr1Exam2.id]),
+    );
+    const teacherQ1Exam2Mistake = teacherQ1Mistakes.find((m) => m.questionResultId === qr1Exam2.id)!;
+    expect(teacherQ1Exam2Mistake.attemptCount).toBe(1);
 
     const studentQ1Mistakes = await env.db.list('mistakes', {
       ownerId: student.user.id,
@@ -1349,7 +1351,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     expect(studentQ1Mistakes[0].mastered).toBe(false);
     expect(studentQ1Mistakes[0].analysisLatex).toBe('');
 
-    // 2) 验证所有错题与作业视图均增量附带权威 parts / optionLayout / figureKind / answerSliceUrl，且学生侧防泄题
+    // 2) 验证所有错题与作业视图均增量附带权威 parts / optionsJson / optionLayout / figureKind / answerSliceUrl，且学生侧防泄题
     const teacherListRes = await env.app.inject({
       method: 'GET',
       url: '/api/mistakes',
@@ -1358,20 +1360,25 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     expect(teacherListRes.statusCode).toBe(200);
     const tListBody = teacherListRes.json();
     const tListArr = Array.isArray(tListBody) ? tListBody : tListBody.items;
-    const tListItem = tListArr.find((m: { questionId?: string }) => m.questionId === compositeQ.id);
+    const tListItem = tListArr.find(
+      (m: { questionId?: string; questionResultId?: string }) =>
+        m.questionId === compositeQ.id && m.questionResultId === qr1Exam2.id,
+    );
     expect(tListItem).toBeTruthy();
     expect(tListItem.parts).toHaveLength(2);
+    expect(tListItem.optionsJson).toEqual([]);
     expect(tListItem.figureKind).toBe('function_plot');
     expect(tListItem.answerSource).toBe('official');
     expect(tListItem.answerSliceUrl).toContain(`/api/results/${qr1Exam2.id}/slice`);
 
     const teacherDetailRes = await env.app.inject({
       method: 'GET',
-      url: `/api/mistakes/${teacherQ1Mistakes[0].id}`,
+      url: `/api/mistakes/${teacherQ1Exam2Mistake.id}`,
       headers: teacher.headers,
     });
     expect(teacherDetailRes.statusCode).toBe(200);
     expect(teacherDetailRes.json().parts).toHaveLength(2);
+    expect(teacherDetailRes.json().optionsJson).toEqual([]);
     expect(teacherDetailRes.json().answerSliceUrl).toContain(`/api/results/${qr1Exam2.id}/slice`);
 
     const classStudentRes = await env.app.inject({
@@ -1385,6 +1392,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
       .items.find((m: { questionId?: string }) => m.questionId === compositeQ.id);
     expect(clsItem).toBeTruthy();
     expect(clsItem.parts).toHaveLength(2);
+    expect(clsItem.optionsJson).toEqual([]);
     expect(clsItem.answerSliceUrl).toContain('/api/results/');
 
     const stuMistakesRes = await env.app.inject({
@@ -1398,6 +1406,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     const sItem = sArr.find((m: { questionId?: string }) => m.questionId === compositeQ.id);
     expect(sItem).toBeTruthy();
     expect(sItem.attemptCount).toBe(2);
+    expect(sItem.optionsJson).toEqual([]);
     expect(sItem.answerSliceUrl).toContain(`/api/results/${qr1Exam2.id}/slice`);
     expect(sItem.parts).toHaveLength(2);
     // 防泄题：showAnswers=false 时，学生端 parts 内的答案、解析、评分细则必须被剥离！
@@ -1418,7 +1427,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     expect(stuFeedbackQ1.parts).toHaveLength(2);
     expect(stuFeedbackQ1.parts[0].answerLatex).toBe('');
 
-    // 3) 老师将第二次考试该题改判为 correct -> 从 historyResultIds 移除，attemptCount 回退为 1 并回指第一次错解
+    // 3) 老师将第二次考试该题改判为 correct -> 教师侧仅删除 exam2 错题（保留 exam1），学生侧从 historyResultIds 移除并回退为 1
     const overrideRes = await env.app.inject({
       method: 'PATCH',
       url: `/api/results/${qr1Exam2.id}`,
@@ -1426,13 +1435,20 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
       payload: { verdict: 'correct', score: 8 },
     });
     expect(overrideRes.statusCode).toBe(200);
-    const afterRollback = (
-      await env.db.list('mistakes', { ownerId: teacher.user.id, questionId: compositeQ.id })
+    const teacherAfterRollback = await env.db.list('mistakes', {
+      ownerId: teacher.user.id,
+      questionId: compositeQ.id,
+    });
+    expect(teacherAfterRollback).toHaveLength(1);
+    expect(teacherAfterRollback[0].questionResultId).toBe(qr1Exam1.id);
+
+    const stuAfterRollback = (
+      await env.db.list('mistakes', { ownerId: student.user.id, questionId: compositeQ.id })
     )[0];
-    expect(afterRollback).toBeTruthy();
-    expect(afterRollback.attemptCount).toBe(1);
-    expect(afterRollback.historyResultIds).toEqual([qr1Exam1.id]);
-    expect(afterRollback.questionResultId).toBe(qr1Exam1.id);
+    expect(stuAfterRollback).toBeTruthy();
+    expect(stuAfterRollback.attemptCount).toBe(1);
+    expect(stuAfterRollback.historyResultIds).toEqual([qr1Exam1.id]);
+    expect(stuAfterRollback.questionResultId).toBe(qr1Exam1.id);
 
     // 4) 一人一卷错题巩固包导出：渲染复合题 parts[]、in_stem_figure 不输出空 A/B/C/D 壳、优先内嵌干净矢量 SVG
     const exportRes = await env.app.inject({
@@ -1459,5 +1475,863 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     // optionLayout='in_stem_figure' 不输出空壳 A. / B. / C. / D.
     expect(html).not.toMatch(/<li>\s*A\.\s*<\/li>/);
     expect(md).not.toContain('- A. \n');
+  });
+
+  it('Review 3A & 3B regression: auto-draft transparency & solve-anchor, recrop-slice regionIndex:0 on empty regions, FK-safe rollback on deleted r1, unreturned linkPaper anti-leakage, teacher multi-student isolation & manual mistake protection, slice cleanup, stats fields, and Markdown part SVG/answers export', async () => {
+    const env = await setupEnv();
+    const teacher = await env.createUser('reg_t1', 'teacher');
+    const stuA = await env.createUser('reg_sA', 'student');
+    const stuB = await env.createUser('reg_sB', 'student');
+
+    // === 1. 自由直批自动草稿卷对外透明化（paperId: null / paper: null / 隐藏默认试卷列表）且 solve-anchor 不撞 409 ===
+    env.setAiHandler(() => ({
+      answer_sheet_without_stems: false,
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 5,
+          comment: '计算有误',
+          wrong_excerpt_latex: '计算 $3 + 5 = ?$',
+          student_answer_latex: '9',
+          answer_regions: [],
+        },
+      ],
+    }));
+
+    const subKey = 'uploads/reg-sub.png';
+    env.storage.set(subKey, PNG_PAGE);
+    const freeBatch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      title: '自由直批回归批次',
+      createdAt: env.at,
+    });
+    const freeSub = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: freeBatch.id,
+      label: '甲同学',
+      sourceFiles: [{ key: subKey, mime: 'image/png', name: 'f1.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.workflow.run({ type: 'grade_submission', id: freeSub.id });
+
+    // 底层已建自动草稿卷，但对外批次视图与列表透明化，保证前端沉淀/告警/草稿标准入口不消失
+    const rawFreeBatch = (await env.db.get('batches', freeBatch.id))!;
+    expect(rawFreeBatch.paperId).toBeTruthy();
+    const autoDraftId = rawFreeBatch.paperId!;
+
+    const batchDetailRes = await env.app.inject({
+      method: 'GET',
+      url: `/api/batches/${freeBatch.id}`,
+      headers: teacher.headers,
+    });
+    expect(batchDetailRes.statusCode).toBe(200);
+    expect(batchDetailRes.json().paperId).toBeNull();
+    expect(batchDetailRes.json().paper).toBeNull();
+
+    const batchListRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/batches',
+      headers: teacher.headers,
+    });
+    expect(batchListRes.statusCode).toBe(200);
+    expect(batchListRes.json().find((b: { id: string }) => b.id === freeBatch.id)?.paperId).toBeNull();
+
+    const defaultPapersRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/papers',
+      headers: teacher.headers,
+    });
+    expect(defaultPapersRes.statusCode).toBe(200);
+    expect(defaultPapersRes.json().some((p: { id: string }) => p.id === autoDraftId)).toBe(false);
+
+    const allPapersRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/papers?sourceKind=all',
+      headers: teacher.headers,
+    });
+    expect(allPapersRes.statusCode).toBe(200);
+    expect(allPapersRes.json().some((p: { id: string }) => p.id === autoDraftId)).toBe(true);
+
+    // POST /batches/:id/solve-anchor 在存在自动草稿卷时不撞 409，并能被 worker 正常求解落盘
+    const solveRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/batches/${freeBatch.id}/solve-anchor`,
+      headers: teacher.headers,
+      payload: {},
+    });
+    expect(solveRes.statusCode).toBe(202);
+    expect(solveRes.json().paperId).toBeNull();
+    const solvingToken = solveRes.json().draftStandard?.solvingToken;
+    expect(solvingToken).toBeTruthy();
+
+    env.setAiHandler(() => ({
+      questions: [
+        {
+          no: '1',
+          kind: 'fill',
+          max_score: 5,
+          stem_latex: '计算 $3+5$',
+          answer_latex: '8',
+          analysis_latex: '$3+5=8$',
+          rubric: [{ id: 's1', step: '算出结果 8', points: 5, rule: '' }],
+        },
+      ],
+    }));
+    await env.workflow.run({
+      type: 'solve_anchor',
+      id: freeBatch.id,
+      submissionId: freeSub.id,
+      token: solvingToken,
+    });
+    const solvedBatch = (await env.db.get('batches', freeBatch.id))!;
+    expect(solvedBatch.draftStandard?.status).toBe('ready');
+    expect(solvedBatch.draftStandard?.questions).toHaveLength(1);
+
+    // === 2. POST /api/results/:resultId/recrop-slice 空 answerRegions 传 regionIndex: 0 返回 200 ===
+    const [freeQr] = await env.db.list('questionResults', { submissionId: freeSub.id });
+    expect(freeQr.answerRegions).toEqual([]);
+    const recropInitRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${freeQr.id}/recrop-slice`,
+      headers: teacher.headers,
+      payload: { page: 1, bbox: [100, 120, 600, 400], regionIndex: 0 },
+    });
+    expect(recropInitRes.statusCode).toBe(200);
+    expect(recropInitRes.json().answerRegions).toEqual([
+      { page: 1, bbox: [100, 120, 600, 400], kind: 'work' },
+    ]);
+    expect(recropInitRes.json().answerSliceKey).toBeTruthy();
+
+    // 越界 regionIndex: 3 仍返回 400
+    const recropOobRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${freeQr.id}/recrop-slice`,
+      headers: teacher.headers,
+      payload: { page: 1, bbox: [100, 120, 600, 400], regionIndex: 3 },
+    });
+    expect(recropOobRes.statusCode).toBe(400);
+
+    // GET /api/results/:id/slice?region= 空串必须返回 400（不静默转为 0）
+    const emptyRegionRes = await env.app.inject({
+      method: 'GET',
+      url: `/api/results/${freeQr.id}/slice?region=`,
+      headers: teacher.headers,
+    });
+    expect(emptyRegionRes.statusCode).toBe(400);
+
+    // === 3. split / merge / PATCH correct 切片物理回收与 Undo 保护 ===
+    // 3a) PATCH correct 置空 answerSliceKey，Undo 窗口内保活，二次 PATCH 淘汰快照后物理删除
+    const sliceKeyBeforePatch = recropInitRes.json().answerSliceKey as string;
+    expect(env.storage.has(sliceKeyBeforePatch)).toBe(true);
+    const patchCorrectRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${freeQr.id}`,
+      headers: teacher.headers,
+      payload: { verdict: 'correct', score: 5 },
+    });
+    expect(patchCorrectRes.statusCode).toBe(200);
+    expect(patchCorrectRes.json().answerSliceKey).toBeNull();
+    // Undo 快照仍持有引用，文件暂时保留，允许无损撤销
+    expect(env.storage.has(sliceKeyBeforePatch)).toBe(true);
+    const undoToken = patchCorrectRes.headers['x-undo-token'] as string;
+    const undoRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${freeQr.id}/undo`,
+      headers: teacher.headers,
+      payload: { token: undoToken },
+    });
+    expect(undoRes.statusCode).toBe(200);
+    expect(undoRes.json().answerSliceKey).toBe(sliceKeyBeforePatch);
+    expect(env.storage.has(sliceKeyBeforePatch)).toBe(true);
+
+    // 再次改判 correct 并触发新 PATCH 替换 Undo 快照 -> 旧切片立即物理删除
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${freeQr.id}`,
+      headers: teacher.headers,
+      payload: { verdict: 'correct', score: 5 },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${freeQr.id}`,
+      headers: teacher.headers,
+      payload: { comment: '复核确认满分' },
+    });
+    expect(env.storage.has(sliceKeyBeforePatch)).toBe(false);
+
+    // 3b) split 立即删除原切片文件，merge 合并双方 answerRegions 并删除首题与次题旧切片
+    const recropForSplit = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${freeQr.id}/recrop-slice`,
+      headers: teacher.headers,
+      payload: { page: 1, bbox: [100, 120, 600, 400] },
+    });
+    const splitOldSliceKey = recropForSplit.json().answerSliceKey as string;
+    expect(env.storage.has(splitOldSliceKey)).toBe(true);
+    const splitRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${freeQr.id}/split`,
+      headers: teacher.headers,
+      payload: {
+        parts: [
+          { questionNo: '1(1)', maxScore: 2, score: 0, verdict: 'wrong' },
+          { questionNo: '1(2)', maxScore: 3, score: 1, verdict: 'partial' },
+        ],
+      },
+    });
+    expect(splitRes.statusCode).toBe(200);
+    expect(env.storage.has(splitOldSliceKey)).toBe(false);
+    const [sp1, sp2] = splitRes.json();
+
+    const r1Crop = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${sp1.id}/recrop-slice`,
+      headers: teacher.headers,
+      payload: { page: 1, bbox: [80, 100, 500, 300] },
+    });
+    const r2Crop = await env.app.inject({
+      method: 'POST',
+      url: `/api/results/${sp2.id}/recrop-slice`,
+      headers: teacher.headers,
+      payload: { page: 1, bbox: [80, 350, 500, 550] },
+    });
+    const mergeSlice1 = r1Crop.json().answerSliceKey as string;
+    const mergeSlice2 = r2Crop.json().answerSliceKey as string;
+    const mergeRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/submissions/${freeSub.id}/results/merge`,
+      headers: teacher.headers,
+      payload: { resultIds: [sp1.id, sp2.id], questionNo: '1' },
+    });
+    expect(mergeRes.statusCode).toBe(200);
+    expect(mergeRes.json().answerSliceKey).toBeNull();
+    expect(mergeRes.json().answerRegions).toHaveLength(2);
+    expect(env.storage.has(mergeSlice1)).toBe(false);
+    expect(env.storage.has(mergeSlice2)).toBe(false);
+
+    // DELETE /api/batches/:id 自动回收孤儿草稿卷
+    const delFreeBatchRes = await env.app.inject({
+      method: 'DELETE',
+      url: `/api/batches/${freeBatch.id}`,
+      headers: teacher.headers,
+    });
+    expect(delFreeBatchRes.statusCode).toBe(204);
+    expect(await env.db.get('papers', autoDraftId)).toBeUndefined();
+
+    // === 4. 教师多学生错题隔离、手动错题保护、跨卷删除 r1 后改判 r2 防 23503、未发还 linkPaper 防泄题、/stats 与 Markdown 子问 SVG/答案导出 ===
+    const PART_SVG =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><line x1="10" y1="70" x2="110" y2="10" stroke="#0f172a" stroke-width="2"/></svg>';
+    const sharedQ = await env.db.put('questions', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      subject: '数学',
+      kind: 'written',
+      stemLatex: '母题题干：如图所示，回答两小问。',
+      optionsJson: ['A. 1', 'B. 2'],
+      answerLatex: '母题总答',
+      analysisLatex: '母题总解析',
+      parts: [
+        {
+          id: 'p-a',
+          partNo: '1',
+          stemLatex: '求第一小问值',
+          answerLatex: '子问1答案',
+          analysisLatex: '子问1解析',
+          maxScore: 4,
+          figureSvg: PART_SVG,
+          rubric: [{ id: 'rp1', step: '第一步', points: 4, rule: '' }],
+        },
+        {
+          id: 'p-b',
+          partNo: '2',
+          stemLatex: '求第二小问值',
+          answerLatex: '子问2答案',
+          analysisLatex: '子问2解析',
+          maxScore: 6,
+          rubric: [{ id: 'rp2', step: '第二步', points: 6, rule: '' }],
+        },
+      ],
+      poolStatus: 'verified',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+
+    // 教师手动自建关联同 sharedQ 的错题（questionResultId: null）—— 任意学生答对绝不可误删
+    const manualTeacherMistake = await env.db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      questionId: sharedQ.id,
+      questionResultId: null,
+      title: '教师手动收藏题',
+      stemLatex: sharedQ.stemLatex,
+      studentWrongLatex: '手录错解',
+      analysisLatex: '手录解析',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+
+    const cls = await env.db.put('classes', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      name: '九年级(2)班',
+      code: '300003',
+      createdAt: env.at,
+    });
+    await env.db.put('memberships', { id: randomUUID(), classId: cls.id, studentId: stuA.user.id, joinedAt: env.at });
+    await env.db.put('memberships', { id: randomUUID(), classId: cls.id, studentId: stuB.user.id, joinedAt: env.at });
+
+    const examPaperKey = 'uploads/reg-exam-paper.png';
+    const sub1AKey = 'uploads/reg-sub1a.png';
+    const sub1BKey = 'uploads/reg-sub1b.png';
+    const sub2AKey = 'uploads/reg-sub2a.png';
+    env.storage.set(examPaperKey, PNG_PAGE);
+    env.storage.set(sub1AKey, PNG_PAGE);
+    env.storage.set(sub1BKey, PNG_PAGE);
+    env.storage.set(sub2AKey, PNG_PAGE);
+
+    const makePaper = async (title: string) => {
+      const p = await env.db.put('papers', {
+        id: randomUUID(),
+        ownerId: teacher.user.id,
+        title,
+        subject: '数学',
+        sourceKind: 'library',
+        sourceFiles: [{ key: examPaperKey, mime: 'image/png', name: 'p.png', bytes: PNG_PAGE.length }],
+        status: 'done',
+        createdAt: env.at,
+        updatedAt: env.at,
+      });
+      const item = await env.db.put('paperItems', {
+        id: randomUUID(),
+        paperId: p.id,
+        questionId: sharedQ.id,
+        ownerId: teacher.user.id,
+        no: '1',
+        orderIndex: 0,
+        maxScore: 10,
+        createdAt: env.at,
+        updatedAt: env.at,
+      });
+      const pq = await env.db.put('paperQuestions', {
+        id: item.id,
+        paperId: p.id,
+        ownerId: teacher.user.id,
+        questionId: sharedQ.id,
+        orderIndex: 0,
+        no: '1',
+        kind: 'written',
+        stemLatex: sharedQ.stemLatex,
+        optionsJson: [],
+        answerLatex: sharedQ.answerLatex,
+        analysisLatex: sharedQ.analysisLatex,
+        parts: sharedQ.parts,
+        maxScore: 10,
+        createdAt: env.at,
+        updatedAt: env.at,
+      });
+      return { p, pq };
+    };
+
+    const { p: exam1Paper } = await makePaper('月考一');
+    const { p: exam2Paper } = await makePaper('月考二');
+
+    // Exam 1: stuA 做错、stuB 也做错（published + showAnswers=true 发还给 stuA，但未发还给 stuB）
+    const exam1Batch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      paperId: exam1Paper.id,
+      classId: cls.id,
+      title: '月考一批次',
+      published: false,
+      showAnswers: true,
+      createdAt: env.at,
+    });
+    const exam1Asgn = await env.db.put('assignments', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      classId: cls.id,
+      batchId: exam1Batch.id,
+      title: '月考一作业',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const sub1A = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: exam1Batch.id,
+      studentId: stuA.user.id,
+      label: '学生A',
+      sourceFiles: [{ key: sub1AKey, mime: 'image/png', name: '1a.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const sub1B = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: exam1Batch.id,
+      studentId: stuB.user.id,
+      label: '学生B',
+      sourceFiles: [{ key: sub1BKey, mime: 'image/png', name: '1b.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: exam1Asgn.id,
+      studentId: stuA.user.id,
+      submissionId: sub1A.id,
+      state: 'grading',
+      submittedAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: exam1Asgn.id,
+      studentId: stuB.user.id,
+      submissionId: sub1B.id,
+      state: 'grading',
+      submittedAt: env.at,
+      updatedAt: env.at,
+    });
+
+    env.setAiHandler(() => ({
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'partial',
+          score: 4,
+          max_score: 10,
+          comment: '第二问漏解',
+          selected_option: 'B',
+          student_answer_latex: 'A生错答',
+          answer_regions: [{ page: 1, bbox: [100, 120, 620, 360], kind: 'work' }],
+          part_results: [
+            {
+              part_no: '1',
+              verdict: 'correct',
+              score: 4,
+              max_score: 4,
+              comment: '对',
+              step_scores: [{ stepId: 'rp1', step: '第一步', score: 4, maxScore: 4, note: '对' }],
+            },
+            {
+              part_no: '2',
+              verdict: 'wrong',
+              score: 0,
+              max_score: 6,
+              comment: '错',
+              step_scores: [{ stepId: 'rp2', step: '第二步', score: 0, maxScore: 6, note: '错' }],
+            },
+          ],
+        },
+      ],
+    }));
+    await env.workflow.run({ type: 'grade_submission', id: sub1A.id });
+
+    env.setAiHandler(() => ({
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 10,
+          comment: '空白未答',
+          student_answer_latex: '',
+          answer_regions: [{ page: 1, bbox: [100, 120, 620, 360], kind: 'work' }],
+        },
+      ],
+    }));
+    await env.workflow.run({ type: 'grade_submission', id: sub1B.id });
+
+    // 验证教师侧：学生A、学生B各自拥有独立错题，且按 studentId 筛选各自都能查到
+    const listStuAMistakes = await env.app.inject({
+      method: 'GET',
+      url: `/api/mistakes?studentId=${stuA.user.id}`,
+      headers: teacher.headers,
+    });
+    expect(listStuAMistakes.statusCode).toBe(200);
+    expect(listStuAMistakes.json()).toHaveLength(1);
+    // 空数组 optionsJson=[] on paperQuestion 正常回退读取 poolQ.optionsJson
+    expect(listStuAMistakes.json()[0].optionsJson).toEqual(['A. 1', 'B. 2']);
+
+    const listStuBMistakes = await env.app.inject({
+      method: 'GET',
+      url: `/api/mistakes?studentId=${stuB.user.id}`,
+      headers: teacher.headers,
+    });
+    expect(listStuBMistakes.statusCode).toBe(200);
+    expect(listStuBMistakes.json()).toHaveLength(1);
+
+    // 验证学生B未发还时，班级学生错题档案中 returned=false、attemptCount=1（不泄漏全班错次）且 studentWrongLatex=''（不泄漏学生A错解）
+    const clsStuBMistakes = await env.app.inject({
+      method: 'GET',
+      url: `/api/classes/${cls.id}/students/${stuB.user.id}/mistakes`,
+      headers: teacher.headers,
+    });
+    expect(clsStuBMistakes.statusCode).toBe(200);
+    expect(clsStuBMistakes.json().items).toHaveLength(1);
+    expect(clsStuBMistakes.json().items[0].returned).toBe(false);
+    expect(clsStuBMistakes.json().items[0].attemptCount).toBe(1);
+    expect(clsStuBMistakes.json().items[0].studentWrongLatex).toBe('');
+    expect(clsStuBMistakes.json().items[0].optionsJson).toEqual(['A. 1', 'B. 2']);
+
+    // 学生B答对改判绝不能误删教师手动错题 manualTeacherMistake！
+    const [qr1B] = await env.db.list('questionResults', { submissionId: sub1B.id });
+    const overrideBCorrect = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${qr1B.id}`,
+      headers: teacher.headers,
+      payload: { verdict: 'correct', score: 10 },
+    });
+    expect(overrideBCorrect.statusCode).toBe(200);
+    expect(await env.db.get('mistakes', manualTeacherMistake.id)).toBeTruthy();
+
+    // 发还学生A月考一（showAnswers=true）
+    const ret1A = await env.app.inject({
+      method: 'POST',
+      url: `/api/assignments/${exam1Asgn.id}/return`,
+      headers: teacher.headers,
+      payload: { studentIds: [stuA.user.id] },
+    });
+    expect(ret1A.statusCode).toBe(200);
+
+    // 验证 GET /api/batches/:id/stats 返回 selectedOption、partResults、answerRegions、answerSliceUrl
+    const statsRes = await env.app.inject({
+      method: 'GET',
+      url: `/api/batches/${exam1Batch.id}/stats`,
+      headers: teacher.headers,
+    });
+    expect(statsRes.statusCode).toBe(200);
+    const statSampleA = statsRes
+      .json()[0]
+      .samples.find((s: { submissionId: string }) => s.submissionId === sub1A.id);
+    expect(statSampleA.selectedOption).toBe('B');
+    expect(statSampleA.partResults).toHaveLength(2);
+    expect(statSampleA.answerRegions).toHaveLength(1);
+    expect(statSampleA.answerSliceUrl).toContain('/api/results/');
+
+    // 验证 Markdown 巩固包导出子问 figureSvg 落盘 figures/ 且合并母题与子问答案（不吞掉子问答案）
+    const expRes = await env.app.inject({
+      method: 'GET',
+      url: `/api/batches/${exam1Batch.id}/export-mistakes.zip`,
+      headers: teacher.headers,
+    });
+    expect(expRes.statusCode).toBe(200);
+    const zipEntries = readZipEntries(expRes.rawPayload);
+    const partSvgFile = Object.keys(zipEntries).find(
+      (k) => k.startsWith('figures/') && k.endsWith('.svg'),
+    );
+    expect(partSvgFile).toBeTruthy();
+    const mdContent = zipEntries[Object.keys(zipEntries).find((k) => k.endsWith('.md'))!].toString('utf8');
+    const htmlContent = zipEntries[Object.keys(zipEntries).find((k) => k.endsWith('.html'))!].toString('utf8');
+    expect(mdContent).toContain(`![第 1 题 (1) 配图](${partSvgFile})`);
+    expect(mdContent).toContain('母题总答');
+    expect(mdContent).toContain('子问1答案');
+    expect(mdContent).toContain('子问2答案');
+    expect(htmlContent).toContain('母题总答');
+    expect(htmlContent).toContain('子问1答案');
+
+    // Exam 2：未发还、未发布批次（先自由批改再 linkPaper）—— 绝不能把未发还答卷合并进学生A已有错题或泄露解析！
+    const exam2Batch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      classId: cls.id,
+      title: '月考二未发还批次',
+      published: false,
+      showAnswers: false,
+      createdAt: env.at,
+    });
+    const exam2Asgn = await env.db.put('assignments', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      classId: cls.id,
+      batchId: exam2Batch.id,
+      title: '月考二未发还作业',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const sub2A = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: exam2Batch.id,
+      studentId: stuA.user.id,
+      label: '学生A',
+      sourceFiles: [{ key: sub2AKey, mime: 'image/png', name: '2a.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: exam2Asgn.id,
+      studentId: stuA.user.id,
+      submissionId: sub2A.id,
+      state: 'grading',
+      submittedAt: env.at,
+      updatedAt: env.at,
+    });
+    env.setAiHandler(() => ({
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 10,
+          comment: '月考二错解',
+          student_answer_latex: 'A生月考二错答',
+        },
+      ],
+    }));
+    await env.workflow.run({ type: 'grade_submission', id: sub2A.id });
+    const [qr2A] = await env.db.list('questionResults', { submissionId: sub2A.id });
+
+    // 未发还状态下 linkPaper：学生A错题 attemptCount 必须仍为 1，绝不把未发还的 qr2A 并入学生错题！
+    const linkExam2Res = await env.app.inject({
+      method: 'POST',
+      url: `/api/batches/${exam2Batch.id}/link-paper`,
+      headers: teacher.headers,
+      payload: { paperId: exam2Paper.id },
+    });
+    expect(linkExam2Res.statusCode).toBe(200);
+    const [stuAMistakeUnreturned] = await env.db.list('mistakes', {
+      ownerId: stuA.user.id,
+      questionId: sharedQ.id,
+    });
+    expect(stuAMistakeUnreturned.attemptCount).toBe(1);
+    expect(stuAMistakeUnreturned.historyResultIds).not.toContain(qr2A.id);
+
+    // 发还月考二（showAnswers=false）后，学生错题归并 attemptCount=2 且隐藏解析；
+    // 若此时教师微调旧月考一（showAnswers=true）的 r1，严禁倒拨指针或泄露解析！
+    const ret2A = await env.app.inject({
+      method: 'POST',
+      url: `/api/assignments/${exam2Asgn.id}/return`,
+      headers: teacher.headers,
+      payload: { studentIds: [stuA.user.id] },
+    });
+    expect(ret2A.statusCode).toBe(200);
+    const [stuAMistakeReturned2] = await env.db.list('mistakes', {
+      ownerId: stuA.user.id,
+      questionId: sharedQ.id,
+    });
+    expect(stuAMistakeReturned2.attemptCount).toBe(2);
+    expect(stuAMistakeReturned2.questionResultId).toBe(qr2A.id);
+    expect(stuAMistakeReturned2.analysisLatex).toBe('');
+
+    const [qr1A] = await env.db.list('questionResults', { submissionId: sub1A.id });
+    const tweakOldR1 = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${qr1A.id}`,
+      headers: teacher.headers,
+      payload: { score: 3, verdict: 'partial', comment: '微调旧批改评语' },
+    });
+    expect(tweakOldR1.statusCode).toBe(200);
+    const [stuAMistakeAfterOldTweak] = await env.db.list('mistakes', {
+      ownerId: stuA.user.id,
+      questionId: sharedQ.id,
+    });
+    expect(stuAMistakeAfterOldTweak.questionResultId).toBe(qr2A.id);
+    expect(stuAMistakeAfterOldTweak.analysisLatex).toBe('');
+
+    // 撤回月考二发布（published: false）后，学生端 GET /api/student/mistakes 严禁返回 answerSliceUrl 或解析
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/batches/${exam2Batch.id}/publish`,
+      headers: teacher.headers,
+      payload: { published: false, showAnswers: true },
+    });
+    const stuUnpublishedView = await env.app.inject({
+      method: 'GET',
+      url: '/api/student/mistakes',
+      headers: stuA.headers,
+    });
+    expect(stuUnpublishedView.statusCode).toBe(200);
+    const stuUnpubItem = stuUnpublishedView
+      .json()
+      .find((m: { questionId?: string }) => m.questionId === sharedQ.id);
+    expect(stuUnpubItem.answerSliceUrl).toBeNull();
+    expect(stuUnpubItem.analysisLatex).toBe('');
+    expect(stuUnpubItem.parts[0].answerLatex).toBe('');
+
+    // 删除旧答卷 sub1A（导致 r1 从 questionResults 物理删除），随后将 r2 改判为 correct -> 绝不抛 23503，安全删除该错题
+    const delSub1ARes = await env.app.inject({
+      method: 'DELETE',
+      url: `/api/submissions/${sub1A.id}`,
+      headers: teacher.headers,
+    });
+    expect(delSub1ARes.statusCode).toBe(204);
+    expect(await env.db.get('questionResults', qr1A.id)).toBeUndefined();
+
+    const overrideR2Correct = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/results/${qr2A.id}`,
+      headers: teacher.headers,
+      payload: { verdict: 'correct', score: 10 },
+    });
+    expect(overrideR2Correct.statusCode).toBe(200);
+    const stuAMistakesAfterBothGone = await env.db.list('mistakes', {
+      ownerId: stuA.user.id,
+      questionId: sharedQ.id,
+    });
+    expect(stuAMistakesAfterBothGone).toHaveLength(0);
+  });
+
+  it('Review 3A P1-3 regression: preserves free-grading cropped figure on return with auto-draft paper, cleans incomplete placeholders on promoteBatchPaper(extractWithAi=true), and syncs returned student mistakes on promoteBatchPaper(extractWithAi=false)', async () => {
+    const env = await setupEnv();
+    const teacher = await env.createUser('reg_p13_t', 'teacher');
+    const student = await env.createUser('reg_p13_s', 'student');
+
+    const cls = await env.db.put('classes', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      name: '八年级(5)班',
+      code: '400004',
+      createdAt: env.at,
+    });
+    await env.db.put('memberships', {
+      id: randomUUID(),
+      classId: cls.id,
+      studentId: student.user.id,
+      joinedAt: env.at,
+    });
+
+    // Part A: 自由直批（带 figure_bbox）-> 生成无图 auto-draft pq + 教师错题裁剪图 -> 发还给学生 -> 学生错题保留裁剪图；
+    // 随后 promoteBatchPaper(extractWithAi=false) 同步更新已发还学生错题的新 questionId 并回收旧 auto-draft
+    const subKeyA = 'uploads/p13-a.png';
+    env.storage.set(subKeyA, PNG_PAGE);
+    const batchA = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      classId: cls.id,
+      title: '自由批改带图发还批次',
+      published: false,
+      showAnswers: true,
+      createdAt: env.at,
+    });
+    const asgnA = await env.db.put('assignments', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      classId: cls.id,
+      batchId: batchA.id,
+      title: '自由批改带图作业',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const subA = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batchA.id,
+      studentId: student.user.id,
+      label: '小李',
+      sourceFiles: [{ key: subKeyA, mime: 'image/png', name: 'a.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: asgnA.id,
+      studentId: student.user.id,
+      submissionId: subA.id,
+      state: 'grading',
+      submittedAt: env.at,
+      updatedAt: env.at,
+    });
+    env.setAiHandler(() => ({
+      answer_sheet_without_stems: false,
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 5,
+          comment: '看图失误',
+          wrong_excerpt_latex: '如图，求角度 $x$。',
+          student_answer_latex: '$30^\\circ$',
+          figure_bbox: [100, 100, 500, 350],
+        },
+      ],
+    }));
+    await env.workflow.run({ type: 'grade_submission', id: subA.id });
+    const oldDraftA = (await env.db.get('batches', batchA.id))!.paperId!;
+    expect(oldDraftA).toBeTruthy();
+
+    // 发还给学生 -> 学生错题必须继承教师错题上的裁剪配图！
+    const retA = await env.app.inject({
+      method: 'POST',
+      url: `/api/assignments/${asgnA.id}/return`,
+      headers: teacher.headers,
+      payload: {},
+    });
+    expect(retA.statusCode).toBe(200);
+    const [stuMistakeA] = await env.db.list('mistakes', { ownerId: student.user.id });
+    expect(stuMistakeA).toBeTruthy();
+    expect(stuMistakeA.figureImageKey).toBeTruthy();
+
+    // 快速固化 promoteBatchPaper(extractWithAi=false) -> 同步更新学生错题到新正式卷 questionId，并回收旧 auto-draft
+    const promoteFastRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/batches/${batchA.id}/promote-paper`,
+      headers: teacher.headers,
+      payload: { submissionId: subA.id, extractWithAi: false, title: '固化正式卷A' },
+    });
+    expect(promoteFastRes.statusCode).toBe(201);
+    const promotedPaperId = promoteFastRes.json().paper.id as string;
+    const [newPqA] = await env.db.list('paperQuestions', { paperId: promotedPaperId });
+    const [stuMistakeAAfter] = await env.db.list('mistakes', { ownerId: student.user.id });
+    expect(stuMistakeAAfter.questionId).toBe(newPqA.questionId);
+    expect(await env.db.get('papers', oldDraftA)).toBeUndefined();
+
+    // Part B: 纯答题卡自由直批产生 incomplete 占位题 -> promoteBatchPaper(extractWithAi=true) 清理旧自动草稿卷且 0 泄漏 incomplete 占位题
+    const subKeyB = 'uploads/p13-b.png';
+    env.storage.set(subKeyB, PNG_PAGE);
+    const batchB = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.user.id,
+      title: '纯答题卡高保真入库批次',
+      createdAt: env.at,
+    });
+    const subB = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batchB.id,
+      label: '小王',
+      sourceFiles: [{ key: subKeyB, mime: 'image/png', name: 'b.png', bytes: PNG_PAGE.length }],
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    env.setAiHandler(() => ({
+      answer_sheet_without_stems: true,
+      results: [
+        {
+          question_no: '1',
+          page: 1,
+          verdict: 'wrong',
+          score: 0,
+          max_score: 4,
+          comment: '选错',
+          wrong_excerpt_latex: '',
+          student_answer_latex: 'C',
+        },
+      ],
+    }));
+    await env.workflow.run({ type: 'grade_submission', id: subB.id });
+    const oldDraftB = (await env.db.get('batches', batchB.id))!.paperId!;
+    const [qrB] = await env.db.list('questionResults', { submissionId: subB.id });
+    const incompleteQidB = qrB.questionId!;
+    expect((await env.db.get('questions', incompleteQidB))?.poolStatus).toBe('incomplete');
+
+    const promoteAiRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/batches/${batchB.id}/promote-paper`,
+      headers: teacher.headers,
+      payload: { extractWithAi: true, title: '高保真提取卷B' },
+    });
+    expect(promoteAiRes.statusCode).toBe(201);
+    // 旧 auto-draft 与其 incomplete 占位题已被彻底回收，0 泄漏
+    expect(await env.db.get('papers', oldDraftB)).toBeUndefined();
+    expect(await env.db.get('questions', incompleteQidB)).toBeUndefined();
+    expect((await env.db.get('questionResults', qrB.id))?.questionId).toBeNull();
   });
 });

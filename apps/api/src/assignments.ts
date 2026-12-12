@@ -22,10 +22,12 @@ import type {
 } from '@hongbi/schema';
 import {
   byOrder,
+  cleanupOrphanedAutoDraftPaper,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
   findMistakeForResult,
   gradeSubmissionJob,
+  isAutoDraftPaper,
   isSolveLeaseActive,
   now,
   syncMistake,
@@ -77,11 +79,11 @@ function computeAssignmentCounts(
   };
 }
 
-function summarizeBatch(batch: Batch) {
+function summarizeBatch(batch: Batch, isAutoDraft = false) {
   return {
     id: batch.id,
     title: batch.title,
-    paperId: batch.paperId,
+    paperId: isAutoDraft ? null : batch.paperId,
     providerId: batch.providerId,
     promptTemplateId: batch.promptTemplateId,
     highRes: batch.highRes,
@@ -113,6 +115,8 @@ export function assignmentRoutes(ctx: Context) {
       db.list('submissions', { batchId: asgn.batchId }),
     ]);
     const liveBatch = exists(batch);
+    const boundPaper = liveBatch.paperId ? await db.get('papers', liveBatch.paperId) : null;
+    const batchHasAutoDraft = isAutoDraftPaper(boundPaper);
     const subById = new Map(subs.map((s) => [s.id, s]));
     const asByStudent = new Map(asList.map((as) => [as.studentId, as]));
     const memberIds = new Set(memberships.map((m) => m.studentId));
@@ -148,7 +152,7 @@ export function assignmentRoutes(ctx: Context) {
       ...asgn,
       className: cls?.name ?? '',
       showAnswers: liveBatch.showAnswers,
-      batch: summarizeBatch(liveBatch),
+      batch: summarizeBatch(liveBatch, batchHasAutoDraft),
       counts: computeAssignmentCounts(memberIds, asList, subById),
       roster,
     };
@@ -181,6 +185,12 @@ export function assignmentRoutes(ctx: Context) {
         listIn(db, 'assignmentSubmissions', 'assignmentId', targetAssignmentIds),
         listIn(db, 'submissions', 'batchId', targetBatchIds),
       ]);
+      const batchPaperIds = [
+        ...new Set(batches.map((b) => b.paperId).filter((pid): pid is string => Boolean(pid))),
+      ];
+      const batchPapers =
+        batchPaperIds.length > 0 ? await listIn(db, 'papers', 'id', batchPaperIds) : [];
+      const paperById = new Map(batchPapers.map((p) => [p.id, p]));
       const classById = new Map(classes.map((c) => [c.id, c]));
       const batchById = new Map(batches.map((b) => [b.id, b]));
       const membersByClass = new Map<string, Set<string>>();
@@ -212,7 +222,10 @@ export function assignmentRoutes(ctx: Context) {
           return {
             ...asgn,
             className: classById.get(asgn.classId)?.name ?? '',
-            paperId: batch?.paperId ?? null,
+            paperId:
+              batch?.paperId && !isAutoDraftPaper(paperById.get(batch.paperId))
+                ? batch.paperId
+                : null,
             showAnswers: batch?.showAnswers ?? false,
             counts: computeAssignmentCounts(memberSet, asList, subById),
           };
@@ -388,7 +401,29 @@ export function assignmentRoutes(ctx: Context) {
     const a = await teacher(req);
     const asgn = await readAssignment(a, req.params.id);
     const deleted = await db.transaction(async (tx) => {
+      // 全局锁序：batches -> papers -> questions(asc) -> assignments -> submissions(asc)
       const liveBatch = exists(await tx.lock('batches', asgn.batchId));
+      const oldAutoDraftId = liveBatch.paperId;
+      let shouldCleanupAutoDraft = false;
+      if (oldAutoDraftId) {
+        const oldPaper = await tx.lock('papers', oldAutoDraftId);
+        if (isAutoDraftPaper(oldPaper)) {
+          shouldCleanupAutoDraft = true;
+          const [oldItems, oldPqs] = await Promise.all([
+            tx.list('paperItems', { paperId: oldAutoDraftId }),
+            tx.list('paperQuestions', { paperId: oldAutoDraftId }),
+          ]);
+          const qids = [
+            ...new Set([
+              ...oldItems.map((it) => it.questionId),
+              ...oldPqs.map((pq) => pq.questionId),
+            ].filter((qid): qid is string => Boolean(qid))),
+          ].sort();
+          for (const qid of qids) {
+            await tx.lock('questions', qid);
+          }
+        }
+      }
       const liveAsgn = exists(await tx.lock('assignments', asgn.id));
       own(a, liveAsgn.ownerId);
       const rawSubs = (await tx.list('submissions', { batchId: liveBatch.id })).sort((x, y) =>
@@ -419,7 +454,11 @@ export function assignmentRoutes(ctx: Context) {
         .filter((k): k is string => Boolean(k));
       const allAs = await tx.list('assignmentSubmissions', { assignmentId: liveAsgn.id });
       await tx.remove('batches', liveBatch.id);
-      return { batch: liveBatch, asgn: liveAsgn, allAs, subs: lockedSubs, sliceKeys };
+      const retiredFigureKeys: string[] = [];
+      if (shouldCleanupAutoDraft && oldAutoDraftId) {
+        await cleanupOrphanedAutoDraftPaper(tx, oldAutoDraftId, liveBatch.id, now(), retiredFigureKeys);
+      }
+      return { batch: liveBatch, asgn: liveAsgn, allAs, subs: lockedSubs, sliceKeys, retiredFigureKeys };
     });
 
     const keySet = new Set<string>(deleted.sliceKeys);
@@ -436,6 +475,9 @@ export function assignmentRoutes(ctx: Context) {
     await Promise.allSettled([...keySet].map((k) => storage.delete(k)));
     for (const s of deleted.subs) {
       await removeSubmissionPages(storage, s).catch(() => {});
+    }
+    if (deleted.retiredFigureKeys.length) {
+      await cleanupRetiredMistakeFigureKeys(db, storage, deleted.retiredFigureKeys);
     }
     return reply.code(204).send();
   });
@@ -669,6 +711,8 @@ export function assignmentRoutes(ctx: Context) {
           : allAs.filter((x) => x.state !== 'returned').map((x) => x.studentId);
         targetStudentIds.sort();
 
+        const boundPaper = liveBatch.paperId ? await tx.get('papers', liveBatch.paperId) : undefined;
+        const batchHasFormalPaper = Boolean(liveBatch.paperId && !isAutoDraftPaper(boundPaper));
         const paperQuestions = liveBatch.paperId
           ? await listLite(tx, 'paperQuestions', { paperId: liveBatch.paperId })
           : [];
@@ -680,6 +724,34 @@ export function assignmentRoutes(ctx: Context) {
           ]),
         );
 
+        // 全局锁序预锁：assignmentSubmissions(asc) -> submissions(asc) -> users(asc)
+        const targetAsList = targetStudentIds
+          .map((sid) => asByStudent.get(sid))
+          .filter((x): x is AssignmentSubmission => Boolean(x))
+          .sort((x, y) => x.id.localeCompare(y.id));
+        const lockedAsByStudent = new Map<string, AssignmentSubmission>();
+        for (const item of targetAsList) {
+          const locked = await tx.lock('assignmentSubmissions', item.id);
+          if (locked) lockedAsByStudent.set(locked.studentId, locked);
+        }
+        const subIdsToLock = [
+          ...new Set(
+            [...lockedAsByStudent.values()]
+              .map((x) => x.submissionId)
+              .filter((sid): sid is string => Boolean(sid)),
+          ),
+        ].sort();
+        const lockedSubById = new Map<string, Submission>();
+        for (const sid of subIdsToLock) {
+          const locked = await tx.lock('submissions', sid);
+          if (locked) lockedSubById.set(locked.id, locked);
+        }
+        for (const sid of [...targetStudentIds].sort()) {
+          if (lockedAsByStudent.has(sid)) {
+            await tx.lock('users', sid);
+          }
+        }
+
         const returnedIds: string[] = [];
         const returnedResultIds: string[] = [];
         const skipped: Array<{ studentId: string; reason: string }> = [];
@@ -687,12 +759,11 @@ export function assignmentRoutes(ctx: Context) {
         const retiredCorrectionKeys: string[] = [];
 
         for (const studentId of targetStudentIds) {
-          const foundAs = asByStudent.get(studentId);
-          if (!foundAs) {
+          const liveAs = lockedAsByStudent.get(studentId);
+          if (!liveAs) {
             skipped.push({ studentId, reason: '该学生尚未提交作业' });
             continue;
           }
-          const liveAs = exists(await tx.lock('assignmentSubmissions', foundAs.id));
           if (!liveAs.submissionId) {
             skipped.push({ studentId, reason: '该答卷尚未送批，无法发还' });
             continue;
@@ -701,7 +772,7 @@ export function assignmentRoutes(ctx: Context) {
             skipped.push({ studentId, reason: '该答卷当前版本尚未完成批改，请先送批' });
             continue;
           }
-          const liveSub = await tx.lock('submissions', liveAs.submissionId);
+          const liveSub = lockedSubById.get(liveAs.submissionId);
           if (!liveSub || liveSub.status !== 'done') {
             skipped.push({ studentId, reason: '该答卷尚未完成批改，暂不可发还' });
             continue;
@@ -736,9 +807,11 @@ export function assignmentRoutes(ctx: Context) {
           for (const qr of results) {
             returnedResultIds.push(qr.id);
             const pq = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
-            const teacherMistake = !pq
-              ? await findMistakeForResult(tx, liveBatch.ownerId, qr)
-              : undefined;
+            const isDraftPq = !pq || !batchHasFormalPaper;
+            const teacherMistake =
+              isDraftPq && !pq?.figureImageKey && !pq?.figureSvg
+                ? await findMistakeForResult(tx, liveBatch.ownerId, qr)
+                : undefined;
             const synced = await syncMistake(
               tx,
               studentId,
@@ -751,17 +824,23 @@ export function assignmentRoutes(ctx: Context) {
               !liveBatch.showAnswers,
             );
             if (synced) {
-              const dq = !pq ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;
-              const nextStem = !pq ? synced.stemLatex || dq?.stemLatex || '' : synced.stemLatex;
+              const dq = isDraftPq ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;
+              const nextStem = isDraftPq
+                ? dq?.stemLatex?.trim() || synced.stemLatex
+                : synced.stemLatex;
               // 当 showAnswers === false 时，严禁在学生错题行中写入参考解析，彻底杜绝后续脱链或 AI 复批泄题
               const nextAnalysis = liveBatch.showAnswers
-                ? !pq
+                ? isDraftPq
                   ? synced.analysisLatex || dq?.analysisLatex || ''
                   : synced.analysisLatex
                 : '';
-              const nextFigureSvg = !pq ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null) : synced.figureSvg;
+              const nextFigureSvg = isDraftPq
+                ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null)
+                : synced.figureSvg;
               const nextFigureMode =
-                !pq && teacherMistake?.figureImageKey ? teacherMistake.figureMode : synced.figureMode;
+                isDraftPq && teacherMistake?.figureImageKey && !pq?.figureImageKey && !pq?.figureSvg
+                  ? teacherMistake.figureMode
+                  : synced.figureMode;
               if (
                 nextStem !== synced.stemLatex ||
                 nextAnalysis !== synced.analysisLatex ||

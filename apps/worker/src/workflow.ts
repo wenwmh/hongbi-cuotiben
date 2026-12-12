@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { listLite } from '@hongbi/db';
+import { listIn, listLite } from '@hongbi/db';
 import type { Repositories, SearchTable } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
@@ -72,6 +72,7 @@ import {
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
+  hasFormalPaper,
   isAutoDraftPaper,
   linkPaper,
   nextUpdatedAt,
@@ -163,13 +164,21 @@ function sanitizeWorkflowAiMeta(
   };
 }
 
-export function needsSolveBeforeGrade(b: Batch): boolean {
+export function needsSolveBeforeGrade(
+  b: Batch,
+  boundPaper?: Pick<Paper, 'sourceKind' | 'sourceFiles'> | null,
+): boolean {
   return (
     b.solveBeforeGrade &&
-    !b.paperId &&
+    (!b.paperId || isAutoDraftPaper(boundPaper)) &&
     !b.referenceText.trim() &&
     b.referenceFiles.length === 0
   );
+}
+
+async function needsSolveBeforeGradeLive(db: Repositories, b: Batch): Promise<boolean> {
+  if (!b.solveBeforeGrade || b.referenceText.trim() || b.referenceFiles.length > 0) return false;
+  return !(await hasFormalPaper(db, b));
 }
 
 export function isSolveLeaseActive(
@@ -585,7 +594,7 @@ export class Workflow {
         const nowMs = Date.now();
         const live = await db.get('batches', batchId);
         if (!live) return null;
-        if (live.paperId || !needsSolveBeforeGrade(live)) return live;
+        if ((await hasFormalPaper(db, live)) || !(await needsSolveBeforeGradeLive(db, live))) return live;
         const ds = live.draftStandard;
         if (ds?.status === 'ready' && ds.questions.length > 0) return live;
         if (ds?.status === 'failed') {
@@ -630,7 +639,7 @@ export class Workflow {
   ): Promise<'written' | 'superseded'> {
     const { db, py, storage } = this.deps;
     const batch = await db.get('batches', batchId);
-    if (!batch || batch.paperId) return 'superseded';
+    if (!batch || (await hasFormalPaper(db, batch))) return 'superseded';
     const solveAbort = new AbortController();
     let heartbeatStopped = false;
     let inFlightRenew: Promise<void> | null = null;
@@ -642,7 +651,7 @@ export class Workflow {
           const live = await tx.lock('batches', batchId);
           if (
             !live ||
-            live.paperId ||
+            (await hasFormalPaper(tx, live)) ||
             live.draftStandard?.status !== 'solving' ||
             live.draftStandard.solvingToken !== token
           ) {
@@ -767,7 +776,7 @@ export class Workflow {
       await stopHeartbeat();
       const finalized = await db.transaction(async (tx) => {
         const live = await tx.lock('batches', batchId);
-        if (!live || live.paperId || live.draftStandard?.solvingToken !== token) return false;
+        if (!live || (await hasFormalPaper(tx, live)) || live.draftStandard?.solvingToken !== token) return false;
         const ts = nextUpdatedAt(live.draftStandard.updatedAt);
         await tx.put('batches', {
           ...live,
@@ -830,7 +839,7 @@ export class Workflow {
     for (let attempt = 0; attempt < 4; attempt++) {
       const decision = await db.transaction(async (tx) => {
         const live = await tx.lock('batches', initialBatch.id);
-        if (!live || !needsSolveBeforeGrade(live)) {
+        if (!live || !(await needsSolveBeforeGradeLive(tx, live))) {
           return { action: 'done' as const, batch: live ?? initialBatch };
         }
         if (live.draftStandard?.status === 'ready' && live.draftStandard.questions.length > 0) {
@@ -870,8 +879,8 @@ export class Workflow {
         const latest = (await db.get('batches', initialBatch.id)) ?? initialBatch;
         // 放行一律复核最新批次状态：若写入后恰被教师清空/重新定锚，或求解期间已失去 token，均绝不按空标准偷跑批改
         if (
-          latest.paperId ||
-          !needsSolveBeforeGrade(latest) ||
+          (await hasFormalPaper(db, latest)) ||
+          !(await needsSolveBeforeGradeLive(db, latest)) ||
           (latest.draftStandard?.status === 'ready' && latest.draftStandard.questions.length > 0)
         ) {
           return latest;
@@ -885,8 +894,8 @@ export class Workflow {
       const latest = await this.waitForDraftStandard(initialBatch.id, decision.token);
       if (!latest) return initialBatch;
       if (
-        latest.paperId ||
-        !needsSolveBeforeGrade(latest) ||
+        (await hasFormalPaper(db, latest)) ||
+        !(await needsSolveBeforeGradeLive(db, latest)) ||
         (latest.draftStandard?.status === 'ready' && latest.draftStandard.questions.length > 0)
       ) {
         return latest;
@@ -894,7 +903,7 @@ export class Workflow {
     }
     const finalBatch = (await db.get('batches', initialBatch.id)) ?? initialBatch;
     if (
-      needsSolveBeforeGrade(finalBatch) &&
+      (await needsSolveBeforeGradeLive(db, finalBatch)) &&
       !(finalBatch.draftStandard?.status === 'ready' && finalBatch.draftStandard.questions.length > 0)
     ) {
       throw new Error('批次共享标准定锚尚未就绪，请稍后重试');
@@ -927,7 +936,7 @@ export class Workflow {
   private async solveAnchorJob(job: Extract<Job, { type: 'solve_anchor' }>) {
     const { db } = this.deps;
     const batch = await db.get('batches', job.id);
-    if (!batch || batch.paperId) return;
+    if (!batch || (await hasFormalPaper(db, batch))) return;
     if (batch.draftStandard?.status !== 'solving') return;
     const jobToken = job.token ?? null;
     const activeToken = batch.draftStandard.solvingToken ?? null;
@@ -1328,9 +1337,19 @@ export class Workflow {
         autoLocalEmbed = false;
       }
       saved = await db.transaction(async (tx) => {
+        // 全局锁序：batches -> papers -> questions(asc) -> submissions -> mistakes(asc)
         let b = await tx.lock('batches', sub.batchId);
         // Match the editor lock so a standard cannot change between validation and commit.
         const lockedPaper = b?.paperId ? await tx.lock('papers', b.paperId) : undefined;
+        if (lockedPaper && isAutoDraftPaper(lockedPaper)) {
+          const preDraftPqs = await tx.list('paperQuestions', { paperId: lockedPaper.id });
+          const preDraftQids = [
+            ...new Set(preDraftPqs.map((pq) => pq.questionId).filter((qid): qid is string => Boolean(qid))),
+          ].sort();
+          for (const qid of preDraftQids) {
+            await tx.lock('questions', qid);
+          }
+        }
         const s = await tx.lock('submissions', id);
         if (!b || s?.status !== 'grading' || s.processingToken !== processingToken) return;
         const liveHasFormalPaper = Boolean(b.paperId && !isAutoDraftPaper(lockedPaper));
@@ -1567,6 +1586,16 @@ export class Workflow {
             r,
           ]),
         );
+        // 按 mistake.id 升序预锁本答卷关联的既有教师错题，避免与批量错题编辑发生逆序死锁
+        const prevResultIds = [...previous.values()].map((r) => r.id);
+        if (prevResultIds.length > 0) {
+          const existingMistakes = await listIn(tx, 'mistakes', 'questionResultId', prevResultIds, {
+            ownerId: b.ownerId,
+          });
+          for (const mid of [...new Set(existingMistakes.map((m) => m.id))].sort()) {
+            await tx.lock('mistakes', mid);
+          }
+        }
         for (const [orderIndex, row] of rows.entries()) {
           const key = normalizeQuestionNo(row.questionNo),
             q = map.get(key),

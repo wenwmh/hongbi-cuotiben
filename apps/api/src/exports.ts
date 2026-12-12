@@ -10,7 +10,7 @@ import {
   type ZipEntryValue,
 } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
-import { byOrder } from '@hongbi/worker';
+import { byOrder, isAutoDraftPaper } from '@hongbi/worker';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type {
   Batch,
@@ -462,6 +462,7 @@ interface MistakeWorksheetItem {
   stemLatex: string;
   optionsLines: string[];
   parts: QuestionPart[];
+  partFigureMdPaths: Array<string | null>;
   answerLatex: string;
   analysisLatex: string;
   rubricSummary: string[];
@@ -593,8 +594,8 @@ function buildStudentMistakeHtml(
         .filter((p) => p.analysisLatex.trim().length > 0)
         .map((p) => `${formatPartNoLabel(p.partNo)} ${p.analysisLatex.trim()}`)
         .join('\n');
-      const resolvedAnswerText = item.answerLatex || partAnswers;
-      const resolvedAnalysisText = item.analysisLatex || partAnalyses;
+      const resolvedAnswerText = [item.answerLatex, partAnswers].filter(Boolean).join('\n');
+      const resolvedAnalysisText = [item.analysisLatex, partAnalyses].filter(Boolean).join('\n');
       const ans = resolvedAnswerText ? escapeHtml(resolvedAnswerText) : '（暂无标准答案，请以课堂讲解为准）';
       const analysis = resolvedAnalysisText
         ? `<div class="ans-sub"><strong>解析：</strong>${escapeHtml(resolvedAnalysisText)}</div>`
@@ -898,12 +899,17 @@ function buildStudentMistakeMarkdown(
       lines.push('');
     }
     if (item.parts.length > 0) {
-      for (const part of item.parts) {
+      for (let pIdx = 0; pIdx < item.parts.length; pIdx++) {
+        const part = item.parts[pIdx];
         const label = formatPartNoLabel(part.partNo);
         lines.push(`- **${label}**（${formatNumberCompact(part.maxScore)} 分）${part.stemLatex}`);
         const partOpts = formatWorksheetOptionLines(part.optionLayout, [], part.structuredOptions);
         for (const optLine of partOpts) {
           lines.push(`  - ${optLine}`);
+        }
+        const partMdPath = item.partFigureMdPaths[pIdx];
+        if (partMdPath) {
+          lines.push(`  ![第 ${r.questionNo} 题 ${label} 配图](${partMdPath})`);
         }
       }
       lines.push('');
@@ -943,8 +949,8 @@ function buildStudentMistakeMarkdown(
       .filter((p) => p.analysisLatex.trim().length > 0)
       .map((p) => `${formatPartNoLabel(p.partNo)} ${p.analysisLatex.trim()}`)
       .join('；');
-    const resolvedAnswer = item.answerLatex || partAnswers;
-    const resolvedAnalysis = item.analysisLatex || partAnalyses;
+    const resolvedAnswer = [item.answerLatex, partAnswers].filter(Boolean).join('\n');
+    const resolvedAnalysis = [item.analysisLatex, partAnalyses].filter(Boolean).join('\n');
     lines.push(`### ${idx + 1}. 第 ${r.questionNo} 题（满分 ${formatNumberCompact(r.maxScore)} 分）`);
     lines.push(`- **参考答案：** ${resolvedAnswer || '（暂无标准答案，请以课堂讲解为准）'}`);
     if (resolvedAnalysis) {
@@ -966,6 +972,8 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     (x, y) => x.createdAt.localeCompare(y.createdAt) || x.label.localeCompare(y.label) || x.id.localeCompare(y.id),
   );
 
+  const boundPaper = b.paperId ? await db.get('papers', b.paperId) : null;
+  const hasFormalPaper = Boolean(b.paperId && !isAutoDraftPaper(boundPaper));
   const paperQuestions: PaperQuestion[] = b.paperId
     ? await db.list('paperQuestions', { paperId: b.paperId })
     : [];
@@ -1160,20 +1168,38 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
         const linkedMistake =
           mistakeByResultId.get(r.id) ??
           (resolvedQid ? (mistakeByQuestionId.get(resolvedQid) ?? null) : null);
-        const dq = pq ? null : (dqByNo.get(norm) ?? null);
+        const dq = !pq || !hasFormalPaper ? (dqByNo.get(norm) ?? null) : null;
         const stemLatex =
           pq?.stemLatex?.trim() ||
           poolQ?.stemLatex?.trim() ||
           r.wrongExcerptLatex?.trim() ||
           dq?.stemLatex?.trim() ||
           '';
-        const optionLayout = pq?.optionLayout ?? poolQ?.optionLayout ?? 'auto';
+        const optionLayout =
+          pq?.optionLayout && pq.optionLayout !== 'auto'
+            ? pq.optionLayout
+            : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto');
         const optionsLines = formatWorksheetOptionLines(
           optionLayout,
-          pq?.optionsJson ?? poolQ?.optionsJson ?? [],
-          pq?.structuredOptions ?? poolQ?.structuredOptions ?? [],
+          pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
+          pq?.structuredOptions?.length ? pq.structuredOptions : (poolQ?.structuredOptions ?? []),
         );
         const parts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
+        const partFigureMdPaths = parts.map((part) => {
+          if (!part.figureSvg) return null;
+          const cleanPartSvg = sanitizeSvg(part.figureSvg);
+          if (!cleanPartSvg) return null;
+          const svgHash = createHash('sha256').update(cleanPartSvg, 'utf8').digest('hex');
+          const mdPath = registerFigureAsset(
+            `svg:${svgHash}`,
+            `${r.questionNo}_p${part.partNo}`,
+            svgHash.slice(0, 8),
+            'svg',
+            Buffer.from(cleanPartSvg, 'utf8'),
+          );
+          figureInstanceCount += 1;
+          return mdPath;
+        });
         const answerLatex = pq?.answerLatex?.trim() || poolQ?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
         const analysisLatex =
           pq?.analysisLatex?.trim() || poolQ?.analysisLatex?.trim() || dq?.analysisLatex?.trim() || '';
@@ -1190,6 +1216,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           stemLatex,
           optionsLines,
           parts,
+          partFigureMdPaths,
           answerLatex,
           analysisLatex,
           rubricSummary,

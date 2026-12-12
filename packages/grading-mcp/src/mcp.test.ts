@@ -455,3 +455,43 @@ it('PR3 2D answer slicing: pads >=18px, merges overlapping same-page regions, st
   expect(fallback).not.toBeNull();
   expect((await sharp(fallback!).metadata()).format).toBe('webp');
 });
+
+it('cropAnswerRegionsSlice scales ultra-tall 18000px single & stacked slices below WebP 16383px limit', async () => {
+  // 单块超高 200x18000 条形页图（超过 WebP 16383px 硬上限）
+  const ultraTallPage = await sharp({
+    create: { width: 200, height: 18000, channels: 3, background: { r: 250, g: 248, b: 242 } },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+
+  const singleWebp = await cropAnswerRegionsSlice(
+    async () => ultraTallPage,
+    [{ page: 1, bbox: [0, 0, 1000, 1000], kind: 'work' }],
+    { paddingRatio: 0, minPadPx: 0 },
+  );
+  expect(singleWebp).not.toBeNull();
+  const singleMeta = await sharp(singleWebp!).metadata();
+  expect(singleMeta.format).toBe('webp');
+  expect(singleMeta.height!).toBeLessThanOrEqual(16383);
+  expect(singleMeta.height!).toBeGreaterThan(1000);
+
+  // 多块拼接后总高度超过 16383px（两块 9000px 纵向拼接 = 18008px）
+  const tall9kPage = await sharp({
+    create: { width: 200, height: 9000, channels: 3, background: { r: 245, g: 250, b: 255 } },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  const stackedWebp = await cropAnswerRegionsSlice(
+    async (p) => (p === 1 || p === 2 ? tall9kPage : null),
+    [
+      { page: 1, bbox: [0, 0, 1000, 1000], kind: 'work' },
+      { page: 2, bbox: [0, 0, 1000, 1000], kind: 'work' },
+    ],
+    { paddingRatio: 0, minPadPx: 0 },
+  );
+  expect(stackedWebp).not.toBeNull();
+  const stackedMeta = await sharp(stackedWebp!).metadata();
+  expect(stackedMeta.format).toBe('webp');
+  expect(stackedMeta.height!).toBeLessThanOrEqual(16383);
+  expect(stackedMeta.height!).toBeGreaterThan(1000);
+});

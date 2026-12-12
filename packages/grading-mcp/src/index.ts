@@ -767,6 +767,7 @@ export async function cropAnswerRegionsSlice(
     return buf;
   };
 
+  const MAX_SLICE_TOTAL_HEIGHT = 16_000;
   const pieces: Array<{ buf: Buffer; width: number; height: number }> = [];
   for (const reg of effectiveRegions) {
     const pageBuf = await readPageCached(reg.page);
@@ -780,7 +781,12 @@ export async function cropAnswerRegionsSlice(
         .rotate()
         .extract(rect)
         .flatten({ background: '#ffffff' })
-        .resize({ width: maxWidth, withoutEnlargement: true })
+        .resize({
+          width: maxWidth,
+          height: MAX_SLICE_TOTAL_HEIGHT,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
         .png()
         .toBuffer({ resolveWithObject: true });
       if (info.width > 0 && info.height > 0) {
@@ -795,14 +801,53 @@ export async function cropAnswerRegionsSlice(
 
   try {
     if (pieces.length === 1) {
-      return await sharp(pieces[0].buf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
-        .webp({ quality })
-        .toBuffer();
+      const single = pieces[0];
+      const pipeline = sharp(single.buf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS });
+      if (single.height > MAX_SLICE_TOTAL_HEIGHT || single.width > MAX_SLICE_TOTAL_HEIGHT) {
+        pipeline.resize({
+          width: Math.min(maxWidth, MAX_SLICE_TOTAL_HEIGHT),
+          height: MAX_SLICE_TOTAL_HEIGHT,
+          fit: 'inside',
+          withoutEnlargement: true,
+        });
+      }
+      return await pipeline.webp({ quality }).toBuffer();
     }
 
-    const totalWidth = Math.min(maxWidth, Math.max(...pieces.map((p) => p.width)));
+    const separatorsTotal = SLICE_SEPARATOR_PX * (pieces.length - 1);
+    const rawPiecesHeight = pieces.reduce((sum, p) => sum + p.height, 0);
+    let finalPieces = pieces;
+    if (rawPiecesHeight + separatorsTotal > MAX_SLICE_TOTAL_HEIGHT) {
+      const maxPiecesHeight = Math.max(pieces.length, MAX_SLICE_TOTAL_HEIGHT - separatorsTotal);
+      const scale = maxPiecesHeight / rawPiecesHeight;
+      const scaled: Array<{ buf: Buffer; width: number; height: number }> = [];
+      for (const piece of pieces) {
+        const targetH = Math.max(1, Math.floor(piece.height * scale));
+        const targetW = Math.max(1, Math.min(maxWidth, Math.floor(piece.width * scale)));
+        const { data, info } = await sharp(piece.buf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+          .resize({
+            width: targetW,
+            height: targetH,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .png()
+          .toBuffer({ resolveWithObject: true });
+        if (info.width > 0 && info.height > 0) {
+          scaled.push({ buf: data, width: info.width, height: info.height });
+        }
+      }
+      if (scaled.length === 0) return null;
+      finalPieces = scaled;
+    }
+
+    const totalWidth = Math.min(
+      Math.min(maxWidth, MAX_SLICE_TOTAL_HEIGHT),
+      Math.max(...finalPieces.map((p) => p.width)),
+    );
     const totalHeight =
-      pieces.reduce((sum, p) => sum + p.height, 0) + SLICE_SEPARATOR_PX * (pieces.length - 1);
+      finalPieces.reduce((sum, p) => sum + p.height, 0) +
+      SLICE_SEPARATOR_PX * (finalPieces.length - 1);
     const separatorBar = await sharp({
       create: {
         width: totalWidth,
@@ -816,10 +861,10 @@ export async function cropAnswerRegionsSlice(
 
     const composites: sharp.OverlayOptions[] = [];
     let yOffset = 0;
-    for (let i = 0; i < pieces.length; i++) {
-      composites.push({ input: pieces[i].buf, left: 0, top: yOffset });
-      yOffset += pieces[i].height;
-      if (i < pieces.length - 1) {
+    for (let i = 0; i < finalPieces.length; i++) {
+      composites.push({ input: finalPieces[i].buf, left: 0, top: yOffset });
+      yOffset += finalPieces[i].height;
+      if (i < finalPieces.length - 1) {
         composites.push({ input: separatorBar, left: 0, top: yOffset });
         yOffset += SLICE_SEPARATOR_PX;
       }

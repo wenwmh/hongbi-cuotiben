@@ -47,6 +47,7 @@ import type { Entities, PaperQuestion, PaperSourceAsset, PoolQuestion, QuestionP
 import {
   byOrder,
   cropPageFigure,
+  isAutoDraftPaper,
   ModelConfigurationError,
   now,
 } from '@hongbi/worker';
@@ -261,7 +262,9 @@ export function paperRoutes(ctx: Context) {
         ...(a.role === 'admin' ? {} : { ownerId: a.id }),
         ...(sourceKind && sourceKind !== 'all' ? { sourceKind } : {}),
       };
-      return db.list('papers', filter);
+      const papers = await db.list('papers', filter);
+      if (sourceKind === 'all') return papers;
+      return papers.filter((p) => !isAutoDraftPaper(p));
     },
   );
   app.post(prefix + '/papers', { schema: { body: createPaper } }, async (req, reply) => {
