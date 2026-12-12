@@ -10,6 +10,8 @@ dependencies = [
     "pymupdf>=1.25,<2",
     "pillow>=11,<13",
     "pillow-heif>=1.1,<2",
+    "opencv-python-headless>=4.10,<5",
+    "numpy>=1.26,<3",
 ]
 
 [dependency-groups]

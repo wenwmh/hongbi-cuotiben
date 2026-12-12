@@ -20,9 +20,11 @@ import type {
   CreateBatch,
   CreatePaper,
   CreateSubmission,
+  DetectCornersOutput,
   DiscoveredModel,
   DiscoverModelsInput,
   DiscoverModelsResponse,
+  DocumentCorners,
   DraftStandard,
   DraftStandardPatch,
   DraftStandardQuestion,
@@ -54,11 +56,15 @@ import type {
   QuestionResult,
   RecheckMode,
   RecognizeQuestionInput,
+  RecropPaperQuestionFigureInput,
   RegradeInput,
   ResolveRecheckInput,
   ResultPatch,
   RetrySubmissionInput,
   RubricItem,
+  ScanImageInput,
+  ScanImageMode,
+  ScanImageOutput,
   SimilarItem,
   SolveAnchorInput,
   SortPagesOutput,
@@ -106,9 +112,11 @@ export type {
   CalibrationExample,
   ClassStudentMistakeItem,
   ClassStudentMistakesResponse,
+  DetectCornersOutput,
   DiscoveredModel,
   DiscoverModelsInput,
   DiscoverModelsResponse,
+  DocumentCorners,
   DraftStandard,
   DraftStandardPatch,
   DraftStandardQuestion,
@@ -122,8 +130,12 @@ export type {
   PromptTemplateInput,
   PromptTemplatePatch,
   PromptTemplateView,
+  RecropPaperQuestionFigureInput,
   RegradeInput,
   RubricItem,
+  ScanImageInput,
+  ScanImageMode,
+  ScanImageOutput,
   SolveAnchorInput,
   StepScoreItem,
 };
@@ -573,6 +585,18 @@ export const api = {
       body: JSON.stringify(body),
       ...(options?.signal ? { signal: options.signal } : {}),
     }),
+  detectCorners: (data: string, options?: { signal?: AbortSignal }) =>
+    requestJson<DetectCornersOutput>('/assets/detect-corners', {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    }),
+  scanImage: (body: ScanImageInput, options?: { signal?: AbortSignal }) =>
+    requestJson<ScanImageOutput>('/assets/scan-image', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    }),
 
   // Admin Users
   listUsers: () => requestJson<UserWithStats[]>('/admin/users'),
@@ -717,10 +741,26 @@ export const api = {
     }),
   paperPageUrl: (paperId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>
     `/api/papers/${encodeURIComponent(paperId)}/pages/${pageNum}?resolution=${resolution}`,
-  paperQuestionFigureUrl: (paperId: string, questionId: string) =>
-    `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure`,
-  mistakeFigureUrl: (mistakeId: string) =>
-    `/api/mistakes/${encodeURIComponent(mistakeId)}/figure`,
+  paperQuestionFigureUrl: (paperId: string, questionId: string, cacheBust?: string | null) =>
+    `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
+    }`,
+  recropPaperQuestionFigure: (
+    paperId: string,
+    questionId: string,
+    body: RecropPaperQuestionFigureInput,
+  ) =>
+    requestJson<PaperQuestion & { hasFigureImage?: boolean }>(
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/recrop-figure`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  mistakeFigureUrl: (mistakeId: string, cacheBust?: string | null) =>
+    `/api/mistakes/${encodeURIComponent(mistakeId)}/figure${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
+    }`,
   downloadPaperExport: (paperId: string, format: 'tex' | 'md' | 'json', title?: string) =>
     downloadEndpoint(
       `/papers/${encodeURIComponent(paperId)}/export?format=${format}`,

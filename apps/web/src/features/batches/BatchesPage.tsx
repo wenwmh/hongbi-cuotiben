@@ -2205,6 +2205,7 @@ export function BatchesPage() {
                     onReorderFiles={(ordered) =>
                       setAsgnAttachments((curr) => mergeReorderedItems(curr, ordered))
                     }
+                    onReplaceFiles={(nextFiles) => setAsgnAttachments(nextFiles)}
                     onRemove={(idx) => {
                       setAsgnAttachments((prev) => prev.filter((_, i) => i !== idx));
                       setAsgnAttachmentError(undefined);
@@ -2316,6 +2317,9 @@ export function BatchesPage() {
               }}
               onReorderFiles={(ordered) => {
                 if (!quickGradePendingRef.current) setQuickFiles((prev) => mergeReorderedItems(prev, ordered));
+              }}
+              onReplaceFiles={(nextFiles) => {
+                if (!quickGradePendingRef.current) setQuickFiles(nextFiles);
               }}
               onRemove={(idx) => {
                 if (!quickGradePendingRef.current) {

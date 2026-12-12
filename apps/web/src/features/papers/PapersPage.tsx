@@ -1004,7 +1004,11 @@ export function PapersPage() {
                       {hasFigure && (
                         <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
                           <QuestionFigure
-                            imageUrl={q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id) : null}
+                            imageUrl={
+                              q.figureImageKey
+                                ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey)
+                                : null
+                            }
                             svg={q.figureSvg}
                             mode={q.figureMode}
                             caption={q.figureCaption}
@@ -1375,6 +1379,7 @@ export function PapersPage() {
                       });
                     }}
                     onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
+                    onReplaceFiles={(nextFiles) => setSourceFiles(nextFiles)}
                     onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
                   />
                 )}

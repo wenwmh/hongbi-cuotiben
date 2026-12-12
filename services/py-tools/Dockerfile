@@ -1,5 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.11 AS uv
 FROM python:3.12-slim
+ENV OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2
 WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./

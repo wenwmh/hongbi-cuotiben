@@ -82,13 +82,14 @@ export interface CropRect {
 }
 
 /**
- * 将 0..1000 归一化坐标 [x1, y1, x2, y2] 换算为像素矩形，四周自动增加约 2% 安全留白并严格 clamp 到页面边界。
+ * 将 0..1000 归一化坐标 [x1, y1, x2, y2] 换算为像素矩形，四周按 paddingRatio（默认 2%，手动重框可传 0 实现所见即所得）增加留白并严格 clamp 到页面边界。
  * 若裁剪区小于 24x24px 或参数不合法则返回 null。
  */
 export function computeFigureCropRect(
   pageWidth: number,
   pageHeight: number,
   bbox: FigureBbox,
+  paddingRatio = 0.02,
 ): CropRect | null {
   if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth < 24 || pageHeight < 24) {
     return null;
@@ -96,8 +97,9 @@ export function computeFigureCropRect(
   const parsed = figureBbox.safeParse(bbox);
   if (!parsed.success) return null;
   const [x1, y1, x2, y2] = parsed.data;
-  const padX = Math.round(pageWidth * 0.02);
-  const padY = Math.round(pageHeight * 0.02);
+  const safePad = Number.isFinite(paddingRatio) && paddingRatio >= 0 ? Math.min(0.25, paddingRatio) : 0.02;
+  const padX = Math.round(pageWidth * safePad);
+  const padY = Math.round(pageHeight * safePad);
   const left = Math.max(0, Math.min(pageWidth - 1, Math.floor((x1 * pageWidth) / 1000) - padX));
   const top = Math.max(0, Math.min(pageHeight - 1, Math.floor((y1 * pageHeight) / 1000) - padY));
   const right = Math.max(left, Math.min(pageWidth, Math.ceil((x2 * pageWidth) / 1000) + padX));
@@ -108,24 +110,446 @@ export function computeFigureCropRect(
   return { left, top, width, height };
 }
 
+export interface CropPageFigureOptions {
+  /** 是否默认对裁剪出的配图做快速局部纸底光照归一化净底（默认 true；纯白电子页自动直通） */
+  cleanBackground?: boolean;
+  /** 四周外扩留白比例：AI 自动提取默认 0.02；手动拉框重裁传 0 实现 100% 所见即所得 */
+  paddingRatio?: number;
+}
+
+function histogramPercentile(hist: Uint32Array, count: number, pct: number): number {
+  const target = Math.max(1, Math.ceil(count * pct));
+  let acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= target) return v;
+  }
+  return 255;
+}
+
+/** 求解 3×3 对称正定线性方程组 A * x = b（用于拟合配图粗网格的平滑光照平面 a + b*u + c*v） */
+function solve3x3(
+  m00: number,
+  m01: number,
+  m02: number,
+  m11: number,
+  m12: number,
+  m22: number,
+  b0: number,
+  b1: number,
+  b2: number,
+): [number, number, number] | null {
+  const det =
+    m00 * (m11 * m22 - m12 * m12) -
+    m01 * (m01 * m22 - m12 * m02) +
+    m02 * (m01 * m12 - m11 * m02);
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null;
+  const invDet = 1 / det;
+  const c00 = (m11 * m22 - m12 * m12) * invDet;
+  const c01 = (m02 * m12 - m01 * m22) * invDet;
+  const c02 = (m01 * m12 - m02 * m11) * invDet;
+  const c11 = (m00 * m22 - m02 * m02) * invDet;
+  const c12 = (m01 * m02 - m00 * m12) * invDet;
+  const c22 = (m00 * m11 - m01 * m01) * invDet;
+  return [
+    c00 * b0 + c01 * b1 + c02 * b2,
+    c01 * b0 + c11 * b1 + c12 * b2,
+    c02 * b0 + c12 * b1 + c22 * b2,
+  ];
+}
+
+/**
+ * 纯内存、零外部依赖的快速局部背景光照归一化：
+ * - 先基于外圈边缘与全图低色度（chroma <= 26）像素的 80% 分位判断纯白电子 PDF：三通道均 >= 246 直接零修改直通
+ *   （哪怕中央有大块灰色“求阴影面积”三角形或浅蓝条形图也绝不误触发漂白）；
+ * - 对带黄灰阴影的真实拍照配图，采用 <= 4×4 粗网格 + 稳健线性光照平面剔除图形内部灰块与彩色填充，
+ *   再由周围真实纸底插值生成平滑光照场，同时对彩色像素做保色相高光保护，100% 保住几何阴影、彩柱、铅笔线与红笔。
+ */
+function cleanFigureBackgroundRgb(rgb: Buffer, width: number, height: number): Buffer | null {
+  if (width < 16 || height < 16 || rgb.length < width * height * 3) return null;
+
+  const globalPaperHistR = new Uint32Array(256);
+  const globalPaperHistG = new Uint32Array(256);
+  const globalPaperHistB = new Uint32Array(256);
+  const globalLowChromaHistR = new Uint32Array(256);
+  const globalLowChromaHistG = new Uint32Array(256);
+  const globalLowChromaHistB = new Uint32Array(256);
+  const borderLowChromaHistR = new Uint32Array(256);
+  const borderLowChromaHistG = new Uint32Array(256);
+  const borderLowChromaHistB = new Uint32Array(256);
+
+  let totalSampled = 0;
+  let totalPaper = 0;
+  let globalLowChromaCount = 0;
+  let borderLowChromaCount = 0;
+  const borderX = Math.max(2, Math.floor(width * 0.12));
+  const borderY = Math.max(2, Math.floor(height * 0.12));
+
+  for (let y = 0; y < height; y += 2) {
+    const isBorderY = y < borderY || y >= height - borderY;
+    const rowOff = y * width * 3;
+    for (let x = 0; x < width; x += 2) {
+      const i = rowOff + x * 3;
+      const r = rgb[i];
+      const g = rgb[i + 1];
+      const b = rgb[i + 2];
+      totalSampled++;
+      const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
+      const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
+      const chroma = maxC - minC;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma >= 95 && chroma <= 65) {
+        globalPaperHistR[r]++;
+        globalPaperHistG[g]++;
+        globalPaperHistB[b]++;
+        totalPaper++;
+      }
+      if (luma >= 95 && chroma <= 26) {
+        globalLowChromaHistR[r]++;
+        globalLowChromaHistG[g]++;
+        globalLowChromaHistB[b]++;
+        globalLowChromaCount++;
+        if (isBorderY || x < borderX || x >= width - borderX) {
+          borderLowChromaHistR[r]++;
+          borderLowChromaHistG[g]++;
+          borderLowChromaHistB[b]++;
+          borderLowChromaCount++;
+        }
+      }
+    }
+  }
+
+  // 非白纸背景（如纯色测试块或深色实景截图）直通不改像素
+  if (totalSampled === 0 || totalPaper < totalSampled * 0.25) return null;
+
+  // 纯白电子 PDF 精准直通：外圈边缘与全图低色度（chroma <= 26）的 p80 三通道均 >= 246 时零修改直通
+  if (globalLowChromaCount >= 16 && borderLowChromaCount >= 8) {
+    const gP80R = histogramPercentile(globalLowChromaHistR, globalLowChromaCount, 0.8);
+    const gP80G = histogramPercentile(globalLowChromaHistG, globalLowChromaCount, 0.8);
+    const gP80B = histogramPercentile(globalLowChromaHistB, globalLowChromaCount, 0.8);
+    const bP80R = histogramPercentile(borderLowChromaHistR, borderLowChromaCount, 0.8);
+    const bP80G = histogramPercentile(borderLowChromaHistG, borderLowChromaCount, 0.8);
+    const bP80B = histogramPercentile(borderLowChromaHistB, borderLowChromaCount, 0.8);
+    if (Math.min(gP80R, gP80G, gP80B) >= 246 && Math.min(bP80R, bP80G, bP80B) >= 246) {
+      return null;
+    }
+  }
+
+  const p85R = histogramPercentile(globalPaperHistR, totalPaper, 0.85);
+  const p85G = histogramPercentile(globalPaperHistG, totalPaper, 0.85);
+  const p85B = histogramPercentile(globalPaperHistB, totalPaper, 0.85);
+  const p85Luma = 0.299 * p85R + 0.587 * p85G + 0.114 * p85B;
+
+  // 粗网格（<= 4×4）估算平滑光照平面，防止把大块几何灰阴影或彩柱误当背景
+  const gridX = Math.max(2, Math.min(4, Math.round(width / 120)));
+  const gridY = Math.max(2, Math.min(4, Math.round(height / 120)));
+  const cellCount = gridX * gridY;
+  const cellR = new Float32Array(cellCount);
+  const cellG = new Float32Array(cellCount);
+  const cellB = new Float32Array(cellCount);
+  const cellU = new Float32Array(cellCount);
+  const cellV = new Float32Array(cellCount);
+  const cellValid = new Uint8Array(cellCount);
+
+  const histR = new Uint32Array(256);
+  const histG = new Uint32Array(256);
+  const histB = new Uint32Array(256);
+
+  let validCells = 0;
+
+  for (let gy = 0; gy < gridY; gy++) {
+    const y0 = Math.floor((gy * height) / gridY);
+    const y1 = Math.floor(((gy + 1) * height) / gridY);
+    const vCoord = ((gy + 0.5) / gridY) * 2 - 1;
+    for (let gx = 0; gx < gridX; gx++) {
+      const x0 = Math.floor((gx * width) / gridX);
+      const x1 = Math.floor(((gx + 1) * width) / gridX);
+      const uCoord = ((gx + 0.5) / gridX) * 2 - 1;
+      histR.fill(0);
+      histG.fill(0);
+      histB.fill(0);
+      let cellSamples = 0;
+      let paperCount = 0;
+
+      for (let y = y0; y < y1; y += 2) {
+        const rowOff = y * width * 3;
+        for (let x = x0; x < x1; x += 2) {
+          const i = rowOff + x * 3;
+          const r = rgb[i];
+          const g = rgb[i + 1];
+          const b = rgb[i + 2];
+          cellSamples++;
+          const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
+          const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
+          const chroma = maxC - minC;
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma >= 95 && chroma <= 42) {
+            histR[r]++;
+            histG[g]++;
+            histB[b]++;
+            paperCount++;
+          }
+        }
+      }
+
+      const idx = gy * gridX + gx;
+      cellU[idx] = uCoord;
+      cellV[idx] = vCoord;
+      if (paperCount >= Math.max(4, Math.floor(cellSamples * 0.2))) {
+        cellR[idx] = histogramPercentile(histR, paperCount, 0.9);
+        cellG[idx] = histogramPercentile(histG, paperCount, 0.9);
+        cellB[idx] = histogramPercentile(histB, paperCount, 0.9);
+        cellValid[idx] = 1;
+        validCells++;
+      }
+    }
+  }
+
+  if (validCells === 0) return null;
+
+  // 稳健线性光照平面拟合（2 轮 IRLS）：剔除亮度比光照平面/全图纸底低超 18 灰阶或色度偏离超 15 的前景填充网格
+  const fitPlane = (mask: Uint8Array) => {
+    let m00 = 0;
+    let m01 = 0;
+    let m02 = 0;
+    let m11 = 1e-4;
+    let m12 = 0;
+    let m22 = 1e-4;
+    let br0 = 0;
+    let br1 = 0;
+    let br2 = 0;
+    let bg0 = 0;
+    let bg1 = 0;
+    let bg2 = 0;
+    let bb0 = 0;
+    let bb1 = 0;
+    let bb2 = 0;
+    for (let i = 0; i < cellCount; i++) {
+      if (!mask[i]) continue;
+      const u = cellU[i];
+      const v = cellV[i];
+      m00 += 1;
+      m01 += u;
+      m02 += v;
+      m11 += u * u;
+      m12 += u * v;
+      m22 += v * v;
+      br0 += cellR[i];
+      br1 += u * cellR[i];
+      br2 += v * cellR[i];
+      bg0 += cellG[i];
+      bg1 += u * cellG[i];
+      bg2 += v * cellG[i];
+      bb0 += cellB[i];
+      bb1 += u * cellB[i];
+      bb2 += v * cellB[i];
+    }
+    if (m00 < 3) {
+      const cnt = Math.max(1, m00);
+      return {
+        r: [br0 / cnt, 0, 0] as [number, number, number],
+        g: [bg0 / cnt, 0, 0] as [number, number, number],
+        b: [bb0 / cnt, 0, 0] as [number, number, number],
+      };
+    }
+    const cr = solve3x3(m00, m01, m02, m11, m12, m22, br0, br1, br2) ?? [br0 / m00, 0, 0];
+    const cg = solve3x3(m00, m01, m02, m11, m12, m22, bg0, bg1, bg2) ?? [bg0 / m00, 0, 0];
+    const cb = solve3x3(m00, m01, m02, m11, m12, m22, bb0, bb1, bb2) ?? [bb0 / m00, 0, 0];
+    return { r: cr, g: cg, b: cb };
+  };
+
+  let inlierMask = new Uint8Array(cellValid);
+  let plane = fitPlane(inlierMask);
+  for (let pass = 0; pass < 2; pass++) {
+    const nextMask = new Uint8Array(cellCount);
+    let nextCount = 0;
+    for (let i = 0; i < cellCount; i++) {
+      if (!cellValid[i]) continue;
+      const u = cellU[i];
+      const v = cellV[i];
+      const pr = plane.r[0] + plane.r[1] * u + plane.r[2] * v;
+      const pg = plane.g[0] + plane.g[1] * u + plane.g[2] * v;
+      const pb = plane.b[0] + plane.b[1] * u + plane.b[2] * v;
+      const planeLuma = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+      const cLuma = 0.299 * cellR[i] + 0.587 * cellG[i] + 0.114 * cellB[i];
+      const refLuma = Math.min(planeLuma, p85Luma);
+      const chromaDev = Math.max(
+        Math.abs((cellR[i] - cellG[i]) - (pr - pg)),
+        Math.abs((cellG[i] - cellB[i]) - (pg - pb)),
+        Math.abs((cellR[i] - cellB[i]) - (pr - pb)),
+      );
+      if (cLuma >= refLuma - 18 && chromaDev <= 15) {
+        nextMask[i] = 1;
+        nextCount++;
+      }
+    }
+    if (nextCount >= Math.min(3, validCells) && nextCount > 0) {
+      inlierMask = nextMask;
+      plane = fitPlane(inlierMask);
+    } else {
+      break;
+    }
+  }
+
+  // 构造「全局线性光照平面 + 真实纸底平滑残差」：
+  // - 平面部分精确外推至图像四边与四角（零边界回拉偏差）；
+  // - 残差部分仅在真实纸底网格生效（灰阴影三角形/彩柱等前景网格残差为 0），兼顾曲面暗角与几何灰块保真。
+  const inlierFloorR = Math.max(32, p85R * 0.62);
+  const inlierFloorG = Math.max(32, p85G * 0.62);
+  const inlierFloorB = Math.max(32, p85B * 0.62);
+
+  const residR = new Float32Array(cellCount);
+  const residG = new Float32Array(cellCount);
+  const residB = new Float32Array(cellCount);
+  let minBg = 255;
+
+  for (let i = 0; i < cellCount; i++) {
+    const u = cellU[i];
+    const v = cellV[i];
+    const pr = plane.r[0] + plane.r[1] * u + plane.r[2] * v;
+    const pg = plane.g[0] + plane.g[1] * u + plane.g[2] * v;
+    const pb = plane.b[0] + plane.b[1] * u + plane.b[2] * v;
+    if (inlierMask[i]) {
+      residR[i] = Math.max(-20, Math.min(20, cellR[i] - pr));
+      residG[i] = Math.max(-20, Math.min(20, cellG[i] - pg));
+      residB[i] = Math.max(-20, Math.min(20, cellB[i] - pb));
+    }
+    const estR = Math.max(inlierFloorR, Math.min(255, pr + residR[i]));
+    const estG = Math.max(inlierFloorG, Math.min(255, pg + residG[i]));
+    const estB = Math.max(inlierFloorB, Math.min(255, pb + residB[i]));
+    if (estR < minBg) minBg = estR;
+    if (estG < minBg) minBg = estG;
+    if (estB < minBg) minBg = estB;
+  }
+
+  // 若纸底本身均已接近纯白（全网纸底 >= 248），无损直通
+  if (minBg >= 248) return null;
+
+  // 预计算列方向插值权重与归一化坐标 u
+  const x0Arr = new Int32Array(width);
+  const x1Arr = new Int32Array(width);
+  const txArr = new Float32Array(width);
+  const uArr = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    const fx = Math.max(0, Math.min(gridX - 1, ((x + 0.5) * gridX) / width - 0.5));
+    const ix0 = Math.floor(fx);
+    const ix1 = Math.min(gridX - 1, ix0 + 1);
+    x0Arr[x] = ix0;
+    x1Arr[x] = ix1;
+    txArr[x] = fx - ix0;
+    uArr[x] = ((x + 0.5) / width) * 2 - 1;
+  }
+
+  const out = Buffer.allocUnsafe(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    const fy = Math.max(0, Math.min(gridY - 1, ((y + 0.5) * gridY) / height - 0.5));
+    const iy0 = Math.floor(fy);
+    const iy1 = Math.min(gridY - 1, iy0 + 1);
+    const ty = fy - iy0;
+    const oneMinusTy = 1 - ty;
+    const vCoord = ((y + 0.5) / height) * 2 - 1;
+    const planeRBase = plane.r[0] + plane.r[2] * vCoord;
+    const planeGBase = plane.g[0] + plane.g[2] * vCoord;
+    const planeBBase = plane.b[0] + plane.b[2] * vCoord;
+    const row0 = iy0 * gridX;
+    const row1 = iy1 * gridX;
+    const rowOff = y * width * 3;
+
+    for (let x = 0; x < width; x++) {
+      const ix0 = x0Arr[x];
+      const ix1 = x1Arr[x];
+      const tx = txArr[x];
+      const oneMinusTx = 1 - tx;
+      const uCoord = uArr[x];
+
+      const i00 = row0 + ix0;
+      const i10 = row0 + ix1;
+      const i01 = row1 + ix0;
+      const i11 = row1 + ix1;
+
+      const w00 = oneMinusTx * oneMinusTy;
+      const w10 = tx * oneMinusTy;
+      const w01 = oneMinusTx * ty;
+      const w11 = tx * ty;
+
+      const rrOff = residR[i00] * w00 + residR[i10] * w10 + residR[i01] * w01 + residR[i11] * w11;
+      const rgOff = residG[i00] * w00 + residG[i10] * w10 + residG[i01] * w01 + residG[i11] * w11;
+      const rbOff = residB[i00] * w00 + residB[i10] * w10 + residB[i01] * w01 + residB[i11] * w11;
+
+      const bgR = Math.max(inlierFloorR, Math.min(255, planeRBase + plane.r[1] * uCoord + rrOff));
+      const bgG = Math.max(inlierFloorG, Math.min(255, planeGBase + plane.g[1] * uCoord + rgOff));
+      const bgB = Math.max(inlierFloorB, Math.min(255, planeBBase + plane.b[1] * uCoord + rbOff));
+
+      const p = rowOff + x * 3;
+      const sr = rgb[p];
+      const sg = rgb[p + 1];
+      const sb = rgb[p + 2];
+      const oMax = sr >= sg ? (sr >= sb ? sr : sb) : sg >= sb ? sg : sb;
+      const oMin = sr <= sg ? (sr <= sb ? sr : sb) : sg <= sb ? sg : sb;
+      const origChroma = oMax - oMin;
+
+      let rr = sr / bgR;
+      let rg = sg / bgG;
+      let rb = sb / bgB;
+      if (origChroma > 26) {
+        const maxR = rr >= rg ? (rr >= rb ? rr : rb) : rg >= rb ? rg : rb;
+        if (maxR > 1) {
+          const cw = origChroma >= 40 ? 1 : (origChroma - 26) / 14;
+          const invScale = 1 / (1 + cw * (maxR - 1));
+          rr *= invScale;
+          rg *= invScale;
+          rb *= invScale;
+        }
+      }
+      let nr = rr >= 1 ? 255 : rr * 255;
+      let ng = rg >= 1 ? 255 : rg * 255;
+      let nb = rb >= 1 ? 255 : rb * 255;
+
+      const luma = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+      if (luma > 232) {
+        const maxC = nr >= ng ? (nr >= nb ? nr : nb) : ng >= nb ? ng : nb;
+        const minC = nr <= ng ? (nr <= nb ? nr : nb) : ng <= nb ? ng : nb;
+        const chroma = maxC - minC;
+        if (chroma < 22) {
+          const wt = luma >= 246 ? 1 : (luma - 232) / 14;
+          const ct = chroma <= 14 ? 1 : (22 - chroma) / 8;
+          const alpha = wt * ct;
+          nr += (255 - nr) * alpha;
+          ng += (255 - ng) * alpha;
+          nb += (255 - nb) * alpha;
+        }
+      }
+
+      out[p] = nr >= 254.5 ? 255 : Math.round(nr);
+      out[p + 1] = ng >= 254.5 ? 255 : Math.round(ng);
+      out[p + 2] = nb >= 254.5 ? 255 : Math.round(nb);
+    }
+  }
+  return out;
+}
+
 /**
  * 高清原图配图裁剪默认保底：
  * - 读取真实像素宽高并加约 2% 安全留白，过小或损坏安全返回 null，绝不拖垮整卷批改/提取；
- * - 铺白底、最长边不超过 1280px（绝不插值放大）、输出 quality=88 mozjpeg 高清 JPEG。
+ * - 铺白底、最长边不超过 1280px（绝不插值放大）、默认内置快速局部纸底净底（纯白电子页自动无损直通）；
+ * - 输出 quality=88 mozjpeg 高清 JPEG。
  */
 export async function cropPageFigure(
   pageBuf: Buffer,
   bbox: FigureBbox,
+  options?: CropPageFigureOptions,
 ): Promise<Buffer | null> {
   if (!Buffer.isBuffer(pageBuf) || pageBuf.length === 0) return null;
   const parsed = figureBbox.safeParse(bbox);
   if (!parsed.success) return null;
+  const cleanBackground = options?.cleanBackground ?? true;
+  const paddingRatio = options?.paddingRatio ?? 0.02;
   try {
     const meta = await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
     const { width: w, height: h } = getOrientedDimensions(meta);
-    const rect = computeFigureCropRect(w, h, parsed.data);
+    const rect = computeFigureCropRect(w, h, parsed.data, paddingRatio);
     if (!rect) return null;
-    return await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+    const basePipeline = sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
       .rotate()
       .extract(rect)
       .flatten({ background: '#ffffff' })
@@ -134,7 +558,23 @@ export async function cropPageFigure(
         height: 1280,
         fit: 'inside',
         withoutEnlargement: true,
-      })
+      });
+
+    if (!cleanBackground) {
+      return await basePipeline.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+    }
+
+    const { data: rawRgb, info } = await basePipeline
+      .removeAlpha()
+      .toColorspace('srgb')
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const cleaned =
+      info.channels === 3 ? cleanFigureBackgroundRgb(rawRgb, info.width, info.height) : null;
+    return await sharp(cleaned ?? rawRgb, {
+      raw: { width: info.width, height: info.height, channels: info.channels },
+    })
       .jpeg({ quality: 88, mozjpeg: true })
       .toBuffer();
   } catch {

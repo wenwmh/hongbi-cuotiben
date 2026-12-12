@@ -335,7 +335,7 @@ describe('Issue #3 失败诊断闭环与批次详情粘贴守卫', () => {
     expect(mainPaste.defaultPrevented).toBe(true);
     const confirmDialog = await screen.findByRole('dialog');
     expect(within(confirmDialog).getByText(/确认上传并自动批改（1 份答卷）/)).toBeInTheDocument();
-    expect(within(confirmDialog).getByText('page-1.png')).toBeInTheDocument();
+    expect(within(confirmDialog).getAllByText('page-1.png').length).toBeGreaterThanOrEqual(1);
 
     // 5. 上传核对弹窗已打开时再次粘贴图片：绝不篡改/覆写当前待上传清单
     const whileConfirmOpenPaste = dispatchImagePaste(window, 'tamper-page-2.png');

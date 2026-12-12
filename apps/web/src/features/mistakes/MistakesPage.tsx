@@ -1140,7 +1140,11 @@ function MistakeDetailPane({
             {figureHolder && (
               <div className="pt-1">
                 <QuestionFigure
-                  imageUrl={figureHolder.figureImageKey ? api.mistakeFigureUrl(figureHolder.id) : null}
+                  imageUrl={
+                    figureHolder.figureImageKey
+                      ? api.mistakeFigureUrl(figureHolder.id, figureHolder.figureImageKey)
+                      : null
+                  }
                   svg={figureHolder.figureSvg}
                   mode={figureHolder.figureMode}
                   onModeChange={(nextMode) =>
@@ -2947,7 +2951,7 @@ export function MistakesPage() {
                     <MathText text={m.stemLatex} />
                   </div>
                   <QuestionFigure
-                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id) : null}
+                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
                     svg={m.figureSvg}
                     mode={m.figureMode}
                   />
@@ -3080,7 +3084,7 @@ export function MistakesPage() {
                     <MathText text={m.stemLatex} />
                   </div>
                   <QuestionFigure
-                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id) : null}
+                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
                     svg={m.figureSvg}
                     mode={m.figureMode}
                   />

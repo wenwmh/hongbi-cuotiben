@@ -1019,7 +1019,11 @@ function MistakeWorkbookSheet({
           {(mistake.hasFigureImage || mistake.figureSvg) && (
             <div className="mt-3.5">
               <QuestionFigure
-                imageUrl={mistake.hasFigureImage ? studentApi.myMistakeFigureUrl(mistake.id) : null}
+                imageUrl={
+                  mistake.hasFigureImage
+                    ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt)
+                    : null
+                }
                 svg={mistake.figureSvg}
                 mode={mistake.figureMode ?? 'auto'}
                 className="w-full rounded-none border-0 bg-transparent p-0"

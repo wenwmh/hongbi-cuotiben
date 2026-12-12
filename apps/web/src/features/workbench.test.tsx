@@ -842,7 +842,7 @@ describe('工作台端到端交互测试', () => {
     // 剩余失败池必须只剩 1 份且是 paperA
     const retryRemainingBtn = await screen.findByRole('button', { name: /重试失败项（1）/ });
     fireEvent.click(retryRemainingBtn);
-    expect(await screen.findByText('paperA.jpg')).toBeInTheDocument();
+    expect((await screen.findAllByText('paperA.jpg')).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('paperB.jpg')).not.toBeInTheDocument();
   });
 

@@ -902,7 +902,7 @@ it('PR 3 班级学生错题档案聚合、管理员跨教师兼容、来源字�
     studentCorrected: false,
     studentMastered: false,
     correctionCount: 0,
-    figureImageUrl: `/api/mistakes/${encodeURIComponent(teacherMistake1.id)}/figure`,
+    figureImageUrl: `/api/mistakes/${encodeURIComponent(teacherMistake1.id)}/figure?v=${encodeURIComponent(teacherMistake1.figureImageKey!)}`,
   });
   // 严格隐私隔离：零泄露教师 2、4 班或学生自录错题
   expect(JSON.stringify(bodyT1)).not.toContain('物理');

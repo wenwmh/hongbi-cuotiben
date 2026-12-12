@@ -50,6 +50,7 @@ import {
 } from './context.js';
 import type { ApiOptions, Context } from './context.js';
 import { adminRoutes, aggregateAiUsage } from './admin.js';
+import { assetRoutes } from './assets.js';
 import { assignmentRoutes } from './assignments.js';
 import { catalogRoutes } from './catalog.js';
 import { paperRoutes } from './papers.js';
@@ -856,6 +857,7 @@ export async function buildApi(opts: ApiOptions) {
       return reply.code(204).send();
     },
   );
+  assetRoutes(ctx);
   promptRoutes(ctx);
   paperRoutes(ctx);
   gradingRoutes(ctx);

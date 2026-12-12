@@ -50,6 +50,50 @@ export const figureBbox = z
   ])
   .refine(([x1, y1, x2, y2]) => x2 > x1 + 10 && y2 > y1 + 10, '裁剪框宽高过小');
 export type FigureBbox = z.output<typeof figureBbox>;
+export const documentCornerPoint = z.tuple([z.number().min(0).max(1000), z.number().min(0).max(1000)]);
+export const documentCorners = z.tuple([
+  documentCornerPoint,
+  documentCornerPoint,
+  documentCornerPoint,
+  documentCornerPoint,
+]);
+export type DocumentCorners = z.output<typeof documentCorners>;
+export const scanImageMode = z.enum(['auto', 'shadow_clean', 'perspective_scan']);
+export type ScanImageMode = z.output<typeof scanImageMode>;
+export const detectCornersInput = z.strictObject({
+  data: z.base64().min(4).max(20_000_000),
+});
+export type DetectCornersInput = z.input<typeof detectCornersInput>;
+export const detectCornersOutput = z.object({
+  corners: documentCorners,
+  confident: z.boolean(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+export type DetectCornersOutput = z.output<typeof detectCornersOutput>;
+export const scanImageInput = z.strictObject({
+  data: z.base64().min(4).max(20_000_000),
+  mode: scanImageMode.default('shadow_clean'),
+  corners: documentCorners.nullable().optional(),
+  rotationDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).default(0),
+  deskew: z.boolean().default(true),
+});
+export type ScanImageInput = z.input<typeof scanImageInput>;
+export const scanImageOutput = z.object({
+  data: z.base64().min(4),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  appliedWarp: z.boolean(),
+  confident: z.boolean(),
+  corners: documentCorners,
+});
+export type ScanImageOutput = z.output<typeof scanImageOutput>;
+export const recropPaperQuestionFigureInput = z.strictObject({
+  page: z.number().int().min(1).max(200),
+  bbox: figureBbox,
+  cleanBackground: z.boolean().optional(),
+});
+export type RecropPaperQuestionFigureInput = z.input<typeof recropPaperQuestionFigureInput>;
 const date = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const score = z.number().nonnegative().max(100000);
