@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { listIn } from '@hongbi/db';
 import { isUnlocatedMissedResult } from '@hongbi/pi-grader';
 import {
   csv,
@@ -9,18 +10,24 @@ import {
   type ZipEntryValue,
 } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
-import { byOrder } from '@hongbi/worker';
+import { byOrder, isAutoDraftPaper } from '@hongbi/worker';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type {
   Batch,
   DraftStandardQuestion,
   ErrorTag,
+  FigureKind,
   Mistake,
+  OptionLayout,
   PaperQuestion,
+  PoolQuestion,
+  QuestionPart,
   QuestionResult,
+  StructuredOption,
   Submission,
 } from '@hongbi/schema';
 import { exists, requireState } from './context.js';
+import { formatPartNoLabel } from './questions.js';
 
 export type ExportPdfMode = 'compact' | 'detailed';
 
@@ -435,9 +442,27 @@ function sanitizeFigureNoSegment(raw: string): string {
   return truncateCodePoints(cleaned, 24);
 }
 
+function formatWorksheetOptionLines(
+  optionLayout: OptionLayout,
+  optionsJson: readonly string[],
+  structuredOptions: readonly StructuredOption[],
+): string[] {
+  if (optionLayout === 'in_stem_figure') return [];
+  if (structuredOptions.length > 0) {
+    const lines = structuredOptions
+      .filter((o) => o.contentLatex.trim().length > 0)
+      .map((o) => `${o.key}. ${o.contentLatex.trim()}`);
+    if (lines.length > 0) return lines;
+  }
+  return optionsJson.map((o) => o.trim()).filter(Boolean);
+}
+
 interface MistakeWorksheetItem {
   result: QuestionResult;
   stemLatex: string;
+  optionsLines: string[];
+  parts: QuestionPart[];
+  partFigureMdPaths: Array<string | null>;
   answerLatex: string;
   analysisLatex: string;
   rubricSummary: string[];
@@ -479,7 +504,31 @@ function buildStudentMistakeHtml(
       const stemContent = item.stemLatex
         ? `<div class="math-block">${escapeHtml(item.stemLatex)}</div>`
         : `<div class="muted">（未关联结构化题干，请对照原卷第 ${r.page} 页）</div>`;
-      const stemBlock = `<div class="section"><div class="section-label">原题题干</div>${stemContent}${figureHtml}</div>`;
+      const optionsHtml =
+        item.optionsLines.length > 0
+          ? `<ul class="option-list">${item.optionsLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
+          : '';
+      const partsHtml =
+        item.parts.length > 0
+          ? `<div class="part-list">${item.parts
+              .map((part) => {
+                const label = formatPartNoLabel(part.partNo);
+                const partOpts = formatWorksheetOptionLines(
+                  part.optionLayout,
+                  [],
+                  part.structuredOptions,
+                );
+                const partOptsHtml =
+                  partOpts.length > 0
+                    ? `<ul class="option-list">${partOpts.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
+                    : '';
+                const partSvg = part.figureSvg ? sanitizeSvg(part.figureSvg) : null;
+                const partFigHtml = partSvg ? `<figure class="q-figure q-figure-svg">${partSvg}</figure>` : '';
+                return `<div class="part-item"><div class="part-stem"><strong>${escapeHtml(label)}</strong>（${formatNumberCompact(part.maxScore)} 分）${escapeHtml(part.stemLatex)}</div>${partOptsHtml}${partFigHtml}</div>`;
+              })
+              .join('')}</div>`
+          : '';
+      const stemBlock = `<div class="section"><div class="section-label">原题题干</div>${stemContent}${optionsHtml}${figureHtml}${partsHtml}</div>`;
 
       const stepsHtml =
         r.studentSteps.length > 0
@@ -537,9 +586,19 @@ function buildStudentMistakeHtml(
   const answerItems = items
     .map((item, idx) => {
       const r = item.result;
-      const ans = item.answerLatex ? escapeHtml(item.answerLatex) : '（暂无标准答案，请以课堂讲解为准）';
-      const analysis = item.analysisLatex
-        ? `<div class="ans-sub"><strong>解析：</strong>${escapeHtml(item.analysisLatex)}</div>`
+      const partAnswers = item.parts
+        .filter((p) => p.answerLatex.trim().length > 0)
+        .map((p) => `${formatPartNoLabel(p.partNo)} ${p.answerLatex.trim()}`)
+        .join('\n');
+      const partAnalyses = item.parts
+        .filter((p) => p.analysisLatex.trim().length > 0)
+        .map((p) => `${formatPartNoLabel(p.partNo)} ${p.analysisLatex.trim()}`)
+        .join('\n');
+      const resolvedAnswerText = [item.answerLatex, partAnswers].filter(Boolean).join('\n');
+      const resolvedAnalysisText = [item.analysisLatex, partAnalyses].filter(Boolean).join('\n');
+      const ans = resolvedAnswerText ? escapeHtml(resolvedAnswerText) : '（暂无标准答案，请以课堂讲解为准）';
+      const analysis = resolvedAnalysisText
+        ? `<div class="ans-sub"><strong>解析：</strong>${escapeHtml(resolvedAnalysisText)}</div>`
         : '';
       const rubric =
         item.rubricSummary.length > 0
@@ -697,6 +756,11 @@ function buildStudentMistakeHtml(
     word-break: break-word;
   }
   .step-list, .rubric-loss, .ans-rubric { margin: 6px 0 0; padding-left: 20px; font-size: 13px; color: var(--ink-2); }
+  .option-list { margin: 8px 0 0; padding-left: 18px; list-style: none; font-size: 13px; color: var(--ink); }
+  .option-list li { margin-bottom: 3px; }
+  .part-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .part-item { padding: 6px 10px; border-left: 2px solid var(--brand); background: #FAFBFD; border-radius: 0 4px 4px 0; }
+  .part-stem { white-space: pre-wrap; word-break: break-word; }
   .comment-text { margin: 0; color: var(--ink-2); white-space: pre-wrap; }
   .muted { color: var(--ink-3); font-size: 12px; }
   .redo-box {
@@ -821,10 +885,32 @@ function buildStudentMistakeMarkdown(
       '',
     );
     lines.push('**原题题干：**', item.stemLatex || `（请对照原卷第 ${r.page} 页）`, '');
+    if (item.optionsLines.length > 0) {
+      for (const optLine of item.optionsLines) {
+        lines.push(`- ${optLine}`);
+      }
+      lines.push('');
+    }
     if (item.figure) {
       lines.push(`![第 ${r.questionNo} 题配图](${item.figure.mdPath})`);
       if (item.figure.caption) {
         lines.push(`*${item.figure.caption.replace(/\r?\n+/g, ' ').trim()}*`);
+      }
+      lines.push('');
+    }
+    if (item.parts.length > 0) {
+      for (let pIdx = 0; pIdx < item.parts.length; pIdx++) {
+        const part = item.parts[pIdx];
+        const label = formatPartNoLabel(part.partNo);
+        lines.push(`- **${label}**（${formatNumberCompact(part.maxScore)} 分）${part.stemLatex}`);
+        const partOpts = formatWorksheetOptionLines(part.optionLayout, [], part.structuredOptions);
+        for (const optLine of partOpts) {
+          lines.push(`  - ${optLine}`);
+        }
+        const partMdPath = item.partFigureMdPaths[pIdx];
+        if (partMdPath) {
+          lines.push(`  ![第 ${r.questionNo} 题 ${label} 配图](${partMdPath})`);
+        }
       }
       lines.push('');
     }
@@ -855,10 +941,20 @@ function buildStudentMistakeMarkdown(
   lines.push('## 附：参考答案与采分点解析', '');
   items.forEach((item, idx) => {
     const r = item.result;
+    const partAnswers = item.parts
+      .filter((p) => p.answerLatex.trim().length > 0)
+      .map((p) => `${formatPartNoLabel(p.partNo)} ${p.answerLatex.trim()}`)
+      .join('；');
+    const partAnalyses = item.parts
+      .filter((p) => p.analysisLatex.trim().length > 0)
+      .map((p) => `${formatPartNoLabel(p.partNo)} ${p.analysisLatex.trim()}`)
+      .join('；');
+    const resolvedAnswer = [item.answerLatex, partAnswers].filter(Boolean).join('\n');
+    const resolvedAnalysis = [item.analysisLatex, partAnalyses].filter(Boolean).join('\n');
     lines.push(`### ${idx + 1}. 第 ${r.questionNo} 题（满分 ${formatNumberCompact(r.maxScore)} 分）`);
-    lines.push(`- **参考答案：** ${item.answerLatex || '（暂无标准答案，请以课堂讲解为准）'}`);
-    if (item.analysisLatex) {
-      lines.push(`- **解析：** ${item.analysisLatex}`);
+    lines.push(`- **参考答案：** ${resolvedAnswer || '（暂无标准答案，请以课堂讲解为准）'}`);
+    if (resolvedAnalysis) {
+      lines.push(`- **解析：** ${resolvedAnalysis}`);
     }
     if (item.rubricSummary.length > 0) {
       lines.push('- **采分点参考：**');
@@ -876,6 +972,8 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     (x, y) => x.createdAt.localeCompare(y.createdAt) || x.label.localeCompare(y.label) || x.id.localeCompare(y.id),
   );
 
+  const boundPaper = b.paperId ? await db.get('papers', b.paperId) : null;
+  const hasFormalPaper = Boolean(b.paperId && !isAutoDraftPaper(boundPaper));
   const paperQuestions: PaperQuestion[] = b.paperId
     ? await db.list('paperQuestions', { paperId: b.paperId })
     : [];
@@ -887,11 +985,35 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
 
   const ownerMistakes = await db.list('mistakes', { ownerId: b.ownerId });
   const mistakeByResultId = new Map<string, Mistake>();
+  const mistakeByQuestionId = new Map<string, Mistake>();
   for (const m of ownerMistakes) {
     if (m.questionResultId && !mistakeByResultId.has(m.questionResultId)) {
       mistakeByResultId.set(m.questionResultId, m);
     }
+    for (const rid of m.historyResultIds ?? []) {
+      if (!mistakeByResultId.has(rid)) mistakeByResultId.set(rid, m);
+    }
+    if (m.questionId && !mistakeByQuestionId.has(m.questionId)) {
+      mistakeByQuestionId.set(m.questionId, m);
+    }
   }
+
+  const resultsBySub = new Map<string, QuestionResult[]>();
+  const allQuestionIds = new Set<string>(
+    paperQuestions.map((q) => q.questionId).filter((v): v is string => Boolean(v)),
+  );
+  for (const sub of doneSubs) {
+    const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
+    resultsBySub.set(sub.id, results);
+    for (const r of results) {
+      if (r.questionId) allQuestionIds.add(r.questionId);
+    }
+  }
+  const poolQuestions: PoolQuestion[] =
+    allQuestionIds.size > 0
+      ? await listIn(db, 'questions', 'id', [...allQuestionIds], { ownerId: b.ownerId }, { lite: true })
+      : [];
+  const poolQById = new Map(poolQuestions.map((q) => [q.id, q]));
 
   const rasterCache = new Map<string, Promise<ResolvedRasterFigure | null>>();
   const loadRasterFigure = (key: string): Promise<ResolvedRasterFigure | null> => {
@@ -950,13 +1072,28 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
   const resolveItemFigure = async (
     r: QuestionResult,
     pq: PaperQuestion | null,
+    poolQ: PoolQuestion | null,
     linkedMistake: Mistake | null,
   ): Promise<MistakeWorksheetFigure | null> => {
-    const figureImageKey = pq?.figureImageKey?.trim() || linkedMistake?.figureImageKey?.trim() || null;
-    const rawSvg = pq?.figureSvg?.trim() || linkedMistake?.figureSvg?.trim() || '';
+    const figureImageKey =
+      pq?.figureImageKey?.trim() ||
+      poolQ?.figureImageKey?.trim() ||
+      linkedMistake?.figureImageKey?.trim() ||
+      null;
+    const rawSvg =
+      pq?.figureSvg?.trim() ||
+      poolQ?.figureSvg?.trim() ||
+      linkedMistake?.figureSvg?.trim() ||
+      '';
     const sanitizedSvg = rawSvg ? sanitizeSvg(rawSvg) : null;
-    const figureMode = pq?.figureMode ?? linkedMistake?.figureMode ?? 'auto';
-    const figureCaption = pq?.figureCaption?.trim() || '';
+    const figureMode = pq?.figureMode ?? poolQ?.figureMode ?? linkedMistake?.figureMode ?? 'auto';
+    const figureKind: FigureKind = pq?.figureKind ?? poolQ?.figureKind ?? 'none';
+    const figureCaption = pq?.figureCaption?.trim() || poolQ?.figureCaption?.trim() || '';
+    const isMathVectorKind =
+      figureKind === 'geometry' ||
+      figureKind === 'function_plot' ||
+      figureKind === 'chart' ||
+      figureKind === 'circuit';
 
     const toSvgFigure = (): MistakeWorksheetFigure | null => {
       if (!sanitizedSvg) return null;
@@ -993,7 +1130,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
       };
     };
 
-    if (figureMode === 'svg') {
+    if (figureMode === 'svg' || (figureMode === 'auto' && isMathVectorKind && sanitizedSvg)) {
       return toSvgFigure() ?? (await toImageFigure());
     }
     return (await toImageFigure()) ?? toSvgFigure();
@@ -1006,7 +1143,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
   >();
 
   for (const sub of doneSubs) {
-    const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
+    const results = resultsBySub.get(sub.id) ?? [];
     const lostItems: MistakeWorksheetItem[] = [];
 
     for (const r of results) {
@@ -1026,23 +1163,60 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
         }
 
         const pq = (r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined) ?? pqByNo.get(norm) ?? null;
-        const linkedMistake = mistakeByResultId.get(r.id) ?? null;
-        const dq = pq ? null : (dqByNo.get(norm) ?? null);
+        const resolvedQid = r.questionId ?? pq?.questionId ?? null;
+        const poolQ = resolvedQid ? (poolQById.get(resolvedQid) ?? null) : null;
+        const linkedMistake =
+          mistakeByResultId.get(r.id) ??
+          (resolvedQid ? (mistakeByQuestionId.get(resolvedQid) ?? null) : null);
+        const dq = !pq || !hasFormalPaper ? (dqByNo.get(norm) ?? null) : null;
         const stemLatex =
-          pq?.stemLatex?.trim() || r.wrongExcerptLatex?.trim() || dq?.stemLatex?.trim() || '';
-        const answerLatex = pq?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
-        const analysisLatex = pq?.analysisLatex?.trim() || dq?.analysisLatex?.trim() || '';
-        const rubric = pq?.rubric?.length ? pq.rubric : (dq?.rubric ?? []);
+          pq?.stemLatex?.trim() ||
+          poolQ?.stemLatex?.trim() ||
+          r.wrongExcerptLatex?.trim() ||
+          dq?.stemLatex?.trim() ||
+          '';
+        const optionLayout =
+          pq?.optionLayout && pq.optionLayout !== 'auto'
+            ? pq.optionLayout
+            : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto');
+        const optionsLines = formatWorksheetOptionLines(
+          optionLayout,
+          pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
+          pq?.structuredOptions?.length ? pq.structuredOptions : (poolQ?.structuredOptions ?? []),
+        );
+        const parts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
+        const partFigureMdPaths = parts.map((part) => {
+          if (!part.figureSvg) return null;
+          const cleanPartSvg = sanitizeSvg(part.figureSvg);
+          if (!cleanPartSvg) return null;
+          const svgHash = createHash('sha256').update(cleanPartSvg, 'utf8').digest('hex');
+          const mdPath = registerFigureAsset(
+            `svg:${svgHash}`,
+            `${r.questionNo}_p${part.partNo}`,
+            svgHash.slice(0, 8),
+            'svg',
+            Buffer.from(cleanPartSvg, 'utf8'),
+          );
+          figureInstanceCount += 1;
+          return mdPath;
+        });
+        const answerLatex = pq?.answerLatex?.trim() || poolQ?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
+        const analysisLatex =
+          pq?.analysisLatex?.trim() || poolQ?.analysisLatex?.trim() || dq?.analysisLatex?.trim() || '';
+        const rubric = pq?.rubric?.length ? pq.rubric : poolQ?.rubric?.length ? poolQ.rubric : (dq?.rubric ?? []);
         const rubricSummary = rubric.map((rb) =>
           rb.rule.trim()
             ? `${rb.step}（${formatNumberCompact(rb.points)} 分：${rb.rule.trim()}）`
             : `${rb.step}（${formatNumberCompact(rb.points)} 分）`,
         );
-        const figure = await resolveItemFigure(r, pq, linkedMistake);
+        const figure = await resolveItemFigure(r, pq, poolQ, linkedMistake);
 
         lostItems.push({
           result: r,
           stemLatex,
+          optionsLines,
+          parts,
+          partFigureMdPaths,
           answerLatex,
           analysisLatex,
           rubricSummary,

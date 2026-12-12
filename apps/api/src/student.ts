@@ -18,11 +18,14 @@ import type {
   Batch,
   Mistake,
   MistakeMatchMeta,
+  Paper,
+  PoolQuestion,
+  QuestionPart,
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentMistakeView,
 } from '@hongbi/schema';
-import { byOrder, now } from '@hongbi/worker';
+import { buildAnswerSliceUrl, byOrder, isAutoDraftPaper, now } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import type { Context } from './context.js';
 import {
@@ -76,6 +79,20 @@ function detectCorrectionImageMime(buf: Buffer): CorrectionImageMime | null {
   return null;
 }
 
+function sanitizePartsForStudent(
+  parts: readonly QuestionPart[] | undefined,
+  showAnswers: boolean,
+): QuestionPart[] {
+  if (!parts || parts.length === 0) return [];
+  if (showAnswers) return [...parts];
+  return parts.map((p) => ({
+    ...p,
+    answerLatex: '',
+    analysisLatex: '',
+    rubric: [],
+  }));
+}
+
 function assignmentListPriority(item: { status: Assignment['status']; state: AssignmentRosterState }): number {
   if (item.status === 'open' && item.state === 'not_submitted') return 0;
   if (item.status === 'open' && item.state !== 'returned') return 1;
@@ -108,7 +125,14 @@ export function studentRoutes(ctx: Context) {
     const classById = new Map<string, NonNullable<Awaited<ReturnType<typeof db.get<'classes'>>>>>();
 
     const pqById = new Map<string, NonNullable<Awaited<ReturnType<typeof db.get<'paperQuestions'>>>>>();
+    const poolQById = new Map<string, PoolQuestion>();
+    const questionIds = new Set<string>();
+    for (const m of rows) {
+      if (m.questionId) questionIds.add(m.questionId);
+    }
 
+    const myAsByAsgnId = new Map<string, AssignmentSubmission>();
+    const paperById = new Map<string, Paper>();
     if (resultIds.length > 0) {
       const qrs = await listIn(db, 'questionResults', 'id', resultIds);
       const subIds = new Set<string>();
@@ -117,6 +141,7 @@ export function studentRoutes(ctx: Context) {
         qrById.set(qr.id, qr);
         subIds.add(qr.submissionId);
         if (qr.paperQuestionId) pqIds.add(qr.paperQuestionId);
+        if (qr.questionId) questionIds.add(qr.questionId);
       }
       for (const m of rows) {
         if (m.paperQuestionId) pqIds.add(m.paperQuestionId);
@@ -134,20 +159,46 @@ export function studentRoutes(ctx: Context) {
         listIn(db, 'assignments', 'batchId', batchIdList),
         listIn(db, 'paperQuestions', 'id', [...pqIds], undefined, { lite: true }),
       ]);
+      const batchPaperIds = new Set<string>();
       for (const b of batches) {
         batchById.set(b.id, b);
+        if (b.paperId) batchPaperIds.add(b.paperId);
       }
       for (const pq of paperQuestions) {
         pqById.set(pq.id, pq);
+        if (pq.questionId) questionIds.add(pq.questionId);
       }
       const classIds = new Set<string>();
+      const asgnIds: string[] = [];
       for (const asgn of assignments) {
         asgnByBatchId.set(asgn.batchId, asgn);
         classIds.add(asgn.classId);
+        asgnIds.push(asgn.id);
       }
-      const classes = await listIn(db, 'classes', 'id', [...classIds]);
+      const [classes, myAsSubs, batchPapers] = await Promise.all([
+        listIn(db, 'classes', 'id', [...classIds]),
+        asgnIds.length > 0
+          ? listIn(db, 'assignmentSubmissions', 'assignmentId', asgnIds, { studentId })
+          : Promise.resolve([]),
+        batchPaperIds.size > 0
+          ? listIn(db, 'papers', 'id', [...batchPaperIds])
+          : Promise.resolve([]),
+      ]);
       for (const cls of classes) {
         classById.set(cls.id, cls);
+      }
+      for (const as of myAsSubs) {
+        myAsByAsgnId.set(as.assignmentId, as);
+      }
+      for (const p of batchPapers) {
+        paperById.set(p.id, p);
+      }
+    }
+
+    if (questionIds.size > 0) {
+      const poolQuestions = await listIn(db, 'questions', 'id', [...questionIds], {}, { lite: true });
+      for (const q of poolQuestions) {
+        poolQById.set(q.id, q);
       }
     }
 
@@ -156,25 +207,45 @@ export function studentRoutes(ctx: Context) {
       const sub = qr ? subById.get(qr.submissionId) : undefined;
       const batch = sub ? batchById.get(sub.batchId) : undefined;
       const asgn = batch ? asgnByBatchId.get(batch.id) : undefined;
+      const myAs = asgn ? myAsByAsgnId.get(asgn.id) : undefined;
       const cls = asgn ? classById.get(asgn.classId) : undefined;
-      // 仅当明确 batch.showAnswers === true 或确认为无批改来源的学生自建错题时展示参考解析；
-      // 关联 questionResultId / paperQuestionId 缺失对应批次时绝不误翻 showAnswers = true
+      const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? null;
+      const pq = pqId ? pqById.get(pqId) : undefined;
+      const resolvedQid = m.questionId ?? qr?.questionId ?? pq?.questionId ?? null;
+      const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
+      const batchPaper = batch?.paperId ? paperById.get(batch.paperId) : undefined;
+      const batchHasFormalPaper = Boolean(batch?.paperId && !isAutoDraftPaper(batchPaper));
+      // 严禁未发布/未发还/撤回发布考试泄题：
+      // 仅当批次已发布且（无在线作业或本人该次答卷已发还）时才允许暴露作答切片，且同时满足 showAnswers 才暴露参考解析与小问答案
+      const canViewBatchResult = Boolean(
+        qr &&
+          sub &&
+          batch &&
+          batch.published &&
+          (!asgn || (myAs?.state === 'returned' && myAs?.submissionId === sub.id)),
+      );
       const isOrphanedGradedMistake = Boolean(!batch && (m.questionResultId || m.paperQuestionId || m.questionId));
-      const showAnswers = batch ? Boolean(batch.showAnswers) : !isOrphanedGradedMistake;
+      const showAnswers = batch
+        ? Boolean(canViewBatchResult && batch.showAnswers)
+        : !isOrphanedGradedMistake;
       let resolvedAnalysis = '';
       if (showAnswers) {
         if (batch && qr) {
-          const pqId = m.paperQuestionId ?? qr.paperQuestionId;
-          const pq = pqId ? pqById.get(pqId) : undefined;
           const dq =
-            !pq && batch.draftStandard?.status === 'ready'
+            (!pq || !batchHasFormalPaper) && batch.draftStandard?.status === 'ready'
               ? batch.draftStandard.questions.find(
                   (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(qr.questionNo),
                 )
               : undefined;
-          resolvedAnalysis = m.analysisLatex || pq?.analysisLatex || dq?.analysisLatex || qr.comment || '';
+          resolvedAnalysis =
+            m.analysisLatex ||
+            pq?.analysisLatex ||
+            poolQ?.analysisLatex ||
+            dq?.analysisLatex ||
+            qr.comment ||
+            '';
         } else {
-          resolvedAnalysis = m.analysisLatex;
+          resolvedAnalysis = m.analysisLatex || poolQ?.analysisLatex || '';
         }
       }
       const source =
@@ -193,6 +264,8 @@ export function studentRoutes(ctx: Context) {
 
       return {
         id: m.id,
+        questionId: resolvedQid,
+        attemptCount: m.attemptCount,
         title: m.title,
         stemLatex: m.stemLatex,
         studentWrongLatex: m.studentWrongLatex,
@@ -200,6 +273,27 @@ export function studentRoutes(ctx: Context) {
         figureSvg: m.figureSvg,
         hasFigureImage: Boolean(m.figureImageKey),
         figureMode: m.figureMode,
+        parts: sanitizePartsForStudent(
+          pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []),
+          showAnswers,
+        ),
+        optionsJson: pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
+        structuredOptions: pq?.structuredOptions?.length
+          ? pq.structuredOptions
+          : (poolQ?.structuredOptions ?? []),
+        optionLayout:
+          pq?.optionLayout && pq.optionLayout !== 'auto'
+            ? pq.optionLayout
+            : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto'),
+        figureKind:
+          pq?.figureKind && pq.figureKind !== 'none'
+            ? pq.figureKind
+            : (poolQ?.figureKind ?? pq?.figureKind ?? 'none'),
+        answerSource:
+          pq?.answerSource && pq.answerSource !== 'none'
+            ? pq.answerSource
+            : (poolQ?.answerSource ?? pq?.answerSource ?? 'none'),
+        answerSliceUrl: canViewBatchResult ? buildAnswerSliceUrl(qr) : null,
         favorite: m.favorite,
         mastered: m.mastered,
         correctionCount: m.corrections.length,
@@ -409,13 +503,26 @@ export function studentRoutes(ctx: Context) {
       if (as && as.state === 'returned' && as.submissionId && liveBatch.published) {
         const sub = await db.get('submissions', as.submissionId);
         if (sub && sub.studentId === a.id) {
-          const [results, paperQuestions] = await Promise.all([
+          const [results, paperQuestions, boundPaper] = await Promise.all([
             db.list('questionResults', { submissionId: sub.id }),
             liveBatch.paperId
               ? listLite(db, 'paperQuestions', { paperId: liveBatch.paperId })
               : Promise.resolve([]),
+            liveBatch.paperId ? db.get('papers', liveBatch.paperId) : Promise.resolve(undefined),
           ]);
+          const batchHasFormalPaper = Boolean(liveBatch.paperId && !isAutoDraftPaper(boundPaper));
           const pqById = new Map(paperQuestions.map((q) => [q.id, q]));
+          const poolQuestionIds = [
+            ...new Set([
+              ...results.map((r) => r.questionId).filter((v): v is string => Boolean(v)),
+              ...paperQuestions.map((q) => q.questionId).filter((v): v is string => Boolean(v)),
+            ]),
+          ];
+          const poolQuestions =
+            poolQuestionIds.length > 0
+              ? await listIn(db, 'questions', 'id', poolQuestionIds, {}, { lite: true })
+              : [];
+          const poolQById = new Map(poolQuestions.map((q) => [q.id, q]));
           const draftByNo = new Map(
             (liveBatch.draftStandard?.status === 'ready' ? liveBatch.draftStandard.questions : []).map((dq) => [
               normalizeQuestionNo(dq.no),
@@ -432,13 +539,20 @@ export function studentRoutes(ctx: Context) {
             showAnswers,
             results: results.sort(byOrder).map((r) => {
               const pq = r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined;
-              const dq = !pq ? draftByNo.get(normalizeQuestionNo(r.questionNo)) : undefined;
+              const resolvedQid = r.questionId ?? pq?.questionId ?? null;
+              const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
+              const dq = !pq || !batchHasFormalPaper ? draftByNo.get(normalizeQuestionNo(r.questionNo)) : undefined;
               return {
                 id: r.id,
+                questionId: resolvedQid,
                 questionNo: r.questionNo,
                 page: r.page,
                 pages: r.pages,
                 anchorY: r.anchorY,
+                selectedOption: r.selectedOption ?? null,
+                partResults: (r.partResults ?? []).map((pr) =>
+                  showAnswers ? pr : { ...pr, stepScores: [] },
+                ),
                 verdict: r.verdict,
                 score: r.score,
                 maxScore: r.maxScore,
@@ -446,12 +560,36 @@ export function studentRoutes(ctx: Context) {
                 comment: r.comment,
                 stepScores: showAnswers ? r.stepScores : [],
                 errorTag: r.errorTag,
-                stemLatex: pq?.stemLatex ?? dq?.stemLatex ?? r.wrongExcerptLatex ?? '',
-                optionsJson: pq?.optionsJson ?? [],
-                figureSvg: pq?.figureSvg ?? null,
-                answerLatex: showAnswers ? (pq?.answerLatex ?? dq?.answerLatex ?? '') : '',
-                analysisLatex: showAnswers ? (pq?.analysisLatex ?? dq?.analysisLatex ?? '') : '',
-                rubric: showAnswers ? (pq?.rubric ?? dq?.rubric ?? []) : [],
+                stemLatex: pq?.stemLatex || poolQ?.stemLatex || dq?.stemLatex || r.wrongExcerptLatex || '',
+                optionsJson: pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
+                structuredOptions: pq?.structuredOptions?.length
+                  ? pq.structuredOptions
+                  : (poolQ?.structuredOptions ?? []),
+                optionLayout:
+                  pq?.optionLayout && pq.optionLayout !== 'auto'
+                    ? pq.optionLayout
+                    : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto'),
+                parts: sanitizePartsForStudent(
+                  pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []),
+                  showAnswers,
+                ),
+                figureKind:
+                  pq?.figureKind && pq.figureKind !== 'none'
+                    ? pq.figureKind
+                    : (poolQ?.figureKind ?? pq?.figureKind ?? 'none'),
+                answerSource:
+                  pq?.answerSource && pq.answerSource !== 'none'
+                    ? pq.answerSource
+                    : (poolQ?.answerSource ?? pq?.answerSource ?? 'none'),
+                figureSvg: pq?.figureSvg ?? poolQ?.figureSvg ?? null,
+                answerLatex: showAnswers ? (pq?.answerLatex || poolQ?.answerLatex || dq?.answerLatex || '') : '',
+                analysisLatex: showAnswers
+                  ? (pq?.analysisLatex || poolQ?.analysisLatex || dq?.analysisLatex || '')
+                  : '',
+                rubric: showAnswers
+                  ? (pq?.rubric?.length ? pq.rubric : poolQ?.rubric?.length ? poolQ.rubric : (dq?.rubric ?? []))
+                  : [],
+                answerSliceUrl: buildAnswerSliceUrl(r),
               };
             }),
           };
@@ -872,7 +1010,9 @@ export function studentRoutes(ctx: Context) {
         const res = await reviewMistakeCorrection(ctx, {
           actorId: a.id,
           modelOwnerId: a.id,
-          mistake: m,
+          mistake: !hideReferenceAnswer
+            ? { ...m, analysisLatex: preEnriched?.analysisLatex || m.analysisLatex }
+            : m,
           input: req.body,
           hideReferenceAnswer,
           signal,

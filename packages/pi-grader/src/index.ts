@@ -1,5 +1,17 @@
-export { computeFigureCropRect, cropPageFigure, normalizeVisionImage } from '@hongbi/grading-mcp';
-export type { CropRect, NormalizedVisionImage, NormalizeVisionImageOptions } from '@hongbi/grading-mcp';
+export {
+  computeAnswerSliceRect,
+  computeFigureCropRect,
+  cropAnswerRegionsSlice,
+  cropPageFigure,
+  mergeOverlappingAnswerRegions,
+  normalizeVisionImage,
+} from '@hongbi/grading-mcp';
+export type {
+  CropAnswerSliceOptions,
+  CropRect,
+  NormalizedVisionImage,
+  NormalizeVisionImageOptions,
+} from '@hongbi/grading-mcp';
 export * from './catalog.js';
 export * from './client.js';
 export * from './diagram.js';

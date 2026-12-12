@@ -38,6 +38,7 @@ import type {
   MistakeView,
 } from '@hongbi/schema';
 import {
+  buildAnswerSliceUrl,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
   collectMistakeCorrectionImageKeys,
@@ -553,29 +554,83 @@ export function mistakeRoutes(ctx: Context) {
       const meta = matchMetaById?.get(base.id);
       return meta ? { ...base, matchMeta: meta } : base;
     };
+    if (rows.length === 0) return [];
     const resultIds = [...new Set(rows.map((m) => m.questionResultId).filter((v): v is string => Boolean(v)))];
-    if (resultIds.length === 0) return rows.map((m) => withMeta({ ...stripEmbedding(m), source: null }));
     const owners = new Set(rows.map((m) => m.ownerId));
     const singleOwnerId = owners.size === 1 ? rows[0].ownerId : undefined;
-    const sourceMap = await db.mistakeSourcesByResultIds(resultIds, singleOwnerId);
+    const [sourceMap, qrs] = await Promise.all([
+      resultIds.length > 0 ? db.mistakeSourcesByResultIds(resultIds, singleOwnerId) : Promise.resolve(new Map()),
+      resultIds.length > 0 ? listIn(db, 'questionResults', 'id', resultIds) : Promise.resolve([]),
+    ]);
+    const qrById = new Map(qrs.map((qr) => [qr.id, qr]));
+    const questionIds = new Set<string>();
+    const paperQuestionIds = new Set<string>();
+    for (const m of rows) {
+      const qr = m.questionResultId ? qrById.get(m.questionResultId) : undefined;
+      const qid = m.questionId ?? qr?.questionId ?? null;
+      if (qid) questionIds.add(qid);
+      const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? null;
+      if (pqId) paperQuestionIds.add(pqId);
+    }
+    const [poolQuestions, paperQuestions] = await Promise.all([
+      questionIds.size > 0
+        ? listIn(db, 'questions', 'id', [...questionIds], {}, { lite: true })
+        : Promise.resolve([]),
+      paperQuestionIds.size > 0
+        ? listIn(db, 'paperQuestions', 'id', [...paperQuestionIds], {}, { lite: true })
+        : Promise.resolve([]),
+    ]);
+    const poolQById = new Map(poolQuestions.map((q) => [q.id, q]));
+    const pqById = new Map(paperQuestions.map((pq) => [pq.id, pq]));
+
     return rows.map((m) => {
       const stripped = stripEmbedding(m);
       const rec = m.questionResultId ? sourceMap.get(m.questionResultId) : undefined;
-      if (!rec || rec.ownerId !== m.ownerId) {
-        return withMeta({ ...stripped, source: null });
+      const authorizedRec = rec && rec.ownerId === m.ownerId ? rec : undefined;
+      const qr = authorizedRec && m.questionResultId ? qrById.get(m.questionResultId) : undefined;
+      const qid = m.questionId ?? qr?.questionId ?? null;
+      const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? null;
+      const rawPoolQ = qid ? poolQById.get(qid) : undefined;
+      const rawPq = pqId ? pqById.get(pqId) : undefined;
+      const authPoolQ = rawPoolQ && rawPoolQ.ownerId === m.ownerId ? rawPoolQ : undefined;
+      const authPq = rawPq && rawPq.ownerId === m.ownerId ? rawPq : undefined;
+      const extraFields = {
+        parts: authPq?.parts?.length ? authPq.parts : (authPoolQ?.parts ?? []),
+        optionsJson: authPq?.optionsJson?.length ? authPq.optionsJson : (authPoolQ?.optionsJson ?? []),
+        structuredOptions: authPq?.structuredOptions?.length
+          ? authPq.structuredOptions
+          : (authPoolQ?.structuredOptions ?? []),
+        optionLayout:
+          authPq?.optionLayout && authPq.optionLayout !== 'auto'
+            ? authPq.optionLayout
+            : (authPoolQ?.optionLayout ?? authPq?.optionLayout ?? ('auto' as const)),
+        figureKind:
+          authPq?.figureKind && authPq.figureKind !== 'none'
+            ? authPq.figureKind
+            : (authPoolQ?.figureKind ?? authPq?.figureKind ?? ('none' as const)),
+        answerSource:
+          authPq?.answerSource && authPq.answerSource !== 'none'
+            ? authPq.answerSource
+            : (authPoolQ?.answerSource ?? authPq?.answerSource ?? ('none' as const)),
+        answerSliceUrl: buildAnswerSliceUrl(qr),
+      };
+      if (!authorizedRec) {
+        return withMeta({ ...stripped, ...extraFields, source: null });
       }
       const source: MistakeSource = {
-        batchId: rec.batchId,
-        batchTitle: rec.batchTitle,
-        submissionId: rec.submissionId,
-        submissionLabel: rec.submissionLabel,
-        questionResultId: rec.questionResultId,
-        questionNo: rec.questionNo,
-        page: rec.page,
-        ...(rec.classId ? { classId: rec.classId, className: rec.className ?? '' } : {}),
-        ...(rec.studentId ? { studentId: rec.studentId } : {}),
+        batchId: authorizedRec.batchId,
+        batchTitle: authorizedRec.batchTitle,
+        submissionId: authorizedRec.submissionId,
+        submissionLabel: authorizedRec.submissionLabel,
+        questionResultId: authorizedRec.questionResultId,
+        questionNo: authorizedRec.questionNo,
+        page: authorizedRec.page,
+        ...(authorizedRec.classId
+          ? { classId: authorizedRec.classId, className: authorizedRec.className ?? '' }
+          : {}),
+        ...(authorizedRec.studentId ? { studentId: authorizedRec.studentId } : {}),
       };
-      return withMeta({ ...stripped, source });
+      return withMeta({ ...stripped, ...extraFields, source });
     });
   }
   async function attachSource(row: Mistake): Promise<StrippedMistakeView> {
@@ -813,8 +868,16 @@ export function mistakeRoutes(ctx: Context) {
       const qrs = rawQrs.filter((qr) => subById.has(qr.submissionId));
       const thisClassQrIds = qrs.map((qr) => qr.id);
       const thisClassQrIdSet = new Set(thisClassQrIds);
+      const classQuestionIds = [
+        ...new Set(qrs.map((qr) => qr.questionId).filter((qid): qid is string => Boolean(qid))),
+      ];
 
-      const [rawTeacherMistakes, rawStudentMistakes] = await Promise.all([
+      const [
+        rawTeacherMistakes,
+        rawStudentMistakes,
+        rawTeacherMistakesByQ,
+        rawStudentMistakesByQ,
+      ] = await Promise.all([
         thisClassQrIds.length > 0
           ? listIn(
               db,
@@ -835,42 +898,84 @@ export function mistakeRoutes(ctx: Context) {
               { lite: true },
             )
           : Promise.resolve([]),
+        classQuestionIds.length > 0
+          ? listIn(
+              db,
+              'mistakes',
+              'questionId',
+              classQuestionIds,
+              { ownerId: cls.ownerId },
+              { lite: true },
+            )
+          : Promise.resolve([]),
+        classQuestionIds.length > 0
+          ? listIn(
+              db,
+              'mistakes',
+              'questionId',
+              classQuestionIds,
+              { ownerId: studentUser.id },
+              { lite: true },
+            )
+          : Promise.resolve([]),
       ]);
 
-      const teacherMistakeByQrId = new Map(
-        rawTeacherMistakes
-          .filter(
-            (m) =>
-              m.ownerId === cls.ownerId &&
-              Boolean(m.questionResultId && thisClassQrIdSet.has(m.questionResultId)),
-          )
-          .map((m) => [m.questionResultId!, m]),
-      );
-      const studentMistakeByQrId = new Map(
-        rawStudentMistakes
-          .filter(
-            (m) =>
-              m.ownerId === studentUser.id &&
-              Boolean(m.questionResultId && thisClassQrIdSet.has(m.questionResultId)),
-          )
-          .map((m) => [m.questionResultId!, m]),
-      );
+      const teacherMistakeByQrId = new Map<string, Mistake>();
+      const teacherMistakeByQid = new Map<string, Mistake>();
+      for (const m of [...rawTeacherMistakes, ...rawTeacherMistakesByQ]) {
+        if (m.ownerId !== cls.ownerId) continue;
+        if (m.questionResultId && thisClassQrIdSet.has(m.questionResultId)) {
+          teacherMistakeByQrId.set(m.questionResultId, m);
+        }
+        for (const rid of m.historyResultIds ?? []) {
+          if (thisClassQrIdSet.has(rid) && !teacherMistakeByQrId.has(rid)) {
+            teacherMistakeByQrId.set(rid, m);
+          }
+        }
+        if (m.questionId && !teacherMistakeByQid.has(m.questionId)) {
+          teacherMistakeByQid.set(m.questionId, m);
+        }
+      }
+      const studentMistakeByQrId = new Map<string, Mistake>();
+      const studentMistakeByQid = new Map<string, Mistake>();
+      for (const m of [...rawStudentMistakes, ...rawStudentMistakesByQ]) {
+        if (m.ownerId !== studentUser.id) continue;
+        if (m.questionResultId && thisClassQrIdSet.has(m.questionResultId)) {
+          studentMistakeByQrId.set(m.questionResultId, m);
+        }
+        for (const rid of m.historyResultIds ?? []) {
+          if (thisClassQrIdSet.has(rid) && !studentMistakeByQrId.has(rid)) {
+            studentMistakeByQrId.set(rid, m);
+          }
+        }
+        if (m.questionId && !studentMistakeByQid.has(m.questionId)) {
+          studentMistakeByQid.set(m.questionId, m);
+        }
+      }
 
       const pqIds = new Set<string>();
+      const allPoolQids = new Set<string>(classQuestionIds);
       for (const qr of qrs) {
         if (qr.paperQuestionId) pqIds.add(qr.paperQuestionId);
       }
       for (const tm of teacherMistakeByQrId.values()) {
         if (tm.paperQuestionId) pqIds.add(tm.paperQuestionId);
+        if (tm.questionId) allPoolQids.add(tm.questionId);
       }
       for (const sm of studentMistakeByQrId.values()) {
         if (sm.paperQuestionId) pqIds.add(sm.paperQuestionId);
+        if (sm.questionId) allPoolQids.add(sm.questionId);
       }
-      const rawPqs =
+      const [rawPqs, rawPoolQs] = await Promise.all([
         pqIds.size > 0
-          ? await listIn(db, 'paperQuestions', 'id', [...pqIds], { ownerId: cls.ownerId }, { lite: true })
-          : [];
+          ? listIn(db, 'paperQuestions', 'id', [...pqIds], { ownerId: cls.ownerId }, { lite: true })
+          : Promise.resolve([]),
+        allPoolQids.size > 0
+          ? listIn(db, 'questions', 'id', [...allPoolQids], { ownerId: cls.ownerId }, { lite: true })
+          : Promise.resolve([]),
+      ]);
       const pqById = new Map(rawPqs.filter((pq) => pq.ownerId === cls.ownerId).map((pq) => [pq.id, pq]));
+      const poolQById = new Map(rawPoolQs.filter((q) => q.ownerId === cls.ownerId).map((q) => [q.id, q]));
 
       const asSubByAsgnId = new Map(
         rawAsSubs
@@ -898,17 +1003,33 @@ export function mistakeRoutes(ctx: Context) {
         return naturalQuestionCompare(qa.questionNo, qb.questionNo) || qa.id.localeCompare(qb.id);
       });
 
+      const studentWrongCountByQid = new Map<string, number>();
+      for (const qr of sortedQrs) {
+        if (qr.verdict === 'correct') continue;
+        const pqForCount = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
+        const qid = qr.questionId ?? pqForCount?.questionId ?? null;
+        if (qid) studentWrongCountByQid.set(qid, (studentWrongCountByQid.get(qid) ?? 0) + 1);
+      }
+
       const items: ClassStudentMistakeItem[] = sortedQrs.map((qr) => {
         const sub = subById.get(qr.submissionId)!;
         const batch = batchById.get(sub.batchId)!;
         const asgn = asgnByBatchId.get(batch.id);
         const asSub = asgn ? asSubByAsgnId.get(asgn.id) : undefined;
         const tm = teacherMistakeByQrId.get(qr.id);
-        const sm = studentMistakeByQrId.get(qr.id);
+        const smByQr = studentMistakeByQrId.get(qr.id);
+        const returned = Boolean(
+          smByQr || (asSub && asSub.state === 'returned' && asSub.submissionId === sub.id),
+        );
+        const sm = returned
+          ? (smByQr ?? (qr.questionId ? studentMistakeByQid.get(qr.questionId) : undefined))
+          : undefined;
         const pqId = tm?.paperQuestionId ?? qr.paperQuestionId ?? sm?.paperQuestionId ?? null;
         const pq = pqId ? pqById.get(pqId) : undefined;
+        const resolvedQid = qr.questionId ?? pq?.questionId ?? tm?.questionId ?? sm?.questionId ?? null;
+        const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
         const dq =
-          !pq && batch.draftStandard?.status === 'ready'
+          (!pq || !pq.analysisLatex) && batch.draftStandard?.status === 'ready'
             ? batch.draftStandard.questions.find(
                 (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(qr.questionNo),
               )
@@ -933,12 +1054,6 @@ export function mistakeRoutes(ctx: Context) {
           figureMode = sm.figureMode;
         }
 
-        const returned = Boolean(
-          sm ||
-            (asSub &&
-              asSub.state === 'returned' &&
-              (!asSub.submissionId || asSub.submissionId === sub.id)),
-        );
         const correctionCount = sm?.corrections.length ?? 0;
         const studentMastered = Boolean(sm?.mastered);
         const studentCorrected = Boolean(correctionCount > 0 || studentMastered);
@@ -946,9 +1061,13 @@ export function mistakeRoutes(ctx: Context) {
           sm && sm.corrections.length > 0 ? sm.corrections[sm.corrections.length - 1] : undefined;
         const latestAnswer = latestCorrection?.answer?.trim() || null;
         const latestNote = latestCorrection?.note?.trim() || latestAnswer;
+        const studentAttemptCount =
+          sm?.attemptCount ?? (resolvedQid ? Math.max(1, studentWrongCountByQid.get(resolvedQid) ?? 1) : 1);
 
         return {
           questionResultId: qr.id,
+          questionId: resolvedQid,
+          attemptCount: studentAttemptCount,
           teacherMistakeId: tm?.id ?? null,
           paperQuestionId: pq?.id ?? null,
           title: tm?.title ?? sm?.title ?? `第 ${qr.questionNo} 题`,
@@ -958,13 +1077,32 @@ export function mistakeRoutes(ctx: Context) {
           errorTag: qr.errorTag,
           stemLatex:
             tm?.stemLatex || pq?.stemLatex || dq?.stemLatex || qr.wrongExcerptLatex || sm?.stemLatex || '',
-          studentWrongLatex: qr.studentAnswerLatex || tm?.studentWrongLatex || sm?.studentWrongLatex || '',
+          studentWrongLatex:
+            qr.studentAnswerLatex || (sm?.questionResultId === qr.id ? sm.studentWrongLatex : '') || '',
           analysisLatex: tm?.analysisLatex || pq?.analysisLatex || dq?.analysisLatex || qr.comment || '',
           comment: qr.comment || '',
           figureSvg: tm?.figureSvg ?? pq?.figureSvg ?? sm?.figureSvg ?? null,
           figureMode,
           hasFigureImage: Boolean(figureImageUrl),
           figureImageUrl,
+          parts: pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []),
+          optionsJson: pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
+          structuredOptions: pq?.structuredOptions?.length
+            ? pq.structuredOptions
+            : (poolQ?.structuredOptions ?? []),
+          optionLayout:
+            pq?.optionLayout && pq.optionLayout !== 'auto'
+              ? pq.optionLayout
+              : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto'),
+          figureKind:
+            pq?.figureKind && pq.figureKind !== 'none'
+              ? pq.figureKind
+              : (poolQ?.figureKind ?? pq?.figureKind ?? 'none'),
+          answerSource:
+            pq?.answerSource && pq.answerSource !== 'none'
+              ? pq.answerSource
+              : (poolQ?.answerSource ?? pq?.answerSource ?? 'none'),
+          answerSliceUrl: buildAnswerSliceUrl(qr),
           batchId: batch.id,
           batchTitle: asgn?.title || batch.title,
           submissionId: sub.id,
@@ -1241,6 +1379,9 @@ export function mistakeRoutes(ctx: Context) {
         throw err;
       }
     },
+  );
+  app.get(prefix + '/mistakes/:id', { schema: { params: one } }, async (req) =>
+    attachSource(await read(await teacher(req), req.params.id)),
   );
   app.get(prefix + '/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);

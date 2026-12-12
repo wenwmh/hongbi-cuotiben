@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
+  computeAnswerSliceRect,
   computeFigureCropRect,
+  cropAnswerRegionsSlice,
   cropPageFigure,
   createGradingMcp,
   executeTool,
   MAX_SHARP_INPUT_PIXELS,
+  mergeOverlappingAnswerRegions,
   normalizeVisionImage,
 } from './index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -381,4 +384,114 @@ it('cropPageFigure supports paddingRatio=0 exact WYSIWYG crop and preserves gray
     0.587 * shadowTriRaw.data[stCenter + 1] +
     0.114 * shadowTriRaw.data[stCenter + 2];
   expect(stLuma).toBeLessThan(222);
+});
+
+it('PR3 2D answer slicing: pads >=18px, merges overlapping same-page regions, stacks multi-region WebP and preserves colored ink', async () => {
+  // 1) computeAnswerSliceRect enforces >= 18px safety padding on each side (clamped to bounds)
+  const rect = computeAnswerSliceRect(1000, 1000, [200, 200, 400, 300]);
+  expect(rect).not.toBeNull();
+  expect(rect!.left).toBeLessThanOrEqual(182);
+  expect(rect!.top).toBeLessThanOrEqual(182);
+  expect(rect!.left + rect!.width).toBeGreaterThanOrEqual(418);
+  expect(rect!.top + rect!.height).toBeGreaterThanOrEqual(318);
+
+  // 2) mergeOverlappingAnswerRegions merges heavily overlapping same-page regions and keeps distinct ones
+  const merged = mergeOverlappingAnswerRegions([
+    { page: 1, bbox: [100, 100, 500, 300], kind: 'work' },
+    { page: 1, bbox: [120, 120, 520, 310], kind: 'annotated_figure' },
+    { page: 1, bbox: [100, 600, 500, 850], kind: 'work' },
+    { page: 2, bbox: [100, 100, 500, 300], kind: 'work' },
+  ]);
+  expect(merged).toHaveLength(3);
+  expect(merged[0]).toMatchObject({ page: 1, bbox: [100, 100, 520, 310] });
+  expect(merged[1]).toMatchObject({ page: 1, bbox: [100, 600, 500, 850] });
+  expect(merged[2]).toMatchObject({ page: 2, bbox: [100, 100, 500, 300] });
+
+  // 3) cropAnswerRegionsSlice preserves red/blue pen ink (no binarization) and stacks 2 regions into compact WebP
+  const w = 800;
+  const h = 1000;
+  const rawPage = Buffer.alloc(w * h * 3, 255);
+  // Draw a vivid red auxiliary mark in upper region (y=180..240, x=240..360)
+  for (let y = 180; y < 240; y++) {
+    for (let x = 240; x < 360; x++) {
+      const i = (y * w + x) * 3;
+      rawPage[i] = 220;
+      rawPage[i + 1] = 30;
+      rawPage[i + 2] = 30;
+    }
+  }
+  const pagePng = await sharp(rawPage, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+
+  const stacked = await cropAnswerRegionsSlice(
+    async (p) => (p === 1 ? pagePng : null),
+    [
+      { page: 1, bbox: [200, 140, 600, 300], kind: 'annotated_figure' },
+      { page: 1, bbox: [100, 620, 700, 820], kind: 'work' },
+    ],
+  );
+  expect(stacked).not.toBeNull();
+  const meta = await sharp(stacked!).metadata();
+  expect(meta.format).toBe('webp');
+  expect(meta.width!).toBeLessThanOrEqual(1400);
+  // Stacked height should include both crops plus 8px separator
+  expect(meta.height!).toBeGreaterThan(360);
+
+  // Verify red ink is preserved in the upper region (not bleached or binarized to monochrome)
+  const decoded = await sharp(stacked!).raw().toBuffer({ resolveWithObject: true });
+  let redPixels = 0;
+  for (let i = 0; i < decoded.data.length; i += decoded.info.channels) {
+    if (decoded.data[i] > 180 && decoded.data[i + 1] < 80 && decoded.data[i + 2] < 80) {
+      redPixels++;
+    }
+  }
+  expect(redPixels).toBeGreaterThan(500);
+
+  // 4) anchorY fallback when regions is empty
+  const fallback = await cropAnswerRegionsSlice(
+    async (p) => (p === 1 ? pagePng : null),
+    [],
+    { page: 1, anchorY: 220 },
+  );
+  expect(fallback).not.toBeNull();
+  expect((await sharp(fallback!).metadata()).format).toBe('webp');
+});
+
+it('cropAnswerRegionsSlice scales ultra-tall 18000px single & stacked slices below WebP 16383px limit', async () => {
+  // 单块超高 200x18000 条形页图（超过 WebP 16383px 硬上限）
+  const ultraTallPage = await sharp({
+    create: { width: 200, height: 18000, channels: 3, background: { r: 250, g: 248, b: 242 } },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+
+  const singleWebp = await cropAnswerRegionsSlice(
+    async () => ultraTallPage,
+    [{ page: 1, bbox: [0, 0, 1000, 1000], kind: 'work' }],
+    { paddingRatio: 0, minPadPx: 0 },
+  );
+  expect(singleWebp).not.toBeNull();
+  const singleMeta = await sharp(singleWebp!).metadata();
+  expect(singleMeta.format).toBe('webp');
+  expect(singleMeta.height!).toBeLessThanOrEqual(16383);
+  expect(singleMeta.height!).toBeGreaterThan(1000);
+
+  // 多块拼接后总高度超过 16383px（两块 9000px 纵向拼接 = 18008px）
+  const tall9kPage = await sharp({
+    create: { width: 200, height: 9000, channels: 3, background: { r: 245, g: 250, b: 255 } },
+  })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  const stackedWebp = await cropAnswerRegionsSlice(
+    async (p) => (p === 1 || p === 2 ? tall9kPage : null),
+    [
+      { page: 1, bbox: [0, 0, 1000, 1000], kind: 'work' },
+      { page: 2, bbox: [0, 0, 1000, 1000], kind: 'work' },
+    ],
+    { paddingRatio: 0, minPadPx: 0 },
+  );
+  expect(stackedWebp).not.toBeNull();
+  const stackedMeta = await sharp(stackedWebp!).metadata();
+  expect(stackedMeta.format).toBe('webp');
+  expect(stackedMeta.height!).toBeLessThanOrEqual(16383);
+  expect(stackedMeta.height!).toBeGreaterThan(1000);
 });

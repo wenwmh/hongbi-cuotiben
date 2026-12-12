@@ -8,13 +8,20 @@ import {
   sanitizeSvg,
 } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
-import { paperTex } from '@hongbi/pi-grader';
+import {
+  isProgrammaticDiagramKind,
+  normalizeVisionImage,
+  paperTex,
+  synthesizeQuestionDiagram,
+} from '@hongbi/pi-grader';
+import type { PageImage } from '@hongbi/pi-grader';
 import {
   alignCompositeMaxScore,
   computeQuestionFingerprint,
   createPoolQuestionInput,
   id,
   normalizeChoiceOptions,
+  redrawQuestionFigureInput,
   scalePartScores,
   sumPartsMaxScore,
   updatePoolQuestionInput,
@@ -22,6 +29,7 @@ import {
 } from '@hongbi/schema';
 import type {
   Entities,
+  FigureKind,
   OptionLayout,
   PaperQuestion,
   PoolQuestion,
@@ -30,13 +38,24 @@ import type {
 } from '@hongbi/schema';
 import { byOrder, cleanupRetiredQuestionFigureKeys, now } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { bad, deny, exists, HttpError, one, prefix, requireState, stripEmbedding } from './context.js';
-import { decodeImageByMagic } from './mistakes.js';
+import {
+  bad,
+  deny,
+  exists,
+  HttpError,
+  one,
+  parseOptionalBody,
+  prefix,
+  requireState,
+  stripEmbedding,
+} from './context.js';
+import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
 import { searchScored } from './search.js';
 
 export { cleanupRetiredQuestionFigureKeys };
 
 const POOL_FIGURE_MAX_BYTES = 6 * 1024 * 1024;
+const REDRAW_FIGURE_TIMEOUT_MS = 60_000;
 const MAX_SEARCH_WINDOW = 500;
 const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> = {
   'image/jpeg': 'jpg',
@@ -811,6 +830,112 @@ export async function syncPoolQuestionToPapersAndMistakes(
   });
 }
 
+export async function redrawQuestionDiagramCore(
+  ctx: Context,
+  actor: Actor,
+  target: {
+    ownerId: string;
+    stemLatex: string;
+    parts?: readonly QuestionPart[];
+    figureKind?: FigureKind;
+    diagramSpec?: Record<string, unknown> | null;
+    figureSvg: string | null;
+    figureImageKey: string | null;
+  },
+  body: z.output<typeof redrawQuestionFigureInput>,
+  opts?: {
+    fallbackPageBuf?: () => Promise<Buffer | undefined>;
+    signal?: AbortSignal;
+  },
+): Promise<{
+  figureSvg: string;
+  figureTikz: string;
+  diagramSpec: Record<string, unknown>;
+  figureKind: FigureKind;
+  figureMode: 'svg';
+}> {
+  const { own, workflow, limitAi, recordAiUsage } = ctx;
+  const { storage } = workflow.deps;
+  own(actor, target.ownerId);
+
+  const modelCfg = await workflow.model(target.ownerId, null, 'paper');
+  limitAi(actor.id);
+
+  const currentFigureKind: FigureKind = target.figureKind ?? 'none';
+  const savedFigureKind: FigureKind =
+    body.figureKind ??
+    (isProgrammaticDiagramKind(currentFigureKind) || currentFigureKind === 'circuit'
+      ? currentFigureKind
+      : 'geometry');
+  const synthFigureKind: FigureKind = savedFigureKind === 'circuit' ? 'geometry' : savedFigureKind;
+
+  let referenceImage: PageImage | null = null;
+  try {
+    let refBuf: Buffer | undefined;
+    if (target.figureImageKey) {
+      refBuf = await storage
+        .get(target.figureImageKey, POOL_FIGURE_MAX_BYTES, opts?.signal)
+        .catch(() => undefined);
+    }
+    if (!refBuf && opts?.fallbackPageBuf) {
+      refBuf = await opts.fallbackPageBuf().catch(() => undefined);
+    }
+    if (refBuf && refBuf.length > 0) {
+      const normalized = await normalizeVisionImage(refBuf, { maxEdge: 1280, quality: 86 });
+      referenceImage = {
+        page: 1,
+        data: normalized.data,
+        mimeType: normalized.mimeType,
+        label: '原题局部配图参考',
+      };
+    }
+  } catch {
+    referenceImage = null;
+  }
+
+  const instructions = body.instructions?.trim() ?? '';
+  const stemChunks = [target.stemLatex];
+  if (savedFigureKind === 'circuit') {
+    stemChunks.push('【图类说明】本题为电路/物理示意图，请使用几何线段、圆与标注点清晰绘制器件与连线。');
+  }
+  if (instructions) {
+    stemChunks.push(`【教师重绘补充要求】${instructions}`);
+  }
+  const stemForSynth = stemChunks.join('\n\n');
+
+  const forceFreshSynth =
+    Boolean(instructions) ||
+    (body.figureKind !== undefined && body.figureKind !== currentFigureKind) ||
+    Boolean(target.figureSvg?.trim());
+
+  const synthesized = await synthesizeQuestionDiagram({
+    ask: workflow.client(modelCfg),
+    renderDiagram: (spec, sig) => workflow.deps.py.renderDiagram(spec, sig),
+    stemLatex: stemForSynth,
+    parts: (target.parts ?? []).map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
+    figureKind: synthFigureKind,
+    existingSpec: forceFreshSynth ? null : (target.diagramSpec ?? null),
+    referenceImage,
+    signal: opts?.signal,
+    onMeta: (meta) => {
+      recordAiUsage(actor.id, meta);
+      workflow.deps.onAiUsage?.(target.ownerId, meta, 'extract_paper');
+    },
+  });
+
+  if (!synthesized) {
+    throw new HttpError(502, 'AI 矢量重绘未成功，请补充重绘说明后重试或保留原图配图');
+  }
+
+  return {
+    figureSvg: synthesized.figureSvg,
+    figureTikz: synthesized.figureTikz,
+    diagramSpec: synthesized.diagramSpec,
+    figureKind: savedFigureKind,
+    figureMode: 'svg',
+  };
+}
+
 function detectImageMime(buf: Buffer): string {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
   if (
@@ -1517,6 +1642,59 @@ export function questionRoutes(ctx: Context) {
       }
     },
   );
+
+  app.post(prefix + '/questions/:id/redraw-figure', { schema: { params: one } }, async (req, reply) => {
+    const a = await teacher(req);
+    const body = parseOptionalBody(req, redrawQuestionFigureInput);
+    const pre = exists((await listLite(db, 'questions', { id: req.params.id }))[0]);
+    own(a, pre.ownerId);
+
+    const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
+      req,
+      reply,
+      REDRAW_FIGURE_TIMEOUT_MS,
+    );
+    let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
+    try {
+      redrawn = await redrawQuestionDiagramCore(ctx, a, pre, body, { signal });
+    } catch (err) {
+      if (timeoutSignal.aborted) throw new HttpError(504, 'AI 矢量重绘超时，请重试');
+      if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
+      throw err;
+    } finally {
+      cleanup();
+    }
+
+    const autoLocalEmbed = await resolveAutoLocalEmbed(pre.ownerId);
+    const updated = await withLockOrderRetry(() =>
+      db.transaction(async (tx) => {
+        const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
+        const live = exists(liveQuestion);
+        own(a, live.ownerId);
+        const stamp = now();
+        const saved = await tx.put('questions', {
+          ...live,
+          figureSvg: redrawn.figureSvg,
+          figureTikz: redrawn.figureTikz,
+          diagramSpec: redrawn.diagramSpec,
+          figureKind: redrawn.figureKind,
+          figureMode: 'svg',
+          updatedAt: stamp,
+        });
+        const retired = new Set<string>();
+        await syncPoolQuestionToPapersAndMistakes(tx, {
+          updated: saved,
+          previousDefaultMaxScore: live.defaultMaxScore,
+          stamp,
+          retired,
+          autoLocalEmbed,
+        });
+        return saved;
+      }),
+    );
+
+    return stripEmbedding(updated);
+  });
 
   app.post(prefix + '/questions/:id/verify', { schema: { params: one } }, async (req) => {
     const a = await teacher(req);

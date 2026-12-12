@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { figureBbox, toolInputs } from '@hongbi/schema';
-import type { FigureBbox } from '@hongbi/schema';
+import { answerRegion, figureBbox, toolInputs } from '@hongbi/schema';
+import type { AnswerRegion, FigureBbox } from '@hongbi/schema';
 import type { PyToolsClient } from '@hongbi/grading-core';
 
 export interface ToolContext {
@@ -576,6 +576,310 @@ export async function cropPageFigure(
       raw: { width: info.width, height: info.height, channels: info.channels },
     })
       .jpeg({ quality: 88, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    return null;
+  }
+}
+
+export interface CropAnswerSliceOptions {
+  /** 当 regions 为空时回退用的旧版纵坐标 anchorY (0..1000) */
+  anchorY?: number | null;
+  /** 当 regions 为空时回退用的页码（默认 1） */
+  page?: number;
+  /** 若指定则仅裁切第 regionIndex 块（0-based） */
+  regionIndex?: number;
+  /** 单方向安全留白外扩比例（默认 0.055，即 5.5%） */
+  paddingRatio?: number;
+  /** 单方向最小留白像素数（默认 18px；手动精确重框可传 0） */
+  minPadPx?: number;
+  /** 输出切片最大宽度（默认 1400px） */
+  maxWidth?: number;
+  /** WebP 压缩质量（默认 80） */
+  quality?: number;
+  /** 最多拼接的作答区域块数（默认 3） */
+  maxRegions?: number;
+}
+
+const DEFAULT_SLICE_PADDING_RATIO = 0.055;
+const DEFAULT_SLICE_MIN_PAD_PX = 18;
+const DEFAULT_SLICE_MAX_WIDTH = 1400;
+const DEFAULT_SLICE_QUALITY = 80;
+const DEFAULT_SLICE_MAX_REGIONS = 3;
+const SLICE_SEPARATOR_PX = 8;
+const SLICE_SEPARATOR_BG = { r: 226, g: 232, b: 240, alpha: 1 } as const;
+
+function bboxOverlapMetrics(a: FigureBbox, b: FigureBbox): { iou: number; minOverlap: number } {
+  const ix1 = Math.max(a[0], b[0]);
+  const iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]);
+  const iy2 = Math.min(a[3], b[3]);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return { iou: 0, minOverlap: 0 };
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  const union = areaA + areaB - inter;
+  return {
+    iou: union > 0 ? inter / union : 0,
+    minOverlap: inter / Math.min(areaA, areaB),
+  };
+}
+
+/**
+ * 合并同一页上高重叠度的 2D 作答区域，避免同一块手写过程或辅助线图被重复裁切拼接。
+ */
+export function mergeOverlappingAnswerRegions(
+  regions: readonly AnswerRegion[],
+  maxRegions = DEFAULT_SLICE_MAX_REGIONS,
+): AnswerRegion[] {
+  const merged: AnswerRegion[] = [];
+  for (const raw of regions) {
+    const parsed = answerRegion.safeParse(raw);
+    if (!parsed.success) continue;
+    let current: AnswerRegion = {
+      page: parsed.data.page,
+      bbox: [...parsed.data.bbox] as FigureBbox,
+      kind: parsed.data.kind,
+    };
+    let mergedIntoExisting = true;
+    while (mergedIntoExisting) {
+      mergedIntoExisting = false;
+      for (let i = 0; i < merged.length; i++) {
+        const prev = merged[i];
+        if (prev.page !== current.page) continue;
+        const { iou, minOverlap } = bboxOverlapMetrics(prev.bbox, current.bbox);
+        if (iou >= 0.35 || minOverlap >= 0.55) {
+          current = {
+            page: prev.page,
+            bbox: [
+              Math.min(prev.bbox[0], current.bbox[0]),
+              Math.min(prev.bbox[1], current.bbox[1]),
+              Math.max(prev.bbox[2], current.bbox[2]),
+              Math.max(prev.bbox[3], current.bbox[3]),
+            ],
+            kind: prev.kind === 'annotated_figure' || current.kind === 'annotated_figure'
+              ? 'annotated_figure'
+              : 'work',
+          };
+          merged.splice(i, 1);
+          mergedIntoExisting = true;
+          break;
+        }
+      }
+    }
+    merged.push(current);
+  }
+  return merged.slice(0, Math.max(1, Math.trunc(maxRegions)));
+}
+
+/**
+ * 将 0..1000 归一化作答区域换算为带外扩安全留白的像素裁剪矩形（四个方向外扩 5%~6% 且至少 minPadPx）。
+ */
+export function computeAnswerSliceRect(
+  pageWidth: number,
+  pageHeight: number,
+  bbox: FigureBbox,
+  paddingRatio = DEFAULT_SLICE_PADDING_RATIO,
+  minPadPx = DEFAULT_SLICE_MIN_PAD_PX,
+): CropRect | null {
+  if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth < 16 || pageHeight < 16) {
+    return null;
+  }
+  const parsed = figureBbox.safeParse(bbox);
+  if (!parsed.success) return null;
+  const [x1, y1, x2, y2] = parsed.data;
+  const safeRatio =
+    Number.isFinite(paddingRatio) && paddingRatio >= 0 ? Math.min(0.25, paddingRatio) : DEFAULT_SLICE_PADDING_RATIO;
+  const safeMinPad = Number.isFinite(minPadPx) && minPadPx >= 0 ? Math.round(minPadPx) : DEFAULT_SLICE_MIN_PAD_PX;
+  const rawLeft = Math.floor((x1 * pageWidth) / 1000);
+  const rawTop = Math.floor((y1 * pageHeight) / 1000);
+  const rawRight = Math.ceil((x2 * pageWidth) / 1000);
+  const rawBottom = Math.ceil((y2 * pageHeight) / 1000);
+  const boxW = Math.max(1, rawRight - rawLeft);
+  const boxH = Math.max(1, rawBottom - rawTop);
+  const padX = safeRatio === 0 && safeMinPad === 0 ? 0 : Math.max(safeMinPad, Math.round(boxW * safeRatio));
+  const padY = safeRatio === 0 && safeMinPad === 0 ? 0 : Math.max(safeMinPad, Math.round(boxH * safeRatio));
+  const left = Math.max(0, Math.min(pageWidth - 1, rawLeft - padX));
+  const top = Math.max(0, Math.min(pageHeight - 1, rawTop - padY));
+  const right = Math.max(left, Math.min(pageWidth, rawRight + padX));
+  const bottom = Math.max(top, Math.min(pageHeight, rawBottom + padY));
+  const width = right - left;
+  const height = bottom - top;
+  if (width < 16 || height < 16) return null;
+  return { left, top, width, height };
+}
+
+/**
+ * 基于 sharp 的学生作答 2D 原卷切片引擎：
+ * - 不做激进二值化去色，完整保留铅笔辅助线、蓝黑钢笔推导与红笔批改/涂改痕迹；
+ * - 支持空 regions 时按 anchorY 自动合成回退框，支持同页高重叠区域合并及多块（最多 3 块）8px 浅冷灰分隔带纵向拼接；
+ * - 统一限制最大宽度 1400px，输出紧凑 WebP（quality 80）。
+ */
+export async function cropAnswerRegionsSlice(
+  getPageBuf: (page: number) => Promise<Buffer | null>,
+  regions: readonly AnswerRegion[],
+  options?: CropAnswerSliceOptions,
+): Promise<Buffer | null> {
+  const maxWidth = Math.max(64, Math.trunc(options?.maxWidth ?? DEFAULT_SLICE_MAX_WIDTH));
+  const quality = Math.max(1, Math.min(100, Math.trunc(options?.quality ?? DEFAULT_SLICE_QUALITY)));
+  const paddingRatio = options?.paddingRatio ?? DEFAULT_SLICE_PADDING_RATIO;
+  const minPadPx = options?.minPadPx ?? DEFAULT_SLICE_MIN_PAD_PX;
+  const maxRegions = Math.max(1, Math.trunc(options?.maxRegions ?? DEFAULT_SLICE_MAX_REGIONS));
+
+  let effectiveRegions: AnswerRegion[];
+  if (options?.regionIndex !== undefined) {
+    const picked = regions[options.regionIndex];
+    if (!picked) return null;
+    const parsed = answerRegion.safeParse(picked);
+    if (!parsed.success) return null;
+    effectiveRegions = [parsed.data];
+  } else if (regions.length > 0) {
+    effectiveRegions = mergeOverlappingAnswerRegions(regions, maxRegions);
+  } else if (options?.anchorY !== null && options?.anchorY !== undefined && Number.isFinite(options.anchorY)) {
+    const safePage = Math.max(1, Math.min(200, Math.trunc(options.page ?? 1)));
+    const yCenter = Math.max(0, Math.min(1000, options.anchorY));
+    let y1 = Math.max(0, Math.round(yCenter - 90));
+    let y2 = Math.min(1000, Math.round(yCenter + 200));
+    if (y2 <= y1 + 10) {
+      y1 = Math.max(0, Math.min(980, y1));
+      y2 = Math.min(1000, y1 + 20);
+    }
+    effectiveRegions = [{ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' }];
+  } else {
+    return null;
+  }
+
+  if (effectiveRegions.length === 0) return null;
+
+  const pageCache = new Map<number, Buffer | null>();
+  const readPageCached = async (pageNum: number): Promise<Buffer | null> => {
+    if (pageCache.has(pageNum)) return pageCache.get(pageNum) ?? null;
+    let buf: Buffer | null = null;
+    try {
+      const loaded = await getPageBuf(pageNum);
+      buf = loaded && Buffer.isBuffer(loaded) && loaded.length > 0 ? loaded : null;
+    } catch {
+      buf = null;
+    }
+    pageCache.set(pageNum, buf);
+    return buf;
+  };
+
+  const MAX_SLICE_TOTAL_HEIGHT = 16_000;
+  const pieces: Array<{ buf: Buffer; width: number; height: number }> = [];
+  for (const reg of effectiveRegions) {
+    const pageBuf = await readPageCached(reg.page);
+    if (!pageBuf) continue;
+    try {
+      const meta = await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
+      const { width: w, height: h } = getOrientedDimensions(meta);
+      const rect = computeAnswerSliceRect(w, h, reg.bbox, paddingRatio, minPadPx);
+      if (!rect) continue;
+      const { data, info } = await sharp(pageBuf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+        .rotate()
+        .extract(rect)
+        .flatten({ background: '#ffffff' })
+        .resize({
+          width: maxWidth,
+          height: MAX_SLICE_TOTAL_HEIGHT,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .png()
+        .toBuffer({ resolveWithObject: true });
+      if (info.width > 0 && info.height > 0) {
+        pieces.push({ buf: data, width: info.width, height: info.height });
+      }
+    } catch {
+      // 单块损坏跳过，尝试保留其余有效块
+    }
+  }
+
+  if (pieces.length === 0) return null;
+
+  try {
+    if (pieces.length === 1) {
+      const single = pieces[0];
+      const pipeline = sharp(single.buf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS });
+      if (single.height > MAX_SLICE_TOTAL_HEIGHT || single.width > MAX_SLICE_TOTAL_HEIGHT) {
+        pipeline.resize({
+          width: Math.min(maxWidth, MAX_SLICE_TOTAL_HEIGHT),
+          height: MAX_SLICE_TOTAL_HEIGHT,
+          fit: 'inside',
+          withoutEnlargement: true,
+        });
+      }
+      return await pipeline.webp({ quality }).toBuffer();
+    }
+
+    const separatorsTotal = SLICE_SEPARATOR_PX * (pieces.length - 1);
+    const rawPiecesHeight = pieces.reduce((sum, p) => sum + p.height, 0);
+    let finalPieces = pieces;
+    if (rawPiecesHeight + separatorsTotal > MAX_SLICE_TOTAL_HEIGHT) {
+      const maxPiecesHeight = Math.max(pieces.length, MAX_SLICE_TOTAL_HEIGHT - separatorsTotal);
+      const scale = maxPiecesHeight / rawPiecesHeight;
+      const scaled: Array<{ buf: Buffer; width: number; height: number }> = [];
+      for (const piece of pieces) {
+        const targetH = Math.max(1, Math.floor(piece.height * scale));
+        const targetW = Math.max(1, Math.min(maxWidth, Math.floor(piece.width * scale)));
+        const { data, info } = await sharp(piece.buf, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+          .resize({
+            width: targetW,
+            height: targetH,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .png()
+          .toBuffer({ resolveWithObject: true });
+        if (info.width > 0 && info.height > 0) {
+          scaled.push({ buf: data, width: info.width, height: info.height });
+        }
+      }
+      if (scaled.length === 0) return null;
+      finalPieces = scaled;
+    }
+
+    const totalWidth = Math.min(
+      Math.min(maxWidth, MAX_SLICE_TOTAL_HEIGHT),
+      Math.max(...finalPieces.map((p) => p.width)),
+    );
+    const totalHeight =
+      finalPieces.reduce((sum, p) => sum + p.height, 0) +
+      SLICE_SEPARATOR_PX * (finalPieces.length - 1);
+    const separatorBar = await sharp({
+      create: {
+        width: totalWidth,
+        height: SLICE_SEPARATOR_PX,
+        channels: 4,
+        background: SLICE_SEPARATOR_BG,
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const composites: sharp.OverlayOptions[] = [];
+    let yOffset = 0;
+    for (let i = 0; i < finalPieces.length; i++) {
+      composites.push({ input: finalPieces[i].buf, left: 0, top: yOffset });
+      yOffset += finalPieces[i].height;
+      if (i < finalPieces.length - 1) {
+        composites.push({ input: separatorBar, left: 0, top: yOffset });
+        yOffset += SLICE_SEPARATOR_PX;
+      }
+    }
+
+    return await sharp({
+      create: {
+        width: totalWidth,
+        height: totalHeight,
+        channels: 4,
+        background: { r: 255, g: 255, b: 255, alpha: 1 },
+      },
+    })
+      .composite(composites)
+      .webp({ quality })
       .toBuffer();
   } catch {
     return null;
