@@ -13,7 +13,7 @@ import subprocess
 import sys
 from threading import Lock, Semaphore
 from tempfile import TemporaryFile
-from typing import Literal
+from typing import Any, Literal
 import unicodedata
 import xml.parsers.expat as expat
 import zipfile
@@ -28,6 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 import cv2
 import numpy as np
 import pymupdf as pdf
+
+from diagram import DiagramSpecError, render_diagram as compile_diagram_spec
 
 app = FastAPI(title='Hongbi lightweight tools')
 Image.MAX_IMAGE_PIXELS = 65_000_000
@@ -2250,3 +2252,222 @@ def extract_docx(body: DocxInput):
         return {'text': text, 'paragraphs': paragraphs, 'images': images, 'stats': stats}
     except Exception as e:
         raise HTTPException(422, 'cannot parse docx file') from e
+
+
+class DiagramRenderInput(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    spec: dict[str, Any] | None = None
+    width: int | None = Field(default=None, ge=160, le=1200)
+    height: int | None = Field(default=None, ge=100, le=1200)
+
+
+@app.post('/diagram/render')
+def diagram_render(body: DiagramRenderInput):
+    try:
+        if body.spec is not None:
+            spec = body.spec
+        else:
+            raw = body.model_dump(exclude={'spec', 'width', 'height'}, exclude_none=True)
+            spec = raw
+        if len(json.dumps(spec, ensure_ascii=False).encode('utf-8')) > 65_536:
+            raise DiagramSpecError('SpecError: diagram spec exceeds 64KB byte budget')
+        return compile_diagram_spec(spec, width=body.width, height=body.height)
+    except DiagramSpecError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'DiagramError: failed to render diagram spec') from e
+
+
+class CleanIllustrationCropInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+
+
+def _is_stray_text_line_band(band_fg: np.ndarray, total_w: int) -> bool:
+    """Return True if a thin top/bottom band looks like a stray cross-column stem text line,
+    while strictly preserving sparse option labels like 'A.   B.   C.   D.'."""
+    bh, bw = band_fg.shape[:2]
+    if bh < 4 or bw < 24:
+        return False
+    col_counts = band_fg.sum(axis=0)
+    active_cols = np.flatnonzero(col_counts > 0)
+    if active_cols.size == 0:
+        return False
+    x0, x1 = int(active_cols[0]), int(active_cols[-1])
+    span_w = x1 - x0 + 1
+    if span_w < max(40, int(total_w * 0.38)):
+        return False
+
+    # Merge closely spaced horizontal ink runs (up to ~1.2x line height) to count word/label clusters
+    col_mask = (col_counts > 0).astype(np.uint8)
+    gap_tol = max(4, min(14, int(round(bh * 0.65))))
+    clusters: list[tuple[int, int]] = []
+    in_run = False
+    run_start = 0
+    zero_streak = 0
+    last_one = 0
+    for x in range(x0, x1 + 1):
+        if col_mask[x]:
+            if not in_run:
+                in_run = True
+                run_start = x
+            last_one = x
+            zero_streak = 0
+        elif in_run:
+            zero_streak += 1
+            if zero_streak > gap_tol:
+                clusters.append((run_start, last_one))
+                in_run = False
+    if in_run:
+        clusters.append((run_start, last_one))
+
+    # Option label rows like "A.     B.     C.     D." form 2..4 narrow clusters with wide empty gaps.
+    if 1 <= len(clusters) <= 4:
+        cluster_widths = [c1 - c0 + 1 for c0, c1 in clusters]
+        max_cluster_w = max(cluster_widths)
+        gaps = [clusters[i + 1][0] - clusters[i][1] - 1 for i in range(len(clusters) - 1)]
+        has_wide_option_gaps = len(gaps) >= 1 and max(gaps) >= max(24, int(total_w * 0.12))
+        if max_cluster_w <= max(32, int(total_w * 0.12)) and has_wide_option_gaps:
+            return False
+
+    # Check active-column density within the occupied span or dense multi-character text clusters
+    active_ratio = float(active_cols.size) / float(max(1, span_w))
+    if len(clusters) >= 6:
+        return True
+    if active_ratio >= 0.34 and len(clusters) >= 1:
+        # Ensure it's not just 2..4 tiny narrow option symbols
+        total_cluster_w = sum(c1 - c0 + 1 for c0, c1 in clusters)
+        if float(total_cluster_w) / float(max(1, total_w)) >= 0.26:
+            return True
+    return False
+
+
+def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
+    """Clean pale paper/watermark background, strip stray top/bottom stem text lines
+    without removing A/B/C/D option labels, and auto-trim excess white borders."""
+    h, w = bgr.shape[:2]
+    if w < 16 or h < 16:
+        return bgr.copy(), False, False
+
+    cleaned = _magic_color_shadow_clean(bgr)
+    cleaned_bg = not np.array_equal(cleaned, bgr)
+
+    # Gentle residual watermark lifting: push very light neutral-gray paper tint (>226 luma, low chroma)
+    # toward pure white while keeping colored illustrations and dark ink crisp.
+    img_f = cleaned.astype(np.float32)
+    luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+    chroma = img_f.max(axis=2) - img_f.min(axis=2)
+    if float(((luma >= 200.0) & (chroma <= 24.0)).mean()) >= 0.30:
+        wm_t = np.clip((luma - 224.0) / 14.0, 0.0, 1.0)
+        ch_t = np.clip((18.0 - chroma) / 8.0, 0.0, 1.0)
+        alpha = (wm_t * ch_t)[:, :, None]
+        if float(alpha.max()) > 0.01:
+            img_f = img_f * (1.0 - alpha) + 255.0 * alpha
+            cleaned = np.clip(img_f, 0.0, 255.0).astype(np.uint8)
+            cleaned_bg = True
+            luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+            chroma = img_f.max(axis=2) - img_f.min(axis=2)
+
+    fg = (luma < 240.0) | (chroma > 20.0)
+    row_ink = fg.sum(axis=1)
+    min_row_ink = max(1, int(w * 0.002))
+    active_rows = np.flatnonzero(row_ink >= min_row_ink)
+    if active_rows.size == 0:
+        return cleaned, False, cleaned_bg
+
+    # Partition foreground into contiguous horizontal bands separated by >= 2 blank rows
+    bands: list[tuple[int, int]] = []
+    start_y = int(active_rows[0])
+    prev_y = start_y
+    for ry in active_rows[1:]:
+        y_int = int(ry)
+        if y_int - prev_y > 2:
+            bands.append((start_y, prev_y))
+            start_y = y_int
+        prev_y = y_int
+    bands.append((start_y, prev_y))
+
+    trimmed_edges = False
+    if len(bands) >= 2:
+        content_h = bands[-1][1] - bands[0][0] + 1
+        main_band_h = max(b1 - b0 + 1 for b0, b1 in bands)
+        max_text_h = min(max(42, int(content_h * 0.16)), max(12, int(main_band_h * 0.34)))
+
+        # Strip up to 2 stray text lines from top edge
+        for _ in range(2):
+            if len(bands) < 2:
+                break
+            b0, b1 = bands[0]
+            bh = b1 - b0 + 1
+            gap = bands[1][0] - b1 - 1
+            if 4 <= bh <= max_text_h and gap >= max(4, int(bh * 0.25)):
+                if _is_stray_text_line_band(fg[b0 : b1 + 1, :], w):
+                    bands.pop(0)
+                    trimmed_edges = True
+                    continue
+            break
+
+        # Strip up to 2 stray text lines from bottom edge
+        for _ in range(2):
+            if len(bands) < 2:
+                break
+            b0, b1 = bands[-1]
+            bh = b1 - b0 + 1
+            gap = b0 - bands[-2][1] - 1
+            if 4 <= bh <= max_text_h and gap >= max(4, int(bh * 0.25)):
+                if _is_stray_text_line_band(fg[b0 : b1 + 1, :], w):
+                    bands.pop()
+                    trimmed_edges = True
+                    continue
+            break
+
+    top_y = bands[0][0]
+    bot_y = bands[-1][1]
+    sub_fg = fg[top_y : bot_y + 1, :]
+    col_ink = sub_fg.sum(axis=0)
+    active_cols = np.flatnonzero(col_ink > 0)
+    if active_cols.size == 0:
+        return cleaned, trimmed_edges, cleaned_bg
+
+    left_x = int(active_cols[0])
+    right_x = int(active_cols[-1])
+
+    box_w = right_x - left_x + 1
+    box_h = bot_y - top_y + 1
+    pad = max(6, min(14, int(round(min(box_w, box_h) * 0.025))))
+    crop_x0 = max(0, left_x - pad)
+    crop_y0 = max(0, top_y - pad)
+    crop_x1 = min(w, right_x + 1 + pad)
+    crop_y1 = min(h, bot_y + 1 + pad)
+
+    if crop_x0 > 0 or crop_y0 > 0 or crop_x1 < w or crop_y1 < h:
+        trimmed_edges = True
+
+    out = cleaned[crop_y0:crop_y1, crop_x0:crop_x1].copy()
+    return out, trimmed_edges, cleaned_bg
+
+
+@app.post('/image/clean-illustration-crop')
+def clean_illustration_crop(body: CleanIllustrationCropInput):
+    if not IMAGE_SEM.acquire(timeout=30):
+        raise HTTPException(503, 'image tools busy; retry later')
+    try:
+        bgr = _decode_bitmap_for_scan(body.data)
+        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(bgr)
+        ok, buf = cv2.imencode('.jpg', cleaned, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+        if not ok:
+            raise DocumentError('failed to encode cleaned illustration JPEG')
+        out_h, out_w = cleaned.shape[:2]
+        return {
+            'data': encode(buf.tobytes()),
+            'width': out_w,
+            'height': out_h,
+            'trimmed_edges': trimmed_edges,
+            'cleaned_background': cleaned_bg,
+        }
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'cannot clean illustration crop') from e
+    finally:
+        IMAGE_SEM.release()

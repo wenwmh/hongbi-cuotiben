@@ -57,6 +57,10 @@ import {
   mergeSubquestionBlocksSmart,
   comparePaperQuestionNos,
   sortQuestionsNaturally,
+  foldFlatSubquestionsIntoComposite,
+  stripFigureOptionNarration,
+  normalizeChoiceOptions,
+  prepareQuestion,
 } from './index.js';
 import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
@@ -5020,7 +5024,7 @@ it('Item #62 PR-2: enforces subquestion score allocation & bans internal field l
     ]),
   ).toBe('（1）$BD = 8$\n（2）$24$\n（3）$OE = \\frac{5}{2}$');
 
-  // 4. extractPaper 与 parseDocxQuestionsLocally 默认按自然题号顺序稳定返回
+  // 4. extractPaper 自动折叠同大题扁平小问为复合母题并按自然题号顺序稳定返回（parseDocxQuestionsLocally 保持自然题号序）
   const extractedSorted = await extractPaper({
     pages: pages(1),
     ask: async () => ({
@@ -5033,7 +5037,9 @@ it('Item #62 PR-2: enforces subquestion score allocation & bans internal field l
       ],
     }),
   });
-  expect(extractedSorted.map((q) => q.no)).toEqual(['1', '2', '18(1)', '18(2)', '19(1)']);
+  expect(extractedSorted.map((q) => q.no)).toEqual(['1', '2', '18', '19(1)']);
+  expect(extractedSorted[2].maxScore).toBe(6);
+  expect(extractedSorted[2].parts.map((p) => p.partNo)).toEqual(['(1)', '(2)']);
 
   const localDocxSorted = parseDocxQuestionsLocally(
     ['10. 填空第十题', '2. 选择第二题', '1. 选择第一题'].join('\n'),
@@ -5102,7 +5108,8 @@ it('Item #62 PR-2: enforces subquestion score allocation & bans internal field l
       })),
     }),
   });
-  expect(extractedCircled.map((q) => q.no)).toEqual(['1①', '1②', '2', '10', '11', '12']);
+  expect(extractedCircled.map((q) => q.no)).toEqual(['1', '2', '10', '11', '12']);
+  expect(extractedCircled[0].parts.map((p) => p.partNo)).toEqual(['(1)', '(2)']);
 
   const chineseSorted = sortQuestionsNaturally(
     ['一', '十', '二十', '十二', '十一'].map((no) => ({ no })),
@@ -5131,4 +5138,235 @@ it('Item #62 PR-2: enforces subquestion score allocation & bans internal field l
       { no: '18(2)', text: '9' },
     ]),
   ).toBe('（1）2、3、4\n（2）9');
+});
+
+it('Item #67 PR-2: folds flat subquestions with anti-inflation score calibration, normalizes figure choices & exports, and supports 2D answerRegions + composite grading', async () => {
+  // 1. 扁平小问自动折叠为单一复合母题，且校准重复复制的母题总分（[6, 6] -> 6(3+3)，[12, 12, 12] -> 12(4+4+4)）
+  const sharedGeoIntro =
+    '（6分）如图，在 $\\triangle ABC$ 中，$AB = AC$，$AD$ 平分 $\\angle BAC$，点 $E, F$ 分别在 $AB, AC$ 上且 $AE = AD = AF$。';
+  const folded = foldFlatSubquestionsIntoComposite([
+    prepareQuestion({
+      no: '21(1)',
+      kind: 'written',
+      maxScore: 6,
+      stemLatex: `${sharedGeoIntro}\n（1）求证：$AD \\perp BC$；`,
+      optionsJson: [],
+      answerLatex: '由等腰三角形三线合一得证',
+      analysisLatex: '利用 $AB=AC$ 与角平分线性质。',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['等腰三角形'],
+      rubric: [],
+    }),
+    prepareQuestion({
+      no: '21(2)',
+      kind: 'written',
+      maxScore: 6,
+      stemLatex: `${sharedGeoIntro}\n（2）求证：$DE = DF$。`,
+      optionsJson: [],
+      answerLatex: '由 $\\triangle ADE \\cong \\triangle ADF$ 得证',
+      analysisLatex: 'SAS 全等判定。',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['全等三角形'],
+      rubric: [],
+    }),
+    prepareQuestion({
+      no: '23(1)',
+      kind: 'written',
+      maxScore: 12,
+      stemLatex: '（12分）已知二次函数 $y = x^2 - 2x - 3$。\n（1）求顶点坐标；',
+      optionsJson: [],
+      answerLatex: '$(1, -4)$',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['二次函数'],
+      rubric: [],
+    }),
+    prepareQuestion({
+      no: '23(2)',
+      kind: 'written',
+      maxScore: 12,
+      stemLatex: '（12分）已知二次函数 $y = x^2 - 2x - 3$。\n（2）求与 $x$ 轴交点；',
+      optionsJson: [],
+      answerLatex: '$(-1, 0), (3, 0)$',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['二次函数'],
+      rubric: [],
+    }),
+    prepareQuestion({
+      no: '23(3)',
+      kind: 'written',
+      maxScore: 12,
+      stemLatex: '（12分）已知二次函数 $y = x^2 - 2x - 3$。\n（3）求面积最大值。',
+      optionsJson: [],
+      answerLatex: '$8$',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['二次函数最值'],
+      rubric: [],
+    }),
+  ]);
+
+  expect(folded).toHaveLength(2);
+  expect(folded[0].no).toBe('21');
+  expect(folded[0].maxScore).toBe(6);
+  expect(folded[0].stemLatex).toBe(sharedGeoIntro);
+  expect(folded[0].parts.map((p) => ({ partNo: p.partNo, maxScore: p.maxScore, stemLatex: p.stemLatex }))).toEqual([
+    { partNo: '(1)', maxScore: 3, stemLatex: '求证：$AD \\perp BC$；' },
+    { partNo: '(2)', maxScore: 3, stemLatex: '求证：$DE = DF$。' },
+  ]);
+
+  expect(folded[1].no).toBe('23');
+  expect(folded[1].maxScore).toBe(12);
+  expect(folded[1].parts.map((p) => p.maxScore)).toEqual([4, 4, 4]);
+  expect(folded[1].parts.reduce((s, p) => s + p.maxScore, 0)).toBe(12);
+
+  // 2. 图形选择题去旁白与空壳选项规整 + paperTex / paperMarkdown 导出验证
+  expect(
+    stripFigureOptionNarration('下列图案中是轴对称图形的是（ ）（图中给出 A、B、C、D 四幅圆形图案。）'),
+  ).toBe('下列图案中是轴对称图形的是（ ）');
+  const normFigChoice = normalizeChoiceOptions({
+    kind: 'choice',
+    optionsJson: ['A', 'B', 'C', 'D'],
+    hasFigure: true,
+  });
+  expect(normFigChoice.optionLayout).toBe('in_stem_figure');
+  expect(normFigChoice.optionsJson).toEqual([]);
+  expect(normFigChoice.structuredOptions.map((o) => o.key)).toEqual(['A', 'B', 'C', 'D']);
+
+  const figureChoiceQ = prepareQuestion(
+    {
+      no: '1',
+      kind: 'choice',
+      maxScore: 3,
+      stemLatex: '下列图标是轴对称图形的是（ ）（图中给出 A、B、C、D 四幅圆形图案。）',
+      optionsJson: ['A', 'B', 'C', 'D'],
+      answerLatex: 'C',
+      analysisLatex: 'C 沿竖直对称轴重合。',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['轴对称图形'],
+      rubric: [],
+    },
+    { figureKind: 'illustration', figureBbox: [100, 120, 880, 320], figurePage: 1 },
+  );
+  const md = paperMarkdown('测试卷', [figureChoiceQ, folded[0]]);
+  expect(md).not.toContain('图中给出 A、B、C、D');
+  expect(md).not.toMatch(/\n\nA\n\nB\n\nC\n\nD/);
+  expect(md).toContain('(1) 求证：$AD \\perp BC$；');
+  expect(md).toContain('(2) 求证：$DE = DF$。');
+
+  const tex = paperTex('测试卷', [figureChoiceQ, folded[0]]);
+  expect(tex).not.toContain('\\par A\n\n\\par B');
+  expect(tex).toContain('\\par (1) 求证：$AD \\perp BC$；');
+
+  // 3. 批改二维 answerRegions（含原图辅助线 annotated_figure）、anchorY 双向兼容、selectedOption 与复合题 partResults
+  const gradePrompt = composeGradingPrompt({
+    standards: [
+      {
+        no: '21',
+        maxScore: 6,
+        stemLatex: folded[0].stemLatex,
+        answerLatex: folded[0].answerLatex,
+        analysisLatex: folded[0].analysisLatex,
+        parts: folded[0].parts,
+      },
+    ],
+  });
+  expect(gradePrompt).toContain('answer_regions');
+  expect(gradePrompt).toContain('annotated_figure');
+  expect(gradePrompt).toContain('selected_option');
+  expect(gradePrompt).toContain('part_results');
+
+  const graded = await gradeSubmission({
+    pages: pages(2),
+    questions: [
+      {
+        no: '2',
+        maxScore: 3,
+        stemLatex: '图形选择题',
+        answerLatex: 'B',
+        analysisLatex: '',
+      },
+      {
+        no: '21',
+        maxScore: 6,
+        stemLatex: folded[0].stemLatex,
+        answerLatex: folded[0].answerLatex,
+        analysisLatex: folded[0].analysisLatex,
+        parts: folded[0].parts,
+      },
+    ],
+    ask: async () => ({
+      results: [
+        {
+          // 仅返回 anchor_y、未返回 answer_regions -> 自动合成保底矩形框
+          question_no: '2',
+          page: 1,
+          anchor_y: 260,
+          selected_option: 'b',
+          verdict: 'correct',
+          score: 3,
+          max_score: 3,
+          needs_review: false,
+          student_answer_latex: 'B',
+          comment: '选择正确',
+        },
+        {
+          // 返回二维 answer_regions（含作答区 work 与原图辅助线区 annotated_figure）且省略 anchor_y -> 自动回填 anchorY
+          question_no: '21',
+          page: 2,
+          anchor_y: null,
+          answer_regions: [
+            { page: 2, bbox: [80, 300, 560, 680], kind: 'work' },
+            { page: 2, bbox: [580, 260, 920, 560], kind: 'annotated_figure' },
+          ],
+          part_results: [
+            { part_no: '(1)', verdict: 'correct', score: 3, max_score: 3, student_answer_latex: '证毕', comment: '过程完整' },
+            { part_no: '(2)', verdict: 'partial', score: 2, max_score: 3, student_answer_latex: '略', comment: '漏写 SAS 条件' },
+          ],
+          verdict: 'partial',
+          score: 5,
+          max_score: 6,
+          needs_review: false,
+          student_answer_latex: '见手写证明',
+          comment: '第(2)问缺全等条件',
+          error_tag: 'reading',
+        },
+      ],
+    }),
+  });
+
+  const q2 = graded.find((g) => g.questionNo === '2')!;
+  expect(q2.selectedOption).toBe('B');
+  expect(q2.anchorY).toBe(260);
+  expect(q2.answerRegions).toHaveLength(1);
+  expect(q2.answerRegions![0]).toMatchObject({ page: 1, kind: 'work' });
+
+  const q21 = graded.find((g) => g.questionNo === '21')!;
+  expect(q21.anchorY).toBe(490);
+  expect(q21.answerRegions).toEqual([
+    { page: 2, bbox: [80, 300, 560, 680], kind: 'work' },
+    { page: 2, bbox: [580, 260, 920, 560], kind: 'annotated_figure' },
+  ]);
+  expect(q21.partResults).toHaveLength(2);
+  expect(q21.partResults![0]).toMatchObject({ partNo: '(1)', score: 3, maxScore: 3 });
+  expect(q21.partResults![1]).toMatchObject({ partNo: '(2)', score: 2, maxScore: 3 });
 });

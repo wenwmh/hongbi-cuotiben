@@ -21,7 +21,9 @@ import type {
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, PageImage } from './client.js';
+import type { CropReferenceImageFn, RenderDiagramFn } from './diagram.js';
 import { composeGradingPrompt } from './prompts.js';
+import type { GradingStandardPartItem } from './prompts.js';
 
 export interface EngineInput {
   ask: AskModel;
@@ -31,11 +33,14 @@ export interface EngineInput {
   signal?: AbortSignal;
   progress?: (text: string) => Promise<void>;
   onMeta?: (meta: NonNullable<QuestionResult['aiMeta']>) => void;
+  renderDiagram?: RenderDiagramFn;
+  cropReferenceImage?: CropReferenceImageFn;
 }
 
 export interface GradingInput extends EngineInput {
   questions?: (Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'> & {
     rubric?: PaperQuestion['rubric'];
+    parts?: readonly GradingStandardPartItem[];
   })[];
   calibrationExamples?: readonly CalibrationExample[];
   referenceText?: string;
@@ -102,12 +107,92 @@ const lenientFigureBbox = z
     return parsed.success ? parsed.data : null;
   });
 
+export const answerRegionKindSchema = z.enum(['work', 'annotated_figure']);
+export type AnswerRegionKind = z.output<typeof answerRegionKindSchema>;
+
+export const answerRegionSchema = z.object({
+  page: z.number().int().min(1).max(200),
+  bbox: figureBbox,
+  kind: answerRegionKindSchema.default('work'),
+});
+export type AnswerRegion = z.output<typeof answerRegionSchema>;
+
+const rawAnswerRegionSchema = z.object({
+  page: z.number().int().optional(),
+  bbox: z.array(z.number()).optional(),
+  kind: z.string().optional(),
+});
+
+const lenientAnswerRegionsSchema = z
+  .array(rawAnswerRegionSchema)
+  .max(24)
+  .optional()
+  .default([])
+  .catch([]);
+
+const rawPartResultSchema = z
+  .object({
+    partId: z.string().trim().min(1).max(128).optional(),
+    part_id: z.string().trim().min(1).max(128).optional(),
+    partNo: z.string().trim().min(1).max(32).optional(),
+    part_no: z.string().trim().min(1).max(32).optional(),
+    verdict,
+    score: z.number().finite().nullable(),
+    maxScore: z.number().finite().optional(),
+    max_score: z.number().finite().optional(),
+    studentAnswerLatex: z.string().max(100000).optional(),
+    student_answer_latex: z.string().max(100000).optional(),
+    studentSteps: z.array(z.string().max(100000)).max(30).optional(),
+    student_steps: z.array(z.string().max(100000)).max(30).optional(),
+    stepScores: z.array(aiStepScoreSchema).max(20).optional(),
+    step_scores: z.array(aiStepScoreSchema).max(20).optional(),
+    errorTag: errorTag.nullish(),
+    error_tag: errorTag.nullish(),
+    comment: z.string().max(4000).optional().default(''),
+  })
+  .transform((p) => ({
+    ...(p.partId ?? p.part_id ? { partId: p.partId ?? p.part_id } : {}),
+    partNo: (p.partNo ?? p.part_no ?? '(1)').trim(),
+    verdict: p.verdict,
+    score: p.score,
+    maxScore: p.maxScore ?? p.max_score ?? 0,
+    studentAnswerLatex: stripNul(p.studentAnswerLatex ?? p.student_answer_latex ?? ''),
+    studentSteps: (p.studentSteps ?? p.student_steps ?? [])
+      .map((s) => stripNul(s).trim())
+      .filter(Boolean),
+    stepScores: (p.stepScores ?? p.step_scores ?? []).map((s) => ({
+      ...(s.stepId ? { stepId: s.stepId } : {}),
+      step: stripNul(s.step).trim(),
+      score: s.score,
+      maxScore: s.maxScore,
+      note: stripNul(s.note ?? '').trim(),
+    })),
+    errorTag: p.verdict === 'correct' ? null : (p.errorTag ?? p.error_tag ?? null),
+    comment: stripNul(p.comment ?? ''),
+  }));
+
+export interface GradedPartResult {
+  partId?: string;
+  partNo: string;
+  verdict: QuestionResult['verdict'];
+  score: number | null;
+  maxScore: number;
+  studentAnswerLatex: string;
+  studentSteps: string[];
+  stepScores: StepScoreItem[];
+  errorTag: ErrorTag | null;
+  comment: string;
+}
+
 // 宽容 Schema：自动剥离模型顺手输出的多余字段；page/pages 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
   page: z.number().int().optional().default(1),
   pages: z.array(z.number().int()).max(40).optional().default([]),
   anchor_y: z.number().min(0).max(1000).nullish(),
+  answer_regions: lenientAnswerRegionsSchema,
+  selected_option: z.string().max(32).nullish().catch(null),
+  part_results: z.array(rawPartResultSchema).max(20).optional().default([]),
   verdict,
   score: z.number().finite().nullable(),
   max_score: z.number().finite(),
@@ -313,6 +398,37 @@ const gradesSchema = (minResults: number, standards?: readonly Standard[]) =>
           });
         }
 
+        // 2b. 复合大题 part_results 分值范围与合分一致性校验
+        if (r.part_results.length > 0) {
+          let partSum = 0;
+          let allScored = true;
+          r.part_results.forEach((pr, pIdx) => {
+            if (
+              pr.maxScore < 0 ||
+              pr.maxScore > MAX_SCORE_LIMIT ||
+              (pr.score !== null && (pr.score < 0 || pr.score > pr.maxScore || pr.score > MAX_SCORE_LIMIT))
+            ) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['results', idx, 'part_results', pIdx],
+                message: `第 ${r.question_no} 题小问 ${pr.partNo} 得分(${pr.score})不在合法范围 [0, ${pr.maxScore}] 内`,
+              });
+            }
+            if (pr.score === null) {
+              allScored = false;
+            } else {
+              partSum += pr.score;
+            }
+          });
+          if (allScored && r.score !== null && Math.abs(partSum - r.score) > 0.01) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'part_results'],
+              message: `第 ${r.question_no} 题各小问得分合计(${Number(partSum.toFixed(2))})与母题总分(${r.score})不一致，请修正后重新提交`,
+            });
+          }
+        }
+
         // 3. 标准题带有非空 rubric 时，严格校验采分点覆盖与步骤满分一致
         const standard = matchStandard(r.question_no, standards);
         if (standard?.rubric?.length) {
@@ -386,14 +502,17 @@ async function gradeWindow(
   expectedMaxScore?: number,
 ) {
   const scopedQuestions = only ? selectStandardsForOnly(only, input.questions) : input.questions;
-  const standards = scopedQuestions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric }) => ({
-    no,
-    maxScore,
-    stemLatex,
-    answerLatex,
-    analysisLatex,
-    ...(rubric?.length ? { rubric } : {}),
-  }));
+  const standards = scopedQuestions?.map(
+    ({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric, parts }) => ({
+      no,
+      maxScore,
+      stemLatex,
+      answerLatex,
+      analysisLatex,
+      ...(rubric?.length ? { rubric } : {}),
+      ...(parts?.length ? { parts } : {}),
+    }),
+  );
   const matchedOnlyStandard = only ? matchStandard(only, scopedQuestions) : undefined;
   const hasTextAnswerForOnly = Boolean(matchedOnlyStandard?.answerLatex?.trim());
   const effectiveReferences = hasTextAnswerForOnly ? [] : (input.references ?? []);
@@ -461,7 +580,43 @@ async function gradeWindow(
     const hasInvalidExtraPages = invalidExtraPages.length > 0;
     const hasIncompletePages = droppedPages.length > 0;
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
-    const normalizedPages = [...new Set([safePage, ...validExtraPages])].sort((a, b) => a - b);
+
+    // 解析二维作答区域（含原图辅助线），并实现与 anchorY 的双向兼容
+    const parsedRegions: AnswerRegion[] = [];
+    const seenRegionKeys = new Set<string>();
+    for (const rawReg of r.answer_regions) {
+      const boxParsed = figureBbox.safeParse(rawReg.bbox);
+      if (!boxParsed.success) continue;
+      const regPage =
+        rawReg.page !== undefined && allowedSet.has(rawReg.page) ? rawReg.page : safePage;
+      const regKind: AnswerRegionKind =
+        rawReg.kind === 'annotated_figure' ? 'annotated_figure' : 'work';
+      const dedupKey = `${regPage}:${boxParsed.data.join(',')}:${regKind}`;
+      if (seenRegionKeys.has(dedupKey)) continue;
+      seenRegionKeys.add(dedupKey);
+      parsedRegions.push({ page: regPage, bbox: boxParsed.data, kind: regKind });
+    }
+
+    let resolvedAnchorY: number | null = pageValid ? (r.anchor_y ?? null) : null;
+    if (parsedRegions.length === 0 && resolvedAnchorY !== null) {
+      const y1 = Math.max(0, Math.min(940, Math.round(resolvedAnchorY - 35)));
+      const y2 = Math.min(1000, Math.max(y1 + 40, Math.round(resolvedAnchorY + 85)));
+      parsedRegions.push({ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' });
+    } else if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
+      const primary = parsedRegions.find((rg) => rg.page === safePage) ?? parsedRegions[0];
+      const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
+      resolvedAnchorY = Math.max(0, Math.min(1000, Math.round(midY * 10) / 10));
+    }
+
+    const regionPages = parsedRegions.map((rg) => rg.page);
+    const normalizedPages = [...new Set([safePage, ...validExtraPages, ...regionPages])].sort(
+      (a, b) => a - b,
+    );
+    const rawSelected = r.selected_option?.trim().toUpperCase() || null;
+    const selectedOption = rawSelected
+      ? rawSelected.replace(/^[（([.\s]+|[)）\].\s]+$/g, '') || null
+      : null;
+    const partResults: GradedPartResult[] = r.part_results;
     const standard = matchStandard(r.question_no, standards);
     const badFreeScore =
       !standard &&
@@ -513,7 +668,10 @@ async function gradeWindow(
       questionNo: r.question_no,
       page: safePage,
       pages: normalizedPages,
-      anchorY: pageValid ? (r.anchor_y ?? null) : null,
+      anchorY: resolvedAnchorY,
+      answerRegions: parsedRegions,
+      selectedOption,
+      ...(partResults.length > 0 ? { partResults } : {}),
       verdict: finalVerdict,
       score: finalScore,
       maxScore: finalMaxScore,
@@ -547,6 +705,9 @@ export interface GradedQuestion {
   page: number;
   pages?: number[];
   anchorY: number | null;
+  answerRegions?: AnswerRegion[];
+  selectedOption?: string | null;
+  partResults?: GradedPartResult[];
   verdict: QuestionResult['verdict'];
   score: number | null;
   maxScore: number;
@@ -590,6 +751,23 @@ function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly Step
   return false;
 }
 
+function mergeAnswerRegions(
+  a?: readonly AnswerRegion[],
+  b?: readonly AnswerRegion[],
+): AnswerRegion[] | undefined {
+  const combined = [...(a ?? []), ...(b ?? [])];
+  if (!combined.length) return undefined;
+  const seen = new Set<string>();
+  const out: AnswerRegion[] = [];
+  for (const reg of combined) {
+    const key = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(reg);
+  }
+  return out;
+}
+
 function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuestion): GradedQuestion {
   const existingPages = existing.pages?.length ? existing.pages : [existing.page];
   const incomingPages = incoming.pages?.length ? incoming.pages : [incoming.page];
@@ -629,6 +807,17 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
     return {
       ...preferred,
       pages: mergedPages,
+      ...(mergeAnswerRegions(existing.answerRegions, incoming.answerRegions)
+        ? { answerRegions: mergeAnswerRegions(existing.answerRegions, incoming.answerRegions) }
+        : {}),
+      selectedOption: preferred.selectedOption ?? existing.selectedOption ?? incoming.selectedOption ?? null,
+      ...(preferred.partResults?.length
+        ? { partResults: preferred.partResults }
+        : existing.partResults?.length
+          ? { partResults: existing.partResults }
+          : incoming.partResults?.length
+            ? { partResults: incoming.partResults }
+            : {}),
       aiMeta: mergedMeta,
       ...(preferred.figureBbox
         ? { figureBbox: preferred.figureBbox, figurePage: preferred.figurePage }
@@ -678,6 +867,17 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
     ...chosen,
     // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，并持久化 pageOverflowed + 全部被截断页码防止后续窗口误清除
     pages: finalPages,
+    ...(mergeAnswerRegions(existing.answerRegions, incoming.answerRegions)
+      ? { answerRegions: mergeAnswerRegions(existing.answerRegions, incoming.answerRegions) }
+      : {}),
+    selectedOption: chosen.selectedOption ?? existing.selectedOption ?? incoming.selectedOption ?? null,
+    ...(chosen.partResults?.length
+      ? { partResults: chosen.partResults }
+      : existing.partResults?.length
+        ? { partResults: existing.partResults }
+        : incoming.partResults?.length
+          ? { partResults: incoming.partResults }
+          : {}),
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
@@ -767,7 +967,10 @@ export async function gradeWindows(input: GradingInput) {
   return unique;
 }
 
-type Standard = Pick<PaperQuestion, 'no' | 'maxScore'> & { rubric?: PaperQuestion['rubric'] };
+type Standard = Pick<PaperQuestion, 'no' | 'maxScore'> & {
+  rubric?: PaperQuestion['rubric'];
+  parts?: readonly GradingStandardPartItem[];
+};
 
 export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion {
   let next = row;
@@ -816,6 +1019,32 @@ export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion
       };
     } else {
       next = { ...next, stepScores: rubricMatch.stepScores };
+    }
+  }
+
+  if (q?.parts?.length && next.partResults?.length) {
+    const partByNorm = new Map(q.parts.map((p) => [normalizeQuestionNo(p.partNo), p]));
+    let partMismatch: string | null = null;
+    for (const pr of next.partResults) {
+      const stdPart = partByNorm.get(normalizeQuestionNo(pr.partNo));
+      if (stdPart && Math.abs(pr.maxScore - stdPart.maxScore) > 0.001) {
+        partMismatch = `小问 ${pr.partNo} 满分(${pr.maxScore})与标准分值(${stdPart.maxScore})不一致`;
+        break;
+      }
+      if (stdPart && pr.score !== null && (pr.score < 0 || pr.score > stdPart.maxScore)) {
+        partMismatch = `小问 ${pr.partNo} 得分(${pr.score})超出标准满分(${stdPart.maxScore})`;
+        break;
+      }
+    }
+    if (partMismatch) {
+      const note = `复合小问评分与标准不一致（${partMismatch}），请人工核对`;
+      next = {
+        ...next,
+        status: 'needs_review',
+        comment: next.comment.includes(note)
+          ? next.comment
+          : [next.comment, note].filter(Boolean).join('\n'),
+      };
     }
   }
 
