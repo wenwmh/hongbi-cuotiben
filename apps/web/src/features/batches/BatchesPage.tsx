@@ -1,7 +1,7 @@
 import { newRequestId } from '@/lib/requestId';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BatchSummary } from '@hongbi/schema';
 import {
   ArrowRight,
@@ -77,6 +77,134 @@ interface UnifiedAssessmentRow {
   createdAt: string;
   batch: BatchSummary | null;
   assignment: AssignmentSummaryView | null;
+}
+
+/** 兜底清洗历史异常空标题或纯标点标题（如孤立逗号 `,`），避免列表裸露残缺字符 */
+export function formatAssessmentDisplayTitle(rawTitle: string | null | undefined, createdAt: string): string {
+  const trimmed = (rawTitle ?? '').trim();
+  const meaningful = trimmed.replace(/[\s,，.。、;:；：!！?？\-—_~·•]+/g, '');
+  if (!meaningful) {
+    return `未命名批改 · ${formatDateTime(createdAt)}`;
+  }
+  return trimmed;
+}
+
+interface RowAttentionMeta {
+  needsAttention: boolean;
+  tone: 'danger' | 'brand' | 'none';
+  actionLabel: string | null;
+  reviewTopics: number;
+  reviewPapers: number;
+  runningCount: number;
+  failedCount: number;
+  ungradedCount: number;
+  returnableCount: number;
+}
+
+function resolveRowAttention(row: UnifiedAssessmentRow): RowAttentionMeta {
+  const bc = row.batch?.counts;
+  const ac = row.assignment?.counts;
+  const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
+  const reviewTopics = bc?.needsReview ?? 0;
+  const reviewPapers = ac?.needsReviewCount ?? 0;
+  const failedCount = bc?.failed ?? 0;
+  const ungradedCount = ac
+    ? Math.max(0, ac.submittedCount - ac.gradedCount - ac.gradingCount)
+    : 0;
+  const returnableCount =
+    ac && reviewTopics === 0 && reviewPapers === 0 && runningCount === 0
+      ? Math.max(0, ac.gradedCount - ac.returnedCount)
+      : 0;
+
+  if (reviewTopics > 0) {
+    return {
+      needsAttention: true,
+      tone: 'danger',
+      actionLabel: `${reviewTopics} 题待裁定`,
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  if (reviewPapers > 0) {
+    return {
+      needsAttention: true,
+      tone: 'danger',
+      actionLabel: `${reviewPapers} 份待裁定`,
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  if (failedCount > 0) {
+    return {
+      needsAttention: true,
+      tone: 'danger',
+      actionLabel: `失败 ${failedCount}`,
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  if (runningCount > 0) {
+    return {
+      needsAttention: true,
+      tone: 'brand',
+      actionLabel: `批改中 ${runningCount}`,
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  if (ungradedCount > 0) {
+    return {
+      needsAttention: true,
+      tone: 'brand',
+      actionLabel: `${ungradedCount} 份待送批`,
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  if (returnableCount > 0) {
+    return {
+      needsAttention: true,
+      tone: 'brand',
+      actionLabel: '去发还',
+      reviewTopics,
+      reviewPapers,
+      runningCount,
+      failedCount,
+      ungradedCount,
+      returnableCount,
+    };
+  }
+  return {
+    needsAttention: false,
+    tone: 'none',
+    actionLabel: null,
+    reviewTopics,
+    reviewPapers,
+    runningCount,
+    failedCount,
+    ungradedCount,
+    returnableCount,
+  };
 }
 
 export function BatchesPage() {
@@ -179,6 +307,7 @@ export function BatchesPage() {
   const batchesQuery = useQuery({
     queryKey: ['batches'],
     queryFn: api.listBatches,
+    placeholderData: keepPreviousData,
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((b) => b.counts.running > 0)
         ? 3000
@@ -187,6 +316,7 @@ export function BatchesPage() {
   const assignmentsQuery = useQuery({
     queryKey: ['assignments'],
     queryFn: () => assignmentsApi.listAssignments(),
+    placeholderData: keepPreviousData,
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((a) => a.counts.gradingCount > 0)
         ? 3000
@@ -954,12 +1084,14 @@ export function BatchesPage() {
       if (statusFilter === 'done' && !isDone) return false;
 
       if (q) {
+        const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
         const clsName =
           (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? '';
         const pName = row.paperId ? (paperMap.get(row.paperId) ?? '') : '';
         const desc = row.assignment?.description ?? '';
         return (
           row.title.toLowerCase().includes(q) ||
+          displayTitle.toLowerCase().includes(q) ||
           clsName.toLowerCase().includes(q) ||
           pName.toLowerCase().includes(q) ||
           desc.toLowerCase().includes(q)
@@ -984,6 +1116,223 @@ export function BatchesPage() {
 
   const hasActiveFilter =
     Boolean(search) || Boolean(filterClassId) || modeFilter !== 'all' || statusFilter !== 'all';
+
+  const { attentionRows, recentRows } = useMemo(() => {
+    const attention: Array<{ row: UnifiedAssessmentRow; meta: RowAttentionMeta }> = [];
+    const recent: Array<{ row: UnifiedAssessmentRow; meta: RowAttentionMeta }> = [];
+    for (const row of filtered) {
+      const meta = resolveRowAttention(row);
+      if (meta.needsAttention) attention.push({ row, meta });
+      else recent.push({ row, meta });
+    }
+    return { attentionRows: attention, recentRows: recent };
+  }, [filtered]);
+
+  const renderLedgerRow = (row: UnifiedAssessmentRow, meta: RowAttentionMeta) => {
+    const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
+    const clsName =
+      (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? null;
+    const pName = row.paperId ? paperMap.get(row.paperId) : null;
+    const bc = row.batch?.counts;
+    const ac = row.assignment?.counts;
+    const { runningCount, reviewTopics, reviewPapers, failedCount, returnableCount, ungradedCount } = meta;
+
+    const totalForProgress = bc ? Math.max(1, bc.total) : Math.max(1, ac?.submittedCount ?? 1);
+    const doneForProgress = bc ? bc.done : (ac?.gradedCount ?? 0);
+    const runningPercent =
+      runningCount > 0
+        ? Math.min(95, Math.max(12, Math.round((doneForProgress / totalForProgress) * 100)))
+        : 100;
+
+    const isDuePast =
+      Boolean(row.assignment?.dueAt) &&
+      !Number.isNaN(Date.parse(row.assignment!.dueAt!)) &&
+      Date.parse(row.assignment!.dueAt!) < Date.now();
+
+    return (
+      <article
+        key={row.batchId}
+        data-slot="assessment-ledger-row"
+        data-attention={meta.needsAttention ? 'true' : 'false'}
+        className={cn(
+          'group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
+          meta.tone === 'danger' && 'shadow-[inset_3px_0_0_var(--verdict-wrong)]',
+          meta.tone === 'brand' && 'shadow-[inset_3px_0_0_var(--brand)]',
+        )}
+      >
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
+          {/* 左侧：三级内容主角标题 + 五级元数据 */}
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
+              <Link
+                to={`/batches/${row.batchId}`}
+                className="after:absolute after:inset-0 focus:outline-none"
+              >
+                {displayTitle}
+              </Link>
+            </h2>
+
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--ink-muted)]">
+              {row.assignment ? (
+                <>
+                  <span className="font-medium text-[var(--brand-ink)]">
+                    {clsName ? `${clsName} · ` : ''}班级在线收卷
+                  </span>
+                  <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                    ·
+                  </span>
+                  <span
+                    className={
+                      row.assignment.status === 'open'
+                        ? 'font-medium text-[var(--verdict-correct)]'
+                        : 'text-[var(--ink-muted)]'
+                    }
+                  >
+                    {row.assignment.status === 'open' ? '收交中' : '已截止'}
+                  </span>
+                  {row.assignment.dueAt && (
+                    <>
+                      <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                        ·
+                      </span>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 font-mono-data text-[12px]',
+                          isDuePast && row.assignment.status === 'open'
+                            ? 'font-medium text-[var(--verdict-review)]'
+                            : 'text-[var(--ink-muted)]',
+                        )}
+                      >
+                        <CalendarClock className="h-3 w-3" />
+                        截止 {formatDateTime(row.assignment.dueAt)}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : row.classId ? (
+                <span className="font-medium text-[var(--ink-secondary)]">
+                  {clsName ? `${clsName} · ` : ''}教师传卷
+                </span>
+              ) : (
+                <span className="text-[var(--ink-muted)]">教师传卷 · 自由直批</span>
+              )}
+
+              {pName && (
+                <>
+                  <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                    ·
+                  </span>
+                  <span className="max-w-[220px] truncate text-[var(--ink-muted)]">
+                    试卷：{pName}
+                  </span>
+                </>
+              )}
+
+              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
+                ·
+              </span>
+              <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
+                {formatDateTime(row.createdAt)}
+              </span>
+            </div>
+          </div>
+
+          {/* 右侧：核心行动标签 + 等宽数字锚点 */}
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 sm:justify-end">
+            {reviewTopics > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+                {reviewTopics} 题待裁定 →
+              </span>
+            ) : reviewPapers > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+                {reviewPapers} 份待裁定 →
+              </span>
+            ) : null}
+
+            {failedCount > 0 && (
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+                失败 {failedCount}
+              </span>
+            )}
+
+            {runningCount > 0 && (
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-info)]">
+                批改中 {runningCount}
+              </span>
+            )}
+
+            {reviewTopics === 0 && reviewPapers === 0 && failedCount === 0 && runningCount === 0 && ungradedCount > 0 && (
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--brand-ink)]">
+                {ungradedCount} 份待送批
+              </span>
+            )}
+
+            {returnableCount > 0 && (
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-2 py-0.5 text-[13px] font-semibold text-[var(--verdict-correct)]">
+                去发还
+              </span>
+            )}
+
+            {row.assignment && ac ? (
+              <div className="inline-flex items-baseline gap-2">
+                <span className="font-mono-data text-[15px] font-semibold tabular-nums text-[var(--ink-primary)]">
+                  <span className="mr-1 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
+                    已交{' '}
+                  </span>
+                  {ac.submittedCount}/{ac.studentCount}
+                </span>
+                {ac.returnedCount > 0 && (
+                  <span className="text-[12px] font-medium text-[var(--verdict-correct)]">
+                    {ac.submittedCount > 0 && ac.returnedCount >= ac.submittedCount
+                      ? '已发还'
+                      : `已发还 ${ac.returnedCount}`}
+                  </span>
+                )}
+              </div>
+            ) : bc ? (
+              <div className="inline-flex items-baseline gap-2">
+                <span className="font-mono-data text-[15px] font-semibold tabular-nums text-[var(--ink-primary)]">
+                  <span className="mr-1 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
+                    已完成{' '}
+                  </span>
+                  {bc.done}/{bc.total}
+                  <span className="ml-0.5 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
+                    {' '}份
+                  </span>
+                </span>
+                {row.batch?.published && (
+                  <span className="text-[12px] font-medium text-[var(--verdict-correct)]">已发布</span>
+                )}
+              </div>
+            ) : null}
+
+            <ArrowRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />
+          </div>
+        </div>
+
+        {runningCount > 0 && (
+          <div data-slot="batch-running-progress" className="mt-2.5 flex items-center gap-3">
+            <div
+              role="progressbar"
+              aria-label={`${displayTitle} 批改进度`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={runningPercent}
+              className="h-[2px] flex-1 overflow-hidden bg-[var(--border-default)]"
+            >
+              <div
+                className="hb-progress-shimmer h-full bg-[var(--brand)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
+                style={{ width: `${runningPercent}%` }}
+              />
+            </div>
+            <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
+              {runningPercent}%
+            </span>
+          </div>
+        )}
+      </article>
+    );
+  };
 
   const renderAdvancedGradingSection = (formPrefix: string) => (
     <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
@@ -1126,92 +1475,121 @@ export function BatchesPage() {
   );
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-4 sm:px-7">
-        <div>
-          <h1 className="font-serif text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
-            作业与阅卷
-          </h1>
-          <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-            拖入答卷即刻整卷直批，或发布班级在线作业统一收卷、裁定与发还
-          </p>
-        </div>
-        <Button variant="primary" onClick={() => openCreateModal()}>
-          <Plus className="h-4 w-4" />
-          新建作业 / 阅卷
-        </Button>
-      </header>
+    <div
+      className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        quickDragDepthRef.current += 1;
+        setQuickDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
+        if (quickDragDepthRef.current === 0) setQuickDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        quickDragDepthRef.current = 0;
+        setQuickDragOver(false);
+        openQuickFiles(e.dataTransfer.files);
+      }}
+    >
+      {/* 统一 max-w-[1120px] 居中案头轴线：页头 + 筛选搜索 + 紧凑快批槽 + 分组任务流刀切对齐 */}
+      <div className="flex-1 overflow-y-auto">
+        <div
+          data-slot="batches-centered-desk"
+          className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-6 sm:px-6 sm:py-8"
+        >
+          {/* 1. 一级页面主标与主行动 */}
+          <header className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="font-serif text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                作业与阅卷
+              </h1>
+              <p className="mt-1 text-[13.5px] sm:text-[14px] text-[var(--ink-secondary)]">
+                拖入答卷即刻整卷直批，或发布班级在线作业统一收卷、裁定与发还
+              </p>
+            </div>
+            <Button variant="primary" className="max-sm:min-h-[40px]" onClick={() => openCreateModal()}>
+              <Plus className="h-4 w-4" />
+              新建作业 / 阅卷
+            </Button>
+          </header>
 
-      {/* 筛选栏：收卷类型 + 班级 + 状态 + 搜索 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-5 py-2.5 sm:px-7">
-        <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl
-            aria-label="收卷方式筛选"
-            value={modeFilter}
-            onValueChange={setModeFilter}
-            options={[
-              { value: 'all', label: '全部' },
-              { value: 'assignment', label: '在线作业' },
-              { value: 'upload', label: '教师传卷' },
-              { value: 'free', label: '自由直批' },
-            ]}
-          />
+          {/* 2. 筛选与搜索栏（与下方列表完全同宽对齐） */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] pb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                aria-label="收卷方式筛选"
+                value={modeFilter}
+                onValueChange={setModeFilter}
+                className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'assignment', label: '在线作业' },
+                  { value: 'upload', label: '教师传卷' },
+                  { value: 'free', label: '自由直批' },
+                ]}
+              />
 
-          {(assignmentClasses.length > 0 || Boolean(filterClassId)) && (
-            <Select
-              aria-label="按班级筛选"
-              size="sm"
-              value={filterClassId}
-              onValueChange={setFilterClassId}
-              className="w-36"
-              options={classFilterOptions}
-            />
-          )}
+              {(assignmentClasses.length > 0 || Boolean(filterClassId)) && (
+                <Select
+                  aria-label="按班级筛选"
+                  size="sm"
+                  value={filterClassId}
+                  onValueChange={setFilterClassId}
+                  className="w-36 max-sm:min-h-[40px]"
+                  options={classFilterOptions}
+                />
+              )}
 
-          <Select
-            aria-label="任务状态筛选"
-            size="sm"
-            value={statusFilter}
-            onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-            className="w-32"
-            options={[
-              { value: 'all', label: '全部状态' },
-              { value: 'running', label: '批改中' },
-              { value: 'review', label: '待裁定' },
-              { value: 'done', label: '已完成' },
-              { value: 'failed', label: '有失败' },
-            ]}
-          />
-        </div>
+              <Select
+                aria-label="任务状态筛选"
+                size="sm"
+                value={statusFilter}
+                onValueChange={(v) => setStatusFilter(v as StatusFilter)}
+                className="w-32 max-sm:min-h-[40px]"
+                options={[
+                  { value: 'all', label: '全部状态' },
+                  { value: 'running', label: '批改中' },
+                  { value: 'review', label: '待裁定' },
+                  { value: 'done', label: '已完成' },
+                  { value: 'failed', label: '有失败' },
+                ]}
+              />
+            </div>
 
-        <div className="relative min-w-[210px] max-w-xs flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索作业、阅卷任务、班级或试卷…"
-            className="h-8 max-sm:h-9 pl-8 pr-8 sm:text-xs max-sm:text-[16px]"
-          />
-          {search && (
-            <button
-              type="button"
-              aria-label="清空搜索"
-              onClick={() => setSearch('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+            <div className="relative w-full sm:min-w-[220px] sm:max-w-xs sm:flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索作业、阅卷任务、班级或试卷…"
+                className="h-8 max-sm:min-h-[40px] pl-8 pr-8 sm:text-[13px] max-sm:text-[16px]"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:right-0 items-center justify-center rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
 
-      {/* 主体：空引擎提示 + 极简整卷投递条 + 1px 细线目录表 */}
-      <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-        <div className="mx-auto max-w-6xl space-y-5">
           {showSetupBanner && (
             <div
               data-slot="empty-engine-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-xs text-[var(--verdict-review)]"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-[13px] text-[var(--verdict-review)]"
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 <Sparkles className="h-4 w-4 shrink-0" />
@@ -1223,7 +1601,12 @@ export function BatchesPage() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {me?.role === 'admin' && (
-                  <Button size="sm" variant="brand" onClick={() => navigate('/admin/engines')}>
+                  <Button
+                    size="sm"
+                    variant="brand"
+                    className="max-sm:min-h-[40px]"
+                    onClick={() => navigate('/admin/engines')}
+                  >
                     前往管理后台接入 AI 引擎 →
                   </Button>
                 )}
@@ -1231,7 +1614,7 @@ export function BatchesPage() {
                   aria-label="暂时关闭引擎提示"
                   tooltip="暂时关闭"
                   onClick={dismissSetupBanner}
-                  className="text-[var(--verdict-review)] hover:bg-black/5"
+                  className="max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-review)] hover:bg-black/5"
                 >
                   <X className="h-3.5 w-3.5" />
                 </IconButton>
@@ -1239,47 +1622,29 @@ export function BatchesPage() {
             </div>
           )}
 
-          {/* 极简一句话快速整卷直批投递条（零外露工程胶囊与复选框阵） */}
+          {/* 3. 紧凑利落的一行式内嵌快批投递槽（与列表同宽，拖入全页响应高亮） */}
           <div
             data-slot="quick-grade-dropbar"
-            onDragEnter={(e) => {
-              e.preventDefault();
-              quickDragDepthRef.current += 1;
-              setQuickDragOver(true);
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-            }}
-            onDragLeave={() => {
-              quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
-              if (quickDragDepthRef.current === 0) setQuickDragOver(false);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              quickDragDepthRef.current = 0;
-              setQuickDragOver(false);
-              openQuickFiles(e.dataTransfer.files);
-            }}
             className={cn(
-              'flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-4 py-3.5 transition-colors duration-150',
+              'flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-4 py-2.5 transition-colors duration-150',
               quickDragOver
-                ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
+                ? 'border-[var(--brand)] bg-[var(--brand-tint)] ring-2 ring-[var(--brand)]/20'
                 : 'border-[var(--border-strong)] bg-[var(--bg-surface)]',
             )}
           >
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[var(--brand-tint)] text-[var(--brand)]">
-                <Upload className="h-4 w-4" />
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-[var(--brand-tint)] text-[var(--brand)]">
+                <Upload className="h-3.5 w-3.5" />
               </div>
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-[13px]">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <span className="text-[13.5px] font-medium text-[var(--ink-primary)]">
                   {quickDragOver
                     ? '松开以添加整卷文件'
                     : '快速整卷直批 · 拖入答卷图片 / PDF 即刻整卷直批'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                  支持 Ctrl/⌘+V 贴图与多页智能排页，默认跟随你的教学偏好批改
-                </p>
+                </span>
+                <span className="text-[12px] text-[var(--ink-muted)]">
+                  支持 Ctrl/⌘+V 贴图，多页自动理顺页序
+                </span>
               </div>
             </div>
 
@@ -1301,7 +1666,7 @@ export function BatchesPage() {
                   variant: 'secondary',
                   size: 'sm',
                   className:
-                    'peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/40',
+                    'max-sm:min-h-[40px] peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/75',
                 })}
               >
                 <Upload aria-hidden="true" className="h-3.5 w-3.5" />
@@ -1313,7 +1678,7 @@ export function BatchesPage() {
           {assignmentsQuery.isError && !(batchesQuery.isLoading || assignmentsQuery.isLoading) && (
             <div
               data-slot="assignments-error-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-[13px] text-[var(--verdict-review)]"
             >
               <span>
                 班级在线作业列表同步失败：{(assignmentsQuery.error as Error)?.message ?? '请稍后重试'}
@@ -1324,6 +1689,7 @@ export function BatchesPage() {
             </div>
           )}
 
+          {/* 4. 主次分明分组任务流：待处理置顶 + 近期记录 */}
           {batchesQuery.isLoading || assignmentsQuery.isLoading ? (
             <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
               {Array.from({ length: 5 }).map((_, i) => (
@@ -1384,195 +1750,45 @@ export function BatchesPage() {
               />
             )
           ) : (
-            <section
+            <div
               aria-label="作业与阅卷列表"
               data-slot="assessment-ledger"
-              className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+              className={cn(
+                'space-y-5 transition-opacity duration-150',
+                (batchesQuery.isPlaceholderData || assignmentsQuery.isPlaceholderData) && 'opacity-70',
+              )}
             >
-              {filtered.map((row) => {
-                const clsName =
-                  (row.classId ? classMap.get(row.classId) : null) ??
-                  row.assignment?.className ??
-                  null;
-                const pName = row.paperId ? paperMap.get(row.paperId) : null;
-                const bc = row.batch?.counts;
-                const ac = row.assignment?.counts;
-                const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
-                const reviewTopics = bc?.needsReview ?? 0;
-                const reviewPapers = ac?.needsReviewCount ?? 0;
-                const failedCount = bc?.failed ?? 0;
+              {attentionRows.length > 0 && (
+                <section data-slot="assessment-attention-group" className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5">
+                    <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-secondary)]">
+                      待处理（{attentionRows.length}）
+                    </h2>
+                    <span className="text-[12px] text-[var(--ink-muted)]">
+                      优先展示待裁定、批改中、待送批与可发还任务
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                    {attentionRows.map(({ row, meta }) => renderLedgerRow(row, meta))}
+                  </div>
+                </section>
+              )}
 
-                const totalForProgress = bc ? Math.max(1, bc.total) : Math.max(1, ac?.submittedCount ?? 1);
-                const doneForProgress = bc ? bc.done : (ac?.gradedCount ?? 0);
-                const runningPercent =
-                  runningCount > 0
-                    ? Math.min(95, Math.max(12, Math.round((doneForProgress / totalForProgress) * 100)))
-                    : 100;
-
-                const isDuePast =
-                  Boolean(row.assignment?.dueAt) &&
-                  !Number.isNaN(Date.parse(row.assignment!.dueAt!)) &&
-                  Date.parse(row.assignment!.dueAt!) < Date.now();
-
-                return (
-                  <article
-                    key={row.batchId}
-                    data-slot="assessment-ledger-row"
-                    className="group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/75 focus-within:bg-[var(--bg-subtle)]/75 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]"
-                  >
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                      {/* 左侧：标题 + 班级/类型与时间 */}
-                      <div className="min-w-0 flex-1">
-                        <h2 className="font-serif text-[15px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
-                          <Link
-                            to={`/batches/${row.batchId}`}
-                            className="after:absolute after:inset-0 focus:outline-none"
-                          >
-                            {row.title}
-                          </Link>
-                        </h2>
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-secondary)]">
-                          {row.assignment ? (
-                            <>
-                              <span className="font-medium text-[var(--brand-ink)]">
-                                {clsName ? `${clsName} · ` : ''}班级在线收卷
-                              </span>
-                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
-                                ·
-                              </span>
-                              <span
-                                className={
-                                  row.assignment.status === 'open'
-                                    ? 'text-[var(--verdict-correct)]'
-                                    : 'text-[var(--ink-muted)]'
-                                }
-                              >
-                                {row.assignment.status === 'open' ? '收交中' : '已截止'}
-                              </span>
-                              {row.assignment.dueAt && (
-                                <>
-                                  <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
-                                    ·
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      'inline-flex items-center gap-1 font-mono-data text-[11px]',
-                                      isDuePast && row.assignment.status === 'open'
-                                        ? 'font-medium text-[var(--verdict-review)]'
-                                        : 'text-[var(--ink-muted)]',
-                                    )}
-                                  >
-                                    <CalendarClock className="h-3 w-3" />
-                                    截止 {formatDateTime(row.assignment.dueAt)}
-                                  </span>
-                                </>
-                              )}
-                            </>
-                          ) : row.classId ? (
-                            <span className="font-medium text-[var(--ink-primary)]">
-                              {clsName ? `${clsName} · ` : ''}教师传卷
-                            </span>
-                          ) : (
-                            <span className="text-[var(--ink-secondary)]">教师传卷 · 自由直批</span>
-                          )}
-
-                          {pName && (
-                            <>
-                              <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
-                                ·
-                              </span>
-                              <span className="truncate max-w-[200px] text-[var(--ink-muted)]">
-                                试卷：{pName}
-                              </span>
-                            </>
-                          )}
-
-                          <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
-                            ·
-                          </span>
-                          <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                            {formatDateTime(row.createdAt)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* 右侧：关键进度与朱砂待裁定提示 */}
-                      <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 font-mono-data text-xs tabular-nums sm:justify-end">
-                        {reviewTopics > 0 ? (
-                          <span className="font-semibold text-[var(--verdict-wrong)]">
-                            {reviewTopics} 题待裁定
-                          </span>
-                        ) : reviewPapers > 0 ? (
-                          <span className="font-semibold text-[var(--verdict-wrong)]">
-                            {reviewPapers} 份待裁定
-                          </span>
-                        ) : null}
-
-                        {runningCount > 0 && (
-                          <span className="font-medium text-[var(--verdict-info)]">
-                            批改中 {runningCount}
-                          </span>
-                        )}
-
-                        {failedCount > 0 && (
-                          <span className="font-medium text-[var(--verdict-wrong)]">
-                            失败 {failedCount}
-                          </span>
-                        )}
-
-                        {row.assignment && ac ? (
-                          <>
-                            <span className="text-[var(--ink-primary)]">
-                              已交 {ac.submittedCount}/{ac.studentCount}
-                            </span>
-                            {ac.returnedCount > 0 && (
-                              <span className="text-[var(--verdict-correct)]">
-                                {ac.submittedCount > 0 && ac.returnedCount >= ac.submittedCount
-                                  ? '已发还'
-                                  : `已发还 ${ac.returnedCount}`}
-                              </span>
-                            )}
-                          </>
-                        ) : bc ? (
-                          <>
-                            <span className="text-[var(--ink-secondary)]">
-                              已完成 {bc.done}/{bc.total} 份
-                            </span>
-                            {row.batch?.published && (
-                              <span className="text-[var(--verdict-correct)]">已发布</span>
-                            )}
-                          </>
-                        ) : null}
-
-                        <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />
-                      </div>
+              {recentRows.length > 0 && (
+                <section data-slot="assessment-recent-group" className="space-y-2">
+                  {attentionRows.length > 0 && (
+                    <div className="px-0.5">
+                      <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
+                        近期记录（{recentRows.length}）
+                      </h2>
                     </div>
-
-                    {runningCount > 0 && (
-                      <div data-slot="batch-running-progress" className="mt-2.5 flex items-center gap-3">
-                        <div
-                          role="progressbar"
-                          aria-label={`${row.title} 批改进度`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={runningPercent}
-                          className="h-[2px] flex-1 overflow-hidden bg-[var(--border-default)]"
-                        >
-                          <div
-                            className="hb-progress-shimmer h-full bg-[var(--brand)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
-                            style={{ width: `${runningPercent}%` }}
-                          />
-                        </div>
-                        <span className="font-mono-data text-[10.5px] text-[var(--ink-muted)]">
-                          {runningPercent}%
-                        </span>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </section>
+                  )}
+                  <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
+                    {recentRows.map(({ row, meta }) => renderLedgerRow(row, meta))}
+                  </div>
+                </section>
+              )}
+            </div>
           )}
         </div>
       </div>

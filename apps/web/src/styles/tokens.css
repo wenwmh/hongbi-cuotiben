@@ -63,6 +63,13 @@
   --duration-normal: 180ms;
   --duration-slow: 220ms;
 
+  /* 5 级注意力字号阶梯（保持 html 14px 基线不变，用显式像素跨度拉开视觉焦点） */
+  --type-title-size: 24px;
+  --type-metric-size: 24px;
+  --type-hero-size: 16px;
+  --type-body-size: 14px;
+  --type-meta-size: 12px;
+
   --shadow-popover: 0 10px 28px -8px rgba(17, 22, 31, 0.14), 0 2px 8px -2px rgba(17, 22, 31, 0.06);
   --shadow-dialog: 0 24px 64px -20px rgba(17, 22, 31, 0.28), 0 8px 24px -12px rgba(17, 22, 31, 0.12);
   --shadow-sheet: -18px 0 48px -24px rgba(17, 22, 31, 0.32);

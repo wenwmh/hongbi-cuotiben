@@ -929,7 +929,7 @@ describe('工作台端到端交互测试', () => {
     expect(mockApi.createSubmission.mock.calls[1][0]).toBe('b-quick-1');
   });
 
-  it('FileThumbStrip 支持自然页序整理、AI 智能排页序与一键撤销排序', async () => {
+  it('FileThumbStrip 挂载即默认自动按自然页序排好，并支持 AI 智能排页序与一键撤销排序', async () => {
     const f3 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第3页.jpg', { type: 'image/jpeg' });
     const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第1页.jpg', { type: 'image/jpeg' });
     const f2 = new File([new Uint8Array([0xff, 0xd8, 0xff])], '试卷_第2页.jpg', { type: 'image/jpeg' });
@@ -950,13 +950,16 @@ describe('工作台端到端交互测试', () => {
       </AppProviders>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /自然页序整理/ }));
-    expect(onReorder).toHaveBeenLastCalledWith([1, 2, 0]);
+    // 不再显示手动「自然页序整理」按钮，挂载即默认自动按自然页序排好
+    expect(screen.queryByRole('button', { name: /自然页序整理/ })).toBeNull();
+    await waitFor(() => expect(onReorder).toHaveBeenCalledWith([1, 2, 0]));
+    expect(screen.getByText(/已自动理顺页序/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /撤销/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /AI 智能排页序/ }));
     await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
     expect(onReorder).toHaveBeenLastCalledWith([1, 2, 0]);
-    expect(await screen.findByRole('button', { name: /撤销排序/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /撤销/ })).toBeInTheDocument();
   });
 
   it('双栏工作台 5 态闭环：支持直播进度态渲染、题卡原地拆小问与设置页主流服务商一键预设', async () => {

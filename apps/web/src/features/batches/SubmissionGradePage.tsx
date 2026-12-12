@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { normalizeQuestionNo } from '@hongbi/schema';
@@ -55,11 +55,13 @@ import {
 } from '@/lib/prompts';
 import {
   ERROR_TAG_OPTIONS,
+  formatQuestionHeading,
   formatScore,
   getErrorTagMeta,
   getResultStatusMeta,
   getSubmissionStatusMeta,
   getVerdictMeta,
+  sanitizeGradingDisplayText,
 } from '@/lib/format';
 import { useBatchStream } from './BatchLayout';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
@@ -103,7 +105,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { AnimatedLayoutItem, ClearCelebration, EASE_EDITORIAL } from '@/components/ui/motion';
+import {
+  AnimatedLayoutItem,
+  ClearCelebration,
+  EASE_EDITORIAL,
+} from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
 type ResultItem = EnrichedSubmissionResult;
@@ -260,6 +266,82 @@ function invalidateBatchAndAssignmentCaches(
   void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
 }
 
+export { formatQuestionHeading, sanitizeGradingDisplayText };
+
+const STANDALONE_MATH_STEM_PROMPT_RE =
+  /^(?:[\d（(一二三四五六七八九十]+[.)、）]\s*)?(?:计算|化简|先化简|解方程|解不等式|分解因式|求值|求证|证明|已知|如图|设|若|求下列|下列说法|下列)/;
+const LATEX_MATH_EXPR_RE =
+  /(?:\\(?:frac|dfrac|tfrac|sqrt|sum|int|lim|sin|cos|tan|log|ln)|\$[^$]+\$)/;
+const GRADING_META_LEAK_RE =
+  /(?:待复核|待确认|分值未知|未显示对应题号|暂填|留空|扣\s*\d|漏写|笔误|批改|评语)/;
+
+function hasStandaloneMathStemStructure(stem: string): boolean {
+  const trimmed = stem.trim();
+  if (!trimmed || GRADING_META_LEAK_RE.test(trimmed)) return false;
+  return STANDALONE_MATH_STEM_PROMPT_RE.test(trimmed) || LATEX_MATH_EXPR_RE.test(trimmed);
+}
+
+function normalizeForDedupe(text: string): string {
+  return sanitizeGradingDisplayText(text)
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[{}]/g, '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s$，,。.;；:：!！?？、()（）[\]【】'"`~·\-—_]+/g, '');
+}
+
+/** 智能去重：识别原题与 AI 批改评语完全一致或高度重合时返回 true，避免同段长文重复贴两遍 */
+export function isRedundantStemVsComment(stem: string, comment: string): boolean {
+  const a = normalizeForDedupe(stem);
+  const b = normalizeForDedupe(comment);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length < b.length * 0.55) return false;
+  if (hasStandaloneMathStemStructure(stem)) return false;
+
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 12 && longer.includes(shorter) && shorter.length / longer.length >= 0.72) {
+    return true;
+  }
+  if (shorter.length >= 20) {
+    const bigramsA = new Set<string>();
+    for (let i = 0; i < a.length - 1; i++) bigramsA.add(a.slice(i, i + 2));
+    const bigramsB = new Set<string>();
+    for (let i = 0; i < b.length - 1; i++) bigramsB.add(b.slice(i, i + 2));
+    if (bigramsA.size === 0 || bigramsB.size === 0) return false;
+    let intersection = 0;
+    for (const bg of bigramsA) {
+      if (bigramsB.has(bg)) intersection += 1;
+    }
+    const dice = (2 * intersection) / (bigramsA.size + bigramsB.size);
+    if (dice >= 0.82) return true;
+  }
+  return false;
+}
+
+function extractTriageFocusSummary(item: ResultItem): string {
+  if (item.recheck?.status === 'pending') {
+    return '自动复核与主审存在分歧，请对比下方复核建议并一键裁定';
+  }
+  const cleanComment = sanitizeGradingDisplayText(item.comment).trim();
+  if (cleanComment) {
+    const sentences = cleanComment
+      .split(/[。！？\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const keySentence =
+      sentences.find((s) => /(?:未显示|模糊|待复核|无法|存疑|待确认|分值未知|截断|涂改|跳步|分歧|核对)/.test(s)) ??
+      sentences[0];
+    if (keySentence) {
+      return keySentence.length > 68 ? `${keySentence.slice(0, 68)}…` : keySentence;
+    }
+  }
+  return 'AI 对本题把握不足，请对照左侧原卷确认并直接赋分';
+}
+
+const LONG_STEM_THRESHOLD = 130;
+
 function defaultSplitParts(item: ResultItem): SplitPartDraft[] {
   const half1 = Math.floor((item.maxScore / 2) * 2) / 2;
   const half2 = Math.max(0, Number((item.maxScore - half1).toFixed(2)));
@@ -308,7 +390,7 @@ function QuestionResultCard({
   submissionDone: boolean;
   onSelect: () => void;
   onJumpPage: (page: number) => void;
-  onAfterReview: (itemId: string) => void;
+  onAfterReview: (itemId: string, targetSubmissionId?: string) => void;
   onRegisterRestorer: (resultId: string, fn: ((restored: QuestionResult) => void) | null) => void;
   onRegisterUndo: (entry: Omit<PendingUndoAction, 'id' | 'createdAt'>) => PendingUndoAction;
   onTriggerUndo: (entry: PendingUndoAction) => void;
@@ -345,13 +427,16 @@ function QuestionResultCard({
 
   const [scoreInput, setScoreInput] = useState(item.score !== null ? String(item.score) : '');
   const [scoreDirty, setScoreDirty] = useState(false);
-  const [commentInput, setCommentInput] = useState(item.comment);
+  const [commentInput, setCommentInput] = useState(() =>
+    item.teacherOverridden ? item.comment : sanitizeGradingDisplayText(item.comment),
+  );
   const [commentDirty, setCommentDirty] = useState(false);
   const [commentEditing, setCommentEditing] = useState(false);
   const commentBoxRef = useRef<HTMLDivElement>(null);
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [stemExpandedManual, setStemExpandedManual] = useState(false);
+  const [longStemExpanded, setLongStemExpanded] = useState(false);
   const [refStepsOpen, setRefStepsOpen] = useState(false);
   const [rubricDrafts, setRubricDrafts] = useState<RubricAllocationDraft[] | null>(null);
   const [rubricDraftSourceSig, setRubricDraftSourceSig] = useState<string | null>(null);
@@ -455,8 +540,10 @@ function QuestionResultCard({
   // 后台刷新只同步非编辑中字段，绝不打断或覆盖教师正在输入的分数与评语
   useEffect(() => {
     if (!scoreDirty) setScoreInput(item.score !== null ? String(item.score) : '');
-    if (!commentDirty) setCommentInput(item.comment);
-  }, [item.score, item.comment, item.updatedAt, scoreDirty, commentDirty]);
+    if (!commentDirty) {
+      setCommentInput(item.teacherOverridden ? item.comment : sanitizeGradingDisplayText(item.comment));
+    }
+  }, [item.score, item.comment, item.teacherOverridden, item.updatedAt, scoreDirty, commentDirty]);
 
   const applyRestoredResult = useCallback((restored: QuestionResult) => {
     const restoredSteps = restored.stepScores ?? [];
@@ -479,7 +566,9 @@ function QuestionResultCard({
     setRubricDraftBaseUpdatedAt(null);
     setStepInputs(restoredInputs);
     setScoreInput(restored.score !== null ? String(restored.score) : '');
-    setCommentInput(restored.comment);
+    setCommentInput(
+      restored.teacherOverridden ? restored.comment : sanitizeGradingDisplayText(restored.comment),
+    );
   }, []);
 
   useEffect(() => {
@@ -488,20 +577,29 @@ function QuestionResultCard({
   }, [item.id, applyRestoredResult, onRegisterRestorer]);
 
   const patchMutation = useMutation({
-    onMutate: async () => {
-      // 取消早于本次提交的在途详情 GET，防止迟到的旧快照回滚最新改动
-      await queryClient.cancelQueries({ queryKey: ['submission', item.submissionId] });
-    },
-    mutationFn: async ({
-      body,
-    }: {
+    onMutate: async (vars: {
+      targetSubmissionId: string;
+      targetResultId: string;
+      questionNo: string;
       body: Parameters<typeof api.patchResult>[1];
       allowUndo?: boolean;
       wasNeedsReview?: boolean;
       label?: string | ((updated: QuestionResult) => string);
     }) => {
-      const updated = await api.patchResult(item.id, body);
-      const undoToken = api.getLastUndoToken(item.id);
+      // 取消早于本次提交的在途详情 GET，防止迟到的旧快照回滚最新改动
+      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
+    },
+    mutationFn: async (vars: {
+      targetSubmissionId: string;
+      targetResultId: string;
+      questionNo: string;
+      body: Parameters<typeof api.patchResult>[1];
+      allowUndo?: boolean;
+      wasNeedsReview?: boolean;
+      label?: string | ((updated: QuestionResult) => string);
+    }) => {
+      const updated = await api.patchResult(vars.targetResultId, vars.body);
+      const undoToken = api.getLastUndoToken(vars.targetResultId);
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars) => {
@@ -515,7 +613,7 @@ function QuestionResultCard({
       });
       prevStepStructureRef.current = JSON.stringify(nextSteps.map((s, i) => [nextKeys[i], s.maxScore]));
       // 同步合入详情缓存（保留 paperQuestion 并重算总分与待核数），连续修改多个采分点绝不使用旧快照
-      mergeResultIntoSubmissionCache(queryClient, item.submissionId, updated, batchId);
+      mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, updated, batchId);
       setScoreDirty(false);
       setCommentDirty(false);
       setCommentEditing(false);
@@ -530,20 +628,23 @@ function QuestionResultCard({
         setStepInputs({});
       }
       setScoreInput(updated.score !== null ? String(updated.score) : '');
-      setCommentInput(updated.comment);
-      void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
+      setCommentInput(
+        updated.teacherOverridden ? updated.comment : sanitizeGradingDisplayText(updated.comment),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const resolvedLabel = typeof vars.label === 'function' ? vars.label(updated) : vars.label;
       if (vars.allowUndo && undoToken) {
         const undoEntry = onRegisterUndo({
-          submissionId: item.submissionId,
-          resultId: item.id,
-          questionNo: item.questionNo,
+          submissionId: vars.targetSubmissionId,
+          resultId: vars.targetResultId,
+          questionNo: vars.questionNo,
           token: undoToken,
-          successMessage: `已撤销第 ${item.questionNo} 题改判并恢复原状态`,
+          successMessage: `已撤销${resolvedHeading}改判并恢复原状态`,
         });
-        push(resolvedLabel || `第 ${item.questionNo} 题已保存`, 'success', {
+        push(resolvedLabel || `${resolvedHeading}已保存`, 'success', {
           action: {
             label: '撤销',
             onClick: () => onTriggerUndo(undoEntry),
@@ -551,21 +652,21 @@ function QuestionResultCard({
         });
       } else {
         if (!vars.allowUndo) {
-          onInvalidateUndo(item.id);
+          onInvalidateUndo(vars.targetResultId);
         }
         if (resolvedLabel) {
           push(resolvedLabel, 'success');
         }
       }
       if (vars.wasNeedsReview && updated.status === 'ok') {
-        onAfterReview(item.id);
+        onAfterReview(vars.targetResultId, vars.targetSubmissionId);
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       push((err as Error).message, 'error');
       const status = (err as { status?: number }).status;
       if (status === 409) {
-        void queryClient.invalidateQueries({ queryKey: ['submission', item.submissionId] });
+        void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       }
     },
   });
@@ -610,23 +711,26 @@ function QuestionResultCard({
       setRubricDraftBaseUpdatedAt(null);
       setStepInputs(nextInputs);
       setScoreInput(updated.score !== null ? String(updated.score) : '');
-      setCommentInput(updated.comment);
+      setCommentInput(
+        updated.teacherOverridden ? updated.comment : sanitizeGradingDisplayText(updated.comment),
+      );
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const toastLabel =
         vars.choice === 'recheck'
           ? updated.score !== null
-            ? `第 ${vars.questionNo} 题已采纳自动复核建议（${formatScore(updated.score)} 分）`
-            : `第 ${vars.questionNo} 题已采纳自动复核建议（转人工判分）`
-          : `第 ${vars.questionNo} 题已采纳主审原判`;
+            ? `${resolvedHeading}已采纳自动复核建议（${formatScore(updated.score)} 分）`
+            : `${resolvedHeading}已采纳自动复核建议（转人工判分）`
+          : `${resolvedHeading}已采纳主审原判`;
       if (undoToken) {
         const undoEntry = onRegisterUndo({
           submissionId: vars.targetSubmissionId,
           resultId: vars.targetResultId,
           questionNo: vars.questionNo,
           token: undoToken,
-          successMessage: `已撤销第 ${vars.questionNo} 题复核裁定并恢复分歧状态`,
+          successMessage: `已撤销${resolvedHeading}复核裁定并恢复分歧状态`,
         });
         push(toastLabel, 'success', {
           action: {
@@ -638,7 +742,7 @@ function QuestionResultCard({
         push(toastLabel, 'success');
       }
       if (vars.wasNeedsReview && updated.status === 'ok') {
-        onAfterReview(vars.targetResultId);
+        onAfterReview(vars.targetResultId, vars.targetSubmissionId);
       }
     },
     onError: (err, vars) => {
@@ -667,12 +771,20 @@ function QuestionResultCard({
     !resolveRecheckMutation.isPending &&
     !undoPendingExternal;
 
+  const questionTitle = formatQuestionHeading(item.questionNo);
+  const scoreMaxPending =
+    item.maxScore === 0 && (item.score === null || item.status === 'needs_review');
+
   const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
+    if (verdict === 'correct' && item.maxScore <= 0) return;
     patchMutation.mutate({
+      targetSubmissionId: item.submissionId,
+      targetResultId: item.id,
+      questionNo: item.questionNo,
       body: { verdict, score },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
-      label: `第 ${item.questionNo} 题已标为${label}`,
+      label: `${questionTitle}已标为${label}`,
     });
   };
 
@@ -695,16 +807,24 @@ function QuestionResultCard({
     }
     // 绝不在请求发起前清除 scoreDirty：pending 期间不回跳旧值，失败保留用户输入以便直接重试，仅 onSuccess 清除
     patchMutation.mutate({
+      targetSubmissionId: item.submissionId,
+      targetResultId: item.id,
+      questionNo: item.questionNo,
       body: { score: num },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
-      label: `第 ${item.questionNo} 题得分已改为 ${formatScore(num)} 分`,
+      label: `${questionTitle}得分已改为 ${formatScore(num)} 分`,
     });
   };
 
   const commitComment = () => {
     if (!commentDirty || busy) return;
-    patchMutation.mutate({ body: { comment: commentInput } });
+    patchMutation.mutate({
+      targetSubmissionId: item.submissionId,
+      targetResultId: item.id,
+      questionNo: item.questionNo,
+      body: { comment: commentInput },
+    });
   };
 
   const submitStepScoreByKey = (stepKey: string, nextScore: number) => {
@@ -738,6 +858,9 @@ function QuestionResultCard({
     if (target.stepId || uniqueByName) {
       // 原子单步更新：只提交目标采分点与新分值，服务端在数据库行锁内基于最新行更新，避免双标签页静默互相覆盖
       patchMutation.mutate({
+        targetSubmissionId: item.submissionId,
+        targetResultId: item.id,
+        questionNo: item.questionNo,
         body: {
           stepScoreUpdate: target.stepId
             ? { stepId: target.stepId, score: rounded }
@@ -746,7 +869,7 @@ function QuestionResultCard({
         allowUndo: true,
         wasNeedsReview: item.status === 'needs_review',
         label: (updated) =>
-          `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+          `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
       });
       return;
     }
@@ -763,11 +886,14 @@ function QuestionResultCard({
       return;
     }
     patchMutation.mutate({
+      targetSubmissionId: item.submissionId,
+      targetResultId: item.id,
+      questionNo: item.questionNo,
       body: { stepScores: updatedSteps, expectedUpdatedAt: latestUpdatedAtRef.current },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
       label: (updated) =>
-        `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+        `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
     });
   };
 
@@ -884,11 +1010,14 @@ function QuestionResultCard({
     }));
     // 严格提交打开待分配面板时锁定的初始版本号，防止后台刷新悄悄用新版本号覆盖其他页面的改分
     patchMutation.mutate({
+      targetSubmissionId: item.submissionId,
+      targetResultId: item.id,
+      questionNo: item.questionNo,
       body: { stepScores, expectedUpdatedAt: rubricDraftBaseUpdatedAt ?? latestUpdatedAtRef.current },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
       label: (updated) =>
-        `第 ${item.questionNo} 题步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
+        `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
     });
   };
 
@@ -904,13 +1033,29 @@ function QuestionResultCard({
   const refKeySteps = !item.paperQuestion ? (item.draftQuestion?.keySteps ?? EMPTY_STRINGS) : EMPTY_STRINGS;
   const hasRefSection = Boolean(refAnswerLatex) || refKeySteps.length > 0;
   const hasStudentSection = Boolean(item.studentAnswerLatex) || studentSteps.length > 0;
-  const recognizedStemLatex = !item.paperQuestion
+  const rawRecognizedStem = !item.paperQuestion
     ? item.wrongExcerptLatex?.trim() || item.draftQuestion?.stemLatex?.trim() || ''
     : '';
+  const sanitizedCommentDisplay = useMemo(
+    () => sanitizeGradingDisplayText(commentInput),
+    [commentInput],
+  );
+  const recognizedStemLatex = useMemo(() => {
+    if (!rawRecognizedStem) return '';
+    if (isRedundantStemVsComment(rawRecognizedStem, item.comment)) return '';
+    return sanitizeGradingDisplayText(rawRecognizedStem);
+  }, [rawRecognizedStem, item.comment]);
+  const triageFocusSummary = useMemo(
+    () => (item.status === 'needs_review' ? extractTriageFocusSummary(item) : null),
+    [item],
+  );
   const showPaperStemExpanded = selected || stemExpandedManual;
   const commentLabel = item.teacherOverridden || commentDirty ? '教师评语' : 'AI 批改评语';
   const openCommentEditor = () => {
     if (busy) return;
+    if (!commentDirty && !item.teacherOverridden) {
+      setCommentInput(sanitizeGradingDisplayText(item.comment));
+    }
     setCommentEditing(true);
     window.setTimeout(() => {
       const el = commentTextareaRef.current;
@@ -940,7 +1085,7 @@ function QuestionResultCard({
         tabIndex={0}
         data-compact-row="true"
         data-result-id={item.id}
-        aria-label={`展开第 ${item.questionNo} 题（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
+        aria-label={`展开${questionTitle}（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
         onClick={onSelect}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -951,15 +1096,15 @@ function QuestionResultCard({
         className="group flex min-w-0 items-center justify-between gap-2 px-5 py-2.5 text-xs transition-colors hover:bg-[var(--bg-subtle)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] cursor-pointer"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          <span className="shrink-0 font-serif text-[13.5px] font-semibold text-[var(--ink-primary)]">
-            第 {item.questionNo} 题
+          <span className="shrink-0 font-serif text-[14.5px] font-semibold text-[var(--ink-primary)]">
+            {questionTitle}
           </span>
-          <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+          <span className="shrink-0 font-mono-data text-[12px] text-[var(--ink-muted)]">
             {pageLabel}
           </span>
           <span
             className={cn(
-              'shrink-0 text-[11px] font-medium',
+              'shrink-0 text-[12px] font-medium',
               vMeta.tone === 'correct'
                 ? 'text-[var(--verdict-correct)]'
                 : vMeta.tone === 'wrong'
@@ -971,10 +1116,10 @@ function QuestionResultCard({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="whitespace-nowrap font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
-            {formatScore(item.score)} / {formatScore(item.maxScore)}
+          <span className="whitespace-nowrap font-mono-data text-[13.5px] font-semibold text-[var(--ink-primary)]">
+            {scoreMaxPending ? '分值待定' : `${formatScore(item.score)} / ${formatScore(item.maxScore)}`}
           </span>
-          <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[11px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
+          <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[12px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
             展开
             <ChevronDown className="h-3 w-3" />
           </span>
@@ -997,11 +1142,11 @@ function QuestionResultCard({
             : 'hover:bg-[var(--bg-subtle)]/40',
       )}
     >
-      {/* 1. 题号与右对齐赋分控件行（无边框直排） */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 1. 题号主标与右对齐放大赋分锚点行 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-serif text-[15px] font-semibold text-[var(--ink-primary)]">
-            第 {item.questionNo} 题
+          <span className="font-serif text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
+            {questionTitle}
           </span>
           {distinctPages.length > 1 ? (
             <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -1011,11 +1156,11 @@ function QuestionResultCard({
                   <button
                     key={p}
                     type="button"
-                    aria-label={`第 ${item.questionNo} 题跳转到第 ${p} 页`}
+                    aria-label={`${questionTitle}跳转到第 ${p} 页`}
                     aria-pressed={activePage}
                     onClick={() => onJumpPage(p)}
                     className={cn(
-                      'border-b px-1 font-mono-data text-[11px] leading-tight transition-colors cursor-pointer',
+                      'border-b px-1 font-mono-data text-[12px] leading-tight transition-colors cursor-pointer',
                       activePage
                         ? 'border-[var(--brand)] font-semibold text-[var(--brand)]'
                         : 'border-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -1034,14 +1179,14 @@ function QuestionResultCard({
                 onJumpPage(item.page || 1);
               }}
               title={`定位到原卷第 ${item.page || 1} 页`}
-              className="border-b border-transparent px-0.5 font-mono-data text-[11px] leading-tight text-[var(--ink-muted)] hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
+              className="border-b border-transparent px-0.5 font-mono-data text-[12px] leading-tight text-[var(--ink-muted)] hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
             >
               P{item.page}
             </button>
           )}
           <span
             className={cn(
-              'text-xs font-medium',
+              'text-[12.5px] font-semibold',
               vMeta.tone === 'correct'
                 ? 'text-[var(--verdict-correct)]'
                 : vMeta.tone === 'wrong'
@@ -1057,12 +1202,12 @@ function QuestionResultCard({
             </Badge>
           )}
           {item.teacherOverridden && (
-            <span className="text-[11px] text-[var(--ink-muted)]">已人工改判</span>
+            <span className="text-[12px] text-[var(--ink-muted)]">已人工改判</span>
           )}
           {item.recheck?.status === 'agreed' && (
             <span
               title="自动复核核验一致"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--verdict-correct)]"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--verdict-correct)]"
             >
               <ShieldCheck className="h-3 w-3" />
               复核一致
@@ -1071,17 +1216,17 @@ function QuestionResultCard({
           {item.recheck?.status === 'pending' && (
             <span
               title="自动复核发现分歧，待裁定"
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--verdict-review)]"
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--verdict-review)]"
             >
               <ShieldAlert className="h-3 w-3" />
               复核分歧
             </span>
           )}
           {item.recheck?.status === 'adopted_primary' && (
-            <span className="text-[11px] text-[var(--ink-muted)]">已采纳主审</span>
+            <span className="text-[12px] text-[var(--ink-muted)]">已采纳主审</span>
           )}
           {item.recheck?.status === 'adopted_recheck' && (
-            <span className="text-[11px] text-[var(--brand)]">已采纳复核</span>
+            <span className="text-[12px] text-[var(--brand)]">已采纳复核</span>
           )}
 
           {showErrorTagSelector && (
@@ -1101,15 +1246,18 @@ function QuestionResultCard({
                   const nextTag = (val || null) as ErrorTag | null;
                   if (nextTag === (item.errorTag ?? null)) return;
                   patchMutation.mutate({
+                    targetSubmissionId: item.submissionId,
+                    targetResultId: item.id,
+                    questionNo: item.questionNo,
                     body: { errorTag: nextTag },
                     allowUndo: true,
                     label: nextTag
-                      ? `第 ${item.questionNo} 题错因已标为「${getErrorTagMeta(nextTag)?.label ?? nextTag}」`
-                      : `已清除第 ${item.questionNo} 题错因标签`,
+                      ? `${questionTitle}错因已标为「${getErrorTagMeta(nextTag)?.label ?? nextTag}」`
+                      : `已清除${questionTitle}错因标签`,
                   });
                 }}
                 className={cn(
-                  'h-6 max-sm:min-h-[36px] w-auto min-w-[92px] max-w-[144px] rounded-[3px] px-2 text-[11px] font-medium',
+                  'h-6 max-sm:min-h-[40px] w-auto min-w-[92px] max-w-[144px] rounded-[3px] px-2 text-[12px] font-medium',
                   activeErrorTag
                     ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/75 text-[var(--verdict-wrong)]'
                     : 'border-[var(--border-default)] bg-transparent text-[var(--ink-secondary)]',
@@ -1119,22 +1267,26 @@ function QuestionResultCard({
           )}
         </div>
 
-        {/* 右侧：1 键秒改控件 + 分数输入 */}
-        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        {/* 右侧：1 键秒改控件 + 18px 等宽得分大锚点 */}
+        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
           <motion.button
             type="button"
-            disabled={busy}
-            whileTap={reducedMotion || busy ? undefined : { scale: 0.94 }}
+            disabled={busy || item.maxScore <= 0}
+            whileTap={reducedMotion || busy || item.maxScore <= 0 ? undefined : { scale: 0.94 }}
             animate={
               !reducedMotion && item.verdict === 'correct'
                 ? { scale: [1, 1.04, 1] }
                 : { scale: 1 }
             }
             transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
-            title={`标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`}
+            title={
+              item.maxScore <= 0
+                ? '原题满分待定，请在右侧得分框输入实际得分'
+                : `标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`
+            }
             onClick={() => quickGrade('correct', item.maxScore, `满分（${formatScore(item.maxScore)}分）`)}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'correct'
                 ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct)] text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
@@ -1156,7 +1308,7 @@ function QuestionResultCard({
             title="标为错误（0 分，快捷键 W）"
             onClick={() => quickGrade('wrong', 0, '0 分')}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'wrong'
                 ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong)] text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
@@ -1178,7 +1330,7 @@ function QuestionResultCard({
             title="标为未作答（0 分）"
             onClick={() => quickGrade('blank', 0, '未作答')}
             className={cn(
-              'inline-flex h-7 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs transition-colors duration-150 disabled:opacity-40 cursor-pointer',
+              'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'blank'
                 ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] font-medium text-white'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -1207,38 +1359,202 @@ function QuestionResultCard({
                   commitScore();
                 }
               }}
-              aria-label={`第 ${item.questionNo} 题得分`}
+              aria-label={`${questionTitle}得分`}
               data-score-input
-              className="h-7 max-sm:min-h-[40px] w-14 max-sm:w-16 rounded-[3px] text-right font-mono-data sm:text-xs max-sm:text-[16px] font-semibold"
+              className="h-8 max-sm:min-h-[40px] w-16 rounded-[3px] text-right font-mono-data text-[16px] sm:text-[18px] max-sm:text-[16px] font-bold tabular-nums"
             />
-            <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-              /{formatScore(item.maxScore)}
-            </span>
+            {scoreMaxPending ? (
+              <span
+                data-slot="score-max-pending"
+                className="whitespace-nowrap rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--verdict-review)]"
+              >
+                分值待定
+              </span>
+            ) : (
+              <span className="font-mono-data text-[13px] font-medium text-[var(--ink-muted)]">
+                / {formatScore(item.maxScore)}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 2. 原题题干与高清配图（直接排在纸面上，零套框） */}
+      {/* 2. 存疑题置顶「一句话裁定焦点」（1 秒直达存疑原因，不必在字墙里大海捞针） */}
+      {triageFocusSummary && (
+        <div
+          data-slot="needs-review-focus"
+          className="flex items-start gap-2 rounded-[4px] border border-[var(--verdict-review-border)] border-l-[3px] border-l-[var(--verdict-review)] bg-[var(--verdict-review-tint)]/85 px-3 py-2"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
+          <div className="min-w-0 flex-1">
+            <span className="mr-1.5 text-[12px] font-semibold text-[var(--verdict-review)]">
+              待裁定焦点
+            </span>
+            <span className="text-[13.5px] font-medium leading-snug text-[var(--ink-primary)]">
+              <MathText text={triageFocusSummary} />
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 3. 学生作答（真正的视觉主角 16px-17px）与参考答案对照 */}
+      {(hasStudentSection || hasRefSection) && (
+        <div
+          className={cn(
+            'grid grid-cols-1 gap-3 border-t border-[var(--border-default)]/65 pt-3',
+            hasStudentSection && hasRefSection && 'sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-default)]/65',
+          )}
+        >
+          {hasStudentSection && (
+            <div data-slot="student-answer-hero" className="space-y-1.5">
+              <div className="flex items-baseline gap-2">
+                <span className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
+                  学生作答
+                </span>
+                <span className="text-[12px] text-[var(--ink-muted)]">识别自答卷</span>
+              </div>
+              {item.studentAnswerLatex ? (
+                <div className="py-2 font-serif text-[16px] sm:text-[17px] font-semibold leading-relaxed text-[var(--brand-ink)]">
+                  <MathText text={item.studentAnswerLatex} />
+                </div>
+              ) : (
+                <p className="py-1 text-[13px] text-[var(--ink-muted)]">（详见下方手写步骤）</p>
+              )}
+              {studentSteps.length > 0 && (
+                <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={stepsOpen}
+                    onClick={() => setStepsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-left text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <span>AI 抄录了 {studentSteps.length} 步手写过程</span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
+                        stepsOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {stepsOpen && (
+                    <ol className="mt-1.5 divide-y divide-[var(--border-default)]/50 border-t border-[var(--border-default)]/50 pt-1">
+                      {studentSteps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-2 py-1.5 text-[13.5px] leading-relaxed">
+                          <span className="mt-0.5 w-4 shrink-0 font-mono-data text-[12px] text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 font-serif text-[var(--ink-primary)]">
+                            <MathText text={step} />
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasRefSection && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={cn('space-y-1.5', hasStudentSection && 'sm:pl-4')}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[12px] font-semibold tracking-wide text-[var(--verdict-correct)]">
+                  参考答案
+                </span>
+                {!item.paperQuestion && item.draftQuestion && (
+                  <span className="text-[12px] font-medium text-[var(--brand)]">
+                    定锚标准
+                  </span>
+                )}
+              </div>
+              {refAnswerLatex ? (
+                <div className="py-1.5 font-serif text-[14px] leading-relaxed text-[var(--ink-secondary)]">
+                  <MathText text={refAnswerLatex} />
+                </div>
+              ) : (
+                <p className="text-[12px] text-[var(--ink-muted)]">（见下方参考步骤）</p>
+              )}
+              {refKeySteps.length > 0 && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    aria-expanded={refStepsOpen}
+                    onClick={() => setRefStepsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-left text-[12px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
+                  >
+                    <span>展开参考步骤（{refKeySteps.length} 步）</span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                        refStepsOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  {refStepsOpen && (
+                    <ol className="mt-1 space-y-1 border-t border-[var(--border-default)]/50 pt-1 text-[12.5px] text-[var(--ink-secondary)]">
+                      {refKeySteps.map((ks, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                          <span className="shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 font-serif">
+                            <MathText text={ks} />
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. 原题 / 识别原题（退居次级配角 13px；与评语高度重合时自动去重隐藏，超长默认折叠至 3 行） */}
       {item.paperQuestion && (
-        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 pt-0.5">
+        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
               原题
             </span>
-            {!selected && (
+            {!selected ? (
               <button
                 type="button"
                 aria-expanded={showPaperStemExpanded}
                 onClick={() => setStemExpandedManual((v) => !v)}
-                className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
+                className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
               >
                 {showPaperStemExpanded ? '收起题干' : '展开题干'}
               </button>
+            ) : (
+              item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+              !item.paperQuestion.figureImageKey &&
+              !item.paperQuestion.figureSvg && (
+                <button
+                  type="button"
+                  aria-expanded={longStemExpanded}
+                  onClick={() => setLongStemExpanded((v) => !v)}
+                  className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+                >
+                  {longStemExpanded ? '收起全文' : '展开全文'}
+                </button>
+              )
             )}
           </div>
           {showPaperStemExpanded ? (
-            <div className="space-y-2 font-serif text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
-              <div>
+            <div className="space-y-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              <div
+                className={cn(
+                  item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+                    !item.paperQuestion.figureImageKey &&
+                    !item.paperQuestion.figureSvg &&
+                    !longStemExpanded &&
+                    'line-clamp-3',
+                )}
+              >
                 <MathText text={item.paperQuestion.stemLatex} />
               </div>
               {(item.paperQuestion.figureImageKey || item.paperQuestion.figureSvg) && (
@@ -1259,7 +1575,7 @@ function QuestionResultCard({
               )}
             </div>
           ) : (
-            <div className="line-clamp-1 font-serif text-xs text-[var(--ink-secondary)]">
+            <div className="line-clamp-1 text-[13px] text-[var(--ink-secondary)]">
               <MathText text={item.paperQuestion.stemLatex} />
             </div>
           )}
@@ -1267,129 +1583,34 @@ function QuestionResultCard({
       )}
 
       {!item.paperQuestion && recognizedStemLatex && (
-        <div className="space-y-1 pt-0.5">
-          <p className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-            识别原题
-          </p>
-          <div className="font-serif text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
+        <div
+          data-slot="recognized-stem-block"
+          onClick={(e) => e.stopPropagation()}
+          className="space-y-1 border-t border-[var(--border-default)]/65 pt-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
+              识别原题
+            </p>
+            {recognizedStemLatex.length > LONG_STEM_THRESHOLD && (
+              <button
+                type="button"
+                aria-expanded={longStemExpanded}
+                onClick={() => setLongStemExpanded((v) => !v)}
+                className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+              >
+                {longStemExpanded ? '收起全文' : '展开全文'}
+              </button>
+            )}
+          </div>
+          <div
+            className={cn(
+              'text-[13px] leading-relaxed text-[var(--ink-secondary)]',
+              recognizedStemLatex.length > LONG_STEM_THRESHOLD && !longStemExpanded && 'line-clamp-3',
+            )}
+          >
             <MathText text={recognizedStemLatex} />
           </div>
-        </div>
-      )}
-
-      {/* 3. 学生作答摘录与参考答案（1px 细分割线排布，绝不套灰框/绿框） */}
-      {(hasStudentSection || hasRefSection) && (
-        <div
-          className={cn(
-            'grid grid-cols-1 gap-3 border-t border-[var(--border-default)]/65 pt-2.5',
-            hasStudentSection && hasRefSection && 'sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-default)]/65',
-          )}
-        >
-          {hasStudentSection && (
-            <div className="space-y-1.5 text-xs">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-                  学生作答
-                </span>
-                <span className="text-[10.5px] text-[var(--ink-muted)]">识别自答卷</span>
-              </div>
-              {item.studentAnswerLatex ? (
-                <div className="font-serif text-[13.5px] leading-[1.8] text-[var(--brand-ink)]">
-                  <MathText text={item.studentAnswerLatex} />
-                </div>
-              ) : (
-                <p className="text-[11px] text-[var(--ink-muted)]">（详见下方手写步骤）</p>
-              )}
-              {studentSteps.length > 0 && (
-                <div onClick={(e) => e.stopPropagation()} className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={stepsOpen}
-                    onClick={() => setStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
-                  >
-                    <FileText className="h-3 w-3 text-[var(--ink-muted)]" />
-                    <span>AI 抄录了 {studentSteps.length} 步手写过程</span>
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
-                        stepsOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  {stepsOpen && (
-                    <ol className="mt-1.5 divide-y divide-[var(--border-default)]/50 border-t border-[var(--border-default)]/50 pt-1">
-                      {studentSteps.map((step, idx) => (
-                        <li key={idx} className="flex items-start gap-2 py-1 text-xs leading-relaxed">
-                          <span className="mt-0.5 w-4 shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                            {idx + 1}.
-                          </span>
-                          <div className="min-w-0 flex-1 font-serif text-[var(--ink-primary)]">
-                            <MathText text={step} />
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasRefSection && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={cn('space-y-1.5 text-xs', hasStudentSection && 'sm:pl-3.5')}
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--verdict-correct)]">
-                  参考答案
-                </span>
-                {!item.paperQuestion && item.draftQuestion && (
-                  <span className="text-[10.5px] font-medium text-[var(--brand)]">
-                    定锚标准
-                  </span>
-                )}
-              </div>
-              {refAnswerLatex ? (
-                <div className="font-serif text-[13.5px] leading-[1.8] text-[var(--ink-primary)]">
-                  <MathText text={refAnswerLatex} />
-                </div>
-              ) : (
-                <p className="text-[11px] text-[var(--ink-muted)]">（见下方参考步骤）</p>
-              )}
-              {refKeySteps.length > 0 && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    aria-expanded={refStepsOpen}
-                    onClick={() => setRefStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
-                  >
-                    <span>展开参考步骤（{refKeySteps.length} 步）</span>
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                        refStepsOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  {refStepsOpen && (
-                    <ol className="mt-1 space-y-1 border-t border-[var(--border-default)]/50 pt-1 text-[11px] text-[var(--ink-secondary)]">
-                      {refKeySteps.map((ks, idx) => (
-                        <li key={idx} className="flex items-start gap-1.5 leading-snug">
-                          <span className="shrink-0 font-mono-data text-[10px] text-[var(--ink-muted)]">
-                            {idx + 1}.
-                          </span>
-                          <div className="min-w-0 flex-1 font-serif">
-                            <MathText text={ks} />
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -1459,7 +1680,7 @@ function QuestionResultCard({
                     <button
                       type="button"
                       disabled={busy}
-                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 满分`}
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
                       title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
                       onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
                       className={cn(
@@ -1474,7 +1695,7 @@ function QuestionResultCard({
                     <button
                       type="button"
                       disabled={busy}
-                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 0分`}
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
                       title={`给步骤 ${idx + 1} 0 分`}
                       onClick={() => submitStepScoreByKey(stepKey, 0)}
                       className={cn(
@@ -1487,7 +1708,7 @@ function QuestionResultCard({
                       0分
                     </button>
                     <Input
-                      aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 得分`}
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
                       disabled={busy}
                       value={stepInputs[stepKey] ?? String(st.score)}
                       onChange={(e) => {
@@ -1574,7 +1795,7 @@ function QuestionResultCard({
                   <button
                     type="button"
                     disabled={busy}
-                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 满分`}
+                    aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
                     onClick={() => updateRubricDraftValue(st.key, String(st.maxScore))}
                     className={cn(
                       'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
@@ -1588,7 +1809,7 @@ function QuestionResultCard({
                   <button
                     type="button"
                     disabled={busy}
-                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 0分`}
+                    aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
                     onClick={() => updateRubricDraftValue(st.key, '0')}
                     className={cn(
                       'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
@@ -1600,7 +1821,7 @@ function QuestionResultCard({
                     0分
                   </button>
                   <Input
-                    aria-label={`第 ${item.questionNo} 题步骤 ${idx + 1} 得分`}
+                    aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
                     disabled={busy}
                     placeholder="待填"
                     value={st.value}
@@ -1769,11 +1990,11 @@ function QuestionResultCard({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
               {commentLabel}
             </span>
             {commentDirty && (
-              <span className="text-[10.5px] font-medium text-[var(--verdict-review)]">
+              <span className="text-[12px] font-medium text-[var(--verdict-review)]">
                 · 未保存
               </span>
             )}
@@ -1797,7 +2018,7 @@ function QuestionResultCard({
                   if (commentDirty) commitComment();
                   setCommentEditing(false);
                 }}
-                className="text-[11px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                className="text-[12px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
               >
                 完成
               </button>
@@ -1806,7 +2027,7 @@ function QuestionResultCard({
                 type="button"
                 disabled={busy}
                 onClick={openCommentEditor}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
               >
                 <Pencil className="h-3 w-3" />
                 编辑评语
@@ -1819,7 +2040,8 @@ function QuestionResultCard({
           <div
             role="button"
             tabIndex={0}
-            aria-label={`编辑第 ${item.questionNo} 题评语`}
+            data-slot="grading-comment-display"
+            aria-label={`编辑${questionTitle}评语`}
             onClick={openCommentEditor}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -1828,18 +2050,18 @@ function QuestionResultCard({
               }
             }}
             className={cn(
-              'border-l-2 pl-2.5 py-0.5 text-xs leading-relaxed transition-colors cursor-text',
-              commentInput.trim()
+              'border-l-2 pl-3 py-1 text-[14px] leading-relaxed transition-colors cursor-text',
+              sanitizedCommentDisplay.trim()
                 ? item.verdict === 'correct'
                   ? 'border-[var(--verdict-correct)]/55 text-[var(--ink-primary)] hover:border-[var(--verdict-correct)]'
                   : 'border-[var(--verdict-wrong)]/65 text-[var(--ink-primary)] hover:border-[var(--verdict-wrong)]'
                 : 'border-[var(--border-strong)] text-[var(--ink-muted)] hover:border-[var(--brand)]',
             )}
           >
-            {commentInput.trim() ? (
-              <MathText text={commentInput} />
+            {sanitizedCommentDisplay.trim() ? (
+              <MathText text={sanitizedCommentDisplay} />
             ) : (
-              <span>暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
+              <span className="text-[13px]">暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
             )}
           </div>
         ) : (
@@ -1905,7 +2127,7 @@ function QuestionResultCard({
                   : '以本题人工改判结果为标尺，重新校准本批次同题其余答卷'
               }
               onClick={() => onOpenCalibrate(item)}
-              className="h-6 px-2 text-[11px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
+              className="h-6 max-sm:min-h-[40px] px-2 text-[11px] text-[var(--brand)] hover:bg-[var(--brand-tint)]"
             >
               <Scale className="h-3 w-3" />
               以此题校准全班
@@ -1918,7 +2140,7 @@ function QuestionResultCard({
               disabled={busy}
               title="一键以高清原图和本批模板立即重批此题（不锁整卷）"
               onClick={() => onQuickRegrade(item)}
-              className="h-6 rounded-r-none px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              className="h-6 max-sm:min-h-[40px] rounded-r-none px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             >
               <RotateCw className={`h-3 w-3 ${isRegrading ? 'animate-spin' : ''}`} />
               {isRegrading ? '重批中' : 'AI 重批此题'}
@@ -1929,9 +2151,9 @@ function QuestionResultCard({
                   size="sm"
                   variant="ghost"
                   disabled={busy}
-                  aria-label={`第 ${item.questionNo} 题更多重批选项`}
+                  aria-label={`${questionTitle}更多重批选项`}
                   title="带补充口径或临时切换模板重批"
-                  className="h-6 rounded-l-none px-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  className="h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-l-none px-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 >
                   <ChevronDown className="h-3 w-3" />
                 </Button>
@@ -1952,7 +2174,7 @@ function QuestionResultCard({
               disabled={busy}
               title="将本题原地拆分为多个小问（如 19 → 19(1), 19(2)）"
               onClick={() => onRequestSplit(item)}
-              className="h-6 px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="h-6 max-sm:min-h-[40px] px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <Scissors className="h-3 w-3" />
               拆小问
@@ -1962,9 +2184,9 @@ function QuestionResultCard({
                 size="sm"
                 variant="ghost"
                 disabled={busy || nextItem.status === 'regrading'}
-                title={`将第 ${item.questionNo} 题与第 ${nextItem.questionNo} 题合并`}
+                title={`将${questionTitle}与${formatQuestionHeading(nextItem.questionNo)}合并`}
                 onClick={() => onRequestMergeWithNext(item, nextItem)}
-                className="h-6 px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                className="h-6 max-sm:min-h-[40px] px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 <Merge className="h-3 w-3" />
                 合下题
@@ -1975,9 +2197,9 @@ function QuestionResultCard({
               variant="ghost"
               disabled={busy}
               title="删除此误识别题"
-              aria-label={`删除第 ${item.questionNo} 题`}
+              aria-label={`删除${questionTitle}`}
               onClick={() => onRequestDelete(item)}
-              className="h-6 px-1.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
+              className="h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] px-1.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
             >
               <Trash2 className="h-3 w-3" />
             </Button>
@@ -2082,8 +2304,35 @@ export function SubmissionGradePage() {
   const calibrateLock = useSubmitLock();
   const activeSubmissionIdRef = useRef<string | undefined>(submissionId);
   activeSubmissionIdRef.current = submissionId;
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
 
   useEffect(() => {
+    if (!searchParamsRef.current.get('page')) {
+      setPage(1);
+    }
+    if (cardsScrollRef.current) {
+      cardsScrollRef.current.scrollTop = 0;
+    }
+    setRegradeTarget(null);
+    setRegradeInstructions('');
+    setRegradeTemplateId('');
+    setRegradeFormError(undefined);
+    setSplitTarget(null);
+    setSplitFieldErrors({});
+    setSplitFormError(undefined);
+    setMergeTarget(null);
+    setMergeFieldErrors({});
+    setMergeFormError(undefined);
+    setAddOpen(false);
+    setAddFieldErrors({});
+    setAddFormError(undefined);
+    setDeleteTarget(null);
+    setDeleteError(undefined);
+    setPromoteOpen(false);
+    setLinkPaperOpen(false);
+    setLinkPaperFormError(undefined);
+    setPdfMenuOpen(false);
     setCalibrateItem(null);
     setCalibrateInstructions('');
     setCalibrateIncludeOverridden(false);
@@ -2194,6 +2443,7 @@ export function SubmissionGradePage() {
     queryKey: ['submission', submissionId],
     queryFn: () => api.getSubmission(submissionId!),
     enabled: Boolean(submissionId),
+    placeholderData: keepPreviousData,
   });
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],
@@ -2202,6 +2452,13 @@ export function SubmissionGradePage() {
 
   const batch = batchQuery.data;
   const submission = subQuery.data;
+  const isCurrentSubmission = Boolean(
+    submission && submission.id === submissionId && !subQuery.isPlaceholderData,
+  );
+  const safePage =
+    submission && submission.pageCount > 0
+      ? Math.min(Math.max(1, page), submission.pageCount)
+      : 1;
   const results = (submission?.results ?? []) as ResultItem[];
 
   const aiCallKeyCounts = useMemo(() => {
@@ -2452,7 +2709,7 @@ export function SubmissionGradePage() {
   }, []);
 
   const openPdfPreview = async (mode: ExportPdfMode = 'compact') => {
-    if (!submission) return;
+    if (!isCurrentSubmission || !submission) return;
     const targetSubId = submission.id;
     pdfAbortRef.current?.abort();
     const controller = new AbortController();
@@ -2488,8 +2745,9 @@ export function SubmissionGradePage() {
   };
 
   const advanceToNextReview = useCallback(
-    (justReviewedId: string) => {
+    (justReviewedId: string, targetSubmissionId?: string) => {
       if (!autoAdvanceOnReview) return;
+      if (targetSubmissionId && activeSubmissionIdRef.current !== targetSubmissionId) return;
       const curIdx = results.findIndex((r) => r.id === justReviewedId);
       const remaining = [
         ...results.slice(curIdx + 1),
@@ -2507,15 +2765,21 @@ export function SubmissionGradePage() {
   );
 
   const quickShortcutPatchMutation = useMutation({
-    onMutate: async () => {
-      if (submissionId) {
-        await queryClient.cancelQueries({ queryKey: ['submission', submissionId] });
-      }
+    onMutate: async (vars: {
+      targetSubmissionId: string;
+      resultId: string;
+      body: Parameters<typeof api.patchResult>[1];
+      questionNo: string;
+      label: string;
+      wasNeedsReview: boolean;
+    }) => {
+      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
     },
     mutationFn: async ({
       resultId,
       body,
     }: {
+      targetSubmissionId: string;
       resultId: string;
       body: Parameters<typeof api.patchResult>[1];
       questionNo: string;
@@ -2527,23 +2791,23 @@ export function SubmissionGradePage() {
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars) => {
-      if (submissionId) {
-        mergeResultIntoSubmissionCache(queryClient, submissionId, updated, batchId);
-      }
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+      mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, updated, batchId);
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      const resolvedHeading = formatQuestionHeading(vars.questionNo);
+      const isStillActive = activeSubmissionIdRef.current === vars.targetSubmissionId;
       const undoEntry =
-        undoToken && submissionId
+        undoToken && isStillActive
           ? registerUndoAction({
-              submissionId,
+              submissionId: vars.targetSubmissionId,
               resultId: vars.resultId,
               questionNo: vars.questionNo,
               token: undoToken,
-              successMessage: `已撤销第 ${vars.questionNo} 题改判`,
+              successMessage: `已撤销${resolvedHeading}改判`,
             })
           : null;
-      push(`第 ${vars.questionNo} 题已标为${vars.label}`, 'success', {
+      push(`${resolvedHeading}已标为${vars.label}`, 'success', {
         action: undoEntry
           ? {
               label: '撤销',
@@ -2551,7 +2815,9 @@ export function SubmissionGradePage() {
             }
           : undefined,
       });
-      if (vars.wasNeedsReview && updated.status === 'ok') advanceToNextReview(vars.resultId);
+      if (isStillActive && vars.wasNeedsReview && updated.status === 'ok') {
+        advanceToNextReview(vars.resultId, vars.targetSubmissionId);
+      }
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -2578,6 +2844,7 @@ export function SubmissionGradePage() {
 
       // Ctrl/⌘ + Z：仅在非输入态、无阻断弹层且存在有效未消费改判记录时撤销；严禁拦截输入框原生撤销与重做
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (!isCurrentSubmission) return;
         if (
           e.defaultPrevented ||
           e.isComposing ||
@@ -2609,6 +2876,7 @@ export function SubmissionGradePage() {
       }
 
       if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && filteredResults.length) {
+        if (!isCurrentSubmission) return;
         e.preventDefault();
         const idx = filteredResults.findIndex((r) => r.id === selectedResultId);
         const nextIdx =
@@ -2645,13 +2913,22 @@ export function SubmissionGradePage() {
         return;
       }
 
+      if (!isCurrentSubmission) return;
+
       // 严禁改判被筛选隐藏的题目：始终只从当前可见的 filteredResults 查找目标题
       const selected = filteredResults.find((r) => r.id === selectedResultId);
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
       if ((lower === 'c' || lower === 'w') && !quickShortcutPatchMutation.isPending) {
         e.preventDefault();
+        if (lower === 'c' && selected.maxScore <= 0) {
+          const card = cardRefs.current.get(selected.id);
+          card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus();
+          push('本题原题分值待定，请直接输入实际得分', 'info');
+          return;
+        }
         quickShortcutPatchMutation.mutate({
+          targetSubmissionId: submission.id,
           resultId: selected.id,
           body: lower === 'c' ? { verdict: 'correct', score: selected.maxScore } : { verdict: 'wrong', score: 0 },
           questionNo: selected.questionNo,
@@ -2685,14 +2962,18 @@ export function SubmissionGradePage() {
     batchMismatch,
     subQuery.isError,
     submission,
+    isCurrentSubmission,
     quickShortcutPatchMutation,
+    push,
   ]);
 
   const rerunSubMutation = useMutation({
-    mutationFn: () => api.runSubmission(submission!.id),
-    onSuccess: () => {
-      clearUndoIfMatches();
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+    mutationFn: (vars: { targetSubmissionId: string }) => api.runSubmission(vars.targetSubmissionId),
+    onSuccess: (_res, vars) => {
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        clearUndoIfMatches();
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       push('已重新提交本卷 AI 批改', 'info');
     },
@@ -2700,20 +2981,29 @@ export function SubmissionGradePage() {
   });
 
   const regradeMutation = useMutation({
-    mutationFn: ({ resultId, input }: { resultId: string; input?: RegradeInput; fromModal?: boolean }) =>
-      input ? api.regradeResult(resultId, input) : api.regradeResult(resultId),
+    mutationFn: ({
+      resultId,
+      input,
+    }: {
+      targetSubmissionId: string;
+      resultId: string;
+      input?: RegradeInput;
+      fromModal?: boolean;
+    }) => (input ? api.regradeResult(resultId, input) : api.regradeResult(resultId)),
     onMutate: ({ resultId }) => {
       setPendingRegradeIds((prev) => ({ ...prev, [resultId]: true }));
     },
     onSuccess: (_res, vars) => {
-      clearUndoIfMatches(vars.resultId);
-      if (regradeTarget?.resultId === vars.resultId) {
-        setRegradeTarget(null);
-        setRegradeInstructions('');
-        setRegradeTemplateId('');
-        setRegradeFormError(undefined);
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        clearUndoIfMatches(vars.resultId);
+        if (regradeTarget?.resultId === vars.resultId) {
+          setRegradeTarget(null);
+          setRegradeInstructions('');
+          setRegradeTemplateId('');
+          setRegradeFormError(undefined);
+        }
       }
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       push('已提交单题高清 AI 重批，其余题目可继续正常改分', 'info');
     },
@@ -2735,17 +3025,20 @@ export function SubmissionGradePage() {
 
   const splitMutation = useMutation({
     mutationFn: (vars: {
+      targetSubmissionId: string;
       targetId: string;
       parts: Array<{ questionNo: string; maxScore: number; score?: number; comment?: string }>;
       autoRegrade: boolean;
     }) => api.splitResult(vars.targetId, { parts: vars.parts, autoRegrade: vars.autoRegrade }),
     onSuccess: (created, vars) => {
-      clearUndoIfMatches(vars.targetId);
-      setSplitTarget(null);
-      setSplitFieldErrors({});
-      setSplitFormError(undefined);
-      if (created[0]) setSelectedResultId(created[0].id);
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        clearUndoIfMatches(vars.targetId);
+        setSplitTarget(null);
+        setSplitFieldErrors({});
+        setSplitFormError(undefined);
+        if (created[0]) setSelectedResultId(created[0].id);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push(
@@ -2760,46 +3053,62 @@ export function SubmissionGradePage() {
   });
 
   const mergeMutation = useMutation({
-    mutationFn: (vars: { submissionId: string; resultIds: [string, string]; questionNo: string; maxScore: number }) =>
-      api.mergeResults(vars.submissionId, {
+    mutationFn: (vars: {
+      targetSubmissionId: string;
+      resultIds: [string, string];
+      questionNo: string;
+      maxScore: number;
+    }) =>
+      api.mergeResults(vars.targetSubmissionId, {
         resultIds: vars.resultIds,
         questionNo: vars.questionNo,
         maxScore: vars.maxScore,
       }),
     onSuccess: (merged, vars) => {
-      vars.resultIds.forEach((id) => clearUndoIfMatches(id));
-      setMergeTarget(null);
-      setMergeFieldErrors({});
-      setMergeFormError(undefined);
-      setSelectedResultId(merged.id);
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        vars.resultIds.forEach((id) => clearUndoIfMatches(id));
+        setMergeTarget(null);
+        setMergeFieldErrors({});
+        setMergeFormError(undefined);
+        setSelectedResultId(merged.id);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      push(`已合并为第 ${merged.questionNo} 题`, 'success');
+      push(`已合并为${formatQuestionHeading(merged.questionNo)}`, 'success');
     },
     onError: (err) => setMergeFormError((err as Error).message),
     onSettled: () => mergeLock.release(),
   });
 
   const addResultMutation = useMutation({
-    mutationFn: (vars: { submissionId: string; questionNo: string; page: number; maxScore: number; autoRegrade: boolean }) =>
-      api.createQuestionResult(vars.submissionId, {
+    mutationFn: (vars: {
+      targetSubmissionId: string;
+      questionNo: string;
+      page: number;
+      maxScore: number;
+      autoRegrade: boolean;
+    }) =>
+      api.createQuestionResult(vars.targetSubmissionId, {
         questionNo: vars.questionNo,
         page: vars.page,
         maxScore: vars.maxScore,
         autoRegrade: vars.autoRegrade,
       }),
     onSuccess: (created, vars) => {
-      setAddOpen(false);
-      setAddNo('');
-      setAddFieldErrors({});
-      setAddFormError(undefined);
-      setSelectedResultId(created.id);
-      setPage(created.page);
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        setAddOpen(false);
+        setAddNo('');
+        setAddFieldErrors({});
+        setAddFormError(undefined);
+        setSelectedResultId(created.id);
+        setPage(created.page);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
+      const heading = formatQuestionHeading(created.questionNo);
       push(
-        vars.autoRegrade ? `已补录第 ${created.questionNo} 题并启动 AI 批改` : `已补录第 ${created.questionNo} 题`,
+        vars.autoRegrade ? `已补录${heading}并启动 AI 批改` : `已补录${heading}`,
         'success',
       );
     },
@@ -2808,12 +3117,14 @@ export function SubmissionGradePage() {
   });
 
   const deleteResultMutation = useMutation({
-    mutationFn: (id: string) => api.deleteResult(id),
-    onSuccess: (_data, deletedId) => {
-      clearUndoIfMatches(deletedId);
-      setDeleteTarget(null);
-      setDeleteError(undefined);
-      void queryClient.invalidateQueries({ queryKey: ['submission', submissionId] });
+    mutationFn: (vars: { id: string; targetSubmissionId: string }) => api.deleteResult(vars.id),
+    onSuccess: (_data, vars) => {
+      if (activeSubmissionIdRef.current === vars.targetSubmissionId) {
+        clearUndoIfMatches(vars.id);
+        setDeleteTarget(null);
+        setDeleteError(undefined);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       push('已删除该题并重算总分', 'info');
@@ -2869,9 +3180,9 @@ export function SubmissionGradePage() {
       }
       invalidateBatchAndAssignmentCaches(queryClient, vars.targetBatchId);
       if (res.queued === 0) {
-        push(`第 ${vars.questionNo} 题其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
+        push(`${formatQuestionHeading(vars.questionNo)}其余答卷均已人工确认或正在重批中，无需重复校准`, 'info');
       } else {
-        push(`已用当前判例向全班其余 ${res.queued} 份第 ${vars.questionNo} 题发起尺度校准`, 'success');
+        push(`已用当前判例向全班其余 ${res.queued} 份${formatQuestionHeading(vars.questionNo)}发起尺度校准`, 'success');
       }
     },
     onError: (err) => setCalibrateFormError((err as Error).message),
@@ -2930,11 +3241,11 @@ export function SubmissionGradePage() {
 
   const pageAnchors = useMemo<PageAnchorItem[]>(() => {
     return filteredResults
-      .filter((r) => r.page === page && r.anchorY !== null)
+      .filter((r) => r.page === safePage && r.anchorY !== null)
       .map((r) => ({
         id: r.id,
         y: r.anchorY!,
-        label: `第 ${r.questionNo} 题`,
+        label: formatQuestionHeading(r.questionNo),
         selected: r.id === selectedResultId,
         tone:
           r.status === 'needs_review'
@@ -2945,15 +3256,15 @@ export function SubmissionGradePage() {
                 ? 'wrong'
                 : 'neutral',
       }));
-  }, [filteredResults, page, selectedResultId]);
+  }, [filteredResults, safePage, selectedResultId]);
 
   const preloadUrls = useMemo(() => {
     if (!submission || submission.pageCount <= 1) return [];
     const urls: string[] = [];
-    if (page > 1) urls.push(api.submissionPageUrl(submission.id, page - 1, 'full'));
-    if (page < submission.pageCount) urls.push(api.submissionPageUrl(submission.id, page + 1, 'full'));
+    if (safePage > 1) urls.push(api.submissionPageUrl(submission.id, safePage - 1, 'full'));
+    if (safePage < submission.pageCount) urls.push(api.submissionPageUrl(submission.id, safePage + 1, 'full'));
     return urls;
-  }, [submission?.id, submission?.pageCount, page]);
+  }, [submission?.id, submission?.pageCount, safePage]);
 
   if (subQuery.isLoading || batchQuery.isLoading) {
     return (
@@ -3007,11 +3318,11 @@ export function SubmissionGradePage() {
 
   const selectedResult = results.find((r) => r.id === selectedResultId) ?? null;
   const imageUrl =
-    submission.pageCount > 0 ? api.submissionPageUrl(submission.id, page, 'full') : null;
+    submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
   const anchor =
-    selectedResult && selectedResult.page === page && selectedResult.anchorY !== null
-      ? { y: selectedResult.anchorY, label: `第 ${selectedResult.questionNo} 题` }
+    selectedResult && selectedResult.page === safePage && selectedResult.anchorY !== null
+      ? { y: selectedResult.anchorY, label: formatQuestionHeading(selectedResult.questionNo) }
       : null;
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
@@ -3034,7 +3345,7 @@ export function SubmissionGradePage() {
           <Link
             to={`/batches/${batchId}`}
             aria-label="返回批次"
-            className="inline-flex shrink-0 items-center gap-1 rounded-[4px] px-1.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center shrink-0 items-center gap-1 rounded-[4px] px-1.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">返回批次</span>
@@ -3126,7 +3437,7 @@ export function SubmissionGradePage() {
                 type="button"
                 disabled={subIdx <= 0}
                 onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id))}
-                className="px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
+                className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="上一份答卷"
                 title="上一份答卷 ([)"
               >
@@ -3140,7 +3451,7 @@ export function SubmissionGradePage() {
                 type="button"
                 disabled={subIdx >= siblingSubs.length - 1}
                 onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id))}
-                className="px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
+                className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="下一份答卷"
                 title="下一份答卷 (])"
               >
@@ -3153,7 +3464,11 @@ export function SubmissionGradePage() {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => setPromoteOpen(true)}
+              disabled={!isCurrentSubmission}
+              onClick={() => {
+                if (!isCurrentSubmission) return;
+                setPromoteOpen(true);
+              }}
               className="hidden md:inline-flex"
             >
               <FileCode2 className="h-3.5 w-3.5" />
@@ -3162,9 +3477,24 @@ export function SubmissionGradePage() {
           )}
 
           {submission.status === 'done' && (
-            <DropdownMenu open={pdfMenuOpen} onOpenChange={setPdfMenuOpen}>
+            <DropdownMenu
+              open={pdfMenuOpen && isCurrentSubmission}
+              onOpenChange={(open) => {
+                if (!isCurrentSubmission) {
+                  setPdfMenuOpen(false);
+                  return;
+                }
+                setPdfMenuOpen(open);
+              }}
+            >
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="secondary" aria-label="导出批注 PDF">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!isCurrentSubmission}
+                  aria-label="导出批注 PDF"
+                  className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
+                >
                   <Download className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">导出批注 PDF</span>
                   <ChevronDown className="h-3 w-3 opacity-70" />
@@ -3182,6 +3512,7 @@ export function SubmissionGradePage() {
                     onClick={(e) => {
                       e.preventDefault();
                       setPdfMenuOpen(false);
+                      if (!isCurrentSubmission) return;
                       void api
                         .downloadSubmissionPdf(submission.id, submission.label, 'compact')
                         .catch((err) => push((err as Error).message, 'error'));
@@ -3203,6 +3534,7 @@ export function SubmissionGradePage() {
                     onClick={(e) => {
                       e.preventDefault();
                       setPdfMenuOpen(false);
+                      if (!isCurrentSubmission) return;
                       void api
                         .downloadSubmissionPdf(submission.id, submission.label, 'detailed')
                         .catch((err) => push((err as Error).message, 'error'));
@@ -3221,7 +3553,7 @@ export function SubmissionGradePage() {
             tooltip="阅卷快捷键速查"
             shortcut="?"
             onClick={() => setShortcutsHelpOpen(true)}
-            className="border border-[var(--border-default)]"
+            className="border border-[var(--border-default)] max-sm:min-h-[40px] max-sm:min-w-[40px]"
           >
             <Keyboard className="h-3.5 w-3.5" />
           </IconButton>
@@ -3242,7 +3574,9 @@ export function SubmissionGradePage() {
           <Button
             size="sm"
             variant="brand"
+            disabled={!isCurrentSubmission}
             onClick={() => {
+              if (!isCurrentSubmission) return;
               setLinkPaperId('');
               setLinkPaperFormError(undefined);
               setLinkPaperOpen(true);
@@ -3268,7 +3602,7 @@ export function SubmissionGradePage() {
             className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
             options={[
               { value: 'cards', label: `逐题边批（${results.length}）` },
-              { value: 'viewer', label: `原卷影像（P${page}/${Math.max(1, submission.pageCount)}）` },
+              { value: 'viewer', label: `原卷影像（P${safePage}/${Math.max(1, submission.pageCount)}）` },
             ]}
           />
           {isVerifiedClear && (
@@ -3310,18 +3644,25 @@ export function SubmissionGradePage() {
         )}
       >
         <Panel id="viewer" defaultSize="56%" minSize="30%" className="min-w-0">
-          <PageViewer
-            documentKey={submission.id}
-            imageUrl={imageUrl}
-            page={page}
-            totalPages={Math.max(1, submission.pageCount)}
-            onPageChange={handleViewerPageChange}
-            anchor={anchor}
-            pageAnchors={pageAnchors}
-            onSelectAnchor={handleSelectAnchor}
-            focusAnchorSeq={focusAnchorSeq}
-            preloadUrls={preloadUrls}
-          />
+          <div
+            className={cn(
+              'h-full w-full transition-opacity duration-150',
+              subQuery.isPlaceholderData && 'opacity-70',
+            )}
+          >
+            <PageViewer
+              documentKey={submission.id}
+              imageUrl={imageUrl}
+              page={safePage}
+              totalPages={Math.max(1, submission.pageCount)}
+              onPageChange={handleViewerPageChange}
+              anchor={anchor}
+              pageAnchors={pageAnchors}
+              onSelectAnchor={handleSelectAnchor}
+              focusAnchorSeq={focusAnchorSeq}
+              preloadUrls={preloadUrls}
+            />
+          </div>
         </Panel>
 
         <Separator className="hb-resize-handle hidden lg:block" aria-label="拖拽调节左右分栏宽度" />
@@ -3341,6 +3682,7 @@ export function SubmissionGradePage() {
                 size="xs"
                 value={filter}
                 onValueChange={setFilter}
+                className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
                 options={[
                   { value: 'all', label: `全部（${results.length}）` },
                   {
@@ -3364,7 +3706,7 @@ export function SubmissionGradePage() {
                   }
                   onClick={() => setCompactConfirmed((v) => !v)}
                   className={cn(
-                    'inline-flex h-7 shrink-0 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer',
+                    'inline-flex h-7 max-sm:min-h-[40px] shrink-0 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer',
                     compactConfirmed
                       ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -3377,9 +3719,11 @@ export function SubmissionGradePage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="shrink-0"
+                    disabled={!isCurrentSubmission}
+                    className="shrink-0 max-sm:min-h-[40px]"
                     onClick={() => {
-                      setAddPage(String(page));
+                      if (!isCurrentSubmission) return;
+                      setAddPage(String(safePage));
                       setAddFieldErrors({});
                       setAddFormError(undefined);
                       setAddOpen(true);
@@ -3413,7 +3757,8 @@ export function SubmissionGradePage() {
             ref={cardsScrollRef}
             data-slot="grade-cards-scroll"
             className={cn(
-              'flex-1 overflow-y-auto bg-[var(--bg-surface)]',
+              'flex-1 overflow-y-auto bg-[var(--bg-surface)] transition-opacity duration-150',
+              subQuery.isPlaceholderData && 'opacity-60',
               isLiveGrading && results.length === 0
                 ? 'flex items-center justify-center p-5'
                 : submission.status === 'failed' || filteredResults.length === 0
@@ -3443,8 +3788,12 @@ export function SubmissionGradePage() {
                   <Button
                     size="sm"
                     variant="brand"
+                    disabled={!isCurrentSubmission}
                     loading={rerunSubMutation.isPending}
-                    onClick={() => rerunSubMutation.mutate()}
+                    onClick={() => {
+                      if (!isCurrentSubmission) return;
+                      rerunSubMutation.mutate({ targetSubmissionId: submission.id });
+                    }}
                   >
                     <RotateCw className="h-3.5 w-3.5" />
                     一键重新批改本卷
@@ -3508,7 +3857,7 @@ export function SubmissionGradePage() {
                 </div>
               )
             ) : (
-              <AnimatePresence initial={false}>
+              <AnimatePresence key={submission.id} initial={false}>
                 {filteredResults.map((item) => {
                   // 始终基于完整有序题单判断紧邻下一题（仅当紧邻题存在且在当前视图可见时允许合并，严禁隔题合并）
                   const fullIdx = results.findIndex((r) => r.id === item.id);
@@ -3552,11 +3901,11 @@ export function SubmissionGradePage() {
                       nextItem={canMergeNext}
                       selected={isSelected}
                       compact={shouldCompact}
-                      currentPage={page}
+                      currentPage={safePage}
                       aiCallScope={aiCallScope}
                       regradingPending={isRegradingPending}
                       undoPendingExternal={undoPendingResultId === item.id}
-                      submissionDone={submission.status === 'done'}
+                      submissionDone={submission.status === 'done' && isCurrentSubmission}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
                         setSelectedResultId(item.id);
@@ -3578,7 +3927,11 @@ export function SubmissionGradePage() {
                       onTriggerUndo={triggerUndoEntry}
                       onInvalidateUndo={clearUndoIfMatches}
                       onQuickRegrade={(target) => {
-                        regradeMutation.mutate({ resultId: target.id });
+                        if (!isCurrentSubmission) return;
+                        regradeMutation.mutate({
+                          targetSubmissionId: submission.id,
+                          resultId: target.id,
+                        });
                       }}
                       onOpenCustomRegrade={(target) => {
                         setRegradeInstructions('');
@@ -3639,7 +3992,7 @@ export function SubmissionGradePage() {
           setRegradeTemplateId('');
           setRegradeFormError(undefined);
         }}
-        title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」第 ${regradeTarget?.questionNo ?? ''} 题`}
+        title={`带补充口径 / 换模板重批「${regradeTarget?.submissionLabel ?? ''}」${formatQuestionHeading(regradeTarget?.questionNo)}`}
         description="单题重批默认以高清原卷识别并仅锁定这一题（不锁整卷），其余题目仍可正常改分。"
         widthClass="max-w-lg"
         footer={
@@ -3679,6 +4032,7 @@ export function SubmissionGradePage() {
             const hasOverride = Boolean(trimmed || hasTemplateOverride);
             regradeLock.trigger(() => {
               regradeMutation.mutate({
+                targetSubmissionId: submission.id,
                 resultId: regradeTarget.resultId,
                 fromModal: true,
                 input: hasOverride
@@ -3698,8 +4052,8 @@ export function SubmissionGradePage() {
         >
           <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
             将以 <strong>高清原卷</strong> 重新审阅{' '}
-            <strong>{regradeTarget?.submissionLabel}</strong> 的第{' '}
-            <strong>{regradeTarget?.questionNo}</strong> 题并覆盖该题当前得分与评语（当前本批口径：
+            <strong>{regradeTarget?.submissionLabel}</strong> 的
+            <strong>{formatQuestionHeading(regradeTarget?.questionNo)}</strong>并覆盖该题当前得分与评语（当前本批口径：
             <strong>{batchTemplateName}</strong>）。
           </p>
 
@@ -3747,7 +4101,7 @@ export function SubmissionGradePage() {
           setSplitFieldErrors({});
           setSplitFormError(undefined);
         }}
-        title={`原地拆题 · 第 ${splitTarget?.questionNo ?? ''} 题`}
+        title={`原地拆题 · ${formatQuestionHeading(splitTarget?.questionNo)}`}
         description="把合并的大题拆成多个小问（如 19 → 19(1), 19(2)），可选择拆完立即对各小问触发 AI 定向重批。"
         maxWidth="max-w-xl"
         footer={
@@ -3816,6 +4170,7 @@ export function SubmissionGradePage() {
             }
             splitLock.trigger(() => {
               splitMutation.mutate({
+                targetSubmissionId: submission.id,
                 targetId: splitTarget.id,
                 parts,
                 autoRegrade: splitAutoRegrade,
@@ -4027,7 +4382,7 @@ export function SubmissionGradePage() {
               }
               mergeLock.trigger(() => {
                 mergeMutation.mutate({
-                  submissionId: submission.id,
+                  targetSubmissionId: submission.id,
                   resultIds: [mergeTarget.first.id, mergeTarget.second.id],
                   questionNo: qNo,
                   maxScore,
@@ -4037,8 +4392,8 @@ export function SubmissionGradePage() {
             className="space-y-3"
           >
             <p className="text-xs text-[var(--ink-secondary)]">
-              即将合并 <strong>第 {mergeTarget.first.questionNo} 题</strong> 与{' '}
-              <strong>第 {mergeTarget.second.questionNo} 题</strong>：
+              即将合并 <strong>{formatQuestionHeading(mergeTarget.first.questionNo)}</strong> 与{' '}
+              <strong>{formatQuestionHeading(mergeTarget.second.questionNo)}</strong>：
             </p>
             <div className="grid grid-cols-2 gap-3">
               <Field id="merge-result-no" label="合并后题号" required error={mergeFieldErrors.questionNo}>
@@ -4137,7 +4492,7 @@ export function SubmissionGradePage() {
             }
             addLock.trigger(() => {
               addResultMutation.mutate({
-                submissionId: submission.id,
+                targetSubmissionId: submission.id,
                 questionNo: qNo,
                 page: pg,
                 maxScore,
@@ -4202,7 +4557,7 @@ export function SubmissionGradePage() {
             setCalibrateFormError(undefined);
           }
         }}
-        title={`以第 ${calibrateItem?.questionNo ?? ''} 题判例校准全班`}
+        title={`以${formatQuestionHeading(calibrateItem?.questionNo)}判例校准全班`}
         description={
           calibrateIncludeOverridden
             ? '将以你刚刚确认的本题判分为标尺，对本批次其余答卷的同一题号发起对齐重批（将同时重批覆盖其他已人工改判成绩，当前锚点判例本身除外）。'
@@ -4254,7 +4609,7 @@ export function SubmissionGradePage() {
             <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5 text-xs space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-[var(--ink-primary)]">
-                  锚点判例：{submission.label} · 第 {calibrateItem.questionNo} 题
+                  锚点判例：{submission.label} · {formatQuestionHeading(calibrateItem.questionNo)}
                 </span>
                 <span className="font-mono-data font-semibold text-[var(--brand)]">
                   {formatScore(calibrateItem.score)} / {formatScore(calibrateItem.maxScore)} 分
@@ -4323,7 +4678,7 @@ export function SubmissionGradePage() {
             setDeleteError(undefined);
           }
         }}
-        title={`删除第 ${deleteTarget?.questionNo ?? ''} 题`}
+        title={`删除${formatQuestionHeading(deleteTarget?.questionNo)}`}
         description="删除多余或误识别题目后，将自动重算本卷总分并清理对应自动错题，此操作不可撤销。"
         confirmLabel="确认删除"
         loading={deleteResultMutation.isPending || deleteLock.locked}
@@ -4331,7 +4686,12 @@ export function SubmissionGradePage() {
         onConfirm={() => {
           if (!deleteTarget) return;
           setDeleteError(undefined);
-          deleteLock.trigger(() => deleteResultMutation.mutate(deleteTarget.id));
+          deleteLock.trigger(() =>
+            deleteResultMutation.mutate({
+              id: deleteTarget.id,
+              targetSubmissionId: submission.id,
+            }),
+          );
         }}
       />
 

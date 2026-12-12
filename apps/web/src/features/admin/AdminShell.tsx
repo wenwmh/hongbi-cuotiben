@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -18,7 +18,7 @@ import { announceSessionChange, resetQueryClientForSession } from '@/lib/session
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { Badge, cn } from '@/components/ui/primitives';
 import { BrandLockup } from '@/components/BrandLockup';
-import { EASE_EDITORIAL, PageTransition } from '@/components/ui/motion';
+import { TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { IconButton } from '@/components/ui/icon-button';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
 import { useToast } from '@/app/providers';
@@ -34,7 +34,6 @@ const ADMIN_NAV_ITEMS = [
 const NARROW_DESKTOP_BP = 1280;
 
 export function AdminShell() {
-  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -176,7 +175,7 @@ export function AdminShell() {
                     {isActive && (
                       <motion.span
                         layoutId={reducedMotion ? undefined : 'admin-nav-active-rail'}
-                        transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_EDITORIAL }}
+                        transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                         className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r bg-[var(--brand)]"
                         aria-hidden="true"
                       />
@@ -238,9 +237,7 @@ export function AdminShell() {
       </aside>
 
       <main className="print-flow flex min-w-0 flex-1 flex-col overflow-hidden">
-        <PageTransition key={location.pathname}>
-          <Outlet />
-        </PageTransition>
+        <Outlet />
       </main>
       <CommandPalette />
       <ShortcutsHelpDialog />

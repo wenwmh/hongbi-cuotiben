@@ -878,12 +878,12 @@ function RosterRowItem({
           {submissionLink ? (
             <Link
               to={submissionLink}
-              className="font-mono-data text-xs font-semibold text-[var(--ink-primary)] hover:text-[var(--brand)] hover:underline"
+              className="text-[15px] font-semibold text-[var(--ink-primary)] hover:text-[var(--brand)] hover:underline"
             >
               {row.username}
             </Link>
           ) : (
-            <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
+            <span className="text-[15px] font-semibold text-[var(--ink-primary)]">
               {row.username}
             </span>
           )}

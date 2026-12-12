@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowLeft,
@@ -29,7 +30,7 @@ import {
   WECHAT_DOWNLOAD_GUIDE,
 } from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
-import { formatDateTime, formatScore } from '@/lib/format';
+import { formatDateTime, formatQuestionHeading, formatScore } from '@/lib/format';
 import { reviewVerdictMeta } from '@/lib/mistakesApi';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
@@ -60,6 +61,7 @@ import {
   Textarea,
 } from '@/components/ui/primitives';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { cn } from '@/components/ui/utils';
 import { useToast } from '@/app/providers';
 
@@ -94,14 +96,13 @@ export function ClassesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const urlClassId = parseIdParam(searchParams.get('classId'));
 
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(urlClassId);
-  const [narrowPane, setNarrowPane] = useState<'list' | 'detail'>(() =>
-    searchParams.get('classId') ? 'detail' : 'list',
-  );
+  const [knownCounts, setKnownCounts] = useState<Record<string, number>>({});
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
@@ -179,7 +180,15 @@ export function ClassesPage() {
     queryKey: ['class', selectedId, 'students'],
     queryFn: () => api.listClassStudents(selectedId!),
     enabled: Boolean(selectedId),
+    placeholderData: keepPreviousData,
   });
+
+  useEffect(() => {
+    if (selectedId && studentsQuery.isSuccess && !studentsQuery.isPlaceholderData) {
+      const count = studentsQuery.data.length;
+      setKnownCounts((prev) => (prev[selectedId] === count ? prev : { ...prev, [selectedId]: count }));
+    }
+  }, [selectedId, studentsQuery.isSuccess, studentsQuery.isPlaceholderData, studentsQuery.data]);
 
   const studentMistakesQuery = useQuery({
     queryKey: ['class-student-mistakes', selectedId, profileStudent?.id],
@@ -207,7 +216,6 @@ export function ClassesPage() {
       setCreateFormError(undefined);
       setLocalSelectedId(created.id);
       patchSearchParams(setSearchParams, { classId: created.id, tab: null, assignmentId: null });
-      setNarrowPane('detail');
       push(`已创建班级「${created.name}」，班级码：${created.code}`, 'success');
     },
     onError: (err) => setCreateFormError((err as Error).message),
@@ -277,12 +285,10 @@ export function ClassesPage() {
 
   const handleSelectClass = (classId: string) => {
     setLocalSelectedId(classId);
-    setNarrowPane('detail');
     patchSearchParams(setSearchParams, { classId, tab: null, assignmentId: null });
   };
 
   const activeClass = classes.find((c) => c.id === selectedId) ?? null;
-  const effectiveNarrowPane = activeClass ? narrowPane : 'list';
   const students = studentsQuery.data ?? [];
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -298,22 +304,108 @@ export function ClassesPage() {
       : '学生专属错题巩固卷';
 
   return (
-    <div className="flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
-      <aside
-        data-slot="classes-list-pane"
-        className={cn(
-          'w-full shrink-0 flex-col border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-72 lg:border-r',
-          effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
-        )}
+    <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg-canvas)]">
+      <div
+        data-slot="classes-centered-desk"
+        className="mx-auto w-full max-w-[1120px] flex-1 space-y-5 px-4 py-6 sm:px-6 sm:py-8"
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-default)] px-4 py-3.5">
-          <h1 className="font-display text-base font-semibold text-[var(--ink-primary)]">
-            班级与花名册
-          </h1>
+        {/* 1. 一级页头 */}
+        <header className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-serif text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--ink-primary)]">
+              班级与花名册
+            </h1>
+            <p className="mt-1 text-[13.5px] sm:text-[14px] text-[var(--ink-secondary)]">
+              分享 6 位班级码让学生自助进班，随时管理花名册与学生个人错题档案
+            </p>
+          </div>
+        </header>
+
+        {/* 2. 水平班级切换标签栏 + 右侧新建班级（彻底移除孤立 240px 左白栏） */}
+        <div
+          data-slot="class-switcher-bar"
+          className="flex items-center justify-between gap-3 border-b border-[var(--border-default)]"
+        >
+          <div className="relative min-w-0 flex-1">
+          <motion.div
+            layoutScroll
+            role="navigation"
+            aria-label="班级切换"
+            className="flex min-w-0 items-center gap-1 overflow-x-auto pr-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:pr-0"
+          >
+            {classesQuery.isLoading ? (
+              <div className="inline-flex items-center py-2.5 text-xs text-[var(--ink-muted)]">
+                <Spinner className="mr-2" />
+                加载班级中…
+              </div>
+            ) : classesQuery.isError ? (
+              <div className="flex items-center gap-2 py-2 text-xs text-[var(--verdict-wrong)]">
+                <span>加载失败：{(classesQuery.error as Error).message}</span>
+                <Button size="sm" variant="secondary" onClick={() => void classesQuery.refetch()}>
+                  重试
+                </Button>
+              </div>
+            ) : classes.length === 0 ? (
+              <span className="py-2.5 text-[13px] text-[var(--ink-muted)]">
+                还没有班级，点击右侧按钮新建首个班级
+              </span>
+            ) : (
+              classes.map((cls) => {
+                const active = cls.id === selectedId;
+                const count =
+                  active && studentsQuery.isSuccess && !studentsQuery.isPlaceholderData
+                    ? students.length
+                    : knownCounts[cls.id];
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => handleSelectClass(cls.id)}
+                    className={cn(
+                      'relative inline-flex shrink-0 items-center gap-1.5 px-3 py-2.5 max-sm:min-h-[42px] text-[14px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                      active
+                        ? 'font-semibold text-[var(--brand-ink)]'
+                        : 'font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                    )}
+                  >
+                    <span className="whitespace-nowrap">{cls.name}</span>
+                    {count !== undefined && (
+                      <span
+                        className={cn(
+                          'rounded-[3px] px-1.5 py-0.5 font-mono-data text-[11px] tabular-nums',
+                          active
+                            ? 'bg-[var(--brand-tint)] text-[var(--brand-ink)]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)]',
+                        )}
+                      >
+                        {count}
+                      </span>
+                    )}
+                    {active && (
+                      <motion.span
+                        layoutId={reducedMotion ? undefined : 'classes-active-tab-indicator'}
+                        transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                        data-slot="class-tab-indicator"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-1 bottom-0 h-[2px] bg-[var(--brand)]"
+                      />
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </motion.div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[var(--bg-canvas)] to-transparent sm:hidden"
+          />
+          </div>
+
           <Button
             size="sm"
             variant="secondary"
-            className="max-sm:min-h-[40px]"
+            className="mb-1.5 shrink-0 max-sm:min-h-[40px]"
             onClick={() => {
               setCreateNameError(undefined);
               setCreateFormError(undefined);
@@ -325,66 +417,9 @@ export function ClassesPage() {
           </Button>
         </div>
 
-        <div className="flex-1 divide-y divide-[var(--border-default)] overflow-y-auto">
-          {classesQuery.isLoading ? (
-            <div className="flex items-center justify-center py-10 text-xs text-[var(--ink-muted)]">
-              <Spinner className="mr-2" />
-              加载中…
-            </div>
-          ) : classesQuery.isError ? (
-            <div className="space-y-2 p-4 text-center text-xs text-[var(--verdict-wrong)]">
-              <p>加载失败：{(classesQuery.error as Error).message}</p>
-              <Button size="sm" variant="secondary" onClick={() => void classesQuery.refetch()}>
-                重试
-              </Button>
-            </div>
-          ) : classes.length === 0 ? (
-            <p className="p-5 text-center text-xs text-[var(--ink-muted)]">
-              还没有班级，点击右上角新建。
-            </p>
-          ) : (
-            classes.map((cls) => {
-              const active = cls.id === selectedId;
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  aria-current={active ? 'true' : undefined}
-                  onClick={() => handleSelectClass(cls.id)}
-                  className={cn(
-                    'w-full px-4 py-3 max-sm:min-h-[48px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
-                    active
-                      ? 'bg-[var(--brand-tint)] shadow-[inset_2px_0_0_var(--brand)]'
-                      : 'hover:bg-[var(--bg-subtle)]',
-                  )}
-                >
-                  <p
-                    className={cn(
-                      'truncate text-xs font-semibold',
-                      active ? 'text-[var(--brand-ink)]' : 'text-[var(--ink-primary)]',
-                    )}
-                  >
-                    {cls.name}
-                  </p>
-                  <p className="mt-1 font-mono-data text-[11px] text-[var(--ink-muted)]">
-                    班级码：{cls.code}
-                  </p>
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
-      <div
-        data-slot="classes-detail-pane"
-        className={cn(
-          'min-w-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4 lg:p-7',
-          effectiveNarrowPane === 'list' ? 'hidden lg:block' : 'block',
-        )}
-      >
+        {/* 3. 当前班级主案头与花名册 */}
         {!activeClass ? (
-          <div className="flex h-full items-center justify-center">
+          <div className="py-10">
             <EmptyState
               icon={<Users className="h-7 w-7" />}
               title="选择或新建一个班级"
@@ -406,33 +441,20 @@ export function ClassesPage() {
             />
           </div>
         ) : (
-          <div className="mx-auto max-w-5xl space-y-5">
-            <div className="flex items-center justify-between gap-2 lg:hidden">
-              <Button
-                size="sm"
-                variant="secondary"
-                className="max-sm:min-h-[40px]"
-                onClick={() => setNarrowPane('list')}
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                返回班级列表
-              </Button>
-              <span className="truncate font-mono-data text-[11px] text-[var(--ink-muted)]">
-                共 {classes.length} 个班级
-              </span>
-            </div>
-
-            {/* 班级头部与 6 位班级码分享条 */}
+          <div data-slot="classes-detail-pane" className="space-y-5">
+            {/* 班级头部 + 一体化 6 位班级码邀请票据块（全场唯一深色主按钮，彻底告别 5 按钮挤两行打架） */}
             <section className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
-              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4.5">
                 <div className="min-w-0">
-                  <h2 className="font-serif text-lg font-semibold text-[var(--ink-primary)]">
+                  <h2 className="font-serif text-[22px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     {activeClass.name}
                   </h2>
-                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                  <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
                     创建于 {formatDateTime(activeClass.createdAt)} · 共{' '}
-                    <span className="font-mono-data tabular-nums text-[var(--ink-primary)]">
-                      {studentsQuery.isSuccess ? students.length : '—'}
+                    <span className="font-mono-data font-semibold tabular-nums text-[var(--ink-primary)]">
+                      {studentsQuery.isSuccess && !studentsQuery.isPlaceholderData
+                        ? students.length
+                        : (knownCounts[activeClass.id] ?? '—')}
                     </span>{' '}
                     名学生
                   </p>
@@ -441,24 +463,14 @@ export function ClassesPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
                     to={`/batches?classId=${encodeURIComponent(activeClass.id)}`}
-                    className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'max-sm:min-h-[40px]')}
+                    className={cn(
+                      buttonVariants({ variant: 'secondary', size: 'sm' }),
+                      'max-sm:min-h-[40px]',
+                    )}
                   >
                     查看本班作业与阅卷
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
-                  <Button
-                    size="sm"
-                    variant="brand"
-                    className="max-sm:min-h-[40px]"
-                    onClick={() =>
-                      navigate(
-                        `/batches?create=assignment&classId=${encodeURIComponent(activeClass.id)}`,
-                      )
-                    }
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    给本班布置作业
-                  </Button>
                   <Button
                     size="sm"
                     variant="secondary"
@@ -472,30 +484,44 @@ export function ClassesPage() {
                     <UserPlus className="h-3.5 w-3.5" />
                     批量录入学生
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="max-sm:min-h-[40px]"
+                    onClick={() =>
+                      navigate(
+                        `/batches?create=assignment&classId=${encodeURIComponent(activeClass.id)}`,
+                      )
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    给本班布置作业
+                  </Button>
                 </div>
               </div>
 
+              {/* 6 位班级码邀请票据条：次级/幽灵轻操作，不与上方主行动抢视觉焦点 */}
               <div
                 data-slot="class-code-share-bar"
                 className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
               >
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                   <div className="flex items-baseline gap-2.5">
-                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">6 位班级码</span>
-                    <span className="font-mono-data text-xl font-bold tracking-[0.2em] text-[var(--brand)]">
+                    <span className="text-[12px] font-medium text-[var(--ink-muted)]">6 位班级码</span>
+                    <span className="font-mono-data text-[20px] font-bold tracking-[0.22em] text-[var(--brand)]">
                       {activeClass.code}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--ink-secondary)]">
+                  <p className="text-[13px] text-[var(--ink-secondary)]">
                     发到班级群，学生凭码自助注册并加入本班
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     size="sm"
-                    variant="secondary"
-                    className="max-sm:min-h-[40px]"
+                    variant="ghost"
+                    className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                     onClick={() => void copyCode(activeClass.code)}
                   >
                     {copiedCode === activeClass.code ? (
@@ -512,18 +538,18 @@ export function ClassesPage() {
                   </Button>
                   <Button
                     size="sm"
-                    variant="primary"
+                    variant="secondary"
                     className="max-sm:min-h-[40px]"
                     onClick={() => void copyRegisterLink(activeClass.code)}
                   >
                     {copiedLinkCode === activeClass.code ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-[var(--verdict-correct-border)]" />
+                        <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
                         已复制注册链接
                       </>
                     ) : (
                       <>
-                        <Link2 className="h-3.5 w-3.5" />
+                        <Link2 className="h-3.5 w-3.5 text-[var(--brand)]" />
                         复制学生注册链接
                       </>
                     )}
@@ -532,24 +558,28 @@ export function ClassesPage() {
               </div>
             </section>
 
-            {/* 纯粹学生花名册 + 按学生穿透查个人错题档案 */}
+            {/* 学生花名册（学生姓名放大至 15px 作为行主角，切班平滑柔化无骨架闪烁） */}
             <section
               data-slot="class-roster-section"
               className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] px-5 py-3">
-                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  学生花名册（{studentsQuery.isSuccess ? students.length : '…'}）
+                <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  学生花名册（
+                  {studentsQuery.isSuccess && !studentsQuery.isPlaceholderData
+                    ? students.length
+                    : (knownCounts[activeClass.id] ?? '…')}
+                  ）
                 </h3>
                 {students.length > 0 && (
-                  <div className="relative w-full sm:w-52">
+                  <div className="relative w-full sm:w-56">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
                     <Input
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
                       placeholder="筛选学生…"
                       aria-label="筛选班级学生"
-                      className="sm:h-7 max-sm:min-h-[40px] pl-8 sm:text-xs max-sm:text-[16px]"
+                      className="sm:h-8 max-sm:min-h-[40px] pl-8 sm:text-[13px] max-sm:text-[16px]"
                     />
                   </div>
                 )}
@@ -562,7 +592,7 @@ export function ClassesPage() {
                   <Skeleton className="h-8 w-full" />
                 </div>
               ) : studentsQuery.isError ? (
-                <div className="flex items-center justify-between px-5 py-4 text-xs text-[var(--verdict-wrong)]">
+                <div className="flex items-center justify-between px-5 py-4 text-[13px] text-[var(--verdict-wrong)]">
                   <span className="flex items-center gap-1.5">
                     <AlertCircle className="h-4 w-4" />
                     加载名册失败：{(studentsQuery.error as Error).message}
@@ -572,39 +602,45 @@ export function ClassesPage() {
                   </Button>
                 </div>
               ) : students.length === 0 ? (
-                <p className="px-5 py-10 text-center text-xs text-[var(--ink-muted)]">
+                <p className="px-5 py-10 text-center text-[13.5px] text-[var(--ink-muted)]">
                   尚无学生记录。可将 6 位班级码或注册链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
                 </p>
               ) : filteredStudents.length === 0 ? (
-                <p className="px-5 py-8 text-center text-xs text-[var(--ink-muted)]">
+                <p className="px-5 py-8 text-center text-[13.5px] text-[var(--ink-muted)]">
                   没有找到匹配「{studentSearch}」的学生。
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                <div
+                  aria-busy={studentsQuery.isPlaceholderData || undefined}
+                  className={cn(
+                    'overflow-x-auto transition-opacity duration-150',
+                    studentsQuery.isPlaceholderData && 'pointer-events-none opacity-60',
+                  )}
+                >
+                  <table className="w-full text-left">
+                    <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] text-[var(--ink-secondary)]">
                       <tr>
-                        <th className="whitespace-nowrap px-2.5 py-2.5 font-medium sm:px-5">用户名</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 font-medium sm:px-5">学生</th>
                         <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-5">账号状态</th>
                         <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
-                        <th className="whitespace-nowrap px-2.5 py-2.5 text-right font-medium sm:px-5">操作</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium sm:px-5">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)]">
                       {filteredStudents.map((s) => (
-                        <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/50">
-                          <td className="whitespace-nowrap px-2.5 py-2.5 font-mono-data font-medium text-[var(--ink-primary)] sm:px-5">
+                        <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/55">
+                          <td className="whitespace-nowrap px-3 py-3 text-[15px] font-medium text-[var(--ink-primary)] sm:px-5">
                             {s.username}
                           </td>
-                          <td className="whitespace-nowrap px-2 py-2.5 sm:px-5">
+                          <td className="whitespace-nowrap px-2 py-3 sm:px-5">
                             <Badge tone={s.disabled ? 'wrong' : 'correct'}>
                               {s.disabled ? '已停用' : '正常'}
                             </Badge>
                           </td>
-                          <td className="hidden whitespace-nowrap px-3 py-2.5 font-mono-data text-[var(--ink-muted)] sm:table-cell sm:px-5">
+                          <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
                             {formatDateTime(s.createdAt)}
                           </td>
-                          <td className="whitespace-nowrap px-2.5 py-2.5 text-right sm:px-5">
+                          <td className="whitespace-nowrap px-3 py-3 text-right sm:px-5">
                             <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
                               <Button
                                 size="sm"
@@ -794,7 +830,7 @@ export function ClassesPage() {
                       <span className="font-mono-data">{idx + 1}.</span>
                       <span>{item.title}</span>
                       <span className="font-normal text-xs text-[var(--ink-muted)]">
-                        （{item.batchTitle} · 第 {item.questionNo} 题）
+                        （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                       </span>
                     </div>
                     <div className="text-sm leading-relaxed">
@@ -892,9 +928,11 @@ export function ClassesPage() {
                           <div className="min-w-0 flex-1 space-y-1">
                             <p className="text-xs leading-snug text-[var(--ink-primary)]">
                               <span className="font-mono-data font-bold">
-                                {idx + 1}. 第 {item.questionNo} 题
+                                {idx + 1}. {formatQuestionHeading(item.questionNo)}
                               </span>
-                              {item.title && item.title !== `第 ${item.questionNo} 题` ? (
+                              {item.title &&
+                              item.title !== formatQuestionHeading(item.questionNo) &&
+                              item.title !== `第 ${item.questionNo} 题` ? (
                                 <span className="font-semibold"> · {item.title}</span>
                               ) : null}
                             </p>
@@ -1033,7 +1071,7 @@ export function ClassesPage() {
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{item.title}</span>
                     <span className="font-normal text-xs text-[#52525B]">
-                      （{item.batchTitle} · 第 {item.questionNo} 题）
+                      （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                     </span>
                   </div>
                   <div className="text-sm leading-relaxed">

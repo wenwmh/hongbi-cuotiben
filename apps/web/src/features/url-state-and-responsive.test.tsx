@@ -827,31 +827,28 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(splitGroup?.className).toContain('max-lg:[&>#paper-editor]:!flex');
   });
 
-  it('ClassesPage：窄屏班级列表/详情切换可用，且班级按钮具备 aria-current 语义', async () => {
-    renderApp(['/classes']);
+  it('ClassesPage：移除孤立左侧栏，采用水平班级切换标签栏且具备 aria-current 语义与 URL 同步', async () => {
+    const view = renderApp(['/classes']);
     expect(await screen.findByRole('heading', { name: '八年级 1 班' })).toBeInTheDocument();
 
-    const rootEl = document.querySelector('[data-narrow-pane]');
-    expect(rootEl).toHaveAttribute('data-narrow-pane', 'list');
+    // 不再存在孤立的左侧 <aside>
+    expect(document.querySelector('aside')).toBeNull();
+    const switcher = document.querySelector('[data-slot="class-switcher-bar"]') as HTMLElement;
+    expect(switcher).not.toBeNull();
 
-    const class1Btn = screen.getByRole('button', { name: /八年级 1 班/ });
-    const class2Btn = screen.getByRole('button', { name: /八年级 2 班/ });
+    const class1Btn = within(switcher).getByRole('button', { name: /八年级 1 班/ });
+    const class2Btn = within(switcher).getByRole('button', { name: /八年级 2 班/ });
     expect(class1Btn).toHaveAttribute('aria-current', 'true');
     expect(class2Btn).not.toHaveAttribute('aria-current');
 
-    // 点击班级 2 进入窄屏详情态并切换 aria-current
+    // 点击班级 2 切换激活标签与 URL 参数
     fireEvent.click(class2Btn);
     await waitFor(() => {
       expect(class2Btn).toHaveAttribute('aria-current', 'true');
       expect(class1Btn).not.toHaveAttribute('aria-current');
+      expect(screen.getByRole('heading', { name: '八年级 2 班' })).toBeInTheDocument();
+      expect(view.router.state.location.search).toBe('?classId=c2');
     });
-    expect(rootEl).toHaveAttribute('data-narrow-pane', 'detail');
-    expect(document.querySelector('[data-slot="classes-list-pane"]')?.className).toContain('hidden lg:flex');
-
-    // 点击「返回班级列表」切回列表态
-    fireEvent.click(screen.getByRole('button', { name: '返回班级列表' }));
-    expect(rootEl).toHaveAttribute('data-narrow-pane', 'list');
-    expect(document.querySelector('[data-slot="classes-detail-pane"]')?.className).toContain('hidden lg:block');
   });
 
   it('SheetContent 关闭按钮命中区升级为 h-8 w-8（32px，与 DialogContent 一致）', () => {
