@@ -1,4 +1,4 @@
-import { normalizeQuestionNo } from './index.js';
+import { normalizeQuestionNo } from './questionNo.js';
 import type { OptionLayout, QuestionPart, StructuredOption } from './index.js';
 
 const SHA256_K = new Uint32Array([
@@ -93,64 +93,108 @@ export function sha256Hex(input: string): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, '0')).join('');
 }
 
-const STAGE_DIRECTION_PATTERNS: readonly RegExp[] = [
-  /[（(]\s*(?:图中|如图|下图|上图)\s*(?:给出了?|所示|展示了?|画出了?|包含)\s*(?:[A-Ha-h](?:\s*[,，、/与和\s]\s*[A-Ha-h]){1,7}|四幅|四个|各选项|选项)[^）)]*[）)]\s*[。.]?\s*$/u,
-  /[（(]\s*(?:选项见图|选项如图|各选项(?:均)?在图中(?:给出)?|四个选项(?:均)?(?:在图中|如图|为图))[^）)]*[）)]\s*[。.]?\s*$/u,
+const TRAILING_PAREN_RE = /[（(]([^（）()]{2,80})[）)]\s*[。.]?\s*$/u;
+const STAGE_DIRECTION_FORBIDDEN_CHARS_RE = /[0-9=$\\<>+\-×÷°%℃Ωπ≈≤≥≠]/u;
+const STAGE_DIRECTION_FORBIDDEN_WORDS_RE =
+  /(?:其中|已知|若|且|当|取|满足|边长|阻值|电阻|温度|长度|面积|体积|质量|速度|半径|直径|角度|共线|平行|垂直|相切|相等|均为|分别为|溶解度|曲线|正方形|三角形|逆时针|顺时针|保留|单位)/u;
+const PURE_STAGE_DIRECTION_PATTERNS: readonly RegExp[] = [
+  /^(?:图中|如图|下图|上图)\s*(?:给出了?|所示|展示了?|画出了?|包含|为|是)\s*(?:(?:[A-H](?:\s*[,，、/与和]\s*[A-H]){1,7}\s*)?(?:(?:四|三|两|各)?(?:幅|个|张|组))?\s*(?:选项)?(?:圆形|几何|函数|电路|统计|平面|立体)?\s*(?:图形|图像|图案|示意图|电路图|三视图|选项图|图片|图|选项)|(?:各)?选项(?:图形|图像|图)?)\s*[。.]?$/u,
+  /^(?:选项见图|选项如图(?:所示)?|(?:各|四个|四幅|三个|三幅)?选项(?:图形|图像)?(?:均)?(?:在图中(?:给出)?|如图(?:所示)?|见图|为图(?:形|像)?))\s*[。.]?$/u,
 ];
 
+function isPureStageDirectionClause(inner: string): boolean {
+  const trimmed = inner.trim();
+  if (!trimmed) return false;
+  if (STAGE_DIRECTION_FORBIDDEN_CHARS_RE.test(trimmed)) return false;
+  if (STAGE_DIRECTION_FORBIDDEN_WORDS_RE.test(trimmed)) return false;
+  return PURE_STAGE_DIRECTION_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
 /**
- * 剥离题干末尾模型擅自添加的看图旁白（如“（图中给出 A、B、C、D 四个图形）”），保留正常题目条件。
+ * 剥离题干末尾模型擅自添加的纯看图旁白（如“（图中给出 A、B、C、D 四个图形）”），
+ * 严格保留一切含数值、符号、几何或物理条件的正常括号内容。
  */
 export function stripStemStageDirection(stemLatex: string): string {
   let out = stemLatex.trim();
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const pattern of STAGE_DIRECTION_PATTERNS) {
-      const next = out.replace(pattern, '').trim();
-      if (next !== out) {
-        out = next;
-        changed = true;
-      }
-    }
+  while (true) {
+    const match = out.match(TRAILING_PAREN_RE);
+    if (!match || !isPureStageDirectionClause(match[1])) break;
+    const next = out.slice(0, match.index).trim();
+    if (!next || next === out) break;
+    out = next;
   }
   return out;
 }
 
-function parseRawOption(raw: string, index: number): StructuredOption {
+function isSequentialUppercaseBareGroup(rawList: readonly string[]): boolean {
+  if (rawList.length < 2) return false;
+  return rawList.every((raw, idx) => {
+    const expected = String.fromCharCode(65 + (idx % 26));
+    const trimmed = raw.trim();
+    return /^[A-Z]$/u.test(trimmed) && trimmed === expected;
+  });
+}
+
+function parseSingleRawOption(raw: string, index: number): StructuredOption {
   const trimmed = raw.trim();
   const fallbackKey = String.fromCharCode(65 + (index % 26));
 
-  // Bare option letter: "A", "B", "C", "D"
-  const bareMatch = trimmed.match(/^\s*([A-Za-z])\s*$/u);
-  if (bareMatch) {
-    return {
-      key: bareMatch[1].toUpperCase(),
-      contentLatex: '',
-      figureSvg: null,
-      figureImageKey: null,
-    };
+  // Parenthesized uppercase option prefix aligned with expected index: "(A) ...", "（B）..."
+  // Exclude parenthesized math expressions like "(A)+1", "(A)^2"
+  const parenMatch = trimmed.match(/^\s*[（(]\s*([A-Z])\s*[）)]\s*(.*)$/su);
+  if (parenMatch) {
+    const letter = parenMatch[1];
+    const rest = (parenMatch[2] ?? '').trim();
+    if (letter === fallbackKey && !/^[+\-=*/×÷^_]/u.test(rest)) {
+      return {
+        key: letter,
+        contentLatex: rest,
+        figureSvg: null,
+        figureImageKey: null,
+      };
+    }
   }
 
-  // Punctuated option prefix: "A. ...", "A、...", "(A) ...", "（A）...", "A) ...", "A：..."
-  const punctMatch = trimmed.match(
-    /^\s*(?:[（(]\s*([A-Za-z])\s*[）)]|([A-Za-z])\s*[.．、:：)）])\s*(.*)$/su,
-  );
+  // Punctuated uppercase option prefix aligned with expected index: "A. ...", "B、...", "C) ...", "D: ..."
+  const punctMatch = trimmed.match(/^\s*([A-Z])(\s*)([.．、:：)）])(\s*)(.*)$/su);
   if (punctMatch) {
-    const key = (punctMatch[1] ?? punctMatch[2] ?? fallbackKey).toUpperCase();
-    const contentLatex = (punctMatch[3] ?? '').trim();
-    return {
-      key,
-      contentLatex,
-      figureSvg: null,
-      figureImageKey: null,
-    };
+    const letter = punctMatch[1];
+    const sep = punctMatch[3];
+    const afterSepSpace = punctMatch[4];
+    const rest = (punctMatch[5] ?? '').trim();
+    if (letter === fallbackKey) {
+      let reject = false;
+      // Reject point pairs / letter lists like "A、B" or "A、B、C"
+      if (sep === '、' && /^[A-Z](?:\s*[,，、]\s*[A-Z])*$/u.test(rest)) {
+        reject = true;
+      }
+      // Reject ratios like "A:B=1:2" or "A:B" without space after colon
+      if (
+        (sep === ':' || sep === '：') &&
+        !afterSepSpace &&
+        (/^[A-Za-z0-9\\($].*[:：=]/u.test(rest) || /^[A-Z]$/u.test(rest))
+      ) {
+        reject = true;
+      }
+      // Reject expressions like "A)+1"
+      if ((sep === ')' || sep === '）') && /^[+\-=*/×÷^_]/u.test(rest)) {
+        reject = true;
+      }
+      if (!reject) {
+        return {
+          key: letter,
+          contentLatex: rest,
+          figureSvg: null,
+          figureImageKey: null,
+        };
+      }
+    }
   }
 
-  // Space-separated expected option letter, avoiding stripping math expressions like "A + B = 3"
-  const spaceMatch = trimmed.match(/^\s*([A-Za-z])\s+(.+)$/su);
+  // Space-separated uppercase option prefix aligned with expected index, excluding math expressions like "A + B = 3"
+  const spaceMatch = trimmed.match(/^\s*([A-Z])\s+(.+)$/su);
   if (spaceMatch) {
-    const letter = spaceMatch[1].toUpperCase();
+    const letter = spaceMatch[1];
     const rest = spaceMatch[2].trim();
     if (letter === fallbackKey && !/^[+\-=*/×÷<>≤≥≠^_]/u.test(rest)) {
       return {
@@ -168,6 +212,21 @@ function parseRawOption(raw: string, index: number): StructuredOption {
     figureSvg: null,
     figureImageKey: null,
   };
+}
+
+function parseRawOptionsList(
+  rawList: readonly string[],
+  opts: { allowBareShell: boolean },
+): StructuredOption[] {
+  if (opts.allowBareShell && isSequentialUppercaseBareGroup(rawList)) {
+    return rawList.map((raw) => ({
+      key: raw.trim(),
+      contentLatex: '',
+      figureSvg: null,
+      figureImageKey: null,
+    }));
+  }
+  return rawList.map((raw, idx) => parseSingleRawOption(raw, idx));
 }
 
 export interface NormalizeChoiceOptionsInput {
@@ -188,12 +247,26 @@ export interface NormalizedChoiceOptions {
 
 /**
  * 规整选择题选项：
+ * - 仅在选择题且含配图时剥离题干末尾的纯看图旁白；
  * - 图形选择题的纯空壳字母（如 ['A','B','C','D']）规整为 optionLayout='in_stem_figure' 且 optionsJson=[]；
  * - 普通文字/公式选项双向同步 structuredOptions 与 optionsJson；
- * - 同步剥离题干末尾的看图旁白。
+ * - 非选择题统一清空两类选项字段，防止字段分叉。
  */
 export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): NormalizedChoiceOptions {
-  const stemLatex = stripStemStageDirection(input.stemLatex) || input.stemLatex.trim();
+  const shouldStripStage = input.kind === 'choice' && Boolean(input.hasFigure);
+  const stemLatex = shouldStripStage
+    ? stripStemStageDirection(input.stemLatex) || input.stemLatex.trim()
+    : input.stemLatex.trim();
+
+  if (input.kind !== 'choice') {
+    return {
+      stemLatex,
+      optionsJson: [],
+      structuredOptions: [],
+      optionLayout: 'auto',
+    };
+  }
+
   const rawOptionsJson = (input.optionsJson ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
   const rawStructured = (input.structuredOptions ?? []).map((opt, idx) => ({
     key: opt.key.trim() || String.fromCharCode(65 + (idx % 26)),
@@ -202,30 +275,19 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
     figureImageKey: opt.figureImageKey ?? null,
   }));
 
-  if (input.kind !== 'choice') {
-    const structuredOptions = rawStructured;
-    const optionsJson =
-      rawOptionsJson.length > 0
-        ? rawOptionsJson
-        : structuredOptions.map((o) => (o.contentLatex ? `${o.key}. ${o.contentLatex}` : `${o.key}.`));
-    return {
-      stemLatex,
-      optionsJson,
-      structuredOptions,
-      optionLayout: input.optionLayout ?? 'auto',
-    };
-  }
-
-  const parsedFromJson = rawOptionsJson.map((raw, idx) => parseRawOption(raw, idx));
+  const allowBareShell = Boolean(input.hasFigure) || input.optionLayout === 'in_stem_figure';
+  const parsedFromJson = parseRawOptionsList(rawOptionsJson, { allowBareShell });
   const baseStructured: StructuredOption[] =
     rawStructured.length > 0 ? rawStructured : parsedFromJson;
 
-  const isShellOnly =
-    baseStructured.length > 0 &&
-    baseStructured.every((o) => !o.contentLatex.trim() && !o.figureSvg && !o.figureImageKey);
+  const hasRealContent = baseStructured.some(
+    (o) => o.contentLatex.trim().length > 0 || Boolean(o.figureSvg) || Boolean(o.figureImageKey),
+  );
+  const isShellOnly = baseStructured.length > 0 && !hasRealContent;
 
   const isInStemFigure =
-    input.optionLayout === 'in_stem_figure' || (isShellOnly && Boolean(input.hasFigure));
+    (input.optionLayout === 'in_stem_figure' && !hasRealContent) ||
+    (isShellOnly && Boolean(input.hasFigure));
 
   if (isInStemFigure) {
     const shellStructured = baseStructured.map((o) => ({
@@ -246,21 +308,89 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
     o.contentLatex ? `${o.key}. ${o.contentLatex}` : `${o.key}.`,
   );
 
+  const resolvedLayout: OptionLayout =
+    input.optionLayout === 'in_stem_figure' ? 'auto' : (input.optionLayout ?? 'auto');
+
   return {
     stemLatex,
     optionsJson: syncedOptionsJson,
     structuredOptions: baseStructured,
-    optionLayout: input.optionLayout ?? 'auto',
+    optionLayout: resolvedLayout,
   };
+}
+
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '⁰': '0',
+  '¹': '1',
+  '²': '2',
+  '³': '3',
+  '⁴': '4',
+  '⁵': '5',
+  '⁶': '6',
+  '⁷': '7',
+  '⁸': '8',
+  '⁹': '9',
+  '⁺': '+',
+  '⁻': '-',
+  '⁼': '=',
+  '⁽': '(',
+  '⁾': ')',
+  'ⁿ': 'n',
+  'ⁱ': 'i',
+};
+
+const SUBSCRIPT_MAP: Record<string, string> = {
+  '₀': '0',
+  '₁': '1',
+  '₂': '2',
+  '₃': '3',
+  '₄': '4',
+  '₅': '5',
+  '₆': '6',
+  '₇': '7',
+  '₈': '8',
+  '₉': '9',
+  '₊': '+',
+  '₋': '-',
+  '₌': '=',
+  '₍': '(',
+  '₎': ')',
+  'ₐ': 'a',
+  'ₑ': 'e',
+  'ₒ': 'o',
+  'ₓ': 'x',
+  'ₕ': 'h',
+  'ₖ': 'k',
+  'ₗ': 'l',
+  'ₘ': 'm',
+  'ₙ': 'n',
+  'ₚ': 'p',
+  'ₛ': 's',
+  'ₜ': 't',
+};
+
+function expandUnicodeScripts(raw: string): string {
+  return raw
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+/gu, (run) => {
+      let mapped = '';
+      for (const ch of run) mapped += SUPERSCRIPT_MAP[ch] ?? ch;
+      return `^{${mapped}}`;
+    })
+    .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+/gu, (run) => {
+      let mapped = '';
+      for (const ch of run) mapped += SUBSCRIPT_MAP[ch] ?? ch;
+      return `_{${mapped}}`;
+    });
 }
 
 /**
  * 面向精确指纹的规范化：
+ * - 先显式展开 Unicode 上下标（防止 NFKC 将 x²/x₂/x2/x⁻²/x-2 拍平碰撞）；
  * - NFKC 归一化、压缩空白、等价 LaTeX 命令统一；
  * - 严格保留所有数字、小数点、正负号、不等号与否定词，防止变式题误合并。
  */
 function normalizeTextForFingerprint(raw: string): string {
-  const cleaned = stripStemStageDirection(raw)
+  const cleaned = expandUnicodeScripts(stripStemStageDirection(raw))
     .normalize('NFKC')
     // 统一数学等价符号（保留语义区别：≤ vs <、≥ vs >、≠ vs =、+ vs -）
     .replace(/[−﹣－]/gu, '-')
@@ -291,12 +421,25 @@ function normalizeTextForFingerprint(raw: string): string {
   );
 }
 
+function fingerprintOptionList(options: readonly StructuredOption[]): string[] {
+  return options.map((opt) => {
+    const key = opt.key.trim().toUpperCase();
+    const content = normalizeTextForFingerprint(opt.contentLatex ?? '');
+    const svgSig = opt.figureSvg?.trim() ? `#svg:${sha256Hex(opt.figureSvg.trim())}` : '';
+    const imgSig = opt.figureImageKey ? `#img:${opt.figureImageKey}` : '';
+    return `${key}:${content}${svgSig}${imgSig}`;
+  });
+}
+
+export type FingerprintPartInput = Pick<QuestionPart, 'partNo' | 'stemLatex'> &
+  Partial<Pick<QuestionPart, 'kind' | 'structuredOptions' | 'figureSvg' | 'figureImageKey'>>;
+
 export interface ComputeQuestionFingerprintInput {
   kind: string;
   stemLatex: string;
   structuredOptions?: readonly StructuredOption[];
   optionsJson?: readonly string[];
-  parts?: readonly Pick<QuestionPart, 'partNo' | 'stemLatex'>[];
+  parts?: readonly FingerprintPartInput[];
 }
 
 /**
@@ -309,26 +452,31 @@ export function computeQuestionFingerprint(input: ComputeQuestionFingerprintInpu
   const structured =
     input.structuredOptions && input.structuredOptions.length > 0
       ? input.structuredOptions
-      : (input.optionsJson ?? [])
-          .map((raw) => raw.trim())
-          .filter(Boolean)
-          .map((raw, idx) => parseRawOption(raw, idx));
+      : parseRawOptionsList(
+          (input.optionsJson ?? []).map((raw) => raw.trim()).filter(Boolean),
+          { allowBareShell: false },
+        );
 
-  const normOptions = structured.map((opt) => {
-    const key = opt.key.trim().toUpperCase();
-    const content = normalizeTextForFingerprint(opt.contentLatex ?? '');
-    const figMarker = opt.figureImageKey || opt.figureSvg ? '#fig' : '';
-    return `${key}:${content}${figMarker}`;
-  });
+  const normOptions = fingerprintOptionList(structured);
 
   const normParts = (input.parts ?? []).map((p) => {
     const partNo = normalizeQuestionNo(p.partNo);
+    const partKind = (p.kind ?? 'written').trim().toLowerCase() || 'written';
     const stem = normalizeTextForFingerprint(p.stemLatex);
-    return `${partNo}:${stem}`;
+    const partOpts = fingerprintOptionList(p.structuredOptions ?? []);
+    const svgSig = p.figureSvg?.trim() ? `#svg:${sha256Hex(p.figureSvg.trim())}` : '';
+    const imgSig = p.figureImageKey ? `#img:${p.figureImageKey}` : '';
+    return {
+      no: partNo,
+      kind: partKind,
+      stem,
+      options: partOpts,
+      fig: `${svgSig}${imgSig}`,
+    };
   });
 
   const canonical = JSON.stringify({
-    v: 1,
+    v: 2,
     kind,
     stem: normStem,
     options: normOptions,

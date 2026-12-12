@@ -190,16 +190,31 @@ export class MemoryRepositories implements Repositories {
     const results = needsSourceFilter ? this.data.get('questionResults') : undefined;
     const submissions = needsSourceFilter ? this.data.get('submissions') : undefined;
     const batches = needsSourceFilter ? this.data.get('batches') : undefined;
+    let paperQuestionIdsForPaper: Set<string> | undefined;
+    if (k === 'questions' && f.paperId) {
+      paperQuestionIdsForPaper = new Set<string>();
+      for (const pi of this.data.get('paperItems')?.values() ?? []) {
+        if (field(pi, 'paperId') === f.paperId && typeof field(pi, 'questionId') === 'string') {
+          paperQuestionIdsForPaper.add(field(pi, 'questionId') as string);
+        }
+      }
+    }
     return (await this.list(k)).filter((r) => {
       if (r.ownerId !== f.ownerId) return false;
-      if (f.paperId && !('paperId' in r && r.paperId === f.paperId)) return false;
+      if (f.paperId) {
+        if (k === 'questions') {
+          if (!paperQuestionIdsForPaper?.has(r.id)) return false;
+        } else if (!('paperId' in r && r.paperId === f.paperId)) {
+          return false;
+        }
+      }
       if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
       if (f.favorite !== undefined && !('favorite' in r && r.favorite === f.favorite)) return false;
       if (f.mastered !== undefined && !('mastered' in r && r.mastered === f.mastered)) return false;
       if (k === 'questions') {
         if (f.poolStatus) {
           if (!('poolStatus' in r && r.poolStatus === f.poolStatus)) return false;
-        } else if ('poolStatus' in r && r.poolStatus === 'incomplete') {
+        } else if (!f.includeIncomplete && 'poolStatus' in r && r.poolStatus === 'incomplete') {
           return false;
         }
         if (f.subject && !('subject' in r && r.subject === f.subject)) return false;
@@ -237,7 +252,7 @@ export class MemoryRepositories implements Repositories {
         const denom = norm * Math.hypot(...row.embedding);
         const rawSim = denom > 0 ? row.embedding.reduce((sum, x, i) => sum + x * v[i], 0) / denom : 0;
         const similarity = Number.isFinite(rawSim) ? Math.min(1, Math.max(-1, rawSim)) : 0;
-        return [{ row, similarity }];
+        return [{ row: { ...row, embedding: null } as Entities[K], similarity }];
       })
       .sort((a, b) => b.similarity - a.similarity || a.row.id.localeCompare(b.row.id))
       .slice(0, limit);
@@ -260,7 +275,7 @@ export class MemoryRepositories implements Repositories {
         const text = (row.normalizedText + ('title' in row ? ' ' + row.title : '')).toLowerCase();
         const exactBonus = cleaned && text.includes(cleaned) ? 3 : 0;
         const termHits = terms.filter((t) => text.includes(t)).length;
-        return { row, rank: exactBonus + termHits };
+        return { row: { ...row, embedding: null } as Entities[K], rank: exactBonus + termHits };
       })
       .filter((x) => x.rank > 0)
       .sort((a, b) => b.rank - a.rank || a.row.id.localeCompare(b.row.id))
@@ -309,7 +324,7 @@ export class MemoryRepositories implements Repositories {
         }
         const matched = exactHit > 0 || termHits > 0 || trgmSim >= 0.3;
         const score = matched ? Math.min(1, Math.max(0, exactHit * 0.45 + termRatio * 0.5 + trgmSim * 0.35)) : 0;
-        return { row, score };
+        return { row: { ...row, embedding: null } as Entities[K], score };
       })
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))

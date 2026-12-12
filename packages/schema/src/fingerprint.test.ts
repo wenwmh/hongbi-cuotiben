@@ -62,6 +62,24 @@ describe('stripStemStageDirection', () => {
 
     const cond3 = '若 $x > 0$（结果保留两位小数）';
     expect(stripStemStageDirection(cond3)).toBe(cond3);
+
+    // Review 1B P0-3 adversarial regression cases: must NEVER strip real math/physics conditions
+    const review1bCases = [
+      '求电路总电阻（图中给出了 A、B 两个电阻的阻值分别为 $R_A=2\\Omega, R_B=4\\Omega$）。',
+      '计算阴影部分面积（如图给出 A、B、C 三点共线且 $AB=6, BC=4$）。',
+      '求面积（图中给出四个正方形边长均为 $2\\text{cm}$）。',
+      '比较溶解度（下图展示了 A、B 两种固体的溶解度曲线，其中 $t_1=20^\\circ\\text{C}$）。',
+      '选出正确选项（选项见图，且取 $g=10\\text{m/s}^2$）。',
+    ];
+    for (const c of review1bCases) {
+      expect(stripStemStageDirection(c)).toBe(c);
+    }
+
+    // Pure visual stage directions without math conditions are still stripped
+    expect(
+      stripStemStageDirection('下列图形中，是轴对称图形的是（ ）（图中给出 A、B、C、D 四幅圆形图案。）'),
+    ).toBe('下列图形中，是轴对称图形的是（ ）');
+    expect(stripStemStageDirection('请选择正确图像（各选项图形如图所示）')).toBe('请选择正确图像');
   });
 });
 
@@ -118,6 +136,103 @@ describe('normalizeChoiceOptions', () => {
       ],
     });
     expect(fromStructured.optionsJson).toEqual(['A. 1', 'B. 2']);
+  });
+
+  it('preserves unprefixed variables, bare letters without figures, ratios, point pairs, and parenthesized expressions (Review 1B P0-1)', () => {
+    // Unprefixed variables without figure
+    const vars = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '下列哪个未知数系数最大？',
+      optionsJson: ['x', 'y', 'z', 'w'],
+      hasFigure: false,
+    });
+    expect(vars.optionLayout).toBe('auto');
+    expect(vars.optionsJson).toEqual(['A. x', 'B. y', 'C. z', 'D. w']);
+
+    // Unprefixed point/segment letters WITH figure must NOT collapse to in_stem_figure
+    const points = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '如图，哪个点在圆上？',
+      optionsJson: ['P', 'Q', 'R', 'S'],
+      hasFigure: true,
+    });
+    expect(points.optionLayout).toBe('auto');
+    expect(points.optionsJson).toEqual(['A. P', 'B. Q', 'C. R', 'D. S']);
+
+    const lowerVarsWithFig = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '如图，哪条线段最短？',
+      optionsJson: ['a', 'b', 'c', 'd'],
+      hasFigure: true,
+    });
+    expect(lowerVarsWithFig.optionLayout).toBe('auto');
+    expect(lowerVarsWithFig.optionsJson).toEqual(['A. a', 'B. b', 'C. c', 'D. d']);
+
+    // Bare A/B/C/D without figure (e.g. physics unit symbols) must be preserved
+    const bareNoFig = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '电流单位安培的符号是',
+      optionsJson: ['A', 'B', 'C', 'D'],
+      hasFigure: false,
+    });
+    expect(bareNoFig.optionLayout).toBe('auto');
+    expect(bareNoFig.optionsJson).toEqual(['A. A', 'B. B', 'C. C', 'D. D']);
+
+    // Ratios
+    const ratios = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '下列比例正确的是',
+      optionsJson: ['x:y=1:2', 'x:y=2:1', 'a:b=3:4', 'm:n=1:1'],
+    });
+    expect(ratios.optionsJson).toEqual(['A. x:y=1:2', 'B. x:y=2:1', 'C. a:b=3:4', 'D. m:n=1:1']);
+
+    const upperRatios = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '下列线段比正确的是',
+      optionsJson: ['A:B=1:2', 'B:C=2:1', 'C:D=3:4', 'D:A=1:1'],
+    });
+    expect(upperRatios.optionsJson).toEqual([
+      'A. A:B=1:2',
+      'B. B:C=2:1',
+      'C. C:D=3:4',
+      'D. D:A=1:1',
+    ]);
+
+    // Point pairs
+    const pointPairs = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '哪两点共线？',
+      optionsJson: ['A、B', 'B、C', 'C、D', 'A、D'],
+    });
+    expect(pointPairs.optionsJson).toEqual(['A. A、B', 'B. B、C', 'C. C、D', 'D. A、D']);
+
+    // Parenthesized math expressions
+    const parens = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '化简结果为',
+      optionsJson: ['(x)+1', '(y)-1', '(a)+b', '(c)-d'],
+    });
+    expect(parens.optionsJson).toEqual(['A. (x)+1', 'B. (y)-1', 'C. (a)+b', 'D. (c)-d']);
+
+    const upperParens = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '矩阵表达式为',
+      optionsJson: ['(A)+1', '(B)-1', '(C)+2', '(D)-2'],
+    });
+    expect(upperParens.optionsJson).toEqual(['A. (A)+1', 'B. (B)-1', 'C. (C)+2', 'D. (D)-2']);
+
+    // Non-choice clears both option arrays cleanly and does not strip stage directions
+    const written = normalizeChoiceOptions({
+      kind: 'written',
+      stemLatex: '解答题（选项见图）',
+      optionsJson: ['A. 1'],
+      structuredOptions: [{ key: 'A', contentLatex: '1', figureSvg: null, figureImageKey: null }],
+      hasFigure: true,
+    });
+    expect(written.stemLatex).toBe('解答题（选项见图）');
+    expect(written.optionsJson).toEqual([]);
+    expect(written.structuredOptions).toEqual([]);
+    expect(written.optionLayout).toBe('auto');
   });
 });
 
@@ -199,6 +314,59 @@ describe('computeQuestionFingerprint', () => {
       ],
     });
     expect(partsA).not.toBe(partsB);
+
+    // Unicode superscript / subscript must NEVER collide after NFKC (Review 1B P0-5)
+    const fpSup = computeQuestionFingerprint({ kind: 'written', stemLatex: '求 x² + 1 的最小值' });
+    const fpSub = computeQuestionFingerprint({ kind: 'written', stemLatex: '求 x₂ + 1 的最小值' });
+    const fpPlain = computeQuestionFingerprint({ kind: 'written', stemLatex: '求 x2 + 1 的最小值' });
+    expect(new Set([fpSup, fpSub, fpPlain]).size).toBe(3);
+
+    expect(
+      computeQuestionFingerprint({ kind: 'written', stemLatex: '计算 2³ 的值' }),
+    ).not.toBe(computeQuestionFingerprint({ kind: 'written', stemLatex: '计算 23 的值' }));
+
+    expect(
+      computeQuestionFingerprint({ kind: 'written', stemLatex: '化简 x⁻²' }),
+    ).not.toBe(computeQuestionFingerprint({ kind: 'written', stemLatex: '化简 x-2' }));
+
+    // Composite part kind, structuredOptions, and figureSvg affect fingerprint
+    const compOptA = computeQuestionFingerprint({
+      kind: 'written',
+      stemLatex: '复合题母题',
+      parts: [
+        {
+          partNo: '(1)',
+          kind: 'choice',
+          stemLatex: '请选择',
+          structuredOptions: [{ key: 'A', contentLatex: '$x>0$', figureSvg: null, figureImageKey: null }],
+        },
+      ],
+    });
+    const compOptB = computeQuestionFingerprint({
+      kind: 'written',
+      stemLatex: '复合题母题',
+      parts: [
+        {
+          partNo: '(1)',
+          kind: 'choice',
+          stemLatex: '请选择',
+          structuredOptions: [{ key: 'A', contentLatex: '$x<0$', figureSvg: null, figureImageKey: null }],
+        },
+      ],
+    });
+    expect(compOptA).not.toBe(compOptB);
+
+    const optSvgA = computeQuestionFingerprint({
+      kind: 'choice',
+      stemLatex: '选图形',
+      structuredOptions: [{ key: 'A', contentLatex: '', figureSvg: '<svg><circle r="5"/></svg>', figureImageKey: null }],
+    });
+    const optSvgB = computeQuestionFingerprint({
+      kind: 'choice',
+      stemLatex: '选图形',
+      structuredOptions: [{ key: 'A', contentLatex: '', figureSvg: '<svg><rect width="5" height="5"/></svg>', figureImageKey: null }],
+    });
+    expect(optSvgA).not.toBe(optSvgB);
   });
 });
 
@@ -341,6 +509,20 @@ describe('PR1 domain schemas & backward compatibility', () => {
 
     expect(createPoolQuestionInput.parse({ stemLatex: '题干' }).poolStatus).toBe('verified');
     expect(updatePoolQuestionInput.safeParse({ editMode: 'errata' }).success).toBe(false);
+    expect(
+      updatePoolQuestionInput.safeParse({
+        editMode: 'errata',
+        rebindPaperItemId: 'pi-1',
+        stemLatex: '不允许 errata 带 rebindPaperItemId',
+      }).success,
+    ).toBe(false);
+    expect(
+      updatePoolQuestionInput.safeParse({
+        editMode: 'fork_variant',
+        rebindPaperItemId: 'pi-1',
+        stemLatex: '允许 fork_variant 带 rebindPaperItemId',
+      }).success,
+    ).toBe(true);
     expect(updatePoolQuestionInput.parse({ stemLatex: '新题干' }).editMode).toBe('errata');
     expect(
       assemblePaperInput.parse({

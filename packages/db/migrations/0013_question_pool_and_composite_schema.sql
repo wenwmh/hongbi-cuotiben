@@ -47,10 +47,14 @@ CREATE INDEX IF NOT EXISTS questions_owner_fingerprint_idx
 CREATE INDEX IF NOT EXISTS questions_owner_status_updated_idx
   ON questions (owner_id, pool_status, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS questions_figure_image_key_idx
+  ON questions (figure_image_key)
+  WHERE figure_image_key IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS paper_items (
   id text PRIMARY KEY,
   paper_id text NOT NULL REFERENCES papers ON DELETE CASCADE,
-  question_id text NOT NULL REFERENCES questions ON DELETE RESTRICT,
+  question_id text NOT NULL REFERENCES questions ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   owner_id text NOT NULL REFERENCES users ON DELETE CASCADE,
   order_index integer NOT NULL,
   no text NOT NULL,
@@ -112,6 +116,10 @@ END $$;
 CREATE INDEX IF NOT EXISTS paper_questions_question_idx
   ON paper_questions (question_id);
 
+CREATE INDEX IF NOT EXISTS paper_questions_figure_image_key_idx
+  ON paper_questions (figure_image_key)
+  WHERE figure_image_key IS NOT NULL;
+
 -- Extend question_results (2D answer regions, answer slice, composite part results, pool/item links)
 ALTER TABLE question_results
   ADD COLUMN IF NOT EXISTS question_id text REFERENCES questions ON DELETE SET NULL,
@@ -132,6 +140,21 @@ ALTER TABLE mistakes
 
 CREATE INDEX IF NOT EXISTS mistakes_question_idx
   ON mistakes (question_id);
+
+CREATE INDEX IF NOT EXISTS mistakes_figure_image_key_idx
+  ON mistakes (figure_image_key)
+  WHERE figure_image_key IS NOT NULL;
+
+-- Normalize legacy pre-0003 rows that have an embedding vector but empty embedding_space
+UPDATE paper_questions
+SET embedding_space = 'legacy'
+WHERE embedding IS NOT NULL
+  AND embedding_space = '';
+
+UPDATE mistakes
+SET embedding_space = 'legacy'
+WHERE embedding IS NOT NULL
+  AND embedding_space = '';
 
 -- Step 1: Lossless idempotent backfill of legacy paper_questions -> questions + paper_items
 INSERT INTO questions (
@@ -233,7 +256,7 @@ SET answer_regions = jsonb_build_array(
 WHERE anchor_y IS NOT NULL
   AND answer_regions = '[]'::jsonb;
 
--- Step 3: Backfill mistakes (paper-linked & orphan free-grading mistakes + history_result_ids)
+-- Step 3: Backfill mistakes (paper-linked & teacher/admin orphan free-grading mistakes + history_result_ids)
 UPDATE mistakes m
 SET question_id = pq.question_id
 FROM paper_questions pq
@@ -241,6 +264,9 @@ WHERE m.paper_question_id = pq.id
   AND m.question_id IS NULL
   AND pq.question_id IS NOT NULL;
 
+-- Only backfill teacher/admin orphan mistakes into the question pool (never student accounts),
+-- deduplicating same-teacher free-grading mistakes by (owner_id, trimmed stem, figure_image_key)
+-- and using a fixed 35-char deterministic ID ('qm_' || md5(...)) well under Zod's 128-char limit.
 INSERT INTO questions (
   id, owner_id, pool_status, subject, kind, default_max_score,
   stem_latex, options_json, structured_options, option_layout, parts,
@@ -249,55 +275,101 @@ INSERT INTO questions (
   knowledge_points, rubric, content_fingerprint, variant_of_id, usage_count,
   normalized_text, embedding, embedding_space, created_at, updated_at
 )
-SELECT
-  'q_mistake_' || m.id,
-  m.owner_id,
-  CASE WHEN length(btrim(m.stem_latex)) >= 6 THEN 'candidate' ELSE 'incomplete' END,
+SELECT DISTINCT ON (src.pool_qid)
+  src.pool_qid,
+  src.owner_id,
+  CASE WHEN length(btrim(src.stem_latex)) >= 6 THEN 'candidate' ELSE 'incomplete' END,
   '',
   'written',
   5,
-  CASE WHEN length(btrim(m.stem_latex)) >= 1 THEN m.stem_latex ELSE '待关联原题' END,
+  CASE WHEN length(btrim(src.stem_latex)) >= 1 THEN src.stem_latex ELSE '待关联原题' END,
   '[]'::jsonb,
   '[]'::jsonb,
   'auto',
   '[]'::jsonb,
   '',
-  m.analysis_latex,
+  src.analysis_latex,
   'none',
   'none',
   NULL,
-  m.figure_svg,
+  src.figure_svg,
   NULL,
   NULL,
-  m.figure_image_key,
-  m.figure_mode,
+  src.figure_image_key,
+  src.figure_mode,
   '[]'::jsonb,
   '[]'::jsonb,
   '',
   NULL,
   0,
-  m.normalized_text,
-  m.embedding,
-  m.embedding_space,
-  m.created_at,
-  m.updated_at
-FROM mistakes m
-WHERE m.paper_question_id IS NULL
-  AND m.question_id IS NULL
+  src.normalized_text,
+  src.embedding,
+  src.embedding_space,
+  src.created_at,
+  src.updated_at
+FROM (
+  SELECT
+    m.*,
+    CASE
+      WHEN length(btrim(m.stem_latex)) >= 1 THEN
+        'qm_' || md5(m.owner_id || E'\x1f' || btrim(m.stem_latex) || E'\x1f' || COALESCE(m.figure_image_key, ''))
+      ELSE
+        'qm_' || md5(m.id)
+    END AS pool_qid
+  FROM mistakes m
+  JOIN users u ON u.id = m.owner_id
+  WHERE u.role IN ('teacher', 'admin')
+    AND m.paper_question_id IS NULL
+    AND m.question_id IS NULL
+) src
+ORDER BY src.pool_qid, src.created_at ASC, src.id ASC
 ON CONFLICT (id) DO NOTHING;
 
-UPDATE mistakes
-SET question_id = 'q_mistake_' || id
-WHERE paper_question_id IS NULL
-  AND question_id IS NULL
-  AND EXISTS (SELECT 1 FROM questions q WHERE q.id = 'q_mistake_' || mistakes.id);
+UPDATE mistakes m
+SET question_id = CASE
+  WHEN length(btrim(m.stem_latex)) >= 1 THEN
+    'qm_' || md5(m.owner_id || E'\x1f' || btrim(m.stem_latex) || E'\x1f' || COALESCE(m.figure_image_key, ''))
+  ELSE
+    'qm_' || md5(m.id)
+END
+FROM users u
+WHERE u.id = m.owner_id
+  AND u.role IN ('teacher', 'admin')
+  AND m.paper_question_id IS NULL
+  AND m.question_id IS NULL
+  AND EXISTS (
+    SELECT 1 FROM questions q
+    WHERE q.id = CASE
+      WHEN length(btrim(m.stem_latex)) >= 1 THEN
+        'qm_' || md5(m.owner_id || E'\x1f' || btrim(m.stem_latex) || E'\x1f' || COALESCE(m.figure_image_key, ''))
+      ELSE
+        'qm_' || md5(m.id)
+    END
+  );
 
+-- Deterministically bind question_results.question_id ONLY from the batch owner's (teacher/admin) mistake row
 UPDATE question_results qr
 SET question_id = m.question_id
-FROM mistakes m
+FROM mistakes m, submissions s, batches b
 WHERE m.question_result_id = qr.id
+  AND s.id = qr.submission_id
+  AND b.id = s.batch_id
+  AND m.owner_id = b.owner_id
   AND qr.question_id IS NULL
   AND m.question_id IS NOT NULL;
+
+-- Safely link student mistakes (and any remaining graded mistakes) to the teacher's pool question via question_results
+UPDATE mistakes ms
+SET question_id = qr.question_id
+FROM question_results qr
+WHERE ms.question_result_id = qr.id
+  AND ms.question_id IS NULL
+  AND qr.question_id IS NOT NULL;
+
+UPDATE questions
+SET embedding_space = 'legacy'
+WHERE embedding IS NOT NULL
+  AND embedding_space = '';
 
 UPDATE mistakes
 SET history_result_ids = jsonb_build_array(question_result_id)

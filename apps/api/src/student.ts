@@ -159,7 +159,7 @@ export function studentRoutes(ctx: Context) {
       const cls = asgn ? classById.get(asgn.classId) : undefined;
       // 仅当明确 batch.showAnswers === true 或确认为无批改来源的学生自建错题时展示参考解析；
       // 关联 questionResultId / paperQuestionId 缺失对应批次时绝不误翻 showAnswers = true
-      const isOrphanedGradedMistake = Boolean(!batch && (m.questionResultId || m.paperQuestionId));
+      const isOrphanedGradedMistake = Boolean(!batch && (m.questionResultId || m.paperQuestionId || m.questionId));
       const showAnswers = batch ? Boolean(batch.showAnswers) : !isOrphanedGradedMistake;
       let resolvedAnalysis = '';
       if (showAnswers) {
@@ -866,7 +866,7 @@ export function studentRoutes(ctx: Context) {
       const [preEnriched] = await enrichStudentMistakes(a.id, [m]);
       const hideReferenceAnswer = preEnriched?.source
         ? !preEnriched.source.showAnswers
-        : Boolean(m.questionResultId || m.paperQuestionId);
+        : Boolean(m.questionResultId || m.paperQuestionId || m.questionId);
       const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(req, reply, 90_000);
       try {
         const res = await reviewMistakeCorrection(ctx, {

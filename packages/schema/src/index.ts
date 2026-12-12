@@ -1,5 +1,6 @@
 import { z } from 'zod';
-export { z };
+import { normalizeQuestionNo } from './questionNo.js';
+export { z, normalizeQuestionNo };
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export function allocateUniqueIds(
   rawIds: readonly (string | undefined)[],
@@ -107,25 +108,6 @@ const latex = safeLatex;
 const empty = latex.default('');
 const optionalId = id.nullable().default(null);
 export const questionNo = safeTrimmed(1, 64);
-export const normalizeQuestionNo = (no: string) => {
-  let out = '';
-  for (const ch of no) {
-    const cp = ch.codePointAt(0)!;
-    if (cp >= 0x2460 && cp <= 0x2473) {
-      out += `(${cp - 0x2460 + 1})`;
-    } else if (cp >= 0x2474 && cp <= 0x2487) {
-      out += `(${cp - 0x2474 + 1})`;
-    } else if (cp >= 0x2488 && cp <= 0x249b) {
-      out += `.${cp - 0x2488 + 1}`;
-    } else {
-      out += ch;
-    }
-  }
-  return out
-    .normalize('NFKC')
-    .replace(/\s+/gu, '')
-    .replace(/\(\((\d+)\)\)/gu, '($1)');
-};
 export const role = z.enum(['admin', 'teacher', 'student']);
 export const brandConfig = z.object({
   name: safeTrimmed(1, 64),
@@ -718,6 +700,10 @@ export const updatePoolQuestionInput = z
   .refine(
     (v) => Object.keys(v).some((k) => k !== 'editMode' && k !== 'rebindPaperItemId'),
     '请提供至少一项需要修改的字段',
+  )
+  .refine(
+    (v) => !(v.editMode === 'errata' && v.rebindPaperItemId !== undefined),
+    '原地勘误模式不支持指定重绑试卷槽位，请切换为 fork_variant 模式',
   );
 export const assemblePaperItemInput = z.strictObject({
   questionId: id,

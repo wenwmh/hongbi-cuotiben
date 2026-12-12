@@ -72,7 +72,9 @@ export class PgRepositories implements Repositories {
       await c.query('COMMIT');
       return v;
     } catch (e) {
-      await c.query('ROLLBACK');
+      await c.query('ROLLBACK').catch(() => {});
+      if (['23503', '23505'].includes((e as pg.DatabaseError).code ?? ''))
+        throw new Conflict('关联记录不存在或记录重复');
       throw e;
     } finally {
       c.release();
@@ -160,6 +162,11 @@ export class PgRepositories implements Repositories {
     return !!(await this.insert('users', value, true));
   }
   async remove(k: Entity, id: string) {
+    if (k === 'questions') {
+      if ((await this.countRows('paperItems', { questionId: id })) > 0) {
+        throw new Conflict('该题目已被试卷引用，无法直接删除');
+      }
+    }
     await this.query(`DELETE FROM ${table(k)} WHERE id=$1`, [id]);
   }
   async batchSummaries(ownerId?: string): Promise<Summary[]> {
@@ -231,13 +238,21 @@ export class PgRepositories implements Repositories {
   private buildSearchConditions<K extends SearchTable>(k: K, f: SearchFilter, args: unknown[]) {
     const param = (v: unknown) => '$' + args.push(v);
     const conditions = ['owner_id=$1'];
-    if (f.paperId) conditions.push('paper_id=' + param(f.paperId));
+    if (f.paperId) {
+      if (k === 'questions') {
+        conditions.push(
+          `EXISTS (SELECT 1 FROM paper_items pi WHERE pi.question_id = questions.id AND pi.paper_id = ${param(f.paperId)})`,
+        );
+      } else {
+        conditions.push('paper_id=' + param(f.paperId));
+      }
+    }
     if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
     if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
     if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
     if (k === 'questions') {
       if (f.poolStatus) conditions.push('pool_status=' + param(f.poolStatus));
-      else conditions.push("pool_status <> 'incomplete'");
+      else if (!f.includeIncomplete) conditions.push("pool_status <> 'incomplete'");
       if (f.subject) conditions.push('subject=' + param(f.subject));
       if (f.kind) conditions.push('kind=' + param(f.kind));
     }
@@ -360,6 +375,104 @@ export class PgRepositories implements Repositories {
       return { row: parse(k, rest), similarity };
     });
   }
+  async listVectorIndexCandidates<K extends SearchTable>(
+    k: K,
+  ): Promise<Array<{ id: string; ownerId: string; hasEmbedding: boolean; embeddingSpace: string; contentFingerprint?: string }>> {
+    const extraCols = k === 'questions' ? ', content_fingerprint' : '';
+    const { rows } = await this.query(
+      `SELECT id, owner_id, (embedding IS NOT NULL) AS has_embedding, embedding_space${extraCols} FROM ${table(k)} ORDER BY id`,
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      ownerId: String(r.owner_id),
+      hasEmbedding: Boolean(r.has_embedding),
+      embeddingSpace: String(r.embedding_space ?? ''),
+      ...(k === 'questions' ? { contentFingerprint: String(r.content_fingerprint ?? '') } : {}),
+    }));
+  }
+  async listQuestionsPage(opts: {
+    ownerId: string;
+    poolStatus?: 'verified' | 'candidate' | 'incomplete';
+    includeIncomplete?: boolean;
+    kind?: Entities['questions']['kind'];
+    subject?: string;
+    limit: number;
+    offset: number;
+  }): Promise<{ items: Entities['questions'][]; total: number }> {
+    const params: unknown[] = [opts.ownerId];
+    const clauses = ['owner_id = $1'];
+    if (opts.poolStatus) {
+      params.push(opts.poolStatus);
+      clauses.push(`pool_status = $${params.length}`);
+    } else if (!opts.includeIncomplete) {
+      clauses.push("pool_status <> 'incomplete'");
+    }
+    if (opts.kind) {
+      params.push(opts.kind);
+      clauses.push(`kind = $${params.length}`);
+    }
+    if (opts.subject) {
+      params.push(opts.subject);
+      clauses.push(`subject = $${params.length}`);
+    }
+    const where = clauses.join(' AND ');
+    const countRes = await this.query(`SELECT count(*)::int AS cnt FROM questions WHERE ${where}`, params);
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+    if (total === 0 || opts.offset >= total) {
+      return { items: [], total };
+    }
+    const pageParams = [...params, opts.limit, opts.offset];
+    const { rows } = await this.query(
+      `SELECT ${liteSelectCols('questions')} FROM questions WHERE ${where} ORDER BY updated_at DESC, id ASC LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+      pageParams,
+    );
+    return {
+      items: rows.map((row) => parse('questions', row)),
+      total,
+    };
+  }
+  async isFigureKeyReferencedInJsonb(key: string): Promise<boolean> {
+    const qRes = await this.query(
+      `SELECT 1 FROM questions
+       WHERE (
+         (structured_options <> '[]'::jsonb AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(structured_options) elem
+           WHERE elem->>'figureImageKey' = $1
+         ))
+         OR (parts <> '[]'::jsonb AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(parts) part
+           WHERE part->>'figureImageKey' = $1
+              OR (part ? 'structuredOptions' AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
+                WHERE opt->>'figureImageKey' = $1
+              ))
+         ))
+       )
+       LIMIT 1`,
+      [key],
+    );
+    if (qRes.rows.length > 0) return true;
+    const pqRes = await this.query(
+      `SELECT 1 FROM paper_questions
+       WHERE (
+         (structured_options <> '[]'::jsonb AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(structured_options) elem
+           WHERE elem->>'figureImageKey' = $1
+         ))
+         OR (parts <> '[]'::jsonb AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(parts) part
+           WHERE part->>'figureImageKey' = $1
+              OR (part ? 'structuredOptions' AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
+                WHERE opt->>'figureImageKey' = $1
+              ))
+         ))
+       )
+       LIMIT 1`,
+      [key],
+    );
+    return pqRes.rows.length > 0;
+  }
   close() {
     return this.pool.end();
   }
@@ -409,6 +522,77 @@ export async function countRows<K extends Entity>(
     return db.countRows(k, filter);
   }
   return (await db.list(k, filter)).length;
+}
+export interface VectorIndexCandidate {
+  id: string;
+  ownerId: string;
+  hasEmbedding: boolean;
+  embeddingSpace: string;
+  contentFingerprint?: string;
+}
+export async function listVectorIndexCandidates<K extends SearchTable>(
+  db: Repositories,
+  k: K,
+): Promise<VectorIndexCandidate[]> {
+  if (db instanceof PgRepositories) {
+    return db.listVectorIndexCandidates(k);
+  }
+  const rows = await db.list(k);
+  return rows
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((r) => ({
+      id: r.id,
+      ownerId: r.ownerId,
+      hasEmbedding: Boolean(r.embedding),
+      embeddingSpace: r.embeddingSpace,
+      ...(k === 'questions' && 'contentFingerprint' in r ? { contentFingerprint: r.contentFingerprint } : {}),
+    }));
+}
+export async function listQuestionsPage(
+  db: Repositories,
+  opts: {
+    ownerId: string;
+    poolStatus?: 'verified' | 'candidate' | 'incomplete';
+    includeIncomplete?: boolean;
+    kind?: Entities['questions']['kind'];
+    subject?: string;
+    limit: number;
+    offset: number;
+  },
+): Promise<{ items: Entities['questions'][]; total: number }> {
+  if (db instanceof PgRepositories) {
+    return db.listQuestionsPage(opts);
+  }
+  const filter: Filter<'questions'> = {
+    ownerId: opts.ownerId,
+    ...(opts.poolStatus ? { poolStatus: opts.poolStatus } : {}),
+    ...(opts.kind ? { kind: opts.kind } : {}),
+    ...(opts.subject ? { subject: opts.subject } : {}),
+  };
+  const rows = (await listLite(db, 'questions', filter))
+    .filter((row) => (opts.poolStatus || opts.includeIncomplete ? true : row.poolStatus !== 'incomplete'))
+    .sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
+  return {
+    items: rows.slice(opts.offset, opts.offset + opts.limit),
+    total: rows.length,
+  };
+}
+export async function isFigureKeyReferencedInJsonb(
+  db: Repositories,
+  key: string,
+): Promise<boolean> {
+  if (db instanceof PgRepositories) {
+    return db.isFigureKeyReferencedInJsonb(key);
+  }
+  const hasKeyInRow = (row: Partial<Pick<Entities['questions'], 'structuredOptions' | 'parts'>>) =>
+    (row.structuredOptions ?? []).some((o) => o.figureImageKey === key) ||
+    (row.parts ?? []).some(
+      (p) => p.figureImageKey === key || p.structuredOptions.some((o) => o.figureImageKey === key),
+    );
+  const questions = await listLite(db, 'questions');
+  if (questions.some(hasKeyInRow)) return true;
+  const paperQuestions = await listLite(db, 'paperQuestions');
+  return paperQuestions.some(hasKeyInRow);
 }
 export const pgFromEnv = (env = process.env) =>
   new PgRepositories(

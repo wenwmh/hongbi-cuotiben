@@ -12,6 +12,7 @@ export interface SearchFilter {
   mastered?: boolean;
   embeddingSpace?: string;
   poolStatus?: 'verified' | 'candidate' | 'incomplete';
+  includeIncomplete?: boolean;
   subject?: string;
   kind?: 'choice' | 'boolean' | 'fill' | 'written';
 }
