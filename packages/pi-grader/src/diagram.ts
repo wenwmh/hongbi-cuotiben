@@ -1,7 +1,6 @@
 import { sanitizeSvg } from '@hongbi/grading-core';
 import { z } from '@hongbi/schema';
 import type { FigureBbox } from '@hongbi/schema';
-import { deadline } from './client.js';
 import type { AskModel, ModelRequest, PageImage } from './client.js';
 import { finalizeAgentSystemPrompt } from './prompts.js';
 
@@ -30,7 +29,11 @@ export type RenderDiagramFn = (
   signal?: AbortSignal,
 ) => Promise<{ svg: string; tikz: string; width?: number; height?: number }>;
 
-export type CropReferenceImageFn = (page: number, bbox: FigureBbox) => Promise<PageImage | null>;
+export type CropReferenceImageFn = (
+  page: number,
+  bbox: FigureBbox,
+  signal?: AbortSignal,
+) => Promise<PageImage | null>;
 
 export interface DiagramQuestionPartRef {
   partNo: string;
@@ -45,6 +48,8 @@ export interface SynthesizeQuestionDiagramInput {
   figureKind: FigureKind;
   existingSpec?: Record<string, unknown> | null;
   referenceImage?: PageImage | null;
+  /** 惰性裁图回调：仅在需要进入 Stage 2 LLM 合成/自愈时按需裁剪，避免 Stage 1 直接命中时白白裁图 */
+  loadReferenceImage?: (signal?: AbortSignal) => Promise<PageImage | null>;
   signal?: AbortSignal;
   onMeta?: ModelRequest['onMeta'];
 }
@@ -65,9 +70,29 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function isAbortError(err: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  return err instanceof Error && err.name === 'AbortError';
+const DIAGRAM_RENDER_TIMEOUT_MS = 12_000;
+const DIAGRAM_ASK_TIMEOUT_MS = 60_000;
+const DIAGRAM_CROP_TIMEOUT_MS = 15_000;
+
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
+function isRetryableSpecError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'status' in err) {
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number') {
+      return status === 400 || status === 422;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/HTTP\s+(?:408|413|429|5\d\d)\b|TimeoutError|ECONN|ENOTFOUND|fetch failed|network/i.test(msg)) {
+    return false;
+  }
+  return /HTTP\s+4(?:00|22)\b|(?:Spec|Geometry|Plot|Chart|NumberLine|Expression|Text|Diagram)Error|sanitizeSvg/i.test(
+    msg,
+  );
 }
 
 const diagramModelResponseSchema = z.object({
@@ -93,8 +118,8 @@ export function composeDiagramSpecPrompt(input: {
     '     * `line_intersection`: `{"id":"P","op":"line_intersection","a1":"A","a2":"D","b1":"B","b2":"E"}`',
     '     * `angle_bisector_point`: `{"id":"D","op":"angle_bisector_point","vertex":"A","p1":"B","p2":"C","line_a":"B","line_b":"C"}`',
     '     * `rotate` / `reflect` / `circle_point` / `circle_line_intersection` / `parallel_point` / `circle_circle_intersection`',
-    '   - 图元：`segments` (`{"a":"A","b":"B","style":"solid"|"dashed"}`), `polygons` (`{"points":["A","B","C"],"fill":"none"|"shaded","stroke":"solid"|"none"}`), `circles` (`{"center":"O","radius":3}` 或 `"through":"A"`), `arcs`, `right_angles` (`{"at":"H","p1":"D","p2":"B"}`), `angle_marks` (`{"at":"A","p1":"B","p2":"D","arcs":1,"label":"60°"}`), `annotations`。',
-    '   - 严格保证所有点先定义后引用、不重合退化、交线不平行，并且忠实保留原题字母命名与左右上下拓扑方向。',
+    '   - 图元：`segments` (`{"a":"A","b":"B","style":"solid"|"dashed"}`), `polygons` (`{"points":["A","B","C"],"fill":"none"|"shaded","stroke":"solid"|"none"}`), `circles` (`{"center":"O","radius":3}` 或 `"through":"A"`), `arcs` (`{"center":"O","from_point":"A","to_point":"B","prefer_minor":true}` 或 `{"center":"O","radius":3,"start_deg":0,"end_deg":90}`；默认按数学逆时针 `start_deg -> end_deg` 绘制，画两点间劣弧务必传 `"prefer_minor":true`), `right_angles` (`{"at":"H","p1":"D","p2":"B"}`), `angle_marks` (`{"at":"A","p1":"B","p2":"D","arcs":1,"label":"60°"}`), `annotations`。',
+    '   - 严格保证所有点先定义后引用、点 ID 仅用字母/数字/下划线/撇号、不重合退化、交线不平行；JSON 文本标签中严禁裸写单反斜杠 LaTeX 命令（如 `\\frac`/`\\beta` 须双写或直接使用纯 Unicode 符号 `α`、`β`、`60°`、`x²`），并忠实保留原题字母命名与左右上下拓扑方向。',
     '2. `spec.kind === "function_plot"`（函数图像 / 坐标系综合）：',
     '   - `x_range: [xmin, xmax]`, `y_range: [ymin, ymax]`, `show_grid: true`, `x_label: "x"`, `y_label: "y"`, `show_origin: true`',
     '   - `curves`: `[{"expr":"x**2 - 2*x - 3","domain":[-2,4.5],"style":"solid","label":""}]`（仅使用标准数学表达式：x, +, -, *, /, **, sin, cos, tan, sqrt, abs, exp, log, ln, pi, e）',
@@ -163,29 +188,33 @@ export async function synthesizeQuestionDiagram(
     spec: Record<string, unknown>,
   ): Promise<
     | { ok: true; svg: string; tikz: string }
-    | { ok: false; error: string }
+    | { ok: false; error: string; retryable: boolean }
   > => {
     attempts += 1;
-    const sig = deadline(input.signal);
-    sig.throwIfAborted();
+    input.signal?.throwIfAborted();
+    const sig = withTimeout(input.signal, DIAGRAM_RENDER_TIMEOUT_MS);
     try {
       const rendered = await input.renderDiagram(spec, sig);
       const cleanSvg = sanitizeSvg(rendered.svg);
       if (!cleanSvg) {
-        return { ok: false, error: 'Rendered SVG failed sanitizeSvg security validation' };
+        return {
+          ok: false,
+          error: 'Rendered SVG failed sanitizeSvg security validation',
+          retryable: true,
+        };
       }
       return { ok: true, svg: cleanSvg, tikz: rendered.tikz ?? '' };
     } catch (err) {
-      if (isAbortError(err, input.signal)) throw err;
+      if (input.signal?.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, error: msg };
+      return { ok: false, error: msg, retryable: isRetryableSpecError(err) };
     }
   };
 
   let previousSpec: Record<string, unknown> | null = null;
   let lastError: string | null = null;
 
-  // Stage 1: If extraction already yielded a diagramSpec, compile it directly first.
+  // Stage 1: If extraction already yielded a diagramSpec, compile it directly first (without cropping reference image).
   if (hasExistingSpec && input.existingSpec) {
     const compiled = await tryCompile(input.existingSpec);
     if (compiled.ok) {
@@ -197,19 +226,35 @@ export async function synthesizeQuestionDiagram(
         attempts,
       };
     }
+    // 5xx / 网络 / 超时等基础设施故障立即放弃自愈并回退原图，绝不白烧 Stage 2 Token
+    if (!compiled.retryable) {
+      return null;
+    }
     previousSpec = input.existingSpec;
     lastError = compiled.error;
   }
 
-  // Stage 2: Ask model to synthesize (or repair once on 422 error).
-  // - If started from existingSpec that failed: 1 self-heal retry.
+  // Stage 2: Lazily load reference crop only when Stage 2 LLM synthesis/self-heal is actually needed.
+  let refImage: PageImage | null = input.referenceImage ?? null;
+  if (!refImage && input.loadReferenceImage) {
+    input.signal?.throwIfAborted();
+    try {
+      refImage = await input.loadReferenceImage(withTimeout(input.signal, DIAGRAM_CROP_TIMEOUT_MS));
+    } catch (err) {
+      if (input.signal?.aborted) throw err;
+      refImage = null;
+    }
+  }
+
+  // Stage 2: Ask model to synthesize (or repair once on 400/422/sanitizeSvg error).
+  // - If started from existingSpec that failed 422: 1 self-heal retry.
   // - If started without existingSpec: 1 initial synthesis + up to 1 self-heal retry on 422.
   const maxModelCalls = previousSpec ? 1 : 2;
   const shape = z.toJSONSchema(diagramModelResponseSchema, { io: 'input' });
 
   for (let callIdx = 0; callIdx < maxModelCalls; callIdx++) {
-    const sig = deadline(input.signal);
-    sig.throwIfAborted();
+    input.signal?.throwIfAborted();
+    const sig = withTimeout(input.signal, DIAGRAM_ASK_TIMEOUT_MS);
     let spec: Record<string, unknown>;
     try {
       const raw = await input.ask({
@@ -223,7 +268,7 @@ export async function synthesizeQuestionDiagram(
           previousSpec,
           errorDetail: lastError,
         }),
-        pages: input.referenceImage ? [input.referenceImage] : [],
+        pages: refImage ? [refImage] : [],
         references: [],
         pageLabelPrefix: '原题局部配图参考',
         imageDetail: 'high',
@@ -236,7 +281,7 @@ export async function synthesizeQuestionDiagram(
       });
       spec = diagramModelResponseSchema.parse(raw).spec;
     } catch (err) {
-      if (isAbortError(err, input.signal)) throw err;
+      if (input.signal?.aborted) throw err;
       return null;
     }
 
@@ -249,6 +294,9 @@ export async function synthesizeQuestionDiagram(
         figureMode: 'svg',
         attempts,
       };
+    }
+    if (!compiled.retryable) {
+      return null;
     }
     previousSpec = spec;
     lastError = compiled.error;

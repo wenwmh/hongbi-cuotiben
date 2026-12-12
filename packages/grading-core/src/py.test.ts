@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { z } from '@hongbi/schema';
 import { expect, it } from 'vitest';
-import { PY_RETRY_503_DELAYS_MS, PyToolsClient } from './py.js';
+import { PY_RETRY_503_DELAYS_MS, PyToolsClient, pyToolsTimeoutMs } from './py.js';
 
 async function withMockServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -295,4 +295,11 @@ it('cleanIllustrationCrop sends base64 image, maps camelCase fields, and guards 
       });
     },
   );
+});
+
+it('uses tight per-route timeouts for /math, /diagram/render, and /image/clean-illustration-crop', () => {
+  expect(pyToolsTimeoutMs('/math/verify')).toBe(6000);
+  expect(pyToolsTimeoutMs('/diagram/render')).toBe(8000);
+  expect(pyToolsTimeoutMs('/image/clean-illustration-crop')).toBe(20000);
+  expect(pyToolsTimeoutMs('/pdf/render')).toBe(90000);
 });

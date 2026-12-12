@@ -110,6 +110,13 @@ function isRenderBudgetOverflowError(err: unknown): boolean {
   );
 }
 
+export function pyToolsTimeoutMs(path: string): number {
+  if (path.startsWith('/math')) return 6000;
+  if (path.startsWith('/diagram')) return 8000;
+  if (path === '/image/clean-illustration-crop') return 20000;
+  return 90000;
+}
+
 export class PyToolsClient {
   constructor(
     readonly url: string,
@@ -119,7 +126,7 @@ export class PyToolsClient {
     const payload = JSON.stringify(body);
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      const timeout = AbortSignal.timeout(path.startsWith('/math') ? 6000 : 90000);
+      const timeout = AbortSignal.timeout(pyToolsTimeoutMs(path));
       const res = await fetch(new URL(path, this.url), {
         method: 'POST',
         redirect: 'error',

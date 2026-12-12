@@ -287,6 +287,8 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
 
   // Q21: geometry compiles via renderDiagram and wins figureMode='svg' over dirty crop
   expect(renderDiagram).toHaveBeenCalledTimes(1);
+  // Stage 1 existingSpec compiled cleanly on first try -> lazy cropReferenceImage MUST NOT be called!
+  expect(cropReferenceImage).not.toHaveBeenCalled();
   expect(extracted[1]).toMatchObject({
     no: '21',
     maxScore: 6,
@@ -296,4 +298,81 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
   });
   expect(extracted[1].figureSvg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
   expect(extracted[1].parts).toHaveLength(2);
+});
+
+it('stops immediately without wasting LLM tokens on 503/500/network renderDiagram errors', async () => {
+  const ask = vi.fn<AskModel>();
+  const loadReferenceImage = vi.fn(async () => ({ page: 1, data: 'Y3JvcA==' }));
+  const render503 = vi.fn<RenderDiagramFn>(async () => {
+    throw Object.assign(new Error('py-tools /diagram/render HTTP 503: queue full'), { status: 503 });
+  });
+
+  const res = await synthesizeQuestionDiagram({
+    ask,
+    renderDiagram: render503,
+    stemLatex: '几何题',
+    figureKind: 'geometry',
+    existingSpec: { kind: 'geometry', points: [{ id: 'A', op: 'coords', x: 0, y: 0 }] },
+    loadReferenceImage,
+  });
+
+  expect(res).toBeNull();
+  expect(render503).toHaveBeenCalledTimes(1);
+  expect(ask).not.toHaveBeenCalled();
+  expect(loadReferenceImage).not.toHaveBeenCalled();
+});
+
+it('extractPaper Stage 2 runs with bounded concurrency (<=3), reports progress per diagram, isolates failures, and resets figureMode on fallback', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const progressNotes: string[] = [];
+
+  const renderDiagram = vi.fn<RenderDiagramFn>(async (spec) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 20));
+    inFlight -= 1;
+    if ((spec as { fail?: boolean }).fail) {
+      throw Object.assign(new Error('py-tools /diagram/render HTTP 503'), { status: 503 });
+    }
+    return { svg: CLEAN_SVG, tikz: CLEAN_TIKZ, width: 360, height: 280 };
+  });
+
+  const makeGeoQ = (no: string, fail = false) => ({
+    no,
+    kind: 'written' as const,
+    maxScore: 6,
+    stemLatex: `第 ${no} 题几何证明`,
+    figureKind: 'geometry' as const,
+    figureSvg: fail ? CLEAN_SVG : null, // Stage 1 hand-wrote an SVG on failing Q
+    diagramSpec: { kind: 'geometry', points: [{ id: 'A', x: 0, y: 0 }], ...(fail ? { fail: true } : {}) },
+    figure_bbox: [100, 100, 500, 500] as [number, number, number, number],
+    figure_page: 1,
+  });
+
+  const extracted = await extractPaper({
+    pages: [{ page: 1, data: 'cGFnZTE=' }],
+    renderDiagram,
+    progress: async (msg) => {
+      progressNotes.push(msg);
+    },
+    ask: async () => ({
+      questions: [
+        makeGeoQ('1'),
+        makeGeoQ('2'),
+        makeGeoQ('3'),
+        makeGeoQ('4'),
+        makeGeoQ('5', true), // Fails Stage 2 -> must NOT crash whole paper, must reset figureMode='auto'
+      ],
+    }),
+  });
+
+  expect(extracted).toHaveLength(5);
+  expect(maxInFlight).toBeGreaterThanOrEqual(2);
+  expect(maxInFlight).toBeLessThanOrEqual(3);
+  expect(progressNotes.filter((m) => m.startsWith('正在绘制矢量配图（'))).toHaveLength(5);
+  expect(progressNotes).toContain('正在绘制矢量配图（5/5）');
+  expect(extracted[0].figureMode).toBe('svg');
+  // Q5 failed Stage 2 while having figureBbox -> figureMode reset to 'auto' instead of staying locked on 'svg'
+  expect(extracted[4].figureMode).toBe('auto');
 });

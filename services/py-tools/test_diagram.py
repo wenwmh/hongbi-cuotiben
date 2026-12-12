@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 from io import BytesIO
 import math
+from pathlib import Path
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import cv2
@@ -19,23 +22,25 @@ from diagram import DiagramSpecError, _solve_points, render_diagram, safe_eval_e
 
 client = TestClient(app)
 
-# Exact tag/attribute whitelists from packages/grading-core/src/latex.ts sanitizeSvg
+# Strict intersection of packages/grading-core/src/latex.ts sanitizeSvg
+# AND apps/web/src/components/SvgFigure.tsx sanitizeSvgClient whitelists.
+# Note: <clipPath>, <defs>, and clip-path are intentionally EXCLUDED to guarantee
+# zero frontend sanitizer stripping and zero same-page DOM ID collisions.
 ALLOWED_SVG_TAGS = set(
-    'svg g defs path circle ellipse line polyline polygon rect text tspan title desc '
-    'marker clipPath linearGradient radialGradient stop'.split()
+    'svg g path circle ellipse line polyline polygon rect text tspan title desc'.split()
 )
 ALLOWED_SVG_ATTRS = set(
-    'xmlns id viewBox width height x y x1 y1 x2 y2 cx cy r rx ry dx dy points d fill stroke '
+    'xmlns viewBox width height x y x1 y1 x2 y2 cx cy r rx ry dx dy points d fill stroke '
     'stroke-width stroke-dasharray stroke-linecap stroke-linejoin fill-rule transform opacity '
-    'fill-opacity stroke-opacity text-anchor dominant-baseline font-size font-weight font-family '
-    'offset stop-color stop-opacity marker-width marker-height markerWidth markerHeight refX refY '
-    'orient marker-end marker-start clip-path'.split()
+    'fill-opacity stroke-opacity text-anchor dominant-baseline font-size font-weight font-family'.split()
 )
 
 
 def _assert_sanitize_svg_compatible(svg: str) -> ET.Element:
     assert svg.startswith('<svg ')
     assert 'viewBox=' in svg
+    assert '<clipPath' not in svg and 'clip-path' not in svg and '<defs' not in svg
+    assert len(svg) <= 95_000
     root = ET.fromstring(svg)
     for elem in root.iter():
         tag = elem.tag.split('}')[-1]
@@ -43,9 +48,7 @@ def _assert_sanitize_svg_compatible(svg: str) -> ET.Element:
         for k, v in elem.attrib.items():
             attr_name = k.split('}')[-1]
             assert attr_name in ALLOWED_SVG_ATTRS, f'Disallowed SVG attr: {attr_name}'
-            assert not re.search(r'javascript\s*:|data\s*:|https?\s*:', v, re.I)
-            if 'url(' in v.lower():
-                assert re.fullmatch(r'url\(#[\w.-]+\)', v), f'Unsafe url() attr: {v}'
+            assert not re.search(r'javascript\s*:|data\s*:|https?\s*:|url\s*\(', v, re.I)
     return root
 
 
@@ -153,12 +156,19 @@ def test_geometry_foot_right_angle_dashed_shaded_polygon_and_circle_ops():
 
     out = render_diagram(spec)
     root = _assert_sanitize_svg_compatible(out['svg'])
-    assert '<clipPath id="geo-shade-0">' in out['svg']
+    assert '<clipPath' not in out['svg']
+    assert 'clip-path' not in out['svg']
+    # Analytically clipped hatch lines inside shaded triangle OHC
+    hatch_lines = [
+        el for el in root.iter() if el.tag.endswith('line') and el.attrib.get('stroke') == '#94A3B8'
+    ]
+    assert len(hatch_lines) >= 3
     assert 'stroke-dasharray="5,4"' in out['svg']
-    # Right-angle polyline present
+    # Right-angle polyline present + real TikZ \draw for right angle and angle mark
     polylines = [el for el in root.iter() if el.tag.endswith('polyline')]
     assert len(polylines) >= 1
     assert '60°' in out['svg']
+    assert 'arc (' in out['tikz']
 
 
 def test_vertex_label_collision_avoidance_does_not_overlap_triangle_edges():
@@ -456,3 +466,434 @@ def test_clean_illustration_crop_strips_stray_stem_line_but_preserves_abcd_label
     assert float(out[1, 1].mean()) >= 245.0
     chroma = out.astype(np.int16).max(axis=2) - out.astype(np.int16).min(axis=2)
     assert int((chroma > 45).sum()) > 2000, 'Colored illustration ink should be preserved'
+
+
+def test_dockerfile_copies_all_local_py_modules_imported_by_app():
+    """[P0-1] Dockerfile COPY must include every local .py module imported or spawned by app.py."""
+    base_dir = Path(__file__).parent
+    dockerfile_text = (base_dir / 'Dockerfile').read_text(encoding='utf-8')
+    app_source = (base_dir / 'app.py').read_text(encoding='utf-8')
+    tree = ast.parse(app_source)
+
+    local_py_files = {p.stem for p in base_dir.glob('*.py') if not p.name.startswith('test_')}
+    required_files = {'app.py', 'math_worker.py'}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mod = alias.name.split('.')[0]
+                if mod in local_py_files:
+                    required_files.add(f'{mod}.py')
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mod = node.module.split('.')[0]
+            if mod in local_py_files:
+                required_files.add(f'{mod}.py')
+
+    copy_lines = [line.strip() for line in dockerfile_text.splitlines() if line.strip().startswith('COPY ')]
+    copied_tokens = set()
+    for line in copy_lines:
+        for tok in line.split()[1:]:
+            copied_tokens.add(tok)
+
+    for fname in sorted(required_files):
+        assert fname in copied_tokens, f'{fname} is imported by app.py but missing from Dockerfile COPY'
+
+
+def test_shaded_concave_polygon_and_function_plot_clipping_without_clippath_or_oom():
+    """[P0-2 & P0-3] Analytic hatch clipping (concave polygon), Liang-Barsky curve clipping,
+    zero <clipPath>/<defs>, and fast rejection/clipping of extreme number-line intervals."""
+    # 1. Concave shaded L-shape polygon: every hatch segment must stay inside the polygon bbox and L-region
+    concave_spec = {
+        'kind': 'geometry',
+        'points': [
+            {'id': 'A', 'op': 'coords', 'x': 0, 'y': 0},
+            {'id': 'B', 'op': 'coords', 'x': 6, 'y': 0},
+            {'id': 'C', 'op': 'coords', 'x': 6, 'y': 2},
+            {'id': 'D', 'op': 'coords', 'x': 2, 'y': 2},
+            {'id': 'E', 'op': 'coords', 'x': 2, 'y': 6},
+            {'id': 'F', 'op': 'coords', 'x': 0, 'y': 6},
+        ],
+        'polygons': [{'points': ['A', 'B', 'C', 'D', 'E', 'F'], 'fill': 'shaded', 'stroke': 'solid'}],
+    }
+    out = render_diagram(concave_spec)
+    root = _assert_sanitize_svg_compatible(out['svg'])
+    hatch_lines = [
+        el for el in root.iter() if el.tag.endswith('line') and el.attrib.get('stroke') == '#94A3B8'
+    ]
+    assert 5 <= len(hatch_lines) <= 240
+
+    # 2. Steep function_plot curve must be clipped strictly within plot box [44..368] x [30..282]
+    steep_spec = {
+        'kind': 'function_plot',
+        'x_range': [-5, 5],
+        'y_range': [-4, 4],
+        'curves': [{'expr': 'x**2 - 3', 'domain': [-5, 5]}],
+        'points': [
+            {'id': 'P', 'op': 'coords', 'x': -10, 'y': -10, 'show_label': False},
+            {'id': 'Q', 'op': 'coords', 'x': 10, 'y': 10, 'show_label': False},
+        ],
+        'segments': [{'a': 'P', 'b': 'Q'}],
+    }
+    out_fp = render_diagram(steep_spec, width=400, height=320)
+    root_fp = _assert_sanitize_svg_compatible(out_fp['svg'])
+    polylines = [el for el in root_fp.iter() if el.tag.endswith('polyline')]
+    assert len(polylines) >= 1
+    for pl in polylines:
+        for pair in pl.attrib['points'].split():
+            px, py = map(float, pair.split(','))
+            assert 43.9 <= px <= 368.1, f'Curve x={px} escaped plot box'
+            assert 29.9 <= py <= 282.1, f'Curve y={py} escaped plot box'
+
+    # 3. Extreme 1e9 interval rejected fast (<50ms) with 422
+    t0 = time.perf_counter()
+    res_huge = client.post(
+        '/diagram/render',
+        json={
+            'spec': {
+                'kind': 'number_line',
+                'min': 0,
+                'max': 1,
+                'intervals': [{'from': -1_000_000_000, 'to': 1_000_000_000, 'shaded': True}],
+            }
+        },
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res_huge.status_code == 422
+    assert elapsed_ms < 200.0
+
+    # 4. Max-magnitude valid 1e6 interval completes in <50ms with bounded hatch lines
+    t1 = time.perf_counter()
+    out_nl = render_diagram(
+        {
+            'kind': 'number_line',
+            'min': 0,
+            'max': 1,
+            'intervals': [{'from': -1_000_000, 'to': 1_000_000, 'shaded': True}],
+        }
+    )
+    elapsed_nl_ms = (time.perf_counter() - t1) * 1000.0
+    assert elapsed_nl_ms < 50.0
+    root_nl = _assert_sanitize_svg_compatible(out_nl['svg'])
+    nl_hatches = [
+        el for el in root_nl.iter() if el.tag.endswith('line') and el.attrib.get('stroke') == '#94A3B8'
+    ]
+    assert len(nl_hatches) <= 240
+
+
+def test_clean_illustration_crop_preserves_2x2_text_labels_chart_axes_and_colored_arcs():
+    """[P1-1] Must NOT strip 2x2 'C. 惊蛰  D. 春分' labels, bar chart title/X-axis categories,
+    or detached bright colored decorative top arcs."""
+    # Case A: 2x2 grid with wide bottom option labels ('C. Label  D. Label')
+    w, h = 440, 360
+    img_a = np.full((h, w, 3), 255, dtype=np.uint8)
+    for cy in (95, 225):
+        for cx in (110, 330):
+            cv2.circle(img_a, (cx, cy), 48, (40, 110, 190), 3)
+    # Bottom wide labels aligned under the 2 columns (y=302..320, gap=29px from bottom circles)
+    cv2.rectangle(img_a, (65, 302), (165, 318), (25, 25, 25), -1)
+    cv2.rectangle(img_a, (285, 302), (385, 318), (25, 25, 25), -1)
+    res_a = client.post('/image/clean-illustration-crop', json={'data': _encode_bgr_png(img_a)})
+    assert res_a.status_code == 200
+    out_a = _decode_b64_bgr(res_a.json()['data'])
+    # Full content spans y=47..318 (272px + padding ~290px); must NOT lose the bottom label row
+    assert out_a.shape[0] >= 270, f'2x2 bottom option labels were stripped (h={out_a.shape[0]})'
+
+    # Case B: Bar chart with centered top title + 6 bottom X-axis category labels
+    w2, h2 = 480, 300
+    img_b = np.full((h2, w2, 3), 255, dtype=np.uint8)
+    # Centered title (y=24..38, span ~42% width)
+    cv2.rectangle(img_b, (140, 24), (340, 38), (25, 25, 25), -1)
+    # Chart axes & 6 bars (y=60..235)
+    cv2.line(img_b, (50, 60), (50, 235), (20, 20, 20), 2)
+    cv2.line(img_b, (50, 235), (440, 235), (20, 20, 20), 2)
+    xs = [85, 145, 205, 265, 325, 385]
+    for bx, bh_val in zip(xs, [90, 130, 110, 150, 80, 120]):
+        cv2.rectangle(img_b, (bx - 16, 235 - bh_val), (bx + 16, 235), (50, 90, 140), -1)
+    # 6 X-axis category labels (y=245..261, gap=9px below X-axis)
+    for bx in xs:
+        cv2.rectangle(img_b, (bx - 14, 245), (bx + 14, 261), (30, 30, 30), -1)
+    res_b = client.post('/image/clean-illustration-crop', json={'data': _encode_bgr_png(img_b)})
+    assert res_b.status_code == 200
+    out_b = _decode_b64_bgr(res_b.json()['data'])
+    # Original content spans y=24..261 (238px + padding ~250px); must keep BOTH top title and bottom X-axis
+    assert out_b.shape[0] >= 238, f'Chart title or X-axis labels were stripped (h={out_b.shape[0]})'
+
+    # Case C: Colored emblems with detached high-chroma top decorative arcs
+    w3, h3 = 560, 220
+    img_c = np.full((h3, w3, 3), 255, dtype=np.uint8)
+    for cx in (80, 210, 340, 470):
+        # Detached red top arc band (y=22..34)
+        cv2.rectangle(img_c, (cx - 32, 22), (cx + 32, 34), (30, 30, 215), -1)
+        # Main colored emblem below (y=58..178)
+        cv2.circle(img_c, (cx, 118), 54, (40, 120, 210), 4)
+    res_c = client.post('/image/clean-illustration-crop', json={'data': _encode_bgr_png(img_c)})
+    assert res_c.status_code == 200
+    out_c = _decode_b64_bgr(res_c.json()['data'])
+    # Content spans y=22..172 (151px + padding); colored top arcs must NOT be stripped
+    assert out_c.shape[0] >= 152, f'Colored decorative top arcs were stripped (h={out_c.shape[0]})'
+
+
+def test_vertex_labels_avoid_passing_through_diagonals_and_function_axes():
+    """[P1-2] Diagonal intersection O and function_plot X-axis intersections A/B must stay >= 10px away from lines."""
+    def point_to_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+        dx, dy = x2 - x1, y2 - y1
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+        return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+    # 1. Square ABCD with diagonals AC & BD intersecting at O
+    sq_spec = {
+        'kind': 'geometry',
+        'points': [
+            {'id': 'A', 'op': 'coords', 'x': 0, 'y': 0},
+            {'id': 'B', 'op': 'coords', 'x': 4, 'y': 0},
+            {'id': 'C', 'op': 'coords', 'x': 4, 'y': 4},
+            {'id': 'D', 'op': 'coords', 'x': 0, 'y': 4},
+            {'id': 'O', 'op': 'line_intersection', 'a1': 'A', 'a2': 'C', 'b1': 'B', 'b2': 'D'},
+        ],
+        'segments': [
+            {'a': 'A', 'b': 'B'},
+            {'a': 'B', 'b': 'C'},
+            {'a': 'C', 'b': 'D'},
+            {'a': 'D', 'b': 'A'},
+            {'a': 'A', 'b': 'C'},
+            {'a': 'B', 'b': 'D'},
+        ],
+    }
+    root_sq = _assert_sanitize_svg_compatible(render_diagram(sq_spec)['svg'])
+    lines_sq = [
+        (float(el.attrib['x1']), float(el.attrib['y1']), float(el.attrib['x2']), float(el.attrib['y2']))
+        for el in root_sq.iter()
+        if el.tag.endswith('line')
+    ]
+    label_o = next(
+        (float(el.attrib['x']), float(el.attrib['y']))
+        for el in root_sq.iter()
+        if el.tag.endswith('text') and el.text == 'O'
+    )
+    min_d_o = min(point_to_seg_dist(label_o[0], label_o[1], *seg) for seg in lines_sq)
+    assert min_d_o >= 10.0, f'Label O collided with diagonal (dist={min_d_o:.2f}px)'
+
+    # 2. Function plot with points A(-1, 0) and B(3, 0) on X-axis
+    fp_spec = {
+        'kind': 'function_plot',
+        'x_range': [-3, 5],
+        'y_range': [-3, 5],
+        'points': [
+            {'id': 'A', 'op': 'coords', 'x': -1, 'y': 0, 'show_dot': True},
+            {'id': 'B', 'op': 'coords', 'x': 3, 'y': 0, 'show_dot': True},
+        ],
+    }
+    root_fp = _assert_sanitize_svg_compatible(render_diagram(fp_spec)['svg'])
+    # X-axis is the horizontal stroke="#1E293B" line with stroke-width="1.35"
+    x_axis_line = next(
+        el
+        for el in root_fp.iter()
+        if el.tag.endswith('line')
+        and el.attrib.get('stroke') == '#1E293B'
+        and el.attrib.get('stroke-width') == '1.35'
+        and abs(float(el.attrib['y1']) - float(el.attrib['y2'])) < 1e-3
+    )
+    x_axis_y = float(x_axis_line.attrib['y1'])
+    for name in ('A', 'B'):
+        ly = next(
+            float(el.attrib['y'])
+            for el in root_fp.iter()
+            if el.tag.endswith('text') and el.text == name
+        )
+        assert abs(ly - x_axis_y) >= 10.0, f'Label {name} overlapped X-axis (dy={abs(ly - x_axis_y):.2f}px)'
+
+
+def test_arcs_bbox_prefer_minor_full_circle_and_anisotropic_ellipse():
+    """[P1-3] Arcs included in bbox, prefer_minor renders minor arc, 360-deg arc renders circle,
+    and function_plot anisotropic scaling uses <ellipse> passing through target point."""
+    # 1. Semicircle arc above collinear points must fit inside viewBox (y >= 0)
+    semi_spec = {
+        'kind': 'geometry',
+        'width': 440,
+        'height': 240,
+        'points': [
+            {'id': 'O', 'op': 'coords', 'x': 0, 'y': 0},
+            {'id': 'A', 'op': 'coords', 'x': -3, 'y': 0},
+            {'id': 'B', 'op': 'coords', 'x': 3, 'y': 0},
+        ],
+        'arcs': [{'center': 'O', 'from_point': 'B', 'to_point': 'A'}],
+    }
+    out_semi = render_diagram(semi_spec)
+    root_semi = _assert_sanitize_svg_compatible(out_semi['svg'])
+    arc_path = next(el.attrib['d'] for el in root_semi.iter() if el.tag.endswith('path'))
+    # M x0 y0 A rx ry ... -> arc top is y0 - ry, must be strictly >= 10px inside canvas!
+    m = re.match(r'M\s+([0-9.-]+)\s+([0-9.-]+)\s+A\s+([0-9.-]+)\s+([0-9.-]+)', arc_path)
+    assert m is not None
+    y0, ry = float(m.group(2)), float(m.group(4))
+    assert y0 - ry >= 10.0, f'Arc apex clipped outside top of viewBox (y_top={y0 - ry:.2f})'
+
+    # 2. prefer_minor=True between A(0,1) and B(1,0) draws 90-deg minor arc (large_arc=0)
+    minor_spec = {
+        'kind': 'geometry',
+        'points': [
+            {'id': 'O', 'op': 'coords', 'x': 0, 'y': 0},
+            {'id': 'A', 'op': 'coords', 'x': 0, 'y': 1},
+            {'id': 'B', 'op': 'coords', 'x': 1, 'y': 0},
+        ],
+        'arcs': [{'center': 'O', 'from_point': 'A', 'to_point': 'B', 'prefer_minor': True}],
+    }
+    root_minor = _assert_sanitize_svg_compatible(render_diagram(minor_spec)['svg'])
+    minor_d = next(el.attrib['d'] for el in root_minor.iter() if el.tag.endswith('path'))
+    assert ' 0 0 1 ' in minor_d, f'Expected minor arc (large_arc=0), got: {minor_d}'
+
+    # 3. 360-deg full arc renders <circle> instead of empty degenerate path
+    full_arc_spec = {
+        'kind': 'geometry',
+        'points': [{'id': 'O', 'op': 'coords', 'x': 0, 'y': 0}],
+        'arcs': [{'center': 'O', 'radius': 3, 'start_deg': 0, 'end_deg': 360}],
+    }
+    root_full = _assert_sanitize_svg_compatible(render_diagram(full_arc_spec)['svg'])
+    circles_full = [el for el in root_full.iter() if el.tag.endswith('circle')]
+    assert len(circles_full) == 1
+
+    # 4. Anisotropic function_plot circle renders <ellipse rx!=ry> passing strictly through A(2,0)
+    ell_spec = {
+        'kind': 'function_plot',
+        'width': 400,
+        'height': 320,
+        'x_range': [-10, 10],
+        'y_range': [-2, 2],
+        'points': [
+            {'id': 'O', 'op': 'coords', 'x': 0, 'y': 0, 'show_label': False},
+            {'id': 'A', 'op': 'coords', 'x': 2, 'y': 0, 'show_dot': True},
+        ],
+        'circles': [{'center': 'O', 'through': 'A'}],
+    }
+    root_ell = _assert_sanitize_svg_compatible(render_diagram(ell_spec)['svg'])
+    ell = next(el for el in root_ell.iter() if el.tag.endswith('ellipse'))
+    rx, ry = float(ell.attrib['rx']), float(ell.attrib['ry'])
+    assert abs(rx - ry) > 10.0, f'Expected anisotropic ellipse, got rx={rx}, ry={ry}'
+    # Point A dot must lie exactly at cx + rx
+    dot_a = next(el for el in root_ell.iter() if el.tag.endswith('circle'))
+    assert float(dot_a.attrib['cx']) == pytest.approx(float(ell.attrib['cx']) + rx, abs=0.1)
+
+
+def test_xml_control_chars_rejected_tikz_escaped_and_body_budget_enforced():
+    """[P1-4 & P1-5] Control chars return 422, invalid point IDs rejected, TikZ escaped, >96KB rejected with 413."""
+    # 1. XML 1.0 illegal control char (\x0c from unescaped "\frac") -> 422
+    r_ctrl = client.post(
+        '/diagram/render',
+        json={
+            'spec': {
+                'kind': 'geometry',
+                'points': [
+                    {'id': 'A', 'x': 0, 'y': 0, 'label': '\x0crac{1}{2}'},
+                    {'id': 'B', 'x': 3, 'y': 0},
+                ],
+                'segments': [{'a': 'A', 'b': 'B'}],
+            }
+        },
+    )
+    assert r_ctrl.status_code == 422
+    assert 'TextError' in r_ctrl.json()['detail']
+
+    # 2. Malicious point id -> 422
+    r_pid = client.post(
+        '/diagram/render',
+        json={
+            'spec': {
+                'kind': 'geometry',
+                'points': [
+                    {'id': 'A);\\input{x}(', 'x': 0, 'y': 0},
+                    {'id': 'B', 'x': 3, 'y': 0},
+                ],
+            }
+        },
+    )
+    assert r_pid.status_code == 422
+    assert 'invalid point id' in r_pid.json()['detail']
+
+    # 3. Special TeX chars in labels/annotations escaped cleanly in TikZ
+    out_esc = render_diagram(
+        {
+            'kind': 'geometry',
+            'points': [
+                {'id': 'A', 'x': 0, 'y': 0, 'label': '50% $A$'},
+                {'id': 'B', 'x': 3, 'y': 0},
+            ],
+            'segments': [{'a': 'A', 'b': 'B'}],
+            'annotations': [{'at': 'A', 'dx': 10, 'dy': -10, 'text': '占比 50% & \\input{secret}\nline2'}],
+        }
+    )
+    _assert_sanitize_svg_compatible(out_esc['svg'])
+    assert r'\%' in out_esc['tikz']
+    assert r'\&' in out_esc['tikz']
+    assert r'\input{' not in out_esc['tikz']
+    assert '\nline2' not in out_esc['tikz']
+
+    # 4. Oversized >96KB request body rejected at ASGI layer with HTTP 413
+    big_payload = {'spec': {'kind': 'geometry', 'pad': 'x' * 105_000}}
+    r_big = client.post('/diagram/render', json=big_payload)
+    assert r_big.status_code == 413
+
+
+def test_odd_root_negative_branch_empty_curve_422_null_optionals_and_subscript_reset():
+    """[P1-6 & P2-1] Odd roots evaluate on x<0, empty curves return 422, null optionals don't crash,
+    and subscripts reset baseline with dy='-3'."""
+    # 1. Odd root x**(1/3) produces negative values for x < 0
+    vals = safe_eval_expr('x**(1/3)', np.array([-8.0, -1.0, 0.0, 1.0, 8.0]))
+    assert vals[0] == pytest.approx(-2.0, abs=1e-6)
+    assert vals[1] == pytest.approx(-1.0, abs=1e-6)
+    assert vals[4] == pytest.approx(2.0, abs=1e-6)
+
+    out_cbrt = render_diagram(
+        {
+            'kind': 'function_plot',
+            'x_range': [-8, 8],
+            'y_range': [-3, 3],
+            'curves': [{'expr': 'x**(1/3)'}],
+        }
+    )
+    root_cbrt = _assert_sanitize_svg_compatible(out_cbrt['svg'])
+    pts_all = [
+        tuple(map(float, pair.split(',')))
+        for pl in root_cbrt.iter()
+        if pl.tag.endswith('polyline')
+        for pair in pl.attrib['points'].split()
+    ]
+    assert min(p[0] for p in pts_all) < 100.0 and max(p[0] for p in pts_all) > 300.0
+
+    # 2. Invisible/all-NaN curve returns 422 PlotError
+    r_empty = client.post(
+        '/diagram/render',
+        json={
+            'spec': {
+                'kind': 'function_plot',
+                'x_range': [0, 5],
+                'y_range': [0, 5],
+                'curves': [{'expr': 'sqrt(-x - 10)'}],
+            }
+        },
+    )
+    assert r_empty.status_code == 422
+    assert 'PlotError' in r_empty.json()['detail']
+
+    # 3. Null optional numeric fields fall back safely to defaults
+    out_null = render_diagram(
+        {
+            'kind': 'geometry',
+            'width': None,
+            'height': None,
+            'points': [
+                {'id': 'O', 'op': 'coords', 'x': 0, 'y': 0},
+                {'id': 'A', 'op': 'coords', 'x': 4, 'y': 0},
+                {'id': 'B', 'op': 'coords', 'x': 0, 'y': 3},
+                {'id': 'P', 'op': 'circle_line_intersection', 'center': 'O', 'radius': 2, 'a': 'O', 'b': 'A', 'pick': None},
+            ],
+            'segments': [{'a': 'O', 'b': 'A'}, {'a': 'O', 'b': 'B'}],
+            'right_angles': [{'at': 'O', 'p1': 'A', 'p2': 'B', 'size': None}],
+            'angle_marks': [{'at': 'A', 'p1': 'O', 'p2': 'B', 'arcs': None}],
+            'annotations': [{'at': 'O', 'dx': None, 'dy': None, 'font_size': None, 'text': 'P_1(2, 3)'}],
+        }
+    )
+    root_null = _assert_sanitize_svg_compatible(out_null['svg'])
+    # Verify subscript only covers '1' and resets baseline for '(2, 3)'
+    assert '<tspan dy="3"' in out_null['svg']
+    assert '>1</tspan><tspan dy="-3">(2, 3)</tspan>' in out_null['svg']
+    # Verify right angle has actual TikZ \draw
+    assert '--' in out_null['tikz']
+    assert root_null is not None

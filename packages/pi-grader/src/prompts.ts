@@ -338,6 +338,7 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     : '';
 
   const hasStandards = standards !== undefined && standards.length > 0;
+  const hasCompositeStandards = Boolean(standards?.some((s) => s.parts && s.parts.length > 0));
   const hasReferenceText = Boolean(referenceText && referenceText.trim().length > 0);
 
   const excerptAndFigureRule = hasStandards
@@ -356,7 +357,9 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
       ? scanning
         ? `只查找并重批第 ${only} 题；如果当前页段中未出现该题，请返回空数组 {"results":[]}，切勿批改其他题。`
         : `只重批第 ${only} 题，提交该题的批改结果。`
-      : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
+      : hasCompositeStandards
+        ? '逐题批改本段原卷，严格对齐结构化标准中的题号；凡标准题包含 parts 复合小问，必须按母题号输出单条记录（如 "21"），严禁将其拆成 "21(1)"、"21(2)" 等多条扁平结果。'
+        : '逐题批改本段原卷，保留题号层级（如 19(1)）。',
     maxScoreRule,
     calibrationRule,
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
@@ -370,8 +373,8 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     NO_INTERNAL_FIELD_NAMES_RULE,
     'page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标，并严格按 submit_result 结构提交结果。',
     '二维作答切片与原图辅助线框选（answer_regions）：每道题须输出 answer_regions: [{ page, bbox: [x1, y1, x2, y2], kind: "work" | "annotated_figure" }]（0–1000 归一化坐标），其中 kind="work" 框选学生书写该题演算与作答文字的二维矩形区域；凡几何、函数、物理受力/电路、统计作图题，只要学生在印制图形上有画辅助线、角标（如 ∠1、∠2）、坐标点或作图痕迹，必须额外把该印制图形区域作为 kind="annotated_figure" 一并框入 answer_regions，绝不可遗漏学生在原图上的作图依据！',
-    '选择题与复合大题细化字段：选择题须在 selected_option 填入学生所选字母（如 "B" 或多选 "AC"，未选或非选择题置 null）；当标准题包含 parts 复合小问时，须在 part_results 中逐小问输出 partNo、verdict、score、maxScore、studentAnswerLatex 与 comment，确保各小问 score 之和严格等于本题 score。',
-    SUBQUESTION_STEM_RULE,
+    '选择题与复合大题细化字段：选择题须在 selected_option 填入学生所选字母（如 "B" 或多选 "AC"，未选或非选择题置 null）；当标准题包含 parts 复合小问时，必须按母题号输出单条记录并在 part_results 中逐小问完整填报 partNo、verdict、score、maxScore、studentAnswerLatex、stepScores（若该小问含 rubric）与 comment，严禁将已合并为 parts 的母题拆成多条扁平子问，且确保各小问 score 之和严格等于母题 score。',
+    hasCompositeStandards ? SUBQUESTION_SCORE_RULE : SUBQUESTION_STEM_RULE,
   ]
     .filter(Boolean)
     .join('\n');
