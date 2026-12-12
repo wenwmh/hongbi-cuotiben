@@ -286,7 +286,7 @@ export async function searchScored<K extends SearchTable>(
   const { db } = workflow.deps;
   const q = normalizeLatexForSearch(body.q);
   if (!q) return [];
-  const depth = Math.min(100, body.limit * 3);
+  const depth = Math.min(500, Math.max(100, body.limit * 3));
 
   if (body.mode === 'keyword') {
     const kwRows = await db.keywordScored(k, f, q, body.limit);
@@ -314,12 +314,32 @@ export async function searchScored<K extends SearchTable>(
     const pool: Entities[K][] = hybridRanked.map((item) => item.row);
     if (pool.length < 10) {
       const listFilter: Record<string, unknown> = { ownerId: f.ownerId };
-      if (f.paperId) listFilter.paperId = f.paperId;
+      if (f.paperId && k !== 'questions') listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
-        (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
-      );
+      if (k === 'questions') {
+        if (f.poolStatus) listFilter.poolStatus = f.poolStatus;
+        if (f.subject) listFilter.subject = f.subject;
+        if (f.kind) listFilter.kind = f.kind;
+      }
+      const paperQuestionIdSet =
+        k === 'questions' && f.paperId
+          ? new Set((await db.list('paperItems', { paperId: f.paperId })).map((pi) => pi.questionId))
+          : null;
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter((r) => {
+        if (paperQuestionIdSet && !paperQuestionIdSet.has(r.id)) return false;
+        if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
+        if (
+          k === 'questions' &&
+          !f.poolStatus &&
+          !f.includeIncomplete &&
+          'poolStatus' in r &&
+          r.poolStatus === 'incomplete'
+        ) {
+          return false;
+        }
+        return true;
+      });
       if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
         const resultIds = extra
           .map((r) => ('questionResultId' in r ? r.questionResultId : null))
@@ -356,7 +376,14 @@ export async function searchScored<K extends SearchTable>(
         body.q,
         pool.map((r) => ({
           id: r.id,
-          title: 'title' in r ? r.title : `第 ${r.no} 题`,
+          title:
+            'title' in r
+              ? r.title
+              : 'no' in r
+                ? `第 ${r.no} 题`
+                : r.subject
+                  ? `[${r.subject}] 题池题`
+                  : '题池题',
           text: r.normalizedText || r.stemLatex,
         })),
         body.limit,
@@ -420,7 +447,7 @@ export async function search<K extends SearchTable>(
 ) {
   const { db } = workflow.deps,
     q = normalizeLatexForSearch(body.q),
-    depth = Math.min(100, body.limit * 3);
+    depth = Math.min(500, Math.max(100, body.limit * 3));
   if (body.mode === 'keyword') return db.keyword(k, f, q, body.limit);
 
   // 单次快照读取用户检索策略：off 模式下无论 hybrid 还是 rerank 均严格降级为纯 PostgreSQL 关键词检索
@@ -437,12 +464,32 @@ export async function search<K extends SearchTable>(
     const pool = reciprocalRankFusion([kw, near], 25);
     if (pool.length < 10) {
       const listFilter: Record<string, unknown> = { ownerId: f.ownerId };
-      if (f.paperId) listFilter.paperId = f.paperId;
+      if (f.paperId && k !== 'questions') listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
-        (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
-      );
+      if (k === 'questions') {
+        if (f.poolStatus) listFilter.poolStatus = f.poolStatus;
+        if (f.subject) listFilter.subject = f.subject;
+        if (f.kind) listFilter.kind = f.kind;
+      }
+      const paperQuestionIdSet =
+        k === 'questions' && f.paperId
+          ? new Set((await db.list('paperItems', { paperId: f.paperId })).map((pi) => pi.questionId))
+          : null;
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter((r) => {
+        if (paperQuestionIdSet && !paperQuestionIdSet.has(r.id)) return false;
+        if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
+        if (
+          k === 'questions' &&
+          !f.poolStatus &&
+          !f.includeIncomplete &&
+          'poolStatus' in r &&
+          r.poolStatus === 'incomplete'
+        ) {
+          return false;
+        }
+        return true;
+      });
       if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
         const resultIds = extra
           .map((r) => ('questionResultId' in r ? r.questionResultId : null))
@@ -474,7 +521,14 @@ export async function search<K extends SearchTable>(
         body.q,
         pool.map((r) => ({
           id: r.id,
-          title: 'title' in r ? r.title : `第 ${r.no} 题`,
+          title:
+            'title' in r
+              ? r.title
+              : 'no' in r
+                ? `第 ${r.no} 题`
+                : r.subject
+                  ? `[${r.subject}] 题池题`
+                  : '题池题',
           text: r.normalizedText || r.stemLatex,
         })),
         body.limit,

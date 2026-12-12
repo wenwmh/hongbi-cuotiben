@@ -16,6 +16,9 @@ const references: Record<string, Entity> = {
   userId: 'users',
   studentId: 'users',
   paperId: 'papers',
+  questionId: 'questions',
+  paperItemId: 'paperItems',
+  variantOfId: 'questions',
   paperQuestionId: 'paperQuestions',
   questionResultId: 'questionResults',
   submissionId: 'submissions',
@@ -30,6 +33,7 @@ const unique: Partial<Record<Entity, string[][]>> = {
   submissions: [['batchId', 'requestId']],
   classes: [['code']],
   memberships: [['classId', 'studentId']],
+  paperItems: [['paperId', 'no']],
   paperQuestions: [['paperId', 'no']],
   questionResults: [['submissionId', 'questionNo']],
   assignments: [['batchId']],
@@ -96,18 +100,34 @@ export class MemoryRepositories implements Repositories {
   }
   async remove(k: Entity, id: string): Promise<void> {
     if (!this.inTransaction) return this.transaction((tx) => tx.remove(k, id));
-    if (!this.data.get(k)?.delete(id)) return;
-    for (const [table, rows] of this.data)
-      for (const row of rows.values())
+    if (!this.data.get(k)?.has(id)) return;
+    if (k === 'questions') {
+      const items = this.data.get('paperItems');
+      if (items && [...items.values()].some((row) => field(row, 'questionId') === id)) {
+        throw new Conflict('该题目已被试卷引用，无法直接删除');
+      }
+    }
+    this.data.get(k)?.delete(id);
+    const entries = [...this.data.entries()].sort(([a], [b]) => {
+      const rank = (t: Entity) => (t === 'paperItems' ? 0 : t === 'papers' ? 1 : t === 'questions' ? 3 : 2);
+      return rank(a) - rank(b);
+    });
+    for (const [table, rows] of entries)
+      for (const row of [...rows.values()])
         for (const [key, target] of Object.entries(references)) {
           if (k !== target || field(row, key) !== id) continue;
           const nullable =
-            ['questionResultId', 'paperQuestionId', 'providerId'].includes(key) ||
+            ['questionResultId', 'paperQuestionId', 'paperItemId', 'providerId', 'variantOfId'].includes(key) ||
+            (key === 'questionId' && table !== 'paperItems') ||
             (table === 'batches' && ['classId', 'paperId'].includes(key)) ||
             (table === 'submissions' && key === 'studentId') ||
             (table === 'assignmentSubmissions' && key === 'submissionId');
-          if (nullable) rows.set(row.id, { ...row, [key]: null });
-          else await this.remove(table, row.id);
+          if (nullable) {
+            const live = rows.get(row.id);
+            if (live) rows.set(row.id, { ...live, [key]: null });
+          } else {
+            await this.remove(table, row.id);
+          }
         }
   }
   async batchSummaries(ownerId?: string) {
@@ -170,12 +190,36 @@ export class MemoryRepositories implements Repositories {
     const results = needsSourceFilter ? this.data.get('questionResults') : undefined;
     const submissions = needsSourceFilter ? this.data.get('submissions') : undefined;
     const batches = needsSourceFilter ? this.data.get('batches') : undefined;
+    let paperQuestionIdsForPaper: Set<string> | undefined;
+    if (k === 'questions' && f.paperId) {
+      paperQuestionIdsForPaper = new Set<string>();
+      for (const pi of this.data.get('paperItems')?.values() ?? []) {
+        if (field(pi, 'paperId') === f.paperId && typeof field(pi, 'questionId') === 'string') {
+          paperQuestionIdsForPaper.add(field(pi, 'questionId') as string);
+        }
+      }
+    }
     return (await this.list(k)).filter((r) => {
       if (r.ownerId !== f.ownerId) return false;
-      if (f.paperId && !('paperId' in r && r.paperId === f.paperId)) return false;
+      if (f.paperId) {
+        if (k === 'questions') {
+          if (!paperQuestionIdsForPaper?.has(r.id)) return false;
+        } else if (!('paperId' in r && r.paperId === f.paperId)) {
+          return false;
+        }
+      }
       if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
       if (f.favorite !== undefined && !('favorite' in r && r.favorite === f.favorite)) return false;
       if (f.mastered !== undefined && !('mastered' in r && r.mastered === f.mastered)) return false;
+      if (k === 'questions') {
+        if (f.poolStatus) {
+          if (!('poolStatus' in r && r.poolStatus === f.poolStatus)) return false;
+        } else if (!f.includeIncomplete && 'poolStatus' in r && r.poolStatus === 'incomplete') {
+          return false;
+        }
+        if (f.subject && !('subject' in r && r.subject === f.subject)) return false;
+        if (f.kind && !('kind' in r && r.kind === f.kind)) return false;
+      }
       if (needsSourceFilter) {
         const qrid = 'questionResultId' in r ? r.questionResultId : null;
         if (!qrid || !results || !submissions || !batches) return false;
@@ -208,7 +252,7 @@ export class MemoryRepositories implements Repositories {
         const denom = norm * Math.hypot(...row.embedding);
         const rawSim = denom > 0 ? row.embedding.reduce((sum, x, i) => sum + x * v[i], 0) / denom : 0;
         const similarity = Number.isFinite(rawSim) ? Math.min(1, Math.max(-1, rawSim)) : 0;
-        return [{ row, similarity }];
+        return [{ row: { ...row, embedding: null } as Entities[K], similarity }];
       })
       .sort((a, b) => b.similarity - a.similarity || a.row.id.localeCompare(b.row.id))
       .slice(0, limit);
@@ -231,7 +275,7 @@ export class MemoryRepositories implements Repositories {
         const text = (row.normalizedText + ('title' in row ? ' ' + row.title : '')).toLowerCase();
         const exactBonus = cleaned && text.includes(cleaned) ? 3 : 0;
         const termHits = terms.filter((t) => text.includes(t)).length;
-        return { row, rank: exactBonus + termHits };
+        return { row: { ...row, embedding: null } as Entities[K], rank: exactBonus + termHits };
       })
       .filter((x) => x.rank > 0)
       .sort((a, b) => b.rank - a.rank || a.row.id.localeCompare(b.row.id))
@@ -280,7 +324,7 @@ export class MemoryRepositories implements Repositories {
         }
         const matched = exactHit > 0 || termHits > 0 || trgmSim >= 0.3;
         const score = matched ? Math.min(1, Math.max(0, exactHit * 0.45 + termRatio * 0.5 + trgmSim * 0.35)) : 0;
-        return { row, score };
+        return { row: { ...row, embedding: null } as Entities[K], score };
       })
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))

@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import pg from 'pg';
-import { Conflict, MemoryRepositories, PgRepositories } from './index.js';
+import {
+  Conflict,
+  isFigureKeyReferencedInJsonb,
+  listIn,
+  listLite,
+  listQuestionsPage,
+  listVectorIndexCandidates,
+  MemoryRepositories,
+  PgRepositories,
+} from './index.js';
 import type { Repositories } from './index.js';
 import { migrate } from './migrate.js';
 async function contract(db: Repositories) {
@@ -287,6 +296,133 @@ async function contract(db: Repositories) {
     await db.remove('papers', p.id);
     expect(await db.get('paperQuestions', q.id)).toBeUndefined();
     expect((await db.get('batches', b.id))?.paperId).toBeNull();
+
+    // Independent question pool (questions) & paper assembly slots (paperItems) parity
+    const poolQ1 = await db.put('questions', {
+      id: randomUUID(),
+      ownerId: owner,
+      poolStatus: 'verified',
+      subject: '数学',
+      kind: 'choice',
+      defaultMaxScore: 4,
+      stemLatex: '已知 $x^2-4=0$，求 $x$',
+      structuredOptions: [
+        { key: 'A', contentLatex: '$x=2$', figureSvg: null, figureImageKey: null },
+        { key: 'B', contentLatex: '$x=\\pm 2$', figureSvg: null, figureImageKey: null },
+      ],
+      optionLayout: 'inline-4',
+      contentFingerprint: 'sha256:fp-pool-1',
+      usageCount: 1,
+      normalizedText: 'quadratic equation x2-4=0 math',
+      embedding: v(1, 0),
+      embeddingSpace: 'local-sha256-1536',
+      createdAt: at,
+      updatedAt: at,
+    });
+    const poolVariant = await db.put('questions', {
+      id: randomUUID(),
+      ownerId: owner,
+      poolStatus: 'candidate',
+      subject: '物理',
+      kind: 'written',
+      defaultMaxScore: 8,
+      stemLatex: '牛顿第二定律变式题',
+      variantOfId: poolQ1.id,
+      contentFingerprint: 'sha256:fp-pool-2',
+      normalizedText: 'newton second law physics',
+      embedding: v(0, 1),
+      embeddingSpace: 'local-sha256-1536',
+      createdAt: at,
+      updatedAt: at,
+    });
+    const poolIncomplete = await db.put('questions', {
+      id: randomUUID(),
+      ownerId: owner,
+      poolStatus: 'incomplete',
+      subject: '数学',
+      kind: 'written',
+      defaultMaxScore: 5,
+      stemLatex: '待关联原题',
+      normalizedText: 'quadratic equation placeholder',
+      embedding: v(1, 0),
+      embeddingSpace: 'local-sha256-1536',
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    // listLite & listIn(lite) strip embedding on questions
+    const litePool = await listLite(db, 'questions', { ownerId: owner });
+    expect(litePool.length).toBeGreaterThanOrEqual(3);
+    expect(litePool.every((row) => row.embedding === null)).toBe(true);
+    const liteInPool = await listIn(db, 'questions', 'id', [poolQ1.id], { ownerId: owner }, { lite: true });
+    expect(liteInPool).toHaveLength(1);
+    expect(liteInPool[0].embedding).toBeNull();
+
+    // Search on questions excludes 'incomplete' by default, supports subject/kind/poolStatus filters
+    const kwDefault = await db.keywordScored('questions', { ownerId: owner }, 'quadratic', 10);
+    expect(kwDefault.map((x) => x.row.id)).toEqual([poolQ1.id]);
+    const kwIncomplete = await db.keywordScored(
+      'questions',
+      { ownerId: owner, poolStatus: 'incomplete' },
+      'quadratic',
+      10,
+    );
+    expect(kwIncomplete.map((x) => x.row.id)).toEqual([poolIncomplete.id]);
+    const nearMath = await db.nearestScored(
+      'questions',
+      { ownerId: owner, subject: '物理', kind: 'written' },
+      v(0, 1),
+      10,
+    );
+    expect(nearMath.map((x) => x.row.id)).toEqual([poolVariant.id]);
+
+    // Paper referencing poolQ1 via paperItems
+    const pPool = await db.put('papers', {
+      id: randomUUID(),
+      ownerId: owner,
+      title: '题池组卷测试',
+      sourceFiles: [],
+      status: 'done',
+      createdAt: at,
+      updatedAt: at,
+    });
+    const pi1 = await db.put('paperItems', {
+      id: randomUUID(),
+      paperId: pPool.id,
+      questionId: poolQ1.id,
+      ownerId: owner,
+      orderIndex: 0,
+      no: '1',
+      maxScore: 5,
+      createdAt: at,
+      updatedAt: at,
+    });
+    // Unique (paperId, no) enforced on paperItems
+    await expect(
+      db.put('paperItems', { ...pi1, id: randomUUID(), questionId: poolVariant.id }),
+    ).rejects.toBeInstanceOf(Conflict);
+    // ON DELETE RESTRICT: cannot delete question referenced by paperItems
+    await expect(db.remove('questions', poolQ1.id)).rejects.toBeInstanceOf(Conflict);
+    expect(await db.get('questions', poolQ1.id)).toBeDefined();
+
+    // Link qr to poolQ1 & pi1
+    await db.put('questionResults', { ...qr, questionId: poolQ1.id, paperItemId: pi1.id });
+    expect((await db.get('questionResults', qr.id))?.paperItemId).toBe(pi1.id);
+
+    // Deleting paper cascades paperItems & sets questionResults.paperItemId = null, NEVER deletes questions
+    await db.remove('papers', pPool.id);
+    expect(await db.get('paperItems', pi1.id)).toBeUndefined();
+    expect(await db.get('questions', poolQ1.id)).toBeDefined();
+    expect((await db.get('questionResults', qr.id))?.paperItemId).toBeNull();
+    expect((await db.get('questionResults', qr.id))?.questionId).toBe(poolQ1.id);
+
+    // Now that no paperItems reference poolQ1, deleting poolQ1 succeeds and sets FKs to null
+    await db.remove('questions', poolQ1.id);
+    expect(await db.get('questions', poolQ1.id)).toBeUndefined();
+    expect((await db.get('questions', poolVariant.id))?.variantOfId).toBeNull();
+    expect((await db.get('questionResults', qr.id))?.questionId).toBeNull();
+    await db.remove('questions', poolVariant.id);
+    await db.remove('questions', poolIncomplete.id);
 
     // Class assignments, single-active student submissions, SET NULL on submission delete,
     // and per-owner (ownerId, questionResultId) mistake isolation parity.
@@ -595,7 +731,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
             "SELECT indexdef FROM pg_indexes WHERE indexdef ILIKE '%using hnsw%vector_cosine_ops%'",
           )
         ).rowCount,
-      ).toBe(2);
+      ).toBe(3);
       expect(
         (
           await pool.query(
@@ -775,6 +911,258 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         'utf8',
       );
       await pool.query(sql0012);
+      const sql0013 = await readFile(
+        new URL('../migrations/0013_question_pool_and_composite_schema.sql', import.meta.url),
+        'utf8',
+      );
+      await pool.query(sql0013);
+      // Verify 0013 backfill idempotency, multi-role isolation, dedup, and raw SQL DELETE FROM users cascade!
+      const bfUid = randomUUID(),
+        bfStudentUid = randomUUID(),
+        bfAt = new Date().toISOString();
+      await db.put('users', {
+        id: bfUid,
+        username: 'pg_bf_' + bfUid.slice(0, 8),
+        role: 'teacher',
+        passwordHash: 'h',
+        prefs: {},
+        createdAt: bfAt,
+      });
+      await db.put('users', {
+        id: bfStudentUid,
+        username: 'pg_bf_stu_' + bfStudentUid.slice(0, 8),
+        role: 'student',
+        passwordHash: 'h',
+        prefs: {},
+        createdAt: bfAt,
+      });
+      try {
+        const bfPaper = await db.put('papers', {
+          id: randomUUID(),
+          ownerId: bfUid,
+          title: '历史卷回填测试',
+          subject: '数学',
+          sourceKind: 'library',
+          sourceFiles: [{ key: 'k', mime: 'image/png', name: 'f.png', bytes: 10 }],
+          status: 'done',
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const bfPq = await db.put('paperQuestions', {
+          id: randomUUID(),
+          paperId: bfPaper.id,
+          ownerId: bfUid,
+          orderIndex: 0,
+          no: '1',
+          stemLatex: '历史题目 $x+1=2$',
+          normalizedText: '历史题目 x+1=2',
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const bfBatch = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: bfUid,
+          title: '历史批改',
+          paperId: bfPaper.id,
+          createdAt: bfAt,
+        });
+        const bfSub = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: bfBatch.id,
+          studentId: bfStudentUid,
+          label: '学生甲',
+          sourceFiles: [{ key: 's', mime: 'image/png', name: 's.png', bytes: 10 }],
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const bfQr = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: bfSub.id,
+          paperQuestionId: bfPq.id,
+          orderIndex: 0,
+          questionNo: '1',
+          page: 2,
+          anchorY: 300,
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: bfAt,
+        });
+        // Free-grading batch (no paper): teacher & student BOTH have mistakes on the same question_result_id!
+        const freeBatch = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: bfUid,
+          title: '自由批改测试',
+          paperId: null,
+          createdAt: bfAt,
+        });
+        const freeSub1 = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: freeBatch.id,
+          studentId: bfStudentUid,
+          label: '自由学生1',
+          sourceFiles: [{ key: 's1', mime: 'image/png', name: 's1.png', bytes: 10 }],
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const freeSub2 = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: freeBatch.id,
+          label: '自由学生2',
+          sourceFiles: [{ key: 's2', mime: 'image/png', name: 's2.png', bytes: 10 }],
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const freeQr1 = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: freeSub1.id,
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '5',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: bfAt,
+        });
+        const freeQr2 = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: freeSub2.id,
+          paperQuestionId: null,
+          orderIndex: 0,
+          questionNo: '5',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: bfAt,
+        });
+        const sharedFreeStem = '求函数 $f(x)=x^2$ 在 $[0,2]$ 上的最大值';
+        const bfTeacherFreeM1 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: bfUid,
+          questionResultId: freeQr1.id,
+          paperQuestionId: null,
+          title: '自由错题1',
+          stemLatex: sharedFreeStem,
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const bfTeacherFreeM2 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: bfUid,
+          questionResultId: freeQr2.id,
+          paperQuestionId: null,
+          title: '自由错题2',
+          stemLatex: sharedFreeStem,
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        // Student mistake sharing freeQr1.id (dual mistakes on same qr!) + orphan standalone student mistake
+        const bfStudentDualM = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: bfStudentUid,
+          questionResultId: freeQr1.id,
+          paperQuestionId: null,
+          title: '学生双份错题',
+          stemLatex: sharedFreeStem,
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+        const bfStudentOrphanM = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: bfStudentUid,
+          questionResultId: null,
+          paperQuestionId: null,
+          title: '学生自建错题',
+          stemLatex: '学生自建练习题 $2x=6$',
+          createdAt: bfAt,
+          updatedAt: bfAt,
+        });
+
+        // Run 0013 twice to verify 100% idempotency
+        await pool.query(sql0013);
+        await pool.query(sql0013);
+
+        // 1. Paper-linked backfill
+        expect((await db.get('questions', bfPq.id))?.poolStatus).toBe('verified');
+        expect((await db.get('paperItems', bfPq.id))?.questionId).toBe(bfPq.id);
+        expect((await db.get('paperQuestions', bfPq.id))?.questionId).toBe(bfPq.id);
+        const migratedQr = await db.get('questionResults', bfQr.id);
+        expect(migratedQr?.questionId).toBe(bfPq.id);
+        expect(migratedQr?.paperItemId).toBe(bfPq.id);
+        expect(migratedQr?.answerRegions).toEqual([{ page: 2, bbox: [40, 220, 960, 480], kind: 'work' }]);
+
+        // 2. Zero student-owned rows in questions table!
+        expect(await db.list('questions', { ownerId: bfStudentUid })).toEqual([]);
+
+        // 3. Same-teacher free-grading mistakes deduplicated to ONE fixed-length qm_<md5> pool question
+        const m1After = await db.get('mistakes', bfTeacherFreeM1.id);
+        const m2After = await db.get('mistakes', bfTeacherFreeM2.id);
+        expect(m1After?.questionId).toMatch(/^qm_[0-9a-f]{32}$/);
+        expect(m1After?.questionId).toBe(m2After?.questionId);
+        expect(m1After?.historyResultIds).toEqual([freeQr1.id]);
+        const dedupedPoolQ = await db.get('questions', m1After!.questionId!);
+        expect(dedupedPoolQ?.ownerId).toBe(bfUid);
+        expect(dedupedPoolQ?.poolStatus).toBe('candidate');
+
+        // 4. freeQr1.question_id deterministically points to teacher's pool question, AND student dual mistake links safely to it
+        const freeQr1After = await db.get('questionResults', freeQr1.id);
+        expect(freeQr1After?.questionId).toBe(m1After!.questionId);
+        const stuDualAfter = await db.get('mistakes', bfStudentDualM.id);
+        expect(stuDualAfter?.questionId).toBe(m1After!.questionId);
+        // Standalone student mistake stays questionId = null
+        expect((await db.get('mistakes', bfStudentOrphanM.id))?.questionId).toBeNull();
+
+        // 5. Verify PG search on questions with paperId filter, SQL pagination, vector metadata scan, and JSONB sub-figure check!
+        const kwByPaper = await db.keyword('questions', { ownerId: bfUid, paperId: bfPaper.id }, '历史题目', 10);
+        expect(kwByPaper.map((r) => r.id)).toEqual([bfPq.id]);
+        expect(kwByPaper[0].embedding).toBeNull();
+
+        const pgPage = await listQuestionsPage(db, {
+          ownerId: bfUid,
+          includeIncomplete: true,
+          limit: 10,
+          offset: 0,
+        });
+        expect(pgPage.total).toBeGreaterThanOrEqual(2);
+        expect(pgPage.items.every((r) => r.embedding === null)).toBe(true);
+
+        const vecCands = await listVectorIndexCandidates(db, 'questions');
+        expect(vecCands.some((c) => c.id === bfPq.id && c.hasEmbedding === false)).toBe(true);
+
+        const jsonbSubFigKey = `questions/${bfPq.id}/figures/sub-part.png`;
+        await db.put('questions', {
+          ...(await db.get('questions', bfPq.id))!,
+          parts: [
+            {
+              id: 'sub-1',
+              partNo: '(1)',
+              maxScore: 5,
+              stemLatex: '子问带图',
+              figureImageKey: jsonbSubFigKey,
+            },
+          ],
+        });
+        expect(await isFigureKeyReferencedInJsonb(db, jsonbSubFigKey)).toBe(true);
+        expect(await isFigureKeyReferencedInJsonb(db, 'questions/nonexistent/figures/none.png')).toBe(false);
+
+        // 5b. Direct raw SQL DELETE FROM questions while referenced by paper_items MUST still fail with 23503!
+        await expect(pool.query('DELETE FROM questions WHERE id = $1', [bfPq.id])).rejects.toMatchObject({
+          code: '23503',
+        });
+
+        // 6. Direct raw SQL DELETE FROM users WHERE id = teacher_id MUST succeed with 0 23503 errors
+        // even while papers + paper_items + questions all exist under teacher_id!
+        await pool.query('DELETE FROM users WHERE id = $1', [bfUid]);
+        expect(await db.get('users', bfUid)).toBeUndefined();
+        expect(await db.get('papers', bfPaper.id)).toBeUndefined();
+        expect(await db.get('questions', bfPq.id)).toBeUndefined();
+      } finally {
+        await db.remove('users', bfUid).catch(() => {});
+        await db.remove('users', bfStudentUid).catch(() => {});
+      }
       await contract(db);
     } finally {
       await db.close();

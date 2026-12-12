@@ -10,6 +10,7 @@ import {
   RedisEvents,
   LocalEvents,
   Workflow,
+  cleanupRetiredMistakeFigureKeys,
   indexEmbeddings,
   indexVector,
   modelFor,
@@ -292,11 +293,126 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
     updatedAt: at,
   });
   const vecFn = vi.fn(async () => Array.from({ length: 1536 }, (_, i) => (i === 1 ? 1 : 0)));
-  expect(await indexEmbeddings(db, vecFn, false)).toEqual({ paperQuestions: 0, mistakes: 0 });
+  expect(await indexEmbeddings(db, vecFn, false)).toEqual({ questions: 0, paperQuestions: 0, mistakes: 0 });
   expect(vecFn).not.toHaveBeenCalled();
-  expect(await indexEmbeddings(db, vecFn, true)).toEqual({ paperQuestions: 1, mistakes: 1 });
-  expect(vecFn).toHaveBeenCalledTimes(2);
+  expect(await indexEmbeddings(db, vecFn, true)).toEqual({ questions: 1, paperQuestions: 1, mistakes: 1 });
+  expect(vecFn).toHaveBeenCalledTimes(3);
   expect((await db.get('mistakes', 'm-vec'))?.embedding?.[1]).toBe(1);
+});
+
+it('keeps 3-layer pool/paper_items in sync on re-extract, promoteBatchPaper, and protects pool figures on mistake cleanup', async () => {
+  let extractRound = 1;
+  const { db, wf, data, at } = await fixture(async () => ({
+    questions:
+      extractRound === 1
+        ? [
+            {
+              no: '1',
+              kind: 'written',
+              maxScore: 5,
+              stemLatex: '第一题 $x+1=2$',
+              optionsJson: [],
+              answerLatex: '1',
+              analysisLatex: '移项',
+              knowledgePoints: ['方程'],
+            },
+            {
+              no: '2',
+              kind: 'written',
+              maxScore: 5,
+              stemLatex: '第二题 $y+2=5$',
+              optionsJson: [],
+              answerLatex: '3',
+              analysisLatex: '移项',
+              knowledgePoints: ['方程'],
+            },
+          ]
+        : [
+            {
+              no: '1',
+              kind: 'written',
+              maxScore: 5,
+              stemLatex: '重提第一题 $x+1=2$',
+              optionsJson: [],
+              answerLatex: '1',
+              analysisLatex: '移项',
+              knowledgePoints: ['方程'],
+            },
+          ],
+  }));
+  const file = { key: 'orig-reextract.png', mime: 'image/png' as const, name: 'p.png', bytes: 8 };
+  data.set(file.key, Buffer.alloc(8));
+  await db.put('papers', {
+    id: 'p-reextract',
+    ownerId: 'owner',
+    title: '重提同步卷',
+    subject: '数学',
+    sourceFiles: [file],
+    answerFiles: [],
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  // 1. Initial extract creates questions + paperItems + paperQuestions
+  await wf.run({ type: 'extract_paper', id: 'p-reextract' });
+  const initialPqs = await db.list('paperQuestions', { paperId: 'p-reextract' });
+  const initialPis = await db.list('paperItems', { paperId: 'p-reextract' });
+  expect(initialPqs).toHaveLength(2);
+  expect(initialPis).toHaveLength(2);
+  const q2Pq = initialPqs.find((x) => x.no === '2')!;
+  expect(q2Pq.questionId).toBeTruthy();
+  const q2PoolId = q2Pq.questionId!;
+  expect((await db.get('questions', q2PoolId))?.usageCount).toBe(1);
+
+  // 2. Re-extract returning only question 1 removes q2's paper_item and decrements q2's usageCount to 0
+  extractRound = 2;
+  await db.put('papers', {
+    ...(await db.get('papers', 'p-reextract'))!,
+    status: 'queued',
+    updatedAt: at,
+  });
+  await wf.run({ type: 'extract_paper', id: 'p-reextract' });
+  expect(await db.list('paperQuestions', { paperId: 'p-reextract' })).toHaveLength(1);
+  expect(await db.list('paperItems', { paperId: 'p-reextract' })).toHaveLength(1);
+  expect((await db.get('questions', q2PoolId))?.usageCount).toBe(0);
+  // Deleting q2 from pool now succeeds (no ghost paper_item blocking with 409!)
+  await db.remove('questions', q2PoolId);
+  expect(await db.get('questions', q2PoolId)).toBeUndefined();
+
+  // 3. cleanupRetiredMistakeFigureKeys protects top-level AND JSONB sub-figures on questions
+  const topKey = 'questions/pool-keep/figures/top.png';
+  const partKey = 'questions/pool-keep/figures/part.png';
+  const unusedKey = 'questions/pool-keep/figures/unused.png';
+  data.set(topKey, Buffer.alloc(8));
+  data.set(partKey, Buffer.alloc(8));
+  data.set(unusedKey, Buffer.alloc(8));
+  await db.put('questions', {
+    id: 'pool-keep',
+    ownerId: 'owner',
+    stemLatex: '保留配图母题',
+    figureImageKey: topKey,
+    parts: [
+      {
+        id: 'pt-1',
+        partNo: '(1)',
+        maxScore: 5,
+        stemLatex: '小问带图',
+        figureImageKey: partKey,
+      },
+    ],
+    defaultMaxScore: 5,
+    contentFingerprint: '',
+    createdAt: at,
+    updatedAt: at,
+  });
+  await cleanupRetiredMistakeFigureKeys(db, wf.deps.storage, [topKey, partKey, unusedKey]);
+  expect(data.has(topKey)).toBe(true);
+  expect(data.has(partKey)).toBe(true);
+  expect(data.has(unusedKey)).toBe(false);
+
+  // 4. indexEmbeddings backfills empty contentFingerprint on legacy migrated pool questions
+  await indexEmbeddings(db, async () => Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)), false);
+  expect((await db.get('questions', 'pool-keep'))?.contentFingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
 });
 it('cleans up written page images when a later source file fails to render', async () => {
   const { db, wf, data, at } = await fixture(async () => ({}));

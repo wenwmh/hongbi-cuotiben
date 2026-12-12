@@ -8,9 +8,9 @@ import {
 } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
-import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
+import { allocateUniqueIds, computeQuestionFingerprint, normalizeQuestionNo } from '@hongbi/schema';
 import type { Batch, Mistake, PaperQuestion, PaperSourceKind, QuestionResult, Submission } from '@hongbi/schema';
-import { Conflict } from '@hongbi/db';
+import { Conflict, countRows, isFigureKeyReferencedInJsonb } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
 export const nextUpdatedAt = (previousIso?: string | null) => {
@@ -22,8 +22,9 @@ export const nextUpdatedAt = (previousIso?: string | null) => {
 export const byOrder = <T extends { orderIndex: number }>(a: T, b: T) => a.orderIndex - b.orderIndex;
 export const questionMap = (qs: PaperQuestion[]) => new Map(qs.map((q) => [normalizeQuestionNo(q.no), q]));
 /**
- * Delete retired mistake figure objects only after the DB transaction has committed,
- * and only when no remaining mistake row or caller-retained snapshot still references the key.
+ * Delete retired figure objects only after the DB transaction has committed,
+ * and only when no remaining question pool row, paper question, mistake,
+ * JSONB sub-figure (parts / structuredOptions), or caller-retained snapshot still references the key.
  */
 export async function cleanupRetiredMistakeFigureKeys(
   db: Repositories,
@@ -36,11 +37,15 @@ export async function cleanupRetiredMistakeFigureKeys(
   );
   if (!uniqueKeys.length) return;
   for (const key of uniqueKeys) {
-    if ((await db.list('mistakes', { figureImageKey: key })).length > 0) continue;
-    if ((await db.list('paperQuestions', { figureImageKey: key })).length > 0) continue;
+    if ((await countRows(db, 'questions', { figureImageKey: key })) > 0) continue;
+    if ((await countRows(db, 'paperQuestions', { figureImageKey: key })) > 0) continue;
+    if ((await countRows(db, 'mistakes', { figureImageKey: key })) > 0) continue;
+    if (await isFigureKeyReferencedInJsonb(db, key)) continue;
     await storage.delete(key).catch(() => {});
   }
 }
+
+export const cleanupRetiredQuestionFigureKeys = cleanupRetiredMistakeFigureKeys;
 
 export function collectMistakeCorrectionImageKeys(
   m: Pick<Mistake, 'corrections'> | null | undefined,
@@ -186,6 +191,7 @@ export async function syncMistake(
     ownerId,
     questionResultId: result.id,
     paperQuestionId: original?.id ?? null,
+    questionId: original?.questionId ?? result.questionId ?? previous?.questionId ?? null,
     title: previous?.title ?? '第 ' + result.questionNo + ' 题',
     stemLatex: stem,
     studentWrongLatex: result.studentAnswerLatex,
@@ -243,16 +249,23 @@ export async function linkPaper(
       }
       for (const row of await tx.list('questionResults', { submissionId: sub.id })) {
         const q = map.get(normalizeQuestionNo(row.questionNo));
+        const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
         const saved = await tx.put('questionResults', {
           ...row,
           paperQuestionId: q?.id ?? null,
+          questionId: q?.questionId ?? null,
+          paperItemId: linkedItem?.id ?? null,
           updatedAt: nextUpdatedAt(row.updatedAt),
         });
         if (q) matched++;
         if (!q && row.paperQuestionId) {
           const old = (await tx.list('mistakes', { ownerId: live.ownerId, questionResultId: row.id }))[0];
           if (old?.paperQuestionId === row.paperQuestionId)
-            await tx.put('mistakes', { ...old, paperQuestionId: null });
+            await tx.put('mistakes', {
+              ...old,
+              paperQuestionId: null,
+              ...(old.questionId && old.questionId === row.questionId ? { questionId: null } : {}),
+            });
         }
         await syncMistake(tx, live.ownerId, saved, q, retiredFigureKeys, retiredCorrectionKeys);
       }
@@ -596,7 +609,65 @@ export async function promoteBatchPaper(
         updatedAt: ts,
       });
       const savedQuestions: PaperQuestion[] = [];
-      for (const q of questionsDraft) savedQuestions.push(await tx.put('paperQuestions', q));
+      const poolStatus = sourceKind === 'draft' ? ('candidate' as const) : ('verified' as const);
+      for (const q of questionsDraft) {
+        const poolQ = await tx.put('questions', {
+          id: q.id,
+          ownerId: liveBatch.ownerId,
+          poolStatus,
+          subject,
+          kind: q.kind,
+          defaultMaxScore: q.maxScore,
+          stemLatex: q.stemLatex,
+          optionsJson: q.optionsJson,
+          structuredOptions: [],
+          optionLayout: 'auto',
+          parts: [],
+          answerLatex: q.answerLatex,
+          analysisLatex: q.analysisLatex,
+          answerSource: 'none',
+          figureKind: 'none',
+          diagramSpec: null,
+          figureSvg: q.figureSvg,
+          figureTikz: q.figureTikz,
+          figureCaption: q.figureCaption,
+          figureImageKey: q.figureImageKey,
+          figureMode: q.figureMode,
+          knowledgePoints: q.knowledgePoints,
+          rubric: q.rubric,
+          contentFingerprint: computeQuestionFingerprint({
+            kind: q.kind,
+            stemLatex: q.stemLatex,
+            optionsJson: q.optionsJson,
+          }),
+          variantOfId: null,
+          usageCount: 1,
+          normalizedText: q.normalizedText,
+          embedding: null,
+          embeddingSpace: '',
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        await tx.put('paperItems', {
+          id: q.id,
+          paperId,
+          questionId: poolQ.id,
+          ownerId: liveBatch.ownerId,
+          orderIndex: q.orderIndex,
+          no: q.no,
+          maxScore: q.maxScore,
+          partScoresOverride: null,
+          rubricOverride: null,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+        savedQuestions.push(
+          await tx.put('paperQuestions', {
+            ...q,
+            questionId: poolQ.id,
+          }),
+        );
+      }
 
       const map = questionMap(savedQuestions);
       let matched = 0;
@@ -615,6 +686,8 @@ export async function promoteBatchPaper(
             ...row,
             ...(backfilledSteps ? { stepScores: backfilledSteps } : {}),
             paperQuestionId: q?.id ?? null,
+            questionId: q?.questionId ?? null,
+            paperItemId: q?.id ?? null,
             updatedAt: nextUpdatedAt(row.updatedAt),
           });
           if (q) matched++;

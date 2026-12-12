@@ -1,4 +1,6 @@
+import { listVectorIndexCandidates } from '@hongbi/db';
 import type { Repositories, SearchTable } from '@hongbi/db';
+import { computeQuestionFingerprint } from '@hongbi/schema';
 import type { EntityInput } from '@hongbi/schema';
 import { now } from './results.js';
 
@@ -30,7 +32,41 @@ export async function indexVector<K extends SearchTable>(
   return db.transaction(async (tx) => {
     const live = await tx.lock(k, id);
     if (!live || live.normalizedText !== row.normalizedText || live.stemLatex !== row.stemLatex) return;
-    return tx.put(k, { ...live, embedding: v, embeddingSpace: space, updatedAt: now() } as EntityInput<K>);
+    const extraFingerprint =
+      k === 'questions' && 'contentFingerprint' in live && !live.contentFingerprint
+        ? {
+            contentFingerprint: computeQuestionFingerprint({
+              kind: live.kind,
+              stemLatex: live.stemLatex,
+              structuredOptions: live.structuredOptions,
+              optionsJson: live.optionsJson,
+              parts: live.parts,
+            }),
+          }
+        : {};
+    return tx.put(k, {
+      ...live,
+      ...extraFingerprint,
+      embedding: v,
+      embeddingSpace: space,
+      updatedAt: now(),
+    } as EntityInput<K>);
+  });
+}
+
+async function backfillQuestionFingerprintIfEmpty(db: Repositories, id: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const live = await tx.lock('questions', id);
+    if (!live || live.contentFingerprint) return;
+    const fp = computeQuestionFingerprint({
+      kind: live.kind,
+      stemLatex: live.stemLatex,
+      structuredOptions: live.structuredOptions,
+      optionsJson: live.optionsJson,
+      parts: live.parts,
+    });
+    if (!fp) return;
+    await tx.put('questions', { ...live, contentFingerprint: fp, updatedAt: now() });
   });
 }
 
@@ -40,7 +76,7 @@ export async function indexEmbeddings(
   all = false,
   resolveExpectedSpace?: (ownerId: string) => Promise<string | undefined>,
 ) {
-  const counts = { paperQuestions: 0, mistakes: 0 };
+  const counts = { questions: 0, paperQuestions: 0, mistakes: 0 };
   const spaceCache = new Map<string, string | undefined>();
   const getSpace = async (ownerId: string): Promise<string | undefined> => {
     if (!resolveExpectedSpace) return undefined;
@@ -49,11 +85,23 @@ export async function indexEmbeddings(
     spaceCache.set(ownerId, space);
     return space;
   };
-  for (const table of ['paperQuestions', 'mistakes'] as const) {
-    const rows = all || resolveExpectedSpace ? await db.list(table) : await db.list(table, { embedding: null });
-    for (const row of rows) {
-      const expectedSpace = await getSpace(row.ownerId);
-      if (await indexVector(db, table, row.id, vectorize, all, expectedSpace)) counts[table]++;
+  for (const table of ['questions', 'paperQuestions', 'mistakes'] as const) {
+    // Only project lightweight metadata (id, owner_id, hasEmbedding, embeddingSpace) to avoid loading 1536-dim vectors into memory.
+    const candidates = await listVectorIndexCandidates(db, table);
+    for (const candidate of candidates) {
+      const expectedSpace = await getSpace(candidate.ownerId);
+      const alreadyCurrent =
+        candidate.hasEmbedding &&
+        (expectedSpace === undefined || candidate.embeddingSpace === expectedSpace);
+      if (alreadyCurrent && !all) {
+        if (table === 'questions' && candidate.contentFingerprint === '') {
+          await backfillQuestionFingerprintIfEmpty(db, candidate.id);
+        }
+        continue;
+      }
+      if (await indexVector(db, table, candidate.id, vectorize, all, expectedSpace)) {
+        counts[table]++;
+      }
     }
   }
   return counts;
