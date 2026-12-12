@@ -37,6 +37,7 @@ import {
   questionInput,
   recognizeQuestionInput,
   recropPaperQuestionFigureInput,
+  redrawQuestionFigureInput,
   scalePartScores,
   splitPaperQuestionInput,
   sumPartsMaxScore,
@@ -58,6 +59,7 @@ import {
   exists,
   HttpError,
   one,
+  parseOptionalBody,
   prefix,
   requireState,
   stripEmbedding,
@@ -75,6 +77,7 @@ import {
   isQuestionFigureMatching,
   lockPapersAndQuestion,
   normalizeQuestionContent,
+  redrawQuestionDiagramCore,
   renderPaperFullLatex,
   renderPaperMarkdown,
   resolveCompositeSlotScores,
@@ -829,6 +832,18 @@ export function paperRoutes(ctx: Context) {
             mimeType: normalized.mimeType,
             label: '单题拍照图片',
           },
+          renderDiagram: (spec, sig) => workflow.deps.py.renderDiagram(spec, sig),
+          cropReferenceImage: async (_pageNum, box, sig) => {
+            sig?.throwIfAborted();
+            const croppedRef = await cropPageFigure(origBuf, box, { cleanBackground: false }).catch(() => null);
+            if (!croppedRef || croppedRef.length === 0) return null;
+            return {
+              page: 1,
+              data: croppedRef.toString('base64'),
+              mimeType: 'image/jpeg',
+              label: '原题局部配图参考',
+            };
+          },
           signal,
           onMeta: (meta) => {
             recordAiUsage(a.id, meta);
@@ -845,7 +860,18 @@ export function paperRoutes(ctx: Context) {
 
       let croppedFigure: { mime: 'image/jpeg'; data: string } | null = null;
       if (recognized.figure_bbox) {
-        const cropped = await cropPageFigure(origBuf, recognized.figure_bbox).catch(() => null);
+        let cropped = await cropPageFigure(origBuf, recognized.figure_bbox).catch(() => null);
+        if (cropped && cropped.length > 0 && recognized.figureKind === 'illustration') {
+          try {
+            const cleaned = await workflow.deps.py.cleanIllustrationCrop(cropped);
+            if (cleaned.data) {
+              const decoded = Buffer.from(cleaned.data, 'base64');
+              if (decoded.length > 0) cropped = decoded;
+            }
+          } catch {
+            // py-tools 不可达时平滑降级使用本地 cropPageFigure 结果
+          }
+        }
         if (cropped && cropped.length > 0) {
           croppedFigure = { mime: 'image/jpeg', data: cropped.toString('base64') };
         }
@@ -944,11 +970,20 @@ export function paperRoutes(ctx: Context) {
           maxScore: recognized.maxScore,
           stemLatex: recognized.stemLatex,
           optionsJson: recognized.optionsJson,
+          structuredOptions: recognized.structuredOptions ?? [],
+          optionLayout: recognized.optionLayout ?? 'auto',
+          parts: recognized.parts ?? [],
           answerLatex: recognized.answerLatex,
           analysisLatex: recognized.analysisLatex,
+          answerSource: recognized.answerSource ?? 'none',
           knowledgePoints: recognized.knowledgePoints,
           figure_bbox: recognized.figure_bbox,
           figureCaption: recognized.figureCaption,
+          figureKind: recognized.figureKind ?? 'none',
+          figureSvg: recognized.figureSvg ?? null,
+          figureTikz: recognized.figureTikz ?? null,
+          figureMode: recognized.figureMode ?? 'auto',
+          diagramSpec: recognized.diagramSpec ?? null,
         },
         croppedFigure,
         similarPaperQuestions,
@@ -1842,6 +1877,124 @@ export function paperRoutes(ctx: Context) {
         ...stripEmbedding(saved),
         hasFigureImage: Boolean(saved.figureImageKey),
       };
+    },
+  );
+  app.post(
+    prefix + '/papers/:id/questions/:qid/redraw-figure',
+    { schema: { params: one.extend({ qid: id }) } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const body = parseOptionalBody(req, redrawQuestionFigureInput);
+      const p = await read(a, req.params.id);
+      requireState(p.status === 'done', '试卷尚未完成');
+      const existingQ = exists(await db.get('paperQuestions', req.params.qid));
+      if (existingQ.paperId !== p.id) {
+        throw new HttpError(404, '题目不存在');
+      }
+      const linkedPoolQ = existingQ.questionId
+        ? (await listLite(db, 'questions', { id: existingQ.questionId }))[0]
+        : undefined;
+      const targetForRedraw = linkedPoolQ ?? existingQ;
+
+      const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
+        req,
+        reply,
+        RECOGNIZE_QUESTION_TIMEOUT_MS,
+      );
+      let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
+      try {
+        redrawn = await redrawQuestionDiagramCore(ctx, a, targetForRedraw, body, {
+          fallbackPageBuf: p.pageCount >= 1 ? () => loadOrRenderPaperPage(p, 1, 'preview') : undefined,
+          signal,
+        });
+      } catch (err) {
+        if (timeoutSignal.aborted) throw new HttpError(504, 'AI 矢量重绘超时，请重试');
+        if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
+        throw err;
+      } finally {
+        cleanup();
+      }
+
+      let autoLocalEmbed = false;
+      try {
+        const target = await workflow.resolveEmbeddingTarget(p.ownerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
+
+      const savedPq = await withLockOrderRetry(() =>
+        db.transaction(async (tx) => {
+          const preLiveQ = await tx.get('paperQuestions', existingQ.id);
+          let livePoolQ: PoolQuestion | undefined;
+          if (preLiveQ?.questionId) {
+            const locked = await lockPapersAndQuestion(tx, preLiveQ.questionId, [p.id]);
+            livePoolQ = locked.liveQuestion;
+          } else {
+            await tx.lock('papers', p.id);
+          }
+          const livePaper = exists(await tx.get('papers', p.id));
+          own(a, livePaper.ownerId);
+          requireState(livePaper.status === 'done', '试卷尚未完成');
+          const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
+          if (liveQ.paperId !== livePaper.id) {
+            throw new HttpError(404, '题目不存在');
+          }
+          const stamp = now();
+          if (liveQ.questionId) {
+            const poolQ = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
+            if (poolQ) {
+              const updatedPoolQ = await tx.put('questions', {
+                ...poolQ,
+                figureSvg: redrawn.figureSvg,
+                figureTikz: redrawn.figureTikz,
+                diagramSpec: redrawn.diagramSpec,
+                figureKind: redrawn.figureKind,
+                figureMode: 'svg',
+                updatedAt: stamp,
+              });
+              const retired = new Set<string>();
+              await syncPoolQuestionToPapersAndMistakes(tx, {
+                updated: updatedPoolQ,
+                previousDefaultMaxScore: poolQ.defaultMaxScore,
+                stamp,
+                retired,
+                autoLocalEmbed,
+              });
+              return exists(await tx.get('paperQuestions', liveQ.id));
+            }
+          }
+          const updated = await tx.put('paperQuestions', {
+            ...liveQ,
+            figureSvg: redrawn.figureSvg,
+            figureTikz: redrawn.figureTikz,
+            diagramSpec: redrawn.diagramSpec,
+            figureKind: redrawn.figureKind,
+            figureMode: 'svg',
+            updatedAt: stamp,
+          });
+          const paperQs = (await listLite(tx, 'paperQuestions', { paperId: livePaper.id })).sort(byOrder);
+          await tx.put('papers', {
+            ...livePaper,
+            fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
+            updatedAt: stamp,
+          });
+          const linkedMistakes = await tx.list('mistakes', { paperQuestionId: liveQ.id });
+          for (const m of [...linkedMistakes].sort((x, y) => x.id.localeCompare(y.id))) {
+            const lockedM = await tx.lock('mistakes', m.id);
+            if (!lockedM) continue;
+            await tx.put('mistakes', {
+              ...lockedM,
+              figureSvg: redrawn.figureSvg,
+              figureMode: 'svg',
+              updatedAt: stamp,
+            });
+          }
+          return updated;
+        }),
+      );
+
+      return stripEmbedding(savedPq);
     },
   );
   app.delete(prefix + '/paper-questions/:qid', { schema: { params } }, async (req, reply) => {

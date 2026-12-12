@@ -95,6 +95,21 @@ export const recropPaperQuestionFigureInput = z.strictObject({
   cleanBackground: z.boolean().optional(),
 });
 export type RecropPaperQuestionFigureInput = z.input<typeof recropPaperQuestionFigureInput>;
+export const redrawQuestionFigureInput = z.strictObject({
+  figureKind: z.enum(['geometry', 'function_plot', 'chart', 'circuit']).optional(),
+  instructions: z
+    .string()
+    .max(2000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .optional(),
+});
+export type RedrawQuestionFigureInput = z.input<typeof redrawQuestionFigureInput>;
+export const recropAnswerSliceInput = z.strictObject({
+  page,
+  bbox: figureBbox,
+  regionIndex: z.number().int().min(0).max(19).optional(),
+});
+export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
 const date = z.iso.datetime();
 const count = z.number().int().nonnegative();
 const score = z.number().nonnegative().max(100000);
@@ -1241,6 +1256,12 @@ export const mistakeView = mistake.extend({
   hasEmbedding: z.boolean().optional(),
   source: mistakeSource.nullable().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
+  parts: questionPartsList.optional(),
+  structuredOptions: z.array(structuredOption).max(20).optional(),
+  optionLayout: optionLayout.optional(),
+  figureKind: figureKind.optional(),
+  answerSource: answerSource.optional(),
+  answerSliceUrl: z.string().nullable().optional(),
 });
 export const correctionCheckInput = z
   .strictObject({
@@ -1540,10 +1561,13 @@ export const studentAssignmentListItem = z.object({
 });
 export const studentAssignmentFeedbackResult = z.object({
   id,
+  questionId: id.nullable().optional(),
   questionNo,
   page,
   pages: z.array(page),
   anchorY: coord.nullable(),
+  selectedOption: safeText(64).nullable().optional(),
+  partResults: z.array(partResult).max(20).optional(),
   verdict,
   score: score.nullable(),
   maxScore: score,
@@ -1553,10 +1577,16 @@ export const studentAssignmentFeedbackResult = z.object({
   errorTag: errorTag.nullable(),
   stemLatex: latex,
   optionsJson: z.array(latex),
+  structuredOptions: z.array(structuredOption).max(20).optional(),
+  optionLayout: optionLayout.optional(),
+  parts: questionPartsList.optional(),
+  figureKind: figureKind.optional(),
+  answerSource: answerSource.optional(),
   figureSvg: latex.nullable(),
   answerLatex: latex,
   analysisLatex: latex,
   rubric: rubricList,
+  answerSliceUrl: z.string().nullable().optional(),
 });
 export const studentAssignmentFeedback = z.object({
   totalScore: z.number().nullable(),
@@ -1614,6 +1644,8 @@ export const studentMistakeSource = z.object({
 });
 export const studentMistakeView = z.object({
   id,
+  questionId: id.nullable().optional(),
+  attemptCount: count.positive().optional(),
   title,
   stemLatex: latex,
   studentWrongLatex: latex,
@@ -1621,6 +1653,12 @@ export const studentMistakeView = z.object({
   figureSvg: latex.nullable(),
   hasFigureImage: z.boolean().optional(),
   figureMode: mistakeFigureMode.optional(),
+  parts: questionPartsList.optional(),
+  structuredOptions: z.array(structuredOption).max(20).optional(),
+  optionLayout: optionLayout.optional(),
+  figureKind: figureKind.optional(),
+  answerSource: answerSource.optional(),
+  answerSliceUrl: z.string().nullable().optional(),
   favorite: z.boolean(),
   mastered: z.boolean(),
   correctionCount: count,
@@ -1633,6 +1671,8 @@ export const studentMistakeView = z.object({
 });
 export const classStudentMistakeItem = z.object({
   questionResultId: id,
+  questionId: id.nullable().optional(),
+  attemptCount: count.positive().optional(),
   teacherMistakeId: id.nullable().default(null),
   paperQuestionId: id.nullable().default(null),
   title: z.string(),
@@ -1648,6 +1688,12 @@ export const classStudentMistakeItem = z.object({
   figureMode: mistakeFigureMode.default('auto'),
   hasFigureImage: z.boolean().default(false),
   figureImageUrl: z.string().nullable().default(null),
+  parts: questionPartsList.optional(),
+  structuredOptions: z.array(structuredOption).max(20).optional(),
+  optionLayout: optionLayout.optional(),
+  figureKind: figureKind.optional(),
+  answerSource: answerSource.optional(),
+  answerSliceUrl: z.string().nullable().optional(),
   batchId: id,
   batchTitle: z.string(),
   submissionId: id,

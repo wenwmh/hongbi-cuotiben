@@ -3,6 +3,7 @@ import type { Repositories } from '@hongbi/db';
 import { gradeSubmissionJob, isSolveLeaseActive } from './workflow.js';
 import type { Dispatcher, Events, Job } from './workflow.js';
 import { nextUpdatedAt, now } from './results.js';
+export * from './answerSlice.js';
 export * from './figureCrop.js';
 export * from './workflow.js';
 export * from './runtime.js';

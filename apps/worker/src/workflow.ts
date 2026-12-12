@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { listLite } from '@hongbi/db';
 import type { Repositories, SearchTable } from '@hongbi/db';
-import { LOCAL_EMBEDDING_SPACE, localTextEmbedding1536, pageKey, removeSubmissionPages } from '@hongbi/grading-core';
+import {
+  LOCAL_EMBEDDING_SPACE,
+  localTextEmbedding1536,
+  normalizeLatexForSearch,
+  pageKey,
+  removeSubmissionPages,
+} from '@hongbi/grading-core';
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
 import {
   checkStandard,
@@ -38,6 +44,7 @@ import type {
   SortPageItem,
 } from '@hongbi/pi-grader';
 import {
+  allocateUniqueIds,
   computeQuestionFingerprint,
   DOCX_MIME,
   normalizeChoiceOptions,
@@ -49,6 +56,7 @@ import type {
   CalibrationExample,
   DraftStandard,
   Paper,
+  PaperQuestion,
   ProgressEvent,
   PromptScope,
   QuestionRecheck,
@@ -56,10 +64,15 @@ import type {
   Submission,
 } from '@hongbi/schema';
 import {
+  buildAnswerSliceKey,
+  cropAnswerRegionsSlice,
+  shouldPersistAnswerSlice,
+} from './answerSlice.js';
+import {
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
-  collectMistakeCorrectionImageKeys,
+  isAutoDraftPaper,
   linkPaper,
   nextUpdatedAt,
   now,
@@ -510,8 +523,10 @@ export class Workflow {
     const instructions = [b.instructions?.trim(), opts?.instructions?.trim()].filter(Boolean).join('\n\n');
     const highRes = opts?.highRes ?? b.highRes;
     const referenceHighRes = opts?.referenceHighRes ?? highRes;
-    const questions = b.paperId
-      ? (await db.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
+    const boundPaper = b.paperId ? await db.get('papers', b.paperId) : undefined;
+    const useFormalPaperStandards = Boolean(b.paperId && !isAutoDraftPaper(boundPaper));
+    const questions = useFormalPaperStandards
+      ? (await db.list('paperQuestions', { paperId: b.paperId! })).sort(byOrder)
       : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
         ? b.draftStandard.questions
         : [];
@@ -1051,10 +1066,13 @@ export class Workflow {
       | (Awaited<ReturnType<typeof recompute>> & {
           retiredFigureKeys: string[];
           retiredCorrectionKeys: string[];
+          retiredSliceKeys: string[];
           usedCroppedKeys: Set<string>;
+          usedSliceKeys: Set<string>;
         })
       | undefined;
     const writtenCroppedKeys: string[] = [];
+    const writtenSliceKeys: string[] = [];
     try {
       await update({ status: 'grading', progressText: '正在渲染原卷', error: null });
       const pages = await this.render(
@@ -1070,6 +1088,8 @@ export class Workflow {
       }
       await removeSubmissionPages(storage, claimed).catch(() => {});
       const batch = await this.ensureDraftStandardForGrade(sub, initialBatch, pages, processingToken);
+      const initialBoundPaper = batch.paperId ? await db.get('papers', batch.paperId) : undefined;
+      const startedWithFormalPaper = Boolean(batch.paperId && !isAutoDraftPaper(initialBoundPaper));
       const input = await this.gradingInput(sub, batch, pages);
       let answerSheetNotice: string | null = null;
       const merged = await gradeWindows({
@@ -1081,22 +1101,25 @@ export class Workflow {
           await update({ progressText });
         },
       });
-      // 自由批改配图保底：对错题/空白/部分分/存疑题且含 figureBbox 的条目自动裁剪高清原图写入存储
+      const subPageBufCache = new Map<number, Buffer | null>();
+      const readSubPageForCrop = async (targetPage: number): Promise<Buffer | null> => {
+        if (subPageBufCache.has(targetPage)) return subPageBufCache.get(targetPage) ?? null;
+        let pageBuf: Buffer | null = null;
+        try {
+          pageBuf = await this.readSubmissionPageBuffer(sub, targetPage, 16_000_000, undefined, 'full');
+        } catch {
+          pageBuf = null;
+        }
+        subPageBufCache.set(targetPage, pageBuf);
+        return pageBuf;
+      };
+      // 自由批改配图保底：对错题/空白/部分分/存疑题且含 figureBbox 的条目自动裁剪高清原图写入存储（仅用于错题展示，绝不写入正式题池）
       const croppedByNormNo = new Map<string, string>();
-      if (!batch.paperId) {
-        const pageBufCache = new Map<number, Buffer | null>();
+      if (!startedWithFormalPaper) {
         for (const [normKey, row] of merged) {
           if (row.verdict === 'correct' || !row.figureBbox) continue;
           const targetPage = row.figurePage ?? row.page;
-          let pageBuf = pageBufCache.get(targetPage);
-          if (pageBuf === undefined) {
-            try {
-              pageBuf = await this.readSubmissionPageBuffer(sub, targetPage, 16_000_000, undefined, 'full');
-            } catch {
-              pageBuf = null;
-            }
-            pageBufCache.set(targetPage, pageBuf);
-          }
+          const pageBuf = await readSubPageForCrop(targetPage);
           if (!pageBuf) continue;
           const cropped = await cropPageFigure(pageBuf, row.figureBbox);
           if (!cropped) continue;
@@ -1141,9 +1164,9 @@ export class Workflow {
         list.push(meta);
         recheckMetasByNormNo.set(key, list);
       };
-      if (batch.recheckMode === 'smart' && merged.size > 0) {
-        const preStandards = input.questions ?? [];
-        const preRows = reconcileGrades(merged, preStandards);
+      const preStandards = input.questions ?? [];
+      const preRows = merged.size > 0 ? reconcileGrades(merged, preStandards) : [];
+      if (batch.recheckMode === 'smart' && preRows.length > 0) {
         const stdMap = new Map<string, RecheckStandard>(
           preStandards.map((q) => [normalizeQuestionNo(q.no), q]),
         );
@@ -1171,7 +1194,7 @@ export class Workflow {
             const runOne = async (row: GradedQuestion) => {
               const key = normalizeQuestionNo(row.questionNo);
               const std = stdMap.get(key) ?? null;
-              const checkedStdSig = standardSignature(batch.paperId, std);
+              const checkedStdSig = standardSignature(startedWithFormalPaper ? batch.paperId : null, std);
               const span = (row.pages && row.pages.length > 0 ? row.pages : [row.page]).filter(
                 (n) => Number.isInteger(n) && n >= 1 && n <= pages.length,
               );
@@ -1278,6 +1301,25 @@ export class Workflow {
           }
         }
       }
+      // 失分/待复核题自动外扩留白生成轻量 WebP 2D 作答切片（满分正确且无需复核题 0 落盘）
+      const sliceKeyByNormNo = new Map<string, string>();
+      for (const row of preRows) {
+        const key = normalizeQuestionNo(row.questionNo);
+        const recheckPending = recheckByNormNo.get(key)?.recheck.status === 'pending';
+        const effectiveStatus: QuestionResult['status'] = recheckPending ? 'needs_review' : row.status;
+        if (!shouldPersistAnswerSlice(row.verdict, effectiveStatus)) continue;
+        const regions = row.answerRegions ?? [];
+        if (regions.length === 0 && row.anchorY === null) continue;
+        const sliceBuf = await cropAnswerRegionsSlice(readSubPageForCrop, regions, {
+          anchorY: row.anchorY,
+          page: row.page,
+        });
+        if (!sliceBuf || sliceBuf.length === 0) continue;
+        const sliceKey = buildAnswerSliceKey(sub.id, row.questionNo);
+        writtenSliceKeys.push(sliceKey);
+        await storage.put(sliceKey, sliceBuf);
+        sliceKeyByNormNo.set(key, sliceKey);
+      }
       let autoLocalEmbed = false;
       try {
         const target = await this.resolveEmbeddingTarget(batch.ownerId);
@@ -1286,36 +1328,239 @@ export class Workflow {
         autoLocalEmbed = false;
       }
       saved = await db.transaction(async (tx) => {
-        const b = await tx.lock('batches', sub.batchId);
+        let b = await tx.lock('batches', sub.batchId);
         // Match the editor lock so a standard cannot change between validation and commit.
-        if (b?.paperId) await tx.lock('papers', b.paperId);
+        const lockedPaper = b?.paperId ? await tx.lock('papers', b.paperId) : undefined;
         const s = await tx.lock('submissions', id);
         if (!b || s?.status !== 'grading' || s.processingToken !== processingToken) return;
-        // 严格贯彻标准优先级：只要已关联正式 paperId 即不再回退残留的 draftStandard
-        const paperStandards = b.paperId
-          ? (await tx.list('paperQuestions', { paperId: b.paperId })).sort(byOrder)
+        const liveHasFormalPaper = Boolean(b.paperId && !isAutoDraftPaper(lockedPaper));
+        // 严格贯彻标准优先级：正式卷不回退草稿；同批自由直批并发自动建草稿卷不误判为标准漂移
+        const formalPaperStandards = liveHasFormalPaper
+          ? (await tx.list('paperQuestions', { paperId: b.paperId! })).sort(byOrder)
           : [];
-        const activeStandards = b.paperId
-          ? paperStandards
+        const activeStandards = liveHasFormalPaper
+          ? formalPaperStandards
           : b.draftStandard?.status === 'ready' && b.draftStandard.questions.length > 0
             ? b.draftStandard.questions
             : [];
         const signatures = (paperId: string | null, standards: readonly RecheckStandard[]) =>
           JSON.stringify(standards.map((std) => standardSignature(paperId, std)).sort());
         if (
-          batch.paperId !== b.paperId ||
-          signatures(batch.paperId, input.questions ?? []) !== signatures(b.paperId, activeStandards)
+          startedWithFormalPaper !== liveHasFormalPaper ||
+          (startedWithFormalPaper && batch.paperId !== b.paperId) ||
+          signatures(startedWithFormalPaper ? batch.paperId : null, input.questions ?? []) !==
+            signatures(liveHasFormalPaper ? b.paperId : null, activeStandards)
         ) {
           throw new Error('评分标准在批改期间发生变化，本次结果未采纳，请按最新标准重新批改');
         }
         const activeStdByNormNo = new Map<string, RecheckStandard>(
           activeStandards.map((item) => [normalizeQuestionNo(item.no), item]),
         );
-        const rows = reconcileGrades(merged, activeStandards),
-          map = questionMap(paperStandards),
-          retiredFigureKeys: string[] = [],
+        const rows = reconcileGrades(merged, activeStandards);
+        let map = questionMap(formalPaperStandards);
+
+        // 自由直批自动剥离入池并幂等组装批次草稿试卷 Paper(sourceKind:'draft') + PaperItems
+        if (!liveHasFormalPaper && rows.length > 0) {
+          const stamp = now();
+          let draftPaperId = b.paperId;
+          let draftPaperTitle = lockedPaper?.title ?? `${b.title} · 草稿卷`;
+          if (!draftPaperId) {
+            draftPaperId = randomUUID();
+            await tx.put('papers', {
+              id: draftPaperId,
+              ownerId: b.ownerId,
+              title: draftPaperTitle,
+              subject: '',
+              sourceKind: 'draft',
+              sourceFiles: [],
+              answerFiles: [],
+              pageCount: 0,
+              status: 'done',
+              progressText: answerSheetNotice ? '纯答题卡自动草稿卷（待关联正式试卷）' : '自由直批自动草稿卷',
+              error: null,
+              fullLatex: '',
+              createdAt: stamp,
+              updatedAt: stamp,
+            });
+            b = await tx.put('batches', { ...b, paperId: draftPaperId });
+          }
+          const existingDraftPqs = (await tx.list('paperQuestions', { paperId: draftPaperId })).sort(byOrder);
+          map = questionMap(existingDraftPqs);
+          let nextOrderIdx = existingDraftPqs.length;
+          let draftPaperChanged = false;
+          const draftStdByNo = new Map(
+            (b.draftStandard?.status === 'ready' ? b.draftStandard.questions : []).map((dq) => [
+              normalizeQuestionNo(dq.no),
+              dq,
+            ]),
+          );
+          for (const row of rows) {
+            const key = normalizeQuestionNo(row.questionNo);
+            const dq = draftStdByNo.get(key);
+            const rawStem = (dq?.stemLatex?.trim() || row.wrongExcerptLatex?.trim() || '').trim();
+            const targetPoolStatus: 'candidate' | 'incomplete' = answerSheetNotice
+              ? 'incomplete'
+              : rawStem.length >= 2
+                ? 'candidate'
+                : 'incomplete';
+            const existingPq = map.get(key);
+            if (!existingPq) {
+              const stemLatex =
+                rawStem ||
+                (answerSheetNotice
+                  ? `第 ${row.questionNo} 题（纯答题卡占位，待关联正式试卷）`
+                  : `第 ${row.questionNo} 题（自由直批占位，待补充原题干）`);
+              const kind = dq?.kind ?? 'written';
+              const maxScore = dq?.maxScore ?? row.maxScore;
+              const allocatedRubricIds = dq?.rubric.length
+                ? allocateUniqueIds(dq.rubric.map((rb) => rb.id))
+                : [];
+              const rubric = dq?.rubric.length
+                ? dq.rubric.map((rb, idx) => ({ ...rb, id: allocatedRubricIds[idx] }))
+                : [];
+              const answerLatex = dq?.answerLatex ?? '';
+              const analysisLatex = dq?.analysisLatex ?? '';
+              const normalizedText = normalizeLatexForSearch(stemLatex);
+              const contentFingerprint = computeQuestionFingerprint({
+                kind,
+                stemLatex,
+                optionsJson: [],
+              });
+              const slotId = randomUUID();
+              // 绝不将学生手写脏图写入题池原图，保留干净文字题干供后续校对或 AI 矢量重绘
+              const createdPoolQ = await tx.put('questions', {
+                id: slotId,
+                ownerId: b.ownerId,
+                poolStatus: targetPoolStatus,
+                subject: '',
+                kind,
+                defaultMaxScore: maxScore,
+                stemLatex,
+                optionsJson: [],
+                structuredOptions: [],
+                optionLayout: 'auto',
+                parts: [],
+                answerLatex,
+                analysisLatex,
+                answerSource: answerLatex || analysisLatex ? 'ai_generated' : 'none',
+                figureKind: 'none',
+                diagramSpec: null,
+                figureSvg: null,
+                figureTikz: null,
+                figureCaption: null,
+                figureImageKey: null,
+                figureMode: 'auto',
+                knowledgePoints: [],
+                rubric,
+                contentFingerprint,
+                variantOfId: null,
+                usageCount: 1,
+                normalizedText,
+                embedding: autoLocalEmbed ? localTextEmbedding1536(normalizedText || stemLatex) : null,
+                embeddingSpace: autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '',
+                createdAt: stamp,
+                updatedAt: stamp,
+              });
+              await tx.put('paperItems', {
+                id: slotId,
+                paperId: draftPaperId,
+                questionId: createdPoolQ.id,
+                ownerId: b.ownerId,
+                orderIndex: nextOrderIdx,
+                no: row.questionNo,
+                maxScore,
+                partScoresOverride: null,
+                rubricOverride: null,
+                createdAt: stamp,
+                updatedAt: stamp,
+              });
+              const createdPq = await tx.put('paperQuestions', {
+                id: slotId,
+                paperId: draftPaperId,
+                questionId: createdPoolQ.id,
+                ownerId: b.ownerId,
+                orderIndex: nextOrderIdx,
+                no: row.questionNo,
+                kind,
+                maxScore,
+                stemLatex,
+                optionsJson: [],
+                structuredOptions: [],
+                optionLayout: 'auto',
+                parts: [],
+                answerLatex,
+                analysisLatex,
+                answerSource: createdPoolQ.answerSource,
+                figureKind: 'none',
+                diagramSpec: null,
+                figureSvg: null,
+                figureTikz: null,
+                figureCaption: null,
+                figureImageKey: null,
+                figureMode: 'auto',
+                knowledgePoints: [],
+                rubric,
+                normalizedText,
+                embedding: createdPoolQ.embedding,
+                embeddingSpace: createdPoolQ.embeddingSpace,
+                createdAt: stamp,
+                updatedAt: stamp,
+              });
+              nextOrderIdx += 1;
+              map.set(key, createdPq);
+              draftPaperChanged = true;
+            } else if (existingPq.questionId && !answerSheetNotice && rawStem.length >= 2) {
+              const livePoolQ = await tx.lock('questions', existingPq.questionId);
+              if (livePoolQ && livePoolQ.poolStatus === 'incomplete') {
+                const normalizedText = normalizeLatexForSearch(rawStem);
+                const contentFingerprint = computeQuestionFingerprint({
+                  kind: livePoolQ.kind,
+                  stemLatex: rawStem,
+                  optionsJson: livePoolQ.optionsJson,
+                });
+                const nextEmb = autoLocalEmbed ? localTextEmbedding1536(normalizedText || rawStem) : null;
+                const nextEmbSpace = autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '';
+                await tx.put('questions', {
+                  ...livePoolQ,
+                  poolStatus: 'candidate',
+                  stemLatex: rawStem,
+                  contentFingerprint,
+                  normalizedText,
+                  embedding: nextEmb,
+                  embeddingSpace: nextEmbSpace,
+                  updatedAt: stamp,
+                });
+                const upgradedPq = await tx.put('paperQuestions', {
+                  ...existingPq,
+                  stemLatex: rawStem,
+                  normalizedText,
+                  embedding: nextEmb,
+                  embeddingSpace: nextEmbSpace,
+                  updatedAt: stamp,
+                });
+                map.set(key, upgradedPq);
+                draftPaperChanged = true;
+              }
+            }
+          }
+          if (draftPaperChanged) {
+            const liveDraftPaper = await tx.get('papers', draftPaperId);
+            if (liveDraftPaper) {
+              const allDraftPqs: PaperQuestion[] = [...map.values()].sort(byOrder);
+              await tx.put('papers', {
+                ...liveDraftPaper,
+                fullLatex: paperTex(draftPaperTitle, allDraftPqs),
+                updatedAt: stamp,
+              });
+            }
+          }
+        }
+
+        const retiredFigureKeys: string[] = [],
           retiredCorrectionKeys: string[] = [],
-          usedCroppedKeys = new Set<string>();
+          retiredSliceKeys: string[] = [],
+          usedCroppedKeys = new Set<string>(),
+          usedSliceKeys = new Set<string>();
         const previous = new Map(
           (await tx.list('questionResults', { submissionId: id })).map((r) => [
             normalizeQuestionNo(r.questionNo),
@@ -1328,7 +1573,10 @@ export class Workflow {
             old = previous.get(key);
           previous.delete(key);
           const recheckEntry = recheckByNormNo.get(key) ?? null;
-          const liveStdSig = standardSignature(b.paperId, activeStdByNormNo.get(key) ?? null);
+          const liveStdSig = standardSignature(
+            liveHasFormalPaper ? b.paperId : null,
+            activeStdByNormNo.get(key) ?? null,
+          );
           // 仅当落盘时仍为 smart、标准签名完全一致且满分一致才采纳复核结论
           const validRecheck =
             b.recheckMode === 'smart' &&
@@ -1387,8 +1635,18 @@ export class Workflow {
             }
           }
           const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
+          const persistSlice = shouldPersistAnswerSlice(row.verdict, nextStatus);
+          const nextSliceKey = persistSlice ? (sliceKeyByNormNo.get(key) ?? null) : null;
+          if (nextSliceKey) usedSliceKeys.add(nextSliceKey);
+          if (old?.answerSliceKey && old.answerSliceKey !== nextSliceKey) {
+            retiredSliceKeys.push(old.answerSliceKey);
+          }
           const result = await tx.put('questionResults', {
             ...row,
+            selectedOption: row.selectedOption ?? null,
+            answerRegions: row.answerRegions ?? [],
+            answerSliceKey: nextSliceKey,
+            partResults: row.partResults ?? [],
             status: nextStatus,
             aiMeta: combinedMeta,
             recheck: validRecheck,
@@ -1402,7 +1660,7 @@ export class Workflow {
             regradeOptions: null,
             updatedAt: nextUpdatedAt(old?.updatedAt),
           });
-          const croppedKey = !q && !b.paperId ? (croppedByNormNo.get(key) ?? undefined) : undefined;
+          const croppedKey = !liveHasFormalPaper ? (croppedByNormNo.get(key) ?? undefined) : undefined;
           const syncedMistake = await syncMistake(
             tx,
             b.ownerId,
@@ -1418,12 +1676,15 @@ export class Workflow {
           }
         }
         for (const old of previous.values()) {
-          for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: old.id })) {
-            const lockedM = await tx.lock('mistakes', m.id);
-            if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
-            retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
-            await tx.remove('mistakes', m.id);
-          }
+          if (old.answerSliceKey) retiredSliceKeys.push(old.answerSliceKey);
+          await syncMistake(
+            tx,
+            b.ownerId,
+            { ...old, verdict: 'correct' },
+            undefined,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+          );
           await tx.remove('questionResults', old.id);
         }
         const recomputed = await recompute(tx, {
@@ -1431,7 +1692,7 @@ export class Workflow {
           status: 'done',
           progressText: '批改完成',
           error: null,
-          answerSheetWarning: !b.paperId ? answerSheetNotice : null,
+          answerSheetWarning: !liveHasFormalPaper ? answerSheetNotice : null,
         });
         const linkedAs = (await tx.list('assignmentSubmissions', { submissionId: id }))[0];
         if (linkedAs) {
@@ -1444,10 +1705,17 @@ export class Workflow {
             });
           }
         }
-        return { ...recomputed, retiredFigureKeys, retiredCorrectionKeys, usedCroppedKeys };
+        return {
+          ...recomputed,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+          retiredSliceKeys,
+          usedCroppedKeys,
+          usedSliceKeys,
+        };
       });
     } catch (e) {
-      await Promise.allSettled(writtenCroppedKeys.map((k) => storage.delete(k)));
+      await Promise.allSettled([...writtenCroppedKeys, ...writtenSliceKeys].map((k) => storage.delete(k)));
       const failed = await update({ status: 'failed', progressText: '', error: message(e) });
       if (failed) throw e;
     }
@@ -1456,13 +1724,15 @@ export class Workflow {
       if (saved.oldExportKey) await this.deps.storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await this.deps.storage.delete(saved.oldExportDetailedKey);
       const unusedCropped = writtenCroppedKeys.filter((k) => !saved!.usedCroppedKeys.has(k));
-      if (unusedCropped.length) {
-        await Promise.allSettled(unusedCropped.map((k) => storage.delete(k)));
+      const unusedSlices = writtenSliceKeys.filter((k) => !saved!.usedSliceKeys.has(k));
+      const deletableSlices = [...unusedSlices, ...saved.retiredSliceKeys];
+      if (unusedCropped.length || deletableSlices.length) {
+        await Promise.allSettled([...unusedCropped, ...deletableSlices].map((k) => storage.delete(k)));
       }
       await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
       await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
-    } else if (writtenCroppedKeys.length) {
-      await Promise.allSettled(writtenCroppedKeys.map((k) => storage.delete(k)));
+    } else if (writtenCroppedKeys.length || writtenSliceKeys.length) {
+      await Promise.allSettled([...writtenCroppedKeys, ...writtenSliceKeys].map((k) => storage.delete(k)));
     }
   }
   private async regrade(job: Extract<Job, { type: 'regrade_question' }>) {
@@ -1488,10 +1758,13 @@ export class Workflow {
           oldExportDetailedKey: string | null;
           retiredFigureKeys: string[];
           retiredCorrectionKeys: string[];
+          retiredSliceKey: string | null;
           usedCroppedKey: string | null;
+          usedSliceKey: string | null;
         }
       | undefined;
     let writtenCroppedKey: string | null = null;
+    let writtenSliceKey: string | null = null;
     try {
       // 页码定位与 AI 用量元数据分离：未定位漏题（pages=[] 或 0005 历史回填漏题占位行）走全卷滑窗扫描，其余已知定位走局部跨页重批
       const pageKnown = !isUnlocatedMissedResult(row);
@@ -1571,7 +1844,9 @@ export class Workflow {
           loadPages,
         },
       );
-      if (!b.paperId && !row.paperQuestionId && graded.verdict !== 'correct' && graded.figureBbox) {
+      const preBoundPaper = b.paperId ? await db.get('papers', b.paperId) : undefined;
+      const preHasFormalPaper = Boolean(b.paperId && !isAutoDraftPaper(preBoundPaper));
+      if (!preHasFormalPaper && graded.verdict !== 'correct' && graded.figureBbox) {
         try {
           const targetPage = graded.figurePage ?? graded.page;
           const pageBuf = await this.readSubmissionPageBuffer(s, targetPage, 16_000_000, undefined, 'full');
@@ -1585,6 +1860,31 @@ export class Workflow {
           writtenCroppedKey = null;
         }
       }
+      if (
+        shouldPersistAnswerSlice(graded.verdict, graded.status) &&
+        ((graded.answerRegions && graded.answerRegions.length > 0) || graded.anchorY !== null)
+      ) {
+        try {
+          const sliceBuf = await cropAnswerRegionsSlice(
+            async (targetPage) => {
+              try {
+                return await this.readSubmissionPageBuffer(s, targetPage, 16_000_000, undefined, 'full');
+              } catch {
+                return null;
+              }
+            },
+            graded.answerRegions ?? [],
+            { anchorY: graded.anchorY, page: graded.page },
+          );
+          if (sliceBuf && sliceBuf.length > 0) {
+            const sliceKey = buildAnswerSliceKey(s.id, row.questionNo);
+            writtenSliceKey = sliceKey;
+            await storage.put(sliceKey, sliceBuf);
+          }
+        } catch {
+          writtenSliceKey = null;
+        }
+      }
       let autoLocalEmbed = false;
       try {
         const target = await this.resolveEmbeddingTarget(b.ownerId);
@@ -1594,6 +1894,7 @@ export class Workflow {
       }
       saved = await db.transaction(async (tx) => {
         const batch = await tx.lock('batches', b.id);
+        const livePaper = batch?.paperId ? await tx.get('papers', batch.paperId) : undefined;
         const sub = await tx.lock('submissions', s.id),
           live = await tx.lock('questionResults', id);
         if (
@@ -1604,6 +1905,7 @@ export class Workflow {
         ) {
           return;
         }
+        const liveHasFormalPaper = Boolean(batch.paperId && !isAutoDraftPaper(livePaper));
         const q = live.paperQuestionId
           ? await tx.get('paperQuestions', live.paperQuestionId)
           : batch.paperId
@@ -1612,27 +1914,36 @@ export class Workflow {
               )
             : undefined;
         const draftQ =
-          !batch.paperId && !q && batch.draftStandard?.status === 'ready'
+          !liveHasFormalPaper && batch.draftStandard?.status === 'ready'
             ? batch.draftStandard.questions.find(
                 (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(live.questionNo),
               )
             : undefined;
         // 优先级：正式标准题 > 批次草稿标准 > 教师已保存的 live.maxScore
-        const constraint = q ??
+        const constraint =
+          (liveHasFormalPaper ? q : undefined) ??
           (draftQ
             ? { no: live.questionNo, maxScore: draftQ.maxScore, rubric: draftQ.rubric }
             : { no: live.questionNo, maxScore: live.maxScore });
         const checked = checkStandard(graded, constraint);
         const mergedAiMeta = mergeAiMetaCalls(checked.aiMeta, live.aiMeta);
         const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
+        const persistSlice = shouldPersistAnswerSlice(checked.verdict, checked.status);
+        const nextSliceKey = persistSlice ? (writtenSliceKey ?? live.answerSliceKey ?? null) : null;
+        const retiredSliceKey =
+          live.answerSliceKey && live.answerSliceKey !== nextSliceKey ? live.answerSliceKey : null;
         const result = await tx.put('questionResults', {
           ...live,
           ...checked,
+          selectedOption: checked.selectedOption ?? null,
+          answerRegions: checked.answerRegions ?? [],
+          answerSliceKey: nextSliceKey,
+          partResults: checked.partResults ?? [],
           aiMeta: mergedAiMeta ? sanitizeWorkflowAiMeta(mergedAiMeta) : null,
           questionNo: live.questionNo,
           paperQuestionId: q?.id ?? null,
-          questionId: q?.questionId ?? null,
-          paperItemId: linkedItem?.id ?? null,
+          questionId: q?.questionId ?? live.questionId ?? null,
+          paperItemId: linkedItem?.id ?? live.paperItemId ?? null,
           stepScoresOverridden: false,
           teacherOverridden: false,
           regradeOptions: null,
@@ -1641,7 +1952,7 @@ export class Workflow {
         });
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
-        const croppedKeyForMistake = !q && !batch.paperId ? (writtenCroppedKey ?? undefined) : undefined;
+        const croppedKeyForMistake = !liveHasFormalPaper ? (writtenCroppedKey ?? undefined) : undefined;
         const syncedMistake = await syncMistake(
           tx,
           b.ownerId,
@@ -1656,7 +1967,7 @@ export class Workflow {
           croppedKeyForMistake && syncedMistake?.figureImageKey === croppedKeyForMistake
             ? croppedKeyForMistake
             : null;
-        const nextAnswerSheetWarning = batch.paperId
+        const nextAnswerSheetWarning = liveHasFormalPaper
           ? null
           : regradeAnswerSheetNotice ?? sub.answerSheetWarning;
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, {
@@ -1669,11 +1980,14 @@ export class Workflow {
           oldExportDetailedKey,
           retiredFigureKeys,
           retiredCorrectionKeys,
+          retiredSliceKey,
           usedCroppedKey,
+          usedSliceKey: nextSliceKey === writtenSliceKey ? writtenSliceKey : null,
         };
       });
     } catch (e) {
       if (writtenCroppedKey) await storage.delete(writtenCroppedKey).catch(() => {});
+      if (writtenSliceKey) await storage.delete(writtenSliceKey).catch(() => {});
       await this.failRegrade(id, activeRequestId, message(e));
       throw e;
     }
@@ -1684,10 +1998,17 @@ export class Workflow {
       if (writtenCroppedKey && saved.usedCroppedKey !== writtenCroppedKey) {
         await storage.delete(writtenCroppedKey).catch(() => {});
       }
+      if (writtenSliceKey && saved.usedSliceKey !== writtenSliceKey) {
+        await storage.delete(writtenSliceKey).catch(() => {});
+      }
+      if (saved.retiredSliceKey) {
+        await storage.delete(saved.retiredSliceKey).catch(() => {});
+      }
       await cleanupRetiredMistakeFigureKeys(db, storage, saved.retiredFigureKeys);
       await cleanupRetiredMistakeCorrectionKeys(storage, saved.retiredCorrectionKeys);
-    } else if (writtenCroppedKey) {
-      await storage.delete(writtenCroppedKey).catch(() => {});
+    } else {
+      if (writtenCroppedKey) await storage.delete(writtenCroppedKey).catch(() => {});
+      if (writtenSliceKey) await storage.delete(writtenSliceKey).catch(() => {});
     }
   }
   async failRegrade(id: string, expectedRequestId: string | null = null, reason?: string) {
@@ -1760,20 +2081,6 @@ export class Workflow {
       );
       if (!stillExtracting) return;
       const promptBody = await this.resolvePromptBody(p.ownerId, 'extract_paper', p.promptTemplateId);
-      const rows = await extractPaper({
-        ask: this.client(await this.model(p.ownerId, null, 'paper')),
-        pages,
-        references: await this.renderPaperAnswers(visualAnswers),
-        promptBody,
-        onMeta: (m) => {
-          this.deps.onAiUsage?.(p.ownerId, sanitizeWorkflowAiMeta(m), 'extract_paper');
-        },
-        progress: async (progressText) => {
-          await this.paperState(id, { progressText }, 'extracting');
-        },
-      });
-      // 高清原图裁剪默认保底：按提取返回的 figureBbox/figurePage 裁剪每题原图配图
-      const croppedByNormNo = new Map<string, string>();
       const paperPageCache = new Map<number, Buffer | null>();
       const readPaperPageBuf = async (pageNum: number): Promise<Buffer | null> => {
         if (paperPageCache.has(pageNum)) return paperPageCache.get(pageNum) ?? null;
@@ -1792,6 +2099,34 @@ export class Workflow {
         paperPageCache.set(pageNum, buf);
         return buf;
       };
+      const rows = await extractPaper({
+        ask: this.client(await this.model(p.ownerId, null, 'paper')),
+        pages,
+        references: await this.renderPaperAnswers(visualAnswers),
+        promptBody,
+        renderDiagram: (spec, sig) => this.deps.py.renderDiagram(spec, sig),
+        cropReferenceImage: async (pageNum, box, sig) => {
+          sig?.throwIfAborted();
+          const pageBuf = await readPaperPageBuf(pageNum);
+          if (!pageBuf) return null;
+          const cropped = await cropPageFigure(pageBuf, box, { cleanBackground: false });
+          if (!cropped || cropped.length === 0) return null;
+          return {
+            page: pageNum,
+            data: cropped.toString('base64'),
+            mimeType: 'image/jpeg',
+            label: '原题局部配图参考',
+          };
+        },
+        onMeta: (m) => {
+          this.deps.onAiUsage?.(p.ownerId, sanitizeWorkflowAiMeta(m), 'extract_paper');
+        },
+        progress: async (progressText) => {
+          await this.paperState(id, { progressText }, 'extracting');
+        },
+      });
+      // 高清原图裁剪默认保底：按提取返回的 figureBbox/figurePage 裁剪每题原图配图（具象插图优先走 py-tools 防越界净底抠图）
+      const croppedByNormNo = new Map<string, string>();
       for (const row of rows) {
         if (!row.figureBbox) continue;
         const pageNum = row.figurePage ?? 1;
@@ -1799,10 +2134,22 @@ export class Workflow {
         if (!pageBuf) continue;
         const cropped = await cropPageFigure(pageBuf, row.figureBbox);
         if (!cropped) continue;
+        let finalBuf = cropped;
+        if (row.figureKind === 'illustration') {
+          try {
+            const cleaned = await this.deps.py.cleanIllustrationCrop(cropped);
+            if (cleaned.data) {
+              const decoded = Buffer.from(cleaned.data, 'base64');
+              if (decoded.length > 0) finalBuf = decoded;
+            }
+          } catch {
+            // py-tools 不可达时平滑降级使用本地 cropPageFigure 结果，绝不中断提取
+          }
+        }
         const key = normalizeQuestionNo(row.no);
         const figKey = `papers/${id}/figures/${safeKeySegment(row.no)}-${randomUUID()}.jpg`;
         writtenFigureKeys.push(figKey);
-        await storage.put(figKey, cropped);
+        await storage.put(figKey, finalBuf);
         croppedByNormNo.set(key, figKey);
       }
       await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' }, 'extracting');
@@ -1869,6 +2216,10 @@ export class Workflow {
           const nextEmbedding = prev?.normalizedText === cleanRow.normalizedText ? prev.embedding : null;
           const nextEmbeddingSpace =
             prev?.normalizedText === cleanRow.normalizedText ? prev.embeddingSpace : '';
+          const resolvedFigureMode =
+            cleanRow.figureMode === 'svg' && cleanRow.figureSvg
+              ? 'svg'
+              : (prev?.figureMode ?? 'auto');
 
           let resolvedQuestionId: string;
           if (prevQuestionId) {
@@ -1893,7 +2244,10 @@ export class Workflow {
                 figureTikz: cleanRow.figureTikz,
                 figureCaption: cleanRow.figureCaption,
                 figureImageKey: nextFigureImageKey,
-                figureMode: prev?.figureMode ?? livePoolQ.figureMode,
+                figureMode:
+                  cleanRow.figureMode === 'svg' && cleanRow.figureSvg
+                    ? 'svg'
+                    : (prev?.figureMode ?? livePoolQ.figureMode),
                 knowledgePoints: cleanRow.knowledgePoints,
                 rubric: cleanRow.rubric,
                 contentFingerprint,
@@ -1926,7 +2280,7 @@ export class Workflow {
                 figureTikz: cleanRow.figureTikz,
                 figureCaption: cleanRow.figureCaption,
                 figureImageKey: nextFigureImageKey,
-                figureMode: prev?.figureMode ?? 'auto',
+                figureMode: resolvedFigureMode,
                 knowledgePoints: cleanRow.knowledgePoints,
                 rubric: cleanRow.rubric,
                 contentFingerprint,
@@ -1963,7 +2317,7 @@ export class Workflow {
               figureTikz: cleanRow.figureTikz,
               figureCaption: cleanRow.figureCaption,
               figureImageKey: nextFigureImageKey,
-              figureMode: prev?.figureMode ?? 'auto',
+              figureMode: resolvedFigureMode,
               knowledgePoints: cleanRow.knowledgePoints,
               rubric: cleanRow.rubric,
               contentFingerprint,
@@ -2003,7 +2357,7 @@ export class Workflow {
             structuredOptions: normChoice.structuredOptions,
             optionLayout: normChoice.optionLayout,
             figureImageKey: nextFigureImageKey,
-            figureMode: prev?.figureMode ?? 'auto',
+            figureMode: resolvedFigureMode,
             embedding: nextEmbedding,
             embeddingSpace: nextEmbeddingSpace,
             createdAt: prev?.createdAt ?? stamp,

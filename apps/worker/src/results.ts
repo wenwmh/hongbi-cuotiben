@@ -9,7 +9,15 @@ import {
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
 import { allocateUniqueIds, computeQuestionFingerprint, normalizeQuestionNo } from '@hongbi/schema';
-import type { Batch, Mistake, PaperQuestion, PaperSourceKind, QuestionResult, Submission } from '@hongbi/schema';
+import type {
+  Batch,
+  Mistake,
+  Paper,
+  PaperQuestion,
+  PaperSourceKind,
+  QuestionResult,
+  Submission,
+} from '@hongbi/schema';
 import { Conflict, countRows, isFigureKeyReferencedInJsonb } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
 export const now = () => new Date().toISOString();
@@ -119,6 +127,100 @@ async function shouldAutoLocalEmbed(db: Repositories, ownerId: string): Promise<
   return true;
 }
 
+export function isAutoDraftPaper(
+  paper: Pick<Paper, 'sourceKind' | 'sourceFiles'> | null | undefined,
+): boolean {
+  return Boolean(paper && paper.sourceKind === 'draft' && paper.sourceFiles.length === 0);
+}
+
+export async function findMistakeForResult(
+  db: Repositories,
+  ownerId: string,
+  result: Pick<QuestionResult, 'id' | 'questionId'>,
+): Promise<Mistake | undefined> {
+  const byResult = await db.list('mistakes', { ownerId, questionResultId: result.id });
+  if (byResult[0]) return byResult[0];
+  if (result.questionId) {
+    const byQuestion = await db.list('mistakes', { ownerId, questionId: result.questionId });
+    const withHistory = byQuestion.find((m) => (m.historyResultIds ?? []).includes(result.id));
+    return withHistory ?? byQuestion[0];
+  }
+  return undefined;
+}
+
+export async function cleanupOrphanedAutoDraftPaper(
+  tx: Repositories,
+  oldPaperId: string | null | undefined,
+  excludingBatchId: string,
+  stamp: string,
+  retiredFigureKeys?: string[],
+): Promise<void> {
+  if (!oldPaperId) return;
+  const oldPaper = await tx.lock('papers', oldPaperId);
+  if (!oldPaper || !isAutoDraftPaper(oldPaper)) return;
+  const otherBatches = (await tx.list('batches', { paperId: oldPaperId })).filter(
+    (b) => b.id !== excludingBatchId,
+  );
+  if (otherBatches.length > 0) return;
+
+  const [oldItems, oldPqs] = await Promise.all([
+    tx.list('paperItems', { paperId: oldPaperId }),
+    tx.list('paperQuestions', { paperId: oldPaperId }),
+  ]);
+  for (const pq of oldPqs) {
+    if (pq.figureImageKey) retiredFigureKeys?.push(pq.figureImageKey);
+  }
+  const usageDec = new Map<string, number>();
+  const refQids = oldItems.length > 0 ? oldItems.map((i) => i.questionId) : oldPqs.map((p) => p.questionId);
+  for (const qid of refQids) {
+    if (!qid) continue;
+    usageDec.set(qid, (usageDec.get(qid) ?? 0) + 1);
+  }
+  await tx.remove('papers', oldPaperId);
+
+  for (const qid of [...usageDec.keys()].sort()) {
+    const liveQ = await tx.lock('questions', qid);
+    if (!liveQ) continue;
+    const dec = usageDec.get(qid) ?? 0;
+    const nextCount = Math.max(0, liveQ.usageCount - dec);
+    if (
+      liveQ.poolStatus === 'incomplete' &&
+      (await countRows(tx, 'paperItems', { questionId: qid })) === 0 &&
+      (await countRows(tx, 'questionResults', { questionId: qid })) === 0 &&
+      (await countRows(tx, 'mistakes', { questionId: qid })) === 0
+    ) {
+      if (liveQ.figureImageKey) retiredFigureKeys?.push(liveQ.figureImageKey);
+      await tx.remove('questions', qid);
+      continue;
+    }
+    if (nextCount !== liveQ.usageCount) {
+      await tx.put('questions', { ...liveQ, usageCount: nextCount, updatedAt: stamp });
+    }
+  }
+}
+
+function normalizeHistoryResultIds(rawIds: readonly (string | null | undefined)[]): string[] {
+  const dedup: string[] = [];
+  const seen = new Set<string>();
+  for (const rid of rawIds) {
+    if (!rid || seen.has(rid)) continue;
+    seen.add(rid);
+    dedup.push(rid);
+  }
+  return dedup.length > 100 ? dedup.slice(-100) : dedup;
+}
+
+function extractMistakeHistory(m: Mistake): string[] {
+  const hist = m.historyResultIds ?? [];
+  if (hist.length > 0) {
+    return normalizeHistoryResultIds([
+      ...hist,
+      ...(m.questionResultId && !hist.includes(m.questionResultId) ? [m.questionResultId] : []),
+    ]);
+  }
+  return m.questionResultId ? [m.questionResultId] : [];
+}
+
 export async function syncMistake(
   db: Repositories,
   ownerId: string,
@@ -128,32 +230,104 @@ export async function syncMistake(
   retiredCorrectionKeys?: string[],
   autoLocalEmbed?: boolean,
   croppedFigureKey?: string | null,
+  hideAnalysis = false,
 ) {
-  const found = (await db.list('mistakes', { ownerId, questionResultId: result.id }))[0];
-  const previous = found && (await db.lock('mistakes', found.id));
+  const effectiveQuestionId = question?.questionId ?? result.questionId ?? null;
+  const byResult = await db.list('mistakes', { ownerId, questionResultId: result.id });
+  const byQuestion = effectiveQuestionId
+    ? await db.list('mistakes', { ownerId, questionId: effectiveQuestionId })
+    : [];
+  const candidateIds = [...new Set([...byQuestion.map((m) => m.id), ...byResult.map((m) => m.id)])].sort();
+  const lockedCandidates: Mistake[] = [];
+  for (const cid of candidateIds) {
+    const locked = await db.lock('mistakes', cid);
+    if (locked) lockedCandidates.push(locked);
+  }
+  const questionMatch = effectiveQuestionId
+    ? lockedCandidates.find((m) => m.questionId === effectiveQuestionId)
+    : undefined;
+  const resultMatch = lockedCandidates.find((m) => m.questionResultId === result.id);
+  const previous = questionMatch ?? resultMatch;
+  const absorbed =
+    questionMatch && resultMatch && questionMatch.id !== resultMatch.id ? resultMatch : undefined;
+
   if (!['wrong', 'partial', 'blank'].includes(result.verdict)) {
-    if (previous && result.verdict === 'correct') {
-      if (previous.figureImageKey) retiredFigureKeys?.push(previous.figureImageKey);
-      if (retiredCorrectionKeys) {
-        retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(previous));
+    if (result.verdict === 'correct') {
+      const targets = [previous, absorbed].filter((m): m is Mistake => Boolean(m));
+      for (const target of targets) {
+        const remainingHistory = extractMistakeHistory(target).filter((rid) => rid !== result.id);
+        if (remainingHistory.length === 0) {
+          if (target.figureImageKey) retiredFigureKeys?.push(target.figureImageKey);
+          if (retiredCorrectionKeys) {
+            retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(target));
+          }
+          await db.remove('mistakes', target.id);
+        } else {
+          const fallbackResultId = remainingHistory[remainingHistory.length - 1];
+          const fallbackQr =
+            fallbackResultId !== target.questionResultId
+              ? await db.get('questionResults', fallbackResultId)
+              : undefined;
+          await db.put('mistakes', {
+            ...target,
+            questionResultId: fallbackResultId,
+            attemptCount: remainingHistory.length,
+            historyResultIds: remainingHistory,
+            studentWrongLatex: fallbackQr?.studentAnswerLatex ?? target.studentWrongLatex,
+            updatedAt: now(),
+          });
+        }
       }
-      await db.remove('mistakes', previous.id);
     }
     return;
   }
+
+  // Merge absorbed mistake (e.g. when linkPaper rebinds a placeholder question to a formal questionId already in mistakes)
+  const absorbedHistory = absorbed ? extractMistakeHistory(absorbed) : [];
+  const mergedTopicIds = absorbed
+    ? [...new Set([...(previous?.topicIds ?? []), ...absorbed.topicIds])]
+    : previous?.topicIds;
+  const mergedCorrections = absorbed
+    ? [...(previous?.corrections ?? []), ...absorbed.corrections].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt),
+      )
+    : previous?.corrections;
+  const mergedSimilarItems = absorbed
+    ? [...(previous?.similarItems ?? []), ...absorbed.similarItems]
+    : previous?.similarItems;
+  const mergedFavorite = absorbed ? Boolean(previous?.favorite || absorbed.favorite) : previous?.favorite;
+  if (absorbed) {
+    if (absorbed.figureImageKey && absorbed.figureImageKey !== previous?.figureImageKey) {
+      retiredFigureKeys?.push(absorbed.figureImageKey);
+    }
+    await db.remove('mistakes', absorbed.id);
+  }
+
+  const baseHistory = normalizeHistoryResultIds([
+    ...(previous ? extractMistakeHistory(previous) : []),
+    ...absorbedHistory,
+  ]);
+  const isNewAttempt = !baseHistory.includes(result.id);
+  const nextHistoryResultIds = normalizeHistoryResultIds(
+    isNewAttempt ? [...baseHistory, result.id] : baseHistory,
+  );
+  const nextAttemptCount = Math.max(1, nextHistoryResultIds.length);
+  const nextMastered = previous ? (isNewAttempt && previous.mastered ? false : previous.mastered) : false;
+
   // Preserve teacher metadata and a manually matched original until a batch binding supersedes it.
   const original =
     question ??
     (previous?.paperQuestionId ? await db.get('paperQuestions', previous.paperQuestionId) : undefined);
   const stem =
     original?.stemLatex ?? (previous?.stemLatex || result.wrongExcerptLatex) ?? '';
-  const analysisLatex =
-    original?.analysisLatex || previous?.analysisLatex || result.comment;
+  const analysisLatex = hideAnalysis
+    ? ''
+    : original?.analysisLatex || previous?.analysisLatex || result.comment;
   const figureSvg = original ? original.figureSvg : (previous?.figureSvg ?? null);
   let figureImageKey: string | null;
   let figureMode: Mistake['figureMode'];
-  if (original) {
-    // 已绑定结构化标准题（严格 SSOT）：配图与展示模式直接继承题库原题
+  if (original && (original.figureImageKey || original.figureSvg || !croppedFigureKey)) {
+    // 已绑定结构化标准题（含有效图或无自由裁图兜底）：配图与展示模式直接继承题库原题
     figureImageKey = original.figureImageKey ?? null;
     figureMode = original.figureMode ?? 'auto';
     if (previous?.figureImageKey && previous.figureImageKey !== figureImageKey) {
@@ -191,7 +365,9 @@ export async function syncMistake(
     ownerId,
     questionResultId: result.id,
     paperQuestionId: original?.id ?? null,
-    questionId: original?.questionId ?? result.questionId ?? previous?.questionId ?? null,
+    questionId: effectiveQuestionId ?? previous?.questionId ?? null,
+    attemptCount: nextAttemptCount,
+    historyResultIds: nextHistoryResultIds,
     title: previous?.title ?? '第 ' + result.questionNo + ' 题',
     stemLatex: stem,
     studentWrongLatex: result.studentAnswerLatex,
@@ -199,6 +375,11 @@ export async function syncMistake(
     figureSvg,
     figureImageKey,
     figureMode,
+    ...(mergedTopicIds !== undefined ? { topicIds: mergedTopicIds } : {}),
+    ...(mergedCorrections !== undefined ? { corrections: mergedCorrections } : {}),
+    ...(mergedSimilarItems !== undefined ? { similarItems: mergedSimilarItems } : {}),
+    ...(mergedFavorite !== undefined ? { favorite: mergedFavorite } : {}),
+    mastered: nextMastered,
     normalizedText,
     embedding,
     embeddingSpace,
@@ -236,7 +417,12 @@ export async function linkPaper(
     const live = await tx.lock('batches', batch.id),
       paper = await tx.get('papers', paperId);
     if (!live || !paper || live.ownerId !== paper.ownerId) throw new Error('无法关联试卷');
+    const oldPaperId = live.paperId && live.paperId !== paperId ? live.paperId : null;
     const map = questionMap(await tx.list('paperQuestions', { paperId }));
+    const paperItemsList = await tx.list('paperItems', { paperId });
+    const itemById = new Map(paperItemsList.map((it) => [it.id, it]));
+    const itemByNormNo = new Map(paperItemsList.map((it) => [normalizeQuestionNo(it.no), it]));
+    const stamp = now();
     let matched = 0;
     for (const sub of await tx.list('submissions', { batchId: live.id })) {
       const lockedSub = await tx.lock('submissions', sub.id);
@@ -244,34 +430,56 @@ export async function linkPaper(
         await tx.put('submissions', {
           ...lockedSub,
           answerSheetWarning: null,
-          updatedAt: now(),
+          updatedAt: stamp,
         });
       }
       for (const row of await tx.list('questionResults', { submissionId: sub.id })) {
-        const q = map.get(normalizeQuestionNo(row.questionNo));
-        const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
+        const normNo = normalizeQuestionNo(row.questionNo);
+        const q = map.get(normNo);
+        const linkedItem = (q ? itemById.get(q.id) : undefined) ?? itemByNormNo.get(normNo);
         const saved = await tx.put('questionResults', {
           ...row,
           paperQuestionId: q?.id ?? null,
-          questionId: q?.questionId ?? null,
+          questionId: q?.questionId ?? linkedItem?.questionId ?? null,
           paperItemId: linkedItem?.id ?? null,
           updatedAt: nextUpdatedAt(row.updatedAt),
         });
         if (q) matched++;
         if (!q && row.paperQuestionId) {
-          const old = (await tx.list('mistakes', { ownerId: live.ownerId, questionResultId: row.id }))[0];
-          if (old?.paperQuestionId === row.paperQuestionId)
+          const old = await findMistakeForResult(tx, live.ownerId, row);
+          if (old?.paperQuestionId === row.paperQuestionId) {
             await tx.put('mistakes', {
               ...old,
               paperQuestionId: null,
               ...(old.questionId && old.questionId === row.questionId ? { questionId: null } : {}),
             });
+          }
         }
         await syncMistake(tx, live.ownerId, saved, q, retiredFigureKeys, retiredCorrectionKeys);
+        if (sub.studentId && sub.studentId !== live.ownerId) {
+          const existingStuMistake = await findMistakeForResult(tx, sub.studentId, row);
+          if (existingStuMistake) {
+            await syncMistake(
+              tx,
+              sub.studentId,
+              saved,
+              q,
+              retiredFigureKeys,
+              retiredCorrectionKeys,
+              undefined,
+              undefined,
+              !live.showAnswers,
+            );
+          }
+        }
       }
     }
     const nextDraft = live.draftStandard?.status === 'solving' ? null : live.draftStandard;
-    return { batch: await tx.put('batches', { ...live, paperId, draftStandard: nextDraft }), matched };
+    const updatedBatch = await tx.put('batches', { ...live, paperId, draftStandard: nextDraft });
+    if (oldPaperId) {
+      await cleanupOrphanedAutoDraftPaper(tx, oldPaperId, live.id, stamp, retiredFigureKeys);
+    }
+    return { batch: updatedBatch, matched };
   });
   if (storage && retiredFigureKeys.length) {
     await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
@@ -326,7 +534,12 @@ export async function promoteBatchPaper(
 
   const livePreBatch = await db.get('batches', batch.id);
   if (!livePreBatch) throw new Conflict('批次不存在');
-  if (livePreBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+  if (livePreBatch.paperId) {
+    const prePaper = await db.get('papers', livePreBatch.paperId);
+    if (!isAutoDraftPaper(prePaper)) {
+      throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+    }
+  }
   if (!extractWithAi && fromDraft) {
     if (
       livePreBatch.draftStandard?.status !== 'ready' ||
@@ -426,10 +639,17 @@ export async function promoteBatchPaper(
 
     // 3A. 高保真提取入库分支：创建 queued 试卷并绑定批次（保留已有 draftStandard 直至提取完成），由调用方入队 extract_paper
     if (extractWithAi) {
+      const retiredFigureKeys: string[] = [];
       const queued = await db.transaction(async (tx) => {
         const liveBatch = await tx.lock('batches', batch.id);
         if (!liveBatch) throw new Conflict('批次不存在');
-        if (liveBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+        const oldAutoDraftId = liveBatch.paperId;
+        if (oldAutoDraftId) {
+          const existingPaper = await tx.get('papers', oldAutoDraftId);
+          if (!isAutoDraftPaper(existingPaper)) {
+            throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+          }
+        }
         const paperTitle = title?.trim() || `${liveBatch.title}`;
         const ts = now();
         const paper = await tx.put('papers', {
@@ -454,8 +674,14 @@ export async function promoteBatchPaper(
           paperId: paper.id,
           draftStandard: nextDraft,
         });
+        if (oldAutoDraftId) {
+          await cleanupOrphanedAutoDraftPaper(tx, oldAutoDraftId, liveBatch.id, ts, retiredFigureKeys);
+        }
         return { paper, questionCount: 0, batch: updatedBatch, matched: 0 };
       });
+      if (retiredFigureKeys.length) {
+        await cleanupRetiredMistakeFigureKeys(db, storage, retiredFigureKeys);
+      }
       return queued;
     }
 
@@ -465,7 +691,13 @@ export async function promoteBatchPaper(
     const promoted = await db.transaction(async (tx) => {
       const liveBatch = await tx.lock('batches', batch.id);
       if (!liveBatch) throw new Conflict('批次不存在');
-      if (liveBatch.paperId) throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+      const oldAutoDraftId = liveBatch.paperId;
+      if (oldAutoDraftId) {
+        const existingPaper = await tx.get('papers', oldAutoDraftId);
+        if (!isAutoDraftPaper(existingPaper)) {
+          throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
+        }
+      }
 
       const liveSub = await tx.lock('submissions', resolvedSubId);
       if (!liveSub || liveSub.batchId !== liveBatch.id || liveSub.status !== 'done') {
@@ -697,6 +929,9 @@ export async function promoteBatchPaper(
 
       const nextDraft = liveBatch.draftStandard?.status === 'solving' ? null : liveBatch.draftStandard;
       const updatedBatch = await tx.put('batches', { ...liveBatch, paperId: paper.id, draftStandard: nextDraft });
+      if (oldAutoDraftId) {
+        await cleanupOrphanedAutoDraftPaper(tx, oldAutoDraftId, liveBatch.id, ts, retiredFigureKeys);
+      }
       return { paper, questionCount: savedQuestions.length, batch: updatedBatch, matched };
     });
     if (retiredFigureKeys.length) {

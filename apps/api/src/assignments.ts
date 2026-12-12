@@ -24,6 +24,7 @@ import {
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
+  findMistakeForResult,
   gradeSubmissionJob,
   isSolveLeaseActive,
   now,
@@ -403,20 +404,25 @@ export function assignmentRoutes(ctx: Context) {
         !lockedSubs.some((s) => s.status === 'grading' || s.status === 'queued'),
         '请等待批改完成',
       );
-      const regradingResults = await listIn(
+      const allBatchResults = await listIn(
         tx,
         'questionResults',
         'submissionId',
         lockedSubs.map((s) => s.id),
-        { status: 'regrading' },
       );
-      requireState(regradingResults.length === 0, '请等待单题重批完成');
+      requireState(
+        !allBatchResults.some((r) => r.status === 'regrading'),
+        '请等待单题重批完成',
+      );
+      const sliceKeys = allBatchResults
+        .map((r) => r.answerSliceKey)
+        .filter((k): k is string => Boolean(k));
       const allAs = await tx.list('assignmentSubmissions', { assignmentId: liveAsgn.id });
       await tx.remove('batches', liveBatch.id);
-      return { batch: liveBatch, asgn: liveAsgn, allAs, subs: lockedSubs };
+      return { batch: liveBatch, asgn: liveAsgn, allAs, subs: lockedSubs, sliceKeys };
     });
 
-    const keySet = new Set<string>();
+    const keySet = new Set<string>(deleted.sliceKeys);
     for (const f of deleted.asgn.attachments) keySet.add(f.key);
     for (const f of deleted.batch.referenceFiles) keySet.add(f.key);
     for (const as of deleted.allAs) {
@@ -731,7 +737,7 @@ export function assignmentRoutes(ctx: Context) {
             returnedResultIds.push(qr.id);
             const pq = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
             const teacherMistake = !pq
-              ? (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: qr.id }))[0]
+              ? await findMistakeForResult(tx, liveBatch.ownerId, qr)
               : undefined;
             const synced = await syncMistake(
               tx,
@@ -742,6 +748,7 @@ export function assignmentRoutes(ctx: Context) {
               retiredCorrectionKeys,
               studentAutoLocalEmbed,
               teacherMistake?.figureImageKey ?? undefined,
+              !liveBatch.showAnswers,
             );
             if (synced) {
               const dq = !pq ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;

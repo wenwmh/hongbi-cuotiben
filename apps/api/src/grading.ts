@@ -18,6 +18,7 @@ import {
   normalizeQuestionNo,
   promotePaperInput,
   publishPatch,
+  recropAnswerSliceInput,
   regradeInput,
   resolveRecheckInput,
   resultPatch,
@@ -37,10 +38,13 @@ import type {
   Submission,
 } from '@hongbi/schema';
 import {
+  buildAnswerSliceKey,
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
   collectMistakeCorrectionImageKeys,
+  cropAnswerRegionsSlice,
+  findMistakeForResult,
   gradeSubmissionJob,
   isSolveLeaseActive,
   linkPaper,
@@ -129,7 +133,7 @@ function normalizeResultPages(
 import { decodeValidatedUploads, removeFiles, saveUploads, streamEvents } from './assets.js';
 import { exportBatch, exportBatchMistakeWorksheets, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
+  const { app, auth, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
   let undoTotalBytes = 0;
@@ -443,7 +447,7 @@ export function gradingRoutes(ctx: Context) {
     const liveBatch = await tx.get('batches', batchId);
     if (!liveBatch) return;
     const teacherMistake = !pq
-      ? (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: row.id }))[0]
+      ? await findMistakeForResult(tx, liveBatch.ownerId, row)
       : undefined;
     const synced = await syncMistake(
       tx,
@@ -454,6 +458,7 @@ export function gradingRoutes(ctx: Context) {
       retiredCorrectionKeys,
       undefined,
       teacherMistake?.figureImageKey ?? undefined,
+      !liveBatch.showAnswers,
     );
     if (!synced) return;
     const dq =
@@ -491,17 +496,19 @@ export function gradingRoutes(ctx: Context) {
     tx: Repositories,
     sub: Submission,
     batchOwnerId: string,
-    resultId: string,
+    result: QuestionResult,
     retiredFigureKeys: string[],
     retiredCorrectionKeys: string[],
   ) {
     if (!sub.studentId || sub.studentId === batchOwnerId) return;
-    for (const m of await tx.list('mistakes', { ownerId: sub.studentId, questionResultId: resultId })) {
-      const lockedM = await tx.lock('mistakes', m.id);
-      if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
-      retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
-      await tx.remove('mistakes', m.id);
-    }
+    await syncMistake(
+      tx,
+      sub.studentId,
+      { ...result, verdict: 'correct' },
+      undefined,
+      retiredFigureKeys,
+      retiredCorrectionKeys,
+    );
   }
   app.delete(prefix + '/batches/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
@@ -523,14 +530,19 @@ export function gradingRoutes(ctx: Context) {
         !lockedSubs.some((s) => s.status === 'grading' || s.status === 'queued'),
         '请等待批改完成',
       );
-      const regradingResults = await listIn(
+      const allBatchResults = await listIn(
         tx,
         'questionResults',
         'submissionId',
         lockedSubs.map((s) => s.id),
-        { status: 'regrading' },
       );
-      requireState(regradingResults.length === 0, '请等待单题重批完成');
+      requireState(
+        !allBatchResults.some((r) => r.status === 'regrading'),
+        '请等待单题重批完成',
+      );
+      const sliceKeys = allBatchResults
+        .map((r) => r.answerSliceKey)
+        .filter((k): k is string => Boolean(k));
       const linkedAssignments = await tx.list('assignments', { batchId: liveBatch.id });
       const extraFiles: Submission['sourceFiles'] = [];
       for (const asgn of linkedAssignments) {
@@ -540,10 +552,13 @@ export function gradingRoutes(ctx: Context) {
         }
       }
       await tx.remove('batches', liveBatch.id);
-      return { batch: liveBatch, subs: lockedSubs, extraFiles };
+      return { batch: liveBatch, subs: lockedSubs, extraFiles, sliceKeys };
     });
     await removeFiles(storage, deleted.batch.referenceFiles).catch(() => {});
     if (deleted.extraFiles.length) await removeFiles(storage, deleted.extraFiles).catch(() => {});
+    if (deleted.sliceKeys.length) {
+      await Promise.allSettled(deleted.sliceKeys.map((k) => storage.delete(k)));
+    }
     for (const s of deleted.subs) await cleanup(s);
     return reply.code(204).send();
   });
@@ -1342,18 +1357,31 @@ export function gradingRoutes(ctx: Context) {
     const { sub, b } = await readSub(await teacher(req), req.params.id);
     const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
     const resultIds = results.map((r) => r.id);
-    const [paperQuestions, ownerMistakes] = await Promise.all([
+    const questionIds = [...new Set(results.map((r) => r.questionId).filter((v): v is string => Boolean(v)))];
+    const [paperQuestions, ownerMistakesByResult, ownerMistakesByQuestion] = await Promise.all([
       b.paperId ? listLite(db, 'paperQuestions', { paperId: b.paperId }) : Promise.resolve([]),
       listIn(db, 'mistakes', 'questionResultId', resultIds, { ownerId: b.ownerId }, { lite: true }),
+      questionIds.length > 0
+        ? listIn(db, 'mistakes', 'questionId', questionIds, { ownerId: b.ownerId }, { lite: true })
+        : Promise.resolve([]),
     ]);
     const qs = new Map(paperQuestions.map((q) => [q.id, stripEmbedding(q)]));
     const draftByNo = new Map(
       (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
     );
     const mistakeIdByResultId = new Map<string, string>();
-    for (const m of ownerMistakes) {
+    const mistakeIdByQuestionId = new Map<string, string>();
+    for (const m of ownerMistakesByResult) {
       if (m.questionResultId && !mistakeIdByResultId.has(m.questionResultId)) {
         mistakeIdByResultId.set(m.questionResultId, m.id);
+      }
+    }
+    for (const m of ownerMistakesByQuestion) {
+      if (m.questionId && !mistakeIdByQuestionId.has(m.questionId)) {
+        mistakeIdByQuestionId.set(m.questionId, m.id);
+      }
+      for (const rid of m.historyResultIds ?? []) {
+        if (!mistakeIdByResultId.has(rid)) mistakeIdByResultId.set(rid, m.id);
       }
     }
     return {
@@ -1391,7 +1419,9 @@ export function gradingRoutes(ctx: Context) {
           ...r,
           paperQuestion,
           draftQuestion,
-          mistakeId: mistakeIdByResultId.get(r.id) ?? null,
+          mistakeId:
+            mistakeIdByResultId.get(r.id) ??
+            (r.questionId ? (mistakeIdByQuestionId.get(r.questionId) ?? null) : null),
         };
       }),
     };
@@ -1411,10 +1441,14 @@ export function gradingRoutes(ctx: Context) {
       own(a, liveBatch.ownerId);
       const liveSub = exists(await tx.lock('submissions', sub.id));
       requireState(liveSub.status !== 'grading' && liveSub.status !== 'queued', '请等待批改完成');
+      const subResults = await tx.list('questionResults', { submissionId: liveSub.id });
       requireState(
-        (await tx.list('questionResults', { submissionId: liveSub.id, status: 'regrading' })).length === 0,
+        !subResults.some((r) => r.status === 'regrading'),
         '请等待单题重批完成',
       );
+      const sliceKeys = subResults
+        .map((r) => r.answerSliceKey)
+        .filter((k): k is string => Boolean(k));
       requireState(
         !(
           isSolveLeaseActive(liveBatch.draftStandard) &&
@@ -1435,10 +1469,13 @@ export function gradingRoutes(ctx: Context) {
         });
       }
       await tx.remove('submissions', liveSub.id);
-      return { liveSub, preservedKeys };
+      return { liveSub, preservedKeys, sliceKeys };
     });
     const deletableSources = deleted.liveSub.sourceFiles.filter((f) => !deleted.preservedKeys.has(f.key));
     await removeFiles(storage, deletableSources).catch(() => {});
+    if (deleted.sliceKeys.length) {
+      await Promise.allSettled(deleted.sliceKeys.map((k) => storage.delete(k)));
+    }
     if (deleted.liveSub.exportKey) await storage.delete(deleted.liveSub.exportKey).catch(() => {});
     if (deleted.liveSub.exportDetailedKey)
       await storage.delete(deleted.liveSub.exportDetailedKey).catch(() => {});
@@ -1483,6 +1520,161 @@ export function gradingRoutes(ctx: Context) {
     },
   );
   const params = z.object({ resultId: id });
+  const readSubmissionPageForSlice = async (sub: Submission, pageNum: number): Promise<Buffer | null> => {
+    const setId = sub.renderedPageSetId ?? sub.id;
+    for (const res of ['full', 'preview'] as const) {
+      const buf = await storage.get(pageKey('submission', setId, pageNum, res), 16_000_000).catch(() => undefined);
+      if (buf && buf.length > 0) return buf;
+    }
+    return null;
+  };
+  app.get(
+    prefix + '/results/:resultId/slice',
+    {
+      schema: {
+        params,
+        querystring: z.object({
+          region: z.coerce.number().int().min(0).max(19).optional(),
+          v: z.string().max(512).optional(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const a = await auth(req);
+      const qr = exists(await db.get('questionResults', req.params.resultId));
+      const sub = exists(await db.get('submissions', qr.submissionId));
+      const batch = exists(await db.get('batches', sub.batchId));
+
+      if (a.role === 'student') {
+        if (sub.studentId !== a.id || !batch.published) deny();
+        const linkedAssignments = await db.list('assignments', { batchId: batch.id });
+        if (linkedAssignments.length > 0) {
+          const asSubs = await listIn(
+            db,
+            'assignmentSubmissions',
+            'assignmentId',
+            linkedAssignments.map((asgn) => asgn.id),
+            { studentId: a.id },
+          );
+          const hasReturned = asSubs.some(
+            (as) => as.state === 'returned' && (!as.submissionId || as.submissionId === sub.id),
+          );
+          if (!hasReturned) deny();
+        }
+      } else {
+        own(a, batch.ownerId);
+      }
+
+      if (req.query.region === undefined && qr.answerSliceKey) {
+        const stored = await storage.get(qr.answerSliceKey).catch(() => undefined);
+        if (stored && stored.length > 0) {
+          return reply
+            .header('X-Content-Type-Options', 'nosniff')
+            .header('Cache-Control', 'private, max-age=300')
+            .type('image/webp')
+            .send(stored);
+        }
+      }
+
+      const dynamicBuf = await cropAnswerRegionsSlice(
+        (pageNum) => readSubmissionPageForSlice(sub, pageNum),
+        qr.answerRegions ?? [],
+        {
+          regionIndex: req.query.region,
+          anchorY: qr.anchorY,
+          page: qr.page,
+        },
+      );
+      if (!dynamicBuf || dynamicBuf.length === 0) {
+        throw new HttpError(404, '该题暂无可裁切的作答切片');
+      }
+      return reply
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Cache-Control', 'private, max-age=300')
+        .type('image/webp')
+        .send(dynamicBuf);
+    },
+  );
+  app.post(
+    prefix + '/results/:resultId/recrop-slice',
+    { schema: { params, body: recropAnswerSliceInput } },
+    async (req) => {
+      const a = await teacher(req);
+      const qr = exists(await db.get('questionResults', req.params.resultId));
+      const { sub } = await readSub(a, qr.submissionId);
+      requireState(sub.status === 'done' && qr.status !== 'regrading', '本题正在处理中');
+      if (sub.pageCount <= 0 || req.body.page < 1 || req.body.page > sub.pageCount) {
+        bad('目标页码超出答卷总页数');
+      }
+      if (req.body.regionIndex !== undefined && req.body.regionIndex >= (qr.answerRegions ?? []).length) {
+        bad('目标切片区域索引不存在');
+      }
+      limitUpload(a.id);
+
+      const candidateRegions =
+        req.body.regionIndex !== undefined
+          ? (qr.answerRegions ?? []).map((reg, idx) =>
+              idx === req.body.regionIndex
+                ? { page: req.body.page, bbox: req.body.bbox, kind: reg.kind }
+                : reg,
+            )
+          : [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
+
+      const cropped = await cropAnswerRegionsSlice(
+        (pageNum) => readSubmissionPageForSlice(sub, pageNum),
+        candidateRegions,
+        { paddingRatio: 0, minPadPx: 0 },
+      );
+      if (!cropped || cropped.length === 0) {
+        return bad('框选区域过小或原卷页图不存在，请适当放大选区后重试');
+      }
+
+      const nextSliceKey = buildAnswerSliceKey(sub.id, qr.questionNo);
+      await storage.put(nextSliceKey, cropped);
+
+      let outcome: { row: QuestionResult; oldSliceKey: string | null };
+      try {
+        outcome = await db.transaction(async (tx) => {
+          const liveSub = exists(await tx.lock('submissions', sub.id));
+          const live = exists(await tx.lock('questionResults', qr.id));
+          requireState(liveSub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+          if (liveSub.pageCount <= 0 || req.body.page > liveSub.pageCount) {
+            bad('目标页码超出答卷总页数');
+          }
+          const liveRegions = live.answerRegions ?? [];
+          const nextRegions =
+            req.body.regionIndex !== undefined && req.body.regionIndex < liveRegions.length
+              ? liveRegions.map((reg, idx) =>
+                  idx === req.body.regionIndex
+                    ? { page: req.body.page, bbox: req.body.bbox, kind: reg.kind }
+                    : reg,
+                )
+              : [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
+          const primaryRegion = nextRegions[0];
+          const nextPages = [...new Set(nextRegions.map((reg) => reg.page))].sort((x, y) => x - y);
+          const nextAnchorY = Math.round((primaryRegion.bbox[1] + primaryRegion.bbox[3]) / 2);
+          const row = await tx.put('questionResults', {
+            ...live,
+            page: primaryRegion.page,
+            pages: nextPages,
+            anchorY: nextAnchorY,
+            answerRegions: nextRegions,
+            answerSliceKey: nextSliceKey,
+            updatedAt: nextUpdatedAt(live.updatedAt),
+          });
+          return { row, oldSliceKey: live.answerSliceKey ?? null };
+        });
+      } catch (err) {
+        await storage.delete(nextSliceKey).catch(() => {});
+        throw err;
+      }
+
+      if (outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey) {
+        await storage.delete(outcome.oldSliceKey).catch(() => {});
+      }
+      return outcome.row;
+    },
+  );
   app.patch(prefix + '/results/:resultId', { schema: { params, body: resultPatch } }, async (req, reply) => {
     const a = await teacher(req),
       r = exists(await db.get('questionResults', req.params.resultId)),
@@ -1491,12 +1683,12 @@ export function gradingRoutes(ctx: Context) {
       const sub = exists(await tx.lock('submissions', r.submissionId)),
         live = exists(await tx.lock('questionResults', r.id));
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
-      const foundMistake = (await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id }))[0] ?? null;
+      const foundMistake = (await findMistakeForResult(tx, b.ownerId, live)) ?? null;
       // 在错题行锁内拍摄恢复快照，防止并发订正遗漏
       const lockedPrevMistake = foundMistake ? ((await tx.lock('mistakes', foundMistake.id)) ?? null) : null;
       const foundStudentMistake =
         sub.studentId && sub.studentId !== b.ownerId
-          ? ((await tx.list('mistakes', { ownerId: sub.studentId, questionResultId: live.id }))[0] ?? null)
+          ? ((await findMistakeForResult(tx, sub.studentId, live)) ?? null)
           : null;
       const lockedPrevStudentMistake = foundStudentMistake
         ? ((await tx.lock('mistakes', foundStudentMistake.id)) ?? null)
@@ -1662,7 +1854,7 @@ export function gradingRoutes(ctx: Context) {
         retiredFigureKeys,
         retiredCorrectionKeys,
       );
-      const afterMistake = (await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: row.id }))[0] ?? null;
+      const afterMistake = (await findMistakeForResult(tx, b.ownerId, row)) ?? null;
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
       return {
         row,
@@ -1722,7 +1914,8 @@ export function gradingRoutes(ctx: Context) {
           resultVersionDigest(live) === snap.expectedResultDigest,
           '该题之后已有新修改，不能撤销较早的操作',
         );
-        const currentMistakes = await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id });
+        const foundCurrent = await findMistakeForResult(tx, b.ownerId, live);
+        const currentMistakes = foundCurrent ? [foundCurrent] : [];
         if (snap.expectedMistakeId === null) {
           requireState(currentMistakes.length === 0, '关联错题之后已有新变化，不能撤销该次改判');
         } else {
@@ -1765,10 +1958,8 @@ export function gradingRoutes(ctx: Context) {
           }
         }
         if (sub.studentId && sub.studentId !== b.ownerId) {
-          const currentStudentMistakes = await tx.list('mistakes', {
-            ownerId: sub.studentId,
-            questionResultId: live.id,
-          });
+          const foundCurrentStu = await findMistakeForResult(tx, sub.studentId, live);
+          const currentStudentMistakes = foundCurrentStu ? [foundCurrentStu] : [];
           if (snap.previousStudentMistake) {
             const spqExists = snap.previousStudentMistake.paperQuestionId
               ? Boolean(await tx.get('paperQuestions', snap.previousStudentMistake.paperQuestionId))
@@ -1839,26 +2030,18 @@ export function gradingRoutes(ctx: Context) {
 
         const previousResult: QuestionResult = structuredClone(live);
         // 严格加锁关联错题行再拍快照，防止 PG READ COMMITTED 下并发错题订正被 Undo 覆盖
-        const rawMistakes = (
-          await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: live.id })
-        ).sort((x, y) => x.id.localeCompare(y.id));
-        let existingMistake: Mistake | null = null;
-        for (const em of rawMistakes) {
-          const lockedM = await tx.lock('mistakes', em.id);
-          if (lockedM && !existingMistake) existingMistake = lockedM;
-        }
+        const foundRcMistake = await findMistakeForResult(tx, liveBatch.ownerId, live);
+        const existingMistake: Mistake | null = foundRcMistake
+          ? ((await tx.lock('mistakes', foundRcMistake.id)) ?? null)
+          : null;
         const previousMistake: Mistake | null = existingMistake ? structuredClone(existingMistake) : null;
-        const rawStudentMistakes =
+        const foundRcStudentMistake =
           sub.studentId && sub.studentId !== liveBatch.ownerId
-            ? (await tx.list('mistakes', { ownerId: sub.studentId, questionResultId: live.id })).sort((x, y) =>
-                x.id.localeCompare(y.id),
-              )
-            : [];
-        let existingStudentMistake: Mistake | null = null;
-        for (const esm of rawStudentMistakes) {
-          const lockedSm = await tx.lock('mistakes', esm.id);
-          if (lockedSm && !existingStudentMistake) existingStudentMistake = lockedSm;
-        }
+            ? await findMistakeForResult(tx, sub.studentId, live)
+            : undefined;
+        const existingStudentMistake: Mistake | null = foundRcStudentMistake
+          ? ((await tx.lock('mistakes', foundRcStudentMistake.id)) ?? null)
+          : null;
         const previousStudentMistake: Mistake | null = existingStudentMistake
           ? structuredClone(existingStudentMistake)
           : null;
@@ -1986,8 +2169,7 @@ export function gradingRoutes(ctx: Context) {
           retiredFigureKeys,
           retiredCorrectionKeys,
         );
-        const afterMistake =
-          (await tx.list('mistakes', { ownerId: liveBatch.ownerId, questionResultId: row.id }))[0] ?? null;
+        const afterMistake = (await findMistakeForResult(tx, liveBatch.ownerId, row)) ?? null;
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
         return {
           row,
@@ -2109,10 +2291,13 @@ export function gradingRoutes(ctx: Context) {
           bad(`补录页码(${req.body.page})超出原卷总页数(${sub.pageCount})`);
         }
         const validatedPage = req.body.page;
+        const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
         const row = await tx.put('questionResults', {
           id: randomUUID(),
           submissionId: sub.id,
           paperQuestionId: matchedQ?.id ?? null,
+          questionId: matchedQ?.questionId ?? null,
+          paperItemId: linkedItem?.id ?? null,
           orderIndex: rows.length,
           questionNo: req.body.questionNo,
           page: validatedPage,
@@ -2252,10 +2437,13 @@ export function gradingRoutes(ctx: Context) {
                   ? live.anchorY
                   : null
                 : (inheritedNorm?.anchorY ?? null);
+          const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
           const row = await tx.put('questionResults', {
             id: isFirst ? live.id : randomUUID(),
             submissionId: sub.id,
             paperQuestionId: matchedQ?.id ?? null,
+            questionId: matchedQ?.questionId ?? null,
+            paperItemId: linkedItem?.id ?? null,
             orderIndex: idx + i,
             questionNo: part.questionNo,
             page: partPage,
@@ -2409,18 +2597,22 @@ export function gradingRoutes(ctx: Context) {
         // 清理多余题的自动错题并删除多余记录（仅在全部容量校验通过后才删除源题）
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
+        const retiredSliceKeys: string[] = [];
         for (const r of rest) {
-          for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: r.id })) {
-            const lockedM = await tx.lock('mistakes', m.id);
-            if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
-            retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
-            await tx.remove('mistakes', m.id);
-          }
+          if (r.answerSliceKey) retiredSliceKeys.push(r.answerSliceKey);
+          await syncMistake(
+            tx,
+            b.ownerId,
+            { ...r, verdict: 'correct' },
+            undefined,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+          );
           await removeStudentMistakesForResult(
             tx,
             sub,
             b.ownerId,
-            r.id,
+            r,
             retiredFigureKeys,
             retiredCorrectionKeys,
           );
@@ -2428,10 +2620,13 @@ export function gradingRoutes(ctx: Context) {
         }
         const qs = b.paperId ? await tx.list('paperQuestions', { paperId: b.paperId }) : [];
         const matchedQ = qs.find((q) => normalizeQuestionNo(q.no) === normNo);
+        const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
         const merged = await tx.put('questionResults', {
           ...first,
           questionNo: targetNo,
           paperQuestionId: matchedQ?.id ?? first.paperQuestionId,
+          questionId: matchedQ?.questionId ?? first.questionId,
+          paperItemId: linkedItem?.id ?? first.paperItemId,
           page: mergedPageNorm.page,
           pages: mergedPageNorm.pages,
           anchorY: mergedPageNorm.anchorY,
@@ -2479,7 +2674,14 @@ export function gradingRoutes(ctx: Context) {
           }
         }
         const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return { row: merged, oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
+        return {
+          row: merged,
+          oldExportKey,
+          oldExportDetailedKey,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+          retiredSliceKeys,
+        };
       });
       const releasedUndoFigures: string[] = [];
       const releasedUndoCorrections: string[] = [];
@@ -2490,6 +2692,9 @@ export function gradingRoutes(ctx: Context) {
       }
       await workflow.resultEvent(b.id, saved.row);
       await deleteExportKeys(saved.oldExportKey, saved.oldExportDetailedKey);
+      if (saved.retiredSliceKeys.length) {
+        await Promise.allSettled(saved.retiredSliceKeys.map((k) => storage.delete(k)));
+      }
       await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoFigures]);
       await cleanupMistakeCorrections(
         [...saved.retiredCorrectionKeys, ...releasedUndoCorrections],
@@ -2508,17 +2713,20 @@ export function gradingRoutes(ctx: Context) {
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
       const retiredFigureKeys: string[] = [];
       const retiredCorrectionKeys: string[] = [];
-      for (const m of await tx.list('mistakes', { ownerId: b.ownerId, questionResultId: live.id })) {
-        const lockedM = await tx.lock('mistakes', m.id);
-        if (lockedM?.figureImageKey) retiredFigureKeys.push(lockedM.figureImageKey);
-        retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(lockedM));
-        await tx.remove('mistakes', m.id);
-      }
+      const retiredSliceKey = live.answerSliceKey;
+      await syncMistake(
+        tx,
+        b.ownerId,
+        { ...live, verdict: 'correct' },
+        undefined,
+        retiredFigureKeys,
+        retiredCorrectionKeys,
+      );
       await removeStudentMistakesForResult(
         tx,
         sub,
         b.ownerId,
-        live.id,
+        live,
         retiredFigureKeys,
         retiredCorrectionKeys,
       );
@@ -2530,10 +2738,11 @@ export function gradingRoutes(ctx: Context) {
         }
       }
       const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys };
+      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys, retiredSliceKey };
     });
     const releasedUndo = invalidateUndoForResult(target.id);
     await deleteExportKeys(cleaned.oldExportKey, cleaned.oldExportDetailedKey);
+    if (cleaned.retiredSliceKey) await storage.delete(cleaned.retiredSliceKey).catch(() => {});
     await cleanupMistakeFigures([...cleaned.retiredFigureKeys, ...releasedUndo.figures]);
     await cleanupMistakeCorrections([...cleaned.retiredCorrectionKeys, ...releasedUndo.corrections], [b.ownerId]);
     return reply.code(204).send();

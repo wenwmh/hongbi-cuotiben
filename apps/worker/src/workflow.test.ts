@@ -1253,8 +1253,9 @@ it('PR #3B: persists steps/stepScores/pages/errorTag, regrades cross-page spans,
   data.set(pageKey('submission', pageSet, 2, 'preview'), hugePreview);
   data.set(pageKey('submission', pageSet, 3, 'full'), hugePreview);
   data.set(pageKey('submission', pageSet, 3, 'preview'), hugePreview);
+  const latestRes = (await db.get('questionResults', res.id))!;
   await db.put('questionResults', {
-    ...res,
+    ...latestRes,
     status: 'regrading',
     regradeOptions: { requestId: 'req-huge' },
   });
@@ -3285,8 +3286,10 @@ it('crops free-grading figures into mistakes, persists answerSheetWarning, extra
   });
   await fx.wf.run({ type: 'grade_submission', id: 's-bound-2' });
   const allMistakes = await fx.db.list('mistakes', { ownerId: 'owner' });
-  expect(allMistakes).toHaveLength(2);
-  expect(allMistakes.every((m) => m.figureImageKey === pq.figureImageKey)).toBe(true);
+  expect(allMistakes).toHaveLength(1);
+  expect(allMistakes[0].attemptCount).toBe(2);
+  expect(allMistakes[0].historyResultIds).toHaveLength(2);
+  expect(allMistakes[0].figureImageKey).toBe(pq.figureImageKey);
 
   // 5. promoteBatchPaper(extractWithAi: false, sourceKind: 'draft') 秒级存为待入库草稿卷
   mode = 'free_grade';
