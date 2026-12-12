@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { z } from '@hongbi/schema';
 import { expect, it } from 'vitest';
-import { PY_RETRY_503_DELAYS_MS, PyToolsClient } from './py.js';
+import { PY_RETRY_503_DELAYS_MS, PyToolsClient, pyToolsTimeoutMs } from './py.js';
 
 async function withMockServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -215,4 +215,91 @@ it('automatically renders large PDFs in 15-page chunks when full render hits 422
       ]);
     },
   );
+});
+
+it('renderDiagram posts spec to /diagram/render and surfaces 422 geometry details', async () => {
+  const receivedBodies: Record<string, unknown>[] = [];
+  await withMockServer(
+    async (req, res) => {
+      const body = await readJsonBody(req);
+      receivedBodies.push(body);
+      if (req.url === '/diagram/render') {
+        const spec = body.spec as Record<string, unknown> | undefined;
+        if (spec?.kind === 'broken') {
+          res.writeHead(422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ detail: "GeometryError: point 'E' references undefined point 'D'" }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 280"><line x1="0" y1="0" x2="10" y2="10"/></svg>',
+            tikz: '\\begin{tikzpicture}\\end{tikzpicture}',
+            width: 360,
+            height: 280,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    },
+    async (client) => {
+      const ok = await client.renderDiagram({ kind: 'geometry', points: [] });
+      expect(ok.width).toBe(360);
+      expect(ok.height).toBe(280);
+      expect(ok.svg).toContain('<svg ');
+      expect(ok.tikz).toContain('tikzpicture');
+      expect(receivedBodies[0]).toEqual({ spec: { kind: 'geometry', points: [] } });
+
+      await expect(client.renderDiagram({ kind: 'broken' })).rejects.toMatchObject({
+        status: 422,
+        message: "py-tools /diagram/render HTTP 422: GeometryError: point 'E' references undefined point 'D'",
+      });
+    },
+  );
+});
+
+it('cleanIllustrationCrop sends base64 image, maps camelCase fields, and guards empty/oversized inputs', async () => {
+  const fakeJpg = Buffer.from('clean-illustration-jpg').toString('base64');
+  let capturedUrl = '';
+  let capturedData = '';
+  await withMockServer(
+    async (req, res) => {
+      capturedUrl = req.url ?? '';
+      const body = await readJsonBody(req);
+      capturedData = String(body.data ?? '');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: fakeJpg,
+          width: 480,
+          height: 200,
+          trimmed_edges: true,
+          cleaned_background: true,
+        }),
+      );
+    },
+    async (client) => {
+      await expect(client.cleanIllustrationCrop(Buffer.alloc(0))).rejects.toThrow('不能为空');
+      const src = Buffer.from('raw-crop-bytes');
+      const out = await client.cleanIllustrationCrop(src);
+      expect(capturedUrl).toBe('/image/clean-illustration-crop');
+      expect(capturedData).toBe(src.toString('base64'));
+      expect(out).toEqual({
+        data: fakeJpg,
+        width: 480,
+        height: 200,
+        trimmedEdges: true,
+        cleanedBackground: true,
+      });
+    },
+  );
+});
+
+it('uses tight per-route timeouts for /math, /diagram/render, and /image/clean-illustration-crop', () => {
+  expect(pyToolsTimeoutMs('/math/verify')).toBe(6000);
+  expect(pyToolsTimeoutMs('/diagram/render')).toBe(8000);
+  expect(pyToolsTimeoutMs('/image/clean-illustration-crop')).toBe(20000);
+  expect(pyToolsTimeoutMs('/pdf/render')).toBe(90000);
 });

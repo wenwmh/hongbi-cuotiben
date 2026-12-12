@@ -59,6 +59,27 @@ export const docxExtractResultSchema = z.object({
 });
 export type DocxExtractResult = z.output<typeof docxExtractResultSchema>;
 export type DocxExtractedImage = z.output<typeof docxImageSchema>;
+export const diagramRenderOutputSchema = z.object({
+  svg: z.string().min(1),
+  tikz: z.string(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+export type DiagramRenderOutput = z.output<typeof diagramRenderOutputSchema>;
+const cleanIllustrationCropRawSchema = z.object({
+  data: bytes,
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  trimmed_edges: z.boolean().optional().default(false),
+  cleaned_background: z.boolean().optional().default(false),
+});
+export interface CleanIllustrationCropOutput {
+  data: string;
+  width: number;
+  height: number;
+  trimmedEdges: boolean;
+  cleanedBackground: boolean;
+}
 export const PY_RETRY_503_DELAYS_MS = [400, 1000, 2200] as const;
 const PY_RENDER_BATCH_PAGES = 15;
 const PDF_PRECHECK_BYTES = 4_000_000;
@@ -89,6 +110,13 @@ function isRenderBudgetOverflowError(err: unknown): boolean {
   );
 }
 
+export function pyToolsTimeoutMs(path: string): number {
+  if (path.startsWith('/math')) return 6000;
+  if (path.startsWith('/diagram')) return 8000;
+  if (path === '/image/clean-illustration-crop') return 20000;
+  return 90000;
+}
+
 export class PyToolsClient {
   constructor(
     readonly url: string,
@@ -98,7 +126,7 @@ export class PyToolsClient {
     const payload = JSON.stringify(body);
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      const timeout = AbortSignal.timeout(path.startsWith('/math') ? 6000 : 90000);
+      const timeout = AbortSignal.timeout(pyToolsTimeoutMs(path));
       const res = await fetch(new URL(path, this.url), {
         method: 'POST',
         redirect: 'error',
@@ -364,6 +392,33 @@ export class PyToolsClient {
       appliedWarp: raw.applied_warp,
       confident: raw.confident,
       corners: raw.corners,
+    };
+  }
+  async renderDiagram(
+    spec: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<DiagramRenderOutput> {
+    return this.call('/diagram/render', { spec }, diagramRenderOutputSchema, signal);
+  }
+  async cleanIllustrationCrop(
+    input: Buffer,
+    signal?: AbortSignal,
+  ): Promise<CleanIllustrationCropOutput> {
+    if (input.length === 0 || input.length > 15_000_000) {
+      throw new Error('插图裁剪图片不能为空且不能超过 15 MB');
+    }
+    const raw = await this.call(
+      '/image/clean-illustration-crop',
+      { data: input.toString('base64') },
+      cleanIllustrationCropRawSchema,
+      signal,
+    );
+    return {
+      data: raw.data,
+      width: raw.width,
+      height: raw.height,
+      trimmedEdges: raw.trimmed_edges,
+      cleanedBackground: raw.cleaned_background,
     };
   }
 }

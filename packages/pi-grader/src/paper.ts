@@ -1,8 +1,27 @@
-import { allocateUniqueIds, figureBbox, normalizeQuestionNo, questionInput, z } from '@hongbi/schema';
-import type { FigureBbox } from '@hongbi/schema';
+import {
+  allocateUniqueIds,
+  answerSource as schemaAnswerSource,
+  figureBbox,
+  normalizeQuestionNo,
+  questionInput,
+  z,
+} from '@hongbi/schema';
+import type {
+  AnswerSource as SchemaAnswerSource,
+  FigureBbox,
+  OptionLayout as SchemaOptionLayout,
+  QuestionPart as SchemaQuestionPart,
+  StructuredOption as SchemaStructuredOption,
+} from '@hongbi/schema';
 import { normalizeLatexForSearch, sanitizeSvg } from '@hongbi/grading-core';
 import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, ModelRequest, PageImage } from './client.js';
+import {
+  figureKindSchema,
+  isProgrammaticDiagramKind,
+  synthesizeQuestionDiagram,
+} from './diagram.js';
+import type { CropReferenceImageFn, FigureKind, RenderDiagramFn } from './diagram.js';
 import { windows } from './grading.js';
 import type { EngineInput } from './grading.js';
 import {
@@ -12,6 +31,51 @@ import {
 } from './prompts.js';
 
 export type ExtractedQuestion = z.output<typeof questionInput>;
+
+export const structuredOptionSchema = z.object({
+  key: z.string().trim().min(1).max(16),
+  contentLatex: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .default(''),
+  figureSvg: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
+  figureImageKey: z
+    .string()
+    .max(512)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
+});
+export type StructuredOption = SchemaStructuredOption;
+
+export function normalizeOptionLayout(
+  raw: SchemaOptionLayout | 'inline' | 'grid_2x2' | undefined,
+): SchemaOptionLayout | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === 'inline') return 'inline-4';
+  if (raw === 'grid_2x2') return 'grid-2';
+  return raw;
+}
+
+export const optionLayoutSchema = z
+  .enum(['auto', 'inline-4', 'grid-2', 'list', 'in_stem_figure', 'inline', 'grid_2x2'])
+  .transform((val): SchemaOptionLayout => {
+    if (val === 'inline') return 'inline-4';
+    if (val === 'grid_2x2') return 'grid-2';
+    return val;
+  });
+export type OptionLayout = SchemaOptionLayout;
+
+export const answerSourceSchema = schemaAnswerSource;
+export type AnswerSource = SchemaAnswerSource;
 
 const extractedRubricItem = z.object({
   id: z.string().optional(),
@@ -29,6 +93,52 @@ const extractedRubricItem = z.object({
     .default(''),
 });
 
+export const questionPartSchema = z.object({
+  id: z.string().trim().min(1).max(128).optional(),
+  partNo: z
+    .string()
+    .trim()
+    .min(1)
+    .max(32)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符'),
+  kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
+  maxScore: z.number().nonnegative().max(100000).default(0),
+  stemLatex: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .default(''),
+  structuredOptions: z.array(structuredOptionSchema).max(20).default([]),
+  optionLayout: optionLayoutSchema.optional().default('auto'),
+  answerLatex: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .default(''),
+  analysisLatex: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .default(''),
+  rubric: z.array(extractedRubricItem).max(30).default([]),
+  figureSvg: z
+    .string()
+    .max(100000)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
+  figureImageKey: z
+    .string()
+    .max(512)
+    .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
+    .nullable()
+    .optional()
+    .default(null),
+});
+
+export type QuestionPart = SchemaQuestionPart;
+
 const lenientFigureBbox = z
   .array(z.number())
   .nullish()
@@ -39,8 +149,21 @@ const lenientFigureBbox = z
     return parsed.success ? parsed.data : null;
   });
 
+const lenientDiagramSpec = z
+  .record(z.string(), z.unknown())
+  .nullish()
+  .catch(null);
+
 const extractedQuestionSchema = questionInput.extend({
+  // 区分「模型显式填了 maxScore」与「模型省略 maxScore」，避免省略时触发默认 5 误导复合题分值校准
+  maxScore: z.number().nonnegative().max(100000).optional(),
   rubric: z.array(extractedRubricItem).max(30).default([]),
+  parts: z.array(questionPartSchema).max(20).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
+  optionLayout: optionLayoutSchema.optional(),
+  answerSource: answerSourceSchema.optional(),
+  figureKind: figureKindSchema.optional().catch(undefined),
+  diagramSpec: lenientDiagramSpec,
   figure_bbox: lenientFigureBbox,
   figure_page: z.number().int().nullish().catch(null),
 });
@@ -60,16 +183,470 @@ function normalizeRubric(items: z.output<typeof extractedRubricItem>[]): Extract
   }));
 }
 
+const GEOMETRY_CONDITION_GUARD_RE =
+  /[$\\=<>]|点\s*[A-Z]|三角形|四边形|正方形|长方形|矩形|平行四边形|菱形|梯形|圆心|半径|直径|格点|平行|垂直|边长|坐标|角度|周长|面积|中点|交点|延长线|\(\s*-?\d/u;
+
+/**
+ * 剥离模型常往图形选择题题干末尾硬塞的“（图中给出 A、B、C、D 四幅圆形图案。）”等旁白污染。
+ * 严禁对非选择题运行，严禁零分隔符匹配几何字母 ABC/ABCD，严禁误删含公式/坐标/几何条件的括号。
+ */
+export function stripFigureOptionNarration(
+  stem: string,
+  opts?: { kind?: ExtractedQuestion['kind']; hasFigure?: boolean },
+): string {
+  if (opts?.kind !== undefined && opts.kind !== 'choice') return stem;
+  if (opts?.hasFigure === false) return stem;
+
+  const trailingNarrationRe =
+    /(?:\s*[（(]\s*(?:(?:如?图中|配图中?|图中)(?:给出|包含|展示|绘有|印有|所示)?[^（）()]{0,40}?(?:(?:A[\s、,，/]+B[\s、,，/]+C(?:[\s、,，/]+D)?[^（）()]{0,20}?(?:图案|图形|图片|选项))|四[幅个张组]?(?:选项)?(?:圆形)?(?:图案|图形|图片|选项))[^（）()]{0,24}|(?:A[\s、,，/]+B[\s、,，/]+C(?:[\s、,，/]+D)?|四[幅个张组]?)[^（）()]{0,20}?(?:图案|图形|图片|选项)[^（）()]{0,16}?(?:见图|如图所示|在图中))[^（）()]{0,12}[)）]\s*[。.]?)+$/gu;
+  const cleaned = stem
+    .replace(trailingNarrationRe, (match) => (GEOMETRY_CONDITION_GUARD_RE.test(match) ? match : ''))
+    .trimEnd();
+  return cleaned || stem;
+}
+
+const EXPLICIT_OPTION_PREFIX_RE =
+  /^(?:[（(]([A-F])[)）][.、．:：]?\s*(.*)|([A-F])[.、．:：]\s*(.*)|([A-F])$)/su;
+const SPACE_OPTION_PREFIX_RE = /^([A-F])\s+(.+)$/su;
+const MATH_OPERATOR_START_RE = /^[=+\-*/<>≤≥≠≈×÷^\\]/u;
+const SHELL_OPTION_CONTENT_RE =
+  /^(?:|见图|见上图|见下图|如图|如图所示|图中(?:选项)?[A-F]?|选项\s*[A-F]?|图\s*[A-F]?|[（(]?\s*见图\s*[)）]?)$/iu;
+
+function parseRawOptionList(rawOptions: readonly string[]): Array<{ key: string; content: string }> {
+  const trimmedList = rawOptions.map((r) => r.trim());
+  // 仅当整组选项均严格按 A, B, C... 顺序带空格前缀且后接文本不以运算符开头时，才允许按纯空格剥离前缀（保护 "F = ma"、"A + B"）
+  const allowSpacePrefix =
+    trimmedList.length >= 2 &&
+    trimmedList.every((item, idx) => {
+      const m = item.match(SPACE_OPTION_PREFIX_RE);
+      if (!m) return false;
+      const expectedKey = String.fromCharCode(65 + Math.min(25, idx));
+      return m[1] === expectedKey && !MATH_OPERATOR_START_RE.test(m[2].trim());
+    });
+
+  return trimmedList.map((trimmed, idx) => {
+    const m = trimmed.match(EXPLICIT_OPTION_PREFIX_RE);
+    if (m) {
+      const key = (m[1] ?? m[3] ?? m[5] ?? String.fromCharCode(65 + idx)).toUpperCase();
+      const content = (m[2] ?? m[4] ?? '').trim();
+      return { key, content };
+    }
+    if (allowSpacePrefix) {
+      const sm = trimmed.match(SPACE_OPTION_PREFIX_RE);
+      if (sm) {
+        return { key: sm[1].toUpperCase(), content: sm[2].trim() };
+      }
+    }
+    return {
+      key: String.fromCharCode(65 + Math.min(25, idx)),
+      content: trimmed,
+    };
+  });
+}
+
+export function normalizeChoiceOptions(input: {
+  kind: ExtractedQuestion['kind'];
+  optionsJson: readonly string[];
+  structuredOptions?: readonly (Omit<StructuredOption, 'figureImageKey'> & {
+    figureImageKey?: string | null;
+  })[];
+  optionLayout?: OptionLayout | 'inline' | 'grid_2x2';
+  hasFigure: boolean;
+}): {
+  optionsJson: string[];
+  structuredOptions: StructuredOption[];
+  optionLayout: OptionLayout;
+} {
+  const normalizedLayout = normalizeOptionLayout(input.optionLayout);
+  const cleanOptions = input.optionsJson.map((s) => s.trim()).filter(Boolean);
+  const cleanStructured: StructuredOption[] = (input.structuredOptions ?? []).map((o) => ({
+    key: o.key.trim().toUpperCase(),
+    contentLatex: o.contentLatex.trim(),
+    figureSvg: sanitizeSvg(o.figureSvg),
+    figureImageKey: o.figureImageKey ?? null,
+  }));
+
+  if (input.kind !== 'choice') {
+    return {
+      optionsJson: cleanOptions,
+      structuredOptions: cleanStructured,
+      optionLayout: normalizedLayout ?? 'list',
+    };
+  }
+
+  const parsedFromStrings = parseRawOptionList(cleanOptions);
+  const optionsAreBareShells =
+    parsedFromStrings.length >= 2 &&
+    parsedFromStrings.every((o) => SHELL_OPTION_CONTENT_RE.test(o.content));
+  const structuredAreBareShells =
+    cleanStructured.length >= 2 &&
+    cleanStructured.every(
+      (o) => SHELL_OPTION_CONTENT_RE.test(o.contentLatex) && !o.figureSvg && !o.figureImageKey,
+    );
+
+  // 图形选择题：仅当确实有配图且选项为空或空壳（["A","B","C","D"]/"见图"）时才归为 in_stem_figure，绝不因误标清空真实文字选项
+  const explicitInStemValid =
+    normalizedLayout === 'in_stem_figure' &&
+    input.hasFigure &&
+    (cleanOptions.length === 0 || optionsAreBareShells) &&
+    (cleanStructured.length === 0 || structuredAreBareShells);
+
+  if (
+    explicitInStemValid ||
+    (input.hasFigure &&
+      ((optionsAreBareShells && (cleanStructured.length === 0 || structuredAreBareShells)) ||
+        (cleanOptions.length === 0 && structuredAreBareShells)))
+  ) {
+    const keys =
+      cleanStructured.length >= 2
+        ? cleanStructured.map((o) => o.key)
+        : parsedFromStrings.length >= 2
+          ? parsedFromStrings.map((o) => o.key)
+          : ['A', 'B', 'C', 'D'];
+    return {
+      optionsJson: [],
+      structuredOptions: keys.map((key) => ({
+        key,
+        contentLatex: '',
+        figureSvg: null,
+        figureImageKey: null,
+      })),
+      optionLayout: 'in_stem_figure',
+    };
+  }
+
+  const safeLayout: OptionLayout =
+    normalizedLayout && normalizedLayout !== 'in_stem_figure' ? normalizedLayout : 'list';
+
+  // 普通文字选择题：双向补齐 structuredOptions 与 optionsJson
+  if (cleanStructured.length > 0 && cleanOptions.length === 0) {
+    return {
+      optionsJson: cleanStructured.map((o) =>
+        o.contentLatex ? `${o.key}. ${o.contentLatex}` : o.key,
+      ),
+      structuredOptions: cleanStructured,
+      optionLayout: safeLayout,
+    };
+  }
+
+  if (cleanStructured.length === 0 && parsedFromStrings.length > 0) {
+    return {
+      optionsJson: cleanOptions,
+      structuredOptions: parsedFromStrings.map((o) => ({
+        key: o.key,
+        contentLatex: o.content,
+        figureSvg: null,
+        figureImageKey: null,
+      })),
+      optionLayout: safeLayout,
+    };
+  }
+
+  return {
+    optionsJson: cleanOptions,
+    structuredOptions: cleanStructured,
+    optionLayout: safeLayout,
+  };
+}
+
+function splitScoreAcrossParts(
+  totalScore: number,
+  weights: readonly number[],
+): number[] {
+  const k = weights.length;
+  if (k === 0) return [];
+  if (k === 1) return [Number(totalScore.toFixed(2))];
+  const totalCents = Math.round(totalScore * 100);
+  const weightSum = weights.reduce((s, w) => s + Math.max(0.5, w), 0);
+
+  // 若总分为整数且足够分配，优先按整数分拆摊（余数倾向给后方难度更高的压轴小问）
+  if (totalCents % 100 === 0 && totalScore >= k) {
+    const intTotal = Math.round(totalScore);
+    const floors = weights.map((w) => Math.max(1, Math.floor((intTotal * Math.max(0.5, w)) / weightSum)));
+    let diff = intTotal - floors.reduce((a, b) => a + b, 0);
+    // 多出时从后往前 +1，超出时从前往后 -1（保持至少 1 分）
+    for (let i = k - 1; diff > 0 && i >= 0; i--) {
+      floors[i] += 1;
+      diff -= 1;
+      if (i === 0 && diff > 0) i = k;
+    }
+    for (let i = 0; diff < 0 && i < k; i++) {
+      if (floors[i] > 1) {
+        floors[i] -= 1;
+        diff += 1;
+      }
+      if (i === k - 1 && diff < 0) i = -1;
+    }
+    return floors;
+  }
+
+  // 非整数或极小总分按 0.5 / 0.01 精确守恒拆摊
+  const rawCents = weights.map((w) => Math.floor((totalCents * Math.max(0.5, w)) / weightSum));
+  let rem = totalCents - rawCents.reduce((a, b) => a + b, 0);
+  for (let i = k - 1; rem > 0 && i >= 0; i--) {
+    rawCents[i] += 1;
+    rem -= 1;
+    if (i === 0 && rem > 0) i = k;
+  }
+  return rawCents.map((c) => Number((c / 100).toFixed(2)));
+}
+
+function rescaleRubricToTarget(
+  rubric: ExtractedQuestion['rubric'],
+  targetScore: number,
+): ExtractedQuestion['rubric'] {
+  if (!rubric.length) return [];
+  const targetCents = Math.round(targetScore * 100);
+  if (targetCents <= 0) return [];
+  if (rubricSumCents(rubric) === targetCents) return rubric;
+  const scaled = splitScoreAcrossParts(
+    targetScore,
+    rubric.map((r) => Math.max(0.5, r.points)),
+  );
+  return rubric.map((r, idx) => ({ ...r, points: scaled[idx] }));
+}
+
+function rubricsAreDuplicatedAcrossParts(
+  rubrics: readonly (readonly ExtractedQuestion['rubric'][number][])[],
+): boolean {
+  if (rubrics.length < 2) return false;
+  if (rubrics.some((r) => r.length === 0)) return false;
+  const sig = (r: readonly ExtractedQuestion['rubric'][number][]) =>
+    r.map((item) => item.step.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()).join('|');
+  const firstSig = sig(rubrics[0]);
+  return Boolean(firstSig) && rubrics.every((r) => sig(r) === firstSig);
+}
+
+function normalizeQuestionParts(
+  rawParts: readonly z.output<typeof questionPartSchema>[],
+  rawParentMaxScore: number | undefined,
+  parentHasFigure: boolean,
+  options?: { parentStem?: string; deferSinglePartZeroFill?: boolean },
+): { parts: QuestionPart[]; calibratedParentMaxScore: number } {
+  if (!rawParts.length) {
+    return { parts: [], calibratedParentMaxScore: rawParentMaxScore ?? 5 };
+  }
+  const partIds = allocateUniqueIds(
+    rawParts.map((p) => p.id),
+    'p-',
+  );
+  const seenPartNos = new Set<string>();
+  let parts: QuestionPart[] = rawParts.map((p, idx) => {
+    const cleanSvg = sanitizeSvg(p.figureSvg);
+    const cleanImageKey = p.figureImageKey ?? null;
+    const partHasFigure = Boolean(cleanSvg || cleanImageKey || parentHasFigure);
+    const normalizedOpts = normalizeChoiceOptions({
+      kind: p.kind,
+      optionsJson: [],
+      structuredOptions: p.structuredOptions,
+      optionLayout: p.optionLayout,
+      hasFigure: partHasFigure,
+    });
+    let partNo = p.partNo.trim() || `(${idx + 1})`;
+    if (seenPartNos.has(normalizeQuestionNo(partNo))) {
+      let suffix = 2;
+      while (seenPartNos.has(normalizeQuestionNo(`${partNo}-${suffix}`))) suffix += 1;
+      partNo = `${partNo}-${suffix}`;
+    }
+    seenPartNos.add(normalizeQuestionNo(partNo));
+    const cleanedPartStem = stripFigureOptionNarration(p.stemLatex.trim(), {
+      kind: p.kind,
+      hasFigure: partHasFigure,
+    });
+    return {
+      id: partIds[idx],
+      partNo,
+      kind: p.kind,
+      maxScore: p.maxScore,
+      stemLatex: cleanedPartStem || partNo,
+      structuredOptions: normalizedOpts.structuredOptions,
+      optionLayout: normalizedOpts.optionLayout,
+      answerLatex: p.answerLatex.trim(),
+      analysisLatex: p.analysisLatex.trim(),
+      rubric: normalizeRubric(p.rubric),
+      figureSvg: cleanSvg,
+      figureImageKey: cleanImageKey,
+    };
+  });
+
+  const partsSumCents = parts.reduce((s, p) => s + Math.round(p.maxScore * 100), 0);
+
+  // 若模型省略了父题 maxScore，绝不提前塞入默认值 5 误导防翻倍校准，直接采信小问分值之和
+  if (rawParentMaxScore === undefined) {
+    if (partsSumCents > 0) {
+      return { parts, calibratedParentMaxScore: Number((partsSumCents / 100).toFixed(2)) };
+    }
+    const fallbackTotal = 5;
+    if (parts.length === 1 && options?.deferSinglePartZeroFill) {
+      return { parts, calibratedParentMaxScore: fallbackTotal };
+    }
+    const allocated = splitScoreAcrossParts(
+      fallbackTotal,
+      parts.map((p) => Math.max(1, p.rubric.length)),
+    );
+    parts = parts.map((p, idx) => ({
+      ...p,
+      maxScore: allocated[idx],
+      rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+    }));
+    return { parts, calibratedParentMaxScore: fallbackTotal };
+  }
+
+  const parentMaxScore = rawParentMaxScore;
+  const parentCents = Math.round(parentMaxScore * 100);
+  const parentStem = options?.parentStem ?? '';
+
+  // 校准原生复合题的母题与小问分值守恒：仅当确认存在“母题总分被重复填给每个小问”时才拆摊
+  if (
+    parts.length >= 2 &&
+    parentMaxScore >= 4 &&
+    parts.every((p) => Math.round(p.maxScore * 100) === parentCents)
+  ) {
+    const perPartRule = extractPerPartScoreRule(parentStem);
+    const matchesPerPartRule =
+      perPartRule !== null && Math.abs(perPartRule - parentMaxScore) < 0.01;
+    const eachPartAnnotated = parts.every((p) => {
+      const s = extractAnnotatedPartScore(p.stemLatex);
+      return s !== null && Math.abs(s - p.maxScore) < 0.01;
+    });
+    const annotatedParent = extractAnnotatedParentScore(parentStem);
+    const matchesAnnotatedSum =
+      annotatedParent !== null && Math.abs(partsSumCents / 100 - annotatedParent) <= 0.01;
+    const hasDistinctRubrics =
+      parts.every((p) => p.rubric.length > 0 && rubricSumCents(p.rubric) === Math.round(p.maxScore * 100)) &&
+      !rubricsAreDuplicatedAcrossParts(parts.map((p) => p.rubric));
+
+    if (!matchesPerPartRule && !eachPartAnnotated && !matchesAnnotatedSum && !hasDistinctRubrics) {
+      const rubricSums = parts.map((p) => p.rubric.reduce((s, r) => s + r.points, 0));
+      const rubricTotalCents = Math.round(rubricSums.reduce((a, b) => a + b, 0) * 100);
+      const allocated =
+        rubricTotalCents === parentCents && rubricSums.every((v) => v > 0)
+          ? rubricSums
+          : splitScoreAcrossParts(
+              parentMaxScore,
+              parts.map((p) => Math.max(1, p.rubric.length)),
+            );
+      parts = parts.map((p, idx) => ({
+        ...p,
+        maxScore: allocated[idx],
+        rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+      }));
+      return { parts, calibratedParentMaxScore: parentMaxScore };
+    }
+  }
+
+  if (partsSumCents === 0 && parentCents > 0) {
+    if (parts.length === 1 && options?.deferSinglePartZeroFill) {
+      return { parts, calibratedParentMaxScore: parentMaxScore };
+    }
+    const allocated = splitScoreAcrossParts(
+      parentMaxScore,
+      parts.map((p) => Math.max(1, p.rubric.length)),
+    );
+    parts = parts.map((p, idx) => ({
+      ...p,
+      maxScore: allocated[idx],
+      rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+    }));
+    return { parts, calibratedParentMaxScore: parentMaxScore };
+  }
+
+  if (partsSumCents > 0 && partsSumCents !== parentCents) {
+    return { parts, calibratedParentMaxScore: Number((partsSumCents / 100).toFixed(2)) };
+  }
+
+  return { parts, calibratedParentMaxScore: parentMaxScore };
+}
+
 export interface ExtractedQuestionFigureMeta {
   figureBbox?: FigureBbox | null;
   figurePage?: number | null;
+  parts?: readonly QuestionPart[];
+  structuredOptions?: readonly StructuredOption[];
+  optionLayout?: OptionLayout;
+  answerSource?: AnswerSource;
+  figureKind?: FigureKind;
+  diagramSpec?: Record<string, unknown> | null;
+}
+
+function inferFigureKind(
+  explicit: FigureKind | undefined,
+  hasFigure: boolean,
+  diagramSpec: Record<string, unknown> | null | undefined,
+): FigureKind {
+  if (explicit) return explicit;
+  if (diagramSpec && typeof diagramSpec.kind === 'string') {
+    if (diagramSpec.kind === 'geometry') return 'geometry';
+    if (diagramSpec.kind === 'function_plot' || diagramSpec.kind === 'number_line') {
+      return 'function_plot';
+    }
+    if (diagramSpec.kind === 'chart') return 'chart';
+  }
+  return hasFigure ? 'illustration' : 'none';
 }
 
 export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQuestionFigureMeta) {
+  const cleanSvg = sanitizeSvg(q.figureSvg);
+  const parts = figureMeta?.parts ? [...figureMeta.parts] : [...(q.parts ?? [])];
+  const hasFigure = Boolean(
+    cleanSvg ||
+      q.figureTikz?.trim() ||
+      figureMeta?.figureBbox ||
+      figureMeta?.diagramSpec ||
+      q.diagramSpec ||
+      (figureMeta?.figureKind && figureMeta.figureKind !== 'none') ||
+      (q.figureKind && q.figureKind !== 'none'),
+  );
+  const cleanedStem = stripFigureOptionNarration(q.stemLatex, { kind: q.kind, hasFigure });
+  const normOpts = normalizeChoiceOptions({
+    kind: q.kind,
+    optionsJson: q.optionsJson,
+    structuredOptions: figureMeta?.structuredOptions ?? q.structuredOptions,
+    optionLayout: figureMeta?.optionLayout ?? q.optionLayout,
+    hasFigure,
+  });
+  const figureKind = inferFigureKind(
+    figureMeta?.figureKind ?? (q.figureKind && q.figureKind !== 'none' ? q.figureKind : undefined),
+    hasFigure,
+    figureMeta?.diagramSpec ?? q.diagramSpec,
+  );
+  const hasAnyAnswer = Boolean(
+    q.answerLatex.trim() ||
+      q.analysisLatex.trim() ||
+      parts.some((p) => p.answerLatex.trim() || p.analysisLatex.trim()),
+  );
+  const answerSource: AnswerSource = !hasAnyAnswer
+    ? 'none'
+    : (figureMeta?.answerSource ?? (q.answerSource && q.answerSource !== 'none' ? q.answerSource : 'official'));
+
+  let figureMode = q.figureMode;
+  if (figureMode === 'auto') {
+    if (figureKind === 'illustration') {
+      figureMode = 'image';
+    } else if (isProgrammaticDiagramKind(figureKind) && cleanSvg) {
+      figureMode = 'svg';
+    }
+  }
+
+  const searchChunks = [
+    cleanedStem,
+    ...normOpts.optionsJson,
+    ...parts.flatMap((p) => [p.stemLatex, ...p.structuredOptions.map((o) => o.contentLatex)]),
+  ];
+
   return {
     ...q,
-    figureSvg: sanitizeSvg(q.figureSvg),
-    normalizedText: normalizeLatexForSearch([q.stemLatex, ...q.optionsJson].join(' '), q.knowledgePoints),
+    stemLatex: cleanedStem,
+    optionsJson: normOpts.optionsJson,
+    figureSvg: cleanSvg,
+    figureMode,
+    parts,
+    structuredOptions: normOpts.structuredOptions,
+    optionLayout: normOpts.optionLayout,
+    answerSource,
+    figureKind,
+    diagramSpec: figureMeta?.diagramSpec ?? null,
+    normalizedText: normalizeLatexForSearch(searchChunks.join(' '), q.knowledgePoints),
     ...(figureMeta?.figureBbox
       ? {
           figureBbox: figureMeta.figureBbox,
@@ -79,7 +656,7 @@ export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQues
   };
 }
 
-type PreparedQuestion = ReturnType<typeof prepareQuestion>;
+export type PreparedQuestion = ReturnType<typeof prepareQuestion>;
 
 function pickRicherText(a: string, b: string): string {
   const ta = a.trim();
@@ -101,16 +678,160 @@ function rubricSumCents(rubric: ExtractedQuestion['rubric']): number {
   return rubric.reduce((acc, r) => acc + Math.round(r.points * 100), 0);
 }
 
+const FIGURE_KIND_PRIORITY: Record<FigureKind, number> = {
+  geometry: 3,
+  function_plot: 3,
+  chart: 3,
+  circuit: 2,
+  illustration: 1,
+  none: 0,
+};
+
+function mergeAnswerSource(...sources: readonly AnswerSource[]): AnswerSource {
+  if (sources.includes('teacher')) return 'teacher';
+  if (sources.includes('official')) return 'official';
+  if (sources.includes('ai_generated')) return 'ai_generated';
+  return 'none';
+}
+
+function structuredOptionsRichness(opts: readonly StructuredOption[]): number {
+  const nonEmptyChars = opts.reduce(
+    (s, o) => s + o.contentLatex.trim().length + (o.figureSvg || o.figureImageKey ? 40 : 0),
+    0,
+  );
+  return opts.length * 10_000 + nonEmptyChars;
+}
+
+function optionsRichness(opts: readonly string[], structOpts: readonly StructuredOption[]): number {
+  const strChars = opts.reduce((s, o) => s + o.trim().length, 0);
+  const structChars = structOpts.reduce(
+    (s, o) => s + o.contentLatex.trim().length + (o.figureSvg || o.figureImageKey ? 40 : 0),
+    0,
+  );
+  const count = Math.max(opts.length, structOpts.length);
+  return count * 10_000 + Math.max(strChars, structChars);
+}
+
+function mergeOptionLayout(
+  existingLayout: OptionLayout,
+  incomingLayout: OptionLayout,
+  mergedOptions: readonly string[],
+  mergedStructured: readonly StructuredOption[],
+  hasFigure: boolean,
+): OptionLayout {
+  const hasRichTextOptions =
+    mergedOptions.some((o) => {
+      const parsed = parseRawOptionList([o])[0];
+      return parsed && !SHELL_OPTION_CONTENT_RE.test(parsed.content);
+    }) ||
+    mergedStructured.some(
+      (o) => !SHELL_OPTION_CONTENT_RE.test(o.contentLatex) || Boolean(o.figureSvg || o.figureImageKey),
+    );
+
+  if ((existingLayout === 'in_stem_figure' || incomingLayout === 'in_stem_figure') && hasFigure && !hasRichTextOptions) {
+    return 'in_stem_figure';
+  }
+  const exSpecific =
+    existingLayout !== 'auto' && existingLayout !== 'list' && existingLayout !== 'in_stem_figure'
+      ? existingLayout
+      : null;
+  const inSpecific =
+    incomingLayout !== 'auto' && incomingLayout !== 'list' && incomingLayout !== 'in_stem_figure'
+      ? incomingLayout
+      : null;
+  if (exSpecific ?? inSpecific) return (exSpecific ?? inSpecific)!;
+  if (existingLayout === 'list' || incomingLayout === 'list') return 'list';
+  return existingLayout === 'auto' || incomingLayout === 'auto' ? 'auto' : 'list';
+}
+
+function mergeQuestionParts(
+  existing: readonly QuestionPart[],
+  incoming: readonly QuestionPart[],
+): QuestionPart[] {
+  if (!existing.length && !incoming.length) return [];
+  const byKey = new Map<string, QuestionPart>();
+  const incomingHasMoreParts = incoming.length > existing.length;
+  for (const p of existing) {
+    const k = normalizeQuestionNo(p.partNo);
+    byKey.set(k, p);
+  }
+  for (const p of incoming) {
+    const k = normalizeQuestionNo(p.partNo);
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, p);
+    } else {
+      const prevRubricAnchored =
+        prev.rubric.length > 0 && rubricSumCents(prev.rubric) === Math.round(prev.maxScore * 100);
+      const nextRubricAnchored =
+        p.rubric.length > 0 && rubricSumCents(p.rubric) === Math.round(p.maxScore * 100);
+      let chosenMaxScore = prev.maxScore > 0 ? prev.maxScore : p.maxScore;
+      if (p.maxScore > 0) {
+        if (nextRubricAnchored && !prevRubricAnchored) {
+          chosenMaxScore = p.maxScore;
+        } else if (
+          incomingHasMoreParts &&
+          existing.length === 1 &&
+          p.maxScore < prev.maxScore
+        ) {
+          // 前窗仅见半截单问把母题总分误摊给 (1)，后窗见全所有小问 -> 采信后窗更细粒度分值
+          chosenMaxScore = p.maxScore;
+        }
+      }
+      let chosenRubric =
+        nextRubricAnchored && !prevRubricAnchored
+          ? p.rubric
+          : p.rubric.length > prev.rubric.length
+            ? p.rubric
+            : prev.rubric;
+      if (chosenMaxScore > 0 && chosenRubric.length > 0 && rubricSumCents(chosenRubric) !== Math.round(chosenMaxScore * 100)) {
+        chosenRubric = rescaleRubricToTarget(chosenRubric, chosenMaxScore);
+      }
+      const chosenStructOpts =
+        structuredOptionsRichness(p.structuredOptions) > structuredOptionsRichness(prev.structuredOptions)
+          ? p.structuredOptions
+          : prev.structuredOptions;
+      const chosenFig = pickRicherNullable(prev.figureSvg, p.figureSvg);
+      const chosenFigImageKey = prev.figureImageKey ?? p.figureImageKey ?? null;
+      byKey.set(k, {
+        ...prev,
+        kind: prev.kind === 'written' && p.kind !== 'written' ? p.kind : prev.kind,
+        maxScore: chosenMaxScore,
+        stemLatex: pickRicherText(prev.stemLatex, p.stemLatex),
+        answerLatex: pickRicherText(prev.answerLatex, p.answerLatex),
+        analysisLatex: pickRicherText(prev.analysisLatex, p.analysisLatex),
+        rubric: chosenRubric,
+        figureSvg: chosenFig,
+        figureImageKey: chosenFigImageKey,
+        structuredOptions: chosenStructOpts,
+        optionLayout: mergeOptionLayout(
+          prev.optionLayout,
+          p.optionLayout,
+          [],
+          chosenStructOpts,
+          Boolean(chosenFig || chosenFigImageKey),
+        ),
+      });
+    }
+  }
+  const sorted = [...byKey.values()].sort((a, b) => comparePaperQuestionNos(a.partNo, b.partNo));
+  const uniqueIds = allocateUniqueIds(
+    sorted.map((p) => p.id),
+    'p-',
+  );
+  return sorted.map((p, idx) => ({ ...p, id: uniqueIds[idx] }));
+}
+
 /** 跨滑窗同题按完整度择优归并（避免续页完整题干、选项、解析或配图被前窗残缺片段吞掉） */
 function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQuestion): PreparedQuestion {
   const stemLatex = pickRicherText(existing.stemLatex, incoming.stemLatex);
-  const existingOptChars = existing.optionsJson.reduce((s, o) => s + o.trim().length, 0);
-  const incomingOptChars = incoming.optionsJson.reduce((s, o) => s + o.trim().length, 0);
-  const optionsJson =
-    incoming.optionsJson.length > existing.optionsJson.length ||
-    (incoming.optionsJson.length === existing.optionsJson.length && incomingOptChars > existingOptChars)
-      ? incoming.optionsJson
-      : existing.optionsJson;
+  // optionsJson 与 structuredOptions 按同一完整度指标同步择优，避免二者跨窗失步
+  const existingOptScore = optionsRichness(existing.optionsJson, existing.structuredOptions);
+  const incomingOptScore = optionsRichness(incoming.optionsJson, incoming.structuredOptions);
+  const useIncomingOpts = incomingOptScore > existingOptScore;
+  const optionsJson = useIncomingOpts ? incoming.optionsJson : existing.optionsJson;
+  const structuredOptions = useIncomingOpts ? incoming.structuredOptions : existing.structuredOptions;
+
   const answerLatex = pickRicherText(existing.answerLatex, incoming.answerLatex);
   const analysisLatex = pickRicherText(existing.analysisLatex, incoming.analysisLatex);
 
@@ -132,6 +853,37 @@ function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQu
     if (inAnchored) finalMaxScore = incoming.maxScore;
   }
 
+  let parts = mergeQuestionParts(existing.parts, incoming.parts);
+  if (parts.length > 0) {
+    // 若两窗各含单小问且都拷贝了同一母题总分（如窗1 [(1) 8分] + 窗2 [(2) 8分]，母题标称 8 分），在此防翻倍校准
+    const annotatedParent = extractAnnotatedParentScore(stemLatex);
+    const partsSum = parts.reduce((s, p) => s + p.maxScore, 0);
+    const allPositive = parts.every((p) => p.maxScore > 0);
+    if (
+      parts.length >= 2 &&
+      allPositive &&
+      annotatedParent !== null &&
+      partsSum > annotatedParent + 0.01 &&
+      !parts.every((p) => {
+        const ps = extractAnnotatedPartScore(p.stemLatex);
+        return ps !== null && Math.abs(ps - p.maxScore) < 0.01;
+      })
+    ) {
+      const allocated = splitScoreAcrossParts(
+        annotatedParent,
+        parts.map((p) => Math.max(1, p.rubric.length)),
+      );
+      parts = parts.map((p, idx) => ({
+        ...p,
+        maxScore: allocated[idx],
+        rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+      }));
+      finalMaxScore = annotatedParent;
+    } else if (partsSum > 0) {
+      finalMaxScore = Number(partsSum.toFixed(2));
+    }
+  }
+
   const knowledgePoints = [...new Set([...existing.knowledgePoints, ...incoming.knowledgePoints])].slice(0, 20);
   const kind =
     optionsJson.length >= 2 && existing.kind === 'written'
@@ -144,6 +896,32 @@ function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQu
   const figureCaption = pickRicherNullable(existing.figureCaption, incoming.figureCaption);
   const figureBboxVal = existing.figureBbox ?? incoming.figureBbox;
   const figurePageVal = existing.figureBbox ? existing.figurePage : incoming.figurePage;
+  const diagramSpec = existing.diagramSpec ?? incoming.diagramSpec ?? null;
+  // figureKind 按 programmatic (geometry/function_plot/chart) > circuit > illustration > none 升级
+  const exPrio = FIGURE_KIND_PRIORITY[existing.figureKind];
+  const inPrio = FIGURE_KIND_PRIORITY[incoming.figureKind];
+  const figureKind: FigureKind =
+    inPrio > exPrio
+      ? incoming.figureKind
+      : inPrio === exPrio && !existing.diagramSpec && incoming.diagramSpec
+        ? incoming.figureKind
+        : existing.figureKind;
+  const hasFigure = Boolean(
+    figureSvg || figureTikz || figureBboxVal || diagramSpec || figureKind !== 'none',
+  );
+  const optionLayout = mergeOptionLayout(
+    existing.optionLayout,
+    incoming.optionLayout,
+    optionsJson,
+    structuredOptions,
+    hasFigure,
+  );
+  const answerSource = mergeAnswerSource(existing.answerSource, incoming.answerSource);
+  // 若从 illustration 升级为 programmatic 且带 diagramSpec，重置 figureMode 为 'auto' 以便 Stage 2 编译
+  const baseFigureMode =
+    isProgrammaticDiagramKind(figureKind) && existing.figureMode === 'image'
+      ? 'auto'
+      : existing.figureMode;
 
   return prepareQuestion(
     {
@@ -157,11 +935,471 @@ function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQu
       figureSvg,
       figureTikz,
       figureCaption,
+      figureMode: baseFigureMode,
       knowledgePoints,
       rubric,
     },
-    figureBboxVal ? { figureBbox: figureBboxVal, figurePage: figurePageVal ?? null } : undefined,
+    {
+      ...(figureBboxVal ? { figureBbox: figureBboxVal, figurePage: figurePageVal ?? null } : {}),
+      parts,
+      structuredOptions,
+      optionLayout,
+      answerSource,
+      figureKind,
+      diagramSpec,
+    },
   );
+}
+
+const ANNOTATED_PARENT_SCORE_RE =
+  /(?:^(?:第\s*\d{1,3}\s*题|\d{1,3}\s*[.、．])?\s*[（(【]\s*(?:本[小]?题(?:满分)?|共)?\s*(\d+(?:\.\d+)?)\s*分\s*[)）】]|(?:本[小]?题满分|本题共|共)\s*(\d+(?:\.\d+)?)\s*分)/u;
+const PER_PART_SCORE_RULE_RE = /每[小]?题\s*(\d+(?:\.\d+)?)\s*分/u;
+const TRAILING_PART_SCORE_RE = /[（(【]\s*(\d+(?:\.\d+)?)\s*分\s*[)）】]\s*[。.;；]?$/u;
+
+function extractAnnotatedParentScore(text: string): number | null {
+  const m = text.trim().match(ANNOTATED_PARENT_SCORE_RE);
+  if (!m) return null;
+  const n = Number(m[1] ?? m[2]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function extractPerPartScoreRule(text: string): number | null {
+  const m = text.trim().match(PER_PART_SCORE_RULE_RE);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function extractAnnotatedPartScore(text: string): number | null {
+  const trimmed = text.trim();
+  const lead = trimmed.match(/^[（(【]\s*(\d+(?:\.\d+)?)\s*分\s*[)）】]/u);
+  if (lead) {
+    const n = Number(lead[1]);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  const trail = trimmed.match(TRAILING_PART_SCORE_RE);
+  if (trail) {
+    const n = Number(trail[1]);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+function finalizeUnallocatedParts<T extends PreparedQuestion>(q: T): T {
+  if (!q.parts.length) return q;
+  const partsSum = q.parts.reduce((s, p) => s + p.maxScore, 0);
+  if (partsSum <= 0 && q.maxScore > 0) {
+    const allocated = splitScoreAcrossParts(
+      q.maxScore,
+      q.parts.map((p) => Math.max(1, p.rubric.length)),
+    );
+    return {
+      ...q,
+      parts: q.parts.map((p, idx) => ({
+        ...p,
+        maxScore: allocated[idx],
+        rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+      })),
+    };
+  }
+  return q;
+}
+
+function stripLeadingMatchingSubMarker(text: string, partNo: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const m = trimmed.match(
+    /^[（([【]\s*(\d+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[一二三四五六七八九十]+)\s*[)）\]】]\s*(.+)$/su,
+  );
+  if (m) {
+    const labelNorm = normalizeQuestionNo(`(${m[1]})`);
+    if (labelNorm === normalizeQuestionNo(partNo)) {
+      return m[2].trim();
+    }
+  }
+  const circled = trimmed.match(/^([①-⑳])\s*(.+)$/su);
+  if (circled) {
+    const labelNorm = normalizeQuestionNo(circled[1]);
+    if (labelNorm === normalizeQuestionNo(partNo)) {
+      return circled[2].trim();
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * 确定性双保险：
+ * 1. 将跨滑窗遗留的孤立扁平小问（如窗1已有复合母题 "21" 仅含 (1)，窗2产出扁平 "21(2)"）自动吸收并入已存在的母题 parts；
+ * 2. 将同大题下全部扁平小问（如 21(1)、21(2) 或 23(1)、23(2)、23(3)）折叠归并为单一复合母题，
+ *    剥离重复公共题干，并执行严格无误杀的分值防翻倍校准（同时按比例同步校准各小问 rubric）。
+ */
+export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
+  questions: readonly T[],
+): T[] {
+  if (questions.length < 2) return questions.map((q) => finalizeUnallocatedParts(q));
+
+  const parsedByIdx = questions.map((q) => parseHierarchicalQuestionNo(q.no));
+  const existingParentIdxByNorm = new Map<string, number>();
+  for (let i = 0; i < questions.length; i++) {
+    const parsed = parsedByIdx[i];
+    if (parsed.subLabel === null) {
+      existingParentIdxByNorm.set(normalizeQuestionNo(questions[i].no), i);
+    }
+  }
+
+  // 1. 收集应被吸收到“已存在母题”的跨窗孤立扁平小问 + 收集尚无母题的同大题扁平小问组
+  const absorbIntoParent = new Map<number, number[]>();
+  const groupIndices = new Map<string, number[]>();
+  const absorbedChildSet = new Set<number>();
+
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const parsed = parsedByIdx[i];
+    if (parsed.subLabel !== null && parsed.normalizedParentNo && q.parts.length === 0) {
+      const parentIdx = existingParentIdxByNorm.get(parsed.normalizedParentNo);
+      if (parentIdx !== undefined) {
+        const list = absorbIntoParent.get(parentIdx) ?? [];
+        list.push(i);
+        absorbIntoParent.set(parentIdx, list);
+        absorbedChildSet.add(i);
+      } else {
+        const list = groupIndices.get(parsed.normalizedParentNo) ?? [];
+        list.push(i);
+        groupIndices.set(parsed.normalizedParentNo, list);
+      }
+    }
+  }
+
+  const consumed = new Set<number>(absorbedChildSet);
+  const out: T[] = [];
+
+  for (let i = 0; i < questions.length; i++) {
+    if (consumed.has(i)) continue;
+
+    // 情况 A：当前题是已有母题，且有跨窗孤立扁平小问需要吸收并入 parts
+    const toAbsorb = absorbIntoParent.get(i);
+    if (toAbsorb && toAbsorb.length > 0) {
+      const parent = questions[i];
+      const childQs = toAbsorb
+        .map((idx) => ({ q: questions[idx], parsed: parsedByIdx[idx] }))
+        .sort((a, b) => comparePaperQuestionNos(a.q.no, b.q.no));
+
+      const incomingParts: QuestionPart[] = childQs.map((c, idx) => {
+        const partNo = c.parsed.subLabel ?? `(${parent.parts.length + idx + 1})`;
+        let partStem = c.q.stemLatex.replace(/\r\n?/g, '\n').trim();
+        const strippedParent = stripLeadingCopiedText(partStem, parent.stemLatex);
+        if (strippedParent !== partStem) partStem = strippedParent;
+        partStem = stripLeadingMatchingSubMarker(partStem, partNo);
+        return {
+          id: `p-abs-${idx + 1}`,
+          partNo,
+          kind: c.q.kind,
+          maxScore: c.q.maxScore,
+          stemLatex: partStem,
+          structuredOptions: c.q.structuredOptions,
+          optionLayout: c.q.optionLayout,
+          answerLatex: c.q.answerLatex.trim(),
+          analysisLatex: c.q.analysisLatex.trim(),
+          rubric: c.q.rubric,
+          figureSvg: c.q.figureSvg && c.q.figureSvg !== parent.figureSvg ? c.q.figureSvg : null,
+          figureImageKey: null,
+        };
+      });
+
+      let mergedParts = mergeQuestionParts(parent.parts, incomingParts);
+      const annotatedParent = extractAnnotatedParentScore(parent.stemLatex);
+      const perPartRule = extractPerPartScoreRule(parent.stemLatex);
+      const rawSum = mergedParts.reduce((s, p) => s + p.maxScore, 0);
+      const allPartsPositive = mergedParts.every((p) => p.maxScore > 0);
+      const eachPartAnnotated = mergedParts.every((p) => {
+        const ps = extractAnnotatedPartScore(p.stemLatex);
+        return ps !== null && Math.abs(ps - p.maxScore) < 0.01;
+      });
+      const matchesPerPartRule =
+        perPartRule !== null && mergedParts.every((p) => Math.abs(p.maxScore - perPartRule) < 0.01);
+
+      let finalParentMax = rawSum > 0 ? Number(rawSum.toFixed(2)) : parent.maxScore;
+      if (
+        mergedParts.length >= 2 &&
+        allPartsPositive &&
+        annotatedParent !== null &&
+        rawSum > annotatedParent + 0.01 &&
+        !eachPartAnnotated &&
+        !matchesPerPartRule
+      ) {
+        finalParentMax = annotatedParent;
+        const allocated = splitScoreAcrossParts(
+          annotatedParent,
+          mergedParts.map((p) => Math.max(1, p.rubric.length)),
+        );
+        mergedParts = mergedParts.map((p, idx) => ({
+          ...p,
+          maxScore: allocated[idx],
+          rubric: rescaleRubricToTarget(p.rubric, allocated[idx]),
+        }));
+      }
+
+      const combinedAnswer = mergeSubquestionBlocksSmart(
+        mergedParts.map((p) => ({ no: `${parent.no}${p.partNo}`, text: p.answerLatex })),
+      );
+      const combinedAnalysis = mergeSubquestionBlocksSmart(
+        mergedParts.map((p) => ({ no: `${parent.no}${p.partNo}`, text: p.analysisLatex })),
+      );
+      const knowledgePoints = [
+        ...new Set([...parent.knowledgePoints, ...childQs.flatMap((c) => c.q.knowledgePoints)]),
+      ].slice(0, 20);
+      const answerSource: AnswerSource = mergeAnswerSource(
+        parent.answerSource,
+        ...childQs.map((c) => c.q.answerSource),
+      );
+      const figSvg = parent.figureSvg ?? childQs.map((c) => c.q.figureSvg).find(Boolean) ?? null;
+      const figTikz = parent.figureTikz ?? childQs.map((c) => c.q.figureTikz).find(Boolean) ?? null;
+      const figBbox = parent.figureBbox ?? childQs.find((c) => c.q.figureBbox)?.q.figureBbox;
+      const figPage = parent.figureBbox
+        ? parent.figurePage
+        : childQs.find((c) => c.q.figureBbox)?.q.figurePage;
+      const diagramSpec = parent.diagramSpec ?? childQs.find((c) => c.q.diagramSpec)?.q.diagramSpec ?? null;
+      const bestKind = [parent.figureKind, ...childQs.map((c) => c.q.figureKind)].reduce((best, cur) =>
+        FIGURE_KIND_PRIORITY[cur] > FIGURE_KIND_PRIORITY[best] ? cur : best,
+      );
+
+      const mergedParent = prepareQuestion(
+        {
+          ...parent,
+          maxScore: finalParentMax,
+          answerLatex: combinedAnswer || parent.answerLatex,
+          analysisLatex: combinedAnalysis || parent.analysisLatex,
+          figureSvg: figSvg,
+          figureTikz: figTikz,
+          knowledgePoints,
+          rubric: [],
+        },
+        {
+          ...(figBbox ? { figureBbox: figBbox, figurePage: figPage ?? null } : {}),
+          parts: mergedParts,
+          structuredOptions: parent.structuredOptions,
+          optionLayout: parent.optionLayout,
+          answerSource,
+          figureKind: bestKind,
+          diagramSpec,
+        },
+      );
+      const mergedWithExtra =
+        'figureImageId' in parent
+          ? {
+              ...mergedParent,
+              figureImageId:
+                (parent as { figureImageId?: string | null }).figureImageId ??
+                (childQs.find((c) => Boolean((c.q as { figureImageId?: unknown }).figureImageId))?.q as
+                  | { figureImageId?: string | null }
+                  | undefined)?.figureImageId ??
+                null,
+            }
+          : mergedParent;
+      out.push(finalizeUnallocatedParts(mergedWithExtra as T));
+      continue;
+    }
+
+    // 情况 B：同大题下全部扁平小问（>= 2 问）折叠为单一复合母题
+    const parsed = parsedByIdx[i];
+    const indices = parsed.normalizedParentNo ? groupIndices.get(parsed.normalizedParentNo) : undefined;
+    if (!indices || indices.length < 2) {
+      out.push(finalizeUnallocatedParts(questions[i]));
+      continue;
+    }
+
+    for (const idx of indices) consumed.add(idx);
+    const siblings = indices
+      .map((idx) => ({ q: questions[idx], parsed: parsedByIdx[idx] }))
+      .sort((a, b) => comparePaperQuestionNos(a.q.no, b.q.no));
+
+    const stems = siblings.map((s) => s.q.stemLatex.replace(/\r\n?/g, '\n').trim());
+    const cut = findSharedStemCut(stems, true);
+
+    let sharedStem = '';
+    let tails: string[];
+    if (cut) {
+      sharedStem = stems[0].slice(0, cut.positions[0]).trim();
+      tails = stems.map((st, idx) => st.slice(cut.positions[idx]).trim());
+    } else {
+      tails = [...stems];
+    }
+
+    // 剥离后问中因“依赖前问”而整段复制的前问原文
+    const origTails = [...tails];
+    for (let ti = 1; ti < tails.length; ti++) {
+      for (let tj = 0; tj < ti; tj++) {
+        let next = stripLeadingCopiedText(tails[ti], origTails[tj]);
+        if (next === tails[ti] && tails[tj] !== origTails[tj]) {
+          next = stripLeadingCopiedText(tails[ti], tails[tj]);
+        }
+        if (next !== tails[ti]) tails[ti] = next;
+      }
+    }
+
+    const partNos = siblings.map((s, idx) => s.parsed.subLabel ?? `(${idx + 1})`);
+    const cleanedPartStems = tails.map((tail, idx) =>
+      stripLeadingMatchingSubMarker(tail, partNos[idx]),
+    );
+
+    // ── 分值防翻倍校准（零误杀合法等分大题） ──
+    const rawScores = siblings.map((s) => s.q.maxScore);
+    const rawSum = rawScores.reduce((a, b) => a + b, 0);
+    const firstScoreCents = Math.round(rawScores[0] * 100);
+    const allSameScore = rawScores.every((sc) => Math.round(sc * 100) === firstScoreCents);
+    const annotatedParentScore =
+      extractAnnotatedParentScore(sharedStem) ?? extractAnnotatedParentScore(stems[0]);
+    const perPartRuleScore =
+      extractPerPartScoreRule(sharedStem) ?? extractPerPartScoreRule(stems[0]);
+    const matchesPerPartRule =
+      perPartRuleScore !== null &&
+      rawScores.every((sc) => Math.abs(sc - perPartRuleScore) < 0.01);
+    const eachPartExplicitlyAnnotated = cleanedPartStems.every((ptStem, idx) => {
+      const s = extractAnnotatedPartScore(ptStem);
+      return s !== null && Math.abs(s - rawScores[idx]) < 0.01;
+    });
+
+    let parentMaxScore = Number(rawSum.toFixed(2));
+    let partScores = [...rawScores];
+    let didRescaleScores = false;
+
+    const hasRubricProofForEverySibling =
+      siblings.every(
+        (s) => s.q.rubric.length > 0 && rubricSumCents(s.q.rubric) === Math.round(s.q.maxScore * 100),
+      ) && !rubricsAreDuplicatedAcrossParts(siblings.map((s) => s.q.rubric));
+
+    if (
+      annotatedParentScore !== null &&
+      rawSum > annotatedParentScore + 0.01 &&
+      !eachPartExplicitlyAnnotated &&
+      !matchesPerPartRule
+    ) {
+      // 母题明确标明了总分（如 (6分)/(12分)），且各小问之和确实超出该总分 -> 按标称母题总分拆摊
+      parentMaxScore = annotatedParentScore;
+      didRescaleScores = true;
+      const rubricSums = siblings.map((s) => s.q.rubric.reduce((acc, r) => acc + r.points, 0));
+      const rubricTotalCents = Math.round(rubricSums.reduce((a, b) => a + b, 0) * 100);
+      if (rubricTotalCents === Math.round(parentMaxScore * 100) && rubricSums.every((v) => v > 0)) {
+        partScores = rubricSums;
+      } else {
+        partScores = splitScoreAcrossParts(
+          parentMaxScore,
+          siblings.map((s) => Math.max(1, s.q.rubric.length)),
+        );
+      }
+    } else if (
+      annotatedParentScore === null &&
+      allSameScore &&
+      rawScores[0] >= 4 &&
+      !matchesPerPartRule &&
+      !eachPartExplicitlyAnnotated &&
+      !hasRubricProofForEverySibling
+    ) {
+      // 未标总分、无每小题规则、无小问尾注分值且无各小问独立自洽 rubric 时，相同 >= 4 才视为重复拷贝母题总分
+      parentMaxScore = rawScores[0];
+      didRescaleScores = true;
+      const rubricSums = siblings.map((s) => s.q.rubric.reduce((acc, r) => acc + r.points, 0));
+      const rubricTotalCents = Math.round(rubricSums.reduce((a, b) => a + b, 0) * 100);
+      if (rubricTotalCents === Math.round(parentMaxScore * 100) && rubricSums.every((v) => v > 0)) {
+        partScores = rubricSums;
+      } else {
+        partScores = splitScoreAcrossParts(
+          parentMaxScore,
+          siblings.map((s) => Math.max(1, s.q.rubric.length)),
+        );
+      }
+    }
+
+    const first = siblings[0].q;
+    const parentNo = siblings[0].parsed.parentNo;
+    const figureSvg = siblings.map((s) => s.q.figureSvg).find(Boolean) ?? null;
+    const figureTikz = siblings.map((s) => s.q.figureTikz).find(Boolean) ?? null;
+    const figureCaption = siblings.map((s) => s.q.figureCaption).find(Boolean) ?? null;
+    const figOwner = siblings.find((s) => s.q.figureBbox)?.q;
+    const diagramOwner = siblings.find((s) => s.q.diagramSpec)?.q;
+    const bestFigureKind = siblings.reduce<FigureKind>(
+      (best, s) => (FIGURE_KIND_PRIORITY[s.q.figureKind] > FIGURE_KIND_PRIORITY[best] ? s.q.figureKind : best),
+      'none',
+    );
+
+    const partIds = allocateUniqueIds(
+      siblings.map((_, idx) => `p-${idx + 1}`),
+      'p-',
+    );
+    const parts: QuestionPart[] = siblings.map((s, idx) => ({
+      id: partIds[idx],
+      partNo: partNos[idx],
+      kind: s.q.kind,
+      maxScore: partScores[idx],
+      stemLatex: cleanedPartStems[idx],
+      structuredOptions: s.q.structuredOptions,
+      optionLayout: s.q.optionLayout,
+      answerLatex: s.q.answerLatex.trim(),
+      analysisLatex: s.q.analysisLatex.trim(),
+      rubric: didRescaleScores ? rescaleRubricToTarget(s.q.rubric, partScores[idx]) : s.q.rubric,
+      figureSvg: s.q.figureSvg && s.q.figureSvg !== figureSvg ? s.q.figureSvg : null,
+      figureImageKey: null,
+    }));
+
+    const combinedAnswer = mergeSubquestionBlocksSmart(
+      siblings.map((s) => ({ no: s.q.no, text: s.q.answerLatex })),
+    );
+    const combinedAnalysis = mergeSubquestionBlocksSmart(
+      siblings.map((s) => ({ no: s.q.no, text: s.q.analysisLatex })),
+    );
+    const knowledgePoints = [
+      ...new Set(siblings.flatMap((s) => s.q.knowledgePoints)),
+    ].slice(0, 20);
+    const answerSource: AnswerSource = mergeAnswerSource(...siblings.map((s) => s.q.answerSource));
+
+    const parentStemLatex =
+      sharedStem || (cleanedPartStems[0] === first.stemLatex.trim() ? `第 ${parentNo} 题` : first.stemLatex);
+
+    const folded = prepareQuestion(
+      {
+        ...first,
+        no: parentNo,
+        kind: 'written',
+        maxScore: parentMaxScore,
+        stemLatex: parentStemLatex,
+        optionsJson: [],
+        answerLatex: combinedAnswer,
+        analysisLatex: combinedAnalysis,
+        figureSvg,
+        figureTikz,
+        figureCaption,
+        knowledgePoints,
+        rubric: [],
+      },
+      {
+        ...(figOwner?.figureBbox
+          ? { figureBbox: figOwner.figureBbox, figurePage: figOwner.figurePage ?? null }
+          : {}),
+        parts,
+        structuredOptions: [],
+        optionLayout: 'list',
+        answerSource,
+        figureKind: bestFigureKind,
+        diagramSpec: diagramOwner?.diagramSpec ?? null,
+      },
+    );
+
+    // 保留调用方 T 上可能挂载的扩展字段（如 PreparedDocxQuestion.figureImageId）
+    const extraOwner = siblings.find(
+      (s) => 'figureImageId' in s.q && Boolean((s.q as { figureImageId?: unknown }).figureImageId),
+    )?.q;
+    const mergedWithExtra =
+      'figureImageId' in first
+        ? {
+            ...folded,
+            figureImageId:
+              (extraOwner as { figureImageId?: string | null } | undefined)?.figureImageId ?? null,
+          }
+        : folded;
+    out.push(mergedWithExtra as T);
+  }
+
+  return out;
 }
 
 export async function extractPaper(input: EngineInput) {
@@ -170,6 +1408,7 @@ export async function extractPaper(input: EngineInput) {
 
   const system = composeExtractPrompt({ templateBody: input.promptBody });
   const queue: PageImage[][] = windows(input.pages);
+  const hasOfficialRefs = Boolean(input.references && input.references.length > 0);
 
   while (queue.length > 0) {
     const pages = queue.shift()!;
@@ -201,21 +1440,50 @@ export async function extractPaper(input: EngineInput) {
     }
     const allowedPages = new Set(pages.map((p) => p.page));
     for (const rawQ of extractedSchema.parse(raw).questions) {
-      const q = questionInput.parse({
-        ...rawQ,
-        rubric: normalizeRubric(rawQ.rubric),
-      });
-      const key = normalizeQuestionNo(q.no);
       const resolvedBbox = rawQ.figure_bbox ?? null;
       const resolvedPage = resolvedBbox
         ? rawQ.figure_page != null && allowedPages.has(rawQ.figure_page)
           ? rawQ.figure_page
           : pages[0].page
         : null;
-      const prepared = prepareQuestion(
-        q,
-        resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : undefined,
+      const hasFigure = Boolean(
+        rawQ.figureSvg ||
+          rawQ.figureTikz ||
+          resolvedBbox ||
+          rawQ.diagramSpec ||
+          (rawQ.figureKind && rawQ.figureKind !== 'none'),
       );
+      const { parts, calibratedParentMaxScore } = normalizeQuestionParts(
+        rawQ.parts,
+        rawQ.maxScore,
+        hasFigure,
+        { parentStem: rawQ.stemLatex, deferSinglePartZeroFill: queue.length > 0 || rows.size > 0 },
+      );
+      const q = questionInput.parse({
+        ...rawQ,
+        maxScore: calibratedParentMaxScore,
+        parts,
+        structuredOptions: rawQ.structuredOptions,
+        rubric: normalizeRubric(rawQ.rubric),
+      });
+      const key = normalizeQuestionNo(q.no);
+      const defaultAnswerSource: AnswerSource =
+        rawQ.answerSource ??
+        (q.answerLatex.trim() || parts.some((p) => p.answerLatex.trim())
+          ? hasOfficialRefs
+            ? 'official'
+            : 'ai_generated'
+          : 'none');
+
+      const prepared = prepareQuestion(q, {
+        ...(resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : {}),
+        parts,
+        structuredOptions: rawQ.structuredOptions,
+        optionLayout: rawQ.optionLayout,
+        answerSource: defaultAnswerSource,
+        figureKind: rawQ.figureKind,
+        diagramSpec: rawQ.diagramSpec ?? null,
+      });
       const existing = rows.get(key);
       rows.set(key, existing ? mergePreparedQuestions(existing, prepared) : prepared);
     }
@@ -223,7 +1491,85 @@ export async function extractPaper(input: EngineInput) {
   if (rows.size === 0) {
     throw new Error('未在原卷中识别到可提取的题目，请检查是否为空白页或纯答题卡');
   }
-  return sortQuestionsNaturally([...rows.values()]);
+
+  let finalQuestions = sortQuestionsNaturally(foldFlatSubquestionsIntoComposite([...rows.values()]));
+
+  // 第二阶段：程序化矢量数理图编译与自愈（有界并发度 3、惰性按需裁图、逐题进度心跳、单题超时/失败平滑回退原图）
+  if (input.renderDiagram) {
+    const diagramIndices: number[] = [];
+    for (let i = 0; i < finalQuestions.length; i++) {
+      const q = finalQuestions[i];
+      const needsDiagram =
+        isProgrammaticDiagramKind(q.figureKind) ||
+        (q.diagramSpec !== null && q.figureKind !== 'illustration' && q.figureKind !== 'none');
+      if (needsDiagram) diagramIndices.push(i);
+    }
+
+    if (diagramIndices.length > 0) {
+      const STAGE2_CONCURRENCY = 3;
+      const total = diagramIndices.length;
+      const updated = [...finalQuestions];
+      let cursor = 0;
+      let done = 0;
+
+      const worker = async () => {
+        for (;;) {
+          input.signal?.throwIfAborted();
+          const pos = cursor;
+          if (pos >= diagramIndices.length) return;
+          cursor += 1;
+          const qIdx = diagramIndices[pos];
+          const q = updated[qIdx];
+
+          let synthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+          try {
+            synthesized = await synthesizeQuestionDiagram({
+              ask: input.ask,
+              renderDiagram: input.renderDiagram!,
+              stemLatex: q.stemLatex,
+              parts: q.parts.map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
+              figureKind: q.figureKind === 'none' ? 'geometry' : q.figureKind,
+              existingSpec: q.diagramSpec,
+              loadReferenceImage:
+                input.cropReferenceImage && q.figureBbox && q.figurePage != null
+                  ? (sig) => input.cropReferenceImage!(q.figurePage!, q.figureBbox!, sig)
+                  : undefined,
+              signal: input.signal,
+              onMeta: input.onMeta,
+            });
+          } catch (err) {
+            if (input.signal?.aborted) throw err;
+            synthesized = null;
+          }
+
+          if (synthesized) {
+            updated[qIdx] = {
+              ...q,
+              figureSvg: synthesized.figureSvg,
+              figureTikz: synthesized.figureTikz,
+              diagramSpec: synthesized.diagramSpec,
+              figureMode: synthesized.figureMode,
+            };
+          } else if (q.figureBbox && q.figureMode === 'svg') {
+            // Stage 2 失败且存在原图 figureBbox，回退 figureMode='auto' 避免锁死在 Stage 1 劣质手写 SVG
+            updated[qIdx] = {
+              ...q,
+              figureMode: 'auto',
+            };
+          }
+
+          done += 1;
+          await input.progress?.(`正在绘制矢量配图（${done}/${total}）`);
+        }
+      };
+
+      const workerCount = Math.min(STAGE2_CONCURRENCY, diagramIndices.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      finalQuestions = updated;
+    }
+  }
+
+  return finalQuestions;
 }
 
 const texText = (s: string) =>
@@ -237,17 +1583,60 @@ const texText = (s: string) =>
           : '\\' + c,
   );
 
-export function paperTex(title: string, questions: readonly ExtractedQuestion[]) {
-  const body = questions.flatMap((q) =>
-    [
+export type ExportableQuestion = Omit<
+  ExtractedQuestion,
+  'parts' | 'optionLayout' | 'structuredOptions'
+> & {
+  parts?: readonly QuestionPart[];
+  optionLayout?: OptionLayout;
+  structuredOptions?: readonly StructuredOption[];
+};
+
+export function paperTex(title: string, questions: readonly ExportableQuestion[]) {
+  const body = questions.flatMap((q) => {
+    const showParentOptions = q.optionLayout !== 'in_stem_figure';
+    const hasParts = Boolean(q.parts && q.parts.length > 0);
+    const partsHaveOwnAnswers = Boolean(
+      q.parts?.some((p) => p.answerLatex.trim().length > 0),
+    );
+    const partsHaveOwnAnalysis = Boolean(
+      q.parts?.some((p) => p.analysisLatex.trim().length > 0),
+    );
+
+    const items: Array<string | null | undefined | false> = [
       `\\paragraph{${texText(q.no)}} ${q.stemLatex}`,
-      ...q.optionsJson.map((o) => '\\par ' + o),
+      ...(showParentOptions ? q.optionsJson.map((o) => '\\par ' + o) : []),
       q.figureTikz,
       q.figureCaption && '\\par ' + texText(q.figureCaption),
-      q.answerLatex && '\\par 答案：' + q.answerLatex,
-      q.analysisLatex && '\\par 解析：' + q.analysisLatex,
-    ].filter(Boolean),
-  );
+    ];
+
+    if (hasParts && q.parts) {
+      for (const p of q.parts) {
+        items.push(`\\par ${texText(p.partNo)} ${p.stemLatex}`);
+        if (p.optionLayout !== 'in_stem_figure' && p.structuredOptions.length > 0) {
+          for (const opt of p.structuredOptions) {
+            if (opt.contentLatex.trim()) {
+              items.push(`\\par ${texText(opt.key)}. ${opt.contentLatex}`);
+            }
+          }
+        }
+        if (p.answerLatex.trim()) {
+          items.push(`\\par ${texText(p.partNo)} 答案：${p.answerLatex}`);
+        }
+        if (p.analysisLatex.trim()) {
+          items.push(`\\par ${texText(p.partNo)} 解析：${p.analysisLatex}`);
+        }
+      }
+    }
+
+    if (!partsHaveOwnAnswers && q.answerLatex) {
+      items.push('\\par 答案：' + q.answerLatex);
+    }
+    if (!partsHaveOwnAnalysis && q.analysisLatex) {
+      items.push('\\par 解析：' + q.analysisLatex);
+    }
+    return items.filter(Boolean) as string[];
+  });
   return [
     '% Compile with XeLaTeX',
     '\\documentclass{article}',
@@ -261,20 +1650,51 @@ export function paperTex(title: string, questions: readonly ExtractedQuestion[])
   ].join('\n\n');
 }
 
-export function paperMarkdown(title: string, questions: readonly ExtractedQuestion[]) {
+export function paperMarkdown(title: string, questions: readonly ExportableQuestion[]) {
   return [
     '# ' + title,
-    ...questions.flatMap((q) =>
-      [
+    ...questions.flatMap((q) => {
+      const showParentOptions = q.optionLayout !== 'in_stem_figure';
+      const hasParts = Boolean(q.parts && q.parts.length > 0);
+      const partsHaveOwnAnswers = Boolean(
+        q.parts?.some((p) => p.answerLatex.trim().length > 0),
+      );
+      const partsHaveOwnAnalysis = Boolean(
+        q.parts?.some((p) => p.analysisLatex.trim().length > 0),
+      );
+
+      const items: Array<string | null | undefined | false> = [
         '## ' + q.no,
         q.stemLatex,
-        ...q.optionsJson,
+        ...(showParentOptions ? q.optionsJson : []),
         q.figureSvg,
         q.figureCaption,
-        q.answerLatex && '答案：' + q.answerLatex,
-        q.analysisLatex && '解析：' + q.analysisLatex,
-      ].filter(Boolean),
-    ),
+      ];
+
+      if (hasParts && q.parts) {
+        for (const p of q.parts) {
+          items.push(`${p.partNo} ${p.stemLatex}`.trim());
+          if (p.optionLayout !== 'in_stem_figure' && p.structuredOptions.length > 0) {
+            for (const opt of p.structuredOptions) {
+              if (opt.contentLatex.trim()) {
+                items.push(`${opt.key}. ${opt.contentLatex}`);
+              }
+            }
+          }
+          if (p.figureSvg) items.push(p.figureSvg);
+          if (p.answerLatex.trim()) items.push(`${p.partNo} 答案：${p.answerLatex}`);
+          if (p.analysisLatex.trim()) items.push(`${p.partNo} 解析：${p.analysisLatex}`);
+        }
+      }
+
+      if (!partsHaveOwnAnswers && q.answerLatex) {
+        items.push('答案：' + q.answerLatex);
+      }
+      if (!partsHaveOwnAnalysis && q.analysisLatex) {
+        items.push('解析：' + q.analysisLatex);
+      }
+      return items.filter(Boolean) as string[];
+    }),
     '',
   ].join('\n\n');
 }
@@ -622,7 +2042,14 @@ export function parseDocxQuestionsLocally(
 }
 
 const docxExtractedQuestionSchema = questionInput.extend({
+  maxScore: z.number().nonnegative().max(100000).optional(),
   rubric: z.array(extractedRubricItem).max(30).default([]),
+  parts: z.array(questionPartSchema).max(20).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
+  optionLayout: optionLayoutSchema.optional(),
+  answerSource: answerSourceSchema.optional(),
+  figureKind: figureKindSchema.optional().catch(undefined),
+  diagramSpec: lenientDiagramSpec,
   figureImageId: z.string().trim().min(1).max(64).nullish().catch(null),
 });
 
@@ -719,13 +2146,44 @@ export async function extractPaperFromDocxText(
       const cleanedOptions = rawQ.optionsJson.map(stripImgTags).filter(Boolean);
       const cleanedAnswer = stripImgTags(rawQ.answerLatex);
       const cleanedAnalysis = stripImgTags(rawQ.analysisLatex);
+      const cleanedRawParts = rawQ.parts.map((p) => ({
+        ...p,
+        stemLatex: stripImgTags(p.stemLatex),
+        answerLatex: stripImgTags(p.answerLatex),
+        analysisLatex: stripImgTags(p.analysisLatex),
+        structuredOptions: p.structuredOptions.map((o) => ({
+          ...o,
+          contentLatex: stripImgTags(o.contentLatex),
+        })),
+      }));
       const rawFigId = rawQ.figureImageId?.trim() || extractFirstValidImageId(rawQ.stemLatex, allowedImageSet);
       const validFigId = rawFigId && allowedImageSet.has(rawFigId) ? rawFigId : null;
+      const hasFigure = Boolean(
+        validFigId ||
+          rawQ.figureSvg ||
+          rawQ.figureTikz ||
+          rawQ.diagramSpec ||
+          (rawQ.figureKind && rawQ.figureKind !== 'none'),
+      );
+      const { parts, calibratedParentMaxScore } = normalizeQuestionParts(
+        cleanedRawParts,
+        rawQ.maxScore,
+        hasFigure,
+        { parentStem: cleanedStem, deferSinglePartZeroFill: chunks.length > 1 },
+      );
+
+      const cleanedStructuredOptions = rawQ.structuredOptions.map((o) => ({
+        ...o,
+        contentLatex: stripImgTags(o.contentLatex),
+      }));
 
       const q = questionInput.parse({
         ...rawQ,
+        maxScore: calibratedParentMaxScore,
         stemLatex: cleanedStem,
         optionsJson: cleanedOptions,
+        structuredOptions: cleanedStructuredOptions,
+        parts,
         answerLatex: cleanedAnswer,
         analysisLatex: cleanedAnalysis,
         figureSvg: validFigId ? null : rawQ.figureSvg,
@@ -733,8 +2191,22 @@ export async function extractPaperFromDocxText(
         rubric: normalizeRubric(rawQ.rubric),
       });
       const key = normalizeQuestionNo(q.no);
+      const defaultAnswerSource: AnswerSource =
+        rawQ.answerSource ??
+        (cleanedAnswer || parts.some((p) => p.answerLatex.trim())
+          ? answerTrimmed
+            ? 'official'
+            : 'ai_generated'
+          : 'none');
       const prepared: PreparedDocxQuestion = {
-        ...prepareQuestion(q),
+        ...prepareQuestion(q, {
+          parts,
+          structuredOptions: cleanedStructuredOptions,
+          optionLayout: rawQ.optionLayout,
+          answerSource: defaultAnswerSource,
+          figureKind: rawQ.figureKind ?? (validFigId ? 'illustration' : 'none'),
+          diagramSpec: rawQ.diagramSpec ?? null,
+        }),
         figureImageId: validFigId,
       };
       const existing = rows.get(key);
@@ -748,7 +2220,7 @@ export async function extractPaperFromDocxText(
       }
     }
   }
-  return sortQuestionsNaturally([...rows.values()]);
+  return sortQuestionsNaturally(foldFlatSubquestionsIntoComposite([...rows.values()]));
 }
 
 const singleQuestionModelSchema = z.object({
@@ -766,7 +2238,7 @@ const singleQuestionModelSchema = z.object({
     .refine((s) => !s.includes('\u0000'), '不允许包含 NUL 字符')
     .default('1'),
   kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
-  maxScore: z.number().nonnegative().max(100000).default(5),
+  maxScore: z.number().nonnegative().max(100000).optional(),
   stemLatex: z
     .string()
     .min(1)
@@ -803,6 +2275,12 @@ const singleQuestionModelSchema = z.object({
     .max(20)
     .default([]),
   figure_bbox: lenientFigureBbox,
+  figureKind: figureKindSchema.optional().catch(undefined),
+  diagramSpec: lenientDiagramSpec,
+  parts: z.array(questionPartSchema).max(20).optional().default([]),
+  structuredOptions: z.array(structuredOptionSchema).max(20).optional().default([]),
+  optionLayout: optionLayoutSchema.optional(),
+  answerSource: answerSourceSchema.optional(),
   figureCaption: z
     .string()
     .max(1000)
@@ -817,6 +2295,8 @@ export interface ExtractSingleQuestionInput {
   page: PageImage;
   signal?: AbortSignal;
   onMeta?: ModelRequest['onMeta'];
+  renderDiagram?: RenderDiagramFn;
+  cropReferenceImage?: CropReferenceImageFn;
 }
 
 export interface ExtractedSingleQuestion {
@@ -826,11 +2306,20 @@ export interface ExtractedSingleQuestion {
   maxScore: number;
   stemLatex: string;
   optionsJson: string[];
+  structuredOptions?: StructuredOption[];
+  optionLayout?: OptionLayout;
+  parts?: QuestionPart[];
   answerLatex: string;
   analysisLatex: string;
+  answerSource?: AnswerSource;
   knowledgePoints: string[];
   figure_bbox: FigureBbox | null;
   figureCaption: string | null;
+  figureKind?: FigureKind;
+  figureSvg?: string | null;
+  figureTikz?: string | null;
+  figureMode?: ExtractedQuestion['figureMode'];
+  diagramSpec?: Record<string, unknown> | null;
   normalizedText: string;
 }
 
@@ -854,28 +2343,102 @@ export async function extractSingleQuestion(
     onMeta: input.onMeta,
   });
   const parsed = singleQuestionModelSchema.parse(raw);
-  const stem = parsed.stemLatex.trim();
+  const hasFigure = Boolean(
+    parsed.figure_bbox || parsed.diagramSpec || (parsed.figureKind && parsed.figureKind !== 'none'),
+  );
+  const stem = stripFigureOptionNarration(parsed.stemLatex.trim(), {
+    kind: parsed.kind,
+    hasFigure,
+  });
+  const { parts, calibratedParentMaxScore } = normalizeQuestionParts(
+    parsed.parts,
+    parsed.maxScore,
+    hasFigure,
+    { parentStem: stem },
+  );
+  const normOpts = normalizeChoiceOptions({
+    kind: parsed.kind,
+    optionsJson: parsed.optionsJson,
+    structuredOptions: parsed.structuredOptions,
+    optionLayout: parsed.optionLayout,
+    hasFigure,
+  });
+  const figureKind = inferFigureKind(parsed.figureKind, hasFigure, parsed.diagramSpec);
+  let figureSvg: string | null = null;
+  let figureTikz: string | null = null;
+  let diagramSpec: Record<string, unknown> | null = parsed.diagramSpec ?? null;
+  let figureMode: ExtractedQuestion['figureMode'] =
+    figureKind === 'illustration' ? 'image' : 'auto';
+
+  if (
+    input.renderDiagram &&
+    (isProgrammaticDiagramKind(figureKind) ||
+      (diagramSpec !== null && figureKind !== 'illustration' && figureKind !== 'none'))
+  ) {
+    let synthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+    try {
+      synthesized = await synthesizeQuestionDiagram({
+        ask: input.ask,
+        renderDiagram: input.renderDiagram,
+        stemLatex: stem,
+        parts: parts.map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
+        figureKind: figureKind === 'none' ? 'geometry' : figureKind,
+        existingSpec: diagramSpec,
+        loadReferenceImage:
+          input.cropReferenceImage && parsed.figure_bbox
+            ? (sig) => input.cropReferenceImage!(input.page.page, parsed.figure_bbox!, sig)
+            : undefined,
+        signal: input.signal,
+        onMeta: input.onMeta,
+      });
+    } catch (err) {
+      if (input.signal?.aborted) throw err;
+      synthesized = null;
+    }
+    if (synthesized) {
+      figureSvg = synthesized.figureSvg;
+      figureTikz = synthesized.figureTikz;
+      diagramSpec = synthesized.diagramSpec;
+      figureMode = synthesized.figureMode;
+    }
+  }
+
   const derivedTitle =
     parsed.title ||
     (parsed.knowledgePoints[0] ? `${parsed.knowledgePoints[0]}（第 ${parsed.no} 题）` : '') ||
     stem.replace(/\$+/g, '').replace(/\s+/g, ' ').slice(0, 28).trim() ||
     `第 ${parsed.no} 题`;
   const normalizedText = normalizeLatexForSearch(
-    [stem, ...parsed.optionsJson].join(' '),
+    [stem, ...normOpts.optionsJson, ...parts.map((p) => p.stemLatex)].join(' '),
     parsed.knowledgePoints,
   );
+  const answerLatex = parsed.answerLatex.trim();
+  const analysisLatex = parsed.analysisLatex.trim();
+  const answerSource: AnswerSource =
+    parsed.answerSource ??
+    (answerLatex || analysisLatex || parts.some((p) => p.answerLatex) ? 'ai_generated' : 'none');
+
   return {
     title: derivedTitle.slice(0, 200),
     no: parsed.no,
     kind: parsed.kind,
-    maxScore: parsed.maxScore,
+    maxScore: calibratedParentMaxScore,
     stemLatex: stem,
-    optionsJson: parsed.optionsJson.map((s) => s.trim()).filter(Boolean),
-    answerLatex: parsed.answerLatex.trim(),
-    analysisLatex: parsed.analysisLatex.trim(),
+    optionsJson: normOpts.optionsJson,
+    structuredOptions: normOpts.structuredOptions,
+    optionLayout: normOpts.optionLayout,
+    parts,
+    answerLatex,
+    analysisLatex,
+    answerSource,
     knowledgePoints: parsed.knowledgePoints,
     figure_bbox: parsed.figure_bbox ?? null,
     figureCaption: parsed.figureCaption?.trim() || null,
+    figureKind,
+    figureSvg,
+    figureTikz,
+    figureMode,
+    diagramSpec,
     normalizedText,
   };
 }

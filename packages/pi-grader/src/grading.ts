@@ -21,7 +21,10 @@ import type {
 import type { ToolContext } from '@hongbi/grading-mcp';
 import { deadline, isOutputTruncatedError } from './client.js';
 import type { AskModel, PageImage } from './client.js';
+import type { CropReferenceImageFn, RenderDiagramFn } from './diagram.js';
+import { comparePaperQuestionNos, parseHierarchicalQuestionNo } from './paper.js';
 import { composeGradingPrompt } from './prompts.js';
+import type { GradingStandardPartItem } from './prompts.js';
 
 export interface EngineInput {
   ask: AskModel;
@@ -31,11 +34,14 @@ export interface EngineInput {
   signal?: AbortSignal;
   progress?: (text: string) => Promise<void>;
   onMeta?: (meta: NonNullable<QuestionResult['aiMeta']>) => void;
+  renderDiagram?: RenderDiagramFn;
+  cropReferenceImage?: CropReferenceImageFn;
 }
 
 export interface GradingInput extends EngineInput {
   questions?: (Pick<PaperQuestion, 'no' | 'maxScore' | 'stemLatex' | 'answerLatex' | 'analysisLatex'> & {
     rubric?: PaperQuestion['rubric'];
+    parts?: readonly GradingStandardPartItem[];
   })[];
   calibrationExamples?: readonly CalibrationExample[];
   referenceText?: string;
@@ -102,12 +108,82 @@ const lenientFigureBbox = z
     return parsed.success ? parsed.data : null;
   });
 
+export const answerRegionKindSchema = z.enum(['work', 'annotated_figure']);
+export type AnswerRegionKind = z.output<typeof answerRegionKindSchema>;
+
+export const answerRegionSchema = z.object({
+  page: z.number().int().min(1).max(200),
+  bbox: figureBbox,
+  kind: answerRegionKindSchema.default('work'),
+});
+export type AnswerRegion = z.output<typeof answerRegionSchema>;
+
+// 逐元素宽容解析：单条脏元素绝不清零整组 answer_regions，在 gradeWindow 中逐条夹紧/校验/丢弃越界页
+const lenientAnswerRegionsSchema = z.array(z.unknown()).optional().default([]).catch([]);
+
+const rawPartResultSchema = z
+  .object({
+    partId: z.string().trim().min(1).max(128).optional(),
+    part_id: z.string().trim().min(1).max(128).optional(),
+    partNo: z.string().trim().min(1).max(32).optional(),
+    part_no: z.string().trim().min(1).max(32).optional(),
+    verdict,
+    score: z.number().finite().nullable(),
+    maxScore: z.number().finite().optional(),
+    max_score: z.number().finite().optional(),
+    studentAnswerLatex: z.string().max(100000).optional(),
+    student_answer_latex: z.string().max(100000).optional(),
+    studentSteps: z.array(z.string().max(100000)).max(30).optional(),
+    student_steps: z.array(z.string().max(100000)).max(30).optional(),
+    stepScores: z.array(aiStepScoreSchema).max(20).optional(),
+    step_scores: z.array(aiStepScoreSchema).max(20).optional(),
+    errorTag: errorTag.nullish(),
+    error_tag: errorTag.nullish(),
+    comment: z.string().max(4000).optional().default(''),
+  })
+  .transform((p) => ({
+    ...(p.partId ?? p.part_id ? { partId: p.partId ?? p.part_id } : {}),
+    partNo: (p.partNo ?? p.part_no ?? '').trim(),
+    verdict: p.verdict,
+    score: p.score,
+    maxScore: p.maxScore ?? p.max_score ?? 0,
+    studentAnswerLatex: stripNul(p.studentAnswerLatex ?? p.student_answer_latex ?? ''),
+    studentSteps: (p.studentSteps ?? p.student_steps ?? [])
+      .map((s) => stripNul(s).trim())
+      .filter(Boolean),
+    stepScores: (p.stepScores ?? p.step_scores ?? []).map((s) => ({
+      ...(s.stepId ? { stepId: s.stepId } : {}),
+      step: stripNul(s.step).trim(),
+      score: s.score,
+      maxScore: s.maxScore,
+      note: stripNul(s.note ?? '').trim(),
+    })),
+    errorTag: p.verdict === 'correct' ? null : (p.errorTag ?? p.error_tag ?? null),
+    comment: stripNul(p.comment ?? ''),
+  }));
+
+export interface GradedPartResult {
+  partId?: string;
+  partNo: string;
+  verdict: QuestionResult['verdict'];
+  score: number | null;
+  maxScore: number;
+  studentAnswerLatex: string;
+  studentSteps: string[];
+  stepScores: StepScoreItem[];
+  errorTag: ErrorTag | null;
+  comment: string;
+}
+
 // 宽容 Schema：自动剥离模型顺手输出的多余字段；page/pages 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
   page: z.number().int().optional().default(1),
   pages: z.array(z.number().int()).max(40).optional().default([]),
   anchor_y: z.number().min(0).max(1000).nullish(),
+  answer_regions: lenientAnswerRegionsSchema,
+  selected_option: z.string().max(32).nullish().catch(null),
+  part_results: z.array(rawPartResultSchema).max(20).optional().default([]),
   verdict,
   score: z.number().finite().nullable(),
   max_score: z.number().finite(),
@@ -313,8 +389,98 @@ const gradesSchema = (minResults: number, standards?: readonly Standard[]) =>
           });
         }
 
-        // 3. 标准题带有非空 rubric 时，严格校验采分点覆盖与步骤满分一致
+        // 2b. 复合大题 part_results 编号唯一、分值范围、小问 step_scores 与合分一致性校验
         const standard = matchStandard(r.question_no, standards);
+        if (r.part_results.length > 0) {
+          let partSum = 0;
+          let allScored = true;
+          const seenPartNos = new Set<string>();
+          const stdPartById = new Map(
+            (standard?.parts ?? []).filter((sp) => sp.id).map((sp) => [sp.id!, sp]),
+          );
+          const stdPartByNorm = new Map(
+            (standard?.parts ?? []).map((sp) => [normalizeQuestionNo(sp.partNo), sp]),
+          );
+
+          r.part_results.forEach((pr, pIdx) => {
+            if (!pr.partNo) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['results', idx, 'part_results', pIdx, 'partNo'],
+                message: `第 ${r.question_no} 题第 ${pIdx + 1} 个小问缺少 partNo，请明确填写如 "(1)" 后重新提交`,
+              });
+            } else {
+              const normPartNo = normalizeQuestionNo(pr.partNo);
+              if (seenPartNos.has(normPartNo)) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: ['results', idx, 'part_results', pIdx, 'partNo'],
+                  message: `第 ${r.question_no} 题小问 ${pr.partNo} 重复提交，请去重后重新提交`,
+                });
+              } else {
+                seenPartNos.add(normPartNo);
+              }
+            }
+            if (
+              pr.maxScore < 0 ||
+              pr.maxScore > MAX_SCORE_LIMIT ||
+              (pr.score !== null && (pr.score < 0 || pr.score > pr.maxScore || pr.score > MAX_SCORE_LIMIT))
+            ) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['results', idx, 'part_results', pIdx],
+                message: `第 ${r.question_no} 题小问 ${pr.partNo || pIdx + 1} 得分(${pr.score})不在合法范围 [0, ${pr.maxScore}] 内`,
+              });
+            }
+            if (pr.stepScores.length > 0 && pr.score !== null) {
+              const pStepSum = pr.stepScores.reduce((s, item) => s + item.score, 0);
+              if (Math.abs(pStepSum - pr.score) > 0.01) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: ['results', idx, 'part_results', pIdx, 'stepScores'],
+                  message: `第 ${r.question_no} 题小问 ${pr.partNo} 过程分合计(${Number(pStepSum.toFixed(2))})与小问得分(${pr.score})不一致`,
+                });
+              }
+            }
+            // 若该小问在标准卷中带有 rubric，校验 pr.stepScores 覆盖与满分一致
+            const stdPart =
+              (pr.partId ? stdPartById.get(pr.partId) : undefined) ??
+              (pr.partNo ? stdPartByNorm.get(normalizeQuestionNo(pr.partNo)) : undefined);
+            if (stdPart?.rubric?.length) {
+              const isPartUnscoredReview =
+                pr.score === null && pr.verdict === 'review' && pr.stepScores.length === 0;
+              if (!isPartUnscoredReview) {
+                const partRubricMatch = matchStepScoresToRubric(
+                  `${r.question_no}${pr.partNo}`,
+                  pr.stepScores,
+                  stdPart.rubric,
+                );
+                pr.stepScores = partRubricMatch.stepScores;
+                for (const msg of partRubricMatch.errors) {
+                  ctx.addIssue({
+                    code: 'custom',
+                    path: ['results', idx, 'part_results', pIdx, 'stepScores'],
+                    message: msg,
+                  });
+                }
+              }
+            }
+            if (pr.score === null) {
+              allScored = false;
+            } else {
+              partSum += pr.score;
+            }
+          });
+          if (allScored && r.score !== null && Math.abs(partSum - r.score) > 0.01) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['results', idx, 'part_results'],
+              message: `第 ${r.question_no} 题各小问得分合计(${Number(partSum.toFixed(2))})与母题总分(${r.score})不一致，请修正后重新提交`,
+            });
+          }
+        }
+
+        // 3. 标准题带有非空 rubric 时，严格校验采分点覆盖与步骤满分一致
         if (standard?.rubric?.length) {
           const isUnscoredReview =
             r.score === null && r.verdict === 'review' && r.step_scores.length === 0;
@@ -336,6 +502,39 @@ const gradesSchema = (minResults: number, standards?: readonly Standard[]) =>
         }
       });
     });
+
+function normalizeSelectedOption(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = stripNul(raw)
+    .normalize('NFKC')
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:选择?|选项|答案)\s*[:：]?\s*/u, '')
+    .replace(/^[（([.\s]+|[)）\].\s]+$/gu, '')
+    .trim();
+  if (!cleaned) return null;
+  // 若仅由 A-F 选项字母与分隔符（、,，/+\s）构成，提取标准无分隔字母串（如 "A、C" -> "AC"，"选B" -> "B"）
+  if (/^[A-F](?:[\s、,，/+]+[A-F])*$/u.test(cleaned)) {
+    const letters = cleaned.match(/[A-F]/gu) ?? [];
+    const uniq = [...new Set(letters)];
+    return uniq.join('') || null;
+  }
+  return cleaned;
+}
+
+function clampSlightlyOutOfBoundsBbox(rawBbox: unknown): FigureBbox | null {
+  if (!Array.isArray(rawBbox) || rawBbox.length !== 4) return null;
+  const nums: number[] = [];
+  for (const v of rawBbox) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    if (v < -5 || v > 1005) return null;
+    nums.push(Math.max(0, Math.min(1000, v)));
+  }
+  const [x1, y1, x2, y2] = nums;
+  if (x2 <= x1 + 10 || y2 <= y1 + 10) return null;
+  const parsed = figureBbox.safeParse([x1, y1, x2, y2]);
+  return parsed.success ? parsed.data : null;
+}
 
 const stripQuestionDecor = (no: string) =>
   normalizeQuestionNo(no).replace(/^第|题$/g, '');
@@ -386,14 +585,17 @@ async function gradeWindow(
   expectedMaxScore?: number,
 ) {
   const scopedQuestions = only ? selectStandardsForOnly(only, input.questions) : input.questions;
-  const standards = scopedQuestions?.map(({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric }) => ({
-    no,
-    maxScore,
-    stemLatex,
-    answerLatex,
-    analysisLatex,
-    ...(rubric?.length ? { rubric } : {}),
-  }));
+  const standards = scopedQuestions?.map(
+    ({ no, maxScore, stemLatex, answerLatex, analysisLatex, rubric, parts }) => ({
+      no,
+      maxScore,
+      stemLatex,
+      answerLatex,
+      analysisLatex,
+      ...(rubric?.length ? { rubric } : {}),
+      ...(parts?.length ? { parts } : {}),
+    }),
+  );
   const matchedOnlyStandard = only ? matchStandard(only, scopedQuestions) : undefined;
   const hasTextAnswerForOnly = Boolean(matchedOnlyStandard?.answerLatex?.trim());
   const effectiveReferences = hasTextAnswerForOnly ? [] : (input.references ?? []);
@@ -457,11 +659,61 @@ async function gradeWindow(
     const pageValid = allowedSet.has(r.page);
     const safePage = pageValid ? r.page : allowedPages[0];
     const invalidExtraPages = r.pages.filter((p) => !allowedSet.has(p));
-    const droppedPages = [...new Set([...(pageValid ? [] : [r.page]), ...invalidExtraPages])];
-    const hasInvalidExtraPages = invalidExtraPages.length > 0;
+
+    // 解析二维作答区域（含原图辅助线）：逐元素容错清洗、轻微越界夹紧，严禁把越界页码篡改贴到 safePage
+    const parsedRegions: AnswerRegion[] = [];
+    const seenRegionKeys = new Set<string>();
+    const invalidRegionPages: number[] = [];
+    for (const rawItem of r.answer_regions.slice(0, 24)) {
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+      const rawReg = rawItem as { page?: unknown; bbox?: unknown; kind?: unknown };
+      const clampedBox = clampSlightlyOutOfBoundsBbox(rawReg.bbox);
+      if (!clampedBox) continue;
+
+      let regPage: number;
+      if (rawReg.page === undefined || rawReg.page === null) {
+        regPage = safePage;
+      } else if (typeof rawReg.page === 'number' && Number.isInteger(rawReg.page)) {
+        if (!allowedSet.has(rawReg.page)) {
+          invalidRegionPages.push(rawReg.page);
+          continue;
+        }
+        regPage = rawReg.page;
+      } else {
+        continue;
+      }
+
+      const regKind: AnswerRegionKind =
+        rawReg.kind === 'annotated_figure' ? 'annotated_figure' : 'work';
+      const dedupKey = `${regPage}:${clampedBox.join(',')}:${regKind}`;
+      if (seenRegionKeys.has(dedupKey)) continue;
+      seenRegionKeys.add(dedupKey);
+      parsedRegions.push({ page: regPage, bbox: clampedBox, kind: regKind });
+    }
+
+    const allInvalidExtraPages = [...invalidExtraPages, ...invalidRegionPages];
+    const droppedPages = [...new Set([...(pageValid ? [] : [r.page]), ...allInvalidExtraPages])];
+    const hasInvalidExtraPages = allInvalidExtraPages.length > 0;
     const hasIncompletePages = droppedPages.length > 0;
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
-    const normalizedPages = [...new Set([safePage, ...validExtraPages])].sort((a, b) => a - b);
+
+    let resolvedAnchorY: number | null = pageValid ? (r.anchor_y ?? null) : null;
+    if (parsedRegions.length === 0 && resolvedAnchorY !== null) {
+      const y1 = Math.max(0, Math.min(940, Math.round(resolvedAnchorY - 35)));
+      const y2 = Math.min(1000, Math.max(y1 + 40, Math.round(resolvedAnchorY + 85)));
+      parsedRegions.push({ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' });
+    } else if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
+      const primary = parsedRegions.find((rg) => rg.page === safePage) ?? parsedRegions[0];
+      const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
+      resolvedAnchorY = Math.max(0, Math.min(1000, Math.round(midY * 10) / 10));
+    }
+
+    const regionPages = parsedRegions.map((rg) => rg.page);
+    const normalizedPages = [...new Set([safePage, ...validExtraPages, ...regionPages])].sort(
+      (a, b) => a - b,
+    );
+    const selectedOption = normalizeSelectedOption(r.selected_option);
+    const partResults: GradedPartResult[] = r.part_results;
     const standard = matchStandard(r.question_no, standards);
     const badFreeScore =
       !standard &&
@@ -513,7 +765,10 @@ async function gradeWindow(
       questionNo: r.question_no,
       page: safePage,
       pages: normalizedPages,
-      anchorY: pageValid ? (r.anchor_y ?? null) : null,
+      anchorY: resolvedAnchorY,
+      answerRegions: parsedRegions,
+      selectedOption,
+      ...(partResults.length > 0 ? { partResults } : {}),
       verdict: finalVerdict,
       score: finalScore,
       maxScore: finalMaxScore,
@@ -527,7 +782,7 @@ async function gradeWindow(
         stripNul(r.comment),
         !pageValid ? `模型标注页码(${r.page})超出范围，已暂定第 ${safePage} 页，请核对` : '',
         hasInvalidExtraPages
-          ? `模型标注跨页页码(${[...new Set(invalidExtraPages)].join(',')})超出范围，已过滤，请核对`
+          ? `模型标注跨页页码(${[...new Set(allInvalidExtraPages)].join(',')})超出范围，已过滤，请核对`
           : '',
         badFreeScore ? `模型得分(${r.score}/${r.max_score})异常，请人工核对` : '',
       ]
@@ -547,6 +802,9 @@ export interface GradedQuestion {
   page: number;
   pages?: number[];
   anchorY: number | null;
+  answerRegions?: AnswerRegion[];
+  selectedOption?: string | null;
+  partResults?: GradedPartResult[];
   verdict: QuestionResult['verdict'];
   score: number | null;
   maxScore: number;
@@ -590,21 +848,112 @@ function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly Step
   return false;
 }
 
+function mergeAnswerRegions(
+  a?: readonly AnswerRegion[],
+  b?: readonly AnswerRegion[],
+): AnswerRegion[] | undefined {
+  const combined = [...(a ?? []), ...(b ?? [])];
+  if (!combined.length) return undefined;
+  const seen = new Set<string>();
+  const out: AnswerRegion[] = [];
+  for (const reg of combined) {
+    const key = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(reg);
+  }
+  return out;
+}
+
+function havePartResultsDisagreement(
+  a: readonly GradedPartResult[],
+  b: readonly GradedPartResult[],
+): boolean {
+  if (!a.length && !b.length) return false;
+  if (a.length !== b.length) return true;
+  const mapB = new Map(b.map((p) => [normalizeQuestionNo(p.partNo), p]));
+  for (const pa of a) {
+    const pb = mapB.get(normalizeQuestionNo(pa.partNo));
+    if (!pb) return true;
+    if (
+      pa.score !== pb.score ||
+      pa.verdict !== pb.verdict ||
+      Math.abs(pa.maxScore - pb.maxScore) > 0.001 ||
+      haveStepScoreDisagreement(pa.stepScores, pb.stepScores)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function partEvidenceScore(pr: GradedPartResult): number {
+  return (
+    pr.studentSteps.length * 10 +
+    pr.stepScores.length * 10 +
+    (pr.studentAnswerLatex.trim().length > 0 ? 5 : 0) +
+    (pr.comment.trim().length > 0 ? 2 : 0) +
+    (pr.score !== null ? 3 : 0)
+  );
+}
+
+function mergePartResults(
+  existing?: readonly GradedPartResult[],
+  incoming?: readonly GradedPartResult[],
+  preferIncomingOnTie = false,
+): GradedPartResult[] | undefined {
+  if (!existing?.length && !incoming?.length) return undefined;
+  if (!existing?.length) return [...incoming!].sort((a, b) => comparePaperQuestionNos(a.partNo, b.partNo));
+  if (!incoming?.length) return [...existing].sort((a, b) => comparePaperQuestionNos(a.partNo, b.partNo));
+
+  const byKey = new Map<string, GradedPartResult>();
+  for (const pr of existing) {
+    byKey.set(normalizeQuestionNo(pr.partNo), pr);
+  }
+  for (const pr of incoming) {
+    const k = normalizeQuestionNo(pr.partNo);
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, pr);
+    } else {
+      const evPrev = partEvidenceScore(prev);
+      const evIn = partEvidenceScore(pr);
+      const pickIn = evIn > evPrev || (evIn === evPrev && preferIncomingOnTie);
+      const chosen = pickIn ? pr : prev;
+      const other = pickIn ? prev : pr;
+      byKey.set(k, {
+        ...chosen,
+        partId: chosen.partId ?? other.partId,
+        studentAnswerLatex: chosen.studentAnswerLatex || other.studentAnswerLatex,
+        studentSteps: chosen.studentSteps.length >= other.studentSteps.length ? chosen.studentSteps : other.studentSteps,
+        stepScores: chosen.stepScores.length >= other.stepScores.length ? chosen.stepScores : other.stepScores,
+      });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => comparePaperQuestionNos(a.partNo, b.partNo));
+}
+
 function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuestion): GradedQuestion {
   const existingPages = existing.pages?.length ? existing.pages : [existing.page];
   const incomingPages = incoming.pages?.length ? incoming.pages : [incoming.page];
   const existingPageSet = new Set(existingPages);
   const addedPages = incomingPages.filter((p) => !existingPageSet.has(p));
   const mergedPages = [...new Set([...existingPages, ...incomingPages])].sort((a, b) => a - b);
+  const hasPartDisagreement = havePartResultsDisagreement(
+    existing.partResults ?? [],
+    incoming.partResults ?? [],
+  );
   const hasDisagreement =
     existing.score !== incoming.score ||
     existing.verdict !== incoming.verdict ||
-    haveStepScoreDisagreement(existing.stepScores ?? [], incoming.stepScores ?? []);
+    haveStepScoreDisagreement(existing.stepScores ?? [], incoming.stepScores ?? []) ||
+    hasPartDisagreement;
   const mergedMeta = mergeAiMetaCalls(existing.aiMeta, incoming.aiMeta);
   const eitherNeedsReview = existing.status === 'needs_review' || incoming.status === 'needs_review';
+  const mergedRegions = mergeAnswerRegions(existing.answerRegions, incoming.answerRegions);
 
   const stepCompleteness = (row: GradedQuestion) =>
-    (row.studentSteps?.length ?? 0) + (row.stepScores?.length ?? 0);
+    (row.studentSteps?.length ?? 0) + (row.stepScores?.length ?? 0) + (row.partResults?.length ?? 0) * 2;
   const existingStepsCount = stepCompleteness(existing);
   const incomingStepsCount = stepCompleteness(incoming);
 
@@ -621,14 +970,17 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
 
   if (addedPages.length === 0 && !hasDisagreement && !eitherNeedsReview) {
     // 同页、同分、同判定也保留抄录与步骤证据更完整的一方，且无需多余降级复核
-    const preferred =
+    const pickIn =
       incomingPages.length > existingPages.length ||
-      (incomingPages.length === existingPages.length && incomingStepsCount > existingStepsCount)
-        ? incoming
-        : existing;
+      (incomingPages.length === existingPages.length && incomingStepsCount > existingStepsCount);
+    const preferred = pickIn ? incoming : existing;
+    const mergedParts = mergePartResults(existing.partResults, incoming.partResults, pickIn);
     return {
       ...preferred,
       pages: mergedPages,
+      ...(mergedRegions ? { answerRegions: mergedRegions } : {}),
+      selectedOption: preferred.selectedOption ?? existing.selectedOption ?? incoming.selectedOption ?? null,
+      ...(mergedParts ? { partResults: mergedParts } : {}),
       aiMeta: mergedMeta,
       ...(preferred.figureBbox
         ? { figureBbox: preferred.figureBbox, figurePage: preferred.figurePage }
@@ -651,6 +1003,7 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
         (incomingStepsCount === existingStepsCount &&
           (incoming.status === 'needs_review' || existing.status !== 'needs_review'))));
   const chosen = pickIncoming ? incoming : existing;
+  const mergedParts = mergePartResults(existing.partResults, incoming.partResults, pickIncoming);
   const chosenPages = chosen.pages?.length ? chosen.pages : [chosen.page];
   const pageOverflow = mergedPages.length > 40;
   const finalPages = pageOverflow ? chosenPages : mergedPages;
@@ -674,10 +1027,33 @@ function mergeDuplicateQuestion(existing: GradedQuestion, incoming: GradedQuesti
   }
   const comment = [...new Set(commentParts.filter(Boolean))].join('\n');
 
+  // 若两窗分别包含了不同小问（如窗1含 (1)、窗2含 (2)），合并后按合并小问重算总分与判定
+  let finalScore = chosen.score;
+  let finalVerdict = chosen.verdict;
+  if (
+    mergedParts &&
+    mergedParts.length > (chosen.partResults?.length ?? 0) &&
+    mergedParts.every((p) => p.score !== null)
+  ) {
+    const sum = Number(mergedParts.reduce((s, p) => s + (p.score ?? 0), 0).toFixed(2));
+    if (sum <= chosen.maxScore + 0.01) {
+      finalScore = Math.min(chosen.maxScore, sum);
+      if (mergedParts.every((p) => p.verdict === 'correct')) finalVerdict = 'correct';
+      else if (mergedParts.every((p) => p.verdict === 'blank')) finalVerdict = 'blank';
+      else if (mergedParts.every((p) => p.verdict === 'wrong')) finalVerdict = 'wrong';
+      else finalVerdict = finalScore > 0 ? 'partial' : 'wrong';
+    }
+  }
+
   return {
     ...chosen,
+    score: finalScore,
+    verdict: finalVerdict,
     // 并集超容量时显式记录完整证据并降级待核，保留可持久化的判分依据页，并持久化 pageOverflowed + 全部被截断页码防止后续窗口误清除
     pages: finalPages,
+    ...(mergedRegions ? { answerRegions: mergedRegions } : {}),
+    selectedOption: chosen.selectedOption ?? existing.selectedOption ?? incoming.selectedOption ?? null,
+    ...(mergedParts ? { partResults: mergedParts } : {}),
     status: 'needs_review',
     comment,
     aiMeta: mergedMeta,
@@ -767,7 +1143,10 @@ export async function gradeWindows(input: GradingInput) {
   return unique;
 }
 
-type Standard = Pick<PaperQuestion, 'no' | 'maxScore'> & { rubric?: PaperQuestion['rubric'] };
+type Standard = Pick<PaperQuestion, 'no' | 'maxScore'> & {
+  rubric?: PaperQuestion['rubric'];
+  parts?: readonly GradingStandardPartItem[];
+};
 
 export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion {
   let next = row;
@@ -819,6 +1198,93 @@ export function checkStandard(row: GradedQuestion, q?: Standard): GradedQuestion
     }
   }
 
+  if (q?.parts?.length) {
+    if (!next.partResults?.length) {
+      const note = `本题为复合大题（共 ${q.parts.length} 个小问），但模型未返回各小问明细，请人工核对`;
+      next = {
+        ...next,
+        status: 'needs_review',
+        comment: next.comment.includes(note)
+          ? next.comment
+          : [next.comment, note].filter(Boolean).join('\n'),
+      };
+    } else {
+      const partById = new Map(q.parts.filter((p) => p.id).map((p) => [p.id!, p]));
+      const partByNorm = new Map(q.parts.map((p) => [normalizeQuestionNo(p.partNo), p]));
+      const matchedStdKeys = new Set<string>();
+      const issues: string[] = [];
+      const normalizedParts: GradedPartResult[] = [];
+
+      for (const pr of next.partResults) {
+        const stdPart =
+          (pr.partId ? partById.get(pr.partId) : undefined) ??
+          partByNorm.get(normalizeQuestionNo(pr.partNo));
+        if (!stdPart) {
+          issues.push(`存在标准卷未定义的幽灵小问 ${pr.partNo || '(空)'}`);
+          normalizedParts.push(pr);
+          continue;
+        }
+        const stdKey = normalizeQuestionNo(stdPart.partNo);
+        if (matchedStdKeys.has(stdKey)) {
+          issues.push(`小问 ${stdPart.partNo} 重复提交`);
+          normalizedParts.push(pr);
+          continue;
+        }
+        matchedStdKeys.add(stdKey);
+
+        if (Math.abs(pr.maxScore - stdPart.maxScore) > 0.001) {
+          issues.push(`小问 ${stdPart.partNo} 满分(${pr.maxScore})与标准分值(${stdPart.maxScore})不一致`);
+        } else if (pr.score !== null && (pr.score < 0 || pr.score > stdPart.maxScore)) {
+          issues.push(`小问 ${stdPart.partNo} 得分(${pr.score})超出标准满分(${stdPart.maxScore})`);
+        }
+
+        let updatedStepScores = pr.stepScores;
+        if (stdPart.rubric?.length) {
+          const isUnscoredPartReview =
+            pr.score === null && pr.verdict === 'review' && pr.stepScores.length === 0;
+          if (!isUnscoredPartReview) {
+            const pRubricMatch = matchStepScoresToRubric(
+              `${next.questionNo}${stdPart.partNo}`,
+              pr.stepScores,
+              stdPart.rubric,
+            );
+            if (pRubricMatch.errors.length > 0) {
+              issues.push(pRubricMatch.errors[0]);
+            } else {
+              updatedStepScores = pRubricMatch.stepScores;
+            }
+          }
+        }
+
+        normalizedParts.push({
+          ...pr,
+          ...(stdPart.id ? { partId: stdPart.id } : {}),
+          partNo: stdPart.partNo,
+          stepScores: updatedStepScores,
+        });
+      }
+
+      const missingStdParts = q.parts.filter(
+        (sp) => !matchedStdKeys.has(normalizeQuestionNo(sp.partNo)),
+      );
+      if (missingStdParts.length > 0) {
+        issues.push(`遗漏标准小问：${missingStdParts.map((p) => p.partNo).join('、')}`);
+      }
+
+      next = { ...next, partResults: normalizedParts };
+      if (issues.length > 0) {
+        const note = `复合小问评分与标准不一致（${issues[0]}），请人工核对`;
+        next = {
+          ...next,
+          status: 'needs_review',
+          comment: next.comment.includes(note)
+            ? next.comment
+            : [next.comment, note].filter(Boolean).join('\n'),
+        };
+      }
+    }
+  }
+
   return next;
 }
 
@@ -854,10 +1320,196 @@ export function mergeAiMetaCalls(
   return extras.length > (target.extraCalls?.length ?? 0) ? { ...target, extraCalls: extras } : target;
 }
 
+function foldFlatRowsIntoCompositeParent(
+  std: Standard,
+  childRows: readonly GradedQuestion[],
+): GradedQuestion {
+  const sorted = [...childRows].sort((a, b) => comparePaperQuestionNos(a.questionNo, b.questionNo));
+  const stdParts = std.parts ?? [];
+  const stdPartByNorm = new Map(stdParts.map((p) => [normalizeQuestionNo(p.partNo), p]));
+
+  const partResults: GradedPartResult[] = sorted.map((row, idx) => {
+    const parsed = parseHierarchicalQuestionNo(row.questionNo);
+    const subNo = parsed.subLabel ?? `(${idx + 1})`;
+    const stdPart = stdPartByNorm.get(normalizeQuestionNo(subNo));
+    return {
+      ...(stdPart?.id ? { partId: stdPart.id } : {}),
+      partNo: stdPart?.partNo ?? subNo,
+      verdict: row.verdict,
+      score: row.score,
+      maxScore: row.maxScore,
+      studentAnswerLatex: row.studentAnswerLatex,
+      studentSteps: row.studentSteps ?? [],
+      stepScores: row.stepScores ?? [],
+      errorTag: row.errorTag ?? null,
+      comment: row.comment,
+    };
+  });
+
+  const mergedPages = [
+    ...new Set(sorted.flatMap((r) => (r.pages?.length ? r.pages : [r.page]))),
+  ].sort((a, b) => a - b);
+  let mergedRegions: AnswerRegion[] | undefined;
+  let mergedMeta: QuestionResult['aiMeta'] = null;
+  for (const r of sorted) {
+    mergedRegions = mergeAnswerRegions(mergedRegions, r.answerRegions);
+    mergedMeta = mergeAiMetaCalls(mergedMeta, r.aiMeta);
+  }
+
+  const coveredNorms = new Set(partResults.map((p) => normalizeQuestionNo(p.partNo)));
+  const missingParts = stdParts.filter((sp) => !coveredNorms.has(normalizeQuestionNo(sp.partNo)));
+  const allScored = partResults.every((p) => p.score !== null);
+  const rawSum = Number(partResults.reduce((s, p) => s + (p.score ?? 0), 0).toFixed(2));
+  const hasMissing = missingParts.length > 0;
+  const anyReview = sorted.some((r) => r.status === 'needs_review' || r.verdict === 'review');
+
+  const finalScore = !hasMissing && allScored ? rawSum : null;
+  let finalVerdict: QuestionResult['verdict'];
+  if (hasMissing || !allScored) {
+    finalVerdict = 'review';
+  } else if (partResults.every((p) => p.verdict === 'correct')) {
+    finalVerdict = 'correct';
+  } else if (partResults.every((p) => p.verdict === 'blank')) {
+    finalVerdict = 'blank';
+  } else if (partResults.every((p) => p.verdict === 'wrong')) {
+    finalVerdict = 'wrong';
+  } else {
+    finalVerdict = rawSum >= std.maxScore - 0.001 ? 'correct' : rawSum > 0 ? 'partial' : 'wrong';
+  }
+
+  const first = sorted[0];
+  const combinedComment = [
+    ...sorted.map((r, idx) =>
+      r.comment.trim() ? `${partResults[idx].partNo} ${r.comment.trim()}` : '',
+    ),
+    hasMissing
+      ? `模型按扁平小问返回并已自动折叠归并，但遗漏小问 ${missingParts.map((p) => p.partNo).join('、')}，请人工核对`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const firstErrorTag =
+    finalVerdict === 'correct'
+      ? null
+      : (sorted.find((r) => r.errorTag)?.errorTag ?? null);
+
+  return {
+    aiMeta: mergedMeta,
+    questionNo: std.no,
+    page: mergedPages[0] ?? first.page,
+    pages: mergedPages,
+    anchorY: first.anchorY,
+    ...(mergedRegions ? { answerRegions: mergedRegions } : {}),
+    selectedOption: null,
+    partResults,
+    verdict: finalVerdict,
+    score: finalScore,
+    maxScore: std.maxScore,
+    status: hasMissing || anyReview || finalScore === null ? 'needs_review' : 'ok',
+    studentAnswerLatex: sorted
+      .map((r, idx) => (r.studentAnswerLatex.trim() ? `${partResults[idx].partNo} ${r.studentAnswerLatex.trim()}` : ''))
+      .filter(Boolean)
+      .join('\n'),
+    studentSteps: sorted.flatMap((r) => r.studentSteps ?? []),
+    stepScores: [],
+    stepScoresOverridden: false,
+    errorTag: firstErrorTag,
+    comment: combinedComment,
+    wrongExcerptLatex: null,
+    ...(sorted.some((r) => r.hasIncompletePages)
+      ? {
+          hasIncompletePages: true,
+          droppedPages: [...new Set(sorted.flatMap((r) => r.droppedPages ?? []))],
+        }
+      : {}),
+  };
+}
+
+function alignCompositeAndFlatGrades(
+  merged: Map<string, GradedQuestion>,
+  standards: readonly Standard[],
+): Map<string, GradedQuestion> {
+  if (!standards.length || merged.size === 0) return merged;
+
+  const working = new Map(merged);
+  const compositeStds = standards.filter((s) => s.parts && s.parts.length > 0);
+
+  // 方向 1：标准题为复合母题（如 "21" 含 parts），模型仍按旧习惯返回扁平 "21(1)" / "21(2)" -> 自动折叠归并到母题
+  for (const std of compositeStds) {
+    const hasDirectParent = [...working.values()].some(
+      (row) => matchStandard(row.questionNo, [std]) !== undefined,
+    );
+    if (hasDirectParent) continue;
+
+    const childKeys: string[] = [];
+    const childRows: GradedQuestion[] = [];
+    for (const [k, row] of working) {
+      if (matchStandard(row.questionNo, standards)) continue;
+      const parsed = parseHierarchicalQuestionNo(row.questionNo);
+      if (parsed.subLabel !== null && matchStandard(parsed.parentNo, [std])) {
+        childKeys.push(k);
+        childRows.push(row);
+      }
+    }
+    if (childRows.length > 0) {
+      for (const k of childKeys) working.delete(k);
+      const folded = foldFlatRowsIntoCompositeParent(std, childRows);
+      const parentKey = normalizeQuestionNo(std.no);
+      const existing = working.get(parentKey);
+      working.set(parentKey, existing ? mergeDuplicateQuestion(existing, folded) : folded);
+    }
+  }
+
+  // 方向 2：标准题为历史扁平 "21(1)" / "21(2)"，模型按新契约返回了单条 "21" + partResults -> 自动拆回对应扁平标准题
+  for (const [k, row] of [...working]) {
+    if (!row.partResults?.length) continue;
+    if (matchStandard(row.questionNo, standards)) continue;
+
+    const unfoldedPairs: Array<{ std: Standard; pr: GradedPartResult }> = [];
+    for (const pr of row.partResults) {
+      const childNo = `${row.questionNo}${pr.partNo}`;
+      const matched = matchStandard(childNo, standards);
+      if (matched) unfoldedPairs.push({ std: matched, pr });
+    }
+    if (unfoldedPairs.length === 0) continue;
+
+    working.delete(k);
+    unfoldedPairs.forEach(({ std, pr }, idx) => {
+      const childRow: GradedQuestion = {
+        aiMeta: idx === 0 ? row.aiMeta : null,
+        questionNo: std.no,
+        page: row.page,
+        pages: row.pages,
+        anchorY: row.anchorY,
+        ...(row.answerRegions ? { answerRegions: row.answerRegions } : {}),
+        selectedOption: null,
+        verdict: pr.verdict,
+        score: pr.score,
+        maxScore: pr.maxScore > 0 ? pr.maxScore : std.maxScore,
+        status: row.status === 'needs_review' || pr.verdict === 'review' || pr.score === null ? 'needs_review' : 'ok',
+        studentAnswerLatex: pr.studentAnswerLatex,
+        studentSteps: pr.studentSteps,
+        stepScores: pr.stepScores,
+        stepScoresOverridden: false,
+        errorTag: pr.errorTag,
+        comment: pr.comment || row.comment,
+        wrongExcerptLatex: null,
+      };
+      const childKey = normalizeQuestionNo(std.no);
+      const existing = working.get(childKey);
+      working.set(childKey, existing ? mergeDuplicateQuestion(existing, childRow) : childRow);
+    });
+  }
+
+  return working;
+}
+
 export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: readonly Standard[] = []) {
-  // 合并前先对标准题号做精确匹配，再做全局唯一去“第/题”规范化匹配；若两窗异名同题（如 "6" 与 "第6题"）被二次归并，合并页码、校验续页/分歧并保留其 aiMeta 用量
+  // 合并前先完成复合母题 <-> 扁平小问双向自适应对齐，再对标准题号做精确与去“第/题”规范化匹配
+  const aligned = alignCompositeAndFlatGrades(merged, standards);
   const normalizedMerged = new Map<string, GradedQuestion>();
-  for (const [, row] of merged) {
+  for (const [, row] of aligned) {
     const std = matchStandard(row.questionNo, standards);
     const canonicalNo = std ? std.no : row.questionNo;
     const key = normalizeQuestionNo(canonicalNo);
@@ -950,24 +1602,90 @@ function assertRegradeChunkBytes(chunk: readonly PageImage[]) {
 export async function regradeSingleQuestion(input: GradingInput, target: RegradeTarget) {
   const targetKey = normalizeQuestionNo(target.questionNo);
   const targetBare = stripQuestionDecor(target.questionNo);
-  const standard = matchStandard(target.questionNo, input.questions);
+  const parsedTarget = parseHierarchicalQuestionNo(target.questionNo);
+  const directStandard = matchStandard(target.questionNo, input.questions);
+  // 若目标为扁平小问 "21(1)" 而标准卷为复合母题 "21" 含 parts，提取对应标准小问作为有效标准
+  let derivedPartStandard: Standard | undefined;
+  if (!directStandard && parsedTarget.subLabel !== null) {
+    const parentStd = matchStandard(parsedTarget.parentNo, input.questions);
+    const matchedPart = parentStd?.parts?.find(
+      (p) => normalizeQuestionNo(p.partNo) === normalizeQuestionNo(parsedTarget.subLabel!),
+    );
+    if (matchedPart) {
+      derivedPartStandard = {
+        no: target.questionNo,
+        maxScore: matchedPart.maxScore,
+        ...(matchedPart.rubric?.length ? { rubric: matchedPart.rubric } : {}),
+      };
+    }
+  }
+  const standard = directStandard ?? derivedPartStandard;
   const effectiveStandard =
     standard ??
     (target.expectedMaxScore !== undefined
       ? { no: target.questionNo, maxScore: target.expectedMaxScore }
       : undefined);
 
-  // 仅接受题号精确匹配，或在不与标准卷任何其他题冲突的前提下接受去“第/题”规范化匹配
+  // 仅接受题号精确匹配，或在不与标准卷任何其他题冲突的前提下接受去“第/题”规范化匹配，
+  // 同时兼容：目标为复合母题 "21" 而模型返回扁平 "21(1)/21(2)"，或目标为 "21(1)" 而模型返回母题 "21" + partResults
   const allowBareMatch =
     targetBare.length > 0 &&
     !(input.questions ?? []).some(
       (q) => normalizeQuestionNo(q.no) !== targetKey && stripQuestionDecor(q.no) === targetBare,
     );
-  const pickTarget = (rows: GradedQuestion[]) =>
-    rows.find((r) => normalizeQuestionNo(r.questionNo) === targetKey) ??
-    (allowBareMatch
-      ? rows.find((r) => stripQuestionDecor(r.questionNo) === targetBare)
-      : undefined);
+  const pickTarget = (rows: GradedQuestion[]): GradedQuestion | undefined => {
+    const direct =
+      rows.find((r) => normalizeQuestionNo(r.questionNo) === targetKey) ??
+      (allowBareMatch
+        ? rows.find((r) => stripQuestionDecor(r.questionNo) === targetBare)
+        : undefined);
+    if (direct) return direct;
+
+    // 1. 目标是扁平小问 "21(1)"，模型返回了复合母题 "21" + partResults -> 抽出目标小问
+    if (parsedTarget.subLabel !== null) {
+      const targetSubKey = normalizeQuestionNo(parsedTarget.subLabel);
+      const parentRow = rows.find(
+        (r) =>
+          r.partResults?.length &&
+          (normalizeQuestionNo(r.questionNo) === parsedTarget.normalizedParentNo ||
+            stripQuestionDecor(r.questionNo) === stripQuestionDecor(parsedTarget.parentNo)),
+      );
+      const matchedPr = parentRow?.partResults?.find(
+        (pr) => normalizeQuestionNo(pr.partNo) === targetSubKey,
+      );
+      if (parentRow && matchedPr) {
+        return {
+          ...parentRow,
+          questionNo: target.questionNo,
+          partResults: undefined,
+          verdict: matchedPr.verdict,
+          score: matchedPr.score,
+          maxScore: matchedPr.maxScore > 0 ? matchedPr.maxScore : (effectiveStandard?.maxScore ?? parentRow.maxScore),
+          studentAnswerLatex: matchedPr.studentAnswerLatex,
+          studentSteps: matchedPr.studentSteps,
+          stepScores: matchedPr.stepScores,
+          errorTag: matchedPr.errorTag,
+          comment: matchedPr.comment || parentRow.comment,
+          status:
+            parentRow.status === 'needs_review' || matchedPr.verdict === 'review' || matchedPr.score === null
+              ? 'needs_review'
+              : 'ok',
+        };
+      }
+    }
+
+    // 2. 目标是复合母题 "21"（含 parts），模型返回了扁平 "21(1)" / "21(2)" -> 自动折叠为复合母题
+    if (directStandard?.parts?.length) {
+      const childRows = rows.filter((r) => {
+        const parsed = parseHierarchicalQuestionNo(r.questionNo);
+        return parsed.subLabel !== null && matchStandard(parsed.parentNo, [directStandard]) !== undefined;
+      });
+      if (childRows.length > 0) {
+        return foldFlatRowsIntoCompositeParent(directStandard, childRows);
+      }
+    }
+    return undefined;
+  };
 
   const loadChunk = async (pageNums: number[], signal: AbortSignal): Promise<PageImage[]> => {
     if (target.loadPages && input.pages.length === 0) {

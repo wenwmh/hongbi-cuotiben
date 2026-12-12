@@ -2,6 +2,7 @@ export { computeFigureCropRect, cropPageFigure, normalizeVisionImage } from '@ho
 export type { CropRect, NormalizedVisionImage, NormalizeVisionImageOptions } from '@hongbi/grading-mcp';
 export * from './catalog.js';
 export * from './client.js';
+export * from './diagram.js';
 export * from './discovery.js';
 export * from './grading.js';
 export * from './paper.js';

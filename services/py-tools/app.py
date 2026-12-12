@@ -13,7 +13,7 @@ import subprocess
 import sys
 from threading import Lock, Semaphore
 from tempfile import TemporaryFile
-from typing import Literal
+from typing import Any, Literal
 import unicodedata
 import xml.parsers.expat as expat
 import zipfile
@@ -28,6 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 import cv2
 import numpy as np
 import pymupdf as pdf
+
+from diagram import DiagramSpecError, render_diagram as compile_diagram_spec
 
 app = FastAPI(title='Hongbi lightweight tools')
 Image.MAX_IMAGE_PIXELS = 65_000_000
@@ -308,6 +310,116 @@ class PdfBodyBudget:
 
 
 app.add_middleware(PdfBodyBudget)
+
+DIAGRAM_BODY_BYTES = 98_304
+DIAGRAM_QUEUE_MAX = 12
+DIAGRAM_QUEUE_WAIT_SECONDS = 5
+IMAGE_BODY_BYTES = 22_000_000
+IMAGE_QUEUE_MAX = 4
+IMAGE_QUEUE_WAIT_SECONDS = 10
+
+
+class DiagramAndImageBodyBudget:
+    """Pre-parse ASGI byte-budget and async semaphore limiter for /diagram/* and /image/*.
+
+    Uses async queueing with tight bounds so heavy image/diagram bursts cannot
+    saturate Uvicorn's concurrency cap and starve /health probes.
+    """
+
+    def __init__(self, inner_app):
+        self.app = inner_app
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self.diagram_slots = asyncio.Semaphore(4)
+        self.diagram_admitted = 0
+        self.image_slots = asyncio.Semaphore(2)
+        self.image_admitted = 0
+
+    def _ensure_loop_slots(self):
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop = loop
+            self.diagram_slots = asyncio.Semaphore(4)
+            self.diagram_admitted = 0
+            self.image_slots = asyncio.Semaphore(2)
+            self.image_admitted = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        path = scope['path']
+        is_diagram = path == '/diagram/render'
+        is_image = path.startswith('/image/')
+        if not (is_diagram or is_image):
+            return await self.app(scope, receive, send)
+
+        self._ensure_loop_slots()
+        headers = dict(scope['headers'])
+        length = headers.get(b'content-length')
+        limit = DIAGRAM_BODY_BYTES if is_diagram else IMAGE_BODY_BYTES
+        label = 'Diagram' if is_diagram else 'Image'
+
+        async def reject(code, message):
+            await JSONResponse({'detail': message}, code)(scope, receive, send)
+
+        if length is not None and (not length.isdigit() or int(length) > limit):
+            return await reject(413, f'{label} request exceeds byte budget')
+
+        if is_diagram:
+            if self.diagram_admitted >= DIAGRAM_QUEUE_MAX:
+                return await reject(503, 'Diagram tools queue full; retry later')
+            self.diagram_admitted += 1
+            slots = self.diagram_slots
+            wait_timeout = DIAGRAM_QUEUE_WAIT_SECONDS
+        else:
+            if self.image_admitted >= IMAGE_QUEUE_MAX:
+                return await reject(503, 'Image tools queue full; retry later')
+            self.image_admitted += 1
+            slots = self.image_slots
+            wait_timeout = IMAGE_QUEUE_WAIT_SECONDS
+
+        acquired = False
+        try:
+            try:
+                await asyncio.wait_for(slots.acquire(), timeout=wait_timeout)
+                acquired = True
+            except TimeoutError:
+                return await reject(503, f'{label} tools queue timed out; retry later')
+
+            data = bytearray()
+            body_timeout = 10 if is_diagram else 20
+            try:
+                async with asyncio.timeout(body_timeout):
+                    while True:
+                        event = await receive()
+                        if event['type'] == 'http.disconnect':
+                            return
+                        body = event.get('body', b'')
+                        if len(data) + len(body) > limit:
+                            return await reject(413, f'{label} request exceeds byte budget')
+                        data.extend(body)
+                        if not event.get('more_body'):
+                            break
+            except TimeoutError:
+                return await reject(408, f'{label} request body timed out')
+
+            async def replay():
+                nonlocal data
+                if data is None:
+                    return await receive()
+                payload, data = bytes(data), None
+                return {'type': 'http.request', 'body': payload, 'more_body': False}
+
+            return await self.app(scope, replay, send)
+        finally:
+            if acquired:
+                slots.release()
+            if is_diagram:
+                self.diagram_admitted -= 1
+            else:
+                self.image_admitted -= 1
+
+
+app.add_middleware(DiagramAndImageBodyBudget)
 
 
 class Document(BaseModel):
@@ -2250,3 +2362,331 @@ def extract_docx(body: DocxInput):
         return {'text': text, 'paragraphs': paragraphs, 'images': images, 'stats': stats}
     except Exception as e:
         raise HTTPException(422, 'cannot parse docx file') from e
+
+
+class DiagramRenderInput(BaseModel):
+    model_config = ConfigDict(extra='allow')
+    spec: dict[str, Any] | None = None
+    width: int | None = Field(default=None, ge=160, le=1200)
+    height: int | None = Field(default=None, ge=100, le=1200)
+
+
+@app.post('/diagram/render')
+def diagram_render(body: DiagramRenderInput):
+    try:
+        if body.spec is not None:
+            spec = body.spec
+        else:
+            raw = body.model_dump(exclude={'spec', 'width', 'height'}, exclude_none=True)
+            spec = raw
+        if len(json.dumps(spec, ensure_ascii=False).encode('utf-8')) > 65_536:
+            raise DiagramSpecError('SpecError: diagram spec exceeds 64KB byte budget')
+        return compile_diagram_spec(spec, width=body.width, height=body.height)
+    except DiagramSpecError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'DiagramError: failed to render diagram spec') from e
+
+
+class CleanIllustrationCropInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+
+
+def _find_horizontal_runs(mask_1d: np.ndarray, gap_tol: int) -> list[tuple[int, int]]:
+    active = np.flatnonzero(mask_1d)
+    if active.size == 0:
+        return []
+    x0, x1 = int(active[0]), int(active[-1])
+    runs: list[tuple[int, int]] = []
+    in_run = False
+    run_start = 0
+    zero_streak = 0
+    last_one = 0
+    for x in range(x0, x1 + 1):
+        if mask_1d[x]:
+            if not in_run:
+                in_run = True
+                run_start = x
+            last_one = x
+            zero_streak = 0
+        elif in_run:
+            zero_streak += 1
+            if zero_streak > gap_tol:
+                runs.append((run_start, last_one))
+                in_run = False
+    if in_run:
+        runs.append((run_start, last_one))
+    return runs
+
+
+def _is_aligned_with_subfigure_columns(
+    band_fg: np.ndarray,
+    neighbor_fg: np.ndarray | None,
+    total_w: int,
+) -> bool:
+    """Return True when band_fg aligns with 2..4 distinct visual columns in neighbor_fg
+    (e.g., 'C. 惊蛰  D. 春分' under a 2x2 figure grid or 'A. 图1 .. D. 图4' under 1x4 icons)."""
+    if neighbor_fg is None or neighbor_fg.size == 0:
+        return False
+    n_col_mask = neighbor_fg.sum(axis=0) > 0
+    n_gap_tol = max(4, int(total_w * 0.015))
+    raw_cols = _find_horizontal_runs(n_col_mask, n_gap_tol)
+    min_col_w = max(12, int(total_w * 0.05))
+    n_cols = [(c0, c1) for c0, c1 in raw_cols if (c1 - c0 + 1) >= min_col_w]
+    if not (2 <= len(n_cols) <= 4):
+        return False
+
+    corridors = [(n_cols[i][1] + 1, n_cols[i + 1][0] - 1) for i in range(len(n_cols) - 1)]
+    min_corridor_w = max(10, int(total_w * 0.025))
+    if any((e - s + 1) < min_corridor_w for s, e in corridors):
+        return False
+
+    # Every inter-column corridor in neighbor_fg must also remain broken by a clear blank gap in band_fg
+    b_col_mask = band_fg.sum(axis=0) > 0
+    for s, e in corridors:
+        cw = e - s + 1
+        req_blank = max(6, int(cw * 0.35))
+        # Inspect corridor with small horizontal slack so slightly wider labels still align
+        slack = min(10, max(2, int(cw * 0.2)))
+        lo = max(0, s - slack)
+        hi = min(total_w - 1, e + slack)
+        max_zero_run = 0
+        cur_zero = 0
+        for x in range(lo, hi + 1):
+            if not b_col_mask[x]:
+                cur_zero += 1
+                if cur_zero > max_zero_run:
+                    max_zero_run = cur_zero
+            else:
+                cur_zero = 0
+        if max_zero_run < req_blank:
+            return False
+
+    return True
+
+
+def _is_stray_text_line_band(
+    band_fg: np.ndarray,
+    total_w: int,
+    *,
+    band_chroma: np.ndarray | None = None,
+    neighbor_fg: np.ndarray | None = None,
+) -> bool:
+    """Return True if a thin top/bottom band looks like a stray cross-column stem text line,
+    while strictly preserving colored motifs, column-aligned option/subfigure labels,
+    centered chart titles, and X-axis category labels."""
+    bh, bw = band_fg.shape[:2]
+    if bh < 4 or bw < 24:
+        return False
+
+    # 1. Chroma exemption: colored ink (>8% of foreground pixels with chroma > 28) is illustration art, never stem text
+    if band_chroma is not None:
+        fg_count = int(band_fg.sum())
+        if fg_count > 0:
+            colored_ratio = float((band_chroma[band_fg] > 28.0).sum()) / float(fg_count)
+            if colored_ratio > 0.08:
+                return False
+
+    col_counts = band_fg.sum(axis=0)
+    active_cols = np.flatnonzero(col_counts > 0)
+    if active_cols.size == 0:
+        return False
+    x0, x1 = int(active_cols[0]), int(active_cols[-1])
+    span_w = x1 - x0 + 1
+    if span_w < max(48, int(total_w * 0.45)):
+        return False
+
+    # 2. Sub-figure column alignment exemption (2..4 aligned option columns, e.g. 'C. 惊蛰  D. 春分')
+    if _is_aligned_with_subfigure_columns(band_fg, neighbor_fg, total_w):
+        return False
+
+    # Merge closely spaced horizontal ink runs to count word/label clusters
+    col_mask = col_counts > 0
+    gap_tol = max(4, min(14, int(round(bh * 0.65))))
+    clusters = _find_horizontal_runs(col_mask, gap_tol)
+    if not clusters:
+        return False
+
+    gaps = [clusters[i + 1][0] - clusters[i][1] - 1 for i in range(len(clusters) - 1)]
+
+    # 3. Sparse multi-column option or axis-tick rows have wide inter-cluster gaps -> preserve!
+    if gaps:
+        wide_gap_thresh = max(18, int(round(bh * 1.25)))
+        wide_gaps = [g for g in gaps if g >= wide_gap_thresh]
+        # Axis categories ('1月  2月  3月  4月  5月  6月') or option labels ('A. ... B. ...')
+        if len(wide_gaps) >= 2:
+            return False
+        if len(clusters) <= 4 and max(gaps) >= max(24, int(total_w * 0.10)):
+            return False
+
+    active_ratio = float(active_cols.size) / float(max(1, span_w))
+    total_cluster_w = sum(c1 - c0 + 1 for c0, c1 in clusters)
+    span_ratio = float(span_w) / float(max(1, total_w))
+
+    # 4. Require clear full-width (>65%) continuous prose OR clearly left-aligned prose line
+    # (never strip centered chart titles!)
+    left_margin = x0
+    right_margin = max(0, total_w - 1 - x1)
+    is_full_width_prose = (
+        span_ratio >= 0.65
+        and active_ratio >= 0.34
+        and float(total_cluster_w) / float(max(1, total_w)) >= 0.42
+    )
+    is_left_aligned_prose = (
+        span_ratio >= 0.48
+        and left_margin <= max(40, int(total_w * 0.14))
+        and right_margin >= max(64, int(total_w * 0.22))
+        and (left_margin + 12) * 1.8 < right_margin
+        and active_ratio >= 0.38
+        and float(total_cluster_w) / float(max(1, span_w)) >= 0.60
+    )
+    return is_full_width_prose or is_left_aligned_prose
+
+
+def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
+    """Clean pale paper/watermark background, strip stray top/bottom stem text lines
+    without removing A/B/C/D option labels, chart titles/axes, or colored motifs,
+    and auto-trim excess white borders."""
+    h, w = bgr.shape[:2]
+    if w < 16 or h < 16:
+        return bgr.copy(), False, False
+
+    cleaned = _magic_color_shadow_clean(bgr)
+    cleaned_bg = not np.array_equal(cleaned, bgr)
+
+    # Gentle residual watermark lifting: push very light neutral-gray paper tint (>226 luma, low chroma)
+    # toward pure white while keeping colored illustrations and dark ink crisp.
+    img_f = cleaned.astype(np.float32)
+    luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+    chroma = img_f.max(axis=2) - img_f.min(axis=2)
+    if float(((luma >= 200.0) & (chroma <= 24.0)).mean()) >= 0.30:
+        wm_t = np.clip((luma - 224.0) / 14.0, 0.0, 1.0)
+        ch_t = np.clip((18.0 - chroma) / 8.0, 0.0, 1.0)
+        alpha = (wm_t * ch_t)[:, :, None]
+        if float(alpha.max()) > 0.01:
+            img_f = img_f * (1.0 - alpha) + 255.0 * alpha
+            cleaned = np.clip(img_f, 0.0, 255.0).astype(np.uint8)
+            cleaned_bg = True
+            luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+            chroma = img_f.max(axis=2) - img_f.min(axis=2)
+
+    fg = (luma < 240.0) | (chroma > 20.0)
+    row_ink = fg.sum(axis=1)
+    min_row_ink = max(1, int(w * 0.002))
+    active_rows = np.flatnonzero(row_ink >= min_row_ink)
+    if active_rows.size == 0:
+        return cleaned, False, cleaned_bg
+
+    # Partition foreground into contiguous horizontal bands separated by >= 2 blank rows
+    bands: list[tuple[int, int]] = []
+    start_y = int(active_rows[0])
+    prev_y = start_y
+    for ry in active_rows[1:]:
+        y_int = int(ry)
+        if y_int - prev_y > 2:
+            bands.append((start_y, prev_y))
+            start_y = y_int
+        prev_y = y_int
+    bands.append((start_y, prev_y))
+
+    trimmed_edges = False
+    if len(bands) >= 2:
+        content_h = bands[-1][1] - bands[0][0] + 1
+        main_band_h = max(b1 - b0 + 1 for b0, b1 in bands)
+        max_text_h = min(max(42, int(content_h * 0.16)), max(12, int(main_band_h * 0.34)))
+        max_edge_dist = max(40, int(h * 0.15))
+
+        # Strip up to 2 stray text lines from top edge
+        for strip_idx in range(2):
+            if len(bands) < 2:
+                break
+            b0, b1 = bands[0]
+            bh = b1 - b0 + 1
+            gap = bands[1][0] - b1 - 1
+            nb0, nb1 = bands[1]
+            # First stripped line must sit near top crop edge; subsequent line sits immediately after it
+            edge_ok = (b0 <= max_edge_dist) if strip_idx == 0 else True
+            if edge_ok and 4 <= bh <= max_text_h and gap >= max(16, int(bh * 0.85)):
+                if _is_stray_text_line_band(
+                    fg[b0 : b1 + 1, :],
+                    w,
+                    band_chroma=chroma[b0 : b1 + 1, :],
+                    neighbor_fg=fg[nb0 : nb1 + 1, :],
+                ):
+                    bands.pop(0)
+                    trimmed_edges = True
+                    continue
+            break
+
+        # Strip up to 2 stray text lines from bottom edge
+        for strip_idx in range(2):
+            if len(bands) < 2:
+                break
+            b0, b1 = bands[-1]
+            bh = b1 - b0 + 1
+            gap = b0 - bands[-2][1] - 1
+            nb0, nb1 = bands[-2]
+            edge_ok = ((h - 1 - b1) <= max_edge_dist) if strip_idx == 0 else True
+            if edge_ok and 4 <= bh <= max_text_h and gap >= max(16, int(bh * 0.85)):
+                if _is_stray_text_line_band(
+                    fg[b0 : b1 + 1, :],
+                    w,
+                    band_chroma=chroma[b0 : b1 + 1, :],
+                    neighbor_fg=fg[nb0 : nb1 + 1, :],
+                ):
+                    bands.pop()
+                    trimmed_edges = True
+                    continue
+            break
+
+    top_y = bands[0][0]
+    bot_y = bands[-1][1]
+    sub_fg = fg[top_y : bot_y + 1, :]
+    col_ink = sub_fg.sum(axis=0)
+    active_cols = np.flatnonzero(col_ink > 0)
+    if active_cols.size == 0:
+        return cleaned, trimmed_edges, cleaned_bg
+
+    left_x = int(active_cols[0])
+    right_x = int(active_cols[-1])
+
+    box_w = right_x - left_x + 1
+    box_h = bot_y - top_y + 1
+    pad = max(6, min(14, int(round(min(box_w, box_h) * 0.025))))
+    crop_x0 = max(0, left_x - pad)
+    crop_y0 = max(0, top_y - pad)
+    crop_x1 = min(w, right_x + 1 + pad)
+    crop_y1 = min(h, bot_y + 1 + pad)
+
+    if crop_x0 > 0 or crop_y0 > 0 or crop_x1 < w or crop_y1 < h:
+        trimmed_edges = True
+
+    out = cleaned[crop_y0:crop_y1, crop_x0:crop_x1].copy()
+    return out, trimmed_edges, cleaned_bg
+
+
+@app.post('/image/clean-illustration-crop')
+def clean_illustration_crop(body: CleanIllustrationCropInput):
+    if not IMAGE_SEM.acquire(timeout=10):
+        raise HTTPException(503, 'image tools busy; retry later')
+    try:
+        bgr = _decode_bitmap_for_scan(body.data)
+        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(bgr)
+        ok, buf = cv2.imencode('.jpg', cleaned, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+        if not ok:
+            raise DocumentError('failed to encode cleaned illustration JPEG')
+        out_h, out_w = cleaned.shape[:2]
+        return {
+            'data': encode(buf.tobytes()),
+            'width': out_w,
+            'height': out_h,
+            'trimmed_edges': trimmed_edges,
+            'cleaned_background': cleaned_bg,
+        }
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'cannot clean illustration crop') from e
+    finally:
+        IMAGE_SEM.release()
