@@ -1,6 +1,12 @@
 import type {
+  AnswerRegion,
   AssignmentSubmissionState,
+  FigureKind,
+  OptionLayout,
+  PartResult,
+  QuestionPart,
   RegisterStudentInput,
+  StructuredOption,
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentClassView,
@@ -10,6 +16,29 @@ import type {
   StudentSubmitAssignmentInput,
   User,
 } from '@hongbi/schema';
+
+export type EnrichedStudentMistakeView = StudentMistakeView & {
+  attemptCount?: number;
+  answerSliceUrl?: string | null;
+  parts?: QuestionPart[];
+  structuredOptions?: StructuredOption[];
+  optionLayout?: OptionLayout;
+  figureKind?: FigureKind;
+  optionsJson?: string[];
+};
+
+export type EnrichedStudentAssignmentFeedbackResult =
+  NonNullable<StudentAssignmentDetailView['feedback']>['results'][number] & {
+    answerSliceUrl?: string | null;
+    answerRegions?: AnswerRegion[];
+    answerSliceKey?: string | null;
+    parts?: QuestionPart[];
+    partResults?: PartResult[];
+    structuredOptions?: StructuredOption[];
+    optionLayout?: OptionLayout;
+    figureKind?: FigureKind;
+    selectedOption?: string | null;
+  };
 import { ApiError, clearUndoTokens, downloadEndpoint } from './api';
 import {
   announceSessionChange,

@@ -194,7 +194,7 @@ export function StudentShell() {
       </header>
 
       {/* 单一共享滚动主体：桌面与手机缩放或 Ctrl+P 打印时绝不卸载 <Outlet />，且路由切换不触发整页上浮 */}
-      <main className="print-flow flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-clip">
+      <main className="print-flow flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-clip scroll-pb-20">
         <div className="print-flow mx-auto w-full max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7">
           <Outlet />
         </div>

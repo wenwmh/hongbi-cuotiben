@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReducedMotion } from 'framer-motion';
 import {
   normalizeQuestionNo,
+  sumPartsMaxScore,
   type MistakeView,
   type PaperQuestion,
   type Topic,
@@ -21,6 +22,7 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
+  FileCode2,
   FolderPlus,
   Image as ImageIcon,
   Lightbulb,
@@ -43,6 +45,7 @@ import {
   isWeChatBrowser,
   triggerBlobDownload,
   WECHAT_DOWNLOAD_GUIDE,
+  type EnrichedMistakeView,
   type RecognizeQuestionResponse,
 } from '@/lib/api';
 import {
@@ -62,6 +65,8 @@ import { StaleSessionError } from '@/lib/sessionChanges';
 import { formatDateTime } from '@/lib/format';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
+import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { AssemblePaperModal, type AssembleCandidateItem } from '@/components/AssemblePaperModal';
 import {
   Badge,
   Button,
@@ -889,11 +894,22 @@ function MistakeDetailPane({
 
   const primarySourceHref = buildMistakeSourceHref(mistake);
   const primarySourceSummary = formatDeduplicatedMistakeSource(mistake.source);
+  const enrichedPrimary = mistake as EnrichedMistakeView;
+  const maxAttemptCount = useMemo(
+    () =>
+      cluster.members.reduce((max, m) => Math.max(max, m.attemptCount ?? 1), mistake.attemptCount ?? 1),
+    [cluster.members, mistake.attemptCount],
+  );
   const wrongSamples = useMemo(
     () =>
-      cluster.members.filter(
-        (m) => Boolean(m.studentWrongLatex.trim()) || Boolean(buildMistakeSourceHref(m)),
-      ),
+      cluster.members.filter((m) => {
+        const em = m as EnrichedMistakeView;
+        return (
+          Boolean(m.studentWrongLatex.trim()) ||
+          Boolean(buildMistakeSourceHref(m)) ||
+          Boolean(em.answerSliceUrl)
+        );
+      }),
     [cluster.members],
   );
   const studentsHeadline = formatClusterStudentsSummary(cluster, 6);
@@ -938,6 +954,12 @@ function MistakeDetailPane({
                   {cnName}
                 </Badge>
               ))}
+
+              {maxAttemptCount > 1 && (
+                <Badge tone="wrong" data-slot="attempt-count-badge">
+                  累计错 {maxAttemptCount} 次
+                </Badge>
+              )}
 
               {mistake.paperQuestionId && <Badge tone="info">已关联题库原题</Badge>}
 
@@ -1136,26 +1158,30 @@ function MistakeDetailPane({
           </div>
         ) : (
           <div className="space-y-3 text-sm leading-relaxed text-[var(--ink-primary)]">
-            <MathText text={mistake.stemLatex} />
-            {figureHolder && (
-              <div className="pt-1">
-                <QuestionFigure
-                  imageUrl={
-                    figureHolder.figureImageKey
-                      ? api.mistakeFigureUrl(figureHolder.id, figureHolder.figureImageKey)
-                      : null
-                  }
-                  svg={figureHolder.figureSvg}
-                  mode={figureHolder.figureMode}
-                  onModeChange={(nextMode) =>
-                    patchMetaMutation.mutate({
-                      figureMode: nextMode,
-                      figureTargetId: figureHolder.id,
-                    })
-                  }
-                />
-              </div>
-            )}
+            <CompositeQuestionView
+              stemLatex={mistake.stemLatex}
+              figureImageUrl={
+                figureHolder?.figureImageKey
+                  ? api.mistakeFigureUrl(figureHolder.id, figureHolder.figureImageKey)
+                  : null
+              }
+              figureSvg={figureHolder?.figureSvg}
+              figureMode={figureHolder?.figureMode ?? 'auto'}
+              figureKind={enrichedPrimary.figureKind}
+              onFigureModeChange={
+                figureHolder
+                  ? (nextMode) =>
+                      patchMetaMutation.mutate({
+                        figureMode: nextMode,
+                        figureTargetId: figureHolder.id,
+                      })
+                  : undefined
+              }
+              structuredOptions={enrichedPrimary.structuredOptions}
+              optionsJson={enrichedPrimary.optionsJson}
+              optionLayout={enrichedPrimary.optionLayout}
+              parts={enrichedPrimary.parts}
+            />
           </div>
         )}
       </section>
@@ -1216,8 +1242,17 @@ function MistakeDetailPane({
                     </div>
                   ) : (
                     <p className="border-l-2 border-[var(--border-strong)] pl-3 text-xs text-[var(--ink-muted)]">
-                      未摘录错解文本，可点击右侧跳回原答卷查看手写过程。
+                      未摘录错解文本，可查看下方切片或点击右侧跳回原答卷查看手写过程。
                     </p>
+                  )}
+                  {(member as EnrichedMistakeView).answerSliceUrl && (
+                    <div className="pt-1">
+                      <AnswerSlicePreview
+                        src={(member as EnrichedMistakeView).answerSliceUrl}
+                        label={`${memberStudent ? `${memberStudent} · ` : ''}原卷作答与辅助线切片`}
+                        compact
+                      />
+                    </div>
                   )}
                 </li>
               );
@@ -1485,7 +1520,9 @@ function MistakeDetailPane({
 }
 
 export function MistakesPage() {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [assembleOpen, setAssembleOpen] = useState(false);
   const queryClient = useQueryClient();
   const { push } = useToast();
 
@@ -1918,6 +1955,37 @@ export function MistakesPage() {
   );
   const visibleCheckedMemberIds = useMemo(
     () => visibleCheckedClusters.flatMap((c) => c.memberIds),
+    [visibleCheckedClusters],
+  );
+  const assembleCandidatesFromChecked = useMemo<AssembleCandidateItem[]>(() => {
+    const seen = new Set<string>();
+    const out: AssembleCandidateItem[] = [];
+    for (const cluster of visibleCheckedClusters) {
+      const qid =
+        cluster.primary.questionId ??
+        cluster.members.find((m) => Boolean(m.questionId))?.questionId ??
+        null;
+      if (!qid || seen.has(qid)) continue;
+      seen.add(qid);
+      const em = cluster.primary as EnrichedMistakeView;
+      const partTotal = em.parts && em.parts.length > 0 ? sumPartsMaxScore(em.parts) : 0;
+      out.push({
+        questionId: qid,
+        title: cluster.primary.title,
+        stemLatex: cluster.primary.stemLatex,
+        defaultMaxScore: partTotal > 0 ? partTotal : 5,
+        parts: em.parts,
+        figureKind: em.figureKind,
+      });
+    }
+    return out;
+  }, [visibleCheckedClusters]);
+  const skippedWithoutQuestionIdCount = useMemo(
+    () =>
+      visibleCheckedClusters.filter(
+        (cluster) =>
+          !cluster.primary.questionId && !cluster.members.some((m) => Boolean(m.questionId)),
+      ).length,
     [visibleCheckedClusters],
   );
   const allVisibleChecked =
@@ -2730,18 +2798,27 @@ export function MistakesPage() {
                         </span>
                       </span>
 
-                      {/* 第 2 层：醒目共性失分人数与学生名标签 */}
-                      {studentsSummary && (
-                        <span
-                          className={cn(
-                            'mt-1.5 inline-flex max-w-full items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium leading-4',
-                            cluster.errorCount >= 2
-                              ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
-                              : 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]',
+                      {/* 第 2 层：醒目共性失分人数与累计错次标签 */}
+                      {(studentsSummary || (m.attemptCount ?? 1) > 1) && (
+                        <span className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {studentsSummary && (
+                            <span
+                              className={cn(
+                                'inline-flex max-w-full items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium leading-4',
+                                cluster.errorCount >= 2
+                                  ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                                  : 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]',
+                              )}
+                            >
+                              <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{studentsSummary}</span>
+                            </span>
                           )}
-                        >
-                          <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span className="truncate">{studentsSummary}</span>
+                          {(m.attemptCount ?? 1) > 1 && (
+                            <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-1.5 py-0.5 font-mono-data text-[10.5px] font-semibold leading-4 text-[var(--verdict-wrong)]">
+                              累计错 {m.attemptCount} 次
+                            </span>
+                          )}
                         </span>
                       )}
 
@@ -2793,6 +2870,27 @@ export function MistakesPage() {
               <Button
                 size="sm"
                 variant="brand"
+                className="max-sm:min-h-[40px]"
+                onClick={() => {
+                  if (assembleCandidatesFromChecked.length === 0) {
+                    push('所选错题尚未关联独立题池原题，可先点击「出练习卷」直接打印或先匹配题库原题', 'info');
+                    return;
+                  }
+                  if (skippedWithoutQuestionIdCount > 0) {
+                    push(
+                      `已自动跳过 ${skippedWithoutQuestionIdCount} 条未关联独立题池的历史错题，其余题目已载入组卷清单`,
+                      'info',
+                    );
+                  }
+                  setAssembleOpen(true);
+                }}
+              >
+                <FileCode2 className="h-3 w-3" />
+                一键组卷
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
                 className="max-sm:min-h-[40px]"
                 onClick={() => setPrintOpen(true)}
               >
@@ -2979,6 +3077,24 @@ export function MistakesPage() {
           </div>,
           document.body,
         )}
+
+      {/* 从高频错题池一键零拷贝组班级巩固卷 */}
+      <AssemblePaperModal
+        open={assembleOpen}
+        onOpenChange={setAssembleOpen}
+        items={assembleCandidatesFromChecked}
+        defaultTitle={`班级高频错题巩固卷（${assembleCandidatesFromChecked.length} 题）`}
+        onAssembled={(res) => {
+          setCheckedIds(new Set());
+          push(`已由错题池组卷「${res.paper.title}」（共 ${res.questions.length} 题）`, 'success', {
+            action: {
+              label: '去阅卷',
+              onClick: () => navigate(`/batches?paperId=${res.paper.id}`),
+            },
+          });
+          navigate(`/papers/${res.paper.id}`);
+        }}
+      />
 
       {/* 批量删除二次确认 */}
       <ConfirmDialog

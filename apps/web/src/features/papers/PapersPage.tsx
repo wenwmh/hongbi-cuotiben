@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowRight,
@@ -10,6 +11,7 @@ import {
   Clock,
   FileCode2,
   FileText,
+  Layers,
   Plus,
   RotateCw,
   Search,
@@ -42,10 +44,10 @@ import { matchTierBadgeClass } from '@/lib/mistakesApi';
 import { StaleSessionError } from '@/lib/sessionChanges';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
-import { MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
-import { StaggerItem, StaggerList } from '@/components/ui/motion';
+import { ContentSoftSwap, StaggerItem, StaggerList, TRANSITION_SNAPPY } from '@/components/ui/motion';
+import { QuestionPoolView } from './QuestionPoolWorkbench';
 import {
   Badge,
   Button,
@@ -64,14 +66,15 @@ import { cn } from '@/components/ui/utils';
 import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
-type PapersTab = 'papers' | 'search';
-const PAPERS_TABS: readonly PapersTab[] = ['papers', 'search'];
+type PapersTab = 'papers' | 'pool' | 'search';
+const PAPERS_TABS: readonly PapersTab[] = ['papers', 'pool', 'search'];
 
 export function PapersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
@@ -539,167 +542,206 @@ export function PapersPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* 顶栏：普鲁士深群青纸面目录头 + 单一混合搜索框 + 提取新试卷主动作 */}
+      {/* 顶栏：独立题池态收敛为单层精简页头，避免与 AppShell 子导航及题池工具栏叠床架屋 */}
       <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-7 sm:py-4">
-          <div className="min-w-0">
-            <h1 className="font-serif text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
-            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
-            </p>
+        {tab === 'pool' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-7 sm:py-3.5">
+            <div className="min-w-0">
+              <h1 className="font-serif text-lg sm:text-xl font-semibold text-[var(--ink-primary)]">
+                独立题池与组卷
+              </h1>
+              <p className="mt-0.5 hidden text-xs text-[var(--ink-muted)] sm:block">
+                跨卷沉淀高清矢量原题与复合大题，支持单题拍照直入与勾选零拷贝一键组卷
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 max-sm:min-h-[36px] whitespace-nowrap text-xs"
+                onClick={() => setTab('search')}
+              >
+                <Search className="h-3.5 w-3.5" />
+                题库查重
+              </Button>
+            </div>
           </div>
-
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
-              <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-                <Input
-                  ref={searchInputRef}
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="搜索题干、公式片段或考点…"
-                  aria-label="搜索题库题目"
-                  className="h-8 max-sm:min-h-[40px] pl-8 pr-7 sm:text-xs max-sm:text-[16px]"
-                />
-                {(searchInput || searchResults !== null || searchError) && (
-                  <button
-                    type="button"
-                    aria-label="清空题库搜索"
-                    onClick={handleClearSearch}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-7 sm:py-4">
+              <div className="min-w-0">
+                <h1 className="font-serif text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
+                </p>
               </div>
 
-              <input
-                ref={photoSearchInputRef}
-                type="file"
-                accept="image/*"
-                aria-label="上传拍照搜题图片"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file && !photoSearchMutation.isPending) {
-                    const seq = ++searchRequestSeqRef.current;
-                    autoTriggeredInitialSearchRef.current = true;
-                    photoSearchMutation.mutate({ file, seq });
-                  }
-                  e.target.value = '';
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                aria-label="拍照搜题"
-                title="拍照识别在题库中查相似题"
-                loading={photoSearchMutation.isPending}
-                disabled={photoSearchMutation.isPending}
-                onClick={() => photoSearchInputRef.current?.click()}
-                className="h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] px-2.5"
-              >
-                <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                variant="secondary"
-                aria-label="检索题库"
-                loading={searchMutation.isPending}
-                className="h-8 max-sm:min-h-[40px] whitespace-nowrap"
-              >
-                <span className="sm:hidden">搜索</span>
-                <span className="hidden sm:inline">检索题库</span>
-              </Button>
-            </form>
-
-            <Button
-              variant="primary"
-              size="sm"
-              className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus className="h-4 w-4" />
-              提取新试卷
-            </Button>
-          </div>
-        </div>
-
-        {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 sm:px-7">
-          <div role="group" aria-label="试卷库视图" className="flex items-center gap-1">
-            <button
-              type="button"
-              aria-pressed={tab === 'papers'}
-              onClick={() => setTab('papers')}
-              className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
-                tab === 'papers'
-                  ? 'text-[var(--brand-ink)] font-semibold'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              <FileCode2 className="h-3.5 w-3.5" />
-              <span>已录入试卷（{papers.length}）</span>
-              {tab === 'papers' && (
-                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
-              )}
-            </button>
-            <button
-              type="button"
-              aria-pressed={tab === 'search'}
-              onClick={() => setTab('search')}
-              className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
-                tab === 'search'
-                  ? 'text-[var(--brand-ink)] font-semibold'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span>题库检索与查重</span>
-              {tab === 'search' && (
-                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
-              )}
-            </button>
-          </div>
-
-          {tab === 'papers' && draftPapersCount > 0 && (
-            <div role="group" aria-label="试卷类型筛选" className="flex flex-wrap items-center gap-1 py-1">
-              {(
-                [
-                  { value: 'all', label: `全部 (${papers.length})` },
-                  { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
-                  { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
-                ] as const
-              ).map((opt) => {
-                const active = sourceFilter === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setSourceFilter(opt.value)}
-                    className={cn(
-                      'inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                      active
-                        ? 'border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)]'
-                        : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]',
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
+                  <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                    <Input
+                      ref={searchInputRef}
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder="搜索题干、公式片段或考点…"
+                      aria-label="搜索题库题目"
+                      className="h-8 max-sm:min-h-[40px] pl-8 pr-9 sm:text-xs max-sm:text-[16px]"
+                    />
+                    {(searchInput || searchResults !== null || searchError) && (
+                      <button
+                        type="button"
+                        aria-label="清空题库搜索"
+                        onClick={handleClearSearch}
+                        className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[36px] max-sm:min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
                     )}
+                  </div>
+
+                  <input
+                    ref={photoSearchInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传拍照搜题图片"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file && !photoSearchMutation.isPending) {
+                        const seq = ++searchRequestSeqRef.current;
+                        autoTriggeredInitialSearchRef.current = true;
+                        photoSearchMutation.mutate({ file, seq });
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    aria-label="拍照搜题"
+                    title="拍照识别在题库中查相似题"
+                    loading={photoSearchMutation.isPending}
+                    disabled={photoSearchMutation.isPending}
+                    onClick={() => photoSearchInputRef.current?.click()}
+                    className="h-8 max-sm:min-h-[40px] max-sm:min-w-[40px] px-2.5"
                   >
-                    {opt.label}
-                  </button>
-                );
-              })}
+                    <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="secondary"
+                    aria-label="检索题库"
+                    loading={searchMutation.isPending}
+                    className="h-8 max-sm:min-h-[40px] whitespace-nowrap"
+                  >
+                    <span className="sm:hidden">搜索</span>
+                    <span className="hidden sm:inline">检索题库</span>
+                  </Button>
+                </form>
+
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  <Plus className="h-4 w-4" />
+                  提取新试卷
+                </Button>
+              </div>
             </div>
-          )}
-        </div>
+
+            {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 sm:px-7">
+              <div role="group" aria-label="试卷库视图" className="flex items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  aria-pressed={tab === 'papers'}
+                  onClick={() => setTab('papers')}
+                  className={cn(
+                    'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                    tab === 'papers'
+                      ? 'text-[var(--brand-ink)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>已录入试卷（{papers.length}）</span>
+                  {tab === 'papers' && (
+                    <motion.span
+                      layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
+                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                      aria-hidden="true"
+                      className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={tab === 'search'}
+                  onClick={() => setTab('search')}
+                  className={cn(
+                    'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                    tab === 'search'
+                      ? 'text-[var(--brand-ink)] font-semibold'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  <span>题库检索与查重</span>
+                  {tab === 'search' && (
+                    <motion.span
+                      layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
+                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                      aria-hidden="true"
+                      className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
+                    />
+                  )}
+                </button>
+              </div>
+
+              {tab === 'papers' && draftPapersCount > 0 && (
+                <div role="group" aria-label="试卷类型筛选" className="flex flex-wrap items-center gap-1 py-1">
+                  {(
+                    [
+                      { value: 'all', label: `全部 (${papers.length})` },
+                      { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
+                      { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
+                    ] as const
+                  ).map((opt) => {
+                    const active = sourceFilter === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSourceFilter(opt.value)}
+                        className={cn(
+                          'inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                          active
+                            ? 'border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)]'
+                            : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]',
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6">
-        {tab === 'papers' ? (
+      <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
+        <ContentSoftSwap swapKey={tab}>
+        {tab === 'pool' ? (
+          <QuestionPoolView papers={papers} initialQuery={searchInput} />
+        ) : tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -998,23 +1040,24 @@ export function PapersPage() {
                           <ArrowRight className="h-3 w-3" />
                         </Button>
                       </div>
-                      <div className="relative z-10 pointer-events-none text-sm leading-relaxed text-[var(--ink-primary)]">
-                        <MathText text={q.stemLatex} />
+                      <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
+                        <CompositeQuestionView
+                          stemLatex={q.stemLatex}
+                          figureImageUrl={
+                            hasFigure && q.figureImageKey
+                              ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey)
+                              : null
+                          }
+                          figureSvg={q.figureSvg}
+                          figureMode={q.figureMode}
+                          figureKind={q.figureKind}
+                          figureCaption={q.figureCaption}
+                          structuredOptions={q.structuredOptions}
+                          optionsJson={q.optionsJson}
+                          optionLayout={q.optionLayout}
+                          parts={q.parts}
+                        />
                       </div>
-                      {hasFigure && (
-                        <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
-                          <QuestionFigure
-                            imageUrl={
-                              q.figureImageKey
-                                ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey)
-                                : null
-                            }
-                            svg={q.figureSvg}
-                            mode={q.figureMode}
-                            caption={q.figureCaption}
-                          />
-                        </div>
-                      )}
                       {q.knowledgePoints.length > 0 && (
                         <div className="relative z-10 pointer-events-none flex flex-wrap gap-1 pt-0.5">
                           {q.knowledgePoints.map((kp) => (
@@ -1034,6 +1077,7 @@ export function PapersPage() {
             )}
           </div>
         )}
+        </ContentSoftSwap>
       </div>
 
       {/* 上传新试卷提取 / Word 原生直导弹窗 */}

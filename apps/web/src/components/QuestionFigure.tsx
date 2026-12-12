@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ImageOff, Maximize2, RotateCw } from 'lucide-react';
-import type { MistakeFigureMode } from '@hongbi/schema';
+import type { FigureKind, MistakeFigureMode } from '@hongbi/schema';
+import { isMathVectorFigureKind } from '@/lib/format';
 import { sanitizeSvgClient } from './SvgFigure';
 import { appendImageRetryParam, SafeImage } from './SafeImage';
 import { ModalDialog, cn } from './ui/primitives';
@@ -9,6 +10,8 @@ export interface QuestionFigureProps {
   imageUrl?: string | null;
   svg?: string | null;
   mode?: MistakeFigureMode;
+  /** 图形类型：数理图形（geometry/function_plot/chart/circuit）在 auto 模式下默认优先高清矢量 SVG */
+  figureKind?: FigureKind;
   caption?: string | null;
   onModeChange?: (mode: 'image' | 'svg') => void;
   compact?: boolean;
@@ -19,6 +22,7 @@ export function QuestionFigure({
   imageUrl,
   svg,
   mode = 'auto',
+  figureKind,
   caption,
   onModeChange,
   compact = false,
@@ -27,36 +31,50 @@ export function QuestionFigure({
   const [expanded, setExpanded] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
+  const [localMode, setLocalMode] = useState<'image' | 'svg' | null>(null);
   const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg) : ''), [svg]);
 
   useEffect(() => {
     setImgFailed(false);
     setRetrySeq(0);
-  }, [imageUrl]);
+    setLocalMode(null);
+  }, [imageUrl, safeSvg, mode, figureKind]);
 
   const hasImageSource = Boolean(imageUrl);
   const hasHealthyImage = hasImageSource && !imgFailed;
   const hasSvg = Boolean(safeSvg);
+  const preferVectorInAuto = isMathVectorFigureKind(figureKind);
 
   if (!hasImageSource && !hasSvg) return null;
 
+  const effectiveMode: MistakeFigureMode = onModeChange ? mode : (localMode ?? mode);
+
   const activeKind: 'image' | 'svg' =
-    mode === 'svg'
+    effectiveMode === 'svg'
       ? hasSvg
         ? 'svg'
         : 'image'
-      : mode === 'image'
+      : effectiveMode === 'image'
         ? hasImageSource
           ? 'image'
           : 'svg'
-        : hasHealthyImage
-          ? 'image'
-          : hasSvg
-            ? 'svg'
-            : 'image';
+        : preferVectorInAuto && hasSvg
+          ? 'svg'
+          : hasHealthyImage
+            ? 'image'
+            : hasSvg
+              ? 'svg'
+              : 'image';
 
   const isImageErrorOnly = activeKind === 'image' && imgFailed;
-  const canSwitch = hasImageSource && hasSvg && Boolean(onModeChange);
+  const canSwitch = hasImageSource && hasSvg;
+  const handleSelectMode = (next: 'image' | 'svg') => {
+    if (onModeChange) {
+      onModeChange(next);
+    } else {
+      setLocalMode(next);
+    }
+  };
   const boxHeightClass = compact ? 'max-h-36' : 'max-h-60';
   const innerHeightClass = compact ? 'max-h-32' : 'max-h-56';
   const resolvedImageUrl = imageUrl ? appendImageRetryParam(imageUrl, retrySeq) : null;
@@ -75,40 +93,79 @@ export function QuestionFigure({
           <div
             role="group"
             aria-label="配图显示方式"
-            className="absolute right-2 top-2 z-10 inline-flex items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 p-0.5 text-[11px] shadow-xs backdrop-blur-xs"
+            className="no-print absolute right-2 top-2 z-10 inline-flex items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 p-0.5 text-[11px] shadow-xs backdrop-blur-xs"
           >
-            <button
-              type="button"
-              aria-pressed={activeKind === 'image'}
-              onClick={(e) => {
-                e.stopPropagation();
-                onModeChange?.('image');
-              }}
-              className={cn(
-                'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
-                activeKind === 'image'
-                  ? 'bg-[var(--brand)] text-white'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              原图
-            </button>
-            <button
-              type="button"
-              aria-pressed={activeKind === 'svg'}
-              onClick={(e) => {
-                e.stopPropagation();
-                onModeChange?.('svg');
-              }}
-              className={cn(
-                'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
-                activeKind === 'svg'
-                  ? 'bg-[var(--brand)] text-white'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              矢量
-            </button>
+            {preferVectorInAuto ? (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={activeKind === 'svg'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectMode('svg');
+                  }}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                    activeKind === 'svg'
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  矢量
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeKind === 'image'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectMode('image');
+                  }}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                    activeKind === 'image'
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  原图
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={activeKind === 'image'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectMode('image');
+                  }}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                    activeKind === 'image'
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  原图
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeKind === 'svg'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectMode('svg');
+                  }}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                    activeKind === 'svg'
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  矢量
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -183,7 +240,7 @@ export function QuestionFigure({
             onClick={() => setExpanded(true)}
             aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
             className={cn(
-              'no-print absolute rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+              'no-print absolute inline-flex items-center justify-center rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[36px] max-sm:min-w-[36px]',
               canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
             )}
           >

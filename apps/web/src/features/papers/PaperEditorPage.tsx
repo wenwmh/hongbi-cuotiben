@@ -3,8 +3,21 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { MistakeFigureMode, PaperDetail, PaperQuestion, RubricItem } from '@hongbi/schema';
-import { DOCX_MIME, normalizeQuestionNo } from '@hongbi/schema';
+import type {
+  FigureKind,
+  MistakeFigureMode,
+  OptionLayout,
+  PaperDetail,
+  PaperQuestion,
+  QuestionPart,
+  RubricItem,
+} from '@hongbi/schema';
+import {
+  DOCX_MIME,
+  normalizeQuestionNo,
+  scalePartScores,
+  sumPartsMaxScore,
+} from '@hongbi/schema';
 import {
   ArrowLeft,
   Save,
@@ -22,6 +35,7 @@ import {
   Camera,
   Crop,
   FileCode2,
+  GitFork,
   Scissors,
   Merge,
   X,
@@ -33,7 +47,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse } from '@/lib/api';
+import { api, type RecognizeQuestionResponse, type RedrawFigureInput } from '@/lib/api';
 import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
@@ -62,8 +76,9 @@ import {
 import { PageViewer } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { FigureRecropModal } from '@/components/FigureRecropModal';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 import { MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
   Dialog,
@@ -144,6 +159,87 @@ interface RubricDraft {
   rule: string;
 }
 
+interface PartDraft {
+  id: string;
+  partNo: string;
+  kind: QuestionPart['kind'];
+  maxScoreText: string;
+  stemLatex: string;
+  answerLatex: string;
+  analysisLatex: string;
+  rubric: RubricItem[];
+  structuredOptions: QuestionPart['structuredOptions'];
+  optionLayout: OptionLayout;
+  figureSvg: string | null;
+  figureImageKey: string | null;
+}
+
+function toPartDrafts(parts: readonly QuestionPart[] | undefined): PartDraft[] {
+  return (parts ?? []).map((p, idx) => ({
+    id: p.id || `p-${idx + 1}`,
+    partNo: p.partNo || `(${idx + 1})`,
+    kind: p.kind ?? 'written',
+    maxScoreText: String(p.maxScore),
+    stemLatex: p.stemLatex,
+    answerLatex: p.answerLatex ?? '',
+    analysisLatex: p.analysisLatex ?? '',
+    rubric: p.rubric ?? [],
+    structuredOptions: p.structuredOptions ?? [],
+    optionLayout: p.optionLayout ?? 'auto',
+    figureSvg: p.figureSvg ?? null,
+    figureImageKey: p.figureImageKey ?? null,
+  }));
+}
+
+function analyzePartDrafts(drafts: readonly PartDraft[]): {
+  normalized: QuestionPart[];
+  firstError: string | null;
+  totalScore: number;
+} {
+  const normalized: QuestionPart[] = [];
+  const seenNos = new Set<string>();
+  let firstError: string | null = null;
+  drafts.forEach((d, idx) => {
+    const partNo = d.partNo.trim();
+    const stem = d.stemLatex.trim();
+    const score = Number(d.maxScoreText);
+    if (!partNo) {
+      firstError ??= `第 ${idx + 1} 个小问的编号不能为空`;
+    } else {
+      const norm = normalizeQuestionNo(partNo);
+      if (seenNos.has(norm)) {
+        firstError ??= `小问编号「${partNo}」重复`;
+      }
+      seenNos.add(norm);
+    }
+    if (!stem) {
+      firstError ??= `小问 ${partNo || `(${idx + 1})`} 的题干不能为空`;
+    }
+    if (d.maxScoreText.trim() === '' || !Number.isFinite(score) || score < 0) {
+      firstError ??= `小问 ${partNo || `(${idx + 1})`} 的分值必须为非负数字`;
+    }
+    normalized.push({
+      id: /^[a-zA-Z0-9_-]{1,128}$/.test(d.id) ? d.id : `p-${idx + 1}`,
+      partNo: partNo || `(${idx + 1})`,
+      kind: d.kind,
+      maxScore: Number.isFinite(score) && score >= 0 ? Math.round(score * 100) / 100 : 0,
+      stemLatex: stem || '请补充小问题干',
+      structuredOptions: d.structuredOptions ?? [],
+      optionLayout: d.optionLayout ?? 'auto',
+      answerLatex: d.answerLatex.trim(),
+      analysisLatex: d.analysisLatex.trim(),
+      rubric: d.rubric ?? [],
+      figureSvg: d.figureSvg ?? null,
+      figureImageKey: d.figureImageKey ?? null,
+    });
+  });
+  return {
+    normalized,
+    firstError,
+    totalScore: sumPartsMaxScore(normalized),
+  };
+}
+
 interface RubricAnalysis {
   normalized: RubricItem[];
   invalidRowIndices: Set<number>;
@@ -215,13 +311,14 @@ function defaultPaperSplitDrafts(q: PaperQuestion): PaperSplitDraft[] {
   ];
 }
 
-/** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器（含原地拆小问与合并下题） */
+/** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器（含复合小问、图形选项、AI 矢量重绘与原地拆合题） */
 function QuestionEditorPane({
   paperId,
   pageCount,
   currentPage,
   question,
   nextQuestion,
+  focusPartRequest,
   onDeleted,
   onSelectQuestion,
   onRequestMerge,
@@ -232,6 +329,7 @@ function QuestionEditorPane({
   currentPage: number;
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
+  focusPartRequest?: { partId: string; seq: number } | null;
   onDeleted: () => void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
@@ -242,16 +340,20 @@ function QuestionEditorPane({
 
   const [no, setNo] = useState(question.no);
   const [kind, setKind] = useState<PaperQuestion['kind']>(question.kind);
+  const [optionLayout, setOptionLayout] = useState<OptionLayout>(question.optionLayout ?? 'auto');
   const [maxScoreText, setMaxScoreText] = useState(String(question.maxScore));
   const [stemLatex, setStemLatex] = useState(question.stemLatex);
   const [optionsText, setOptionsText] = useState(question.optionsJson.join('\n'));
   const [answerLatex, setAnswerLatex] = useState(question.answerLatex);
   const [analysisLatex, setAnalysisLatex] = useState(question.analysisLatex);
+  const [figureKind, setFigureKind] = useState<FigureKind>(question.figureKind ?? 'none');
   const [figureSvg, setFigureSvg] = useState(question.figureSvg ?? '');
   const [figureTikz, setFigureTikz] = useState(question.figureTikz ?? '');
   const [figureCaption, setFigureCaption] = useState(question.figureCaption ?? '');
   const [figureMode, setFigureMode] = useState<MistakeFigureMode>(question.figureMode ?? 'auto');
   const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
+  const [partDrafts, setPartDrafts] = useState<PartDraft[]>(() => toPartDrafts(question.parts));
+  const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
   const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() =>
     (question.rubric ?? []).map((item, idx) => ({
       id: item.id || `r-${idx + 1}`,
@@ -272,45 +374,100 @@ function QuestionEditorPane({
   const [splitFormError, setSplitFormError] = useState<string>();
   const splitLock = useSubmitLock();
   const [recropOpen, setRecropOpen] = useState(false);
+  const [redrawOpen, setRedrawOpen] = useState(false);
+  const [redrawError, setRedrawError] = useState<string | null>(null);
+
+  const partsAnalysis = useMemo(() => analyzePartDrafts(partDrafts), [partDrafts]);
+  const hasParts = partDrafts.length > 0;
+  const isGraphicChoiceMode = kind === 'choice' && optionLayout === 'in_stem_figure';
+
+  useEffect(() => {
+    if (!focusPartRequest?.partId) return;
+    setHighlightedPartId(focusPartRequest.partId);
+    const el = document.getElementById(`part-editor-${focusPartRequest.partId}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const timer = window.setTimeout(() => setHighlightedPartId(null), 1200);
+    return () => window.clearTimeout(timer);
+  }, [focusPartRequest]);
+
+  const buildSavePayload = () => {
+    const rawMaxScore = Number(maxScoreText);
+    if (!Number.isFinite(rawMaxScore) || rawMaxScore < 0) {
+      throw new Error('分值必须为非负数字');
+    }
+    if (!no.trim() || !stemLatex.trim()) {
+      throw new Error('题号与题干 LaTeX 不能为空');
+    }
+    if (hasParts && partsAnalysis.firstError) {
+      throw new Error(partsAnalysis.firstError);
+    }
+    const resolvedMaxScore = hasParts ? partsAnalysis.totalScore : rawMaxScore;
+    const optionsJson = isGraphicChoiceMode
+      ? []
+      : optionsText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const knowledgePoints = kpText
+      .split(/[,，、\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rubricAnalysisNow = analyzeRubricDrafts(rubricDrafts);
+    if (rubricAnalysisNow.firstError) {
+      throw new Error(rubricAnalysisNow.firstError);
+    }
+    const nextAnswerLatex = answerLatex.trim();
+    const nextAnswerSource =
+      nextAnswerLatex &&
+      (question.answerSource === 'ai_generated' || nextAnswerLatex !== question.answerLatex.trim())
+        ? ('teacher' as const)
+        : question.answerSource;
+
+    return {
+      no: no.trim(),
+      kind,
+      maxScore: resolvedMaxScore,
+      stemLatex: stemLatex.trim(),
+      optionsJson,
+      ...(isGraphicChoiceMode ? { structuredOptions: [] } : {}),
+      optionLayout: kind === 'choice' ? optionLayout : ('auto' as const),
+      parts: partsAnalysis.normalized,
+      answerLatex: nextAnswerLatex,
+      analysisLatex: analysisLatex.trim(),
+      ...(nextAnswerSource ? { answerSource: nextAnswerSource } : {}),
+      figureKind,
+      figureSvg: figureSvg.trim() || null,
+      figureTikz: figureTikz.trim() || null,
+      figureCaption: figureCaption.trim() || null,
+      figureMode,
+      knowledgePoints,
+      rubric: rubricAnalysisNow.normalized,
+    };
+  };
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const maxScore = Number(maxScoreText);
-      if (!Number.isFinite(maxScore) || maxScore < 0) {
-        throw new Error('分值必须为非负数字');
-      }
-      if (!no.trim() || !stemLatex.trim()) {
-        throw new Error('题号与题干 LaTeX 不能为空');
-      }
-      const optionsJson = optionsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const knowledgePoints = kpText
-        .split(/[,，、\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const rubricAnalysis = analyzeRubricDrafts(rubricDrafts);
-      if (rubricAnalysis.firstError) {
-        throw new Error(rubricAnalysis.firstError);
-      }
-      return api.updatePaperQuestion(question.id, {
-        no: no.trim(),
-        kind,
-        maxScore,
-        stemLatex: stemLatex.trim(),
-        optionsJson,
-        answerLatex: answerLatex.trim(),
-        analysisLatex: analysisLatex.trim(),
-        figureSvg: figureSvg.trim() || null,
-        figureTikz: figureTikz.trim() || null,
-        figureCaption: figureCaption.trim() || null,
-        figureMode,
-        knowledgePoints,
-        rubric: rubricAnalysis.normalized,
-      });
+      const payload = buildSavePayload();
+      return api.updatePaperQuestion(question.id, payload);
     },
     onSuccess: (updated) => {
+      setNo(updated.no);
+      setKind(updated.kind);
+      setOptionLayout(updated.optionLayout ?? 'auto');
+      setMaxScoreText(String(updated.maxScore));
+      setStemLatex(updated.stemLatex);
+      setOptionsText((updated.optionsJson ?? []).join('\n'));
+      setAnswerLatex(updated.answerLatex);
+      setAnalysisLatex(updated.analysisLatex);
+      setFigureKind(updated.figureKind ?? 'none');
+      setFigureSvg(updated.figureSvg ?? '');
+      setFigureTikz(updated.figureTikz ?? '');
+      setFigureCaption(updated.figureCaption ?? '');
+      setFigureMode(updated.figureMode ?? 'auto');
+      setKpText((updated.knowledgePoints ?? []).join(', '));
+      setPartDrafts(toPartDrafts(updated.parts));
       queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
         prev
           ? {
@@ -321,11 +478,138 @@ function QuestionEditorPane({
       );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push(`第 ${no.trim()} 题已保存并同步整卷 LaTeX`, 'success');
+      push(
+        question.answerSource === 'ai_generated'
+          ? `第 ${updated.no.trim()} 题已保存并确认参考答案`
+          : `第 ${updated.no.trim()} 题已保存并同步整卷 LaTeX`,
+        'success',
+      );
     },
     onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const forkVariantMutation = useMutation({
+    mutationFn: async () => {
+      if (!question.questionId) {
+        throw new Error('本题尚未绑定独立题池实体，请直接点击保存本题');
+      }
+      const payload = buildSavePayload();
+      const forkedRes = await api.updatePoolQuestion(question.questionId, {
+        editMode: 'fork_variant',
+        rebindPaperItemId: question.id,
+        kind: payload.kind,
+        defaultMaxScore: payload.maxScore,
+        stemLatex: payload.stemLatex,
+        optionsJson: payload.optionsJson,
+        ...(isGraphicChoiceMode ? { structuredOptions: [] } : {}),
+        optionLayout: payload.optionLayout,
+        parts: payload.parts,
+        answerLatex: payload.answerLatex,
+        analysisLatex: payload.analysisLatex,
+        answerSource: payload.answerSource ?? 'teacher',
+        figureKind: payload.figureKind,
+        figureSvg: payload.figureSvg,
+        figureTikz: payload.figureTikz,
+        figureCaption: payload.figureCaption,
+        figureMode: payload.figureMode,
+        knowledgePoints: payload.knowledgePoints,
+        rubric: payload.rubric,
+      });
+      let updatedPaperQuestion: PaperQuestion | null = null;
+      if (payload.no && payload.no !== question.no.trim()) {
+        updatedPaperQuestion = await api.updatePaperQuestion(question.id, { no: payload.no });
+      }
+      return { forkedRes, updatedPaperQuestion, targetNo: payload.no };
+    },
+    onSuccess: ({ forkedRes, updatedPaperQuestion, targetNo }) => {
+      const forkedQ = 'question' in forkedRes ? forkedRes.question : forkedRes;
+      const resolvedNo = updatedPaperQuestion?.no ?? (targetNo || question.no);
+      setNo(resolvedNo);
+      setKind(forkedQ.kind);
+      setOptionLayout(forkedQ.optionLayout ?? 'auto');
+      setMaxScoreText(String(forkedQ.defaultMaxScore));
+      setStemLatex(forkedQ.stemLatex);
+      setOptionsText((forkedQ.optionsJson ?? []).join('\n'));
+      setAnswerLatex(forkedQ.answerLatex);
+      setAnalysisLatex(forkedQ.analysisLatex);
+      setFigureKind(forkedQ.figureKind ?? 'none');
+      setFigureSvg(forkedQ.figureSvg ?? '');
+      setFigureTikz(forkedQ.figureTikz ?? '');
+      setFigureCaption(forkedQ.figureCaption ?? '');
+      setFigureMode(forkedQ.figureMode ?? 'auto');
+      setKpText((forkedQ.knowledgePoints ?? []).join(', '));
+      setPartDrafts(toPartDrafts(forkedQ.parts));
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) =>
+                q.id === question.id
+                  ? {
+                      ...q,
+                      ...(updatedPaperQuestion ?? {}),
+                      questionId: forkedQ.id,
+                      no: resolvedNo,
+                      kind: forkedQ.kind,
+                      maxScore: forkedQ.defaultMaxScore,
+                      stemLatex: forkedQ.stemLatex,
+                      optionsJson: forkedQ.optionsJson,
+                      structuredOptions: forkedQ.structuredOptions,
+                      optionLayout: forkedQ.optionLayout,
+                      parts: forkedQ.parts,
+                      answerLatex: forkedQ.answerLatex,
+                      analysisLatex: forkedQ.analysisLatex,
+                      answerSource: forkedQ.answerSource,
+                      figureKind: forkedQ.figureKind,
+                      figureSvg: forkedQ.figureSvg,
+                      figureTikz: forkedQ.figureTikz,
+                      figureCaption: forkedQ.figureCaption,
+                      figureMode: forkedQ.figureMode,
+                      figureImageKey: forkedQ.figureImageKey ?? q.figureImageKey,
+                      knowledgePoints: forkedQ.knowledgePoints,
+                      rubric: forkedQ.rubric,
+                    }
+                  : q,
+              ),
+            }
+          : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      push(`已将第 ${resolvedNo} 题另存为本卷独立变式题，不影响历史考卷`, 'success');
+    },
+    onError: (err) => push((err as Error).message, 'error'),
+  });
+
+  const redrawFigureMutation = useMutation({
+    mutationFn: (input: RedrawFigureInput) =>
+      api.redrawPaperQuestionFigure(paperId, question.id, input),
+    onSuccess: (updated) => {
+      setRedrawOpen(false);
+      setRedrawError(null);
+      setFigureSvg(updated.figureSvg ?? '');
+      setFigureTikz(updated.figureTikz ?? '');
+      if (updated.figureKind) setFigureKind(updated.figureKind);
+      if (updated.figureMode) setFigureMode(updated.figureMode);
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            }
+          : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
+    },
+    onError: (err) => setRedrawError((err as Error).message || 'AI 矢量重绘失败，请重试'),
   });
 
   const figureModeMutation = useMutation({
@@ -403,7 +687,37 @@ function QuestionEditorPane({
     [optionsText],
   );
 
-  const parsedMaxScore = Number(maxScoreText);
+  const previewStructuredOptions = useMemo(() => {
+    if (kind !== 'choice' || isGraphicChoiceMode) return [];
+    const origStructured = question.structuredOptions ?? [];
+    const hasOptionFigure = origStructured.some(
+      (o) => Boolean(o.figureSvg?.trim()) || Boolean(o.figureImageKey?.trim()),
+    );
+    if (!hasOptionFigure) {
+      return undefined;
+    }
+    const figByKey = new Map(
+      origStructured.map((o) => [o.key.trim().toUpperCase(), o]),
+    );
+    return previewOptions.map((raw, idx) => {
+      const match = raw.match(/^\s*(?:\(?([A-HＡ-Ｈ])\)?)\s*(?:[.．、:：)\）]\s*|\s+)(.*)$/s);
+      const rawKey = match
+        ? match[1]
+            .replace(/[\uFF21-\uFF28]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+            .toUpperCase()
+        : String.fromCharCode(65 + Math.min(25, idx));
+      const body = match ? match[2].trim() : raw.trim();
+      const prev = figByKey.get(rawKey);
+      return {
+        key: rawKey,
+        contentLatex: body,
+        figureSvg: prev?.figureSvg ?? null,
+        figureImageKey: prev?.figureImageKey ?? null,
+      };
+    });
+  }, [kind, isGraphicChoiceMode, question.structuredOptions, previewOptions]);
+
+  const parsedMaxScore = hasParts ? partsAnalysis.totalScore : Number(maxScoreText);
   const rubricAnalysis = useMemo(() => analyzeRubricDrafts(rubricDrafts), [rubricDrafts]);
   const rubricSum = rubricAnalysis.sum;
   const previewRubric = rubricAnalysis.normalized;
@@ -411,6 +725,50 @@ function QuestionEditorPane({
     rubricAnalysis.normalized.length > 0 &&
     Number.isFinite(parsedMaxScore) &&
     Math.abs(rubricSum - parsedMaxScore) > 0.01;
+
+  const addPartRow = () => {
+    if (saveMutation.isPending) return;
+    setPartDrafts((prev) => {
+      if (prev.length >= 20) return prev;
+      const usedIds = new Set(prev.map((p) => p.id));
+      let seq = prev.length + 1;
+      let pid = `p-${seq}`;
+      while (usedIds.has(pid)) {
+        seq += 1;
+        pid = `p-${seq}`;
+      }
+      const nextPart: PartDraft = {
+        id: pid,
+        partNo: `(${prev.length + 1})`,
+        kind: 'written',
+        maxScoreText: '3',
+        stemLatex: '',
+        answerLatex: '',
+        analysisLatex: '',
+        rubric: [],
+        structuredOptions: [],
+        optionLayout: 'auto',
+        figureSvg: null,
+        figureImageKey: null,
+      };
+      const nextList = [...prev, nextPart];
+      const nextSum = analyzePartDrafts(nextList).totalScore;
+      setMaxScoreText(String(nextSum));
+      return nextList;
+    });
+  };
+
+  const scalePartsToParentTotal = () => {
+    const target = Number(maxScoreText);
+    if (!Number.isFinite(target) || target < 0 || partDrafts.length === 0) return;
+    const scaled = scalePartScores(partsAnalysis.normalized, target);
+    setPartDrafts((prev) =>
+      prev.map((p) => ({
+        ...p,
+        maxScoreText: String(scaled[p.id] ?? p.maxScoreText),
+      })),
+    );
+  };
 
   const normalizedKps = useMemo(
     () =>
@@ -435,15 +793,23 @@ function QuestionEditorPane({
           (item.rule ?? '') !== (orig.rule ?? '').trim()
         );
       });
+    const optionsChanged =
+      kind === 'choice' &&
+      !isGraphicChoiceMode &&
+      (previewOptions.length !== question.optionsJson.length ||
+        previewOptions.some((opt, idx) => opt !== question.optionsJson[idx]?.trim()));
     return (
       no.trim() !== question.no.trim() ||
       kind !== question.kind ||
+      (kind === 'choice' && optionLayout !== (question.optionLayout ?? 'auto')) ||
+      figureKind !== (question.figureKind ?? 'none') ||
+      Boolean(partsAnalysis.firstError) ||
+      JSON.stringify(partsAnalysis.normalized) !== JSON.stringify(question.parts ?? []) ||
       maxScoreText.trim() === '' ||
       !Number.isFinite(parsedMaxScore) ||
       Math.abs(parsedMaxScore - question.maxScore) > 1e-6 ||
       stemLatex.trim() !== question.stemLatex.trim() ||
-      previewOptions.length !== question.optionsJson.length ||
-      previewOptions.some((opt, idx) => opt !== question.optionsJson[idx]?.trim()) ||
+      optionsChanged ||
       answerLatex.trim() !== question.answerLatex.trim() ||
       analysisLatex.trim() !== question.analysisLatex.trim() ||
       (figureSvg.trim() || null) !== (question.figureSvg?.trim() || null) ||
@@ -458,6 +824,10 @@ function QuestionEditorPane({
     question,
     no,
     kind,
+    optionLayout,
+    isGraphicChoiceMode,
+    figureKind,
+    partsAnalysis,
     maxScoreText,
     parsedMaxScore,
     stemLatex,
@@ -566,16 +936,63 @@ function QuestionEditorPane({
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-              loading={saveMutation.isPending}
-              onClick={() => saveMutation.mutate()}
-            >
-              <Save className="h-3.5 w-3.5" />
-              保存本题
-            </Button>
+            <div className="inline-flex items-center">
+              <Button
+                size="sm"
+                variant="primary"
+                className={cn(
+                  'max-sm:min-h-[40px]',
+                  question.questionId && 'rounded-r-none',
+                  SOLID_FOCUS_RING,
+                )}
+                loading={saveMutation.isPending}
+                disabled={forkVariantMutation.isPending}
+                onClick={() => saveMutation.mutate()}
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存本题
+              </Button>
+              {question.questionId && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      aria-label="更多保存方式"
+                      title="切换原地勘误同步或另存为本卷独立变式题"
+                      disabled={saveMutation.isPending || forkVariantMutation.isPending}
+                      className={cn(
+                        'max-sm:min-h-[40px] rounded-l-none border-l border-white/20 px-1.5',
+                        SOLID_FOCUS_RING,
+                      )}
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-60">
+                    <DropdownMenuItem onSelect={() => saveMutation.mutate()}>
+                      <Save className="h-3.5 w-3.5" />
+                      <div className="flex flex-col">
+                        <span>勘误同步（默认）</span>
+                        <span className="text-[10.5px] text-[var(--ink-muted)]">
+                          同步更新引用此题的所有试卷
+                        </span>
+                      </div>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => forkVariantMutation.mutate()}>
+                      <GitFork className="h-3.5 w-3.5 text-[var(--brand)]" />
+                      <div className="flex flex-col">
+                        <span>另存为本卷独立变式题</span>
+                        <span className="text-[10.5px] text-[var(--ink-muted)]">
+                          仅修改本卷，保护历史考卷不被改写
+                        </span>
+                      </div>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
           </div>
         </div>
 
@@ -610,9 +1027,20 @@ function QuestionEditorPane({
             </Select>
           </Field>
           <div>
-            <label htmlFor={`q-${question.id}-max-score`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
-              满分
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-1">
+              <label htmlFor={`q-${question.id}-max-score`} className="block text-[11px] text-[var(--ink-secondary)]">
+                {hasParts ? '母题总分（自动汇总）' : '满分'}
+              </label>
+              {hasParts && Math.abs(Number(maxScoreText) - partsAnalysis.totalScore) > 0.01 && (
+                <button
+                  type="button"
+                  onClick={scalePartsToParentTotal}
+                  className="text-[10.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                >
+                  等比缩放小问
+                </button>
+              )}
+            </div>
             <Input
               id={`q-${question.id}-max-score`}
               value={maxScoreText}
@@ -627,7 +1055,7 @@ function QuestionEditorPane({
             htmlFor={`q-${question.id}-stem`}
             className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
           >
-            题干 LaTeX 源码 *
+            {hasParts ? '母题公共题干 LaTeX 源码 *' : '题干 LaTeX 源码 *'}
           </label>
           <Textarea
             id={`q-${question.id}-stem`}
@@ -639,25 +1067,294 @@ function QuestionEditorPane({
         </div>
 
         {kind === 'choice' && (
-          <div>
-            <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
-              选项（每行一个，支持 LaTeX）
-            </label>
-            <Textarea
-              id={`q-${question.id}-options`}
-              rows={3}
-              value={optionsText}
-              onChange={(e) => setOptionsText(e.target.value)}
-              placeholder={'A. $x = 1$\nB. $x = 2$'}
-              className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-            />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--ink-secondary)]">选项呈现方式</span>
+              <div
+                role="group"
+                aria-label="选择题选项模式"
+                className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!isGraphicChoiceMode}
+                  onClick={() => setOptionLayout('auto')}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
+                    !isGraphicChoiceMode
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  文字/公式选项
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isGraphicChoiceMode}
+                  onClick={() => setOptionLayout('in_stem_figure')}
+                  className={cn(
+                    'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
+                    isGraphicChoiceMode
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                  )}
+                >
+                  选项已在配图中
+                </button>
+              </div>
+            </div>
+
+            {isGraphicChoiceMode ? (
+              <div
+                data-slot="in-stem-figure-answer-picker"
+                className="space-y-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-3 py-2.5 text-xs"
+              >
+                <p className="text-[11px] leading-snug text-[var(--brand-ink)]">
+                  图形选项已直接包含在配图中，右栏预览与导出不会在图下方重复显示空壳 A/B/C/D。
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[var(--ink-secondary)]">快捷选定标准答案：</span>
+                  {(['A', 'B', 'C', 'D'] as const).map((key) => {
+                    const active = answerLatex.trim().toUpperCase() === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setAnswerLatex(key)}
+                        className={cn(
+                          'inline-flex h-7 w-9 max-sm:min-h-[40px] max-sm:w-11 items-center justify-center rounded-[4px] border font-mono-data text-xs font-bold transition-colors cursor-pointer',
+                          SOLID_FOCUS_RING,
+                          active
+                            ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
+                            : 'border-[var(--border-default)] bg-white text-[var(--ink-primary)] hover:border-[var(--brand)]',
+                        )}
+                      >
+                        {key}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                  选项（每行一个，支持 LaTeX）
+                </label>
+                <Textarea
+                  id={`q-${question.id}-options`}
+                  rows={3}
+                  value={optionsText}
+                  onChange={(e) => setOptionsText(e.target.value)}
+                  placeholder={'A. $x = 1$\nB. $x = 2$'}
+                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                />
+              </div>
+            )}
           </div>
         )}
 
+        {/* 复合大题小问（parts[]）原生结构化编辑区 */}
+        <section
+          aria-label="复合小问编辑区"
+          data-slot="composite-parts-editor"
+          className="border-t border-[var(--border-default)] pt-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-[var(--ink-primary)]">复合小问</span>
+              {hasParts && (
+                <Badge tone="info">
+                  {partDrafts.length} 小问 · 合计 {formatScore(partsAnalysis.totalScore)} 分
+                </Badge>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={partDrafts.length >= 20 || saveMutation.isPending}
+              onClick={addPartRow}
+              className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}
+            >
+              <Plus className="h-3 w-3" />
+              添加小问
+            </Button>
+          </div>
+
+          {hasParts && partsAnalysis.firstError && (
+            <div
+              role="alert"
+              className="flex items-center gap-1.5 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-wrong)]"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{partsAnalysis.firstError}</span>
+            </div>
+          )}
+
+          {hasParts && (
+            <div className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
+              {partDrafts.map((part, idx) => (
+                <div
+                  key={part.id}
+                  id={`part-editor-${part.id}`}
+                  data-part-editor-id={part.id}
+                  className={cn(
+                    'py-3 space-y-2 transition-colors',
+                    highlightedPartId === part.id && 'bg-[var(--brand-tint)]/55 px-2 -mx-2 rounded-[4px]',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label={`小问 ${idx + 1} 编号`}
+                      value={part.partNo}
+                      onChange={(e) =>
+                        setPartDrafts((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, partNo: e.target.value } : x)),
+                        )
+                      }
+                      className={cn('sm:h-7 w-20 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                    />
+                    <Select
+                      aria-label={`小问 ${part.partNo} 题型`}
+                      value={part.kind}
+                      onChange={(e) =>
+                        setPartDrafts((prev) =>
+                          prev.map((x, i) =>
+                            i === idx ? { ...x, kind: e.target.value as QuestionPart['kind'] } : x,
+                          ),
+                        )
+                      }
+                      className={cn('sm:h-7 w-24 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                    >
+                      {(Object.entries(QUESTION_KIND_LABEL) as Array<[PaperQuestion['kind'], string]>).map(
+                        ([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ),
+                      )}
+                    </Select>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        aria-label={`小问 ${part.partNo} 分值`}
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.5"
+                        value={part.maxScoreText}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setPartDrafts((prev) => {
+                            const updated = prev.map((x, i) =>
+                              i === idx ? { ...x, maxScoreText: nextVal } : x,
+                            );
+                            setMaxScoreText(String(analyzePartDrafts(updated).totalScore));
+                            return updated;
+                          });
+                        }}
+                        className={cn(
+                          'sm:h-7 w-20 max-sm:min-h-[40px] px-2 text-right font-mono-data sm:text-xs max-sm:text-[16px] [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none',
+                          SOLID_FOCUS_RING,
+                        )}
+                      />
+                      <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`删除小问 ${part.partNo}`}
+                      onClick={() =>
+                        setPartDrafts((prev) => {
+                          const updated = prev.filter((_, i) => i !== idx);
+                          if (updated.length > 0) {
+                            setMaxScoreText(String(analyzePartDrafts(updated).totalScore));
+                          }
+                          return updated;
+                        })
+                      }
+                      className={cn(
+                        'ml-auto inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] p-1 text-[var(--ink-muted)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] cursor-pointer',
+                        SOLID_FOCUS_RING,
+                      )}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <Textarea
+                    aria-label={`小问 ${part.partNo} 题干`}
+                    rows={2}
+                    value={part.stemLatex}
+                    onChange={(e) =>
+                      setPartDrafts((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, stemLatex: e.target.value } : x)),
+                      )
+                    }
+                    placeholder={`输入第 ${part.partNo} 问设问内容（不再重复抄母题公共条件）…`}
+                    className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                  />
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor={`q-${question.id}-part-${part.id}-answer`}
+                        className="block text-[11px] text-[var(--ink-secondary)]"
+                      >
+                        小问参考答案
+                      </label>
+                      <Textarea
+                        id={`q-${question.id}-part-${part.id}-answer`}
+                        aria-label={`小问 ${part.partNo} 参考答案`}
+                        rows={2}
+                        value={part.answerLatex}
+                        onChange={(e) =>
+                          setPartDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, answerLatex: e.target.value } : x)),
+                          )
+                        }
+                        placeholder="输入本小问参考答案（支持 LaTeX）"
+                        className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor={`q-${question.id}-part-${part.id}-analysis`}
+                        className="block text-[11px] text-[var(--ink-secondary)]"
+                      >
+                        小问解析要点
+                      </label>
+                      <Textarea
+                        id={`q-${question.id}-part-${part.id}-analysis`}
+                        aria-label={`小问 ${part.partNo} 解析`}
+                        rows={2}
+                        value={part.analysisLatex}
+                        onChange={(e) =>
+                          setPartDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, analysisLatex: e.target.value } : x)),
+                          )
+                        }
+                        placeholder="输入本小问解析要点（可选）"
+                        className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <div>
-          <label htmlFor={`q-${question.id}-answer`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
-            参考答案 LaTeX
-          </label>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+            <label htmlFor={`q-${question.id}-answer`} className="block text-[11px] text-[var(--ink-secondary)]">
+              参考答案 LaTeX
+            </label>
+            {question.answerSource === 'ai_generated' && (
+              <span
+                data-slot="ai-answer-source-badge"
+                className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--brand-ink)]"
+              >
+                AI 拟答 · 保存即确认
+              </span>
+            )}
+          </div>
           <Textarea
             id={`q-${question.id}-answer`}
             rows={answerRows}
@@ -911,66 +1608,80 @@ function QuestionEditorPane({
               <Badge tone="neutral">{getQuestionKindLabel(kind)}</Badge>
             </div>
 
-            <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
-              <MathText text={stemLatex} emptyFallback="在左侧输入题干 LaTeX 即时渲染…" />
-            </div>
-
-            <div className="space-y-2">
-              <QuestionFigure
-                imageUrl={
-                  question.figureImageKey
-                    ? api.paperQuestionFigureUrl(paperId, question.id, question.figureImageKey)
-                    : null
-                }
-                svg={figureSvg}
-                mode={figureMode}
-                caption={figureCaption}
-                onModeChange={(nextMode) => {
-                  setFigureMode(nextMode);
-                  figureModeMutation.mutate(nextMode);
-                }}
-              />
-              {pageCount > 0 && (
-                <div>
+            <CompositeQuestionView
+              stemLatex={stemLatex}
+              emptyStemFallback="在左侧输入题干 LaTeX 即时渲染…"
+              figureImageUrl={
+                question.figureImageKey
+                  ? api.paperQuestionFigureUrl(paperId, question.id, question.figureImageKey)
+                  : null
+              }
+              figureSvg={figureSvg}
+              figureMode={figureMode}
+              figureKind={figureKind}
+              figureCaption={figureCaption}
+              onFigureModeChange={(nextMode) => {
+                setFigureMode(nextMode);
+                figureModeMutation.mutate(nextMode);
+              }}
+              structuredOptions={kind !== 'choice' || isGraphicChoiceMode ? [] : previewStructuredOptions}
+              optionsJson={kind !== 'choice' || isGraphicChoiceMode ? [] : previewOptions}
+              optionLayout={kind === 'choice' ? optionLayout : 'auto'}
+              parts={partsAnalysis.normalized}
+              showPartAnswers
+              showPartRubric
+              figureActions={
+                <div className="flex flex-wrap items-center gap-2">
+                  {pageCount > 0 && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setRecropOpen(true)}
+                      className={cn(
+                        'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/65 text-[var(--brand)] hover:bg-[var(--brand-tint)]',
+                        SOLID_FOCUS_RING,
+                      )}
+                    >
+                      <Crop className="h-3.5 w-3.5" />
+                      {question.figureImageKey || figureSvg.trim() ? '重框配图' : '从原卷框选配图'}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => setRecropOpen(true)}
+                    onClick={() => {
+                      setRedrawError(null);
+                      setRedrawOpen(true);
+                    }}
                     className={cn(
-                      'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/65 text-[var(--brand)] hover:bg-[var(--brand-tint)]',
+                      'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)]',
                       SOLID_FOCUS_RING,
                     )}
                   >
-                    <Crop className="h-3.5 w-3.5" />
-                    {question.figureImageKey || figureSvg.trim() ? '重框配图' : '从原卷框选配图'}
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    AI 矢量重绘
                   </Button>
                 </div>
-              )}
-            </div>
-
-            {previewOptions.length > 0 && (
-              <ul className="space-y-1.5 pl-1 text-sm">
-                {previewOptions.map((opt, idx) => (
-                  <li key={idx} className="border-b border-[var(--border-default)] py-1.5 last:border-b-0">
-                    <MathText text={opt} />
-                  </li>
-                ))}
-              </ul>
-            )}
+              }
+            />
           </div>
 
           {(answerLatex || analysisLatex) && (
             <div className="space-y-3 p-5 text-xs">
               {answerLatex && (
                 <div className="border-l-2 border-[var(--verdict-correct)] pl-3 space-y-1">
-                  <p className="font-semibold text-[var(--verdict-correct)]">参考答案</p>
+                  <p className="font-semibold text-[var(--verdict-correct)]">
+                    {hasParts ? '母题汇总答案' : '参考答案'}
+                  </p>
                   <MathText text={answerLatex} />
                 </div>
               )}
 
               {analysisLatex && (
                 <div className="border-l-2 border-[var(--brand-border)] pl-3 space-y-1">
-                  <p className="font-semibold text-[var(--ink-secondary)]">解析</p>
+                  <p className="font-semibold text-[var(--ink-secondary)]">
+                    {hasParts ? '母题总解析' : '解析'}
+                  </p>
                   <MathText text={analysisLatex} />
                 </div>
               )}
@@ -1244,6 +1955,23 @@ function QuestionEditorPane({
         </form>
       </ModalDialog>
 
+      <RedrawFigureModal
+        open={redrawOpen}
+        onOpenChange={(v) => {
+          if (!v && redrawFigureMutation.isPending) return;
+          setRedrawOpen(v);
+          if (!v) setRedrawError(null);
+        }}
+        title={`AI 矢量重绘 · 第 ${no || question.no} 题`}
+        initialFigureKind={figureKind}
+        pending={redrawFigureMutation.isPending}
+        error={redrawError}
+        onSubmit={(input) => {
+          setRedrawError(null);
+          redrawFigureMutation.mutate(input);
+        }}
+      />
+
       {pageCount > 0 && (
         <FigureRecropModal
           open={recropOpen}
@@ -1265,6 +1993,7 @@ function QuestionEditorPane({
             );
             void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
             void queryClient.invalidateQueries({ queryKey: ['papers'] });
+            void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
             void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
             void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
             push(`已更新第 ${no.trim() || question.no} 题原图配图`, 'success');
@@ -1666,6 +2395,7 @@ function PaperPhotoCaptureDialog({
   const [recognized, setRecognized] = useState<RecognizeQuestionResponse | null>(null);
   const [no, setNo] = useState('');
   const [kind, setKind] = useState<PaperQuestion['kind']>('written');
+  const [optionLayout, setOptionLayout] = useState<OptionLayout>('auto');
   const [maxScoreText, setMaxScoreText] = useState('5');
   const [stemLatex, setStemLatex] = useState('');
   const [optionsText, setOptionsText] = useState('');
@@ -1684,6 +2414,7 @@ function PaperPhotoCaptureDialog({
     setRecognized(null);
     setNo('');
     setKind('written');
+    setOptionLayout('auto');
     setMaxScoreText('5');
     setStemLatex('');
     setOptionsText('');
@@ -1708,6 +2439,7 @@ function PaperPhotoCaptureDialog({
       setRecognized(res);
       setNo(computeNextAvailableQuestionNo(existingQuestions, res.question.no));
       setKind(res.question.kind);
+      setOptionLayout(res.question.optionLayout ?? 'auto');
       setMaxScoreText(String(res.question.maxScore));
       setStemLatex(res.question.stemLatex);
       setOptionsText(res.question.optionsJson.join('\n'));
@@ -1740,6 +2472,9 @@ function PaperPhotoCaptureDialog({
     recognizeMutation.mutate(file);
   };
 
+  const handleImageFileRef = useRef(handleImageFile);
+  handleImageFileRef.current = handleImageFile;
+
   // 弹窗打开时支持 Ctrl/⌘+V 粘贴单题截图
   useEffect(() => {
     if (!open) return;
@@ -1747,11 +2482,11 @@ function PaperPhotoCaptureDialog({
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
-      handleImageFile(imgs[0]);
+      handleImageFileRef.current(imgs[0]);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  });
+  }, [open]);
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -1760,22 +2495,40 @@ function PaperPhotoCaptureDialog({
       const maxScore = Number(maxScoreText);
       if (!trimmedNo || !trimmedStem) throw new Error('题号与题干不能为空');
       if (!Number.isFinite(maxScore) || maxScore < 0) throw new Error('分值必须为非负数字');
-      const optionsJson = optionsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const effectiveOptionLayout = kind === 'choice' ? optionLayout : ('auto' as const);
+      const isInStemGraphic = kind === 'choice' && effectiveOptionLayout === 'in_stem_figure';
+      const optionsJson = isInStemGraphic
+        ? []
+        : optionsText
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
       const knowledgePoints = kpText
         .split(/[,，、\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const recQ = recognized?.question;
       return api.addPaperQuestion(paperId, {
         no: trimmedNo,
         kind,
         maxScore,
         stemLatex: trimmedStem,
         optionsJson,
+        ...(isInStemGraphic
+          ? { structuredOptions: [] }
+          : recQ?.structuredOptions?.length
+            ? { structuredOptions: recQ.structuredOptions }
+            : {}),
+        optionLayout: effectiveOptionLayout,
+        ...(recQ?.parts?.length ? { parts: recQ.parts } : {}),
         answerLatex: answerLatex.trim(),
         analysisLatex: analysisLatex.trim(),
+        ...(recQ?.answerSource ? { answerSource: recQ.answerSource } : {}),
+        ...(recQ?.figureKind ? { figureKind: recQ.figureKind } : {}),
+        ...(recQ?.diagramSpec !== undefined ? { diagramSpec: recQ.diagramSpec } : {}),
+        ...(recQ?.figureSvg !== undefined ? { figureSvg: recQ.figureSvg } : {}),
+        ...(recQ?.figureTikz !== undefined ? { figureTikz: recQ.figureTikz } : {}),
+        ...(recQ?.figureMode ? { figureMode: recQ.figureMode } : {}),
         figureCaption: figureCaption.trim() || null,
         knowledgePoints,
         figureImage:
@@ -2086,6 +2839,7 @@ export function PaperEditorPage() {
   const [narrowPane, setNarrowPane] = useState<'editor' | 'viewer'>('editor');
   const [extractNarrowPane, setExtractNarrowPane] = useState<'progress' | 'viewer'>('progress');
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
+  const [focusPartRequest, setFocusPartRequest] = useState<{ partId: string; seq: number } | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
   const [copiedTex, setCopiedTex] = useState(false);
@@ -2114,6 +2868,7 @@ export function PaperEditorPage() {
     setMergeDialogOpen(false);
     setMergeTargets([]);
     setEditingMeta(false);
+    setFocusPartRequest(null);
     lastAutoSortSigRef.current = '';
     if (prevPaperIdRef.current !== paperId) {
       prevPaperIdRef.current = paperId;
@@ -2396,6 +3151,7 @@ export function PaperEditorPage() {
   };
 
   const handleOutlineQuestionClick = (qid: string, shiftKey: boolean) => {
+    setFocusPartRequest(null);
     if (shiftKey && questions.length > 1) {
       const validAnchorId =
         selectionAnchorQid && questions.some((q) => q.id === selectionAnchorQid)
@@ -3085,45 +3841,111 @@ export function PaperEditorPage() {
                       const q = node.question;
                       const active = q.id === activeQ?.id;
                       const checked = selectedQidSet.has(q.id);
+                      const qParts = q.parts ?? [];
+                      const hasInlineParts = qParts.length > 0;
+                      const partsCollapsed = Boolean(collapsedGroups[`parts:${q.id}`]);
                       return (
-                        <motion.button
-                          layout="position"
-                          transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
-                          key={q.id}
-                          type="button"
-                          aria-current={active ? 'true' : undefined}
-                          aria-pressed={multiSelectMode ? checked : undefined}
-                          onClick={(e) => handleOutlineQuestionClick(q.id, e.shiftKey)}
-                          className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-[5px] border px-2 py-1.5 max-sm:min-h-[40px] text-xs transition-colors cursor-pointer',
-                            SOLID_FOCUS_RING,
-                            multiSelectMode && checked
-                              ? 'border-[var(--brand)] bg-[var(--brand-tint)] font-semibold text-[var(--brand-ink)]'
-                              : active
-                                ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
-                                : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/[0.04]',
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5 truncate font-mono-data">
-                            {multiSelectMode && (
-                              <span
-                                aria-hidden="true"
+                        <div key={q.id} data-slot={hasInlineParts ? 'outline-composite-single' : undefined}>
+                          <motion.div
+                            layout="position"
+                            transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
+                            className={cn(
+                              'flex w-full items-center rounded-[5px] border transition-colors',
+                              multiSelectMode && checked
+                                ? 'border-[var(--brand)] bg-[var(--brand-tint)] font-semibold text-[var(--brand-ink)]'
+                                : active
+                                  ? 'border-[var(--brand)] bg-[var(--bg-surface)] font-semibold text-[var(--brand)] shadow-2xs'
+                                  : 'border-transparent text-[var(--ink-secondary)] hover:bg-black/[0.04]',
+                            )}
+                          >
+                            {hasInlineParts && !multiSelectMode && (
+                              <button
+                                type="button"
+                                aria-expanded={!partsCollapsed}
+                                aria-label={partsCollapsed ? `展开第 ${node.displayNo} 题小问` : `收起第 ${node.displayNo} 题小问`}
+                                onClick={() => {
+                                  setCollapsedGroups((prev) => ({
+                                    ...prev,
+                                    [`parts:${q.id}`]: !prev[`parts:${q.id}`],
+                                  }));
+                                }}
                                 className={cn(
-                                  'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border',
-                                  checked
-                                    ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
-                                    : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
+                                  'inline-flex h-7 w-6 max-sm:min-h-[40px] max-sm:min-w-[36px] shrink-0 items-center justify-center rounded-l-[4px] text-[var(--ink-muted)] hover:bg-black/[0.06] cursor-pointer',
+                                  SOLID_FOCUS_RING,
                                 )}
                               >
-                                {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                              </span>
+                                {partsCollapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </button>
                             )}
-                            <span className="truncate">第 {node.displayNo} 题</span>
-                          </span>
-                          <span className="font-mono-data text-[11px] tabular-nums text-[var(--ink-muted)]">
-                            {formatScore(q.maxScore)}
-                          </span>
-                        </motion.button>
+                            <button
+                              type="button"
+                              aria-current={active ? 'true' : undefined}
+                              aria-pressed={multiSelectMode ? checked : undefined}
+                              onClick={(e) => handleOutlineQuestionClick(q.id, e.shiftKey)}
+                              className={cn(
+                                'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[4px] py-1.5 pr-2 max-sm:min-h-[40px] text-xs cursor-pointer',
+                                hasInlineParts && !multiSelectMode ? 'pl-1' : 'pl-2',
+                                SOLID_FOCUS_RING,
+                              )}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5 truncate font-mono-data">
+                                {multiSelectMode && (
+                                  <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                      'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border',
+                                      checked
+                                        ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
+                                        : 'border-[var(--ink-muted)] bg-[var(--bg-surface)]',
+                                    )}
+                                  >
+                                    {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                  </span>
+                                )}
+                                <span className="truncate">第 {node.displayNo} 题</span>
+                                {hasInlineParts && (
+                                  <span className="shrink-0 rounded-[3px] bg-[var(--brand-tint)] px-1 text-[10px] font-medium text-[var(--brand-ink)]">
+                                    {qParts.length}问
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono-data text-[11px] tabular-nums text-[var(--ink-muted)]">
+                                {formatScore(q.maxScore)}
+                              </span>
+                            </button>
+                          </motion.div>
+                          {hasInlineParts && !partsCollapsed && (
+                            <div className="ml-3.5 mt-0.5 border-l border-[var(--border-default)] pl-2 space-y-0.5">
+                              {qParts.map((part) => (
+                                <button
+                                  key={part.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedQid(q.id);
+                                    setSelectionAnchorQid(q.id);
+                                    setFocusPartRequest((prev) => ({
+                                      partId: part.id,
+                                      seq: (prev?.seq ?? 0) + 1,
+                                    }));
+                                  }}
+                                  className={cn(
+                                    'flex w-full items-center justify-between gap-1.5 rounded-[4px] px-2 py-1 max-sm:min-h-[36px] text-[11px] text-[var(--ink-secondary)] transition-colors hover:bg-black/[0.04] hover:text-[var(--brand)] cursor-pointer',
+                                    SOLID_FOCUS_RING,
+                                  )}
+                                >
+                                  <span className="truncate font-mono-data">{part.partNo}</span>
+                                  <span className="font-mono-data text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                                    {formatScore(part.maxScore)}分
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       );
                     }
 
@@ -3381,6 +4203,7 @@ export function PaperEditorPage() {
                   currentPage={page}
                   question={activeQ}
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
+                  focusPartRequest={focusPartRequest}
                   editorHandleRef={activeEditorHandleRef}
                   onDeleted={() => {
                     setSelectedQid(null);

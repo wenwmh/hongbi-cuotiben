@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
-import { studentApi } from '@/lib/studentApi';
+import { studentApi, type EnrichedStudentMistakeView } from '@/lib/studentApi';
 import {
   prepareSingleQuestionPhoto,
   SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
@@ -40,7 +40,7 @@ import {
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
+import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { SafeImage } from '@/components/SafeImage';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
@@ -549,6 +549,15 @@ export function StudentMistakesPage() {
                             <span className="text-[var(--brand-ink)]">已掌握</span>
                           )}
 
+                          {((m as EnrichedStudentMistakeView).attemptCount ?? 1) > 1 && (
+                            <span
+                              data-slot="student-attempt-count-badge"
+                              className="rounded-[2px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-1 py-0 font-mono-data text-[10px] font-semibold leading-4 text-[var(--verdict-wrong)]"
+                            >
+                              累计错 {(m as EnrichedStudentMistakeView).attemptCount} 次
+                            </span>
+                          )}
+
                           {m.favorite && (
                             <Star
                               className="h-3 w-3 shrink-0 fill-[var(--brand)] text-[var(--brand)]"
@@ -892,6 +901,8 @@ function MistakeWorkbookSheet({
     submitLock.trigger(() => submitAndCheckMutation.mutate());
   };
 
+  const enrichedMistake = mistake as EnrichedStudentMistakeView;
+  const attemptCount = enrichedMistake.attemptCount ?? 1;
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
   const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
   const reviewReminder = getReviewReminder(mistake);
@@ -945,8 +956,16 @@ function MistakeWorkbookSheet({
             <p className="text-[11px] tracking-[0.04em] text-[var(--ink-muted)]">
               {sourceLine.join(' · ')}
             </p>
-            <h2 className="mt-1.5 font-editorial-serif text-lg font-semibold leading-snug text-[var(--ink-primary)] sm:text-[21px]">
-              {mistake.title}
+            <h2 className="mt-1.5 flex flex-wrap items-center gap-2 font-editorial-serif text-lg font-semibold leading-snug text-[var(--ink-primary)] sm:text-[21px]">
+              <span>{mistake.title}</span>
+              {attemptCount > 1 && (
+                <span
+                  data-slot="student-sheet-attempt-count"
+                  className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-1.5 py-0.5 font-mono-data text-[11px] font-semibold leading-4 text-[var(--verdict-wrong)]"
+                >
+                  累计错 {attemptCount} 次
+                </span>
+              )}
             </h2>
             <p className="mt-1.5 text-xs text-[var(--ink-secondary)]">
               {mistake.mastered ? (
@@ -1007,32 +1026,32 @@ function MistakeWorkbookSheet({
         {/* 纸眉深墨主横线 */}
         <div aria-hidden="true" className="mt-5 h-px bg-[var(--ink-primary)]/80" />
 
-        {/* ==================== 2. 原题（直接印在白纸上，零外框） ==================== */}
+        {/* ==================== 2. 原题（直接印在白纸上，零外框；数理图优先干净矢量） ==================== */}
         <section className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
-          <div className="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]">
-            <MathText text={mistake.stemLatex} />
-          </div>
-
-          {(mistake.hasFigureImage || mistake.figureSvg) && (
-            <div className="mt-3.5">
-              <QuestionFigure
-                imageUrl={
-                  mistake.hasFigureImage
-                    ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt)
-                    : null
-                }
-                svg={mistake.figureSvg}
-                mode={mistake.figureMode ?? 'auto'}
-                className="w-full rounded-none border-0 bg-transparent p-0"
-              />
-            </div>
-          )}
+          <CompositeQuestionView
+            stemLatex={mistake.stemLatex}
+            stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]"
+            contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
+            figureImageUrl={
+              mistake.hasFigureImage
+                ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt)
+                : null
+            }
+            figureSvg={mistake.figureSvg}
+            figureMode={mistake.figureMode ?? 'auto'}
+            figureKind={enrichedMistake.figureKind}
+            figureClassName="w-full rounded-none border-0 bg-transparent p-0"
+            structuredOptions={enrichedMistake.structuredOptions}
+            optionsJson={enrichedMistake.optionsJson}
+            optionLayout={enrichedMistake.optionLayout}
+            parts={enrichedMistake.parts}
+          />
         </section>
 
-        {/* ==================== 3. 我的作答与症结点破 ==================== */}
+        {/* ==================== 3. 我的作答与症结点破（含原卷作答笔迹/辅助线切片） ==================== */}
         <section className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 flex items-center gap-2 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             <span>我的作答与批改点破</span>
@@ -1045,8 +1064,17 @@ function MistakeWorkbookSheet({
             <div className="max-w-full overflow-x-auto border-l-2 border-[var(--verdict-wrong-border)] pl-3.5 font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
               <MathText text={mistake.studentWrongLatex} />
             </div>
-          ) : (
+          ) : !enrichedMistake.answerSliceUrl ? (
             <p className="text-xs text-[var(--ink-muted)]">未记录当时作答原文</p>
+          ) : null}
+
+          {enrichedMistake.answerSliceUrl && (
+            <div className="mt-3.5">
+              <AnswerSlicePreview
+                src={enrichedMistake.answerSliceUrl}
+                label="我的原卷作答与辅助线切片（点击放大细看当时画法）"
+              />
+            </div>
           )}
 
           {/* 严格遵守 showAnswers=false 防泄题；有解析时用浅朱砂纸块点明（无刺眼粗红框），支持折叠防偷看 */}

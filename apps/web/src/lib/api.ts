@@ -6,6 +6,10 @@ import {
   StaleSessionError,
 } from './sessionChanges';
 import type {
+  AnswerRegion,
+  AnswerSource,
+  AssemblePaperInput,
+  AssemblePaperItemInput,
   Batch,
   BatchAiSummary,
   BatchDetail,
@@ -19,8 +23,10 @@ import type {
   ClassStudentMistakesResponse,
   CreateBatch,
   CreatePaper,
+  CreatePoolQuestionInput,
   CreateSubmission,
   DetectCornersOutput,
+  DiagramSpec,
   DiscoveredModel,
   DiscoverModelsInput,
   DiscoverModelsResponse,
@@ -29,22 +35,31 @@ import type {
   DraftStandardPatch,
   DraftStandardQuestion,
   ErrorTag,
+  FigureBbox,
+  FigureKind,
   ImportDocxPaperInput,
   InlineFigureImageInput,
   LinkPaperResult,
   Mistake,
+  MistakeFigureMode,
   MistakeHintInput,
   MistakeHintResult,
   MistakeIndexResult,
   MistakeView,
   ModelCatalogEntry,
   ModelCatalogSnapshot,
+  OptionLayout,
   Paper,
   PaperDetail,
   PaperPatch,
   PaperQuestion,
   PaperQuestionView,
   PaperSourceKind,
+  PartResult,
+  PoolQuestion,
+  PoolQuestionEditMode,
+  PoolQuestionView,
+  PoolStatus,
   PricingCatalogSource,
   PromptPreviewInput,
   PromptScope,
@@ -53,6 +68,7 @@ import type {
   PromptTemplatePatch,
   PromptTemplateView,
   Provider,
+  QuestionPart,
   QuestionResult,
   RecheckMode,
   RecognizeQuestionInput,
@@ -69,9 +85,11 @@ import type {
   SolveAnchorInput,
   SortPagesOutput,
   StepScoreItem,
+  StructuredOption,
   Submission,
   SubmissionDetail,
   Topic,
+  UpdatePoolQuestionInput,
   User,
 } from '@hongbi/schema';
 import type { z } from 'zod';
@@ -107,11 +125,16 @@ export type MergePaperQuestionsInput = z.input<typeof mergePaperQuestionsInput>;
 export type PromotePaperInput = z.input<typeof promotePaperInput>;
 export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
 export type {
+  AnswerRegion,
+  AnswerSource,
+  AssemblePaperInput,
+  AssemblePaperItemInput,
   BatchPatch,
   CalibrateQuestionInput,
   CalibrationExample,
   ClassStudentMistakeItem,
   ClassStudentMistakesResponse,
+  CreatePoolQuestionInput,
   DetectCornersOutput,
   DiscoveredModel,
   DiscoverModelsInput,
@@ -121,8 +144,16 @@ export type {
   DraftStandardPatch,
   DraftStandardQuestion,
   ErrorTag,
+  FigureBbox,
+  FigureKind,
   ModelCatalogEntry,
   ModelCatalogSnapshot,
+  OptionLayout,
+  PartResult,
+  PoolQuestion,
+  PoolQuestionEditMode,
+  PoolQuestionView,
+  PoolStatus,
   PricingCatalogSource,
   PromptPreviewInput,
   PromptScope,
@@ -130,6 +161,7 @@ export type {
   PromptTemplateInput,
   PromptTemplatePatch,
   PromptTemplateView,
+  QuestionPart,
   RecropPaperQuestionFigureInput,
   RegradeInput,
   RubricItem,
@@ -138,6 +170,73 @@ export type {
   ScanImageOutput,
   SolveAnchorInput,
   StepScoreItem,
+  StructuredOption,
+  UpdatePoolQuestionInput,
+};
+
+export type RedrawFigureKind = 'geometry' | 'function_plot' | 'chart' | 'circuit';
+
+export interface RedrawFigureInput {
+  figureKind?: RedrawFigureKind;
+  instructions?: string;
+}
+
+export interface RecropResultSliceInput {
+  page: number;
+  bbox: FigureBbox;
+  regionIndex?: number;
+}
+
+export interface ListPoolQuestionsParams {
+  q?: string;
+  mode?: SearchMode;
+  poolStatus?: PoolStatus | 'all';
+  kind?: PaperQuestion['kind'];
+  subject?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListPoolQuestionsResponse {
+  items: PoolQuestionView[];
+  total: number;
+}
+
+export interface PoolQuestionPaperRef {
+  paperId: string;
+  title: string;
+  no: string;
+  maxScore: number;
+}
+
+export interface PoolQuestionDetailResponse extends PoolQuestionView {
+  papers: PoolQuestionPaperRef[];
+}
+
+export interface CreatePoolQuestionResponse {
+  question: PoolQuestionView;
+  reused: boolean;
+}
+
+export interface UpdatePoolQuestionResponse {
+  question: PoolQuestionView;
+  forked: boolean;
+  sourceQuestionId?: string;
+}
+
+export interface AssemblePaperResponse {
+  paper: Paper;
+  questions: PaperQuestion[];
+}
+
+/** 兼容 PR 3/4 后端增量扩展的错题视图字段（原卷作答切片、复合题小问、结构化选项与配图类型） */
+export type EnrichedMistakeView = MistakeView & {
+  answerSliceUrl?: string | null;
+  parts?: QuestionPart[];
+  structuredOptions?: StructuredOption[];
+  optionLayout?: OptionLayout;
+  figureKind?: FigureKind;
+  optionsJson?: string[];
 };
 
 export interface CalibrateQuestionResponse {
@@ -178,6 +277,10 @@ export interface BatchQuestionStatSample {
   updatedAt?: string;
   studentAnswerLatex: string;
   comment: string;
+  selectedOption?: string | null;
+  partResults?: PartResult[];
+  answerRegions?: AnswerRegion[];
+  answerSliceUrl?: string | null;
 }
 
 export interface BatchQuestionStepStat {
@@ -188,14 +291,25 @@ export interface BatchQuestionStepStat {
   count: number;
 }
 
+export interface BatchQuestionPartStat {
+  partNo: string;
+  avgScore: number;
+  maxScore: number;
+  lossRate: number;
+  count: number;
+}
+
 export interface BatchQuestionStat {
   questionNo: string;
   paperQuestionId: string | null;
+  kind?: PaperQuestion['kind'];
   count: number;
   averageScore: number | null;
   maxScore?: number | null;
   errorRate: number;
   errorTagCounts?: Partial<Record<ErrorTag, number>>;
+  optionDistribution?: Record<string, number>;
+  partStats?: BatchQuestionPartStat[];
   overriddenCount?: number;
   overriddenTargetCount?: number;
   calibratableCount?: number;
@@ -249,11 +363,20 @@ export interface RecognizeQuestionResponse {
     maxScore: number;
     stemLatex: string;
     optionsJson: string[];
+    structuredOptions?: StructuredOption[];
+    optionLayout?: OptionLayout;
+    parts?: QuestionPart[];
     answerLatex: string;
     analysisLatex: string;
+    answerSource?: AnswerSource;
     knowledgePoints: string[];
     figure_bbox: [number, number, number, number] | null;
     figureCaption: string | null;
+    figureKind?: FigureKind;
+    diagramSpec?: DiagramSpec | null;
+    figureSvg?: string | null;
+    figureTikz?: string | null;
+    figureMode?: MistakeFigureMode;
   };
   croppedFigure: { mime: 'image/jpeg'; data: string } | null;
   similarPaperQuestions: SimilarPaperQuestionMatch[];
@@ -768,6 +891,78 @@ export const api = {
     ),
   searchQuestions: (body: { q: string; mode: SearchMode; paperId?: string; limit?: number }) =>
     requestJson<PaperQuestionView[]>('/questions/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Independent Question Pool & Zero-Copy Paper Assembly
+  listPoolQuestions: (params: ListPoolQuestionsParams = {}) => {
+    const sp = new URLSearchParams();
+    if (params.q?.trim()) sp.set('q', params.q.trim());
+    if (params.mode) sp.set('mode', params.mode);
+    if (params.poolStatus) sp.set('poolStatus', params.poolStatus);
+    if (params.kind) sp.set('kind', params.kind);
+    if (params.subject?.trim()) sp.set('subject', params.subject.trim());
+    if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<ListPoolQuestionsResponse>(`/questions${qs ? `?${qs}` : ''}`);
+  },
+  getPoolQuestion: (id: string) =>
+    requestJson<PoolQuestionDetailResponse>(`/questions/${encodeURIComponent(id)}`),
+  poolQuestionFigureUrl: (questionId: string, cacheBust?: string | null) =>
+    `/api/questions/${encodeURIComponent(questionId)}/figure${
+      cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
+    }`,
+  createPoolQuestion: (body: CreatePoolQuestionInput) =>
+    requestJson<CreatePoolQuestionResponse>('/questions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePoolQuestion: (id: string, body: UpdatePoolQuestionInput) =>
+    requestJson<UpdatePoolQuestionResponse | PoolQuestionView>(`/questions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  verifyPoolQuestion: (id: string) =>
+    requestJson<PoolQuestionView>(`/questions/${encodeURIComponent(id)}/verify`, {
+      method: 'POST',
+    }),
+  deletePoolQuestion: (id: string) =>
+    requestJson<void>(`/questions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  assemblePaper: (body: AssemblePaperInput) =>
+    requestJson<AssemblePaperResponse>('/papers/assemble', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  redrawPoolQuestionFigure: (id: string, body?: RedrawFigureInput) =>
+    requestJson<PoolQuestionView>(`/questions/${encodeURIComponent(id)}/redraw-figure`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  redrawPaperQuestionFigure: (paperId: string, qid: string, body?: RedrawFigureInput) =>
+    requestJson<PaperQuestion>(
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(qid)}/redraw-figure`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    ),
+  resultSliceUrl: (resultId: string, options?: { region?: number; cacheBust?: string | null }) => {
+    const sp = new URLSearchParams();
+    if (options?.region !== undefined && options.region >= 0) {
+      sp.set('region', String(options.region));
+    }
+    if (options?.cacheBust) {
+      sp.set('v', options.cacheBust);
+    }
+    const qs = sp.toString();
+    return `/api/results/${encodeURIComponent(resultId)}/slice${qs ? `?${qs}` : ''}`;
+  },
+  recropResultSlice: (resultId: string, body: RecropResultSliceInput) =>
+    requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}/recrop-slice`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

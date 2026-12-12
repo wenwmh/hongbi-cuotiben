@@ -27,12 +27,19 @@ type DragKind =
 export interface FigureRecropModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  paperId: string;
-  questionId: string;
+  paperId?: string;
+  questionId?: string;
   questionNo: string;
   pageCount: number;
   initialPage?: number;
-  onSaved: (updated: PaperQuestion) => void;
+  initialBbox?: FigureBbox | null;
+  title?: string;
+  description?: string;
+  saveLabel?: string;
+  showCleanBackground?: boolean;
+  customPageUrl?: (pageNum: number) => string;
+  customSave?: (payload: { page: number; bbox: FigureBbox; cleanBackground: boolean }) => Promise<void>;
+  onSaved?: (updated: PaperQuestion) => void;
 }
 
 function clamp1000(v: number): number {
@@ -66,13 +73,20 @@ export function FigureRecropModal({
   questionNo,
   pageCount,
   initialPage = 1,
+  initialBbox = null,
+  title,
+  description,
+  saveLabel,
+  showCleanBackground = true,
+  customPageUrl,
+  customSave,
   onSaved,
 }: FigureRecropModalProps) {
   const safeMaxPage = Math.max(1, pageCount);
   const [activePage, setActivePage] = useState(() =>
     Math.max(1, Math.min(safeMaxPage, initialPage)),
   );
-  const [bbox, setBbox] = useState<FigureBbox | null>(null);
+  const [bbox, setBbox] = useState<FigureBbox | null>(initialBbox);
   const [cleanBackground, setCleanBackground] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | undefined>(undefined);
@@ -80,20 +94,22 @@ export function FigureRecropModal({
   const [dragging, setDragging] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const recropBoxRef = useRef<HTMLDivElement>(null);
+  const defaultBoxBtnRef = useRef<HTMLButtonElement>(null);
   const dragRef = useRef<DragKind | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setActivePage(Math.max(1, Math.min(Math.max(1, pageCount), initialPage)));
-    setBbox(null);
+    setBbox(initialBbox ?? null);
     setCleanBackground(true);
     setErrorMsg(undefined);
     setImgFailed(false);
     setDragging(false);
     dragRef.current = null;
     activePointerIdRef.current = null;
-  }, [open, initialPage, pageCount, questionId]);
+  }, [open, initialPage, initialBbox, pageCount, questionId]);
 
   const toStageCoords = (clientX: number, clientY: number): [number, number] | null => {
     const el = stageRef.current;
@@ -259,21 +275,29 @@ export function FigureRecropModal({
     setSaving(true);
     setErrorMsg(undefined);
     try {
-      const updated = await api.recropPaperQuestionFigure(paperId, questionId, {
-        page: activePage,
-        bbox,
-        cleanBackground,
-      });
-      onSaved(updated);
+      if (customSave) {
+        await customSave({ page: activePage, bbox, cleanBackground });
+      } else if (paperId && questionId) {
+        const updated = await api.recropPaperQuestionFigure(paperId, questionId, {
+          page: activePage,
+          bbox,
+          cleanBackground,
+        });
+        onSaved?.(updated);
+      }
       onOpenChange(false);
     } catch (err) {
-      setErrorMsg((err as Error).message || '重裁配图失败，请重试');
+      setErrorMsg((err as Error).message || '重裁区域失败，请重试');
     } finally {
       setSaving(false);
     }
   };
 
-  const pageUrl = api.paperPageUrl(paperId, activePage, 'full');
+  const pageUrl = customPageUrl
+    ? customPageUrl(activePage)
+    : paperId
+      ? api.paperPageUrl(paperId, activePage, 'full')
+      : '';
   const validSelection = isValidBox(bbox);
   const outerMaskPath = validSelection
     ? `M 0 0 H 1000 V 1000 H 0 Z M ${bbox[0]} ${bbox[1]} H ${bbox[2]} V ${bbox[3]} H ${bbox[0]} Z`
@@ -287,23 +311,28 @@ export function FigureRecropModal({
         if (!nextOpen && saving) return;
         onOpenChange(nextOpen);
       }}
-      title={`从原卷框选配图 · 第 ${questionNo} 题`}
-      description="在原卷页面直接按下拖拽拉出矩形选框，或点「默认选框」配合方向键精准微调，所见即所得裁剪。"
+      title={title ?? `从原卷框选配图 · 第 ${questionNo} 题`}
+      description={
+        description ??
+        '在原卷页面直接按下拖拽拉出矩形选框，或点「默认选框」配合方向键精准微调，所见即所得裁剪。'
+      }
       widthClass="max-w-4xl"
       footer={
         <DialogActionBar error={errorMsg}>
-          <label
-            htmlFor="figure-recrop-clean-bg"
-            className="mr-auto inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs font-medium text-[var(--ink-primary)]"
-          >
-            <Switch
-              id="figure-recrop-clean-bg"
-              checked={cleanBackground}
-              onCheckedChange={setCleanBackground}
-              disabled={saving}
-            />
-            <span>自动去阴影白底增强</span>
-          </label>
+          {showCleanBackground && (
+            <label
+              htmlFor="figure-recrop-clean-bg"
+              className="mr-auto inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs font-medium text-[var(--ink-primary)]"
+            >
+              <Switch
+                id="figure-recrop-clean-bg"
+                checked={cleanBackground}
+                onCheckedChange={setCleanBackground}
+                disabled={saving}
+              />
+              <span>自动去阴影白底增强</span>
+            </label>
+          )}
           <div className="flex items-center justify-end gap-2 max-sm:w-full">
             <Button
               variant="secondary"
@@ -321,7 +350,7 @@ export function FigureRecropModal({
               className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             >
               <Check className="h-3.5 w-3.5" />
-              保存为本题配图
+              {saveLabel ?? '保存为本题配图'}
             </Button>
           </div>
         </DialogActionBar>
@@ -375,7 +404,10 @@ export function FigureRecropModal({
                   size="sm"
                   variant="ghost"
                   disabled={saving}
-                  onClick={() => setBbox(null)}
+                  onClick={() => {
+                    setBbox(null);
+                    window.requestAnimationFrame(() => defaultBoxBtnRef.current?.focus());
+                  }}
                   className={cn('h-7 max-sm:min-h-[40px] px-2 text-xs', SOLID_FOCUS_RING)}
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -386,12 +418,14 @@ export function FigureRecropModal({
               <>
                 <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选配图</span>
                 <Button
+                  ref={defaultBoxBtnRef}
                   size="sm"
                   variant="secondary"
                   disabled={saving || imgFailed}
                   onClick={() => {
                     setErrorMsg(undefined);
                     setBbox([...DEFAULT_KEYBOARD_BBOX]);
+                    window.requestAnimationFrame(() => recropBoxRef.current?.focus());
                   }}
                   className={cn('h-7 max-sm:min-h-[40px] px-2.5 text-xs', SOLID_FOCUS_RING)}
                 >
@@ -522,6 +556,7 @@ export function FigureRecropModal({
 
                   {/* 内部平移热区（支持键盘聚焦 + 方向键整框平移） */}
                   <div
+                    ref={recropBoxRef}
                     role="region"
                     tabIndex={0}
                     aria-label="选区位置微调，按方向键平移"
