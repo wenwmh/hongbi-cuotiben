@@ -235,6 +235,12 @@ export class PgRepositories implements Repositories {
     if (f.topicId) conditions.push('topic_ids @> ' + param(JSON.stringify([f.topicId])) + '::jsonb');
     if (f.favorite !== undefined) conditions.push('favorite=' + param(f.favorite));
     if (f.mastered !== undefined) conditions.push('mastered=' + param(f.mastered));
+    if (k === 'questions') {
+      if (f.poolStatus) conditions.push('pool_status=' + param(f.poolStatus));
+      else conditions.push("pool_status <> 'incomplete'");
+      if (f.subject) conditions.push('subject=' + param(f.subject));
+      if (f.kind) conditions.push('kind=' + param(f.kind));
+    }
     if (k === 'mistakes' && (f.classId || f.studentId)) {
       const subClauses = ['qr.id = mistakes.question_result_id', 'b.owner_id = $1'];
       if (f.classId) subClauses.push('b.class_id=' + param(f.classId));
@@ -367,7 +373,7 @@ export async function listLite<K extends Entity>(
     return db.listLite(k, filter);
   }
   const rows = await db.list(k, filter);
-  if (k === 'mistakes' || k === 'paperQuestions') {
+  if (k === 'mistakes' || k === 'paperQuestions' || k === 'questions') {
     return rows.map((r) => ({ ...r, embedding: null })) as Entities[K][];
   }
   return rows;
@@ -389,7 +395,7 @@ export async function listIn<K extends Entity, C extends keyof Entities[K] & str
     const val = (r as Record<string, unknown>)[col];
     return typeof val === 'string' && set.has(val);
   });
-  if (opts?.lite && (k === 'mistakes' || k === 'paperQuestions')) {
+  if (opts?.lite && (k === 'mistakes' || k === 'paperQuestions' || k === 'questions')) {
     return rows.map((r) => ({ ...r, embedding: null })) as Entities[K][];
   }
   return rows;

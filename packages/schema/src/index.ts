@@ -393,7 +393,6 @@ export const recognizeQuestionInput = z.strictObject({
 export type RecognizeQuestionInput = z.input<typeof recognizeQuestionInput>;
 const sources = z.array(sourceAsset).min(1).max(40);
 const optionalSources = z.array(sourceAsset).max(40).default([]);
-const paperSources = z.array(paperSourceAsset).min(1).max(40);
 const optionalPaperSources = z.array(paperSourceAsset).max(40).default([]);
 const progress = {
   pageCount: count.max(200).default(0),
@@ -464,11 +463,106 @@ export const paper = z.object({
   subject: empty,
   sourceKind: paperSourceKind.default('library'),
   promptTemplateId: optionalId,
-  sourceFiles: paperSources,
+  sourceFiles: optionalPaperSources,
   answerFiles: optionalPaperSources,
   status: paperStatus.default('queued'),
   fullLatex: z.string().default(''),
   ...progress,
+});
+export const poolStatus = z.enum(['verified', 'candidate', 'incomplete']);
+export const optionLayout = z.enum(['auto', 'inline-4', 'grid-2', 'list', 'in_stem_figure']);
+export const answerSource = z.enum(['official', 'ai_generated', 'teacher', 'none']);
+export const figureKind = z.enum(['none', 'geometry', 'function_plot', 'chart', 'circuit', 'illustration']);
+export const structuredOption = z.strictObject({
+  key: safeTrimmed(1, 16),
+  contentLatex: latex.default(''),
+  figureSvg: latex.nullable().default(null),
+  figureImageKey: z.string().nullable().default(null),
+});
+export const questionPart = z.strictObject({
+  id,
+  partNo: questionNo,
+  kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
+  maxScore: score,
+  stemLatex: latex.min(1),
+  structuredOptions: z.array(structuredOption).max(20).default([]),
+  optionLayout: optionLayout.default('auto'),
+  answerLatex: empty,
+  analysisLatex: empty,
+  rubric: rubricList.default([]),
+  figureSvg: latex.nullable().default(null),
+  figureImageKey: z.string().nullable().default(null),
+});
+export const questionPartsList = z
+  .array(questionPart)
+  .max(20)
+  .refine((items) => {
+    const seenIds = new Set<string>();
+    const seenNos = new Set<string>();
+    for (const item of items) {
+      if (seenIds.has(item.id)) return false;
+      seenIds.add(item.id);
+      const norm = normalizeQuestionNo(item.partNo);
+      if (seenNos.has(norm)) return false;
+      seenNos.add(norm);
+    }
+    return true;
+  }, '小问 ID 或小问编号不可重复');
+export function sumPartsMaxScore(parts: readonly Pick<z.output<typeof questionPart>, 'maxScore'>[]): number {
+  return Math.round(parts.reduce((sum, p) => sum + p.maxScore, 0) * 100) / 100;
+}
+export function alignCompositeMaxScore(
+  parts: readonly Pick<z.output<typeof questionPart>, 'maxScore'>[],
+  fallbackMaxScore: number,
+): number {
+  return parts.length > 0 ? sumPartsMaxScore(parts) : fallbackMaxScore;
+}
+export function scalePartScores(
+  parts: readonly Pick<z.output<typeof questionPart>, 'id' | 'maxScore'>[],
+  targetMaxScore: number,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (parts.length === 0) return out;
+  const targetCents = Math.round(targetMaxScore * 100);
+  const baseTotal = parts.reduce((sum, p) => sum + Math.max(0, p.maxScore), 0);
+  let assignedCents = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (i === parts.length - 1) {
+      out[part.id] = Math.max(0, targetCents - assignedCents) / 100;
+    } else {
+      const share =
+        baseTotal > 0
+          ? Math.round((targetCents * Math.max(0, part.maxScore)) / baseTotal)
+          : Math.round(targetCents / parts.length);
+      const clamped = Math.max(0, Math.min(targetCents - assignedCents, share));
+      assignedCents += clamped;
+      out[part.id] = clamped / 100;
+    }
+  }
+  return out;
+}
+const diagramSpecNullable = z
+  .record(z.string(), z.unknown())
+  .refine((v) => JSON.stringify(v).length <= 32_000, '绘图规格过大')
+  .nullable();
+export const diagramSpec = diagramSpecNullable.default(null);
+export const answerRegion = z.strictObject({
+  page,
+  bbox: figureBbox,
+  kind: z.enum(['work', 'annotated_figure']).default('work'),
+});
+export const partResult = z.strictObject({
+  partId: id.optional(),
+  partNo: questionNo,
+  verdict,
+  score: score.nullable(),
+  maxScore: score,
+  studentAnswerLatex: empty,
+  studentSteps: studentStepsList.default([]),
+  stepScores: stepScoresList.default([]),
+  errorTag: errorTag.nullable().default(null),
+  comment: empty,
 });
 export const embedding = z
   .array(z.number().refine((n) => Number.isFinite(Math.fround(n))))
@@ -485,8 +579,14 @@ export const questionFields = z.object({
   maxScore: score,
   stemLatex: latex.min(1),
   optionsJson: z.array(latex).max(40),
+  structuredOptions: z.array(structuredOption).max(20),
+  optionLayout,
+  parts: questionPartsList,
   answerLatex: latex,
   analysisLatex: latex,
+  answerSource,
+  figureKind,
+  diagramSpec: diagramSpecNullable,
   figureSvg: latex.nullable(),
   figureTikz: latex.nullable(),
   figureCaption: latex.nullable(),
@@ -494,12 +594,24 @@ export const questionFields = z.object({
   knowledgePoints: z.array(title).max(100),
   rubric: rubricList,
 });
+function compatDefault<T extends z.ZodType>(
+  schema: T,
+  fallback: z.output<T> | (() => z.output<T>),
+): z.ZodOptional<T> {
+  return schema.default(fallback as never) as unknown as z.ZodOptional<T>;
+}
 export const questionInput = questionFields.extend({
   kind: questionFields.shape.kind.default('written'),
   maxScore: score.default(5),
   optionsJson: questionFields.shape.optionsJson.default([]),
+  structuredOptions: compatDefault(z.array(structuredOption).max(20), () => []),
+  optionLayout: compatDefault(optionLayout, 'auto'),
+  parts: compatDefault(questionPartsList, () => []),
   answerLatex: empty,
   analysisLatex: empty,
+  answerSource: compatDefault(answerSource, 'none'),
+  figureKind: compatDefault(figureKind, 'none'),
+  diagramSpec: compatDefault(diagramSpecNullable, null),
   figureSvg: latex.nullable().default(null),
   figureTikz: latex.nullable().default(null),
   figureCaption: latex.nullable().default(null),
@@ -507,9 +619,121 @@ export const questionInput = questionFields.extend({
   knowledgePoints: questionFields.shape.knowledgePoints.default([]),
   rubric: rubricList.default([]),
 });
+export const poolQuestion = z.object({
+  id,
+  ownerId: id,
+  poolStatus: poolStatus.default('verified'),
+  subject: safeText(200).default(''),
+  kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
+  defaultMaxScore: score.default(5),
+  stemLatex: latex.min(1),
+  optionsJson: z.array(latex).max(40).default([]),
+  structuredOptions: z.array(structuredOption).max(20).default([]),
+  optionLayout: optionLayout.default('auto'),
+  parts: questionPartsList.default([]),
+  answerLatex: empty,
+  analysisLatex: empty,
+  answerSource: answerSource.default('none'),
+  figureKind: figureKind.default('none'),
+  diagramSpec,
+  figureSvg: latex.nullable().default(null),
+  figureTikz: latex.nullable().default(null),
+  figureCaption: latex.nullable().default(null),
+  figureImageKey: z.string().nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
+  knowledgePoints: z.array(title).max(100).default([]),
+  rubric: rubricList.default([]),
+  contentFingerprint: z.string().max(128).default(''),
+  variantOfId: optionalId,
+  usageCount: count.default(0),
+  ...searchable,
+  createdAt: date,
+  updatedAt: date,
+});
+export const paperItem = z.object({
+  id,
+  paperId: id,
+  questionId: id,
+  ownerId: id,
+  orderIndex: count,
+  no: questionNo,
+  maxScore: score,
+  partScoresOverride: z.record(z.string(), score).nullable().default(null),
+  rubricOverride: rubricList.nullable().default(null),
+  createdAt: date,
+  updatedAt: date,
+});
+export const poolQuestionEditMode = z.enum(['errata', 'fork_variant']);
+export const createPoolQuestionInput = z.strictObject({
+  poolStatus: poolStatus.default('verified'),
+  subject: safeText(200).default(''),
+  kind: questionFields.shape.kind.default('written'),
+  defaultMaxScore: score.optional(),
+  stemLatex: latex.min(1),
+  optionsJson: z.array(latex).max(40).default([]),
+  structuredOptions: z.array(structuredOption).max(20).default([]),
+  optionLayout: optionLayout.default('auto'),
+  parts: questionPartsList.default([]),
+  answerLatex: empty,
+  analysisLatex: empty,
+  answerSource: answerSource.default('none'),
+  figureKind: figureKind.default('none'),
+  diagramSpec,
+  figureSvg: latex.nullable().default(null),
+  figureTikz: latex.nullable().default(null),
+  figureCaption: latex.nullable().default(null),
+  figureMode: mistakeFigureMode.default('auto'),
+  knowledgePoints: z.array(title).max(100).default([]),
+  rubric: rubricList.default([]),
+  variantOfId: id.nullable().optional(),
+  inlineFigure: inlineFigureImageInput.nullable().optional(),
+  deduplicate: z.boolean().default(false),
+});
+export const updatePoolQuestionInput = z
+  .strictObject({
+    editMode: poolQuestionEditMode.default('errata'),
+    rebindPaperItemId: id.optional(),
+    poolStatus: poolStatus.optional(),
+    subject: safeText(200).optional(),
+    kind: questionFields.shape.kind.optional(),
+    defaultMaxScore: score.optional(),
+    stemLatex: latex.min(1).optional(),
+    optionsJson: z.array(latex).max(40).optional(),
+    structuredOptions: z.array(structuredOption).max(20).optional(),
+    optionLayout: optionLayout.optional(),
+    parts: questionPartsList.optional(),
+    answerLatex: latex.optional(),
+    analysisLatex: latex.optional(),
+    answerSource: answerSource.optional(),
+    figureKind: figureKind.optional(),
+    diagramSpec: diagramSpecNullable.optional(),
+    figureSvg: latex.nullable().optional(),
+    figureTikz: latex.nullable().optional(),
+    figureCaption: latex.nullable().optional(),
+    figureMode: mistakeFigureMode.optional(),
+    knowledgePoints: z.array(title).max(100).optional(),
+    rubric: rubricList.optional(),
+    inlineFigure: inlineFigureImageInput.nullable().optional(),
+  })
+  .refine(
+    (v) => Object.keys(v).some((k) => k !== 'editMode' && k !== 'rebindPaperItemId'),
+    '请提供至少一项需要修改的字段',
+  );
+export const assemblePaperItemInput = z.strictObject({
+  questionId: id,
+  no: questionNo.optional(),
+  maxScore: score.optional(),
+  partScoresOverride: z.record(z.string(), score).nullable().optional(),
+});
+export const assemblePaperInput = z.strictObject({
+  title,
+  subject: safeText(200).default(''),
+  items: z.array(assemblePaperItemInput).min(1).max(200),
+});
 export const paperQuestion = questionInput.extend({
   id,
   paperId: id,
+  questionId: compatDefault(id.nullable(), null),
   ownerId: id,
   orderIndex: count,
   figureImageKey: z.string().nullable().default(null),
@@ -779,11 +1003,17 @@ export const questionResult = z.object({
   id,
   submissionId: id,
   paperQuestionId: optionalId,
+  questionId: compatDefault(id.nullable(), null),
+  paperItemId: compatDefault(id.nullable(), null),
   orderIndex: count,
   questionNo,
   page: page.default(1),
   pages: z.array(page).max(40).default([]),
   anchorY: coord.nullable().default(null),
+  selectedOption: compatDefault(safeText(64).nullable(), null),
+  answerRegions: compatDefault(z.array(answerRegion).max(20), () => []),
+  answerSliceKey: compatDefault(z.string().nullable(), null),
+  partResults: compatDefault(z.array(partResult).max(20), () => []),
   verdict,
   score: score.nullable(),
   maxScore: score,
@@ -973,6 +1203,9 @@ export const mistake = mistakeFields.extend({
   ownerId: id,
   questionResultId: optionalId,
   paperQuestionId: optionalId,
+  questionId: compatDefault(id.nullable(), null),
+  attemptCount: compatDefault(count.positive(), 1),
+  historyResultIds: compatDefault(z.array(id).max(100), () => []),
   studentWrongLatex: empty,
   analysisLatex: empty,
   figureSvg: latex.nullable().default(null),
@@ -1008,6 +1241,11 @@ export const mistakeMatchMeta = z.object({
   reason: z.string().max(300).optional(),
 });
 export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
+export const poolQuestionView = poolQuestion.extend({
+  hasEmbedding: z.boolean().optional(),
+  matchMeta: mistakeMatchMeta.nullable().optional(),
+});
+export type PoolQuestionView = z.output<typeof poolQuestionView>;
 export const paperQuestionView = paperQuestion.extend({
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
@@ -1511,7 +1749,9 @@ export const entities = {
   promptTemplates: promptTemplate,
   classes: classRoom,
   memberships: membership,
+  questions: poolQuestion,
   papers: paper,
+  paperItems: paperItem,
   paperQuestions: paperQuestion,
   batches: batch,
   submissions: submission,
@@ -1527,6 +1767,22 @@ export type Box = z.infer<typeof bbox>;
 export type ErrorTag = z.output<typeof errorTag>;
 export type RubricItem = z.output<typeof rubricItem>;
 export type StepScoreItem = z.output<typeof stepScoreItem>;
+export type PoolStatus = z.output<typeof poolStatus>;
+export type OptionLayout = z.output<typeof optionLayout>;
+export type AnswerSource = z.output<typeof answerSource>;
+export type FigureKind = z.output<typeof figureKind>;
+export type StructuredOption = z.output<typeof structuredOption>;
+export type QuestionPart = z.output<typeof questionPart>;
+export type DiagramSpec = z.output<typeof diagramSpec>;
+export type AnswerRegion = z.output<typeof answerRegion>;
+export type PartResult = z.output<typeof partResult>;
+export type PoolQuestion = Entities['questions'];
+export type PaperItem = Entities['paperItems'];
+export type PoolQuestionEditMode = z.output<typeof poolQuestionEditMode>;
+export type CreatePoolQuestionInput = z.input<typeof createPoolQuestionInput>;
+export type UpdatePoolQuestionInput = z.input<typeof updatePoolQuestionInput>;
+export type AssemblePaperItemInput = z.input<typeof assemblePaperItemInput>;
+export type AssemblePaperInput = z.input<typeof assemblePaperInput>;
 export type PromptScope = z.output<typeof promptScope>;
 export type PromptTemplate = Entities['promptTemplates'];
 export type PromptTemplateView = z.output<typeof promptTemplateView>;
@@ -1663,3 +1919,4 @@ export const toolInputs = {
   run_python_math: z.strictObject({ script: z.string().min(1).max(8000) }),
 };
 export * from './diagnostics.js';
+export * from './fingerprint.js';

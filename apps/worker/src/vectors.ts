@@ -40,7 +40,7 @@ export async function indexEmbeddings(
   all = false,
   resolveExpectedSpace?: (ownerId: string) => Promise<string | undefined>,
 ) {
-  const counts = { paperQuestions: 0, mistakes: 0 };
+  const counts = { questions: 0, paperQuestions: 0, mistakes: 0 };
   const spaceCache = new Map<string, string | undefined>();
   const getSpace = async (ownerId: string): Promise<string | undefined> => {
     if (!resolveExpectedSpace) return undefined;
@@ -49,7 +49,7 @@ export async function indexEmbeddings(
     spaceCache.set(ownerId, space);
     return space;
   };
-  for (const table of ['paperQuestions', 'mistakes'] as const) {
+  for (const table of ['questions', 'paperQuestions', 'mistakes'] as const) {
     const rows = all || resolveExpectedSpace ? await db.list(table) : await db.list(table, { embedding: null });
     for (const row of rows) {
       const expectedSpace = await getSpace(row.ownerId);

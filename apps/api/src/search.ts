@@ -317,9 +317,18 @@ export async function searchScored<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
-        (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
-      );
+      if (k === 'questions') {
+        if (f.poolStatus) listFilter.poolStatus = f.poolStatus;
+        if (f.subject) listFilter.subject = f.subject;
+        if (f.kind) listFilter.kind = f.kind;
+      }
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter((r) => {
+        if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
+        if (k === 'questions' && !f.poolStatus && 'poolStatus' in r && r.poolStatus === 'incomplete') {
+          return false;
+        }
+        return true;
+      });
       if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
         const resultIds = extra
           .map((r) => ('questionResultId' in r ? r.questionResultId : null))
@@ -356,7 +365,14 @@ export async function searchScored<K extends SearchTable>(
         body.q,
         pool.map((r) => ({
           id: r.id,
-          title: 'title' in r ? r.title : `第 ${r.no} 题`,
+          title:
+            'title' in r
+              ? r.title
+              : 'no' in r
+                ? `第 ${r.no} 题`
+                : r.subject
+                  ? `[${r.subject}] 题池题`
+                  : '题池题',
           text: r.normalizedText || r.stemLatex,
         })),
         body.limit,
@@ -440,9 +456,18 @@ export async function search<K extends SearchTable>(
       if (f.paperId) listFilter.paperId = f.paperId;
       if (f.favorite !== undefined) listFilter.favorite = f.favorite;
       if (f.mastered !== undefined) listFilter.mastered = f.mastered;
-      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter(
-        (r) => !f.topicId || ('topicIds' in r && r.topicIds.includes(f.topicId)),
-      );
+      if (k === 'questions') {
+        if (f.poolStatus) listFilter.poolStatus = f.poolStatus;
+        if (f.subject) listFilter.subject = f.subject;
+        if (f.kind) listFilter.kind = f.kind;
+      }
+      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter((r) => {
+        if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
+        if (k === 'questions' && !f.poolStatus && 'poolStatus' in r && r.poolStatus === 'incomplete') {
+          return false;
+        }
+        return true;
+      });
       if (k === 'mistakes' && (f.classId || f.studentId) && extra.length > 0) {
         const resultIds = extra
           .map((r) => ('questionResultId' in r ? r.questionResultId : null))
@@ -474,7 +499,14 @@ export async function search<K extends SearchTable>(
         body.q,
         pool.map((r) => ({
           id: r.id,
-          title: 'title' in r ? r.title : `第 ${r.no} 题`,
+          title:
+            'title' in r
+              ? r.title
+              : 'no' in r
+                ? `第 ${r.no} 题`
+                : r.subject
+                  ? `[${r.subject}] 题池题`
+                  : '题池题',
           text: r.normalizedText || r.stemLatex,
         })),
         body.limit,

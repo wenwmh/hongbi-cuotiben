@@ -17,7 +17,6 @@ import {
   mergeSubquestionBlocksSmart,
   normalizeVisionImage,
   paperMarkdown,
-  paperTex,
   parseDocxQuestionsLocally,
   prepareQuestion,
   sortQuestionsNaturally,
@@ -25,6 +24,7 @@ import {
 import type { PreparedDocxQuestion } from '@hongbi/pi-grader';
 import {
   allocateUniqueIds,
+  assemblePaperInput,
   createPaper,
   DOCX_MIME,
   id,
@@ -37,17 +37,18 @@ import {
   questionInput,
   recognizeQuestionInput,
   recropPaperQuestionFigureInput,
+  scalePartScores,
   splitPaperQuestionInput,
   z,
 } from '@hongbi/schema';
-import type { PaperSourceAsset } from '@hongbi/schema';
+import type { Entities, PaperQuestion, PaperSourceAsset, PoolQuestion } from '@hongbi/schema';
 import {
   byOrder,
-  cleanupRetiredMistakeFigureKeys,
   cropPageFigure,
   ModelConfigurationError,
   now,
 } from '@hongbi/worker';
+import type { Repositories } from '@hongbi/db';
 import type { Actor, Context } from './context.js';
 import {
   bad,
@@ -66,6 +67,12 @@ import {
   validatePromptTemplateId,
   withLockedDefaultPrompt,
 } from './prompts.js';
+import {
+  applyPartScoresOverride,
+  cleanupRetiredQuestionFigureKeys,
+  normalizeQuestionContent,
+  renderPaperFullLatex,
+} from './questions.js';
 import { buildHybridScored, searchBody, searchScored } from './search.js';
 
 const RECOGNIZE_QUESTION_TIMEOUT_MS = 60_000;
@@ -87,6 +94,135 @@ export function paperRoutes(ctx: Context) {
   }
   const questions = async (paperId: string) =>
     (await listLite(db, 'paperQuestions', { paperId })).sort(byOrder).map(stripEmbedding);
+
+  async function decrementQuestionUsage(
+    tx: Repositories,
+    questionIds: Iterable<string | null | undefined>,
+    stamp: string,
+  ) {
+    const counts = new Map<string, number>();
+    for (const qid of questionIds) {
+      if (!qid) continue;
+      counts.set(qid, (counts.get(qid) ?? 0) + 1);
+    }
+    for (const qid of [...counts.keys()].sort()) {
+      const q = await tx.lock('questions', qid);
+      if (!q) continue;
+      const dec = counts.get(qid) ?? 0;
+      const nextCount = Math.max(0, q.usageCount - dec);
+      if (nextCount !== q.usageCount) {
+        await tx.put('questions', { ...q, usageCount: nextCount, updatedAt: stamp });
+      }
+    }
+  }
+
+  async function syncPaperItemOrder(
+    tx: Repositories,
+    paperId: string,
+    orderedPqs: readonly PaperQuestion[],
+    stamp: string,
+  ) {
+    const items = await tx.list('paperItems', { paperId });
+    if (items.length === 0) return;
+    const itemById = new Map(items.map((pi) => [pi.id, pi]));
+    for (const pq of orderedPqs) {
+      const pi = itemById.get(pq.id);
+      if (pi && pi.orderIndex !== pq.orderIndex) {
+        await tx.put('paperItems', { ...pi, orderIndex: pq.orderIndex, updatedAt: stamp });
+      }
+    }
+  }
+
+  async function findOrCreatePoolQuestion(
+    tx: Repositories,
+    args: {
+      ownerId: string;
+      subject: string;
+      sourceKind: 'library' | 'draft';
+      kind: PoolQuestion['kind'];
+      maxScore: number;
+      stemLatex: string;
+      optionsJson: string[];
+      structuredOptions: PoolQuestion['structuredOptions'];
+      optionLayout: PoolQuestion['optionLayout'];
+      parts: PoolQuestion['parts'];
+      answerLatex: string;
+      analysisLatex: string;
+      answerSource: PoolQuestion['answerSource'];
+      figureKind: PoolQuestion['figureKind'];
+      diagramSpec: PoolQuestion['diagramSpec'];
+      figureSvg: string | null;
+      figureTikz: string | null;
+      figureCaption: string | null;
+      figureImageKey: string | null;
+      figureMode: PoolQuestion['figureMode'];
+      knowledgePoints: string[];
+      rubric: PoolQuestion['rubric'];
+      contentFingerprint: string;
+      normalizedText: string;
+      embedding: number[] | null;
+      embeddingSpace: string;
+      at: string;
+    },
+  ): Promise<{ question: PoolQuestion; reused: boolean }> {
+    if (args.contentFingerprint) {
+      const candidates = await listLite(tx, 'questions', {
+        ownerId: args.ownerId,
+        contentFingerprint: args.contentFingerprint,
+      });
+      const incomingHasFigure = Boolean(args.figureImageKey || args.figureSvg);
+      const match = candidates.find((c) => {
+        if (c.poolStatus !== 'verified') return false;
+        if (!incomingHasFigure) return true;
+        return c.figureImageKey === args.figureImageKey && c.figureSvg === args.figureSvg;
+      });
+      if (match) {
+        const locked = await tx.lock('questions', match.id);
+        if (locked) {
+          const bumped = await tx.put('questions', {
+            ...locked,
+            usageCount: locked.usageCount + 1,
+            updatedAt: args.at,
+          });
+          return { question: bumped, reused: true };
+        }
+      }
+    }
+    const created = await tx.put('questions', {
+      id: randomUUID(),
+      ownerId: args.ownerId,
+      poolStatus: args.sourceKind === 'draft' ? 'candidate' : 'verified',
+      subject: args.subject,
+      kind: args.kind,
+      defaultMaxScore: args.maxScore,
+      stemLatex: args.stemLatex,
+      optionsJson: args.optionsJson,
+      structuredOptions: args.structuredOptions,
+      optionLayout: args.optionLayout,
+      parts: args.parts,
+      answerLatex: args.answerLatex,
+      analysisLatex: args.analysisLatex,
+      answerSource: args.answerSource,
+      figureKind: args.figureKind,
+      diagramSpec: args.diagramSpec,
+      figureSvg: args.figureSvg,
+      figureTikz: args.figureTikz,
+      figureCaption: args.figureCaption,
+      figureImageKey: args.figureImageKey,
+      figureMode: args.figureMode,
+      knowledgePoints: args.knowledgePoints,
+      rubric: args.rubric,
+      contentFingerprint: args.contentFingerprint,
+      variantOfId: null,
+      usageCount: 1,
+      normalizedText: args.normalizedText,
+      embedding: args.embedding,
+      embeddingSpace: args.embeddingSpace,
+      createdAt: args.at,
+      updatedAt: args.at,
+    });
+    return { question: created, reused: false };
+  }
   app.get(
     prefix + '/papers',
     {
@@ -165,6 +301,166 @@ export function paperRoutes(ctx: Context) {
     await enqueue({ type: 'extract_paper', id: pid });
     return reply.code(201).send(p);
   });
+  app.post(
+    prefix + '/papers/assemble',
+    { schema: { body: assemblePaperInput } },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const { title, subject, items } = req.body;
+      const pid = randomUUID();
+      const at = now();
+
+      const assembled = await db.transaction(async (tx) => {
+        const uniqueQids = [...new Set(items.map((item) => item.questionId))].sort();
+        const questionById = new Map<string, PoolQuestion>();
+        for (const qid of uniqueQids) {
+          const q = exists(await tx.lock('questions', qid));
+          own(a, q.ownerId);
+          questionById.set(qid, q);
+        }
+
+        const seenNos = new Set<string>();
+        const resolvedSlots = items.map((item, idx) => {
+          const q = questionById.get(item.questionId)!;
+          const no = item.no?.trim() || String(idx + 1);
+          const normNo = normalizeQuestionNo(no);
+          if (seenNos.has(normNo)) {
+            bad(`题号「${no}」重复`);
+          }
+          seenNos.add(normNo);
+
+          let partScoresOverride: Record<string, number> | null = null;
+          let maxScore: number;
+          if (item.partScoresOverride !== undefined) {
+            partScoresOverride = item.partScoresOverride;
+            if (item.maxScore !== undefined) {
+              maxScore = item.maxScore;
+            } else if (partScoresOverride && q.parts.length > 0) {
+              const adjustedParts = applyPartScoresOverride(q.parts, partScoresOverride);
+              maxScore = Math.round(adjustedParts.reduce((s, p) => s + p.maxScore, 0) * 100) / 100;
+            } else {
+              maxScore = q.defaultMaxScore;
+            }
+          } else if (
+            q.parts.length > 0 &&
+            item.maxScore !== undefined &&
+            Math.round(item.maxScore * 100) !== Math.round(q.defaultMaxScore * 100)
+          ) {
+            maxScore = item.maxScore;
+            partScoresOverride = scalePartScores(q.parts, item.maxScore);
+          } else {
+            maxScore = item.maxScore ?? q.defaultMaxScore;
+          }
+
+          return { q, no, maxScore, partScoresOverride, orderIndex: idx };
+        });
+
+        await tx.put('papers', {
+          id: pid,
+          ownerId: a.id,
+          title,
+          subject: subject.trim(),
+          sourceKind: 'library',
+          promptTemplateId: null,
+          sourceFiles: [],
+          answerFiles: [],
+          status: 'done',
+          pageCount: 0,
+          progressText: '已从题池组卷',
+          fullLatex: '',
+          createdAt: at,
+          updatedAt: at,
+        });
+
+        const usageIncrements = new Map<string, number>();
+        const savedQuestions: PaperQuestion[] = [];
+        for (const slot of resolvedSlots) {
+          const slotId = randomUUID();
+          const { q } = slot;
+          usageIncrements.set(q.id, (usageIncrements.get(q.id) ?? 0) + 1);
+          await tx.put('paperItems', {
+            id: slotId,
+            paperId: pid,
+            questionId: q.id,
+            ownerId: a.id,
+            orderIndex: slot.orderIndex,
+            no: slot.no,
+            maxScore: slot.maxScore,
+            partScoresOverride: slot.partScoresOverride,
+            rubricOverride: null,
+            createdAt: at,
+            updatedAt: at,
+          });
+          const pq = await tx.put('paperQuestions', {
+            id: slotId,
+            paperId: pid,
+            questionId: q.id,
+            ownerId: a.id,
+            orderIndex: slot.orderIndex,
+            no: slot.no,
+            kind: q.kind,
+            maxScore: slot.maxScore,
+            stemLatex: q.stemLatex,
+            optionsJson: q.optionsJson,
+            structuredOptions: q.structuredOptions,
+            optionLayout: q.optionLayout,
+            parts: applyPartScoresOverride(q.parts, slot.partScoresOverride),
+            answerLatex: q.answerLatex,
+            analysisLatex: q.analysisLatex,
+            answerSource: q.answerSource,
+            figureKind: q.figureKind,
+            diagramSpec: q.diagramSpec,
+            figureSvg: q.figureSvg,
+            figureTikz: q.figureTikz,
+            figureCaption: q.figureCaption,
+            figureImageKey: q.figureImageKey,
+            figureMode: q.figureMode,
+            knowledgePoints: q.knowledgePoints,
+            rubric: q.rubric,
+            normalizedText: q.normalizedText,
+            embedding: q.embedding,
+            embeddingSpace: q.embeddingSpace,
+            createdAt: at,
+            updatedAt: at,
+          });
+          savedQuestions.push(pq);
+        }
+
+        for (const [qid, inc] of usageIncrements.entries()) {
+          const q = questionById.get(qid)!;
+          await tx.put('questions', {
+            ...q,
+            usageCount: q.usageCount + inc,
+            updatedAt: at,
+          });
+        }
+
+        const finalPaper = await tx.put('papers', {
+          id: pid,
+          ownerId: a.id,
+          title,
+          subject: subject.trim(),
+          sourceKind: 'library',
+          promptTemplateId: null,
+          sourceFiles: [],
+          answerFiles: [],
+          status: 'done',
+          pageCount: 0,
+          progressText: '已从题池组卷',
+          fullLatex: renderPaperFullLatex(title, savedQuestions),
+          createdAt: at,
+          updatedAt: at,
+        });
+
+        return { paper: finalPaper, questions: savedQuestions };
+      });
+
+      return reply.code(201).send({
+        paper: assembled.paper,
+        questions: assembled.questions.map(stripEmbedding),
+      });
+    },
+  );
   app.post(
     prefix + '/papers/import-docx',
     { schema: { body: importDocxPaperInput } },
@@ -320,7 +616,7 @@ export function paperRoutes(ctx: Context) {
           tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
           resolvedPromptTemplateId: string | null,
         ) => {
-          const savedPaper = await tx.put('papers', {
+          const savedPaperInitial = await tx.put('papers', {
             id: pid,
             ownerId: a.id,
             title: resolvedTitle,
@@ -332,32 +628,102 @@ export function paperRoutes(ctx: Context) {
             status: 'done',
             pageCount: 0,
             progressText: 'Word 导入完成',
-            fullLatex: paperTex(resolvedTitle, parsedQuestions),
+            fullLatex: '',
             createdAt: at,
             updatedAt: at,
           });
-          const savedQuestions = [];
+          const savedQuestions: PaperQuestion[] = [];
           for (let idx = 0; idx < parsedQuestions.length; idx++) {
             const { figureImageId, ...rest } = parsedQuestions[idx];
             const boundKey = figureImageId ? (figureKeyByImgId.get(figureImageId) ?? null) : null;
+            const norm = normalizeQuestionContent({
+              kind: rest.kind,
+              stemLatex: rest.stemLatex,
+              optionsJson: rest.optionsJson,
+              structuredOptions: rest.structuredOptions,
+              optionLayout: rest.optionLayout,
+              parts: rest.parts,
+              figureKind: rest.figureKind,
+              figureSvg: rest.figureSvg,
+              figureTikz: rest.figureTikz,
+              figureImageKey: boundKey,
+              knowledgePoints: rest.knowledgePoints,
+            });
+            const emb = autoLocalEmbed
+              ? localTextEmbedding1536(norm.normalizedText || norm.stemLatex)
+              : null;
+            const embSpace = autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '';
+            const { question: poolQ } = await findOrCreatePoolQuestion(tx, {
+              ownerId: a.id,
+              subject: req.body.subject.trim(),
+              sourceKind: 'library',
+              kind: rest.kind,
+              maxScore: rest.maxScore,
+              stemLatex: norm.stemLatex,
+              optionsJson: norm.optionsJson,
+              structuredOptions: norm.structuredOptions,
+              optionLayout: norm.optionLayout,
+              parts: norm.parts,
+              answerLatex: rest.answerLatex,
+              analysisLatex: rest.analysisLatex,
+              answerSource: rest.answerSource ?? 'none',
+              figureKind: rest.figureKind ?? 'none',
+              diagramSpec: rest.diagramSpec ?? null,
+              figureSvg: norm.figureSvg,
+              figureTikz: rest.figureTikz,
+              figureCaption: rest.figureCaption,
+              figureImageKey: boundKey,
+              figureMode: 'auto',
+              knowledgePoints: rest.knowledgePoints,
+              rubric: rest.rubric,
+              contentFingerprint: norm.contentFingerprint,
+              normalizedText: norm.normalizedText,
+              embedding: emb,
+              embeddingSpace: embSpace,
+              at,
+            });
+            const slotId = randomUUID();
+            await tx.put('paperItems', {
+              id: slotId,
+              paperId: pid,
+              questionId: poolQ.id,
+              ownerId: a.id,
+              orderIndex: idx,
+              no: rest.no,
+              maxScore: rest.maxScore,
+              partScoresOverride: null,
+              rubricOverride: null,
+              createdAt: at,
+              updatedAt: at,
+            });
             savedQuestions.push(
               await tx.put('paperQuestions', {
                 ...rest,
-                id: randomUUID(),
+                id: slotId,
                 paperId: pid,
+                questionId: poolQ.id,
                 ownerId: a.id,
                 orderIndex: idx,
-                figureImageKey: boundKey,
+                stemLatex: norm.stemLatex,
+                optionsJson: norm.optionsJson,
+                structuredOptions: norm.structuredOptions,
+                optionLayout: norm.optionLayout,
+                parts: norm.parts,
+                figureSvg: norm.figureSvg,
+                figureImageKey: boundKey ?? poolQ.figureImageKey,
                 figureMode: 'auto',
-                embedding: autoLocalEmbed
-                  ? localTextEmbedding1536(rest.normalizedText || rest.stemLatex)
-                  : null,
-                embeddingSpace: autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '',
+                normalizedText: norm.normalizedText,
+                embedding: emb,
+                embeddingSpace: embSpace,
                 createdAt: at,
                 updatedAt: at,
               }),
             );
           }
+          const savedPaper = await tx.put('papers', {
+            ...savedPaperInitial,
+            fullLatex: renderPaperFullLatex(resolvedTitle, savedQuestions),
+          });
           return { savedPaper, savedQuestions };
         };
 
@@ -619,7 +985,7 @@ export function paperRoutes(ctx: Context) {
         return tx.put('papers', {
           ...live,
           ...req.body,
-          fullLatex: paperTex(req.body.title ?? live.title, qs),
+          fullLatex: renderPaperFullLatex(req.body.title ?? live.title, qs),
           updatedAt: now(),
         });
       });
@@ -632,9 +998,16 @@ export function paperRoutes(ctx: Context) {
       const live = exists(await tx.lock('papers', pre.id));
       own(a, live.ownerId);
       requireState(!['extracting', 'queued'].includes(live.status), '请等待提取完成');
-      const qs = await listLite(tx, 'paperQuestions', { paperId: live.id });
+      const [pis, qs] = await Promise.all([
+        tx.list('paperItems', { paperId: live.id }),
+        listLite(tx, 'paperQuestions', { paperId: live.id }),
+      ]);
       const retiredFigureKeys = qs.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
+      const referencedQuestionIds =
+        pis.length > 0 ? pis.map((pi) => pi.questionId) : qs.map((q) => q.questionId);
+      const stamp = now();
       await tx.remove('papers', live.id);
+      await decrementQuestionUsage(tx, referencedQuestionIds, stamp);
       return { paper: live, retiredFigureKeys };
     });
     await removeFiles(storage, [...deleted.paper.sourceFiles, ...deleted.paper.answerFiles]).catch(() => {});
@@ -644,7 +1017,7 @@ export function paperRoutes(ctx: Context) {
       }
     }
     if (deleted.retiredFigureKeys.length) {
-      await cleanupRetiredMistakeFigureKeys(db, storage, deleted.retiredFigureKeys).catch(() => {});
+      await cleanupRetiredQuestionFigureKeys(db, storage, deleted.retiredFigureKeys).catch(() => {});
     }
     return reply.code(204).send();
   });
@@ -672,35 +1045,165 @@ export function paperRoutes(ctx: Context) {
       requireState(p.status === 'done', '试卷尚未完成');
       const old = qid ? exists(await tx.get('paperQuestions', qid)) : null;
       const qs = await tx.list('paperQuestions', { paperId: pid });
+      const stamp = now();
       let saved;
       if (fields) {
-        const next = prepareQuestion(questionInput.parse({ ...old, ...fields }));
+        const mergedInput = questionInput.parse({ ...old, ...fields });
+        const prepared = prepareQuestion(mergedInput);
+        const nextFigureImageKey = uploadedFigureImageKey ?? old?.figureImageKey ?? null;
+        const optsInput =
+          fields.structuredOptions !== undefined
+            ? { structuredOptions: mergedInput.structuredOptions, optionsJson: fields.optionsJson }
+            : fields.optionsJson !== undefined
+              ? { structuredOptions: undefined, optionsJson: mergedInput.optionsJson }
+              : {
+                  structuredOptions: mergedInput.structuredOptions,
+                  optionsJson: mergedInput.optionsJson,
+                };
+        const norm = normalizeQuestionContent({
+          kind: prepared.kind,
+          stemLatex: prepared.stemLatex,
+          optionsJson: optsInput.optionsJson,
+          structuredOptions: optsInput.structuredOptions,
+          optionLayout: mergedInput.optionLayout,
+          parts: mergedInput.parts,
+          figureKind: mergedInput.figureKind,
+          figureSvg: prepared.figureSvg,
+          figureTikz: prepared.figureTikz,
+          figureImageKey: nextFigureImageKey,
+          knowledgePoints: prepared.knowledgePoints,
+        });
         requireState(
-          !qs.some((q) => q.id !== qid && normalizeQuestionNo(q.no) === normalizeQuestionNo(next.no)),
+          !qs.some((q) => q.id !== qid && normalizeQuestionNo(q.no) === normalizeQuestionNo(prepared.no)),
           '题号重复',
         );
-        const textUnchanged = old?.normalizedText === next.normalizedText;
+        const textUnchanged = old?.normalizedText === norm.normalizedText;
+        const nextEmbedding = textUnchanged
+          ? old.embedding
+          : autoLocalEmbed
+            ? localTextEmbedding1536(norm.normalizedText || norm.stemLatex)
+            : null;
+        const nextEmbeddingSpace = textUnchanged
+          ? old.embeddingSpace
+          : autoLocalEmbed
+            ? LOCAL_EMBEDDING_SPACE
+            : '';
+        const slotId = qid ?? randomUUID();
+        const orderIndex = old?.orderIndex ?? Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1;
+
+        let resolvedQuestionId = old?.questionId ?? null;
+        let finalFigureImageKey = nextFigureImageKey;
+        if (!old) {
+          const { question: poolQ } = await findOrCreatePoolQuestion(tx, {
+            ownerId: p.ownerId,
+            subject: p.subject,
+            sourceKind: p.sourceKind,
+            kind: prepared.kind,
+            maxScore: prepared.maxScore,
+            stemLatex: norm.stemLatex,
+            optionsJson: norm.optionsJson,
+            structuredOptions: norm.structuredOptions,
+            optionLayout: norm.optionLayout,
+            parts: norm.parts,
+            answerLatex: prepared.answerLatex,
+            analysisLatex: prepared.analysisLatex,
+            answerSource: mergedInput.answerSource ?? 'none',
+            figureKind: mergedInput.figureKind ?? 'none',
+            diagramSpec: mergedInput.diagramSpec ?? null,
+            figureSvg: norm.figureSvg,
+            figureTikz: prepared.figureTikz,
+            figureCaption: prepared.figureCaption,
+            figureImageKey: nextFigureImageKey,
+            figureMode: prepared.figureMode,
+            knowledgePoints: prepared.knowledgePoints,
+            rubric: prepared.rubric,
+            contentFingerprint: norm.contentFingerprint,
+            normalizedText: norm.normalizedText,
+            embedding: nextEmbedding,
+            embeddingSpace: nextEmbeddingSpace,
+            at: stamp,
+          });
+          resolvedQuestionId = poolQ.id;
+          finalFigureImageKey = nextFigureImageKey ?? poolQ.figureImageKey;
+          await tx.put('paperItems', {
+            id: slotId,
+            paperId: pid,
+            questionId: poolQ.id,
+            ownerId: p.ownerId,
+            orderIndex,
+            no: prepared.no,
+            maxScore: prepared.maxScore,
+            partScoresOverride: null,
+            rubricOverride: null,
+            createdAt: stamp,
+            updatedAt: stamp,
+          });
+        } else {
+          if (resolvedQuestionId) {
+            const livePoolQ = await tx.lock('questions', resolvedQuestionId);
+            if (livePoolQ) {
+              await tx.put('questions', {
+                ...livePoolQ,
+                kind: prepared.kind,
+                defaultMaxScore: livePoolQ.usageCount <= 1 ? prepared.maxScore : livePoolQ.defaultMaxScore,
+                stemLatex: norm.stemLatex,
+                optionsJson: norm.optionsJson,
+                structuredOptions: norm.structuredOptions,
+                optionLayout: norm.optionLayout,
+                parts: norm.parts,
+                answerLatex: prepared.answerLatex,
+                analysisLatex: prepared.analysisLatex,
+                answerSource: mergedInput.answerSource ?? 'none',
+                figureKind: mergedInput.figureKind ?? 'none',
+                diagramSpec: mergedInput.diagramSpec ?? null,
+                figureSvg: norm.figureSvg,
+                figureTikz: prepared.figureTikz,
+                figureCaption: prepared.figureCaption,
+                figureImageKey: finalFigureImageKey,
+                figureMode: prepared.figureMode,
+                knowledgePoints: prepared.knowledgePoints,
+                rubric: prepared.rubric,
+                contentFingerprint: norm.contentFingerprint,
+                normalizedText: norm.normalizedText,
+                embedding: nextEmbedding,
+                embeddingSpace: nextEmbeddingSpace,
+                updatedAt: stamp,
+              });
+            }
+          }
+          const existingItem = await tx.get('paperItems', old.id);
+          if (existingItem) {
+            await tx.put('paperItems', {
+              ...existingItem,
+              no: prepared.no,
+              maxScore: prepared.maxScore,
+              orderIndex,
+              updatedAt: stamp,
+            });
+          }
+        }
+
         saved = await tx.put('paperQuestions', {
-          ...next,
-          id: qid ?? randomUUID(),
+          ...prepared,
+          id: slotId,
           ownerId: p.ownerId,
           paperId: pid,
-          orderIndex: old?.orderIndex ?? Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1,
-          figureImageKey: uploadedFigureImageKey ?? old?.figureImageKey ?? null,
-          embedding: textUnchanged
-            ? old.embedding
-            : autoLocalEmbed
-              ? localTextEmbedding1536(next.normalizedText || next.stemLatex)
-              : null,
-          embeddingSpace: textUnchanged
-            ? old.embeddingSpace
-            : autoLocalEmbed
-              ? LOCAL_EMBEDDING_SPACE
-              : '',
-          createdAt: old?.createdAt ?? now(),
-          updatedAt: now(),
+          questionId: resolvedQuestionId,
+          orderIndex,
+          stemLatex: norm.stemLatex,
+          optionsJson: norm.optionsJson,
+          structuredOptions: norm.structuredOptions,
+          optionLayout: norm.optionLayout,
+          parts: norm.parts,
+          figureSvg: norm.figureSvg,
+          figureImageKey: finalFigureImageKey,
+          normalizedText: norm.normalizedText,
+          embedding: nextEmbedding,
+          embeddingSpace: nextEmbeddingSpace,
+          createdAt: old?.createdAt ?? stamp,
+          updatedAt: stamp,
         });
-        const noChanged = !old || normalizeQuestionNo(old.no) !== normalizeQuestionNo(next.no);
+        const noChanged = !old || normalizeQuestionNo(old.no) !== normalizeQuestionNo(prepared.no);
         if (noChanged) {
           const allAfterSave = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
           if (allAfterSave.length > 1 && allAfterSave.every((q) => hasNaturalQuestionOrder(q.no))) {
@@ -710,27 +1213,63 @@ export function paperRoutes(ctx: Context) {
                 const reindexed = await tx.put('paperQuestions', {
                   ...row,
                   orderIndex: idx,
-                  updatedAt: now(),
+                  updatedAt: stamp,
                 });
                 if (reindexed.id === saved.id) saved = reindexed;
               }
             }
+            const refreshedForItems = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+            await syncPaperItemOrder(tx, pid, refreshedForItems, stamp);
           }
         }
       } else if (qid) {
+        const oldItem = await tx.get('paperItems', qid);
+        const linkedQuestionId = oldItem?.questionId ?? old?.questionId ?? null;
+        if (oldItem) {
+          await tx.remove('paperItems', qid);
+        }
         await tx.remove('paperQuestions', qid);
+        await decrementQuestionUsage(tx, [linkedQuestionId], stamp);
+        if (linkedQuestionId) {
+          const remainingPoolQ = await tx.lock('questions', linkedQuestionId);
+          if (
+            remainingPoolQ &&
+            remainingPoolQ.usageCount === 0 &&
+            remainingPoolQ.figureImageKey?.startsWith(`papers/${pid}/figures/`)
+          ) {
+            const [remItems, remPqs, remMistakes, remResults, remVariants] = await Promise.all([
+              tx.list('paperItems', { questionId: linkedQuestionId }),
+              listLite(tx, 'paperQuestions', { questionId: linkedQuestionId }),
+              listLite(tx, 'mistakes', { questionId: linkedQuestionId }),
+              tx.list('questionResults', { questionId: linkedQuestionId }),
+              listLite(tx, 'questions', { variantOfId: linkedQuestionId }),
+            ]);
+            if (
+              remItems.length === 0 &&
+              remPqs.length === 0 &&
+              remMistakes.length === 0 &&
+              remResults.length === 0 &&
+              remVariants.length === 0
+            ) {
+              await tx.remove('questions', linkedQuestionId);
+            }
+          }
+        }
         // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
         const remaining = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
         for (const [idx, row] of remaining.entries()) {
           if (row.orderIndex !== idx) {
-            await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+            await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: stamp });
           }
         }
+        const refreshedForItems = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+        await syncPaperItemOrder(tx, pid, refreshedForItems, stamp);
       }
+      const finalQs = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
       await tx.put('papers', {
         ...p,
-        fullLatex: paperTex(p.title, (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder)),
-        updatedAt: now(),
+        fullLatex: renderPaperFullLatex(p.title, finalQs),
+        updatedAt: stamp,
       });
       return saved;
     });
@@ -920,9 +1459,44 @@ export function paperRoutes(ctx: Context) {
           if (liveQ.figureImageKey && liveQ.figureImageKey !== nextFigureKey) {
             retired.add(liveQ.figureImageKey);
           }
+          // 若绑定了题池题，同步刷新题池题与跨卷镜像 paper_questions（SSOT 一处修图，全站同步）
+          if (liveQ.questionId) {
+            const livePoolQ = await tx.lock('questions', liveQ.questionId);
+            if (livePoolQ) {
+              if (livePoolQ.figureImageKey && livePoolQ.figureImageKey !== nextFigureKey) {
+                retired.add(livePoolQ.figureImageKey);
+              }
+              await tx.put('questions', {
+                ...livePoolQ,
+                figureImageKey: nextFigureKey,
+                figureMode: 'image',
+                updatedAt: stamp,
+              });
+            }
+            const siblingPqs = await tx.list('paperQuestions', { questionId: liveQ.questionId });
+            for (const sib of siblingPqs) {
+              if (sib.id === liveQ.id) continue;
+              if (sib.figureImageKey && sib.figureImageKey !== nextFigureKey) {
+                retired.add(sib.figureImageKey);
+              }
+              await tx.put('paperQuestions', {
+                ...sib,
+                figureImageKey: nextFigureKey,
+                figureMode: 'image',
+                updatedAt: stamp,
+              });
+            }
+          }
           // 同步刷新全部关联错题记录（含教师侧与学生侧），保持 SSOT 一致并保留 m.embedding
-          const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', [liveQ.id]);
-          for (const m of linkedMistakes) {
+          const linkedMistakesByPq = await listIn(tx, 'mistakes', 'paperQuestionId', [liveQ.id]);
+          const linkedMistakesByQ = liveQ.questionId
+            ? await tx.list('mistakes', { questionId: liveQ.questionId })
+            : [];
+          const mistakeMap = new Map<string, Entities['mistakes']>();
+          for (const m of [...linkedMistakesByPq, ...linkedMistakesByQ]) {
+            mistakeMap.set(m.id, m);
+          }
+          for (const m of mistakeMap.values()) {
             if (m.figureImageKey && m.figureImageKey !== nextFigureKey) {
               retired.add(m.figureImageKey);
             }
@@ -946,7 +1520,7 @@ export function paperRoutes(ctx: Context) {
       }
 
       if (retiredKeys.length > 0) {
-        await cleanupRetiredMistakeFigureKeys(db, storage, retiredKeys).catch(() => {});
+        await cleanupRetiredQuestionFigureKeys(db, storage, retiredKeys).catch(() => {});
       }
       return {
         ...stripEmbedding(saved),
@@ -959,7 +1533,7 @@ export function paperRoutes(ctx: Context) {
       q = exists(await db.get('paperQuestions', req.params.qid));
     await editQuestion(a, q.paperId, q.id, null);
     if (q.figureImageKey) {
-      await cleanupRetiredMistakeFigureKeys(db, storage, [q.figureImageKey]);
+      await cleanupRetiredQuestionFigureKeys(db, storage, [q.figureImageKey]);
     }
     return reply.code(204).send();
   });
@@ -997,45 +1571,191 @@ export function paperRoutes(ctx: Context) {
             }),
           );
         });
+        const stamp = now();
         const idx = all.findIndex((x) => x.id === live.id);
         const shift = prepared.length - 1;
         // 统一紧致分配顺序：idx 之前为 0..idx-1，拆出小问占 idx..idx+shift，之后紧接 idx+shift+1..
         for (let i = all.length - 1; i > idx; i--) {
           const nextOrder = i + shift;
           if (all[i].orderIndex !== nextOrder) {
-            await tx.put('paperQuestions', { ...all[i], orderIndex: nextOrder, updatedAt: now() });
+            await tx.put('paperQuestions', { ...all[i], orderIndex: nextOrder, updatedAt: stamp });
           }
         }
         for (let i = 0; i < idx; i++) {
           if (all[i].orderIndex !== i) {
-            await tx.put('paperQuestions', { ...all[i], orderIndex: i, updatedAt: now() });
+            await tx.put('paperQuestions', { ...all[i], orderIndex: i, updatedAt: stamp });
           }
         }
         const inserted: typeof all = [];
+        const liveItem = await tx.get('paperItems', live.id);
         for (let i = 0; i < prepared.length; i++) {
           const part = prepared[i];
           const isFirst = i === 0;
+          const slotId = isFirst ? live.id : randomUUID();
+          const figSvg = isFirst ? live.figureSvg : null;
+          const figTikz = isFirst ? live.figureTikz : null;
+          const figCap = isFirst ? live.figureCaption : null;
+          const figImg = isFirst ? live.figureImageKey : null;
+          const figMode = isFirst ? live.figureMode : 'auto';
+          const norm = normalizeQuestionContent({
+            kind: part.kind,
+            stemLatex: part.stemLatex,
+            optionsJson: part.optionsJson,
+            structuredOptions: part.structuredOptions,
+            optionLayout: part.optionLayout,
+            parts: part.parts,
+            figureKind: part.figureKind,
+            figureSvg: figSvg,
+            figureTikz: figTikz,
+            figureImageKey: figImg,
+            knowledgePoints: part.knowledgePoints,
+          });
+
+          let partQuestionId: string | null = null;
+          if (isFirst && live.questionId) {
+            const oldPoolQ = await tx.lock('questions', live.questionId);
+            if (oldPoolQ && oldPoolQ.usageCount <= 1) {
+              await tx.put('questions', {
+                ...oldPoolQ,
+                kind: part.kind,
+                defaultMaxScore: part.maxScore,
+                stemLatex: norm.stemLatex,
+                optionsJson: norm.optionsJson,
+                structuredOptions: norm.structuredOptions,
+                optionLayout: norm.optionLayout,
+                parts: norm.parts,
+                answerLatex: part.answerLatex,
+                analysisLatex: part.analysisLatex,
+                figureSvg: norm.figureSvg,
+                figureTikz: figTikz,
+                figureCaption: figCap,
+                figureImageKey: figImg,
+                figureMode: figMode,
+                knowledgePoints: part.knowledgePoints,
+                contentFingerprint: norm.contentFingerprint,
+                normalizedText: norm.normalizedText,
+                embedding: null,
+                embeddingSpace: '',
+                updatedAt: stamp,
+              });
+              partQuestionId = oldPoolQ.id;
+            } else {
+              if (oldPoolQ) {
+                await tx.put('questions', {
+                  ...oldPoolQ,
+                  usageCount: Math.max(0, oldPoolQ.usageCount - 1),
+                  updatedAt: stamp,
+                });
+              }
+              const { question: createdQ } = await findOrCreatePoolQuestion(tx, {
+                ownerId: p.ownerId,
+                subject: p.subject,
+                sourceKind: p.sourceKind,
+                kind: part.kind,
+                maxScore: part.maxScore,
+                stemLatex: norm.stemLatex,
+                optionsJson: norm.optionsJson,
+                structuredOptions: norm.structuredOptions,
+                optionLayout: norm.optionLayout,
+                parts: norm.parts,
+                answerLatex: part.answerLatex,
+                analysisLatex: part.analysisLatex,
+                answerSource: part.answerSource ?? 'none',
+                figureKind: part.figureKind ?? 'none',
+                diagramSpec: part.diagramSpec ?? null,
+                figureSvg: norm.figureSvg,
+                figureTikz: figTikz,
+                figureCaption: figCap,
+                figureImageKey: figImg,
+                figureMode: figMode,
+                knowledgePoints: part.knowledgePoints,
+                rubric: part.rubric,
+                contentFingerprint: norm.contentFingerprint,
+                normalizedText: norm.normalizedText,
+                embedding: null,
+                embeddingSpace: '',
+                at: stamp,
+              });
+              partQuestionId = createdQ.id;
+            }
+          } else {
+            const { question: createdQ } = await findOrCreatePoolQuestion(tx, {
+              ownerId: p.ownerId,
+              subject: p.subject,
+              sourceKind: p.sourceKind,
+              kind: part.kind,
+              maxScore: part.maxScore,
+              stemLatex: norm.stemLatex,
+              optionsJson: norm.optionsJson,
+              structuredOptions: norm.structuredOptions,
+              optionLayout: norm.optionLayout,
+              parts: norm.parts,
+              answerLatex: part.answerLatex,
+              analysisLatex: part.analysisLatex,
+              answerSource: part.answerSource ?? 'none',
+              figureKind: part.figureKind ?? 'none',
+              diagramSpec: part.diagramSpec ?? null,
+              figureSvg: norm.figureSvg,
+              figureTikz: figTikz,
+              figureCaption: figCap,
+              figureImageKey: figImg,
+              figureMode: figMode,
+              knowledgePoints: part.knowledgePoints,
+              rubric: part.rubric,
+              contentFingerprint: norm.contentFingerprint,
+              normalizedText: norm.normalizedText,
+              embedding: null,
+              embeddingSpace: '',
+              at: stamp,
+            });
+            partQuestionId = createdQ.id;
+          }
+
+          if (partQuestionId) {
+            await tx.put('paperItems', {
+              id: slotId,
+              paperId: p.id,
+              questionId: partQuestionId,
+              ownerId: p.ownerId,
+              orderIndex: idx + i,
+              no: part.no,
+              maxScore: part.maxScore,
+              partScoresOverride: null,
+              rubricOverride: null,
+              createdAt: isFirst ? (liveItem?.createdAt ?? live.createdAt) : stamp,
+              updatedAt: stamp,
+            });
+          }
+
           inserted.push(
             await tx.put('paperQuestions', {
               ...part,
-              id: isFirst ? live.id : randomUUID(),
+              id: slotId,
               ownerId: p.ownerId,
               paperId: p.id,
+              questionId: partQuestionId,
               orderIndex: idx + i,
-              figureSvg: isFirst ? live.figureSvg : null,
-              figureTikz: isFirst ? live.figureTikz : null,
-              figureCaption: isFirst ? live.figureCaption : null,
-              figureImageKey: isFirst ? live.figureImageKey : null,
-              figureMode: isFirst ? live.figureMode : 'auto',
+              stemLatex: norm.stemLatex,
+              optionsJson: norm.optionsJson,
+              structuredOptions: norm.structuredOptions,
+              optionLayout: norm.optionLayout,
+              parts: norm.parts,
+              figureSvg: norm.figureSvg,
+              figureTikz: figTikz,
+              figureCaption: figCap,
+              figureImageKey: figImg,
+              figureMode: figMode,
+              normalizedText: norm.normalizedText,
               embedding: null,
               embeddingSpace: '',
-              createdAt: isFirst ? live.createdAt : now(),
-              updatedAt: now(),
+              createdAt: isFirst ? live.createdAt : stamp,
+              updatedAt: stamp,
             }),
           );
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
-        await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
+        await syncPaperItemOrder(tx, p.id, refreshed, stamp);
+        await tx.put('papers', { ...p, fullLatex: renderPaperFullLatex(p.title, refreshed), updatedAt: stamp });
         return inserted.map(stripEmbedding);
       });
     },
@@ -1155,41 +1875,163 @@ export function paperRoutes(ctx: Context) {
         const retiredMergeFigureKeys = picked
           .map((q) => q.figureImageKey)
           .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
+        const stamp = now();
+        const normMerged = normalizeQuestionContent({
+          kind: merged.kind,
+          stemLatex: merged.stemLatex,
+          optionsJson: merged.optionsJson,
+          structuredOptions: merged.structuredOptions,
+          optionLayout: merged.optionLayout,
+          parts: merged.parts,
+          figureKind: merged.figureKind,
+          figureSvg: merged.figureSvg,
+          figureTikz: merged.figureTikz,
+          figureImageKey: figureHolder?.figureImageKey ?? null,
+          knowledgePoints: merged.knowledgePoints,
+        });
+        const textUnchanged =
+          first.normalizedText === normMerged.normalizedText && first.embedding !== null;
+        const mergedEmbedding = textUnchanged
+          ? first.embedding
+          : autoLocalEmbed
+            ? localTextEmbedding1536(normMerged.normalizedText || normMerged.stemLatex)
+            : null;
+        const mergedEmbeddingSpace = textUnchanged
+          ? first.embeddingSpace
+          : autoLocalEmbed
+            ? LOCAL_EMBEDDING_SPACE
+            : '';
+
+        let mergedQuestionId = first.questionId ?? null;
+        if (mergedQuestionId) {
+          const oldFirstPool = await tx.lock('questions', mergedQuestionId);
+          if (oldFirstPool && oldFirstPool.usageCount <= 1) {
+            await tx.put('questions', {
+              ...oldFirstPool,
+              kind: merged.kind,
+              defaultMaxScore: merged.maxScore,
+              stemLatex: normMerged.stemLatex,
+              optionsJson: normMerged.optionsJson,
+              structuredOptions: normMerged.structuredOptions,
+              optionLayout: normMerged.optionLayout,
+              parts: normMerged.parts,
+              answerLatex: merged.answerLatex,
+              analysisLatex: merged.analysisLatex,
+              figureSvg: normMerged.figureSvg,
+              figureTikz: merged.figureTikz,
+              figureCaption: merged.figureCaption,
+              figureImageKey: figureHolder?.figureImageKey ?? null,
+              figureMode: figureHolder?.figureMode ?? first.figureMode,
+              knowledgePoints: merged.knowledgePoints,
+              rubric: merged.rubric,
+              contentFingerprint: normMerged.contentFingerprint,
+              normalizedText: normMerged.normalizedText,
+              embedding: mergedEmbedding,
+              embeddingSpace: mergedEmbeddingSpace,
+              updatedAt: stamp,
+            });
+          } else {
+            if (oldFirstPool) {
+              await tx.put('questions', {
+                ...oldFirstPool,
+                usageCount: Math.max(0, oldFirstPool.usageCount - 1),
+                updatedAt: stamp,
+              });
+            }
+            const { question: createdQ } = await findOrCreatePoolQuestion(tx, {
+              ownerId: p.ownerId,
+              subject: p.subject,
+              sourceKind: p.sourceKind,
+              kind: merged.kind,
+              maxScore: merged.maxScore,
+              stemLatex: normMerged.stemLatex,
+              optionsJson: normMerged.optionsJson,
+              structuredOptions: normMerged.structuredOptions,
+              optionLayout: normMerged.optionLayout,
+              parts: normMerged.parts,
+              answerLatex: merged.answerLatex,
+              analysisLatex: merged.analysisLatex,
+              answerSource: merged.answerSource ?? 'none',
+              figureKind: merged.figureKind ?? 'none',
+              diagramSpec: merged.diagramSpec ?? null,
+              figureSvg: normMerged.figureSvg,
+              figureTikz: merged.figureTikz,
+              figureCaption: merged.figureCaption,
+              figureImageKey: figureHolder?.figureImageKey ?? null,
+              figureMode: figureHolder?.figureMode ?? first.figureMode,
+              knowledgePoints: merged.knowledgePoints,
+              rubric: merged.rubric,
+              contentFingerprint: normMerged.contentFingerprint,
+              normalizedText: normMerged.normalizedText,
+              embedding: mergedEmbedding,
+              embeddingSpace: mergedEmbeddingSpace,
+              at: stamp,
+            });
+            mergedQuestionId = createdQ.id;
+          }
+        }
+
         const restIds = rest.map((r) => r.id);
+        const restQuestionIdsToDecrement: Array<string | null> = [];
         if (restIds.length > 0) {
-          const stamp = now();
           const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', restIds);
           for (const m of linkedMistakes) {
-            await tx.put('mistakes', { ...m, paperQuestionId: first.id, updatedAt: stamp });
+            await tx.put('mistakes', {
+              ...m,
+              paperQuestionId: first.id,
+              ...(mergedQuestionId ? { questionId: mergedQuestionId } : {}),
+              updatedAt: stamp,
+            });
           }
           const linkedResults = await listIn(tx, 'questionResults', 'paperQuestionId', restIds);
           for (const qr of linkedResults) {
-            await tx.put('questionResults', { ...qr, paperQuestionId: first.id, updatedAt: stamp });
+            await tx.put('questionResults', {
+              ...qr,
+              paperQuestionId: first.id,
+              ...(mergedQuestionId ? { questionId: mergedQuestionId } : {}),
+              updatedAt: stamp,
+            });
           }
         }
-        for (const r of rest) await tx.remove('paperQuestions', r.id);
-        const textUnchanged =
-          first.normalizedText === merged.normalizedText && first.embedding !== null;
+        for (const r of rest) {
+          const rItem = await tx.get('paperItems', r.id);
+          restQuestionIdsToDecrement.push(rItem?.questionId ?? r.questionId ?? null);
+          if (rItem) await tx.remove('paperItems', r.id);
+          await tx.remove('paperQuestions', r.id);
+        }
+        await decrementQuestionUsage(tx, restQuestionIdsToDecrement, stamp);
+
+        const firstItem = await tx.get('paperItems', first.id);
+        if (firstItem && mergedQuestionId) {
+          await tx.put('paperItems', {
+            ...firstItem,
+            questionId: mergedQuestionId,
+            no: merged.no,
+            maxScore: merged.maxScore,
+            orderIndex: first.orderIndex,
+            updatedAt: stamp,
+          });
+        }
         let saved = await tx.put('paperQuestions', {
           ...merged,
           id: first.id,
           ownerId: p.ownerId,
           paperId: p.id,
+          questionId: mergedQuestionId,
           orderIndex: first.orderIndex,
+          stemLatex: normMerged.stemLatex,
+          optionsJson: normMerged.optionsJson,
+          structuredOptions: normMerged.structuredOptions,
+          optionLayout: normMerged.optionLayout,
+          parts: normMerged.parts,
+          figureSvg: normMerged.figureSvg,
           figureImageKey: figureHolder?.figureImageKey ?? null,
           figureMode: figureHolder?.figureMode ?? first.figureMode,
-          embedding: textUnchanged
-            ? first.embedding
-            : autoLocalEmbed
-              ? localTextEmbedding1536(merged.normalizedText || merged.stemLatex)
-              : null,
-          embeddingSpace: textUnchanged
-            ? first.embeddingSpace
-            : autoLocalEmbed
-              ? LOCAL_EMBEDDING_SPACE
-              : '',
+          normalizedText: normMerged.normalizedText,
+          embedding: mergedEmbedding,
+          embeddingSpace: mergedEmbeddingSpace,
           createdAt: first.createdAt,
-          updatedAt: now(),
+          updatedAt: stamp,
         });
         const remainingRaw = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         const remaining =
@@ -1198,16 +2040,17 @@ export function paperRoutes(ctx: Context) {
             : remainingRaw;
         for (const [idx, row] of remaining.entries()) {
           if (row.orderIndex !== idx) {
-            const reindexed = await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+            const reindexed = await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: stamp });
             if (reindexed.id === saved.id) saved = reindexed;
           }
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
-        await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
+        await syncPaperItemOrder(tx, p.id, refreshed, stamp);
+        await tx.put('papers', { ...p, fullLatex: renderPaperFullLatex(p.title, refreshed), updatedAt: stamp });
         return { saved, retiredMergeFigureKeys };
       }).then(async ({ saved, retiredMergeFigureKeys }) => {
         if (retiredMergeFigureKeys.length) {
-          await cleanupRetiredMistakeFigureKeys(db, storage, retiredMergeFigureKeys);
+          await cleanupRetiredQuestionFigureKeys(db, storage, retiredMergeFigureKeys);
         }
         return stripEmbedding(saved);
       });
@@ -1227,15 +2070,17 @@ export function paperRoutes(ctx: Context) {
       if (unchanged) {
         return sorted.map(stripEmbedding);
       }
+      const stamp = now();
       const out = [];
       for (const [orderIndex, row] of sorted.entries()) {
         out.push(
           row.orderIndex === orderIndex
             ? row
-            : await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }),
+            : await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: stamp }),
         );
       }
-      await tx.put('papers', { ...p, fullLatex: paperTex(p.title, out), updatedAt: now() });
+      await syncPaperItemOrder(tx, p.id, out, stamp);
+      await tx.put('papers', { ...p, fullLatex: renderPaperFullLatex(p.title, out), updatedAt: stamp });
       return out.map(stripEmbedding);
     });
   });
@@ -1292,7 +2137,7 @@ export function paperRoutes(ctx: Context) {
         ? { ...p, questions: qs }
         : reply
             .type('text/plain; charset=utf-8')
-            .send(f === 'tex' ? paperTex(p.title, qs) : paperMarkdown(p.title, qs));
+            .send(f === 'tex' ? renderPaperFullLatex(p.title, qs) : paperMarkdown(p.title, qs));
     },
   );
   app.get(prefix + '/papers/:id/events', { schema: { params: one } }, async (req, reply) => {

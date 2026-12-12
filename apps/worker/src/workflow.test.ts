@@ -292,9 +292,9 @@ it('independently extracts a paper, persists safe SVG and indexes missing vector
     updatedAt: at,
   });
   const vecFn = vi.fn(async () => Array.from({ length: 1536 }, (_, i) => (i === 1 ? 1 : 0)));
-  expect(await indexEmbeddings(db, vecFn, false)).toEqual({ paperQuestions: 0, mistakes: 0 });
+  expect(await indexEmbeddings(db, vecFn, false)).toEqual({ questions: 0, paperQuestions: 0, mistakes: 0 });
   expect(vecFn).not.toHaveBeenCalled();
-  expect(await indexEmbeddings(db, vecFn, true)).toEqual({ paperQuestions: 1, mistakes: 1 });
+  expect(await indexEmbeddings(db, vecFn, true)).toEqual({ questions: 0, paperQuestions: 1, mistakes: 1 });
   expect(vecFn).toHaveBeenCalledTimes(2);
   expect((await db.get('mistakes', 'm-vec'))?.embedding?.[1]).toBe(1);
 });

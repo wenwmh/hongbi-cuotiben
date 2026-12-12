@@ -1,7 +1,7 @@
 import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
-export type SearchTable = 'paperQuestions' | 'mistakes';
+export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
 export interface SearchFilter {
   ownerId: string;
   paperId?: string;
@@ -11,6 +11,9 @@ export interface SearchFilter {
   favorite?: boolean;
   mastered?: boolean;
   embeddingSpace?: string;
+  poolStatus?: 'verified' | 'candidate' | 'incomplete';
+  subject?: string;
+  kind?: 'choice' | 'boolean' | 'fill' | 'written';
 }
 export type Summary = z.infer<typeof batchSummary>;
 export interface MistakeSourceRecord {

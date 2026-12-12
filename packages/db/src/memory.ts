@@ -16,6 +16,9 @@ const references: Record<string, Entity> = {
   userId: 'users',
   studentId: 'users',
   paperId: 'papers',
+  questionId: 'questions',
+  paperItemId: 'paperItems',
+  variantOfId: 'questions',
   paperQuestionId: 'paperQuestions',
   questionResultId: 'questionResults',
   submissionId: 'submissions',
@@ -30,6 +33,7 @@ const unique: Partial<Record<Entity, string[][]>> = {
   submissions: [['batchId', 'requestId']],
   classes: [['code']],
   memberships: [['classId', 'studentId']],
+  paperItems: [['paperId', 'no']],
   paperQuestions: [['paperId', 'no']],
   questionResults: [['submissionId', 'questionNo']],
   assignments: [['batchId']],
@@ -96,18 +100,34 @@ export class MemoryRepositories implements Repositories {
   }
   async remove(k: Entity, id: string): Promise<void> {
     if (!this.inTransaction) return this.transaction((tx) => tx.remove(k, id));
-    if (!this.data.get(k)?.delete(id)) return;
-    for (const [table, rows] of this.data)
-      for (const row of rows.values())
+    if (!this.data.get(k)?.has(id)) return;
+    if (k === 'questions') {
+      const items = this.data.get('paperItems');
+      if (items && [...items.values()].some((row) => field(row, 'questionId') === id)) {
+        throw new Conflict('该题目已被试卷引用，无法直接删除');
+      }
+    }
+    this.data.get(k)?.delete(id);
+    const entries = [...this.data.entries()].sort(([a], [b]) => {
+      const rank = (t: Entity) => (t === 'paperItems' ? 0 : t === 'papers' ? 1 : t === 'questions' ? 3 : 2);
+      return rank(a) - rank(b);
+    });
+    for (const [table, rows] of entries)
+      for (const row of [...rows.values()])
         for (const [key, target] of Object.entries(references)) {
           if (k !== target || field(row, key) !== id) continue;
           const nullable =
-            ['questionResultId', 'paperQuestionId', 'providerId'].includes(key) ||
+            ['questionResultId', 'paperQuestionId', 'paperItemId', 'providerId', 'variantOfId'].includes(key) ||
+            (key === 'questionId' && table !== 'paperItems') ||
             (table === 'batches' && ['classId', 'paperId'].includes(key)) ||
             (table === 'submissions' && key === 'studentId') ||
             (table === 'assignmentSubmissions' && key === 'submissionId');
-          if (nullable) rows.set(row.id, { ...row, [key]: null });
-          else await this.remove(table, row.id);
+          if (nullable) {
+            const live = rows.get(row.id);
+            if (live) rows.set(row.id, { ...live, [key]: null });
+          } else {
+            await this.remove(table, row.id);
+          }
         }
   }
   async batchSummaries(ownerId?: string) {
@@ -176,6 +196,15 @@ export class MemoryRepositories implements Repositories {
       if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
       if (f.favorite !== undefined && !('favorite' in r && r.favorite === f.favorite)) return false;
       if (f.mastered !== undefined && !('mastered' in r && r.mastered === f.mastered)) return false;
+      if (k === 'questions') {
+        if (f.poolStatus) {
+          if (!('poolStatus' in r && r.poolStatus === f.poolStatus)) return false;
+        } else if ('poolStatus' in r && r.poolStatus === 'incomplete') {
+          return false;
+        }
+        if (f.subject && !('subject' in r && r.subject === f.subject)) return false;
+        if (f.kind && !('kind' in r && r.kind === f.kind)) return false;
+      }
       if (needsSourceFilter) {
         const qrid = 'questionResultId' in r ? r.questionResultId : null;
         if (!qrid || !results || !submissions || !batches) return false;
