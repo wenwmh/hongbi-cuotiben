@@ -71,10 +71,11 @@ import {
   isTextEntryShortcutTarget,
   shouldIgnoreGlobalShortcut,
 } from '@/lib/shortcuts';
-import { PageViewer, type PageAnchorItem } from '@/components/PageViewer';
+import { PageViewer, type PageAnchorItem, type PageAnswerRegionItem } from '@/components/PageViewer';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
+import { FigureRecropModal } from '@/components/FigureRecropModal';
+import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
 import { PromotePaperModal } from './PromotePaperModal';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import {
@@ -377,6 +378,8 @@ function QuestionResultCard({
   onRequestSplit,
   onRequestMergeWithNext,
   onRequestDelete,
+  onRequestRecropSlice,
+  submissionPageCount = 0,
 }: {
   batchId?: string;
   item: ResultItem;
@@ -388,6 +391,7 @@ function QuestionResultCard({
   regradingPending: boolean;
   undoPendingExternal: boolean;
   submissionDone: boolean;
+  submissionPageCount?: number;
   onSelect: () => void;
   onJumpPage: (page: number) => void;
   onAfterReview: (itemId: string, targetSubmissionId?: string) => void;
@@ -401,6 +405,7 @@ function QuestionResultCard({
   onRequestSplit: (item: ResultItem) => void;
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
   onRequestDelete: (item: ResultItem) => void;
+  onRequestRecropSlice?: (item: ResultItem) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -1546,42 +1551,139 @@ function QuestionResultCard({
           </div>
           {showPaperStemExpanded ? (
             <div className="space-y-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
-              <div
-                className={cn(
+              <CompositeQuestionView
+                stemLatex={item.paperQuestion.stemLatex}
+                stemClassName={cn(
+                  'text-[13px] text-[var(--ink-secondary)]',
                   item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
                     !item.paperQuestion.figureImageKey &&
                     !item.paperQuestion.figureSvg &&
+                    !(item.paperQuestion.parts && item.paperQuestion.parts.length > 0) &&
                     !longStemExpanded &&
                     'line-clamp-3',
                 )}
-              >
-                <MathText text={item.paperQuestion.stemLatex} />
-              </div>
-              {(item.paperQuestion.figureImageKey || item.paperQuestion.figureSvg) && (
-                <div className="py-1">
-                  <QuestionFigure
-                    imageUrl={
-                      item.paperQuestion.figureImageKey
-                        ? api.paperQuestionFigureUrl(
-                            item.paperQuestion.paperId,
-                            item.paperQuestion.id,
-                            item.paperQuestion.figureImageKey,
-                          )
-                        : null
-                    }
-                    svg={item.paperQuestion.figureSvg}
-                    mode={item.paperQuestion.figureMode}
-                    caption={item.paperQuestion.figureCaption}
-                    compact
-                    className="w-full border-0 bg-transparent p-0"
-                  />
-                </div>
-              )}
+                figureImageUrl={
+                  item.paperQuestion.figureImageKey
+                    ? api.paperQuestionFigureUrl(
+                        item.paperQuestion.paperId,
+                        item.paperQuestion.id,
+                        item.paperQuestion.figureImageKey,
+                      )
+                    : null
+                }
+                figureSvg={item.paperQuestion.figureSvg}
+                figureMode={item.paperQuestion.figureMode}
+                figureKind={item.paperQuestion.figureKind}
+                figureCaption={item.paperQuestion.figureCaption}
+                figureClassName="w-full border-0 bg-transparent p-0"
+                structuredOptions={item.paperQuestion.structuredOptions}
+                optionsJson={item.paperQuestion.optionsJson}
+                optionLayout={item.paperQuestion.optionLayout}
+                parts={item.paperQuestion.parts}
+                compact
+              />
             </div>
           ) : (
             <div className="line-clamp-1 text-[13px] text-[var(--ink-secondary)]">
               <MathText text={item.paperQuestion.stemLatex} />
             </div>
+          )}
+        </div>
+      )}
+
+      {/* 复合大题分小问判分明细（partResults） */}
+      {item.partResults && item.partResults.length > 0 && (
+        <div
+          data-slot="part-results-breakdown"
+          onClick={(e) => e.stopPropagation()}
+          className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5 text-xs"
+        >
+          <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            分小问判分明细
+          </span>
+          <ul className="divide-y divide-[var(--border-default)]/60">
+            {item.partResults.map((pr, idx) => {
+              const pMeta = getVerdictMeta(pr.verdict);
+              return (
+                <li key={pr.partId ?? `${pr.partNo}-${idx}`} className="py-1.5 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-data font-semibold text-[var(--brand-ink)]">
+                        {pr.partNo}
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[11.5px] font-medium',
+                          pMeta.tone === 'correct'
+                            ? 'text-[var(--verdict-correct)]'
+                            : pMeta.tone === 'wrong'
+                              ? 'text-[var(--verdict-wrong)]'
+                              : 'text-[var(--verdict-review)]',
+                        )}
+                      >
+                        {pMeta.symbol} {pMeta.label}
+                      </span>
+                    </div>
+                    <span className="font-mono-data font-semibold tabular-nums text-[var(--ink-primary)]">
+                      {formatScore(pr.score)} / {formatScore(pr.maxScore)} 分
+                    </span>
+                  </div>
+                  {pr.studentAnswerLatex && (
+                    <div className="text-[12px] text-[var(--ink-secondary)]">
+                      <span className="mr-1 text-[11px] text-[var(--ink-muted)]">作答：</span>
+                      <MathText text={pr.studentAnswerLatex} />
+                    </div>
+                  )}
+                  {pr.comment && (
+                    <div className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
+                      <MathText text={sanitizeGradingDisplayText(pr.comment)} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {/* 学生原卷作答与辅助线切片（上方净矢量原题 + 下方学生原卷手写切片分离呈现） */}
+      {(item.answerSliceKey ||
+        (item.answerRegions && item.answerRegions.length > 0) ||
+        (selected &&
+          submissionPageCount > 0 &&
+          (item.status === 'needs_review' ||
+            item.verdict === 'wrong' ||
+            item.verdict === 'partial' ||
+            item.paperQuestion?.figureKind === 'geometry'))) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="border-t border-[var(--border-default)]/65 pt-2.5"
+        >
+          {item.answerSliceKey || (item.answerRegions && item.answerRegions.length > 0) ? (
+            <AnswerSlicePreview
+              src={api.resultSliceUrl(item.id, { cacheBust: item.updatedAt })}
+              label="学生原卷作答与辅助线切片"
+              compact
+              onRecrop={
+                submissionPageCount > 0 && onRequestRecropSlice
+                  ? () => onRequestRecropSlice(item)
+                  : undefined
+              }
+            />
+          ) : (
+            onRequestRecropSlice && (
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+                <span>需要留存该题原卷手写与辅助线截图？</span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
+                  onClick={() => onRequestRecropSlice(item)}
+                >
+                  框选作答切片
+                </Button>
+              </div>
+            )
           )}
         </div>
       )}
@@ -3243,6 +3345,7 @@ export function SubmissionGradePage() {
     setFocusAnchorSeq((n) => n + 1);
   }, []);
 
+  const [recropSliceTarget, setRecropSliceTarget] = useState<ResultItem | null>(null);
   const pageAnchors = useMemo<PageAnchorItem[]>(() => {
     return filteredResults
       .filter((r) => r.page === safePage && r.anchorY !== null)
@@ -3260,6 +3363,34 @@ export function SubmissionGradePage() {
                 ? 'wrong'
                 : 'neutral',
       }));
+  }, [filteredResults, safePage, selectedResultId]);
+
+  const pageAnswerRegions = useMemo<PageAnswerRegionItem[]>(() => {
+    const regions: PageAnswerRegionItem[] = [];
+    for (const r of filteredResults) {
+      const list = r.answerRegions ?? [];
+      const tone: PageAnswerRegionItem['tone'] =
+        r.status === 'needs_review'
+          ? 'review'
+          : r.verdict === 'correct'
+            ? 'correct'
+            : r.verdict === 'wrong' || r.verdict === 'partial' || r.verdict === 'blank'
+              ? 'wrong'
+              : 'neutral';
+      list.forEach((reg, idx) => {
+        if (reg.page !== safePage) return;
+        regions.push({
+          id: r.id,
+          regionIndex: idx,
+          bbox: reg.bbox,
+          label: formatQuestionHeading(r.questionNo),
+          kind: reg.kind,
+          selected: r.id === selectedResultId,
+          tone,
+        });
+      });
+    }
+    return regions;
   }, [filteredResults, safePage, selectedResultId]);
 
   const preloadUrls = useMemo(() => {
@@ -3662,6 +3793,7 @@ export function SubmissionGradePage() {
               onPageChange={handleViewerPageChange}
               anchor={anchor}
               pageAnchors={pageAnchors}
+              answerRegions={pageAnswerRegions}
               onSelectAnchor={handleSelectAnchor}
               focusAnchorSeq={focusAnchorSeq}
               preloadUrls={preloadUrls}
@@ -3910,6 +4042,8 @@ export function SubmissionGradePage() {
                       regradingPending={isRegradingPending}
                       undoPendingExternal={undoPendingResultId === item.id}
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
+                      submissionPageCount={submission.pageCount}
+                      onRequestRecropSlice={(target) => setRecropSliceTarget(target)}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
                         setSelectedResultId(item.id);
@@ -4799,6 +4933,35 @@ export function SubmissionGradePage() {
             )}
           </div>
         </ModalDialog>
+      )}
+
+      {recropSliceTarget && submission.pageCount > 0 && (
+        <FigureRecropModal
+          open={Boolean(recropSliceTarget)}
+          onOpenChange={(open) => {
+            if (!open) setRecropSliceTarget(null);
+          }}
+          questionNo={recropSliceTarget.questionNo}
+          pageCount={submission.pageCount}
+          initialPage={recropSliceTarget.answerRegions?.[0]?.page ?? recropSliceTarget.page ?? 1}
+          initialBbox={recropSliceTarget.answerRegions?.[0]?.bbox ?? null}
+          title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.questionNo)}`}
+          description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新教师错题池与学生个人错题本。"
+          saveLabel="保存作答切片"
+          showCleanBackground={false}
+          customPageUrl={(pageNum) => api.submissionPageUrl(submission.id, pageNum, 'full')}
+          customSave={async ({ page: cropPage, bbox }) => {
+            const updated = await api.recropResultSlice(recropSliceTarget.id, {
+              page: cropPage,
+              bbox,
+              regionIndex: 0,
+            });
+            mergeResultIntoSubmissionCache(queryClient, submission.id, updated, batchId);
+            void queryClient.invalidateQueries({ queryKey: ['submission', submission.id] });
+            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+            push(`已更新${formatQuestionHeading(recropSliceTarget.questionNo)}原卷作答切片`, 'success');
+          }}
+        />
       )}
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}

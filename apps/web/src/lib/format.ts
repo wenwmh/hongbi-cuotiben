@@ -1,4 +1,14 @@
-import type { ErrorTag, Paper, PaperQuestion, QuestionResult, Submission, User } from '@hongbi/schema';
+import type {
+  AnswerSource,
+  ErrorTag,
+  FigureKind,
+  Paper,
+  PaperQuestion,
+  PoolStatus,
+  QuestionResult,
+  Submission,
+  User,
+} from '@hongbi/schema';
 
 export function formatScore(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
@@ -82,6 +92,54 @@ export const QUESTION_KIND_LABEL: Record<PaperQuestion['kind'], string> = {
   fill: '填空题',
   written: '解答题',
 };
+
+export const FIGURE_KIND_LABEL: Record<FigureKind, string> = {
+  none: '无配图',
+  geometry: '几何图形',
+  function_plot: '函数图像',
+  chart: '统计图表',
+  circuit: '物理电路图',
+  illustration: '实景/插图',
+};
+
+export const POOL_STATUS_META: Record<
+  PoolStatus,
+  { label: string; tone: 'correct' | 'review' | 'neutral' }
+> = {
+  verified: { label: '已入池', tone: 'correct' },
+  candidate: { label: '待确认', tone: 'review' },
+  incomplete: { label: '待补全', tone: 'neutral' },
+};
+
+export const ANSWER_SOURCE_LABEL: Record<AnswerSource, string> = {
+  official: '原卷标准答案',
+  ai_generated: 'AI 拟答 · 保存即确认',
+  teacher: '教师审定',
+  none: '暂无参考答案',
+};
+
+export function isMathVectorFigureKind(kind: FigureKind | null | undefined): boolean {
+  return (
+    kind === 'geometry' ||
+    kind === 'function_plot' ||
+    kind === 'chart' ||
+    kind === 'circuit'
+  );
+}
+
+export function getFigureKindLabel(kind: string | null | undefined): string {
+  if (kind && Object.prototype.hasOwnProperty.call(FIGURE_KIND_LABEL, kind)) {
+    return FIGURE_KIND_LABEL[kind as FigureKind];
+  }
+  return '配图';
+}
+
+export function getPoolStatusMeta(status: string | null | undefined) {
+  if (status && Object.prototype.hasOwnProperty.call(POOL_STATUS_META, status)) {
+    return POOL_STATUS_META[status as PoolStatus];
+  }
+  return POOL_STATUS_META.verified;
+}
 
 export const ERROR_TAG_META: Record<
   ErrorTag,

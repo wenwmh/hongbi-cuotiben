@@ -108,14 +108,14 @@ export function Badge({
   tone = 'neutral',
   pulse = false,
   className,
-}: {
+  ...props
+}: React.HTMLAttributes<HTMLSpanElement> & {
   children: React.ReactNode;
   tone?: 'neutral' | 'correct' | 'wrong' | 'review' | 'info' | 'brand';
   pulse?: boolean;
-  className?: string;
 }) {
   return (
-    <span className={cn(badgeVariants({ tone }), className)}>
+    <span className={cn(badgeVariants({ tone }), className)} {...props}>
       {pulse && <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />}
       {children}
     </span>

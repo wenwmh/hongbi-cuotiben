@@ -107,7 +107,11 @@ import { PromotePaperModal } from './PromotePaperModal';
 import {
   BatchDiagnosticOverview,
   BatchTriageCallout,
+  CompositePartBreakdownStrip,
+  OptionDistributionStrip,
   StudentQuestionMatrix,
+  computeOptionDistribution,
+  computePartBreakdown,
 } from './BatchDiagnosticCanvas';
 import {
   BatchOnlineAssignmentBar,
@@ -2555,6 +2559,9 @@ export function BatchDetailPage() {
                         const sortedStepStats = [...(row.stepStats ?? [])].sort(
                           (a, b) => b.lossRate - a.lossRate,
                         );
+                        const optionDistribution = computeOptionDistribution(row);
+                        const partBreakdown = computePartBreakdown(row);
+                        const enrichedRow = row as EnrichedBatchQuestionStat;
                         return (
                           <Fragment key={rowKey}>
                             <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
@@ -2648,6 +2655,33 @@ export function BatchDetailPage() {
                                 </div>
                               </td>
                             </tr>
+                            {optionDistribution.length > 0 && (
+                              <tr className="bg-[var(--bg-subtle)]/35">
+                                <td colSpan={7} className="px-5 py-2.5">
+                                  <div className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                                      {rowHeading}全班选项选率分布
+                                    </p>
+                                    <OptionDistributionStrip
+                                      entries={optionDistribution}
+                                      correctOption={enrichedRow.referenceAnswerLatex}
+                                    />
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                            {partBreakdown.length > 0 && (
+                              <tr className="bg-[var(--bg-subtle)]/40">
+                                <td colSpan={7} className="px-5 py-2.5">
+                                  <div className="space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                                      {rowHeading}复合大题分小问失分拆解
+                                    </p>
+                                    <CompositePartBreakdownStrip parts={partBreakdown} />
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
                             {sortedStepStats.length > 0 && (
                               <tr className="bg-[var(--bg-subtle)]/45">
                                 <td colSpan={7} className="px-5 py-2.5">

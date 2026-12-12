@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowRight,
@@ -10,6 +11,7 @@ import {
   Clock,
   FileCode2,
   FileText,
+  Layers,
   Plus,
   RotateCw,
   Search,
@@ -42,10 +44,10 @@ import { matchTierBadgeClass } from '@/lib/mistakesApi';
 import { StaleSessionError } from '@/lib/sessionChanges';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
-import { MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
-import { StaggerItem, StaggerList } from '@/components/ui/motion';
+import { ContentSoftSwap, StaggerItem, StaggerList, TRANSITION_SNAPPY } from '@/components/ui/motion';
+import { QuestionPoolView } from './QuestionPoolWorkbench';
 import {
   Badge,
   Button,
@@ -64,14 +66,15 @@ import { cn } from '@/components/ui/utils';
 import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
-type PapersTab = 'papers' | 'search';
-const PAPERS_TABS: readonly PapersTab[] = ['papers', 'search'];
+type PapersTab = 'papers' | 'pool' | 'search';
+const PAPERS_TABS: readonly PapersTab[] = ['papers', 'pool', 'search'];
 
 export function PapersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion();
 
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
@@ -629,13 +632,13 @@ export function PapersPage() {
 
         {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 sm:px-7">
-          <div role="group" aria-label="试卷库视图" className="flex items-center gap-1">
+          <div role="group" aria-label="试卷库视图" className="flex items-center gap-1 overflow-x-auto">
             <button
               type="button"
               aria-pressed={tab === 'papers'}
               onClick={() => setTab('papers')}
               className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
                 tab === 'papers'
                   ? 'text-[var(--brand-ink)] font-semibold'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -644,7 +647,34 @@ export function PapersPage() {
               <FileCode2 className="h-3.5 w-3.5" />
               <span>已录入试卷（{papers.length}）</span>
               {tab === 'papers' && (
-                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
+                <motion.span
+                  layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
+                  transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-pressed={tab === 'pool'}
+              onClick={() => setTab('pool')}
+              className={cn(
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                tab === 'pool'
+                  ? 'text-[var(--brand-ink)] font-semibold'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>独立题池与组卷</span>
+              {tab === 'pool' && (
+                <motion.span
+                  layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
+                  transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
+                />
               )}
             </button>
             <button
@@ -652,7 +682,7 @@ export function PapersPage() {
               aria-pressed={tab === 'search'}
               onClick={() => setTab('search')}
               className={cn(
-                'relative inline-flex min-h-9 max-sm:min-h-[40px] items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
+                'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
                 tab === 'search'
                   ? 'text-[var(--brand-ink)] font-semibold'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -661,7 +691,12 @@ export function PapersPage() {
               <Search className="h-3.5 w-3.5" />
               <span>题库检索与查重</span>
               {tab === 'search' && (
-                <span aria-hidden="true" className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]" />
+                <motion.span
+                  layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
+                  transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                  aria-hidden="true"
+                  className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
+                />
               )}
             </button>
           </div>
@@ -699,7 +734,10 @@ export function PapersPage() {
       </header>
 
       <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6">
-        {tab === 'papers' ? (
+        <ContentSoftSwap swapKey={tab}>
+        {tab === 'pool' ? (
+          <QuestionPoolView papers={papers} initialQuery={searchInput} />
+        ) : tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -998,23 +1036,24 @@ export function PapersPage() {
                           <ArrowRight className="h-3 w-3" />
                         </Button>
                       </div>
-                      <div className="relative z-10 pointer-events-none text-sm leading-relaxed text-[var(--ink-primary)]">
-                        <MathText text={q.stemLatex} />
+                      <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
+                        <CompositeQuestionView
+                          stemLatex={q.stemLatex}
+                          figureImageUrl={
+                            hasFigure && q.figureImageKey
+                              ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey)
+                              : null
+                          }
+                          figureSvg={q.figureSvg}
+                          figureMode={q.figureMode}
+                          figureKind={q.figureKind}
+                          figureCaption={q.figureCaption}
+                          structuredOptions={q.structuredOptions}
+                          optionsJson={q.optionsJson}
+                          optionLayout={q.optionLayout}
+                          parts={q.parts}
+                        />
                       </div>
-                      {hasFigure && (
-                        <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
-                          <QuestionFigure
-                            imageUrl={
-                              q.figureImageKey
-                                ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey)
-                                : null
-                            }
-                            svg={q.figureSvg}
-                            mode={q.figureMode}
-                            caption={q.figureCaption}
-                          />
-                        </div>
-                      )}
                       {q.knowledgePoints.length > 0 && (
                         <div className="relative z-10 pointer-events-none flex flex-wrap gap-1 pt-0.5">
                           {q.knowledgePoints.map((kp) => (
@@ -1034,6 +1073,7 @@ export function PapersPage() {
             )}
           </div>
         )}
+        </ContentSoftSwap>
       </div>
 
       {/* 上传新试卷提取 / Word 原生直导弹窗 */}

@@ -20,7 +20,12 @@ import {
   Upload,
 } from 'lucide-react';
 import type { StudentAssignmentDetailView } from '@hongbi/schema';
-import { studentApi, type StudentPdfMode } from '@/lib/studentApi';
+import {
+  studentApi,
+  type EnrichedStudentAssignmentFeedbackResult,
+  type StudentPdfMode,
+} from '@/lib/studentApi';
+import { api } from '@/lib/api';
 import {
   MAX_SINGLE_FILE_BYTES,
   prepareUploadPayloads,
@@ -38,7 +43,7 @@ import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Spinner, Textarea, cn } from '@/components/ui/primitives';
 import { MathText } from '@/components/MathText';
 import { SafeImage } from '@/components/SafeImage';
-import { SvgFigure } from '@/components/SvgFigure';
+import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { useToast } from '@/app/providers';
 import {
   formatDueBadge,
@@ -1101,6 +1106,7 @@ function FeedbackQuestionProofRow({
   showAnswers: boolean;
 }) {
   const [answerOpen, setAnswerOpen] = useState(false);
+  const enrichedItem = item as EnrichedStudentAssignmentFeedbackResult;
   const verdictMeta = getVerdictMeta(item.verdict);
   const errorTagMeta = getErrorTagMeta(item.errorTag);
   const isWrongOrPartial =
@@ -1110,6 +1116,11 @@ function FeedbackQuestionProofRow({
     (Boolean(item.answerLatex.trim()) ||
       Boolean(item.analysisLatex.trim()) ||
       item.rubric.length > 0);
+  const resolvedSliceUrl =
+    enrichedItem.answerSliceUrl ??
+    (enrichedItem.answerSliceKey || (enrichedItem.answerRegions && enrichedItem.answerRegions.length > 0)
+      ? api.resultSliceUrl(item.id)
+      : null);
 
   return (
     <div className="print-item py-5 first:pt-4 last:pb-1">
@@ -1160,45 +1171,95 @@ function FeedbackQuestionProofRow({
         </div>
       </div>
 
-      {/* 原题题干与选项（直印纸面，外层横向安全滚动防长公式硬切） */}
-      {item.stemLatex && (
-        <div className="mt-2.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
-          <MathText text={item.stemLatex} />
-          {item.optionsJson.length > 0 && (
-            <div className="mt-2 space-y-1 pl-2 text-[13.5px] text-[var(--ink-secondary)]">
-              {item.optionsJson.map((opt, idx) => (
-                <div key={idx} className="max-w-full overflow-x-auto">
-                  <MathText text={opt} />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {item.figureSvg && (
-        <div className="mt-3">
-          <SvgFigure
-            svg={item.figureSvg}
-            className="w-full rounded-none border-0 bg-transparent p-0"
+      {/* 原题题干、矢量配图、智能选项与复合小问（直印纸面，数理图优先干净矢量） */}
+      {(item.stemLatex || item.figureSvg || (enrichedItem.parts && enrichedItem.parts.length > 0)) && (
+        <div className="mt-2.5">
+          <CompositeQuestionView
+            stemLatex={item.stemLatex}
+            stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]"
+            figureSvg={item.figureSvg}
+            figureKind={enrichedItem.figureKind}
+            figureClassName="w-full rounded-none border-0 bg-transparent p-0"
+            structuredOptions={enrichedItem.structuredOptions}
+            optionsJson={item.optionsJson}
+            optionLayout={enrichedItem.optionLayout}
+            parts={enrichedItem.parts}
+            showPartAnswers={showAnswers && answerOpen}
           />
         </div>
       )}
 
-      {/* 我的作答（左竖线排印，无灰底盒） */}
-      {item.studentAnswerLatex && (
+      {/* 复合大题分小问得分明细 */}
+      {enrichedItem.partResults && enrichedItem.partResults.length > 0 && (
+        <ul
+          data-slot="student-part-results"
+          className="mt-3 divide-y divide-[var(--border-default)]/70 border-t border-dashed border-[var(--border-default)] pt-2 text-xs"
+        >
+          {enrichedItem.partResults.map((pr, idx) => {
+            const pm = getVerdictMeta(pr.verdict);
+            return (
+              <li
+                key={pr.partId ?? `${pr.partNo}-${idx}`}
+                className="flex flex-wrap items-baseline justify-between gap-2 py-1.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-data font-semibold text-[var(--brand-ink)]">
+                      {pr.partNo}
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[11px] font-medium',
+                        pm.tone === 'correct'
+                          ? 'text-[var(--verdict-correct)]'
+                          : pm.tone === 'wrong'
+                            ? 'text-[var(--verdict-wrong)]'
+                            : 'text-[var(--verdict-review)]',
+                      )}
+                    >
+                      {pm.symbol} {pm.label}
+                    </span>
+                  </div>
+                  {pr.comment && (
+                    <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                      <MathText text={pr.comment} />
+                    </div>
+                  )}
+                </div>
+                <span className="shrink-0 font-mono-data font-semibold text-[var(--ink-primary)]">
+                  {formatScore(pr.score)} / {formatScore(pr.maxScore)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {/* 我的作答（左竖线排印 + 原卷手写/辅助线切片） */}
+      {(item.studentAnswerLatex || resolvedSliceUrl) && (
         <div
           className={cn(
-            'mt-3 border-l-2 pl-3.5',
+            'mt-3 space-y-2.5 border-l-2 pl-3.5',
             isWrongOrPartial
               ? 'border-[var(--verdict-wrong-border)]'
               : 'border-[var(--border-strong)]',
           )}
         >
-          <p className="text-[11px] tracking-[0.1em] text-[var(--ink-muted)]">我的作答</p>
-          <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
-            <MathText text={item.studentAnswerLatex} />
-          </div>
+          {item.studentAnswerLatex && (
+            <div>
+              <p className="text-[11px] tracking-[0.1em] text-[var(--ink-muted)]">我的作答</p>
+              <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
+                <MathText text={item.studentAnswerLatex} />
+              </div>
+            </div>
+          )}
+          {resolvedSliceUrl && (
+            <AnswerSlicePreview
+              src={resolvedSliceUrl}
+              label="原卷作答与辅助线切片"
+              compact
+            />
+          )}
         </div>
       )}
 

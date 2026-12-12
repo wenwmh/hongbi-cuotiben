@@ -29,6 +29,16 @@ export interface PageAnchorItem {
   tone?: 'correct' | 'review' | 'wrong' | 'neutral';
 }
 
+export interface PageAnswerRegionItem {
+  id: string;
+  regionIndex?: number;
+  bbox: [number, number, number, number];
+  label: string;
+  kind?: 'work' | 'annotated_figure';
+  selected?: boolean;
+  tone?: 'correct' | 'review' | 'wrong' | 'neutral';
+}
+
 export interface ComputeAnchorFocusOffsetInput {
   stageSize: PageViewerDimensions | null;
   fittedSize: PageViewerDimensions | null;
@@ -214,7 +224,9 @@ export interface PageViewerProps {
   anchor?: { y: number; label: string } | null;
   /** 可选：当前页所有有 anchorY 的题目锚点；未传时完全沿用单 anchor 兼容渲染 */
   pageAnchors?: PageAnchorItem[];
-  /** 点击左图题号锚点时回调，用于反向选中右侧对应题卡 */
+  /** 可选：当前页二维作答区域取景框（0–1000 归一化坐标），支持双向点击定位 */
+  answerRegions?: PageAnswerRegionItem[];
+  /** 点击左图题号锚点或二维取景框时回调，用于反向选中右侧对应题卡 */
   onSelectAnchor?: (id: string) => void;
   /** 外部显式触发跟焦计数器（如切题/点击页码/深链回跳时递增） */
   focusAnchorSeq?: number;
@@ -231,6 +243,7 @@ export function PageViewer({
   onPageChange,
   anchor,
   pageAnchors,
+  answerRegions,
   onSelectAnchor,
   focusAnchorSeq = 0,
   preloadUrls,
@@ -275,8 +288,18 @@ export function PageViewer({
     () => laidOutAnchors.find((a) => a.selected) ?? null,
     [laidOutAnchors],
   );
-  const activeAnchorY = anchor?.y ?? selectedPageAnchor?.y ?? null;
-  const activeAnchorId = selectedPageAnchor?.id ?? (anchor ? `single:${anchor.label}:${anchor.y}` : null);
+  const selectedRegion = useMemo(
+    () => (answerRegions ?? []).find((r) => r.selected) ?? null,
+    [answerRegions],
+  );
+  const selectedRegionCenterY = selectedRegion
+    ? Math.round(((selectedRegion.bbox[1] + selectedRegion.bbox[3]) / 2) * 10) / 10
+    : null;
+  const activeAnchorY = anchor?.y ?? selectedPageAnchor?.y ?? selectedRegionCenterY ?? null;
+  const activeAnchorId =
+    selectedPageAnchor?.id ??
+    selectedRegion?.id ??
+    (anchor ? `single:${anchor.label}:${anchor.y}` : null);
 
   // 监听主画布舞台可用尺寸，支撑 90°/270° 旋转时的视口自适应尺寸计算；无 ResizeObserver 时安全降级。
   useLayoutEffect(() => {
@@ -733,6 +756,67 @@ export function PageViewer({
                 imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
               )}
             />
+            {imgStatus === 'loaded' && answerRegions && answerRegions.length > 0 && (
+              <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-10">
+                {answerRegions.map((region, idx) => {
+                  const [x1, y1, x2, y2] = region.bbox;
+                  const left = clamp(Math.min(x1, x2), 0, 1000) / 10;
+                  const top = clamp(Math.min(y1, y2), 0, 1000) / 10;
+                  const width = Math.max(1, clamp(Math.abs(x2 - x1), 0, 1000) / 10);
+                  const height = Math.max(1, clamp(Math.abs(y2 - y1), 0, 1000) / 10);
+                  const isSelected = Boolean(region.selected);
+                  const interactive = Boolean(onSelectAnchor);
+                  return (
+                    <button
+                      key={`${region.id}-${region.regionIndex ?? idx}`}
+                      type="button"
+                      data-slot="page-answer-region"
+                      data-region-id={region.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      aria-label={`定位到${region.label}作答区`}
+                      aria-pressed={isSelected}
+                      disabled={!interactive}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectAnchor?.(region.id);
+                      }}
+                      style={{
+                        left: `${left}%`,
+                        top: `${top}%`,
+                        width: `${width}%`,
+                        height: `${height}%`,
+                      }}
+                      className={cn(
+                        'absolute rounded-[3px] text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                        interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none',
+                        isSelected
+                          ? cn(
+                              'z-20 border-2 border-[var(--brand)] bg-[var(--brand)]/12 shadow-[0_0_0_1px_rgba(255,255,255,0.75)]',
+                              anchorPulsing && 'hb-anchor-pulse',
+                            )
+                          : 'z-10 border border-dashed border-[var(--brand)]/55 bg-[var(--brand)]/[0.04] hover:border-[var(--brand)] hover:bg-[var(--brand)]/10',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'absolute -top-5 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold shadow-xs',
+                          isSelected
+                            ? 'bg-[var(--brand)] text-white'
+                            : 'border border-[var(--brand-border)] bg-white/90 text-[var(--brand-ink)]',
+                        )}
+                      >
+                        <span>{region.label}</span>
+                        {region.kind === 'annotated_figure' && (
+                          <span className="opacity-80">· 附图</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {imgStatus === 'loaded' && hasMultiAnchors
               ? laidOutAnchors.map((item) => {
                   const isSelected = Boolean(item.selected);
