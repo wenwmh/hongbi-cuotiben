@@ -763,13 +763,100 @@ describe('PR-3 Audit Remediation: Auth, Classroom Rate Limit, Anti-OOM, Privacy 
       updatedAt: env.at,
     });
 
-    // 合并题同步重置 embeddingSpace: ''
+    // 合并题在默认 autoLocalEmbed 模式下自动重算新的本地 1536 维向量；当通道为 off 或外部 provider 时重置为空
     const mergedPaperQ = await teacher.req('POST', `/papers/${paper.id}/questions/merge`, {
       questionIds: [q1.id, q2.id],
     });
     expect(mergedPaperQ.statusCode).toBe(200);
-    expect(mergedPaperQ.json().embeddingSpace).toBe('');
-    expect(mergedPaperQ.json().hasEmbedding).toBe(false);
+    expect(mergedPaperQ.json().embeddingSpace).toBe(LOCAL_EMBEDDING_SPACE);
+    expect(mergedPaperQ.json().hasEmbedding).toBe(true);
+    const mergedRawAuto = await env.db.get('paperQuestions', q1.id);
+    expect(mergedRawAuto?.embedding).toHaveLength(1536);
+    expect(mergedRawAuto?.embedding).not.toEqual(q1.embedding);
+
+    await teacher.req('PATCH', '/me/prefs', { embeddingMode: 'off' });
+    const qOff1 = await env.db.put('paperQuestions', {
+      id: 'pq-ops-off-1',
+      paperId: paper.id,
+      ownerId: 'teacher-1',
+      orderIndex: 1,
+      no: '3',
+      stemLatex: '题3',
+      normalizedText: '题3',
+      embedding: localTextEmbedding1536('题3'),
+      embeddingSpace: LOCAL_EMBEDDING_SPACE,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const qOff2 = await env.db.put('paperQuestions', {
+      id: 'pq-ops-off-2',
+      paperId: paper.id,
+      ownerId: 'teacher-1',
+      orderIndex: 2,
+      no: '4',
+      stemLatex: '题4',
+      normalizedText: '题4',
+      embedding: localTextEmbedding1536('题4'),
+      embeddingSpace: LOCAL_EMBEDDING_SPACE,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const mergedOff = await teacher.req('POST', `/papers/${paper.id}/questions/merge`, {
+      questionIds: [qOff1.id, qOff2.id],
+    });
+    expect(mergedOff.statusCode).toBe(200);
+    expect(mergedOff.json().embeddingSpace).toBe('');
+    expect(mergedOff.json().hasEmbedding).toBe(false);
+
+    const extEmbProv = (
+      await teacher.req('POST', '/providers', {
+        name: '外部向量引擎',
+        api: 'openai-completions',
+        baseUrl: 'https://8.8.8.8/v1',
+        apiKey: 'sk-ext-emb',
+        model: 'gpt-4o',
+        embeddingModel: 'text-embedding-3-small',
+        shared: false,
+      })
+    ).json();
+    await teacher.req('PATCH', '/me/prefs', {
+      embeddingMode: 'provider',
+      embeddingProviderId: extEmbProv.id,
+    });
+    const qExt1 = await env.db.put('paperQuestions', {
+      id: 'pq-ops-ext-1',
+      paperId: paper.id,
+      ownerId: 'teacher-1',
+      orderIndex: 2,
+      no: '5',
+      stemLatex: '题5',
+      normalizedText: '题5',
+      embedding: localTextEmbedding1536('题5'),
+      embeddingSpace: LOCAL_EMBEDDING_SPACE,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const qExt2 = await env.db.put('paperQuestions', {
+      id: 'pq-ops-ext-2',
+      paperId: paper.id,
+      ownerId: 'teacher-1',
+      orderIndex: 3,
+      no: '6',
+      stemLatex: '题6',
+      normalizedText: '题6',
+      embedding: localTextEmbedding1536('题6'),
+      embeddingSpace: LOCAL_EMBEDDING_SPACE,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const mergedExt = await teacher.req('POST', `/papers/${paper.id}/questions/merge`, {
+      questionIds: [qExt1.id, qExt2.id],
+    });
+    expect(mergedExt.statusCode).toBe(200);
+    expect(mergedExt.json().embeddingSpace).toBe('');
+    expect(mergedExt.json().hasEmbedding).toBe(false);
+    await teacher.req('DELETE', `/providers/${extEmbProv.id}`);
+    await teacher.req('PATCH', '/me/prefs', { embeddingMode: 'auto' });
 
     // 页图存在带 nosniff；页图缺失返回 404（非 500）
     const pPage1 = await teacher.req('GET', `/papers/${paper.id}/pages/1`);

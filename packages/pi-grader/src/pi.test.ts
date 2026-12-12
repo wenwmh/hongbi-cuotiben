@@ -38,6 +38,8 @@ import {
   DEFAULT_EXTRACT_PROMPT_ID,
   AGENT_FINAL_DIRECTIVES,
   SUBQUESTION_STEM_RULE,
+  SUBQUESTION_SCORE_RULE,
+  NO_INTERNAL_FIELD_NAMES_RULE,
   finalizeAgentSystemPrompt,
   getBuiltinPromptTemplate,
   isBuiltinPromptId,
@@ -49,6 +51,12 @@ import {
   selectRecheckCandidates,
   composeRecheckPrompt,
   recheckSingleQuestion,
+  parseHierarchicalQuestionNo,
+  inferMergedQuestionNo,
+  mergeQuestionStemsSmart,
+  mergeSubquestionBlocksSmart,
+  comparePaperQuestionNos,
+  sortQuestionsNaturally,
 } from './index.js';
 import type { AskModel, ModelConfig, PiStreamFn } from './index.js';
 
@@ -4927,4 +4935,200 @@ it('PR-1 P0#5 & P1#7: allows 0-question windows, guards text-only vision, diagno
   });
   expect(solveSplitCalls).toEqual([[1, 2, 3, 4], [1, 2], [3, 4]]);
   expect(splitSolved.questions).toHaveLength(2);
+});
+
+it('Item #62 PR-2: enforces subquestion score allocation & bans internal field leakage, sorts extracted questions naturally, and deduplicates shared stems smartly', async () => {
+  // 1. 提取、批改与定锚提示词均固化小问分值拆摊硬约束与禁止内部 JSON 字段名外露
+  expect(SUBQUESTION_SCORE_RULE).toContain('严禁将大题总分重复赋给每一个小问');
+  expect(NO_INTERNAL_FIELD_NAMES_RULE).toContain('max_score');
+  expect(NO_INTERNAL_FIELD_NAMES_RULE).toContain('step_scores');
+  expect(NO_INTERNAL_FIELD_NAMES_RULE).toContain('needs_review');
+
+  const extractSys = composeExtractPrompt();
+  const gradeSys = composeGradingPrompt();
+  const solveSys = composeSolveAnchorPrompt();
+  for (const sys of [extractSys, gradeSys, solveSys]) {
+    expect(sys).toContain('严禁将大题总分重复赋给每一个小问');
+  }
+  expect(extractSys).toContain(NO_INTERNAL_FIELD_NAMES_RULE);
+  expect(gradeSys).toContain(NO_INTERNAL_FIELD_NAMES_RULE);
+
+  // 2. 层级题号解析与合并默认父题号推断
+  expect(parseHierarchicalQuestionNo('18(1)')).toMatchObject({ parentNo: '18', subLabel: '(1)', subIndex: 1 });
+  expect(parseHierarchicalQuestionNo('18（2）')).toMatchObject({ parentNo: '18', subLabel: '(2)', subIndex: 2 });
+  expect(parseHierarchicalQuestionNo('18-1')).toMatchObject({ parentNo: '18', subLabel: '(1)', subIndex: 1 });
+  expect(parseHierarchicalQuestionNo('18.2')).toMatchObject({ parentNo: '18', subLabel: '(2)', subIndex: 2 });
+  expect(parseHierarchicalQuestionNo('18①')).toMatchObject({ parentNo: '18', subLabel: '(1)', subIndex: 1 });
+  expect(parseHierarchicalQuestionNo('5')).toMatchObject({ parentNo: '5', subLabel: null, subIndex: null });
+
+  expect(inferMergedQuestionNo(['20(1)', '20(2)', '20(3)'], ['1', '19', '21'])).toBe('20');
+  expect(inferMergedQuestionNo(['20(1)', '20(2)'], ['1', '20(3)', '21'])).toBe('20(1)');
+  expect(inferMergedQuestionNo(['5', '6'], ['1', '7'])).toBe('5');
+
+  // 3. mergeQuestionStemsSmart：三小问共享公共大题干精准去重（保留 1 份公共题干 + 各自设问）
+  const sharedIntro =
+    '如图，在菱形 $ABCD$ 中，对角线 $AC, BD$ 相交于点 $O$，已知 $AB = 5$，$AC = 6$。';
+  const merged20 = mergeQuestionStemsSmart([
+    { no: '20(1)', stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；` },
+    { no: '20(2)', stemLatex: `${sharedIntro}  \n（2）求菱形 $ABCD$ 的面积；` },
+    {
+      no: '20(3)',
+      stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；\n（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。`,
+    },
+  ]);
+  expect(merged20.split('在菱形 $ABCD$ 中')).toHaveLength(2);
+  expect(merged20).toContain('（1）求对角线 $BD$ 的长；');
+  expect(merged20).toContain('（2）求菱形 $ABCD$ 的面积；');
+  expect(merged20).toContain('（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。');
+  expect(merged20.match(/求对角线 \$BD\$ 的长/g)).toHaveLength(1);
+
+  // 子问未自带 (1)/(2) 标号且以相同字“当 $...”开头时，仅在句子边界切分并自动补齐（1）（2），绝不切碎公式
+  const mergedAutoLabel = mergeQuestionStemsSmart([
+    {
+      no: '19(1)',
+      stemLatex: '已知二次函数 $f(x) = x^2 - 2ax + 3$（$a \\in \\mathbb{R}$）。\n当 $a = 1$ 时，求顶点坐标；',
+    },
+    {
+      no: '19(2)',
+      stemLatex: '已知二次函数 $f(x) = x^2 - 2ax + 3$（$a \\in \\mathbb{R}$）。 当 $x \\in [0, 2]$ 时，求最小值。',
+    },
+  ]);
+  expect(mergedAutoLabel).toBe(
+    [
+      '已知二次函数 $f(x) = x^2 - 2ax + 3$（$a \\in \\mathbb{R}$）。',
+      '（1）当 $a = 1$ 时，求顶点坐标；',
+      '（2）当 $x \\in [0, 2]$ 时，求最小值。',
+    ].join('\n'),
+  );
+
+  // 完全不同题干的独立题（即便开头碰巧同为“已知函数”）绝不误删，正常保留全文并空行连接
+  const independentA = '已知函数 $f(x) = \\sin x$，求其最小正周期。';
+  const independentB = '已知函数 $g(x) = x^2 + 1$，求 $g(2)$ 的值。';
+  expect(
+    mergeQuestionStemsSmart([
+      { no: '5', stemLatex: independentA },
+      { no: '6', stemLatex: independentB },
+    ]),
+  ).toBe(`${independentA}\n\n${independentB}`);
+
+  // 合并小问答案与解析自动冠以（1）（2）（3）前缀
+  expect(
+    mergeSubquestionBlocksSmart([
+      { no: '20(1)', text: '$BD = 8$' },
+      { no: '20(2)', text: '$24$' },
+      { no: '20(3)', text: '（3）$OE = \\frac{5}{2}$' },
+    ]),
+  ).toBe('（1）$BD = 8$\n（2）$24$\n（3）$OE = \\frac{5}{2}$');
+
+  // 4. extractPaper 与 parseDocxQuestionsLocally 默认按自然题号顺序稳定返回
+  const extractedSorted = await extractPaper({
+    pages: pages(1),
+    ask: async () => ({
+      questions: [
+        { no: '19(1)', kind: 'written', maxScore: 4, stemLatex: '题19(1)', rubric: [] },
+        { no: '2', kind: 'choice', maxScore: 3, stemLatex: '题2', optionsJson: ['A.1', 'B.2'], rubric: [] },
+        { no: '18(2)', kind: 'written', maxScore: 3, stemLatex: '题18(2)', rubric: [] },
+        { no: '1', kind: 'choice', maxScore: 3, stemLatex: '题1', optionsJson: ['A.1', 'B.2'], rubric: [] },
+        { no: '18(1)', kind: 'written', maxScore: 3, stemLatex: '题18(1)', rubric: [] },
+      ],
+    }),
+  });
+  expect(extractedSorted.map((q) => q.no)).toEqual(['1', '2', '18(1)', '18(2)', '19(1)']);
+
+  const localDocxSorted = parseDocxQuestionsLocally(
+    ['10. 填空第十题', '2. 选择第二题', '1. 选择第一题'].join('\n'),
+  );
+  expect(localDocxSorted.map((q) => q.no)).toEqual(['1', '2', '10']);
+
+  // 5. 对抗审查回归（P0-1 / P0-2 / P0-3 / P1-1 / P1-2 / P1-9）：
+  // (a) 行间公式 $$f(a) = a^2 - 2a + 1$$ 与 \begin{cases} 分段函数绝不被误判闭合切碎
+  const displayMathStem =
+    '已知含参二次函数 $$f(a) = a^2 - 2a + 1$$ 及分段函数 $$g(x) = \\begin{cases} x^2 - 1, & x \\ge 1; \\\\ 2x + (a - 1), & x < 1 \\end{cases}$$。';
+  const mergedDisplayMath = mergeQuestionStemsSmart([
+    { no: '19(1)', stemLatex: `${displayMathStem}\n（1）求 $f(3)$ 与 $g(0)$ 的值；` },
+    { no: '19(2)', stemLatex: `${displayMathStem}\n（2）求 $g(x)$ 在 $[-1, 2]$ 上的值域。` },
+  ]);
+  expect(mergedDisplayMath).toBe(
+    [
+      displayMathStem,
+      '（1）求 $f(3)$ 与 $g(0)$ 的值；',
+      '（2）求 $g(x)$ 在 $[-1, 2]$ 上的值域。',
+    ].join('\n'),
+  );
+
+  // (b) 含 "如图①所示" / "如图（1）" / "铜(I)" 的公共大题干绝不从词中劈断或提前终止去重
+  const figureRefStem =
+    '如图①所示，在如图（1）的电解池装置中盛有含铜(I)离子的电解液，电极间距为 $d$。';
+  const mergedFigureRef = mergeQuestionStemsSmart([
+    { no: '21(1)', stemLatex: `${figureRefStem}（1）写出阳极电极反应式；` },
+    { no: '21(2)', stemLatex: `${figureRefStem}（2）计算转移 $0.2\\text{ mol}$ 电子时的质量变化。` },
+  ]);
+  expect(mergedFigureRef).toBe(
+    [
+      figureRefStem,
+      '（1）写出阳极电极反应式；',
+      '（2）计算转移 $0.2\\text{ mol}$ 电子时的质量变化。',
+    ].join('\n'),
+  );
+
+  // (c) 20(3) 同时复制了 (1)+(2) 而 20(2) 未复制 (1) 时，(1) 与 (2) 均完整剥离不重复
+  const mergedSkipCopy = mergeQuestionStemsSmart([
+    { no: '20(1)', stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；` },
+    { no: '20(2)', stemLatex: `${sharedIntro}\n（2）求菱形 $ABCD$ 的面积；` },
+    {
+      no: '20(3)',
+      stemLatex: `${sharedIntro}\n（1）求对角线 $BD$ 的长；\n（2）求菱形 $ABCD$ 的面积；\n（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。`,
+    },
+  ]);
+  expect(mergedSkipCopy.match(/求对角线 \$BD\$ 的长/g)).toHaveLength(1);
+  expect(mergedSkipCopy.match(/求菱形 \$ABCD\$ 的面积/g)).toHaveLength(1);
+  expect(mergedSkipCopy).toContain('（3）若点 $E$ 为 $BC$ 中点，求 $OE$ 的长。');
+
+  // (d) 带圈数字与复合中文数字自然排序：1①, 1② 紧邻排在 2 之前绝不粘连成 11/12，十一..二十按数值升序
+  const circledSorted = sortQuestionsNaturally(
+    ['2', '10', '11', '1①', '12', '1②'].map((no) => ({ no })),
+  );
+  expect(circledSorted.map((q) => q.no)).toEqual(['1①', '1②', '2', '10', '11', '12']);
+
+  const extractedCircled = await extractPaper({
+    pages: pages(1),
+    ask: async () => ({
+      questions: ['2', '10', '11', '1①', '12', '1②'].map((no) => ({
+        no,
+        kind: 'written',
+        maxScore: 4,
+        stemLatex: `题${no}`,
+        rubric: [],
+      })),
+    }),
+  });
+  expect(extractedCircled.map((q) => q.no)).toEqual(['1①', '1②', '2', '10', '11', '12']);
+
+  const chineseSorted = sortQuestionsNaturally(
+    ['一', '十', '二十', '十二', '十一'].map((no) => ({ no })),
+  );
+  expect(chineseSorted.map((q) => q.no)).toEqual(['一', '十', '十一', '十二', '二十']);
+  expect(comparePaperQuestionNos('18Ⅺ', '18Ⅻ')).toBeLessThan(0);
+
+  // (e) 中文大题节号 "一、1".."一、8" 属于独立单题，绝不被解析成父题 "一" 的子小问
+  for (let n = 1; n <= 8; n++) {
+    expect(parseHierarchicalQuestionNo(`一、${n}`)).toMatchObject({
+      parentNo: `一、${n}`,
+      subLabel: null,
+      subIndex: null,
+    });
+  }
+  expect(parseHierarchicalQuestionNo('一(1)')).toMatchObject({
+    parentNo: '一',
+    subLabel: '(1)',
+    subIndex: 1,
+  });
+
+  // (f) mergeSubquestionBlocksSmart：答案写 "2、3、4" 时仍正常冠以（1），绝不误判为已带第 2 问标号
+  expect(
+    mergeSubquestionBlocksSmart([
+      { no: '18(1)', text: '2、3、4' },
+      { no: '18(2)', text: '9' },
+    ]),
+  ).toBe('（1）2、3、4\n（2）9');
 });

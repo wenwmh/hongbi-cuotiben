@@ -1,21 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { listLite } from '@hongbi/db';
+import { listIn, listLite } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
-  naturalQuestionCompare,
   pageKey,
 } from '@hongbi/grading-core';
 import {
+  comparePaperQuestionNos,
   extractPaperFromDocxText,
   extractSingleQuestion,
   getBuiltinPromptTemplate,
+  hasNaturalQuestionOrder,
+  inferMergedQuestionNo,
   isBuiltinPromptId,
+  mergeQuestionStemsSmart,
+  mergeSubquestionBlocksSmart,
   normalizeVisionImage,
   paperMarkdown,
   paperTex,
   parseDocxQuestionsLocally,
   prepareQuestion,
+  sortQuestionsNaturally,
 } from '@hongbi/pi-grader';
 import type { PreparedDocxQuestion } from '@hongbi/pi-grader';
 import {
@@ -694,6 +699,23 @@ export function paperRoutes(ctx: Context) {
           createdAt: old?.createdAt ?? now(),
           updatedAt: now(),
         });
+        const noChanged = !old || normalizeQuestionNo(old.no) !== normalizeQuestionNo(next.no);
+        if (noChanged) {
+          const allAfterSave = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+          if (allAfterSave.length > 1 && allAfterSave.every((q) => hasNaturalQuestionOrder(q.no))) {
+            const naturallyOrdered = sortQuestionsNaturally(allAfterSave);
+            for (const [idx, row] of naturallyOrdered.entries()) {
+              if (row.orderIndex !== idx) {
+                const reindexed = await tx.put('paperQuestions', {
+                  ...row,
+                  orderIndex: idx,
+                  updatedAt: now(),
+                });
+                if (reindexed.id === saved.id) saved = reindexed;
+              }
+            }
+          }
+        }
       } else if (qid) {
         await tx.remove('paperQuestions', qid);
         // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
@@ -884,6 +906,15 @@ export function paperRoutes(ctx: Context) {
       if (idSet.size !== req.body.questionIds.length || idSet.size < 2) {
         bad('请至少选择 2 道不同的题目进行合并');
       }
+      let autoLocalEmbed = false;
+      const prePaper = await db.get('papers', req.params.id);
+      const targetOwnerId = prePaper?.ownerId ?? a.id;
+      try {
+        const target = await workflow.resolveEmbeddingTarget(targetOwnerId);
+        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+      } catch {
+        autoLocalEmbed = false;
+      }
       return db.transaction(async (tx) => {
         const p = exists(await tx.lock('papers', req.params.id));
         own(a, p.ownerId);
@@ -903,9 +934,15 @@ export function paperRoutes(ctx: Context) {
             bad('只能合并相邻连续的题目');
           }
         }
-        const targetNo = req.body.no?.trim() || picked[0].no;
+        const remainingOutside = all.filter((q) => !idSet.has(q.id));
+        const targetNo =
+          req.body.no?.trim() ||
+          inferMergedQuestionNo(
+            picked.map((q) => q.no),
+            remainingOutside.map((q) => q.no),
+          );
         const normNo = normalizeQuestionNo(targetNo);
-        if (all.some((q) => !idSet.has(q.id) && normalizeQuestionNo(q.no) === normNo)) {
+        if (remainingOutside.some((q) => normalizeQuestionNo(q.no) === normNo)) {
           bad('合并后的题号与现有题目冲突');
         }
         const [first, ...rest] = picked;
@@ -913,30 +950,61 @@ export function paperRoutes(ctx: Context) {
         if (combinedRubric.length > 30) {
           bad(`合并后采分点总数（${combinedRubric.length}）超过上限 30 条，请先精简后再合并`);
         }
+        const combinedOptions = picked.flatMap((q) => q.optionsJson);
+        if (combinedOptions.length > 40) {
+          bad(`合并后选项总数（${combinedOptions.length}）超过上限 40 项，请先精简后再合并`);
+        }
+        const mergedKnowledgePoints = [...new Set(picked.flatMap((q) => q.knowledgePoints))].slice(
+          0,
+          100,
+        );
         const allocatedRubricIds = allocateUniqueIds(combinedRubric.map((item) => item.id));
         const mergedRubric = combinedRubric.map((item, idx) => ({
           ...item,
           id: allocatedRubricIds[idx],
         }));
+        const resolvedMaxScore =
+          req.body.maxScore !== undefined
+            ? Math.round(req.body.maxScore * 100) / 100
+            : Math.round(picked.reduce((s, q) => s + q.maxScore, 0) * 100) / 100;
+        const useSmartDedup = req.body.dedupSharedStem !== false;
+        const mergedStem = useSmartDedup
+          ? mergeQuestionStemsSmart(picked.map((q) => ({ no: q.no, stemLatex: q.stemLatex })))
+          : picked
+              .map((q) => q.stemLatex.trim())
+              .filter(Boolean)
+              .join('\n\n');
+        const mergedAnswer = useSmartDedup
+          ? mergeSubquestionBlocksSmart(
+              picked.map((q) => ({ no: q.no, text: q.answerLatex })),
+              '\n',
+            )
+          : picked
+              .map((q) => q.answerLatex)
+              .filter(Boolean)
+              .join('\n');
+        const mergedAnalysis = useSmartDedup
+          ? mergeSubquestionBlocksSmart(
+              picked.map((q) => ({ no: q.no, text: q.analysisLatex })),
+              '\n\n',
+            )
+          : picked
+              .map((q) => q.analysisLatex)
+              .filter(Boolean)
+              .join('\n\n');
         const merged = prepareQuestion(
           questionInput.parse({
             no: targetNo,
             kind: first.kind,
-            maxScore: picked.reduce((s, q) => s + q.maxScore, 0),
-            stemLatex: picked.map((q) => q.stemLatex).join('\n\n'),
-            optionsJson: picked.flatMap((q) => q.optionsJson),
-            answerLatex: picked
-              .map((q) => q.answerLatex)
-              .filter(Boolean)
-              .join('\n'),
-            analysisLatex: picked
-              .map((q) => q.analysisLatex)
-              .filter(Boolean)
-              .join('\n\n'),
+            maxScore: resolvedMaxScore,
+            stemLatex: mergedStem || first.stemLatex,
+            optionsJson: combinedOptions,
+            answerLatex: mergedAnswer,
+            analysisLatex: mergedAnalysis,
             figureSvg: picked.find((q) => q.figureSvg)?.figureSvg ?? null,
             figureTikz: picked.find((q) => q.figureTikz)?.figureTikz ?? null,
             figureCaption: picked.find((q) => q.figureCaption)?.figureCaption ?? null,
-            knowledgePoints: [...new Set(picked.flatMap((q) => q.knowledgePoints))],
+            knowledgePoints: mergedKnowledgePoints,
             rubric: mergedRubric,
           }),
         );
@@ -944,8 +1012,22 @@ export function paperRoutes(ctx: Context) {
         const retiredMergeFigureKeys = picked
           .map((q) => q.figureImageKey)
           .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
+        const restIds = rest.map((r) => r.id);
+        if (restIds.length > 0) {
+          const stamp = now();
+          const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', restIds);
+          for (const m of linkedMistakes) {
+            await tx.put('mistakes', { ...m, paperQuestionId: first.id, updatedAt: stamp });
+          }
+          const linkedResults = await listIn(tx, 'questionResults', 'paperQuestionId', restIds);
+          for (const qr of linkedResults) {
+            await tx.put('questionResults', { ...qr, paperQuestionId: first.id, updatedAt: stamp });
+          }
+        }
         for (const r of rest) await tx.remove('paperQuestions', r.id);
-        const saved = await tx.put('paperQuestions', {
+        const textUnchanged =
+          first.normalizedText === merged.normalizedText && first.embedding !== null;
+        let saved = await tx.put('paperQuestions', {
           ...merged,
           id: first.id,
           ownerId: p.ownerId,
@@ -953,14 +1035,29 @@ export function paperRoutes(ctx: Context) {
           orderIndex: first.orderIndex,
           figureImageKey: figureHolder?.figureImageKey ?? null,
           figureMode: figureHolder?.figureMode ?? first.figureMode,
-          embedding: null,
-          embeddingSpace: '',
+          embedding: textUnchanged
+            ? first.embedding
+            : autoLocalEmbed
+              ? localTextEmbedding1536(merged.normalizedText || merged.stemLatex)
+              : null,
+          embeddingSpace: textUnchanged
+            ? first.embeddingSpace
+            : autoLocalEmbed
+              ? LOCAL_EMBEDDING_SPACE
+              : '',
           createdAt: first.createdAt,
           updatedAt: now(),
         });
-        const remaining = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const remainingRaw = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+        const remaining =
+          remainingRaw.length > 1 && remainingRaw.every((q) => hasNaturalQuestionOrder(q.no))
+            ? sortQuestionsNaturally(remainingRaw)
+            : remainingRaw;
         for (const [idx, row] of remaining.entries()) {
-          if (row.orderIndex !== idx) await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+          if (row.orderIndex !== idx) {
+            const reindexed = await tx.put('paperQuestions', { ...row, orderIndex: idx, updatedAt: now() });
+            if (reindexed.id === saved.id) saved = reindexed;
+          }
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         await tx.put('papers', { ...p, fullLatex: paperTex(p.title, refreshed), updatedAt: now() });
@@ -979,11 +1076,21 @@ export function paperRoutes(ctx: Context) {
       const p = exists(await tx.lock('papers', req.params.id));
       own(a, p.ownerId);
       requireState(p.status === 'done', '试卷尚未完成');
-      const all = await tx.list('paperQuestions', { paperId: p.id });
-      const sorted = [...all].sort((x, y) => naturalQuestionCompare(x.no, y.no));
+      const current = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
+      const sorted = [...current].sort((x, y) => comparePaperQuestionNos(x.no, y.no));
+      const unchanged = sorted.every(
+        (row, idx) => row.id === current[idx]?.id && row.orderIndex === idx,
+      );
+      if (unchanged) {
+        return sorted.map(stripEmbedding);
+      }
       const out = [];
       for (const [orderIndex, row] of sorted.entries()) {
-        out.push(await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }));
+        out.push(
+          row.orderIndex === orderIndex
+            ? row
+            : await tx.put('paperQuestions', { ...row, orderIndex, updatedAt: now() }),
+        );
       }
       await tx.put('papers', { ...p, fullLatex: paperTex(p.title, out), updatedAt: now() });
       return out.map(stripEmbedding);
