@@ -26,6 +26,7 @@ import type {
   CreatePoolQuestionInput,
   CreateSubmission,
   DetectCornersOutput,
+  DiagramSpec,
   DiscoveredModel,
   DiscoverModelsInput,
   DiscoverModelsResponse,
@@ -40,6 +41,7 @@ import type {
   InlineFigureImageInput,
   LinkPaperResult,
   Mistake,
+  MistakeFigureMode,
   MistakeHintInput,
   MistakeHintResult,
   MistakeIndexResult,
@@ -361,11 +363,20 @@ export interface RecognizeQuestionResponse {
     maxScore: number;
     stemLatex: string;
     optionsJson: string[];
+    structuredOptions?: StructuredOption[];
+    optionLayout?: OptionLayout;
+    parts?: QuestionPart[];
     answerLatex: string;
     analysisLatex: string;
+    answerSource?: AnswerSource;
     knowledgePoints: string[];
     figure_bbox: [number, number, number, number] | null;
     figureCaption: string | null;
+    figureKind?: FigureKind;
+    diagramSpec?: DiagramSpec | null;
+    figureSvg?: string | null;
+    figureTikz?: string | null;
+    figureMode?: MistakeFigureMode;
   };
   croppedFigure: { mime: 'image/jpeg'; data: string } | null;
   similarPaperQuestions: SimilarPaperQuestionMatch[];

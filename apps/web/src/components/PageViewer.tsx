@@ -31,6 +31,7 @@ export interface PageAnchorItem {
 
 export interface PageAnswerRegionItem {
   id: string;
+  page?: number;
   regionIndex?: number;
   bbox: [number, number, number, number];
   label: string;
@@ -288,12 +289,27 @@ export function PageViewer({
     () => laidOutAnchors.find((a) => a.selected) ?? null,
     [laidOutAnchors],
   );
+  const visibleAnswerRegions = useMemo(
+    () =>
+      (answerRegions ?? []).filter(
+        (r) =>
+          (r.page === undefined || r.page === page) &&
+          Array.isArray(r.bbox) &&
+          r.bbox.length === 4 &&
+          r.bbox.every((v) => Number.isFinite(v)),
+      ),
+    [answerRegions, page],
+  );
   const selectedRegion = useMemo(
-    () => (answerRegions ?? []).find((r) => r.selected) ?? null,
-    [answerRegions],
+    () => visibleAnswerRegions.find((r) => r.selected) ?? null,
+    [visibleAnswerRegions],
   );
   const selectedRegionCenterY = selectedRegion
-    ? Math.round(((selectedRegion.bbox[1] + selectedRegion.bbox[3]) / 2) * 10) / 10
+    ? (() => {
+        const cy1 = clamp(selectedRegion.bbox[1], 0, 1000);
+        const cy2 = clamp(selectedRegion.bbox[3], 0, 1000);
+        return Math.round(((cy1 + cy2) / 2) * 10) / 10;
+      })()
     : null;
   const activeAnchorY = anchor?.y ?? selectedPageAnchor?.y ?? selectedRegionCenterY ?? null;
   const activeAnchorId =
@@ -756,14 +772,18 @@ export function PageViewer({
                 imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
               )}
             />
-            {imgStatus === 'loaded' && answerRegions && answerRegions.length > 0 && (
+            {imgStatus === 'loaded' && visibleAnswerRegions.length > 0 && (
               <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-10">
-                {answerRegions.map((region, idx) => {
-                  const [x1, y1, x2, y2] = region.bbox;
-                  const left = clamp(Math.min(x1, x2), 0, 1000) / 10;
-                  const top = clamp(Math.min(y1, y2), 0, 1000) / 10;
-                  const width = Math.max(1, clamp(Math.abs(x2 - x1), 0, 1000) / 10);
-                  const height = Math.max(1, clamp(Math.abs(y2 - y1), 0, 1000) / 10);
+                {visibleAnswerRegions.map((region, idx) => {
+                  const [rawX1, rawY1, rawX2, rawY2] = region.bbox;
+                  const cx1 = clamp(Math.min(rawX1, rawX2), 0, 1000);
+                  const cy1 = clamp(Math.min(rawY1, rawY2), 0, 1000);
+                  const cx2 = clamp(Math.max(rawX1, rawX2), 0, 1000);
+                  const cy2 = clamp(Math.max(rawY1, rawY2), 0, 1000);
+                  const left = Math.min(cx1 / 10, 99);
+                  const top = Math.min(cy1 / 10, 99);
+                  const width = Math.min(100 - left, Math.max(1, (cx2 - cx1) / 10));
+                  const height = Math.min(100 - top, Math.max(1, (cy2 - cy1) / 10));
                   const isSelected = Boolean(region.selected);
                   const interactive = Boolean(onSelectAnchor);
                   return (

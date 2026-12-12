@@ -1034,6 +1034,7 @@ function MistakeWorkbookSheet({
           <CompositeQuestionView
             stemLatex={mistake.stemLatex}
             stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]"
+            contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
             figureImageUrl={
               mistake.hasFigureImage
                 ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt)

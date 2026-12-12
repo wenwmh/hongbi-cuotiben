@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { ErrorTag, Submission } from '@hongbi/schema';
+import { normalizeQuestionNo, type ErrorTag, type Submission } from '@hongbi/schema';
 import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
 import type { BatchQuestionPartStat, BatchQuestionStat } from '@/lib/api';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
@@ -11,6 +11,45 @@ export interface OptionDistEntry {
   rate: number;
 }
 
+/**
+ * 清洗选择题标准答案或学生所选选项：
+ * 先剥离 \boxed{...} / \text{...} / \mathrm{...} / $ 等 LaTeX 壳，再提取去重排序后的大写选项键集合
+ * （如 "\boxed{B}" -> "B"，"选 A（因为 $AB=CD$）" -> "A"，"A, C" / "CA" -> "AC"）
+ */
+export function normalizeChoiceOptionKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let s = raw
+    .trim()
+    .replace(/[\uFF21-\uFF28]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF41-\uFF48]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0).toUpperCase());
+  if (!s) return null;
+  for (let i = 0; i < 4; i++) {
+    const next = s.replace(
+      /\\(?:boxed|text|mathrm|mathbf|mathit|textbf|operatorname|rm|bf)\s*\{([^{}]*)\}/gi,
+      '$1',
+    );
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(/\\[a-zA-Z]+/g, ' ').replace(/[$]/g, ' ').trim();
+  if (!s) return null;
+
+  const leadingAnswer = s.match(
+    /^(?:答案|正确选项|选|选项)?\s*[:：是为]?\s*\(?([A-Ha-h](?:\s*[,，、/&\s]\s*[A-Ha-h])*)\)?(?:\s*[。.!！；;（(]|$)/,
+  );
+  const candidate = leadingAnswer ? leadingAnswer[1] : s;
+  const stripped = candidate.replace(/[\s,，、/&+·\-()（）.．]+/g, '').toUpperCase();
+  if (/^[A-H]{1,8}$/.test(stripped)) {
+    const uniqueSorted = [...new Set(stripped.split(''))].sort().join('');
+    return uniqueSorted || null;
+  }
+  const isolated = [...s.matchAll(/(?<![A-Za-z])([A-H])(?![A-Za-z])/g)].map((m) => m[1]);
+  if (isolated.length > 0) {
+    return [...new Set(isolated)].sort().join('');
+  }
+  return null;
+}
+
 /** 统计客观题各选项（A/B/C/D 等）全班选率，同时兼容后端预聚合 optionDistribution 与逐生样本 selectedOption */
 export function computeOptionDistribution(
   row: Pick<BatchQuestionStat, 'optionDistribution' | 'samples'>,
@@ -18,7 +57,7 @@ export function computeOptionDistribution(
   const counts = new Map<string, number>();
   if (row.optionDistribution && Object.keys(row.optionDistribution).length > 0) {
     for (const [opt, cnt] of Object.entries(row.optionDistribution)) {
-      const key = opt.trim().toUpperCase();
+      const key = normalizeChoiceOptionKey(opt) ?? opt.trim().toUpperCase();
       if (!key || !Number.isFinite(cnt) || cnt <= 0) continue;
       counts.set(key, (counts.get(key) ?? 0) + cnt);
     }
@@ -26,7 +65,7 @@ export function computeOptionDistribution(
     for (const sp of row.samples) {
       const raw = sp.selectedOption?.trim();
       if (!raw) continue;
-      const key = raw.toUpperCase();
+      const key = normalizeChoiceOptionKey(raw) ?? raw.toUpperCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
@@ -56,19 +95,21 @@ export function computePartBreakdown(
   let seq = 0;
   for (const sp of row.samples) {
     for (const pr of sp.partResults ?? []) {
-      const key = pr.partNo.trim();
-      if (!key) continue;
-      const entry = acc.get(key) ?? {
-        partNo: key,
+      if (pr.score === null || pr.score === undefined || !Number.isFinite(pr.score)) continue;
+      const rawPartNo = pr.partNo.trim();
+      const normKey = normalizeQuestionNo(rawPartNo);
+      if (!normKey) continue;
+      const entry = acc.get(normKey) ?? {
+        partNo: rawPartNo,
         scoreSum: 0,
         maxSum: 0,
         count: 0,
         order: seq++,
       };
-      entry.scoreSum += pr.score ?? 0;
+      entry.scoreSum += pr.score;
       entry.maxSum += pr.maxScore;
       entry.count += 1;
-      acc.set(key, entry);
+      acc.set(normKey, entry);
     }
   }
   return [...acc.values()]
@@ -97,7 +138,7 @@ export function OptionDistributionStrip({
   compact?: boolean;
 }) {
   if (entries.length === 0) return null;
-  const normalizedCorrect = correctOption?.trim().toUpperCase().replace(/[^A-H]/g, '') || null;
+  const normalizedCorrect = normalizeChoiceOptionKey(correctOption);
 
   return (
     <div

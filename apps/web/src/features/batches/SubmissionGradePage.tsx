@@ -1661,7 +1661,7 @@ function QuestionResultCard({
         >
           {item.answerSliceKey || (item.answerRegions && item.answerRegions.length > 0) ? (
             <AnswerSlicePreview
-              src={api.resultSliceUrl(item.id, { cacheBust: item.updatedAt })}
+              src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
               label="学生原卷作答与辅助线切片"
               compact
               onRecrop={
@@ -3381,6 +3381,7 @@ export function SubmissionGradePage() {
         if (reg.page !== safePage) return;
         regions.push({
           id: r.id,
+          page: reg.page,
           regionIndex: idx,
           bbox: reg.bbox,
           label: formatQuestionHeading(r.questionNo),

@@ -209,7 +209,7 @@ export function AppShell() {
       {!isFullscreenWorkbench && showLibrarySwitch && (
         <nav
           aria-label="题库与错题子导航"
-          className="no-print flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 sm:px-5"
+          className="no-print flex min-h-9 max-sm:min-h-[44px] shrink-0 items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-0.5 sm:px-5"
         >
           {[
             {

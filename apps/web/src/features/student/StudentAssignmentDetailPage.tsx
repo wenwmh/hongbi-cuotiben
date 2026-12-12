@@ -1115,11 +1115,16 @@ function FeedbackQuestionProofRow({
     showAnswers &&
     (Boolean(item.answerLatex.trim()) ||
       Boolean(item.analysisLatex.trim()) ||
-      item.rubric.length > 0);
+      item.rubric.length > 0 ||
+      Boolean(enrichedItem.parts?.some((p) => p.answerLatex.trim() || p.analysisLatex.trim())));
   const resolvedSliceUrl =
     enrichedItem.answerSliceUrl ??
     (enrichedItem.answerSliceKey || (enrichedItem.answerRegions && enrichedItem.answerRegions.length > 0)
-      ? api.resultSliceUrl(item.id)
+      ? api.resultSliceUrl(item.id, {
+          cacheBust:
+            enrichedItem.answerSliceKey ||
+            (enrichedItem as { updatedAt?: string }).updatedAt,
+        })
       : null);
 
   return (
@@ -1177,6 +1182,7 @@ function FeedbackQuestionProofRow({
           <CompositeQuestionView
             stemLatex={item.stemLatex}
             stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]"
+            contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
             figureSvg={item.figureSvg}
             figureKind={enrichedItem.figureKind}
             figureClassName="w-full rounded-none border-0 bg-transparent p-0"

@@ -105,7 +105,7 @@ export function QuestionFigure({
                     handleSelectMode('svg');
                   }}
                   className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
                     activeKind === 'svg'
                       ? 'bg-[var(--brand)] text-white'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -121,7 +121,7 @@ export function QuestionFigure({
                     handleSelectMode('image');
                   }}
                   className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
                     activeKind === 'image'
                       ? 'bg-[var(--brand)] text-white'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -140,7 +140,7 @@ export function QuestionFigure({
                     handleSelectMode('image');
                   }}
                   className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
                     activeKind === 'image'
                       ? 'bg-[var(--brand)] text-white'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -156,7 +156,7 @@ export function QuestionFigure({
                     handleSelectMode('svg');
                   }}
                   className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer',
+                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
                     activeKind === 'svg'
                       ? 'bg-[var(--brand)] text-white'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
@@ -240,7 +240,7 @@ export function QuestionFigure({
             onClick={() => setExpanded(true)}
             aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
             className={cn(
-              'no-print absolute rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer',
+              'no-print absolute inline-flex items-center justify-center rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[36px] max-sm:min-w-[36px]',
               canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
             )}
           >

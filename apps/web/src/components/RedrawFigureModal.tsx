@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { FigureKind } from '@hongbi/schema';
 import type { RedrawFigureInput, RedrawFigureKind } from '@/lib/api';
@@ -51,6 +51,7 @@ export function RedrawFigureModal({
     inferInitialRedrawKind(initialFigureKind),
   );
   const [instructions, setInstructions] = useState('');
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,18 +109,41 @@ export function RedrawFigureModal({
         <div className="space-y-1.5">
           <span className="block text-xs font-medium text-[var(--ink-secondary)]">图形类别</span>
           <div role="radiogroup" aria-label="矢量重绘图形类别" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {REDRAW_KIND_OPTIONS.map((opt) => {
+            {REDRAW_KIND_OPTIONS.map((opt, idx) => {
               const active = figureKind === opt.value;
               return (
                 <button
                   key={opt.value}
+                  ref={(el) => {
+                    radioRefs.current[idx] = el;
+                  }}
                   type="button"
                   role="radio"
                   aria-checked={active}
+                  tabIndex={active ? 0 : -1}
                   disabled={pending}
                   onClick={() => setFigureKind(opt.value)}
+                  onKeyDown={(e) => {
+                    if (pending) return;
+                    const total = REDRAW_KIND_OPTIONS.length;
+                    let nextIdx: number | null = null;
+                    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                      nextIdx = (idx + 1) % total;
+                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                      nextIdx = (idx - 1 + total) % total;
+                    } else if (e.key === 'Home') {
+                      nextIdx = 0;
+                    } else if (e.key === 'End') {
+                      nextIdx = total - 1;
+                    }
+                    if (nextIdx !== null) {
+                      e.preventDefault();
+                      setFigureKind(REDRAW_KIND_OPTIONS[nextIdx].value);
+                      radioRefs.current[nextIdx]?.focus();
+                    }
+                  }}
                   className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-[4px] border px-3 py-2.5 text-left transition-colors cursor-pointer max-sm:min-h-[44px]',
+                    'flex flex-col items-start gap-0.5 rounded-[4px] border px-3 py-2.5 text-left transition-colors cursor-pointer max-sm:min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                     active
                       ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]',

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Crop, Maximize2 } from 'lucide-react';
 import type {
   FigureKind,
@@ -19,24 +19,57 @@ export interface NormalizedChoiceOption {
   figureSvg?: string | null;
 }
 
-const OPTION_PREFIX_RE = /^\s*(?:\(?([A-H])\)?)\s*[.．、:：)\）]\s*(.*)$/s;
+const OPTION_PREFIX_PUNCT_RE = /^\s*(?:\(?([A-H])\)?)\s*[.．、:：)\）]\s*(.*)$/s;
+const OPTION_PREFIX_SPACE_RE = /^\s*([A-H])\s+(.+)$/s;
 const BARE_OPTION_KEY_RE = /^\s*(?:\(?([A-H])\)?)\s*[.．、:：)\）]?\s*$/;
+
+function normalizeOptionHalfWidth(input: string): string {
+  return input
+    .replace(/[\uFF21-\uFF28]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF41-\uFF48]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0).toUpperCase())
+    .replace(/（/g, '(')
+    .replace(/）/g, ')');
+}
+
+function matchLeadingOptionPrefix(raw: string): [string, string] | null {
+  const normalized = normalizeOptionHalfWidth(raw);
+  const punctMatch = normalized.match(OPTION_PREFIX_PUNCT_RE);
+  if (punctMatch) {
+    return [punctMatch[1].toUpperCase(), punctMatch[2].trim()];
+  }
+  const spaceMatch = normalized.match(OPTION_PREFIX_SPACE_RE);
+  if (spaceMatch) {
+    return [spaceMatch[1].toUpperCase(), spaceMatch[2].trim()];
+  }
+  return null;
+}
+
+function preventOrphanTrailingParens(text: string): string {
+  if (!text) return text;
+  return text.replace(
+    /([^\s])\s*([（(])([\s\u3000\u00a0]*)([）)])(\s*)$/u,
+    (_m, prev: string, open: string, inner: string, close: string, trail: string) =>
+      `${prev}\u2060${open}${inner.replace(/ /g, '\u00a0')}${close}${trail}`,
+  );
+}
 
 function stripLeadingOptionPrefix(raw: string, fallbackIdx: number): NormalizedChoiceOption {
   const trimmed = raw.trim();
-  const bareMatch = trimmed.match(BARE_OPTION_KEY_RE);
+  const normalizedForBare = normalizeOptionHalfWidth(trimmed);
+  const bareMatch = normalizedForBare.match(BARE_OPTION_KEY_RE);
   if (bareMatch) {
     return { key: bareMatch[1].toUpperCase(), contentLatex: '' };
   }
-  const match = trimmed.match(OPTION_PREFIX_RE);
-  if (match) {
-    let body = match[2].trim();
-    // 防止历史数据中出现 "A. A. xxx" 双重前缀
-    const nested = body.match(OPTION_PREFIX_RE);
-    if (nested && nested[1].toUpperCase() === match[1].toUpperCase()) {
-      body = nested[2].trim();
+  const matched = matchLeadingOptionPrefix(trimmed);
+  if (matched) {
+    const [key, firstBody] = matched;
+    let body = firstBody;
+    // 防止历史数据中出现 "A. A. xxx" / "A. Ａ．xxx" 双重前缀
+    const nested = matchLeadingOptionPrefix(body);
+    if (nested && nested[0] === key) {
+      body = nested[1];
     }
-    return { key: match[1].toUpperCase(), contentLatex: body };
+    return { key, contentLatex: body };
   }
   const fallbackKey = String.fromCharCode(65 + Math.min(25, fallbackIdx));
   return { key: fallbackKey, contentLatex: trimmed };
@@ -59,11 +92,15 @@ export function normalizeDisplayChoiceOptions(params: {
   let normalized: NormalizedChoiceOption[] = [];
   if (structuredOptions && structuredOptions.length > 0) {
     normalized = structuredOptions.map((opt, idx) => {
-      const cleanedKey = opt.key.trim().replace(/[.．、:：)\）]+$/, '').toUpperCase() || String.fromCharCode(65 + idx);
+      const cleanedKey =
+        normalizeOptionHalfWidth(opt.key.trim())
+          .replace(/^[(\s]+/, '')
+          .replace(/[.．、:：)\）]+$/, '')
+          .toUpperCase() || String.fromCharCode(65 + idx);
       let body = (opt.contentLatex ?? '').trim();
-      const dupMatch = body.match(OPTION_PREFIX_RE);
-      if (dupMatch && dupMatch[1].toUpperCase() === cleanedKey) {
-        body = dupMatch[2].trim();
+      const dupMatch = matchLeadingOptionPrefix(body);
+      if (dupMatch && dupMatch[0] === cleanedKey) {
+        body = dupMatch[1];
       }
       return {
         key: cleanedKey,
@@ -116,12 +153,16 @@ export function ChoiceOptionsView({
   optionsJson,
   optionLayout = 'auto',
   hasFigure = false,
+  compact = false,
+  contentClassName,
   className,
 }: {
   structuredOptions?: readonly StructuredOption[] | null;
   optionsJson?: readonly string[] | null;
   optionLayout?: OptionLayout | null;
   hasFigure?: boolean;
+  compact?: boolean;
+  contentClassName?: string;
   className?: string;
 }) {
   const { options, layout } = useMemo(
@@ -150,7 +191,13 @@ export function ChoiceOptionsView({
     <ul
       data-slot="choice-options-list"
       data-option-layout={layout}
-      className={cn(gridClass, 'text-sm text-[var(--ink-primary)]', className)}
+      className={cn(
+        gridClass,
+        'text-[var(--ink-primary)]',
+        compact ? 'text-[13px]' : 'text-[14.5px]',
+        contentClassName,
+        className,
+      )}
     >
       {options.map((opt, idx) => (
         <li
@@ -182,12 +229,14 @@ export function QuestionPartsView({
   showAnswers = false,
   showRubric = false,
   compact = false,
+  contentClassName,
   className,
 }: {
   parts?: readonly QuestionPart[] | null;
   showAnswers?: boolean;
   showRubric?: boolean;
   compact?: boolean;
+  contentClassName?: string;
   className?: string;
 }) {
   if (!parts || parts.length === 0) return null;
@@ -216,8 +265,14 @@ export function QuestionPartsView({
                   {formatScore(part.maxScore)}分
                 </span>
               </span>
-              <div className={cn('min-w-0 flex-1 leading-relaxed text-[var(--ink-primary)]', compact ? 'text-[13px]' : 'text-sm')}>
-                <MathText text={part.stemLatex} />
+              <div
+                className={cn(
+                  'min-w-0 flex-1 leading-relaxed text-[var(--ink-primary)]',
+                  compact ? 'text-[13px]' : 'text-[14.5px]',
+                  contentClassName,
+                )}
+              >
+                <MathText text={preventOrphanTrailingParens(part.stemLatex)} />
               </div>
             </div>
 
@@ -237,6 +292,8 @@ export function QuestionPartsView({
                 structuredOptions={part.structuredOptions}
                 optionLayout={part.optionLayout}
                 hasFigure={hasPartFigure}
+                compact={compact}
+                contentClassName={contentClassName}
               />
             </div>
 
@@ -300,6 +357,7 @@ export interface CompositeQuestionViewProps {
   showPartRubric?: boolean;
   compact?: boolean;
   stemClassName?: string;
+  contentClassName?: string;
   className?: string;
 }
 
@@ -322,20 +380,23 @@ export function CompositeQuestionView({
   showPartRubric = false,
   compact = false,
   stemClassName,
+  contentClassName,
   className,
 }: CompositeQuestionViewProps) {
   const hasFigure = Boolean(figureImageUrl || figureSvg?.trim());
+  const effectiveContentClass = contentClassName ?? stemClassName;
 
   return (
     <div data-slot="composite-question-view" className={cn('space-y-2.5', className)}>
       <div
         className={cn(
           'leading-relaxed text-[var(--ink-primary)]',
-          compact ? 'text-[13px]' : 'text-sm',
+          compact ? 'text-[13px]' : 'text-[14.5px]',
+          contentClassName,
           stemClassName,
         )}
       >
-        <MathText text={stemLatex} emptyFallback={emptyStemFallback} />
+        <MathText text={preventOrphanTrailingParens(stemLatex)} emptyFallback={emptyStemFallback} />
       </div>
 
       {(hasFigure || figureActions) && (
@@ -361,6 +422,8 @@ export function CompositeQuestionView({
         optionsJson={optionsJson}
         optionLayout={optionLayout}
         hasFigure={hasFigure}
+        compact={compact}
+        contentClassName={effectiveContentClass}
       />
 
       <QuestionPartsView
@@ -368,6 +431,7 @@ export function CompositeQuestionView({
         showAnswers={showPartAnswers}
         showRubric={showPartRubric}
         compact={compact}
+        contentClassName={effectiveContentClass}
       />
     </div>
   );
@@ -391,6 +455,10 @@ export function AnswerSlicePreview({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src) return null;
   if (failed && silentOnError) {

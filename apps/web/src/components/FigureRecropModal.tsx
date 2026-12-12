@@ -94,6 +94,8 @@ export function FigureRecropModal({
   const [dragging, setDragging] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const recropBoxRef = useRef<HTMLDivElement>(null);
+  const defaultBoxBtnRef = useRef<HTMLButtonElement>(null);
   const dragRef = useRef<DragKind | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
 
@@ -402,7 +404,10 @@ export function FigureRecropModal({
                   size="sm"
                   variant="ghost"
                   disabled={saving}
-                  onClick={() => setBbox(null)}
+                  onClick={() => {
+                    setBbox(null);
+                    window.requestAnimationFrame(() => defaultBoxBtnRef.current?.focus());
+                  }}
                   className={cn('h-7 max-sm:min-h-[40px] px-2 text-xs', SOLID_FOCUS_RING)}
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -413,12 +418,14 @@ export function FigureRecropModal({
               <>
                 <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选配图</span>
                 <Button
+                  ref={defaultBoxBtnRef}
                   size="sm"
                   variant="secondary"
                   disabled={saving || imgFailed}
                   onClick={() => {
                     setErrorMsg(undefined);
                     setBbox([...DEFAULT_KEYBOARD_BBOX]);
+                    window.requestAnimationFrame(() => recropBoxRef.current?.focus());
                   }}
                   className={cn('h-7 max-sm:min-h-[40px] px-2.5 text-xs', SOLID_FOCUS_RING)}
                 >
@@ -549,6 +556,7 @@ export function FigureRecropModal({
 
                   {/* 内部平移热区（支持键盘聚焦 + 方向键整框平移） */}
                   <div
+                    ref={recropBoxRef}
                     role="region"
                     tabIndex={0}
                     aria-label="选区位置微调，按方向键平移"

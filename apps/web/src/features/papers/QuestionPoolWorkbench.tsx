@@ -5,6 +5,8 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileCode2,
   Layers,
   Search,
@@ -13,12 +15,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type {
-  OptionLayout,
-  Paper,
-  PaperQuestion,
-  PoolQuestionView,
-  PoolStatus,
+import {
+  normalizeQuestionNo,
+  type OptionLayout,
+  type Paper,
+  type PaperQuestion,
+  type PoolQuestionView,
+  type PoolStatus,
 } from '@hongbi/schema';
 import {
   api,
@@ -62,6 +65,32 @@ import { cn } from '@/components/ui/utils';
 type PoolKindFilter = 'all' | PaperQuestion['kind'];
 type PoolStatusFilter = 'all' | PoolStatus;
 
+const POOL_PAGE_SIZE = 50;
+
+function computeNextAvailablePaperNo(
+  existingQuestions: readonly PaperQuestion[],
+  preferred?: string | null,
+): string {
+  const used = new Set(existingQuestions.map((q) => normalizeQuestionNo(q.no)));
+  const trimmed = preferred?.trim();
+  if (trimmed && !used.has(normalizeQuestionNo(trimmed))) {
+    return trimmed;
+  }
+  let maxNum = 0;
+  for (const q of existingQuestions) {
+    const m = q.no.trim().match(/^(\d+)/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  let candidate = Math.max(1, maxNum + 1);
+  while (used.has(normalizeQuestionNo(String(candidate)))) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
 export function PoolPhotoCaptureDialog({
   open,
   onOpenChange,
@@ -93,9 +122,26 @@ export function PoolPhotoCaptureDialog({
   const [keepCroppedFigure, setKeepCroppedFigure] = useState(true);
   const [alsoAddToPaper, setAlsoAddToPaper] = useState(false);
   const [targetPaperId, setTargetPaperId] = useState('');
+  const [paperQuestionNo, setPaperQuestionNo] = useState('');
+  const [createdInSession, setCreatedInSession] = useState<{
+    question: PoolQuestionView;
+    reused: boolean;
+  } | null>(null);
   const [formError, setFormError] = useState<string>();
 
   const readyPapers = useMemo(() => papers.filter((p) => p.status === 'done'), [papers]);
+
+  const targetPaperQuery = useQuery({
+    queryKey: ['paper', targetPaperId],
+    queryFn: () => api.getPaper(targetPaperId),
+    enabled: open && alsoAddToPaper && Boolean(targetPaperId),
+  });
+
+  useEffect(() => {
+    if (!alsoAddToPaper || !targetPaperId) return;
+    const existing = targetPaperQuery.data?.questions ?? [];
+    setPaperQuestionNo(computeNextAvailablePaperNo(existing, recognized?.question.no));
+  }, [alsoAddToPaper, targetPaperId, targetPaperQuery.data?.questions, recognized?.question.no]);
 
   const resetState = () => {
     setSourcePreviewUrl((prev) => {
@@ -116,6 +162,8 @@ export function PoolPhotoCaptureDialog({
     setKeepCroppedFigure(true);
     setAlsoAddToPaper(false);
     setTargetPaperId('');
+    setPaperQuestionNo('');
+    setCreatedInSession(null);
     setFormError(undefined);
   };
 
@@ -130,8 +178,9 @@ export function PoolPhotoCaptureDialog({
     },
     onSuccess: (res) => {
       setRecognized(res);
+      setCreatedInSession(null);
       setKind(res.question.kind);
-      setOptionLayout('auto');
+      setOptionLayout(res.question.optionLayout ?? 'auto');
       setMaxScoreText(String(res.question.maxScore));
       setStemLatex(res.question.stemLatex);
       setOptionsText(res.question.optionsJson.join('\n'));
@@ -164,17 +213,20 @@ export function PoolPhotoCaptureDialog({
     recognizeMutation.mutate(file);
   };
 
+  const handleImageFileRef = useRef(handleImageFile);
+  handleImageFileRef.current = handleImageFile;
+
   useEffect(() => {
     if (!open) return;
     const onPaste = (e: ClipboardEvent) => {
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
-      handleImageFile(imgs[0]);
+      handleImageFileRef.current(imgs[0]);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  });
+  }, [open]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -182,7 +234,8 @@ export function PoolPhotoCaptureDialog({
       const maxScore = Number(maxScoreText);
       if (!trimmedStem) throw new Error('题干内容不能为空');
       if (!Number.isFinite(maxScore) || maxScore < 0) throw new Error('分值必须为非负数字');
-      const isGraphicOptions = kind === 'choice' && optionLayout === 'in_stem_figure';
+      const effectiveOptionLayout = kind === 'choice' ? optionLayout : ('auto' as const);
+      const isGraphicOptions = kind === 'choice' && effectiveOptionLayout === 'in_stem_figure';
       const optionsJson = isGraphicOptions
         ? []
         : optionsText
@@ -195,39 +248,71 @@ export function PoolPhotoCaptureDialog({
         .filter(Boolean);
       const inlineFigure =
         keepCroppedFigure && recognized?.croppedFigure ? recognized.croppedFigure : undefined;
+      const recQ = recognized?.question;
+      const resolvedAnswerSource = answerLatex.trim()
+        ? recQ?.answerSource && answerLatex.trim() === recQ.answerLatex.trim()
+          ? recQ.answerSource
+          : ('teacher' as const)
+        : (recQ?.answerSource ?? ('none' as const));
+      const sharedRichFields = {
+        ...(isGraphicOptions
+          ? { structuredOptions: [] }
+          : recQ?.structuredOptions?.length
+            ? { structuredOptions: recQ.structuredOptions }
+            : {}),
+        optionLayout: effectiveOptionLayout,
+        ...(recQ?.parts?.length ? { parts: recQ.parts } : {}),
+        answerSource: resolvedAnswerSource,
+        ...(recQ?.figureKind ? { figureKind: recQ.figureKind } : {}),
+        ...(recQ?.diagramSpec !== undefined ? { diagramSpec: recQ.diagramSpec } : {}),
+        ...(recQ?.figureSvg !== undefined ? { figureSvg: recQ.figureSvg } : {}),
+        ...(recQ?.figureTikz !== undefined ? { figureTikz: recQ.figureTikz } : {}),
+        ...(recQ?.figureMode ? { figureMode: recQ.figureMode } : {}),
+      };
 
-      const created = await api.createPoolQuestion({
-        poolStatus: 'verified',
-        subject: subject.trim(),
-        kind,
-        defaultMaxScore: maxScore,
-        stemLatex: trimmedStem,
-        optionsJson,
-        structuredOptions: [],
-        optionLayout: kind === 'choice' ? optionLayout : 'auto',
-        answerLatex: answerLatex.trim(),
-        analysisLatex: analysisLatex.trim(),
-        answerSource: answerLatex.trim() ? 'teacher' : 'none',
-        figureCaption: figureCaption.trim() || null,
-        knowledgePoints,
-        inlineFigure,
-        deduplicate: true,
-      });
-
-      if (alsoAddToPaper && targetPaperId) {
-        await api.addPaperQuestion(targetPaperId, {
-          no: recognized?.question.no?.trim() || '新题',
+      const created =
+        createdInSession ??
+        (await api.createPoolQuestion({
+          poolStatus: 'verified',
+          subject: subject.trim(),
           kind,
-          maxScore,
+          defaultMaxScore: maxScore,
           stemLatex: trimmedStem,
           optionsJson,
-          optionLayout: kind === 'choice' ? optionLayout : 'auto',
+          ...sharedRichFields,
           answerLatex: answerLatex.trim(),
           analysisLatex: analysisLatex.trim(),
           figureCaption: figureCaption.trim() || null,
           knowledgePoints,
-          figureImage: inlineFigure,
-        });
+          inlineFigure,
+          deduplicate: true,
+        }));
+
+      if (alsoAddToPaper && targetPaperId) {
+        const targetNo =
+          paperQuestionNo.trim() ||
+          computeNextAvailablePaperNo(targetPaperQuery.data?.questions ?? [], recQ?.no);
+        try {
+          await api.addPaperQuestion(targetPaperId, {
+            no: targetNo,
+            kind,
+            maxScore,
+            stemLatex: trimmedStem,
+            optionsJson,
+            ...sharedRichFields,
+            answerLatex: answerLatex.trim(),
+            analysisLatex: analysisLatex.trim(),
+            figureCaption: figureCaption.trim() || null,
+            knowledgePoints,
+            figureImage: inlineFigure,
+          });
+        } catch (addErr) {
+          setCreatedInSession(created);
+          onCreated(created.question, created.reused);
+          throw new Error(
+            `题目已存入独立题池，但加入所选试卷失败（${(addErr as Error).message || '题号冲突'}）。请调整「加入试卷题号」后重试，或关闭弹窗。`,
+          );
+        }
       }
       return created;
     },
@@ -461,6 +546,7 @@ export function PoolPhotoCaptureDialog({
               </div>
             ) : (
               <Textarea
+                aria-label="选择题选项内容（每行一个，支持 LaTeX）"
                 rows={3}
                 value={optionsText}
                 onChange={(e) => setOptionsText(e.target.value)}
@@ -513,19 +599,33 @@ export function PoolPhotoCaptureDialog({
               </span>
             </label>
             {alsoAddToPaper && (
-              <Select
-                aria-label="选择目标试卷"
-                value={targetPaperId}
-                onChange={(e) => setTargetPaperId(e.target.value)}
-                className="max-sm:min-h-[40px] max-sm:text-[16px]"
-              >
-                <option value="">请选择试卷…</option>
-                {readyPapers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}
-                  </option>
-                ))}
-              </Select>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <Select
+                    aria-label="选择目标试卷"
+                    value={targetPaperId}
+                    onChange={(e) => setTargetPaperId(e.target.value)}
+                    className="max-sm:min-h-[40px] max-sm:text-[16px]"
+                  >
+                    <option value="">请选择试卷…</option>
+                    {readyPapers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                {targetPaperId && (
+                  <Input
+                    id="pool-cap-paper-no"
+                    aria-label="加入试卷题号"
+                    value={paperQuestionNo}
+                    onChange={(e) => setPaperQuestionNo(e.target.value)}
+                    placeholder={targetPaperQuery.isLoading ? '自动分配题号…' : '加入试卷题号'}
+                    className="font-mono-data max-sm:min-h-[40px] max-sm:text-[16px]"
+                  />
+                )}
+              </div>
             )}
           </div>
         )}
@@ -549,6 +649,7 @@ export function QuestionPoolView({
   const [appliedQuery, setAppliedQuery] = useState(initialQuery);
   const [kindFilter, setKindFilter] = useState<PoolKindFilter>('all');
   const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>('all');
+  const [offset, setOffset] = useState(0);
   const [selectedMap, setSelectedMap] = useState<Map<string, PoolQuestionView>>(() => new Map());
   const [assembleOpen, setAssembleOpen] = useState(false);
   const [photoCaptureOpen, setPhotoCaptureOpen] = useState(false);
@@ -556,15 +657,21 @@ export function QuestionPoolView({
   const [redrawError, setRedrawError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PoolQuestionView | null>(null);
 
+  useEffect(() => {
+    setQueryInput(initialQuery);
+    setAppliedQuery(initialQuery);
+    setOffset(0);
+  }, [initialQuery]);
+
   const poolQueryParams = useMemo(
     () => ({
       ...(appliedQuery.trim() ? { q: appliedQuery.trim(), mode: 'hybrid' as const } : {}),
       ...(statusFilter !== 'all' ? { poolStatus: statusFilter } : {}),
       ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
-      limit: 50,
-      offset: 0,
+      limit: POOL_PAGE_SIZE,
+      offset,
     }),
-    [appliedQuery, statusFilter, kindFilter],
+    [appliedQuery, statusFilter, kindFilter, offset],
   );
 
   const poolQuery = useQuery({
@@ -607,7 +714,16 @@ export function QuestionPoolView({
               }
             : prev,
       );
+      setSelectedMap((prev) => {
+        if (!prev.has(updated.id)) return prev;
+        const next = new Map(prev);
+        next.set(updated.id, updated);
+        return next;
+      });
       void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+      void queryClient.invalidateQueries({ queryKey: ['paper'] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       push('AI 矢量重绘完成，已替换为高清矢量图', 'success');
     },
     onError: (err) => setRedrawError((err as Error).message || '矢量重绘失败，请重试'),
@@ -661,13 +777,22 @@ export function QuestionPoolView({
   };
 
   return (
-    <div data-slot="question-pool-workbench" className="mx-auto max-w-5xl space-y-4 pb-20">
+    <div
+      data-slot="question-pool-workbench"
+      className={cn(
+        'mx-auto max-w-5xl space-y-3.5',
+        selectedList.length > 0
+          ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] sm:pb-28'
+          : 'pb-8',
+      )}
+    >
       {/* 筛选与独立入池工具条 */}
-      <div className="flex flex-col gap-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4 sm:py-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setOffset(0);
               setAppliedQuery(queryInput);
             }}
             className="flex w-full min-w-[200px] items-center gap-1.5 sm:w-auto sm:flex-1 sm:max-w-xs"
@@ -679,7 +804,7 @@ export function QuestionPoolView({
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
                 placeholder="搜题池题干、公式或考点…"
-                className="h-8 max-sm:min-h-[40px] pl-8 pr-7 sm:text-xs max-sm:text-[16px]"
+                className="h-8 max-sm:min-h-[40px] pl-8 pr-9 sm:text-xs max-sm:text-[16px]"
               />
               {queryInput && (
                 <button
@@ -688,8 +813,9 @@ export function QuestionPoolView({
                   onClick={() => {
                     setQueryInput('');
                     setAppliedQuery('');
+                    setOffset(0);
                   }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[36px] max-sm:min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -703,8 +829,11 @@ export function QuestionPoolView({
           <Select
             aria-label="按题型筛选"
             value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value as PoolKindFilter)}
-            className="h-8 w-36 sm:w-28 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]"
+            onChange={(e) => {
+              setKindFilter(e.target.value as PoolKindFilter);
+              setOffset(0);
+            }}
+            className="h-8 w-36 sm:w-28 max-sm:min-h-[38px] sm:text-xs max-sm:text-[16px]"
           >
             <option value="all">全部题型</option>
             <option value="choice">选择题</option>
@@ -713,7 +842,7 @@ export function QuestionPoolView({
             <option value="written">解答题</option>
           </Select>
 
-          <div role="group" aria-label="按入池状态筛选" className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
+          <div role="group" aria-label="按入池状态筛选" className="flex flex-wrap items-center gap-1">
             {(
               [
                 { value: 'all', label: '全部状态' },
@@ -727,9 +856,12 @@ export function QuestionPoolView({
                   key={opt.value}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setStatusFilter(opt.value)}
+                  onClick={() => {
+                    setStatusFilter(opt.value);
+                    setOffset(0);
+                  }}
                   className={cn(
-                    'inline-flex h-8 max-sm:h-auto max-sm:min-h-[40px] max-sm:py-1.5 items-center whitespace-nowrap rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer',
+                    'inline-flex h-8 max-sm:h-auto max-sm:min-h-[38px] max-sm:py-1 items-center whitespace-nowrap rounded-[4px] border px-2.5 text-xs font-medium transition-colors cursor-pointer',
                     active
                       ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -747,7 +879,7 @@ export function QuestionPoolView({
           <Button
             size="sm"
             variant="brand"
-            className="h-8 max-sm:min-h-[40px]"
+            className="h-8 max-sm:min-h-[38px]"
             onClick={() => setPhotoCaptureOpen(true)}
           >
             <Camera className="h-3.5 w-3.5" />
@@ -895,7 +1027,6 @@ export function QuestionPoolView({
                       optionsJson={q.optionsJson}
                       optionLayout={q.optionLayout}
                       parts={q.parts}
-                      compact
                     />
 
                     {q.knowledgePoints.length > 0 && (
@@ -918,11 +1049,44 @@ export function QuestionPoolView({
         </ul>
       )}
 
+      {total > POOL_PAGE_SIZE && (
+        <div
+          data-slot="pool-pagination"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs"
+        >
+          <span className="font-mono-data text-[var(--ink-secondary)]">
+            第 {Math.floor(offset / POOL_PAGE_SIZE) + 1} / {Math.ceil(total / POOL_PAGE_SIZE)} 页 · 共 {total} 题
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={offset <= 0 || poolQuery.isFetching}
+              onClick={() => setOffset((prev) => Math.max(0, prev - POOL_PAGE_SIZE))}
+              className="h-8 max-sm:min-h-[40px]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              上一页
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={offset + POOL_PAGE_SIZE >= total || poolQuery.isFetching}
+              onClick={() => setOffset((prev) => prev + POOL_PAGE_SIZE)}
+              className="h-8 max-sm:min-h-[40px]"
+            >
+              下一页
+              <ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* 底部普鲁士深群青零拷贝组卷栏 */}
       {selectedList.length > 0 && (
         <div
           data-slot="pool-assemble-bar"
-          className="fixed inset-x-4 bottom-4 z-30 mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--brand-hover)] bg-[var(--brand)] px-4 py-3 text-white shadow-lg"
+          className="fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--brand-hover)] bg-[var(--brand)] px-4 py-3 text-white shadow-lg"
         >
           <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
             <span className="font-mono-data font-bold">

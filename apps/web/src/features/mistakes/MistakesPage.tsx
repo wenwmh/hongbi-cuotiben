@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReducedMotion } from 'framer-motion';
 import {
   normalizeQuestionNo,
+  sumPartsMaxScore,
   type MistakeView,
   type PaperQuestion,
   type Topic,
@@ -1967,17 +1968,26 @@ export function MistakesPage() {
       if (!qid || seen.has(qid)) continue;
       seen.add(qid);
       const em = cluster.primary as EnrichedMistakeView;
+      const partTotal = em.parts && em.parts.length > 0 ? sumPartsMaxScore(em.parts) : 0;
       out.push({
         questionId: qid,
         title: cluster.primary.title,
         stemLatex: cluster.primary.stemLatex,
-        defaultMaxScore: 5,
+        defaultMaxScore: partTotal > 0 ? partTotal : 5,
         parts: em.parts,
         figureKind: em.figureKind,
       });
     }
     return out;
   }, [visibleCheckedClusters]);
+  const skippedWithoutQuestionIdCount = useMemo(
+    () =>
+      visibleCheckedClusters.filter(
+        (cluster) =>
+          !cluster.primary.questionId && !cluster.members.some((m) => Boolean(m.questionId)),
+      ).length,
+    [visibleCheckedClusters],
+  );
   const allVisibleChecked =
     renderedClusters.length > 0 && visibleCheckedClusters.length === renderedClusters.length;
 
@@ -2865,6 +2875,12 @@ export function MistakesPage() {
                   if (assembleCandidatesFromChecked.length === 0) {
                     push('所选错题尚未关联独立题池原题，可先点击「出练习卷」直接打印或先匹配题库原题', 'info');
                     return;
+                  }
+                  if (skippedWithoutQuestionIdCount > 0) {
+                    push(
+                      `已自动跳过 ${skippedWithoutQuestionIdCount} 条未关联独立题池的历史错题，其余题目已载入组卷清单`,
+                      'info',
+                    );
                   }
                   setAssembleOpen(true);
                 }}

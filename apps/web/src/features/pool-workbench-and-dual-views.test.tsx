@@ -12,15 +12,29 @@ import type {
 } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { QuestionFigure } from '@/components/QuestionFigure';
-import { CompositeQuestionView } from '@/components/CompositeQuestionView';
+import {
+  AnswerSlicePreview,
+  CompositeQuestionView,
+  normalizeDisplayChoiceOptions,
+} from '@/components/CompositeQuestionView';
 import { PageViewer } from '@/components/PageViewer';
+import { RedrawFigureModal } from '@/components/RedrawFigureModal';
+import { AssemblePaperModal } from '@/components/AssemblePaperModal';
+import {
+  computeOptionDistribution,
+  computePartBreakdown,
+  normalizeChoiceOptionKey,
+  OptionDistributionStrip,
+} from '@/features/batches/BatchDiagnosticCanvas';
 import { PapersPage } from '@/features/papers/PapersPage';
 import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
+import { PoolPhotoCaptureDialog } from '@/features/papers/QuestionPoolWorkbench';
 import { BatchLayout } from '@/features/batches/BatchLayout';
 import { BatchDetailPage } from '@/features/batches/BatchDetailPage';
 import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
 import { MistakesPage } from '@/features/mistakes/MistakesPage';
 import { StudentMistakesPage } from '@/features/student/StudentMistakesPage';
+import { StudentAssignmentDetailPage } from '@/features/student/StudentAssignmentDetailPage';
 import type { EnrichedMistakeView } from '@/lib/api';
 import type { EnrichedStudentMistakeView } from '@/lib/studentApi';
 
@@ -28,7 +42,10 @@ const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
   listPapers: vi.fn(),
   getPaper: vi.fn(),
+  addPaperQuestion: vi.fn(),
   updatePaperQuestion: vi.fn(),
+  mergePaperQuestions: vi.fn(),
+  recognizeQuestion: vi.fn(),
   listPromptTemplates: vi.fn(),
   listPoolQuestions: vi.fn(),
   verifyPoolQuestion: vi.fn(),
@@ -51,12 +68,15 @@ const mockApi = vi.hoisted(() => ({
   mistakeFigureUrl: vi.fn((mid: string) => `/api/mistakes/${mid}/figure`),
   submissionPageUrl: vi.fn((sid: string, page: number) => `/api/submissions/${sid}/pages/${page}`),
   submissionPdfUrl: vi.fn((sid: string) => `/api/submissions/${sid}/export.pdf`),
-  resultSliceUrl: vi.fn((rid: string) => `/api/results/${rid}/slice`),
+  resultSliceUrl: vi.fn((rid: string, opts?: { cacheBust?: string | null }) =>
+    `/api/results/${rid}/slice${opts?.cacheBust ? `?v=${encodeURIComponent(opts.cacheBust)}` : ''}`,
+  ),
   getLastUndoToken: vi.fn(() => null),
 }));
 
 const mockStudentApi = vi.hoisted(() => ({
   listMyMistakes: vi.fn(),
+  getMyAssignment: vi.fn(),
   patchMyMistake: vi.fn(),
   addMyMistakeCorrection: vi.fn(),
   myMistakeFigureUrl: vi.fn((id: string) => `/api/student/mistakes/${id}/figure`),
@@ -875,5 +895,415 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect((await screen.findAllByText('累计错 2 次')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByAltText(/我的原卷作答与辅助线切片/)).toHaveAttribute('src', '/api/results/res-21/slice');
     expect(document.querySelector('[data-slot="composite-parts-list"]')).toBeInTheDocument();
+  });
+
+  it('回归 [4B P0-1 & 4A P2-1]：AnswerSlicePreview 随 src 变化自动重置 failed 状态；全角与空格分隔选项前缀精准去重', () => {
+    const onRecrop = vi.fn();
+    const { rerender } = renderWithProviders(
+      <AnswerSlicePreview src="/api/results/r1/slice?v=old" onRecrop={onRecrop} />,
+    );
+    const img = screen.getByRole('img', { name: '原卷作答与辅助线切片' });
+    fireEvent.error(img);
+    expect(screen.getByText('暂未切出原卷手写切片')).toBeInTheDocument();
+
+    // 重框成功后 src 携带新 cache-buster，必须自动清除 failed 状态重新渲染切片图
+    rerender(
+      <MemoryRouter>
+        <AppProviders client={new QueryClient()}>
+          <AnswerSlicePreview src="/api/results/r1/slice?v=new-slice-key" onRecrop={onRecrop} />
+        </AppProviders>
+      </MemoryRouter>,
+    );
+    const refreshedImg = screen.getByRole('img', { name: '原卷作答与辅助线切片' });
+    expect(refreshedImg).toHaveAttribute('src', '/api/results/r1/slice?v=new-slice-key');
+
+    // 全角 Ａ-Ｈ、空格分隔与双重前缀剥离
+    const normalized = normalizeDisplayChoiceOptions({
+      optionsJson: ['Ａ．$x=1$', 'B $x=2$', 'C. Ｃ．$x=3$'],
+    });
+    expect(normalized.options.map((o) => `${o.key}:${o.contentLatex}`)).toEqual([
+      'A:$x=1$',
+      'B:$x=2$',
+      'C:$x=3$',
+    ]);
+  });
+
+  it('回归 [4A P0-1/P0-2 & 4B P0-2/P0-3/P1-2]：编辑文字选项实时预览解冻、切题型清旧选项、无嵌套 button、isDirty 捕获小问编辑与 fork_variant 同步更新 questionId', async () => {
+    const paperWithTextChoice: PaperDetail = {
+      ...sampleCompositePaperDetail,
+      questions: [
+        sampleCompositePaperDetail.questions[0],
+        {
+          ...sampleCompositePaperDetail.questions[1],
+          id: 'pq-choice-text',
+          questionId: 'pool-q-choice-text',
+          no: '3',
+          kind: 'choice',
+          optionLayout: 'auto',
+          figureImageKey: null,
+          figureSvg: null,
+          optionsJson: ['A. 旧选项甲', 'B. 旧选项乙'],
+          structuredOptions: [
+            { key: 'A', contentLatex: '旧选项甲', figureSvg: null, figureImageKey: null },
+            { key: 'B', contentLatex: '旧选项乙', figureSvg: null, figureImageKey: null },
+          ],
+          answerLatex: 'A',
+        },
+      ],
+    };
+    // 首次返回原卷，后续后台 refetch 挂起模拟弱网延迟，以此验证 setQueryData 同步刷新 questionId
+    mockApi.getPaper
+      .mockResolvedValueOnce(paperWithTextChoice)
+      .mockImplementation(() => new Promise(() => {}));
+    mockApi.updatePoolQuestion
+      .mockResolvedValueOnce({
+        question: { ...samplePoolGeometry, id: 'pool-q-21-fork-1' },
+        forked: true,
+        sourceQuestionId: 'pool-q-21',
+      })
+      .mockResolvedValueOnce({
+        question: { ...samplePoolGeometry, id: 'pool-q-21-fork-2' },
+        forked: true,
+        sourceQuestionId: 'pool-q-21-fork-1',
+      });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+      </Routes>,
+      ['/papers/paper-comp-1'],
+    );
+
+    expect(await screen.findByText('2问')).toBeInTheDocument();
+
+    // 1. HTML5/WAI-ARIA 核验：大纲区绝不允许 <button> 内部嵌套 <button> 或 [role="button"]
+    const outlineTree = document.getElementById('paper-outline-tree-list');
+    expect(outlineTree).toBeInTheDocument();
+    expect(outlineTree?.querySelector('button button, button [role="button"]')).toBeNull();
+
+    // 2. 连续两次「另存为本卷独立变式题」：第二次必须使用第一次返回的新 questionId（pool-q-21-fork-1）
+    const openForkMenuAndClick = async () => {
+      const moreBtn = screen.getByRole('button', { name: '更多保存方式' });
+      fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.keyDown(moreBtn, { key: 'Enter' });
+      const forkItem = await screen.findByRole('menuitem', { name: /另存为本卷独立变式题/ });
+      fireEvent.click(forkItem);
+    };
+
+    await openForkMenuAndClick();
+    await waitFor(() => {
+      expect(mockApi.updatePoolQuestion).toHaveBeenNthCalledWith(
+        1,
+        'pool-q-21',
+        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21' }),
+      );
+    });
+
+    await openForkMenuAndClick();
+    await waitFor(() => {
+      expect(mockApi.updatePoolQuestion).toHaveBeenNthCalledWith(
+        2,
+        'pool-q-21-fork-1',
+        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21' }),
+      );
+    });
+
+    // 3. 修改复合小问第 (1) 问的题干（不改分值），点击「合下题」必须因 isDirty 为 true 先自动保存再弹出合并窗
+    const part1StemInput = screen.getByLabelText('小问 (1) 题干');
+    fireEvent.change(part1StemInput, { target: { value: '求证：$AD \\perp BC$ 且平分 $\\angle BAC$。' } });
+    fireEvent.click(screen.getByRole('button', { name: /合下题/ }));
+    await waitFor(() => {
+      expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
+        'pq-21',
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ stemLatex: '求证：$AD \\perp BC$ 且平分 $\\angle BAC$。' }),
+          ]),
+        }),
+      );
+    });
+    // 关闭合并弹窗
+    const cancelMerge = await screen.findByRole('button', { name: '取消' });
+    fireEvent.click(cancelMerge);
+
+    // 4. 切到文字选择题：编辑选项文本框时右栏预览必须立即刷新，切换为填空题后彻底清除选项
+    fireEvent.click(screen.getByRole('button', { name: /第 3 题/ }));
+    const optionsTextarea = await screen.findByLabelText(/选项（每行一个/);
+    fireEvent.change(optionsTextarea, { target: { value: 'A. 实时更新选项甲\nB. 实时更新选项乙' } });
+    expect(await screen.findByText('实时更新选项甲')).toBeInTheDocument();
+
+    const kindTrigger = screen.getByRole('combobox', { name: '题型' });
+    fireEvent.pointerDown(kindTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(kindTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: '填空题' }));
+    expect(document.querySelector('[data-slot="choice-options-list"]')).toBeNull();
+  });
+
+  it('回归 [4B P1-3 & P1-5]：BatchDiagnosticCanvas 清洗 LaTeX 壳与多选归桶、小问统计跳过 null 并归一化编号；PageViewer 越界框防溢出与跨页兜底', async () => {
+    expect(normalizeChoiceOptionKey('\\boxed{B}')).toBe('B');
+    expect(normalizeChoiceOptionKey('\\text{A}')).toBe('A');
+    expect(normalizeChoiceOptionKey('选 A（因为 $AB=CD$）')).toBe('A');
+    expect(normalizeChoiceOptionKey('A, C')).toBe('AC');
+    expect(normalizeChoiceOptionKey('CA')).toBe('AC');
+
+    const dist = computeOptionDistribution({
+      samples: [
+        { submissionId: 's1', label: '甲', score: 3, maxScore: 3, verdict: 'correct', studentAnswerLatex: 'A, C', comment: '', selectedOption: 'A, C' },
+        { submissionId: 's2', label: '乙', score: 3, maxScore: 3, verdict: 'correct', studentAnswerLatex: 'CA', comment: '', selectedOption: 'CA' },
+        { submissionId: 's3', label: '丙', score: 0, maxScore: 3, verdict: 'wrong', studentAnswerLatex: 'A、C', comment: '', selectedOption: 'A、C' },
+        { submissionId: 's4', label: '丁', score: 0, maxScore: 3, verdict: 'wrong', studentAnswerLatex: 'B', comment: '', selectedOption: 'B' },
+      ],
+    });
+    expect(dist).toEqual([
+      { option: 'AC', count: 3, rate: 0.75 },
+      { option: 'B', count: 1, rate: 0.25 },
+    ]);
+
+    const { unmount } = renderWithProviders(
+      <OptionDistributionStrip entries={dist} correctOption={'$\\boxed{\\mathrm{A, C}}$'} />,
+    );
+    expect(screen.getByText('AC ✓')).toBeInTheDocument();
+    unmount();
+
+    // computePartBreakdown 跳过 score: null 待定分并按全/半角统一聚合
+    const partsBreakdown = computePartBreakdown({
+      samples: [
+        {
+          submissionId: 's1',
+          label: '甲',
+          score: 3,
+          maxScore: 6,
+          verdict: 'partial',
+          studentAnswerLatex: '',
+          comment: '',
+          partResults: [
+            { partId: 'p1', partNo: '(1)', verdict: 'correct', score: 3, maxScore: 3, studentAnswerLatex: '', studentSteps: [], stepScores: [], errorTag: null, comment: '' },
+            { partId: 'p2', partNo: '(2)', verdict: 'review', score: null, maxScore: 3, studentAnswerLatex: '', studentSteps: [], stepScores: [], errorTag: null, comment: '' },
+          ],
+        },
+        {
+          submissionId: 's2',
+          label: '乙',
+          score: 1,
+          maxScore: 6,
+          verdict: 'partial',
+          studentAnswerLatex: '',
+          comment: '',
+          partResults: [
+            { partId: 'p1', partNo: '（1）', verdict: 'partial', score: 1, maxScore: 3, studentAnswerLatex: '', studentSteps: [], stepScores: [], errorTag: null, comment: '' },
+          ],
+        },
+      ],
+    });
+    expect(partsBreakdown).toHaveLength(1);
+    expect(partsBreakdown[0]).toMatchObject({ avgScore: 2, maxScore: 3, count: 2 });
+
+    // PageViewer 越界框先 clamp 再算宽高，NaN 与跨页框自动过滤
+    renderWithProviders(
+      <PageViewer
+        documentKey="sub-clamp"
+        imageUrl="/api/submissions/sub-clamp/pages/1"
+        page={1}
+        totalPages={2}
+        onPageChange={vi.fn()}
+        onSelectAnchor={vi.fn()}
+        answerRegions={[
+          { id: 'overflow', page: 1, bbox: [800, 100, 1200, 900], label: '第 1 题' },
+          { id: 'other-page', page: 2, bbox: [100, 100, 500, 500], label: '第 2 题' },
+          { id: 'nan-region', page: 1, bbox: [Number.NaN, 100, 500, 500], label: '坏框' },
+        ]}
+      />,
+    );
+    fireEvent.load(screen.getByRole('img', { name: '原卷第 1 页' }));
+    const clampedBtn = await screen.findByRole('button', { name: '定位到第 1 题作答区' });
+    expect(clampedBtn.style.left).toBe('80%');
+    expect(clampedBtn.style.width).toBe('20%');
+    expect(screen.queryByRole('button', { name: '定位到第 2 题作答区' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '定位到坏框作答区' })).toBeNull();
+  });
+
+  it('回归 [4A P1-4/P1-5 & 4B P0-4/P1-4 & 3B P1-6]：重绘键盘漫游、组卷含题号无障碍、拍照入池防 409 且透传矢量/小问、学生纯小问参考答案与切片防缓存', async () => {
+    // 1. RedrawFigureModal Roving tabIndex + 方向键循环切换
+    const redrawView = renderWithProviders(
+      <RedrawFigureModal open onOpenChange={vi.fn()} initialFigureKind="geometry" onSubmit={vi.fn()} />,
+    );
+    const geoRadio = screen.getByRole('radio', { name: /几何图形/ });
+    const fnRadio = screen.getByRole('radio', { name: /函数图像/ });
+    expect(geoRadio).toHaveAttribute('tabindex', '0');
+    expect(fnRadio).toHaveAttribute('tabindex', '-1');
+    fireEvent.keyDown(geoRadio, { key: 'ArrowRight' });
+    expect(fnRadio).toHaveAttribute('aria-checked', 'true');
+    expect(fnRadio).toHaveAttribute('tabindex', '0');
+    redrawView.unmount();
+
+    // 2. AssemblePaperModal 含题号无障碍标签
+    const assembleView = renderWithProviders(
+      <AssemblePaperModal
+        open
+        onOpenChange={vi.fn()}
+        items={[
+          { questionId: 'q-a', stemLatex: '题 A', defaultMaxScore: 5 },
+          { questionId: 'q-b', stemLatex: '题 B', defaultMaxScore: 6 },
+        ]}
+        onAssembled={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '上移第 2 题' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下移第 1 题' })).toBeInTheDocument();
+    assembleView.unmount();
+
+    // 3. PoolPhotoCaptureDialog：识别回填矢量图/小问 + 勾选加卷自动推算未冲突题号 + 409 仍刷新题池
+    mockApi.recognizeQuestion.mockResolvedValue({
+      question: {
+        title: '勾股定理综合题',
+        no: '21',
+        kind: 'written',
+        maxScore: 6,
+        stemLatex: '如图，在 $\\triangle ABC$ 中求证。',
+        optionsJson: [],
+        optionLayout: 'auto',
+        parts: samplePoolGeometry.parts,
+        answerLatex: '见小问',
+        analysisLatex: '见解析',
+        answerSource: 'ai_generated',
+        knowledgePoints: ['勾股定理'],
+        figure_bbox: null,
+        figureCaption: '图 21',
+        figureKind: 'geometry',
+        figureSvg: geoSvg,
+        figureMode: 'svg',
+      },
+      croppedFigure: null,
+      similarPaperQuestions: [],
+      similarMistakes: [],
+    });
+    mockApi.createPoolQuestion.mockResolvedValue({
+      question: samplePoolGeometry,
+      reused: false,
+    });
+    mockApi.addPaperQuestion.mockRejectedValueOnce(new Error('题号重复'));
+    const onCreated = vi.fn();
+
+    const poolCaptureView = renderWithProviders(
+      <PoolPhotoCaptureDialog
+        open
+        onOpenChange={vi.fn()}
+        papers={[{ ...assembledPaper, id: 'paper-comp-1', title: '八年级期中试卷' }]}
+        onCreated={onCreated}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText('选择单题图片入池');
+    const mockFile = new File(['fake-jpg'], 'q.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [mockFile] } });
+    await waitFor(() => {
+      expect(mockApi.recognizeQuestion).toHaveBeenCalled();
+    });
+
+    // 打开「同时加入现有试卷」并选定已含第 21 题的试卷 -> 自动推荐第 22 题
+    fireEvent.click(screen.getByText(/同时加入某张现有试卷/));
+    const paperSelectTrigger = await screen.findByRole('combobox', { name: '选择目标试卷' });
+    fireEvent.pointerDown(paperSelectTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(paperSelectTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: '八年级期中试卷' }));
+    const paperNoInput = await screen.findByLabelText('加入试卷题号');
+    await waitFor(() => {
+      expect(paperNoInput).toHaveValue('22');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '直接存入独立题池' }));
+    await waitFor(() => {
+      expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          figureSvg: geoSvg,
+          figureKind: 'geometry',
+          parts: samplePoolGeometry.parts,
+        }),
+      );
+      expect(mockApi.addPaperQuestion).toHaveBeenCalledWith(
+        'paper-comp-1',
+        expect.objectContaining({
+          no: '22',
+          figureSvg: geoSvg,
+          parts: samplePoolGeometry.parts,
+        }),
+      );
+    });
+    // 第二步加卷报错时仍必须先回调 onCreated 刷新题池并明确提示
+    expect(onCreated).toHaveBeenCalledWith(samplePoolGeometry, false);
+    expect(await screen.findByText(/题目已存入独立题池，但加入所选试卷失败/)).toBeInTheDocument();
+    poolCaptureView.unmount();
+
+    // 4. StudentAssignmentDetailPage：纯小问参考答案（母题 answerLatex 为空）仍显示「查看参考答案」，且切片带 cache-buster
+    mockStudentApi.getMyAssignment.mockResolvedValue({
+      id: 'assign-1',
+      classId: 'c1',
+      className: '八年二班',
+      title: '几何专项练习',
+      description: '',
+      dueAt: null,
+      allowResubmit: false,
+      status: 'closed',
+      createdAt: '2026-04-06T00:00:00.000Z',
+      updatedAt: '2026-04-06T00:00:00.000Z',
+      attachments: [],
+      state: 'returned',
+      canSubmit: false,
+      submission: {
+        id: 'asub-1',
+        revision: 1,
+        state: 'returned',
+        note: '',
+        submittedAt: '2026-04-06T00:00:00.000Z',
+        files: [],
+      },
+      feedback: {
+        totalScore: 4,
+        maxScore: 6,
+        teacherNote: null,
+        returnedAt: '2026-04-06T00:00:00.000Z',
+        pageCount: 1,
+        showAnswers: true,
+        results: [
+          {
+            id: 'res-part-only',
+            questionNo: '21',
+            page: 1,
+            pages: [1],
+            anchorY: 200,
+            verdict: 'partial',
+            score: 4,
+            maxScore: 6,
+            errorTag: 'calculation',
+            comment: '第二问漏除 2',
+            studentAnswerLatex: '',
+            stepScores: [],
+            stemLatex: samplePoolGeometry.stemLatex,
+            optionsJson: [],
+            answerLatex: '',
+            analysisLatex: '',
+            figureSvg: geoSvg,
+            rubric: [],
+            parts: samplePoolGeometry.parts,
+            answerSliceKey: 'results/res-part-only/slice-v2.webp',
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/student/assignments/:assignmentId" element={<StudentAssignmentDetailPage />} />
+      </Routes>,
+      ['/student/assignments/assign-1'],
+    );
+
+    const viewAnswerBtn = await screen.findByRole('button', { name: /查看参考答案/ });
+    expect(viewAnswerBtn).toBeInTheDocument();
+    const sliceImg = screen.getByAltText(/原卷作答与辅助线切片/);
+    expect(sliceImg).toHaveAttribute(
+      'src',
+      '/api/results/res-part-only/slice?v=results%2Fres-part-only%2Fslice-v2.webp',
+    );
   });
 });

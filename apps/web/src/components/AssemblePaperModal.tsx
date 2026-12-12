@@ -227,7 +227,7 @@ export function AssemblePaperModal({
           <ul className="max-h-72 overflow-y-auto divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
             {rows.map((row, idx) => (
               <li
-                key={`${row.questionId}-${idx}`}
+                key={row.questionId}
                 className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-xs"
               >
                 <Input
@@ -256,6 +256,7 @@ export function AssemblePaperModal({
                   <Input
                     aria-label={`第 ${row.no || idx + 1} 题分值`}
                     type="number"
+                    inputMode="decimal"
                     min="0"
                     step="0.5"
                     value={row.maxScoreText}
@@ -267,12 +268,12 @@ export function AssemblePaperModal({
                         ),
                       )
                     }
-                    className="h-7 w-16 px-1.5 text-right font-mono-data text-xs max-sm:min-h-[40px] max-sm:text-[16px]"
+                    className="h-7 w-20 px-2 text-right font-mono-data text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none max-sm:min-h-[40px] max-sm:text-[16px]"
                   />
                   <span className="text-[11px] text-[var(--ink-muted)]">分</span>
                   <button
                     type="button"
-                    aria-label="上移"
+                    aria-label={`上移第 ${row.no || idx + 1} 题`}
                     disabled={idx === 0 || assembleMutation.isPending}
                     onClick={() => moveRow(idx, -1)}
                     className="inline-flex h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-30 cursor-pointer"
@@ -281,7 +282,7 @@ export function AssemblePaperModal({
                   </button>
                   <button
                     type="button"
-                    aria-label="下移"
+                    aria-label={`下移第 ${row.no || idx + 1} 题`}
                     disabled={idx === rows.length - 1 || assembleMutation.isPending}
                     onClick={() => moveRow(idx, 1)}
                     className="inline-flex h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-30 cursor-pointer"
