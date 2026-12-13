@@ -29,7 +29,6 @@ import {
   extractClipboardImageFiles,
   fileToBase64,
   isDocxFile,
-  mergeReorderedItems,
   prepareSingleQuestionPhoto,
   prepareUploadPayloads,
   stripExtension,
@@ -102,6 +101,7 @@ export function PapersPage() {
   const [subject, setSubject] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
   const [waitingForOrder, setWaitingForOrder] = useState(false);
+  const [orderFailed, setOrderFailed] = useState(false);
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
   const [docxFile, setDocxFile] = useState<File | null>(null);
@@ -1108,9 +1108,10 @@ export function PapersPage() {
               type="submit"
               form="create-paper-form"
               variant="primary"
-              loading={isCreatePending || waitingForOrder}
+              loading={isCreatePending || (waitingForOrder && !orderFailed)}
+              disabled={waitingForOrder}
             >
-              {waitingForOrder ? '等待页序确认…' : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
+              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
             </Button>
           </DialogActionBar>
         }
@@ -1416,7 +1417,7 @@ export function PapersPage() {
                     }}
                   />
                 </div>
-                {sourceFiles.length > 0 && (
+                {createOpen && sourceFiles.length > 0 && (
                   <FileThumbStrip
                     files={sourceFiles}
                     disabled={isCreatePending}
@@ -1439,8 +1440,8 @@ export function PapersPage() {
                         return next;
                       });
                     }}
-                    onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
-                    onReplaceFiles={(nextFiles) => setSourceFiles(nextFiles)}
+                    onSortFailedChange={setOrderFailed}
+                    onUpdateFiles={setSourceFiles}
                     onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
                   />
                 )}

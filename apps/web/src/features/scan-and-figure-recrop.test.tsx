@@ -166,6 +166,7 @@ describe('Item #62 PR3: FileThumbStrip 扫描净底/裁边弹窗 & PaperEditorPa
     await waitFor(() => expect(mockApi.scanImage).toHaveBeenCalledTimes(1));
     expect(mockApi.scanImage).toHaveBeenCalledWith(
       expect.objectContaining({ mode: 'shadow_clean', deskew: true }),
+      { signal: expect.any(AbortSignal) },
     );
     await waitFor(() => expect(screen.getByText('已扫描')).toBeInTheDocument());
     expect(latestFiles[0]).not.toBe(imgFile);

@@ -277,6 +277,7 @@ export function BatchesPage() {
   const quickDragDepthRef = useRef(0);
   const [quickFiles, setQuickFiles] = useState<File[]>([]);
   const [waitingForOrder, setWaitingForOrder] = useState(false);
+  const [orderFailed, setOrderFailed] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickAdvancedOpen, setQuickAdvancedOpen] = useState(false);
   const [quickTitle, setQuickTitle] = useState('');
@@ -2287,10 +2288,10 @@ export function BatchesPage() {
               type="submit"
               form="quick-grade-form"
               variant="brand"
-              loading={quickGradeMutation.isPending || waitingForOrder}
-              disabled={quickFiles.length === 0}
+              loading={quickGradeMutation.isPending || (waitingForOrder && !orderFailed)}
+              disabled={quickFiles.length === 0 || waitingForOrder}
             >
-              {waitingForOrder ? '等待页序确认…' : `立即整卷批改（${quickFiles.length} 个文件）`}
+              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : `立即整卷批改（${quickFiles.length} 个文件）`}
             </Button>
           </DialogActionBar>
         }
@@ -2305,7 +2306,7 @@ export function BatchesPage() {
           }}
           className="space-y-4"
         >
-          {quickFiles.length > 0 && (
+          {quickOpen && quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}
               disabled={quickGradeMutation.isPending}
@@ -2325,11 +2326,9 @@ export function BatchesPage() {
                   return next;
                 });
               }}
-              onReorderFiles={(ordered) => {
-                if (!quickGradePendingRef.current) setQuickFiles((prev) => mergeReorderedItems(prev, ordered));
-              }}
-              onReplaceFiles={(nextFiles) => {
-                if (!quickGradePendingRef.current) setQuickFiles(nextFiles);
+              onSortFailedChange={setOrderFailed}
+              onUpdateFiles={(update) => {
+                if (!quickGradePendingRef.current) setQuickFiles(update);
               }}
               onRemove={(idx) => {
                 if (!quickGradePendingRef.current) {

@@ -18,6 +18,7 @@ import {
   compressImageForSort,
   hasDistinguishableNaturalOrder,
   isScannableRasterImage,
+  mergeReorderedItems,
   prepareImageForScan,
   resolveAllowedMime,
   sortFilesNaturally,
@@ -37,6 +38,9 @@ interface PageHint {
 
 interface FileThumbStripProps {
   files: File[];
+  /** 扫描和重排共用最新受控列表，避免同一次渲染中整表覆盖。 */
+  onUpdateFiles?: (update: (current: File[]) => File[]) => void;
+  onSortFailedChange?: (failed: boolean) => void;
   onMove: (index: number, delta: -1 | 1) => void;
   onReorder?: (order: number[]) => void;
   /** 优先使用的稳定引用重排回调：传递排好序的 File 对象列表，异步排序期间追加的新页绝不丢失 */
@@ -62,6 +66,8 @@ interface FileThumbStripProps {
  */
 export function FileThumbStrip({
   files,
+  onUpdateFiles,
+  onSortFailedChange,
   onMove,
   onReorder,
   onReorderFiles,
@@ -177,14 +183,33 @@ export function FileThumbStrip({
     };
   }, []);
 
-  const canReorder = Boolean(onReorderFiles || onReorder);
+  const canReorder = Boolean(onUpdateFiles || onReorderFiles || onReorder);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const scanRequest = useRef<{ controller: AbortController; targets: File[] } | null>(null);
+  useLayoutEffect(() => () => {
+    scanRequest.current?.controller.abort();
+    scanRequest.current = null;
+  }, []);
   const filesRef = useRef(files);
-  useLayoutEffect(() => { filesRef.current = files; }, [files]);
+  useLayoutEffect(() => {
+    filesRef.current = files;
+    const request = scanRequest.current;
+    // 全部原页被移除后无需再等待旧扫描；部分增删只替换仍存在的页。
+    if (request && !request.targets.some((file) => files.includes(file))) {
+      scanRequest.current = null;
+      request.controller.abort();
+      setBatchScanning(false);
+      setBatchScanProgress(null);
+    }
+  }, [files]);
   const fileSetSig = files.map(fileKey).sort().join('|');
   // 新文件与提交意图同帧抵达时，不让上一组的 ready 状态提前放行。
   const [activeSig, setActiveSig] = useState<string | null>(null);
   const commitOrderedFiles = (ordered: File[], fallbackOrder?: number[]) => {
-    if (onReorderFiles) {
+    if (onUpdateFiles) {
+      // 扫描件继承原页 key；若替换先进入 React 队列，仍按新文件而非原图重排。
+      onUpdateFiles((current) => mergeReorderedItems(current, ordered, (file) => keyMapRef.current.get(file) ?? file));
+    } else if (onReorderFiles) {
       onReorderFiles(ordered);
     } else if (onReorder) {
       if (fallbackOrder) {
@@ -287,6 +312,16 @@ export function FileThumbStrip({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileSetSig, canReorder, enableAiSort]);
 
+  const awaitingSubmit = Boolean(onSubmitReady);
+  useLayoutEffect(() => {
+    const failed = awaitingSubmit && sortState === 'failed' && activeSig === fileSetSig;
+    onSortFailedChange?.(failed);
+    if (failed && !batchScanning) {
+      retryButton.current?.focus({ preventScroll: true });
+      retryButton.current?.closest('[data-slot="thumb-sort-status"]')?.scrollIntoView({ block: 'center' });
+    }
+  }, [awaitingSubmit, sortState, activeSig, fileSetSig, batchScanning, onSortFailedChange]);
+
   // 等父级应用重排/扫描后的真实受控列表再放行，不能在异步 finally 读取旧闭包。
   useEffect(() => {
     if (activeSig === fileSetSig && sortState === 'ready' && !batchScanning && !scanModalTarget && files.length) {
@@ -322,7 +357,7 @@ export function FileThumbStrip({
     onMove(idx, delta);
   };
 
-  const canScan = Boolean(onReplaceFiles || onReplaceFile);
+  const canScan = Boolean(onUpdateFiles || onReplaceFiles || onReplaceFile);
   const unscannedRasterFiles = sortableImages.filter((f) => !scannedOriginals.has(f));
   const scannedCount = files.filter((f) => scannedOriginals.has(f)).length;
 
@@ -352,7 +387,9 @@ export function FileThumbStrip({
       return moved ? next : prev;
     });
     const live = filesRef.current;
-    if (onReplaceFiles) {
+    if (onUpdateFiles) {
+      onUpdateFiles((current) => current.map((file) => replacements.get(file) ?? file));
+    } else if (onReplaceFiles) {
       onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
     } else if (onReplaceFile) {
       live.forEach((f, idx) => {
@@ -387,32 +424,44 @@ export function FileThumbStrip({
   };
 
   const handleBatchShadowClean = async () => {
-    if (!canScan || batchScanning || unscannedRasterFiles.length === 0) return;
-    const targets = [...unscannedRasterFiles];
+    if (!canScan || scanRequest.current || unscannedRasterFiles.length === 0) return;
+    const targets = unscannedRasterFiles;
+    const request = { controller: new AbortController(), targets };
+    scanRequest.current = request;
+    const current = () => scanRequest.current === request;
     setBatchScanning(true);
     setBatchScanProgress({ done: 0, total: targets.length });
     const replacements = new Map<File, File>();
-    const newOrigEntries: Array<[File, File]> = [];
     let failedCount = 0;
 
     try {
       for (let i = 0; i < targets.length; i++) {
         const src = targets[i];
         try {
+          if (!filesRef.current.includes(src)) continue;
           const b64 = await prepareImageForScan(src);
-          const res = await api.scanImage({ data: b64, mode: 'shadow_clean', deskew: true });
-          const nextFile = base64JpegToFile(res.data, src.name);
-          replacements.set(src, nextFile);
-          newOrigEntries.push([nextFile, scannedOriginals.get(src) ?? src]);
+          if (!current()) return;
+          if (!filesRef.current.includes(src)) continue;
+          const res = await api.scanImage(
+            { data: b64, mode: 'shadow_clean', deskew: true },
+            { signal: request.controller.signal },
+          );
+          if (!current()) return;
+          replacements.set(src, base64JpegToFile(res.data, src.name));
         } catch {
+          if (!current()) return;
           failedCount += 1;
         }
         setBatchScanProgress({ done: i + 1, total: targets.length });
       }
+      if (!current()) return;
+      for (const file of replacements.keys()) {
+        if (!filesRef.current.includes(file)) replacements.delete(file);
+      }
       if (replacements.size > 0) {
         setScannedOriginals((prev) => {
           const next = new Map(prev);
-          for (const [scannedFile, origFile] of newOrigEntries) {
+          for (const [origFile, scannedFile] of replacements) {
             next.set(scannedFile, origFile);
           }
           return next;
@@ -424,12 +473,15 @@ export function FileThumbStrip({
             : `已为 ${replacements.size} 张照片完成一键扫描净底`,
           'success',
         );
-      } else {
+      } else if (failedCount) {
         push('扫描净底失败，请检查网络或重试', 'error');
       }
     } finally {
-      setBatchScanning(false);
-      setBatchScanProgress(null);
+      if (current()) {
+        scanRequest.current = null;
+        setBatchScanning(false);
+        setBatchScanProgress(null);
+      }
     }
   };
 
@@ -556,6 +608,7 @@ export function FileThumbStrip({
                 <Button
                   size="sm"
                   variant="ghost"
+                  ref={retryButton}
                   loading={sortingAi}
                   disabled={silentSorting || batchScanning}
                   onClick={() => void applyAiSort()}
@@ -664,7 +717,7 @@ export function FileThumbStrip({
                         aria-label={`移除第 ${idx + 1} 页`}
                         tooltip="移除此页"
                         tone="dark"
-                        disabled={batchScanning}
+                        disabled={batchScanning && !onUpdateFiles}
                         onClick={() => onRemove(idx)}
                         className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
@@ -691,7 +744,7 @@ export function FileThumbStrip({
                   <IconButton
                     aria-label="往前移一页"
                     tooltip="前移一页"
-                    disabled={idx === 0 || batchScanning}
+                    disabled={idx === 0 || (batchScanning && !onUpdateFiles)}
                     onClick={() => handleMove(idx, -1)}
                     className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
@@ -706,7 +759,7 @@ export function FileThumbStrip({
                   <IconButton
                     aria-label="往后移一页"
                     tooltip="后移一页"
-                    disabled={idx === files.length - 1 || batchScanning}
+                    disabled={idx === files.length - 1 || (batchScanning && !onUpdateFiles)}
                     onClick={() => handleMove(idx, 1)}
                     className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px]"
                   >
