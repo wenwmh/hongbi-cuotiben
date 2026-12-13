@@ -76,17 +76,42 @@ function clampThinkingLevel(
   configured: ThinkingLevel,
   cap: ThinkingLevel | undefined,
   model?: BuiltInModel,
+  target?: ModelTarget,
 ): ThinkingLevel {
   if (!cap) return configured;
   const capIndex = THINKING_ORDER.indexOf(cap);
   if (capIndex < 0 || THINKING_ORDER.indexOf(configured) <= capIndex) return configured;
   if (configured !== 'max' || !model) return cap;
 
-  // Pi 对缺档优先向上取值，可能把 xhigh 上限重新升到 max。
-  const supported = getSupportedThinkingLevels(model);
-  const capped = THINKING_ORDER.slice(0, capIndex + 1).findLast((level) => level !== 'off' && supported.includes(level));
-  if (!capped) throw new ProviderRequestError('当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。', 400, 'upstream_or_parse');
+  const usable = getUsableThinkingLevels(model, target);
+  const capped = usable.filter((level) => THINKING_ORDER.indexOf(level) <= capIndex).at(-1);
+  if (!capped) {
+    throw new ProviderRequestError(
+      '当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。',
+      400,
+      'upstream_or_parse',
+      { localConfiguration: true },
+    );
+  }
   return capped;
+}
+
+function getUsableThinkingLevels(model: BuiltInModel, target?: ModelTarget): ThinkingLevel[] {
+  const levels = getSupportedThinkingLevels(model) as ThinkingLevel[];
+  if (!levels.includes('off') || canExplicitlyDisableThinking(model, target)) return levels;
+  return levels.filter((level) => level !== 'off');
+}
+
+function canExplicitlyDisableThinking(model: BuiltInModel, target?: ModelTarget): boolean {
+  if (typeof model.thinkingLevelMap?.off === 'string') return true;
+  if (!target || target.api !== 'openai-completions') return true;
+
+  const host = safeHost(target.baseUrl);
+  if (host === 'opencode.ai' && target.baseUrl.includes('/inference/go/')) {
+    return model.id === 'deepseek-v4-pro';
+  }
+
+  return ['api.deepseek.com', 'api.cloudflare.com', 'openrouter.ai', 'api.z.ai', 'open.bigmodel.cn'].includes(host ?? '');
 }
 
 function safeTruncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
@@ -216,15 +241,17 @@ export interface ModelRequest {
 /** 上游模型接口调用失败（错误消息已在抛错前强制脱敏，不含 API Key 或敏感凭据） */
 export class ProviderRequestError extends Error {
   readonly truncated: boolean;
+  readonly localConfiguration: boolean;
   constructor(
     message: string,
     readonly status?: number,
     readonly category?: GradingErrorCategory,
-    options?: { truncated?: boolean },
+    options?: { truncated?: boolean; localConfiguration?: boolean },
   ) {
     super(message);
     this.name = 'ProviderRequestError';
     this.truncated = Boolean(options?.truncated);
+    this.localConfiguration = Boolean(options?.localConfiguration);
   }
 }
 
@@ -937,11 +964,10 @@ export function supportsMaxThinking(target: ModelTarget): boolean {
 
 export function getMaxThinkingCapability(target: ModelTarget) {
   const model = resolveMaxThinkingModel(target);
-  const supportedLevels = model ? getSupportedThinkingLevels(model) : [];
-  const usableThinkingLevels = supportedLevels.filter((level) => level !== 'off');
+  const supportedLevels = model ? getUsableThinkingLevels(model, target) : [];
   const supportsThrough = (cap: ThinkingLevel) => {
     const capIndex = THINKING_ORDER.indexOf(cap);
-    return usableThinkingLevels.some((level) => THINKING_ORDER.indexOf(level) <= capIndex);
+    return supportedLevels.some((level) => THINKING_ORDER.indexOf(level) <= capIndex);
   };
   return {
     supportsMax: Boolean(model),
@@ -1744,10 +1770,10 @@ export function modelClient(
       ? resolveMaxThinkingModel(c)
       : resolveCatalogModel(modelRuntime.getModels(), c.model, c.api, normalizedBaseUrl);
     if (c.thinking === 'max' && !knownModel) {
-      throw new ProviderRequestError(MAX_THINKING_UNAVAILABLE, 400, 'upstream_or_parse');
+      throw new ProviderRequestError(MAX_THINKING_UNAVAILABLE, 400, 'upstream_or_parse', { localConfiguration: true });
     }
 
-    const rawThinking = clampThinkingLevel(c.thinking ?? 'off', req.maxThinking, knownModel);
+    const rawThinking = clampThinkingLevel(c.thinking ?? 'off', req.maxThinking, knownModel, c);
 
     // 前置拦截纯文本模型处理识图请求，免除无效建连与晦涩 400 报错
     const hasVisualInputs = req.pages.length > 0 || req.references.length > 0;

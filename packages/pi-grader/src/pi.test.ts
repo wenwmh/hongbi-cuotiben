@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { deflateSync } from 'node:zlib';
 import { createAssistantMessageEventStream, type ToolCall } from '@earendil-works/pi-ai';
+import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
 import { z } from '@hongbi/schema';
 import { expect, it, vi } from 'vitest';
 import {
@@ -134,6 +135,29 @@ function sendOpenAISse(
   }
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+async function createPiHttpLoopback() {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+    sendOpenAISse(res, { toolCalls: [{ id: 'submit', name: 'submit_result', args: { ok: true } }] });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing Pi loopback port');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const fetchOverride: typeof fetch = (input, init) => {
+    const outbound = new URL(String(input));
+    return fetch(new URL(outbound.pathname + outbound.search, baseUrl), init);
+  };
+  return {
+    requests,
+    fetchOverride,
+    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
 }
 
 it('grades <=8 pages once; merges >8-page windows by normalized question number', async () => {
@@ -372,7 +396,7 @@ it('uses the exact OpenCode service path for max task ceilings and reports low-c
     supportsMax: true, restrictedTasks: ['low', 'medium'],
   });
   expect(getMaxThinkingCapability({ api: 'openai-completions', baseUrl: goUrl, model: 'deepseek-v4-pro' })).toMatchObject({
-    supportsMax: true, restrictedTasks: ['low', 'medium'],
+    supportsMax: true, supportedLevels: ['off', 'high', 'max'], restrictedTasks: [],
   });
   expect(getMaxThinkingCapability({ api: 'openai-completions', baseUrl: normalUrl, model: 'kimi-k3' })).toMatchObject({
     supportsMax: true, restrictedTasks: [],
@@ -380,18 +404,106 @@ it('uses the exact OpenCode service path for max task ceilings and reports low-c
   const stream: PiStreamFn = () => {
     throw new Error('受限任务不得调用模型流');
   };
-  for (const model of ['kimi-k3', 'deepseek-v4-pro']) {
-    await expect(modelClient({
-      provider: 'opencode-go', model, api: 'openai-completions', baseUrl: goUrl,
-      key: 'fixture', admin: true, inputCost: 0, outputCost: 0, thinking: 'max',
-    }, stream)({
-      system: 'bounded task', pages: [], references: [], maxThinking: 'low',
-      shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-      signal: AbortSignal.timeout(1000),
-    })).rejects.toMatchObject({
-      name: 'ProviderRequestError', status: 400,
-      message: '当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。',
-    });
+  await expect(modelClient({
+    provider: 'opencode-go', model: 'kimi-k3', api: 'openai-completions', baseUrl: goUrl,
+    key: 'fixture', admin: true, inputCost: 0, outputCost: 0, thinking: 'max',
+  }, stream)({
+    system: 'bounded task', pages: [], references: [], maxThinking: 'low',
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(1000),
+  })).rejects.toMatchObject({
+    name: 'ProviderRequestError', status: 400, localConfiguration: true,
+    message: '当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。',
+  });
+});
+
+it('uses explicit off for OpenCode Go DeepSeek task ceilings and rejects omitted OpenAI off safely', async () => {
+  const goUrl = 'https://opencode.ai/inference/go/openai/v1';
+  const loopback = await createPiHttpLoopback();
+  const request = {
+    system: 'bounded task', pages: [], references: [], maxThinking: 'low' as const,
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  };
+  const config: ModelConfig = {
+    provider: 'opencode-go', model: 'deepseek-v4-pro', api: 'openai-completions', baseUrl: goUrl,
+    key: 'fixture', admin: true, inputCost: 0, outputCost: 0, thinking: 'max',
+  };
+  try {
+    await expect(modelClient(config, undefined, { fetchOverride: loopback.fetchOverride })(request)).resolves.toEqual({ ok: true });
+    expect(loopback.requests[0]).toMatchObject({ thinking: { type: 'disabled' } });
+    expect(loopback.requests[0].reasoning_effort).toBeUndefined();
+
+    for (const cap of ['low', 'medium'] as const) {
+      await expect(modelClient({ ...config, model: 'kimi-k3' }, undefined, { fetchOverride: loopback.fetchOverride })({ ...request, maxThinking: cap }))
+        .rejects.toMatchObject({ name: 'ProviderRequestError', status: 400, localConfiguration: true });
+    }
+
+    const ordinaryPath = {
+      ...config,
+      provider: 'opencode',
+      model: 'kimi-k3',
+      baseUrl: 'https://opencode.ai/inference/openai/v1',
+    };
+    await expect(modelClient(ordinaryPath, undefined, { fetchOverride: loopback.fetchOverride })(request)).resolves.toEqual({ ok: true });
+    expect(loopback.requests[1].reasoning_effort).toBe('low');
+    expect(loopback.requests).toHaveLength(2);
+  } finally {
+    await loopback.close();
+  }
+});
+
+it('rechecks the 15 low-capped off catalog records against Pi outbound disable mappings', async () => {
+  const records = [
+    ['baseten', 'deepseek-ai/DeepSeek-V4.1-Flash', 'none'],
+    ['baseten', 'deepseek-ai/DeepSeek-V4.1-Flash-Fast', 'none'],
+    ['baseten', 'zai-org/GLM-5.2', 'none'],
+    ['baseten', 'zai-org/GLM-5.2-Fast', 'none'],
+    ['cloudflare-workers-ai', '@cf/deepseek-ai/deepseek-v4-flash-0731', 'disabled'],
+    ['cloudflare-workers-ai', '@cf/deepseek-ai/deepseek-v4-pro-0813', 'disabled'],
+    ['cloudflare-workers-ai', '@cf/deepseek-ai/deepseek-v4.1-flash-1017', 'disabled'],
+    ['cloudflare-workers-ai', '@cf/zai-org/glm-5.2', 'none'],
+    ['deepseek', 'deepseek-v4-pro', 'disabled'],
+    ['qwen-token-plan', 'glm-5', 'omitted'],
+    ['qwen-token-plan', 'glm-5.1', 'omitted'],
+    ['qwen-token-plan-cn', 'glm-5', 'omitted'],
+    ['qwen-token-plan-cn', 'glm-5.1', 'omitted'],
+    ['zai', 'glm-5.2', 'disabled'],
+    ['zai', 'glm-5.2-highspeed', 'disabled'],
+  ] as const;
+  const loopback = await createPiHttpLoopback();
+  const req = {
+    system: 'low ceiling', pages: [], references: [], maxThinking: 'low' as const,
+    shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    signal: AbortSignal.timeout(5000),
+  };
+  try {
+    for (const [provider, modelId, expected] of records) {
+      const model = getBuiltinModels(provider).find((candidate) => candidate.id === modelId);
+      if (!model) throw new Error(`missing locked Pi model ${provider}/${modelId}`);
+      const capability = getMaxThinkingCapability({ api: 'openai-completions', baseUrl: model.baseUrl, model: model.id });
+      const config: ModelConfig = {
+        provider, model: model.id, api: 'openai-completions', baseUrl: model.baseUrl,
+        key: 'fixture', admin: true, inputCost: 0, outputCost: 0, thinking: 'max',
+      };
+      if (expected === 'omitted') {
+        expect(capability.supportedLevels).not.toContain('off');
+        await expect(modelClient(config, undefined, { fetchOverride: loopback.fetchOverride })(req)).rejects.toMatchObject({
+          name: 'ProviderRequestError', localConfiguration: true,
+        });
+        continue;
+      }
+
+      expect(capability.supportedLevels).toContain('off');
+      await expect(modelClient(config, undefined, { fetchOverride: loopback.fetchOverride })(req)).resolves.toEqual({ ok: true });
+      const body = loopback.requests.at(-1)!;
+      if (expected === 'disabled') expect(body.thinking).toEqual({ type: 'disabled' });
+      else expect(JSON.stringify(body)).toContain('none');
+    }
+    expect(records).toHaveLength(15);
+    expect(loopback.requests).toHaveLength(11);
+  } finally {
+    await loopback.close();
   }
 });
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import type { Entity, Repositories } from '@hongbi/db';
 import { hashPassword, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
-import { modelClient, normalizeVisionImage } from '@hongbi/pi-grader';
+import { modelClient, normalizeVisionImage, ProviderRequestError } from '@hongbi/pi-grader';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -459,7 +459,10 @@ it('validates max against the effective provider on create and partial updates',
     supportsMax: true, supportedLevels: ['max'], restrictedTasks: ['low', 'medium'],
   });
   expect(await opencode('deepseek-v4-pro', 'https://opencode.ai/inference/go/openai/v1')).toMatchObject({
-    supportsMax: true, supportedLevels: ['off', 'high', 'max'], restrictedTasks: ['low', 'medium'],
+    supportsMax: true, supportedLevels: ['off', 'high', 'max'], restrictedTasks: [],
+  });
+  expect(await opencode('glm-5', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['high', 'max'], restrictedTasks: ['low', 'medium'],
   });
   expect(await opencode('kimi-k3', 'https://opencode.ai/inference/openai/v1')).toMatchObject({
     supportsMax: true, restrictedTasks: [],
@@ -4307,6 +4310,17 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   const blankHintRes = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
   expect(blankHintRes.statusCode).toBe(502);
   expect(blankHintRes.json().error).toContain('未返回有效的辅导提示');
+
+  nextHandler = async () => { throw new ProviderRequestError('脱敏上游拒绝', 400, 'upstream_or_parse'); };
+  const upstream400 = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
+  expect(upstream400.statusCode).toBe(502);
+  expect(upstream400.json().error).toBe('脱敏上游拒绝');
+  nextHandler = async () => {
+    throw new ProviderRequestError('本地任务推理上限无可用档位', 400, 'upstream_or_parse', { localConfiguration: true });
+  };
+  const localConfiguration400 = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
+  expect(localConfiguration400.statusCode).toBe(400);
+  expect(localConfiguration400.json().error).toBe('本地任务推理上限无可用档位');
 
   // 8. 思考模型开启时 maxTokens 仍严格受上限约束（2048，绝非 32768），且 solved 状态自动清空 nextPrompt
   vi.spyOn(wf.deps, 'resolveModel').mockResolvedValueOnce({
