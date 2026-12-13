@@ -778,7 +778,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     fireEvent.click(allowResubmitSwitch);
     fireEvent.click(showAnswersSwitch);
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     fireEvent.change(within(dialog).getByLabelText(/补充批改要求/), {
       target: { value: '漏写验根扣 2 分' },
     });

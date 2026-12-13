@@ -1,3 +1,4 @@
+import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -1202,6 +1203,36 @@ export function PapersPage() {
             </div>
           </div>
 
+          {(createMode === 'visual' || docxUseAi) && (
+            <div className="space-y-1">
+              <Field label="试卷提取要求">
+                <Select
+                  aria-label="试卷提取要求"
+                  value={promptTemplateId}
+                  disabled={isCreatePending}
+                  options={extractPromptOptions}
+                  onValueChange={(val) => setPromptTemplateOverride(val)}
+                />
+                {extractTemplatesQuery.isError && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
+                    <span>自定义模板列表加载失败</span>
+                    <Button size="sm" variant="ghost" onClick={() => void extractTemplatesQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                )}
+              </Field>
+
+              <RuleChoice
+                templates={extractTemplates}
+                selectedId={promptTemplateId}
+                defaultId={effectiveDefaultExtractId}
+                onSelect={setPromptTemplateOverride}
+                disabled={isCreatePending}
+              />
+            </div>
+          )}
+
           {createMode === 'docx' ? (
             <>
               {/* Word 试卷文件选择与拖放区 */}
@@ -1352,23 +1383,6 @@ export function PapersPage() {
             </>
           ) : (
             <>
-              <Field label="试卷提取口径模板">
-                <Select
-                  aria-label="试卷提取口径模板"
-                  value={promptTemplateId}
-                  options={extractPromptOptions}
-                  onValueChange={(val) => setPromptTemplateOverride(val)}
-                />
-                {extractTemplatesQuery.isError && (
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
-                    <span>自定义模板列表加载失败</span>
-                    <Button size="sm" variant="ghost" onClick={() => void extractTemplatesQuery.refetch()}>
-                      重试
-                    </Button>
-                  </div>
-                )}
-              </Field>
-
               {/* 空白试卷文件（支持真正拖放 + Ctrl/⌘+V 贴图 + 拖入 .docx 自动切 Word 直导） */}
               <div
                 onDragOver={(e) => {

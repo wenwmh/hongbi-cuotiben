@@ -109,7 +109,7 @@ export function CommandPalette() {
                   { label: '试卷与题库 · 高保真 LaTeX 与矢量配图', to: '/papers', icon: FileCode2 },
                   { label: '班级错题池 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级 · 花名册与班级码', to: '/classes', icon: Users },
-                  { label: '教学偏好 · 批改风格、评语口径与账号安全', to: '/settings', icon: SlidersHorizontal },
+                  { label: '教学偏好 · 批改要求、读图复核与试卷提取', to: '/settings', icon: SlidersHorizontal },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
