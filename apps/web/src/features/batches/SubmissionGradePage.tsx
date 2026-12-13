@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type {
@@ -364,6 +364,7 @@ function QuestionResultCard({
   aiCallScope,
   regradingPending,
   undoPendingExternal,
+  savePending,
   submissionDone,
   onSelect,
   onJumpPage,
@@ -390,6 +391,7 @@ function QuestionResultCard({
   aiCallScope: 'whole_paper' | 'single_regrade';
   regradingPending: boolean;
   undoPendingExternal: boolean;
+  savePending: boolean;
   submissionDone: boolean;
   submissionPageCount?: number;
   onSelect: () => void;
@@ -432,6 +434,14 @@ function QuestionResultCard({
 
   const [scoreInput, setScoreInput] = useState(item.score !== null ? String(item.score) : '');
   const [scoreDirty, setScoreDirty] = useState(false);
+  const scoreSubmitting = useRef(false);
+  const scoreRef = useRef<HTMLInputElement>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const returnFocus = useRef(false);
   const [commentInput, setCommentInput] = useState(() =>
     item.teacherOverridden ? item.comment : sanitizeGradingDisplayText(item.comment),
   );
@@ -582,6 +592,8 @@ function QuestionResultCard({
   }, [item.id, applyRestoredResult, onRegisterRestorer]);
 
   const patchMutation = useMutation({
+    mutationKey: ['grade-result', item.submissionId],
+    onSettled: () => { scoreSubmitting.current = false; },
     onMutate: async (vars: {
       targetSubmissionId: string;
       targetResultId: string;
@@ -639,6 +651,7 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      if (!mounted.current) return;
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const resolvedLabel = typeof vars.label === 'function' ? vars.label(updated) : vars.label;
       if (vars.allowUndo && undoToken) {
@@ -677,6 +690,7 @@ function QuestionResultCard({
   });
 
   const resolveRecheckMutation = useMutation({
+    mutationKey: ['grade-result', item.submissionId],
     mutationFn: async (vars: {
       targetResultId: string;
       targetSubmissionId: string;
@@ -722,6 +736,7 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      if (!mounted.current) return;
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const toastLabel =
         vars.choice === 'recheck'
@@ -758,8 +773,17 @@ function QuestionResultCard({
     },
   });
 
+  useLayoutEffect(() => {
+    if (patchMutation.isPending || !returnFocus.current) return;
+    returnFocus.current = false;
+    if (patchMutation.isError && selected && document.activeElement === document.body) {
+      scoreRef.current?.focus({ preventScroll: true });
+    }
+  }, [patchMutation.isError, patchMutation.isPending, selected]);
+
   const isRegrading = item.status === 'regrading' || regradingPending;
   const busy =
+    savePending ||
     patchMutation.isPending ||
     resolveRecheckMutation.isPending ||
     undoPendingExternal ||
@@ -772,6 +796,7 @@ function QuestionResultCard({
   const showCompactRow =
     compact &&
     !hasUnsavedEdits &&
+    !savePending &&
     !patchMutation.isPending &&
     !resolveRecheckMutation.isPending &&
     !undoPendingExternal;
@@ -782,6 +807,7 @@ function QuestionResultCard({
 
   const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
     if (verdict === 'correct' && item.maxScore <= 0) return;
+    if (!selected) onSelect();
     patchMutation.mutate({
       targetSubmissionId: item.submissionId,
       targetResultId: item.id,
@@ -794,7 +820,7 @@ function QuestionResultCard({
   };
 
   const commitScore = () => {
-    if (!scoreDirty || busy) return;
+    if (!scoreDirty || busy || scoreSubmitting.current) return;
     const raw = scoreInput.trim();
     if (!raw) {
       setScoreDirty(false);
@@ -810,7 +836,9 @@ function QuestionResultCard({
       setScoreDirty(false);
       return;
     }
-    // 绝不在请求发起前清除 scoreDirty：pending 期间不回跳旧值，失败保留用户输入以便直接重试，仅 onSuccess 清除
+    // Enter 和失焦可在同一帧到达；失败保留输入，不重复提交。
+    scoreSubmitting.current = true;
+    returnFocus.current = document.activeElement === scoreRef.current;
     patchMutation.mutate({
       targetSubmissionId: item.submissionId,
       targetResultId: item.id,
@@ -1137,6 +1165,7 @@ function QuestionResultCard({
     <article
       onClick={onSelect}
       data-result-card="expanded"
+      aria-current={selected || undefined}
       data-result-id={item.id}
       className={cn(
         'relative space-y-3 px-5 py-4 transition-colors duration-150 cursor-pointer',
@@ -1352,7 +1381,10 @@ function QuestionResultCard({
           >
             <Input
               value={scoreInput}
+              onFocus={() => { if (!selected) onSelect(); }}
+              ref={scoreRef}
               disabled={busy}
+              aria-busy={savePending}
               onChange={(e) => {
                 setScoreInput(e.target.value);
                 setScoreDirty(true);
@@ -1383,6 +1415,24 @@ function QuestionResultCard({
           </div>
         </div>
       </div>
+
+      {patchMutation.isError && scoreDirty && patchMutation.variables.body.score !== undefined && (
+        <div role="alert" className="flex items-center justify-between text-xs text-[var(--verdict-wrong)]">
+          得分未保存，已保留输入
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation();
+              commitScore();
+            }}
+          >
+            重试保存
+          </Button>
+        </div>
+      )}
 
       {/* 2. 存疑题置顶「一句话裁定焦点」（1 秒直达存疑原因，不必在字墙里大海捞针） */}
       {triageFocusSummary && (
@@ -2338,7 +2388,7 @@ export function SubmissionGradePage() {
       : undefined;
   const splitLayout = useDefaultLayout({ id: 'hb-grade-split', storage: safeStorage });
 
-  const [page, setPage] = useState(1);
+  const [selection, setSelection] = useState<{ key: string; id: string | null; page: number }>();
   const [narrowPane, setNarrowPane] = useState<GradeNarrowPane>('cards');
   const filter = parseResultFilterParam(searchParams.get('filter'));
   const setFilter = useCallback(
@@ -2347,7 +2397,7 @@ export function SubmissionGradePage() {
     },
     [setSearchParams],
   );
-  const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
   const [compactConfirmed, setCompactConfirmed] = useState(false);
   const [undoPendingResultId, setUndoPendingResultId] = useState<string | null>(null);
   const undoSeqRef = useRef(0);
@@ -2398,6 +2448,7 @@ export function SubmissionGradePage() {
   const [deleteError, setDeleteError] = useState<string>();
   const deleteLock = useSubmitLock();
 
+  const [recropSliceTarget, setRecropSliceTarget] = useState<ResultItem | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
@@ -2409,14 +2460,13 @@ export function SubmissionGradePage() {
   const [calibrateFormError, setCalibrateFormError] = useState<string>();
   const calibrateLock = useSubmitLock();
   const activeSubmissionIdRef = useRef<string | undefined>(submissionId);
-  activeSubmissionIdRef.current = submissionId;
-  const searchParamsRef = useRef(searchParams);
-  searchParamsRef.current = searchParams;
+  useLayoutEffect(() => {
+    activeSubmissionIdRef.current = submissionId;
+    return () => { activeSubmissionIdRef.current = undefined; };
+  }, [submissionId]);
 
-  useEffect(() => {
-    if (!searchParamsRef.current.get('page')) {
-      setPage(1);
-    }
+  useLayoutEffect(() => {
+    setRecropSliceTarget(null);
     if (cardsScrollRef.current) {
       cardsScrollRef.current.scrollTop = 0;
     }
@@ -2549,7 +2599,11 @@ export function SubmissionGradePage() {
     queryKey: ['submission', submissionId],
     queryFn: () => api.getSubmission(submissionId!),
     enabled: Boolean(submissionId),
-    placeholderData: keepPreviousData,
+    // 只使用目标卷自己的批次摘要维持外壳，绝不复用上一位学生的题卡、分数或页图。
+    placeholderData: () => {
+      const target = batchQuery.data?.submissions.find((s) => s.id === submissionId);
+      return target ? { ...target, results: [] } : undefined;
+    },
   });
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],
@@ -2557,14 +2611,8 @@ export function SubmissionGradePage() {
   });
 
   const batch = batchQuery.data;
-  const submission = subQuery.data;
-  const isCurrentSubmission = Boolean(
-    submission && submission.id === submissionId && !subQuery.isPlaceholderData,
-  );
-  const safePage =
-    submission && submission.pageCount > 0
-      ? Math.min(Math.max(1, page), submission.pageCount)
-      : 1;
+  const submission = subQuery.data?.id === submissionId ? subQuery.data : undefined;
+  const isCurrentSubmission = Boolean(submission && !subQuery.isPlaceholderData);
   const results = (submission?.results ?? []) as ResultItem[];
 
   const aiCallKeyCounts = useMemo(() => {
@@ -2586,52 +2634,13 @@ export function SubmissionGradePage() {
     const n = Number(targetPageParam);
     return Number.isInteger(n) && n >= 1 ? n : null;
   }, [targetPageParam]);
-  const deepLinkKey =
-    submissionId && (targetResultIdParam || parsedTargetPage !== null)
-      ? `${submissionId}:${targetResultIdParam ?? ''}:${parsedTargetPage ?? ''}`
-      : null;
-  const appliedDeepLinkRef = useRef<string | null>(null);
-  const preserveDeepLinkPageForKeyRef = useRef<string | null>(null);
+  const selectionKey = JSON.stringify([submissionId, targetResultIdParam, parsedTargetPage]);
+  const entering = selection?.key !== selectionKey;
+  const deepTarget = entering && targetResultIdParam
+    ? results.find((item) => item.id === targetResultIdParam)
+    : undefined;
   const pendingDeepLinkScrollRef = useRef<{ submissionId: string; resultId: string } | null>(null);
-  const [deepLinkScrollSeq, setDeepLinkScrollSeq] = useState(0);
 
-  // 原答卷深链回跳（?resultId=&page=）：优先定位目标题卡；若因重批导致 resultId 失效则自动回退应用 page
-  useEffect(() => {
-    if (!submissionId || !deepLinkKey || !submission || submission.id !== submissionId) return;
-    if (appliedDeepLinkRef.current === deepLinkKey) return;
-    const clampedFallbackPage =
-      parsedTargetPage !== null ? Math.min(parsedTargetPage, Math.max(1, submission.pageCount)) : null;
-
-    if (targetResultIdParam) {
-      const target = results.find((r) => r.id === targetResultIdParam);
-      if (target) {
-        appliedDeepLinkRef.current = deepLinkKey;
-        preserveDeepLinkPageForKeyRef.current = null;
-        pendingDeepLinkScrollRef.current = { submissionId, resultId: target.id };
-        selectionOriginRef.current = 'deep_link';
-        if (filter !== 'all' || searchParams.has('filter')) {
-          setFilter('all');
-        }
-        setSelectedResultId(target.id);
-        if (target.page >= 1) {
-          setPage(submission.pageCount >= 1 ? Math.min(target.page, submission.pageCount) : target.page);
-        } else if (clampedFallbackPage !== null) {
-          setPage(clampedFallbackPage);
-        }
-        setDeepLinkScrollSeq((n) => n + 1);
-        setFocusAnchorSeq((n) => n + 1);
-        return;
-      }
-      // 目标 resultId 已因重批不存在：标记已处理，绝不提前 return 丢弃 ?page=
-      appliedDeepLinkRef.current = deepLinkKey;
-    }
-
-    if (clampedFallbackPage !== null) {
-      appliedDeepLinkRef.current = deepLinkKey;
-      preserveDeepLinkPageForKeyRef.current = deepLinkKey;
-      setPage(clampedFallbackPage);
-    }
-  }, [submissionId, deepLinkKey, targetResultIdParam, parsedTargetPage, results, submission, filter, searchParams, setFilter]);
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -2669,12 +2678,13 @@ export function SubmissionGradePage() {
   const batchMismatch = Boolean(submission && batchId && submission.batchId !== batchId);
 
   const filteredResults = useMemo(() => {
+    if (deepTarget) return results;
     if (filter === 'needs_review') {
       return results.filter((r) => r.status === 'needs_review' || r.status === 'regrading');
     }
     if (filter === 'wrong') return results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict));
     return results;
-  }, [results, filter]);
+  }, [results, filter, deepTarget]);
 
   // 同批次内上一份/下一份答卷切换 & 下一份待核答卷
   const siblingSubs = batch?.submissions ?? [];
@@ -2703,38 +2713,42 @@ export function SubmissionGradePage() {
     [batchId, filter, searchParams],
   );
 
-  // 切换答卷或切换筛选条件时，保证当前选题始终在当前可见列表内，绝不隐藏误改
-  useEffect(() => {
-    if (!filteredResults.length) {
-      if (selectedResultId !== null) setSelectedResultId(null);
+  // 在首次渲染就解析目标题和页；不能等 effect 再从 P1 纠正，图片请求会提前发出。
+  const current = !entering && filteredResults.find((r) => r.id === selection.id);
+  const fallbackPage = entering ? parsedTargetPage : null;
+  const initial = deepTarget ?? (fallbackPage === null ? undefined : filteredResults.find(
+    (r) => r.page === fallbackPage || r.pages?.includes(fallbackPage),
+  )) ?? filteredResults.find((r) => r.status === 'needs_review') ?? filteredResults[0];
+  const selectedResultId = current ? current.id : initial?.id ?? null;
+  const requestedPage = !entering && (current || !initial)
+    ? selection.page
+    : (deepTarget?.page || fallbackPage || initial?.page || 1);
+  const safePage = Math.min(Math.max(1, requestedPage), Math.max(1, submission?.pageCount ?? 1));
+  const selectResult = useCallback((id: string | null, page: number) => {
+    setSelection({ key: selectionKey, id, page });
+  }, [selectionKey]);
+
+  useLayoutEffect(() => {
+    selectedIdRef.current = selectedResultId;
+    if (!isCurrentSubmission || !submissionId || batchMismatch) {
+      if (entering && selection) setSelection(undefined);
       return;
     }
-    if (selectedResultId && filteredResults.some((r) => r.id === selectedResultId)) {
-      if (preserveDeepLinkPageForKeyRef.current === deepLinkKey) {
-        preserveDeepLinkPageForKeyRef.current = null;
+    if (!entering && selection.id === selectedResultId && selection.page === safePage) return;
+    if (deepTarget) {
+      pendingDeepLinkScrollRef.current = { submissionId, resultId: deepTarget.id };
+      selectionOriginRef.current = 'deep_link';
+      if (searchParams.has('filter')) {
+        setFilter('all');
+        return;
       }
-      return;
+    } else {
+      pendingDeepLinkScrollRef.current = null;
+      selectionOriginRef.current = 'init';
     }
-    const pendingDeepLink = pendingDeepLinkScrollRef.current;
-    if (
-      pendingDeepLink &&
-      pendingDeepLink.submissionId === submissionId &&
-      results.some((r) => r.id === pendingDeepLink.resultId)
-    ) {
-      return;
-    }
-    const deepLinked =
-      targetResultIdParam && submission?.id === submissionId
-        ? filteredResults.find((r) => r.id === targetResultIdParam)
-        : undefined;
-    const firstReview = filteredResults.find((r) => r.status === 'needs_review');
-    const initial = deepLinked ?? firstReview ?? filteredResults[0];
-    selectionOriginRef.current = deepLinked ? 'deep_link' : 'init';
-    setSelectedResultId(initial.id);
-    if (!deepLinkKey || preserveDeepLinkPageForKeyRef.current !== deepLinkKey) {
-      setPage(initial.page || 1);
-    }
-  }, [filteredResults, selectedResultId, targetResultIdParam, submissionId, submission?.id, results, deepLinkKey]);
+    selectResult(selectedResultId, safePage);
+  }, [selectedResultId, safePage, submissionId, isCurrentSubmission, batchMismatch, entering, selection,
+    deepTarget, searchParams, setFilter, selectResult]);
 
   // 区分选中来源的跟手滚动：
   // - 鼠标直接点卡：卡片已在容器视口内时绝不抢滚动，仅明显裁切时轻柔 nearest 补齐；
@@ -2765,7 +2779,7 @@ export function SubmissionGradePage() {
       return () => window.clearTimeout(timer);
     }
     scrollTarget();
-  }, [selectedResultId, selectionScrollSeq, deepLinkScrollSeq, prefersReducedMotion, submissionId]);
+  }, [selectedResultId, selectionScrollSeq, prefersReducedMotion, selectionKey, narrowPane]);
 
   // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
   useEffect(() => {
@@ -2777,7 +2791,7 @@ export function SubmissionGradePage() {
     }
     keyboardFocusResultRef.current = null;
     const card = cardRefs.current.get(targetId);
-    card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus();
+    card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus({ preventScroll: true });
   }, [selectedResultId]);
 
   const closePdfPreview = useCallback(() => {
@@ -2852,28 +2866,41 @@ export function SubmissionGradePage() {
 
   const advanceToNextReview = useCallback(
     (justReviewedId: string, targetSubmissionId?: string) => {
-      if (!autoAdvanceOnReview) return;
-      if (targetSubmissionId && activeSubmissionIdRef.current !== targetSubmissionId) return;
-      const curIdx = results.findIndex((r) => r.id === justReviewedId);
-      const remaining = [
-        ...results.slice(curIdx + 1),
-        ...results.slice(0, Math.max(0, curIdx)),
-      ].find((r) => r.id !== justReviewedId && r.status === 'needs_review');
+      if (!autoAdvanceOnReview || selectedIdRef.current !== justReviewedId) return;
+      if (!targetSubmissionId || activeSubmissionIdRef.current !== targetSubmissionId) return;
+      const latest = queryClient.getQueryData<SubmissionDetail>(['submission', targetSubmissionId]);
+      const visible = filter === 'wrong'
+        ? latest?.results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict))
+        : latest?.results;
+      if (!visible) return;
+      const curIdx = visible.findIndex((r) => r.id === justReviewedId);
+      const remaining = [...visible.slice(curIdx + 1), ...visible.slice(0, Math.max(0, curIdx))]
+        .find((r) => r.id !== justReviewedId && r.status === 'needs_review');
       if (remaining) {
+        if (document.activeElement?.matches('input[data-score-input]') &&
+            cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
+          keyboardFocusResultRef.current = remaining.id;
+        }
         selectionOriginRef.current = 'auto_advance';
-        setSelectedResultId(remaining.id);
-        setPage(remaining.page || 1);
+        selectResult(remaining.id, remaining.page || 1);
         setSelectionScrollSeq((n) => n + 1);
         setFocusAnchorSeq((n) => n + 1);
       }
     },
-    [autoAdvanceOnReview, results],
+    [autoAdvanceOnReview, queryClient, filter, selectResult],
   );
 
+  // 同一道题的按钮、得分框与快捷键共用在途状态；切到别题无需等待。
+  const saveKey = ['grade-result', submissionId];
+  const savingIds = useMutationState({
+    filters: { mutationKey: saveKey, status: 'pending' },
+    select: (mutation) => (mutation.state.variables as { targetResultId: string }).targetResultId,
+  });
   const quickShortcutPatchMutation = useMutation({
+    mutationKey: saveKey,
     onMutate: async (vars: {
       targetSubmissionId: string;
-      resultId: string;
+      targetResultId: string;
       body: Parameters<typeof api.patchResult>[1];
       questionNo: string;
       label: string;
@@ -2882,11 +2909,11 @@ export function SubmissionGradePage() {
       await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
     },
     mutationFn: async ({
-      resultId,
+      targetResultId: resultId,
       body,
     }: {
       targetSubmissionId: string;
-      resultId: string;
+      targetResultId: string;
       body: Parameters<typeof api.patchResult>[1];
       questionNo: string;
       label: string;
@@ -2902,12 +2929,11 @@ export function SubmissionGradePage() {
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
-      const isStillActive = activeSubmissionIdRef.current === vars.targetSubmissionId;
-      const undoEntry =
-        undoToken && isStillActive
+      if (activeSubmissionIdRef.current !== vars.targetSubmissionId) return;
+      const undoEntry = undoToken
           ? registerUndoAction({
               submissionId: vars.targetSubmissionId,
-              resultId: vars.resultId,
+              resultId: vars.targetResultId,
               questionNo: vars.questionNo,
               token: undoToken,
               successMessage: `已撤销${resolvedHeading}改判`,
@@ -2921,8 +2947,8 @@ export function SubmissionGradePage() {
             }
           : undefined,
       });
-      if (isStillActive && vars.wasNeedsReview && updated.status === 'ok') {
-        advanceToNextReview(vars.resultId, vars.targetSubmissionId);
+      if (vars.wasNeedsReview && updated.status === 'ok') {
+        advanceToNextReview(vars.targetResultId, vars.targetSubmissionId);
       }
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -2997,8 +3023,7 @@ export function SubmissionGradePage() {
           keyboardFocusResultRef.current =
             next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
           selectionOriginRef.current = 'keyboard';
-          setSelectedResultId(next.id);
-          setPage(next.page || 1);
+          selectResult(next.id, next.page || 1);
           setSelectionScrollSeq((n) => n + 1);
           setFocusAnchorSeq((n) => n + 1);
         }
@@ -3010,12 +3035,12 @@ export function SubmissionGradePage() {
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
-        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id));
+        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id), { flushSync: true });
         return;
       }
       if (e.key === ']' && subIdx >= 0 && subIdx < siblingSubs.length - 1) {
         e.preventDefault();
-        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id));
+        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id), { flushSync: true });
         return;
       }
 
@@ -3025,7 +3050,11 @@ export function SubmissionGradePage() {
       const selected = filteredResults.find((r) => r.id === selectedResultId);
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
-      if ((lower === 'c' || lower === 'w') && !quickShortcutPatchMutation.isPending) {
+      if (lower === 'c' || lower === 'w') {
+        if (queryClient.isMutating({
+          mutationKey: ['grade-result', submissionId],
+          predicate: (mutation) => (mutation.state.variables as { targetResultId: string }).targetResultId === selected.id,
+        })) return;
         e.preventDefault();
         if (lower === 'c' && selected.maxScore <= 0) {
           const card = cardRefs.current.get(selected.id);
@@ -3035,7 +3064,7 @@ export function SubmissionGradePage() {
         }
         quickShortcutPatchMutation.mutate({
           targetSubmissionId: submission.id,
-          resultId: selected.id,
+          targetResultId: selected.id,
           body: lower === 'c' ? { verdict: 'correct', score: selected.maxScore } : { verdict: 'wrong', score: 0 },
           questionNo: selected.questionNo,
           label: lower === 'c' ? '满分' : '0 分',
@@ -3048,6 +3077,7 @@ export function SubmissionGradePage() {
   }, [
     filteredResults,
     selectedResultId,
+    selectResult,
     regradeTarget,
     splitTarget,
     mergeTarget,
@@ -3070,6 +3100,8 @@ export function SubmissionGradePage() {
     submission,
     isCurrentSubmission,
     quickShortcutPatchMutation,
+    submissionId,
+    queryClient,
     push,
   ]);
 
@@ -3142,7 +3174,7 @@ export function SubmissionGradePage() {
         setSplitTarget(null);
         setSplitFieldErrors({});
         setSplitFormError(undefined);
-        if (created[0]) setSelectedResultId(created[0].id);
+        if (created[0]) selectResult(created[0].id, created[0].page);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3176,7 +3208,7 @@ export function SubmissionGradePage() {
         setMergeTarget(null);
         setMergeFieldErrors({});
         setMergeFormError(undefined);
-        setSelectedResultId(merged.id);
+        selectResult(merged.id, merged.page);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3207,8 +3239,7 @@ export function SubmissionGradePage() {
         setAddNo('');
         setAddFieldErrors({});
         setAddFormError(undefined);
-        setSelectedResultId(created.id);
-        setPage(created.page);
+        selectResult(created.id, created.page);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3317,35 +3348,27 @@ export function SubmissionGradePage() {
 
   const handleViewerPageChange = useCallback(
     (nextPage: number) => {
-      setPage(nextPage);
-      const currentSelected = filteredResults.find((r) => r.id === selectedResultId);
-      const currentOnNextPage =
-        currentSelected &&
-        (currentSelected.page === nextPage || (currentSelected.pages ?? []).includes(nextPage));
-      if (!currentOnNextPage) {
-        const onTargetPage = filteredResults.filter(
-          (r) => r.page === nextPage || (r.pages ?? []).includes(nextPage),
-        );
-        const nextTarget = onTargetPage.find((r) => r.status === 'needs_review') ?? onTargetPage[0];
-        if (nextTarget) {
-          selectionOriginRef.current = 'page_sync';
-          setSelectedResultId(nextTarget.id);
-          setSelectionScrollSeq((n) => n + 1);
-          setFocusAnchorSeq((n) => n + 1);
-        }
+      const current = filteredResults.find((r) => r.id === selectedResultId);
+      const onPage = filteredResults.filter((r) => r.page === nextPage || r.pages?.includes(nextPage));
+      const target = current && onPage.includes(current)
+        ? current
+        : onPage.find((r) => r.status === 'needs_review') ?? onPage[0];
+      selectionOriginRef.current = 'page_sync';
+      selectResult(target?.id ?? selectedResultId, nextPage);
+      if (target && target !== current) {
+        setSelectionScrollSeq((n) => n + 1);
+        setFocusAnchorSeq((n) => n + 1);
       }
     },
-    [filteredResults, selectedResultId],
+    [filteredResults, selectedResultId, selectResult],
   );
 
   const handleSelectAnchor = useCallback((resultId: string) => {
     selectionOriginRef.current = 'anchor_click';
-    setSelectedResultId(resultId);
+    selectResult(resultId, safePage);
     setSelectionScrollSeq((n) => n + 1);
     setFocusAnchorSeq((n) => n + 1);
-  }, []);
-
-  const [recropSliceTarget, setRecropSliceTarget] = useState<ResultItem | null>(null);
+  }, [selectResult, safePage]);
   const pageAnchors = useMemo<PageAnchorItem[]>(() => {
     return filteredResults
       .filter((r) => r.page === safePage && r.anchorY !== null)
@@ -3395,12 +3418,12 @@ export function SubmissionGradePage() {
   }, [filteredResults, safePage, selectedResultId]);
 
   const preloadUrls = useMemo(() => {
-    if (!submission || submission.pageCount <= 1) return [];
+    if (!isCurrentSubmission || !submission || submission.pageCount <= 1) return [];
     const urls: string[] = [];
     if (safePage > 1) urls.push(api.submissionPageUrl(submission.id, safePage - 1, 'full'));
     if (safePage < submission.pageCount) urls.push(api.submissionPageUrl(submission.id, safePage + 1, 'full'));
     return urls;
-  }, [submission?.id, submission?.pageCount, safePage]);
+  }, [isCurrentSubmission, submission?.id, submission?.pageCount, safePage]);
 
   if (subQuery.isLoading || batchQuery.isLoading) {
     return (
@@ -3454,7 +3477,7 @@ export function SubmissionGradePage() {
 
   const selectedResult = results.find((r) => r.id === selectedResultId) ?? null;
   const imageUrl =
-    submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
+    isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
   const anchor =
     selectedResult && selectedResult.page === safePage && selectedResult.anchorY !== null
@@ -3465,7 +3488,7 @@ export function SubmissionGradePage() {
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
   // 必须同时排除仍在单题重批（regrading）的题目，避免拆题自动重批尚未出分就提前显示“本卷已核清”
   const isVerifiedClear =
-    submission.status === 'done' &&
+    isCurrentSubmission && submission.status === 'done' &&
     results.length > 0 &&
     submission.needsReviewCount === 0 &&
     regradingCount === 0;
@@ -3475,7 +3498,7 @@ export function SubmissionGradePage() {
       {/* 顶栏极简文档条（高 48px，单行清爽，零 Token/费用账单与冗长快捷键说明） */}
       <header
         data-slot="proof-docbar"
-        className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 sm:gap-2 sm:px-5"
+        className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 max-sm:h-auto max-sm:flex-col max-sm:items-stretch max-sm:gap-0 sm:gap-2 sm:px-5"
       >
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
           <Link
@@ -3524,7 +3547,7 @@ export function SubmissionGradePage() {
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 max-sm:justify-between max-sm:overflow-x-auto max-sm:pb-1 sm:gap-2">
           {isLiveGrading && connection === 'connected' && (
             <Badge tone="info" pulse className="hidden sm:inline-flex">
               <Radio className="h-3 w-3" />
@@ -3558,7 +3581,7 @@ export function SubmissionGradePage() {
               size="sm"
               variant="brand"
               onClick={() =>
-                navigate(`/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`)
+                navigate(`/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`, { flushSync: true })
               }
             >
               <span className="hidden sm:inline">下一份待核卷（{nextReviewSub.label}）</span>
@@ -3572,7 +3595,7 @@ export function SubmissionGradePage() {
               <button
                 type="button"
                 disabled={subIdx <= 0}
-                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id))}
+                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id), { flushSync: true })}
                 className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="上一份答卷"
                 title="上一份答卷 ([)"
@@ -3586,7 +3609,7 @@ export function SubmissionGradePage() {
               <button
                 type="button"
                 disabled={subIdx >= siblingSubs.length - 1}
-                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id))}
+                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id), { flushSync: true })}
                 className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="下一份答卷"
                 title="下一份答卷 (])"
@@ -3738,7 +3761,7 @@ export function SubmissionGradePage() {
             className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
             options={[
               { value: 'cards', label: `逐题边批（${results.length}）` },
-              { value: 'viewer', label: `原卷影像（P${safePage}/${Math.max(1, submission.pageCount)}）` },
+              { value: 'viewer', label: isCurrentSubmission ? `原卷影像（P${safePage}/${Math.max(1, submission.pageCount)}）` : '原卷影像（加载中）' },
             ]}
           />
           {isVerifiedClear && (
@@ -3780,13 +3803,9 @@ export function SubmissionGradePage() {
         )}
       >
         <Panel id="viewer" defaultSize="56%" minSize="30%" className="min-w-0">
-          <div
-            className={cn(
-              'h-full w-full transition-opacity duration-150',
-              subQuery.isPlaceholderData && 'opacity-70',
-            )}
-          >
+          <div className="h-full w-full">
             <PageViewer
+              documentPending={!isCurrentSubmission}
               documentKey={submission.id}
               imageUrl={imageUrl}
               page={safePage}
@@ -3894,8 +3913,7 @@ export function SubmissionGradePage() {
             ref={cardsScrollRef}
             data-slot="grade-cards-scroll"
             className={cn(
-              'flex-1 overflow-y-auto bg-[var(--bg-surface)] transition-opacity duration-150',
-              subQuery.isPlaceholderData && 'opacity-60',
+              'flex-1 overflow-y-auto bg-[var(--bg-surface)]',
               isLiveGrading && results.length === 0
                 ? 'flex items-center justify-center p-5'
                 : submission.status === 'failed' || filteredResults.length === 0
@@ -3904,7 +3922,13 @@ export function SubmissionGradePage() {
             )}
           >
             {/* 状态 2：LIVE_GRADING 实时直播进度态 */}
-            {isLiveGrading ? (
+            {!isCurrentSubmission ? (
+              <div role="status" className="space-y-4 text-xs text-[var(--ink-muted)]">
+                正在加载逐题结果…
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-28 w-full" />
+              </div>
+            ) : isLiveGrading ? (
               <TaskProgressPanel
                 mode="grade"
                 status={submission.status}
@@ -3969,6 +3993,7 @@ export function SubmissionGradePage() {
                         onClick={() =>
                           navigate(
                             `/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`,
+                            { flushSync: true },
                           )
                         }
                       >
@@ -3994,7 +4019,7 @@ export function SubmissionGradePage() {
                 </div>
               )
             ) : (
-              <AnimatePresence key={submission.id} initial={false}>
+              <>
                 {filteredResults.map((item) => {
                   // 始终基于完整有序题单判断紧邻下一题（仅当紧邻题存在且在当前视图可见时允许合并，严禁隔题合并）
                   const fullIdx = results.findIndex((r) => r.id === item.id);
@@ -4026,7 +4051,9 @@ export function SubmissionGradePage() {
                   })();
                   return (
                   <AnimatedLayoutItem
-                    key={item.id}
+                    key={`${submission.id}:${item.id}`}
+                    initial={false}
+                    transition={{ duration: prefersReducedMotion ? 0 : 0.15, ease: EASE_EDITORIAL }}
                     ref={(node) => {
                       if (node) cardRefs.current.set(item.id, node);
                       else cardRefs.current.delete(item.id);
@@ -4042,20 +4069,19 @@ export function SubmissionGradePage() {
                       aiCallScope={aiCallScope}
                       regradingPending={isRegradingPending}
                       undoPendingExternal={undoPendingResultId === item.id}
+                      savePending={savingIds.includes(item.id)}
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
                       submissionPageCount={submission.pageCount}
                       onRequestRecropSlice={(target) => setRecropSliceTarget(target)}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
-                        setSelectedResultId(item.id);
-                        setPage(item.page || 1);
+                        selectResult(item.id, item.page || 1);
                         setSelectionScrollSeq((n) => n + 1);
                         setFocusAnchorSeq((n) => n + 1);
                       }}
                       onJumpPage={(targetPage) => {
                         selectionOriginRef.current = 'mouse';
-                        setSelectedResultId(item.id);
-                        setPage(targetPage);
+                        selectResult(item.id, targetPage);
                         setNarrowPane('viewer');
                         setSelectionScrollSeq((n) => n + 1);
                         setFocusAnchorSeq((n) => n + 1);
@@ -4113,7 +4139,7 @@ export function SubmissionGradePage() {
                   </AnimatedLayoutItem>
                   );
                 })}
-              </AnimatePresence>
+              </>
             )}
           </div>
         </Panel>
