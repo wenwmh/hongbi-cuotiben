@@ -153,6 +153,32 @@ function EngineFormModalInner({
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
+  const target = useMemo(
+    () => ({ api: form.api, baseUrl: form.baseUrl.trim(), model: form.model.trim() }),
+    [form.api, form.baseUrl, form.model],
+  );
+  const [settledTarget, setSettledTarget] = useState(target);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledTarget(target), 250);
+    return () => window.clearTimeout(timer);
+  }, [target]);
+  const capabilities = useQuery({
+    queryKey: ['model-capabilities', target],
+    queryFn: () => api.getModelCapabilities(target),
+    enabled: open && target === settledTarget && Boolean(target.model && target.baseUrl),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const supportsMax = capabilities.isSuccess && capabilities.data.supportsMax === true;
+  const maxBlocked = form.thinking === 'max' && !supportsMax;
+  const maxHint = !target.model || !target.baseUrl
+    ? '填写服务地址和批改模型后可确认 max 支持情况。'
+    : capabilities.isPending
+      ? '正在确认模型是否支持 max…'
+      : capabilities.isError
+        ? '暂时无法确认 max 支持情况，请稍后重试或选择其他档位。'
+        : '当前模型与接口未确认支持 max，请选择其他推理强度或更换模型。';
+
   const catalogQuery = useQuery({
     queryKey: ['model-catalog'],
     queryFn: () => api.getModelCatalog(),
@@ -168,9 +194,11 @@ function EngineFormModalInner({
     return PRICING_CATALOG_SOURCE_LABELS[snap.source] ?? snap.source;
   }, [catalogQuery.data]);
 
+  // 切换预设时保留已明确选择的 max，待新协议和模型确认能力后再允许保存。
   const availablePresets = useMemo(
-    () => PROVIDER_PRESETS.filter((p) => !p.adminOnly || isAdmin),
-    [isAdmin],
+    () => PROVIDER_PRESETS.filter((p) => !p.adminOnly || isAdmin)
+      .map((p) => form.thinking === 'max' ? { ...p, thinking: form.thinking } : p),
+    [isAdmin, form.thinking],
   );
 
   const selectedPreset = useMemo(
@@ -474,7 +502,7 @@ function EngineFormModalInner({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (saveLock.lockedRef.current) return;
+    if (saveLock.lockedRef.current || maxBlocked) return;
     const errors: Partial<Record<FormFieldKey, string>> = {};
     if (!form.name.trim()) errors.name = '请填写引擎显示名称';
     if (!form.baseUrl.trim()) errors.baseUrl = '请填写服务地址';
@@ -542,6 +570,7 @@ function EngineFormModalInner({
             type="submit"
             form={formId}
             variant="primary"
+            disabled={maxBlocked}
             loading={saveMutation.isPending || saveLock.locked}
           >
             {editingEngine ? '保存修改' : '接入引擎'}
@@ -956,15 +985,20 @@ function EngineFormModalInner({
         </Field>
 
         {/* 6. 推理强度 */}
-        <Field label="推理强度（Thinking / Effort）">
+        <Field
+          label="推理强度（Thinking / Effort）"
+          error={maxBlocked && !capabilities.isPending ? maxHint : undefined}
+          hint={maxBlocked && capabilities.isPending ? maxHint : undefined}
+        >
           <Select
             aria-label="推理强度"
             value={form.thinking}
             onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
           >
             {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
-              <option key={lvl} value={lvl}>
+              <option key={lvl} value={lvl} disabled={lvl === 'max' && !supportsMax}>
                 {THINKING_LABELS[lvl]}
+                {lvl === 'max' && !supportsMax && !maxBlocked ? ' · 暂不可用' : ''}
               </option>
             ))}
           </Select>

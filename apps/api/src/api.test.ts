@@ -438,6 +438,40 @@ it('streams paper and batch snapshots and progress over HTTP, and closes after r
     }
   }
 });
+it('validates max against the effective provider on create and partial updates', async () => {
+  const { request, db } = f;
+  const target = { api: 'openai-responses', model: 'gpt-5.6-sol', baseUrl: 'http://127.0.0.1' };
+  const body = { ...target, name: '测试', apiKey: 'fixture', thinking: 'max' };
+  expect((await request('POST', '/providers/capabilities', target)).json()).toEqual({ supportsMax: true });
+  const supportsMax = async (api: string, model: string, baseUrl: string) => {
+    const response = await request('POST', '/providers/capabilities', { api, model, baseUrl });
+    return response.json().supportsMax;
+  };
+  expect(await supportsMax('anthropic-messages', 'claude-opus-4-6', 'https://api.anthropic.com')).toBe(true);
+  expect(await supportsMax(target.api, target.model, 'https://api.anthropic.com')).toBe(false);
+  expect(await supportsMax('openai-completions', 'kimi-k3', 'https://api.moonshot.cn')).toBe(true);
+  expect(await supportsMax('openai-completions', 'kimi-k3', target.baseUrl)).toBe(false);
+  for (const change of [{ model: 'gpt-5.5' }, { model: 'unknown' }, { api: 'openai-completions' }]) {
+    expect((await request('POST', '/providers/capabilities', { ...target, ...change })).json()).toEqual({ supportsMax: false });
+    const invalid = await request('POST', '/providers', { ...body, ...change });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toContain('max');
+  }
+  const created = await request('POST', '/providers', body);
+  expect(created.statusCode).toBe(201);
+  const { id } = created.json();
+  const path = `/providers/${id}`;
+  expect((await request('GET', '/admin/engines')).json()).toMatchObject([{ id, thinking: 'max' }]);
+  expect((await request('PATCH', path, { model: 'gpt-5.5' })).statusCode).toBe(400);
+  expect((await request('PATCH', path, { api: 'google-generative-ai' })).statusCode).toBe(400);
+  expect(await db.get('providers', id)).toMatchObject({ ...target, thinking: 'max' });
+  const changed = await request('PATCH', path, { model: 'gpt-5.5', thinking: 'xhigh' });
+  expect(changed.json().thinking).toBe('xhigh');
+  expect((await request('PATCH', path, { thinking: 'max' })).statusCode).toBe(400);
+  expect((await request('PATCH', path, { ...target, thinking: 'max' })).statusCode).toBe(200);
+  expect((await request('GET', path)).json()).toMatchObject({ ...target, thinking: 'max' });
+});
+
 it('keeps provider credentials encrypted and redacted, and supports clearing preferences', async () => {
   const { request, db } = f;
   const res = await request('POST', '/providers', {
@@ -449,6 +483,7 @@ it('keeps provider credentials encrypted and redacted, and supports clearing pre
   });
   expect(res.statusCode).toBe(201);
   const p = res.json();
+  expect(p.thinking).toBe('off');
   expect(p.encryptedKey).toBeUndefined();
   expect(p.apiKey).toBeUndefined();
   expect((await db.get('providers', p.id))?.encryptedKey).not.toBe('test-only');

@@ -326,6 +326,44 @@ it('extracts fidelity fields leniently and exports safe diagrams and TikZ', asyn
   expect(paperMarkdown('A', [q])).toContain(q.figureSvg);
 });
 
+it('sends max through Pi, respects task ceilings and rejects unsupported configurations before HTTP', async () => {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    sendOpenAISse(res, { toolCalls: [{ id: 'submit', name: 'submit_result', args: { ok: true } }] });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing port');
+    const config: ModelConfig = {
+      provider: 'test', model: 'deepseek-flash', api: 'openai-completions', thinking: 'max',
+      baseUrl: `http://127.0.0.1:${address.port}`, key: 'fixture', admin: true, inputCost: 0, outputCost: 0,
+    };
+    const request = {
+      system: 'test', pages: [], references: [], signal: AbortSignal.timeout(5000),
+      shape: z.toJSONSchema(z.object({ ok: z.boolean() })),
+    };
+    const ask = modelClient(config);
+    await expect(ask(request)).resolves.toEqual({ ok: true });
+    expect(requests[0]).toMatchObject({ model: config.model, thinking: { type: 'enabled' }, reasoning_effort: 'max' });
+    await ask({ ...request, maxThinking: 'xhigh' });
+    expect(requests[1].reasoning_effort).toBe('high');
+    await connectionTest(config);
+    expect(requests[2]).toMatchObject({ reasoning_effort: 'low', max_tokens: 4096 });
+    await modelClient({ ...config, thinking: 'off' })({ ...request, maxThinking: 'max' });
+    expect(requests[3].reasoning_effort).toBeUndefined();
+    for (const model of ['unknown', 'deepseek-flash-latest', 'deepseek-ai/deepseek-v4.1-flash']) {
+      await expect(modelClient({ ...config, model })({ ...request, maxThinking: 'low' })).rejects.toThrow('max');
+    }
+    expect(requests).toHaveLength(4);
+  } finally {
+    server.close();
+  }
+});
+
 it('runs real @earendil-works/pi-coding-agent session over HTTP SSE with tool calls and self-correction on submit_result', async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {

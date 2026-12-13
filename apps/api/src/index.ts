@@ -15,8 +15,10 @@ import {
 import {
   EmbeddingConfigurationError,
   ProviderRequestError,
+  MAX_THINKING_UNAVAILABLE,
   connectionTest,
   normalizeVisionImage,
+  supportsMaxThinking,
 } from '@hongbi/pi-grader';
 import {
   aiMeta,
@@ -24,6 +26,7 @@ import {
   DEFAULT_BRAND_CONFIG,
   id,
   login,
+  modelCapabilityInput,
   newUser,
   passwordPatch,
   prefsPatch,
@@ -593,6 +596,10 @@ export async function buildApi(opts: ApiOptions) {
       );
     },
   );
+  app.post(prefix + '/providers/capabilities', { schema: { body: modelCapabilityInput } }, async (req) => {
+    await teacher(req);
+    return { supportsMax: supportsMaxThinking(req.body) };
+  });
   app.get(prefix + '/providers', { schema: { response: { 200: z.array(provider) } } }, async (req) => {
     const a = await teacher(req);
     return (await db.list('providers'))
@@ -610,6 +617,7 @@ export async function buildApi(opts: ApiOptions) {
       { apiKey, ...values } = req.body,
       pid = randomUUID();
     if (values.shared && a.role !== 'admin') deny();
+    if (values.thinking === 'max' && !supportsMaxThinking(values)) throw new HttpError(400, MAX_THINKING_UNAVAILABLE);
     await address(values.baseUrl, a.role === 'admin');
     return reply.code(201).send(
       provider.parse(
@@ -635,6 +643,7 @@ export async function buildApi(opts: ApiOptions) {
         const live = exists(await r.lock('providers', p.id));
         if (v.shared !== undefined && v.shared !== live.shared && a.role !== 'admin') deny();
         const next = { ...live, ...v, encryptedKey: apiKey ? box.seal(apiKey, p.id) : live.encryptedKey };
+        if (next.thinking === 'max' && !supportsMaxThinking(next)) throw new HttpError(400, MAX_THINKING_UNAVAILABLE);
         if (embeddingModel !== undefined) next.embeddingModel = embeddingModel;
         return r.put('providers', next);
       }),

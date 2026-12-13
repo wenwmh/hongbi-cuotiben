@@ -230,7 +230,7 @@ export const account = user.extend({
   authVersion: z.number().int().positive().default(1),
 });
 export const session = z.object({ id, userId: id, authVersion: account.shape.authVersion, expiresAt: date });
-export const thinkingLevel = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+export const thinkingLevel = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 export const modelApi = z.enum([
   'openai-completions',
   'openai-responses',
@@ -248,6 +248,7 @@ const providerFields = z.object({
   inputCost: score,
   outputCost: score,
 });
+export const modelCapabilityInput = providerFields.pick({ api: true, baseUrl: true, model: true }).strict();
 export const providerPatch = providerFields
   .extend({ apiKey: z.string().min(1).max(4096) })
   .partial()
