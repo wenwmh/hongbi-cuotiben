@@ -4878,9 +4878,9 @@ export function SubmissionGradePage() {
               </div>
             ) : linkablePapers.length === 0 ? (
               <div className="space-y-2 text-xs text-[var(--ink-secondary)]">
-                <p>当前暂无已提取完成的题库试卷，请先前往「试卷与题库」上传空白原卷。</p>
-                <Button size="sm" variant="secondary" onClick={() => navigate('/papers')}>
-                  前往试卷与题库
+                <p>暂无可关联的试卷。请先在试卷库上传空白试卷，完成提取后再回来关联。</p>
+                <Button size="sm" variant="secondary" onClick={() => navigate('/papers?tab=papers')}>
+                  前往试卷库
                 </Button>
               </div>
             ) : (
