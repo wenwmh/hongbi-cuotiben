@@ -46,6 +46,7 @@ export type PoolPhotoItem = {
   draft?: PoolPhotoDraft;
   error?: string;
   pooled?: boolean;
+  poolResult?: 'created' | 'reused';
 };
 
 type Snapshot = {
@@ -174,7 +175,7 @@ function createSession(owner?: string) {
           if (item.file) item.previewUrl = URL.createObjectURL(item.file);
         }
         store.setState({
-          items, active: items.find((item) => item.id === active)?.id ?? items[0]?.id ?? null,
+          items, active: items.find((item) => item.id === active)?.id ?? null,
           storage: incomplete ? 'memory' : 'local', expires: items.length ? setExpiry(expires) : undefined,
         });
       } catch {
