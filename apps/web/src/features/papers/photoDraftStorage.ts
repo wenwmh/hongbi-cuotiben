@@ -3,6 +3,7 @@ import type { PoolPhotoItem } from './PoolPhotoSession';
 
 const MANIFEST = 'hongbi-photo-drafts-v1';
 const PENDING_ERASE = `${MANIFEST}-erase`;
+const HEAD = `${MANIFEST}-head:`;
 const STORE = 'drafts';
 export const PHOTO_TTL = 2 * 60 * 60 * 1000;
 
@@ -118,6 +119,9 @@ export class PhotoDraftStorage {
   private versions = new WeakMap<PoolPhotoItem, string>();
   private pending = Promise.resolve();
   private disposed = false;
+  private lockReleases = new Map<string, () => void>();
+  private lockClaims = new Map<string, Promise<boolean>>();
+  private writable = new Set<string>();
 
   constructor(owner: string) {
     const marker = localStorage.getItem(SESSION_CHANGE_STORAGE_KEY);
@@ -138,6 +142,7 @@ export class PhotoDraftStorage {
     const key = await this.key;
     const items: PoolPhotoItem[] = [];
     for (const id of ids) {
+      const ownsDraft = await this.claim(id);
       let detail: Cipher | undefined;
       let image: Cipher | undefined;
       await transact((store) => {
@@ -152,8 +157,13 @@ export class PhotoDraftStorage {
         const file = new File([await decrypt(key, image)], name, { type });
         const item: PoolPhotoItem = { ...data, id, name, file, previewUrl: '' };
         // Never combine newer submission flags with an older encrypted question or target.
+        const head = localStorage.getItem(`${HEAD}${id}`);
+        const authority = head ? JSON.parse(head) as { version: string; status: PoolPhotoItem['status'] } : undefined;
+        const confirmedInFlight = (authority?.status === 'saving' || authority?.status === 'unknown') && item.status === 'saving';
+        const confirmedInterrupted = (authority?.status === 'recognizing' || authority?.status === 'failed') && item.status === 'recognizing';
+        const recoverableInterrupted = confirmedInFlight || confirmedInterrupted;
         const legacyWrite = !versions && (saving.includes(id) || pooled.includes(id) || item.pooled);
-        if (legacyWrite || version !== versions?.[id] || (versions && !version)) {
+        if (!ownsDraft || legacyWrite || (!recoverableInterrupted && (version !== versions?.[id] || (versions && !version))) || (authority && authority.version !== version && !recoverableInterrupted)) {
           item.status = 'stale';
           item.pooled = false;
           item.poolResult = undefined;
@@ -161,6 +171,7 @@ export class PhotoDraftStorage {
           if (item.status === 'queued' || item.status === 'recognizing') item.status = 'interrupted';
           if (item.status === 'saving') item.status = 'unknown';
           if (version) {
+            this.writable.add(id);
             this.versions.set(item, version);
             this.written.set(id, item);
           }
@@ -177,29 +188,48 @@ export class PhotoDraftStorage {
   // Even a reload before the IndexedDB commit must not resurrect a submittable copy.
   write(items: PoolPhotoItem[], active: string | null, expires: number) {
     const drafts = items.filter((item) => item.status !== 'saved');
+    const writableDrafts = drafts.filter((item) => item.status !== 'stale');
     const ids = drafts.map((item) => item.id);
     const removed = this.manifest.ids.filter((id) => !ids.includes(id));
     const versions: Record<string, string> = {};
     for (const item of drafts) {
-      const version = this.versions.get(item) ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
-      this.versions.set(item, version);
+      const version = item.status === 'stale'
+        ? this.manifest.versions?.[item.id]
+        : this.versions.get(item) ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+      if (!version) continue;
+      if (item.status !== 'stale') this.versions.set(item, version);
       versions[item.id] = version;
+      if (this.writable.has(item.id)) {
+        localStorage.setItem(`${HEAD}${item.id}`, JSON.stringify({ version, status: item.status }));
+      }
     }
-    this.manifest = {
+    const nextManifest: Manifest = {
       ...this.manifest, ids, active, expires, versions,
-      saving: drafts.filter((item) => item.status === 'saving' || item.status === 'unknown').map((item) => item.id),
-      pooled: drafts.filter((item) => item.pooled).map((item) => item.id),
+      saving: writableDrafts.filter((item) => item.status === 'saving' || item.status === 'unknown').map((item) => item.id),
+      pooled: writableDrafts.filter((item) => item.pooled).map((item) => item.id),
     };
-    if (ids.length) sessionStorage.setItem(MANIFEST, JSON.stringify(this.manifest));
+    // Keep the prior recovery list intact if this tab has exhausted sessionStorage quota.
+    if (ids.length) sessionStorage.setItem(MANIFEST, JSON.stringify(nextManifest));
     else sessionStorage.removeItem(MANIFEST);
+    this.manifest = nextManifest;
     const commit = async () => {
       if (this.disposed) return;
       const key = await this.key;
-      for (const id of removed) this.written.delete(id);
-      if (removed.length) await transact((store) => removed.forEach((id) => erase(store, id)));
+      const ownedRemoved: string[] = [];
+      for (const id of removed) {
+        this.written.delete(id);
+        if (this.writable.has(id)) {
+          if (!await this.claim(id)) throw new Error('本机草稿正在其他标签页处理');
+          ownedRemoved.push(id);
+        }
+      }
+      if (ownedRemoved.length) await transact((store) => ownedRemoved.forEach((id) => erase(store, id)));
       if (this.manifest.ids !== ids) return;
-      for (const item of drafts) {
+      for (const item of writableDrafts) {
         if (this.disposed || !this.manifest.ids.includes(item.id)) continue;
+        if (!await this.claim(item.id)) throw new Error('本机草稿正在其他标签页处理');
+        this.writable.add(item.id);
+        localStorage.setItem(`${HEAD}${item.id}`, JSON.stringify({ version: versions[item.id], status: item.status }));
         const last = this.written.get(item.id);
         if (last === item) continue;
         const { file, previewUrl, ...fields } = item;
@@ -208,7 +238,9 @@ export class PhotoDraftStorage {
         const detail = await encrypt(key, new TextEncoder().encode(payload).buffer);
         const image = last ? null : await encrypt(key, await file.arrayBuffer());
         await transact((store) => {
-          if (this.disposed || !this.manifest.ids.includes(item.id)) return;
+          const authority = localStorage.getItem(`${HEAD}${item.id}`);
+          const current = authority ? JSON.parse(authority) as { version: string } : undefined;
+          if (this.disposed || !this.manifest.ids.includes(item.id) || current?.version !== versions[item.id]) return;
           store.put({ ...detail, expires }, item.id);
           if (image) store.put({ ...image, expires }, `${item.id}:image`);
         });
@@ -223,5 +255,38 @@ export class PhotoDraftStorage {
   dispose() {
     this.disposed = true;
     this.written.clear();
+    for (const release of this.lockReleases.values()) release();
+    this.lockReleases.clear();
+  }
+
+  private claim(id: string) {
+    const existing = this.lockClaims.get(id);
+    if (existing) return existing;
+    const claim = new Promise<boolean>((resolve) => {
+      const lockManager = navigator.locks;
+      if (!lockManager) {
+        resolve(false);
+        return;
+      }
+      let attempts = 0;
+      const attempt = () => {
+        attempts++;
+        void lockManager.request(`${MANIFEST}:${id}`, { ifAvailable: true }, async (lock) => {
+          if (!lock) {
+            if (attempts < 6) window.setTimeout(attempt, 100);
+            else resolve(false);
+            return;
+          }
+          let release!: () => void;
+          const held = new Promise<void>((done) => { release = done; });
+          this.lockReleases.set(id, release);
+          resolve(true);
+          await held;
+        }).catch(() => resolve(false));
+      };
+      attempt();
+    });
+    this.lockClaims.set(id, claim);
+    return claim;
   }
 }

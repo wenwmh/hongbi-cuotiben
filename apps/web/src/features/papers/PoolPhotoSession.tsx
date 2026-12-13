@@ -91,8 +91,7 @@ function createSession(owner?: string) {
     try {
       void storage.write(items, active, expires ?? 0).then(() => finish('local'), () => finish('memory'));
     } catch {
-      // A rejected manifest update must not leave a stale, ready-to-submit copy.
-      clearPhotoDrafts();
+      // Preserve unrelated recoverable entries if the manifest update exceeds quota.
       storage.dispose();
       storage = undefined;
       finish('memory');
