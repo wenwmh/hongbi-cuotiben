@@ -442,7 +442,7 @@ it('validates max against the effective provider on create and partial updates',
   const { request, db } = f;
   const target = { api: 'openai-responses', model: 'gpt-5.6-sol', baseUrl: 'http://127.0.0.1' };
   const body = { ...target, name: '测试', apiKey: 'fixture', thinking: 'max' };
-  expect((await request('POST', '/providers/capabilities', target)).json()).toEqual({ supportsMax: true });
+  expect((await request('POST', '/providers/capabilities', target)).json()).toMatchObject({ supportsMax: true });
   const supportsMax = async (api: string, model: string, baseUrl: string) => {
     const response = await request('POST', '/providers/capabilities', { api, model, baseUrl });
     return response.json().supportsMax;
@@ -451,8 +451,22 @@ it('validates max against the effective provider on create and partial updates',
   expect(await supportsMax(target.api, target.model, 'https://api.anthropic.com')).toBe(false);
   expect(await supportsMax('openai-completions', 'kimi-k3', 'https://api.moonshot.cn')).toBe(true);
   expect(await supportsMax('openai-completions', 'kimi-k3', target.baseUrl)).toBe(false);
+  const opencode = async (model: string, baseUrl: string) =>
+    (await request('POST', '/providers/capabilities', {
+      api: 'openai-completions', model, baseUrl,
+    })).json();
+  expect(await opencode('kimi-k3', 'https://opencode.ai/inference/go/openai/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['max'], restrictedTasks: ['low', 'medium'],
+  });
+  expect(await opencode('deepseek-v4-pro', 'https://opencode.ai/inference/go/openai/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['off', 'high', 'max'], restrictedTasks: ['low', 'medium'],
+  });
+  expect(await opencode('kimi-k3', 'https://opencode.ai/inference/openai/v1')).toMatchObject({
+    supportsMax: true, restrictedTasks: [],
+  });
+  expect(await supportsMax('anthropic-messages', 'claude-opus-4-6', 'https://api.anthropic.com./v1')).toBe(true);
   for (const change of [{ model: 'gpt-5.5' }, { model: 'unknown' }, { api: 'openai-completions' }]) {
-    expect((await request('POST', '/providers/capabilities', { ...target, ...change })).json()).toEqual({ supportsMax: false });
+    expect((await request('POST', '/providers/capabilities', { ...target, ...change })).json()).toMatchObject({ supportsMax: false });
     const invalid = await request('POST', '/providers', { ...body, ...change });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().error).toContain('max');

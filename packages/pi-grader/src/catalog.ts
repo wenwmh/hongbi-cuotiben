@@ -639,7 +639,7 @@ function providerMatchesPreferred(entryProvider: string, preferredProvider?: str
 export function inferCatalogProviderFromUrl(baseUrl: string): string | undefined {
   let host: string;
   try {
-    host = new URL(baseUrl).hostname.toLowerCase();
+    host = new URL(baseUrl).hostname.toLowerCase().replace(/\.$/, '');
   } catch {
     return undefined;
   }

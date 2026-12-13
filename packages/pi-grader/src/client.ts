@@ -84,8 +84,8 @@ function clampThinkingLevel(
 
   // Pi 对缺档优先向上取值，可能把 xhigh 上限重新升到 max。
   const supported = getSupportedThinkingLevels(model);
-  const capped = THINKING_ORDER.slice(0, capIndex + 1).findLast((level) => supported.includes(level));
-  if (!capped) throw new ProviderRequestError('当前模型没有符合任务推理上限的档位', 400, 'upstream_or_parse');
+  const capped = THINKING_ORDER.slice(0, capIndex + 1).findLast((level) => level !== 'off' && supported.includes(level));
+  if (!capped) throw new ProviderRequestError('当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。', 400, 'upstream_or_parse');
   return capped;
 }
 
@@ -595,7 +595,16 @@ const FIRST_PARTY_PROVIDERS = new Set([
 function safeHost(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
-    return new URL(raw).hostname.toLowerCase();
+    return new URL(raw).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function safePath(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw).pathname.replace(/\/+$/, '') || '/';
   } catch {
     return null;
   }
@@ -820,6 +829,7 @@ function resolveCatalogModel(
   const targetCanonical = stripVariantAndDateSuffix(cleanedRaw);
   const targetVerNorm = normalizeVersionSeparators(targetCanonical);
   const targetHost = safeHost(baseUrl);
+  const targetPath = safePath(baseUrl);
 
   const scored: Array<{ model: BuiltInModel; tier: number }> = [];
   let bestTier = 0;
@@ -865,10 +875,15 @@ function resolveCatalogModel(
     const mh = safeHost(m.baseUrl);
     return Boolean(targetHost && mh && mh === targetHost);
   };
+  const pathMatch = (m: BuiltInModel) => safePath(m.baseUrl) === targetPath;
   const firstParty = (m: BuiltInModel) => FIRST_PARTY_PROVIDERS.has(m.provider);
   const notAzure = (m: BuiltInModel) => m.provider !== 'azure';
 
   return (
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactId(m) && exactApi(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactId(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactApi(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m)) ??
     candidates.find((m) => hostMatch(m) && exactId(m) && exactApi(m)) ??
     candidates.find((m) => hostMatch(m) && exactId(m)) ??
     candidates.find((m) => hostMatch(m) && exactApi(m)) ??
@@ -917,7 +932,27 @@ function resolveMaxThinkingModel({ api, baseUrl, model }: ModelTarget) {
 }
 
 export function supportsMaxThinking(target: ModelTarget): boolean {
-  return Boolean(resolveMaxThinkingModel(target));
+  return getMaxThinkingCapability(target).supportsMax;
+}
+
+export function getMaxThinkingCapability(target: ModelTarget) {
+  const model = resolveMaxThinkingModel(target);
+  const supportedLevels = model ? getSupportedThinkingLevels(model) : [];
+  const usableThinkingLevels = supportedLevels.filter((level) => level !== 'off');
+  const supportsThrough = (cap: ThinkingLevel) => {
+    const capIndex = THINKING_ORDER.indexOf(cap);
+    return usableThinkingLevels.some((level) => THINKING_ORDER.indexOf(level) <= capIndex);
+  };
+  return {
+    supportsMax: Boolean(model),
+    supportedLevels,
+    restrictedTasks: model
+      ? [
+          ...(!supportsThrough('low') ? ['low'] : []),
+          ...(!supportsThrough('medium') ? ['medium'] : []),
+        ]
+      : [],
+  };
 }
 
 export const MAX_THINKING_UNAVAILABLE = '当前模型与接口未确认支持 max，请选择其他推理强度或更换模型。';

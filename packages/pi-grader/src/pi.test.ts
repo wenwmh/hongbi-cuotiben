@@ -19,6 +19,7 @@ import {
   paperTex,
   paperMarkdown,
   modelClient,
+  getMaxThinkingCapability,
   connectionTest,
   ProviderRequestError,
   isOutputTruncatedError,
@@ -361,6 +362,36 @@ it('sends max through Pi, respects task ceilings and rejects unsupported configu
     expect(requests).toHaveLength(4);
   } finally {
     server.close();
+  }
+});
+
+it('uses the exact OpenCode service path for max task ceilings and reports low-capped restrictions', async () => {
+  const goUrl = 'https://opencode.ai/inference/go/openai/v1';
+  const normalUrl = 'https://opencode.ai/inference/openai/v1';
+  expect(getMaxThinkingCapability({ api: 'openai-completions', baseUrl: goUrl, model: 'kimi-k3' })).toMatchObject({
+    supportsMax: true, restrictedTasks: ['low', 'medium'],
+  });
+  expect(getMaxThinkingCapability({ api: 'openai-completions', baseUrl: goUrl, model: 'deepseek-v4-pro' })).toMatchObject({
+    supportsMax: true, restrictedTasks: ['low', 'medium'],
+  });
+  expect(getMaxThinkingCapability({ api: 'openai-completions', baseUrl: normalUrl, model: 'kimi-k3' })).toMatchObject({
+    supportsMax: true, restrictedTasks: [],
+  });
+  const stream: PiStreamFn = () => {
+    throw new Error('受限任务不得调用模型流');
+  };
+  for (const model of ['kimi-k3', 'deepseek-v4-pro']) {
+    await expect(modelClient({
+      provider: 'opencode-go', model, api: 'openai-completions', baseUrl: goUrl,
+      key: 'fixture', admin: true, inputCost: 0, outputCost: 0, thinking: 'max',
+    }, stream)({
+      system: 'bounded task', pages: [], references: [], maxThinking: 'low',
+      shape: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      signal: AbortSignal.timeout(1000),
+    })).rejects.toMatchObject({
+      name: 'ProviderRequestError', status: 400,
+      message: '当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。',
+    });
   }
 });
 
