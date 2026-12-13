@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DOCX_MIME, type MistakeView, type PaperDetail, type User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { PapersPage } from '@/features/papers/PapersPage';
-import { QuestionPoolView } from '@/features/papers/QuestionPoolWorkbench';
 import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 import { MistakesPage } from '@/features/mistakes/MistakesPage';
 
@@ -171,6 +170,25 @@ function makeQueryClient() {
   });
 }
 
+async function openCapture() {
+  const client = makeQueryClient();
+  client.setQueryData(['me'], sampleTeacher);
+  render(
+    <AppProviders client={client}>
+      <MemoryRouter initialEntries={['/papers?tab=pool']}>
+        <Routes>
+          <Route path="/papers" element={<><Link to="/away">离开题库</Link><PapersPage /></>} />
+          <Route path="/away" element={<Link to="/papers?tab=pool">返回题库</Link>} />
+        </Routes>
+      </MemoryRouter>
+    </AppProviders>,
+  );
+  const entry = await screen.findAllByRole('button', { name: /^(单题拍照入池|拍照录题)$/ });
+  fireEvent.click(entry[0]);
+  await waitFor(() => expect(screen.queryByText(/正在读取本机拍照草稿/)).toBeNull());
+  return screen.getByLabelText('选择单题图片入池');
+}
+
 describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -253,16 +271,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
     });
 
-    render(
-      <AppProviders client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/papers']}>
-          <QuestionPoolView papers={[]} />
-        </MemoryRouter>
-      </AppProviders>,
-    );
-
-    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
-    const input = screen.getByLabelText('选择单题图片入池') as HTMLInputElement;
+    const input = await openCapture();
     const files = Array.from({ length: 10 }, (_, index) =>
       new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, index + 1])], `q${index + 1}.jpg`, {
         type: 'image/jpeg',
@@ -307,7 +316,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
     expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /继续处理 10 道拍照题/ }));
     expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
     expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
   });
@@ -319,16 +328,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       () => new Promise((resolve) => { finishSave = resolve; }),
     );
 
-    render(
-      <AppProviders client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/papers']}>
-          <QuestionPoolView papers={[]} />
-        </MemoryRouter>
-      </AppProviders>,
-    );
-
-    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
-    const input = screen.getByLabelText('选择单题图片入池') as HTMLInputElement;
+    const input = await openCapture();
     const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 3])], 'manual.jpg', {
       type: 'image/jpeg',
     });
@@ -352,6 +352,36 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
 
     finishSave?.({ question: {} as never, reused: false });
     await waitFor(() => expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('已保存'));
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('暂存不可用时仍可跨路由保留修订，重新点选当前照片不覆盖输入', async () => {
+    const input = await openCapture();
+    const photo = new File(['photo'], 'local.jpg', { type: 'image/jpeg' });
+    fireEvent.change(input, { target: { files: [photo] } });
+    const stem = await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
+    fireEvent.change(stem, { target: { value: '未保存的修订' } });
+    fireEvent.click(screen.getByRole('button', { name: /local.jpg/ }));
+    expect(screen.getByText(/本机暂存不可用/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByText('离开题库'));
+    fireEvent.click(await screen.findByText('返回题库'));
+    fireEvent.click(await screen.findByRole('button', { name: /继续处理 1 道拍照题/ }));
+    expect(screen.getByDisplayValue('未保存的修订')).toBeInTheDocument();
+    expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('网络中断导致入库结果未知时，回车和重开弹窗均不能重新提交', async () => {
+    mockApi.createPoolQuestion.mockRejectedValueOnce(new Error('网络中断'));
+    const input = await openCapture();
+    fireEvent.change(input, { target: { files: [new File(['photo'], 'save.jpg', { type: 'image/jpeg' })] } });
+    await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
+    fireEvent.click(screen.getByRole('button', { name: '直接存入独立题池' }));
+    await screen.findByText('入库待查');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: /继续处理 1 道拍照题/ }));
+    expect(screen.getByRole('button', { name: '直接存入独立题池' })).toBeDisabled();
+    fireEvent.submit(document.getElementById('pool-photo-capture-form')!);
     expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
   });
 
