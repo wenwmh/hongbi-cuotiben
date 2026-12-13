@@ -276,6 +276,7 @@ export function BatchesPage() {
   const [quickDragOver, setQuickDragOver] = useState(false);
   const quickDragDepthRef = useRef(0);
   const [quickFiles, setQuickFiles] = useState<File[]>([]);
+  const [waitingForOrder, setWaitingForOrder] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickAdvancedOpen, setQuickAdvancedOpen] = useState(false);
   const [quickTitle, setQuickTitle] = useState('');
@@ -563,7 +564,8 @@ export function BatchesPage() {
     return map;
   }, [papersQuery.data]);
 
-  const openQuickFiles = (raw: FileList | File[], append = false) => {
+  const openQuickFiles = (raw: FileList | File[], append = quickOpen) => {
+    if (quickGradePendingRef.current) return 0;
     const valid: File[] = [];
     const bad: string[] = [];
     for (const f of Array.from(raw)) {
@@ -609,7 +611,7 @@ export function BatchesPage() {
   }, [createOpen, quickOpen]);
 
   const quickGradeMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (quickFiles: File[]) => {
       const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}个文件）`;
       const desiredProviderId = quickProviderId || null;
       const trimmedInstructions = quickInstructions.trim();
@@ -918,6 +920,7 @@ export function BatchesPage() {
 
   const closeQuickDialog = () => {
     if (quickGradePendingRef.current) return;
+    setWaitingForOrder(false);
     setQuickOpen(false);
     setQuickFiles([]);
     setQuickInstructions('');
@@ -2192,6 +2195,7 @@ export function BatchesPage() {
                 {asgnAttachments.length > 0 && (
                   <FileThumbStrip
                     files={asgnAttachments}
+                    disabled={isCreateSubmitting}
                     onMove={(idx, delta) => {
                       setAsgnAttachments((prev) => {
                         const target = idx + delta;
@@ -2283,10 +2287,10 @@ export function BatchesPage() {
               type="submit"
               form="quick-grade-form"
               variant="brand"
-              loading={quickGradeMutation.isPending}
+              loading={quickGradeMutation.isPending || waitingForOrder}
               disabled={quickFiles.length === 0}
             >
-              立即整卷批改（{quickFiles.length} 个文件）
+              {waitingForOrder ? '等待页序确认…' : `立即整卷批改（${quickFiles.length} 个文件）`}
             </Button>
           </DialogActionBar>
         }
@@ -2295,16 +2299,22 @@ export function BatchesPage() {
           id="quick-grade-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (quickGradePendingRef.current || !quickFiles.length) return;
+            if (quickGradePendingRef.current || waitingForOrder || !quickFiles.length) return;
             setQuickFormError(undefined);
-            quickGradePendingRef.current = true;
-            quickGradeMutation.mutate();
+            setWaitingForOrder(true);
           }}
           className="space-y-4"
         >
           {quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}
+              disabled={quickGradeMutation.isPending}
+              onSubmitReady={waitingForOrder ? (ordered) => {
+                if (quickGradePendingRef.current) return;
+                quickGradePendingRef.current = true;
+                setWaitingForOrder(false);
+                quickGradeMutation.mutate(ordered);
+              } : undefined}
               onMove={(idx, delta) => {
                 if (quickGradePendingRef.current) return;
                 const target = idx + delta;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
@@ -29,6 +29,7 @@ const mockApi = vi.hoisted(() => ({
   listClasses: vi.fn(),
   listPapers: vi.fn(),
   createPaper: vi.fn(),
+  sortPages: vi.fn(),
   getPaper: vi.fn(),
   updatePaper: vi.fn(),
   runPaper: vi.fn(),
@@ -789,6 +790,121 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(screen.queryByRole('option', { name: /管理员私密模板/ })).toBeNull();
   });
 
+  const photo = (name: string) => new File([name], name + '.png', { type: 'image/png' });
+  const reordered = { order: [1, 0], pages: [], note: '' };
+  function delayedSort(order = reordered.order) {
+    let finish!: (value: typeof reordered) => void;
+    const pending = new Promise<typeof reordered>((resolve) => { finish = resolve; });
+    mockApi.sortPages.mockReturnValueOnce(pending);
+    return () => act(async () => { finish({ ...reordered, order }); });
+  }
+
+  async function openQuickSort(files = [photo('back'), photo('front')]) {
+    mockApi.createBatch.mockResolvedValueOnce({ id: 'quick' });
+    mockApi.createSubmission.mockResolvedValueOnce({ id: 'submission' });
+    const { container } = renderQuickGrade();
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files } });
+    return (await screen.findByRole('dialog')).querySelector('form')!;
+  }
+
+  it('页序提交：原卷立即双击，等排序完成再提交一次，答案保持独立', async () => {
+    const finish = delayedSort();
+    mockApi.createPaper.mockRejectedValueOnce(new Error('保留表单'));
+    renderAt('/papers');
+    fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText(/2026 春八年级下/), { target: { value: '测试卷' } });
+    const [source, answer] = dialog.querySelectorAll('input[type=file]');
+    fireEvent.change(answer, { target: { files: [photo('answer')] } });
+    fireEvent.change(source, { target: { files: [photo('back'), photo('front')] } });
+    fireEvent.submit(dialog.querySelector('form')!);
+    fireEvent.submit(dialog.querySelector('form')!);
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    expect(mockApi.createPaper).not.toHaveBeenCalled();
+    await finish();
+    await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
+    const { sourceFiles, answerFiles } = mockApi.createPaper.mock.calls[0][0];
+    expect(sourceFiles.map((f: File) => f.name)).toEqual(['front.png', 'back.png']);
+    expect(answerFiles.map((f: File) => f.name)).toEqual(['answer.png']);
+  });
+
+  it('页序提交：直批等待时删页、追加，旧响应不能提前提交或复活删页', async () => {
+    const old = delayedSort();
+    const current = delayedSort([2, 0, 1]);
+    const form = await openQuickSort([photo('back'), photo('removed'), photo('front')]);
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByLabelText('移除第 2 页'));
+    fireEvent.drop(screen.getByLabelText('选择整套试卷文件'), { dataTransfer: { files: [photo('append')] } });
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(2));
+    await old();
+    expect(mockApi.createBatch).not.toHaveBeenCalled();
+    await current();
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
+    expect(mockApi.createSubmission.mock.calls[0][1].files.map((f: File) => f.name))
+      .toEqual(['append.png', 'back.png', 'front.png']);
+  });
+
+  it('页序提交：手调优先于显式 AI，追加后不重排，迟到结果无效', async () => {
+    const finish = delayedSort([2, 1, 0]);
+    const form = await openQuickSort([photo('1'), photo('2'), photo('3')]);
+    fireEvent.click(screen.getByRole('button', { name: /AI 智能排页序/ }));
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    const move = screen.getAllByLabelText('往后移一页')[0];
+    expect(move).toBeEnabled();
+    fireEvent.click(move);
+    fireEvent.drop(screen.getByLabelText('选择整套试卷文件'), { dataTransfer: { files: [photo('4')] } });
+    await finish();
+    fireEvent.submit(form);
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.createSubmission.mock.calls[0][1].files.map((f: File) => f.name))
+      .toEqual(['2.png', '1.png', '3.png', '4.png']);
+  });
+
+  it('页序提交：失败不抢交，重试成功只延续一次提交', async () => {
+    mockApi.sortPages.mockRejectedValueOnce(new Error('网络中断')).mockResolvedValueOnce(reordered);
+    const form = await openQuickSort();
+    fireEvent.submit(form);
+    const retry = await screen.findByRole('button', { name: /重试排页/ });
+    expect(mockApi.createBatch).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.sortPages).toHaveBeenCalledTimes(2);
+    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
+    expect(mockApi.createSubmission.mock.calls[0][1].files[0].name).toBe('front.png');
+  });
+
+  it('页序提交：等待中手动调整立即采用手动页序，迟到响应不重提', async () => {
+    const finish = delayedSort([2, 1, 0]);
+    const form = await openQuickSort([photo('middle'), photo('front'), photo('back')]);
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getAllByLabelText('往前移一页')[1]);
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    await finish();
+    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
+    expect(mockApi.createSubmission.mock.calls[0][1].files.map((f: File) => f.name))
+      .toEqual(['front.png', 'middle.png', 'back.png']);
+  });
+
+  it('页序提交：等待时关闭即可撤回提交意图，再开不受旧响应影响', async () => {
+    const finish = delayedSort();
+    const form = await openQuickSort();
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockApi.sortPages).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.change(screen.getByLabelText('选择整套试卷文件'), { target: { files: [photo('next')] } });
+    await finish();
+    expect(mockApi.createBatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /立即整卷批改/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /立即整卷批改/ }));
+    expect(await screen.findByText('grade-page')).toBeInTheDocument();
+    expect(mockApi.createSubmission.mock.calls[0][1].files[0].name).toBe('next.png');
+  });
+
   function renderQuickGrade() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -943,6 +1059,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     mockApi.runSubmission.mockRejectedValueOnce(new Error('换页已保存但响应丢失'));
 
     const { container } = renderQuickGrade();
+    mockApi.sortPages.mockResolvedValueOnce({ order: [0, 1], pages: [], note: '' });
     const first = new File(['first'], 'first.png', { type: 'image/png' });
     const second = new File(['second'], 'second.png', { type: 'image/png' });
     fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [first, second] } });
