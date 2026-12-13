@@ -218,6 +218,8 @@ export interface PageViewerProps {
   /** 实体标识（submissionId 或 paperId），切换时自动重置平移、缩放与旋转 */
   documentKey?: string;
   imageUrl: string | null;
+  /** 切卷时仅保留工具栏和纸面，不展示尚未确定的页码。 */
+  documentPending?: boolean;
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
@@ -239,6 +241,7 @@ export interface PageViewerProps {
 export function PageViewer({
   documentKey,
   imageUrl,
+  documentPending = false,
   page,
   totalPages,
   onPageChange,
@@ -251,6 +254,7 @@ export function PageViewer({
   className,
 }: PageViewerProps) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
   const [scale, setScale] = useState(1);
   const [zoomLocked, setZoomLocked] = useState(false);
   const [rotation, setRotation] = useState(0);
@@ -278,7 +282,8 @@ export function PageViewer({
   const [naturalSize, setNaturalSize] = useState<PageViewerDimensions | null>(null);
 
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
-  const [retrySeq, setRetrySeq] = useState(0);
+  const [retry, setRetry] = useState({ key: currentPageKey, seq: 0 });
+  const retrySeq = retry.key === currentPageKey ? retry.seq : 0;
 
   const hasMultiAnchors = Boolean(pageAnchors && pageAnchors.length > 0);
   const laidOutAnchors = useMemo(
@@ -384,10 +389,10 @@ export function PageViewer({
     }
     setRotation(0);
     setOffset({ x: 0, y: 0 });
-    setRetrySeq(0);
+    setRetry({ key: currentPageKey, seq: 0 });
     setNaturalSize(null);
     setImgStatus(imageUrl ? 'loading' : 'idle');
-  }, [documentKey, imageUrl, page]);
+  }, [documentKey, imageUrl, page, currentPageKey]);
 
   const fittedSize = useMemo(
     () => computeFittedPageSize(stageSize, naturalSize, rotation),
@@ -462,6 +467,9 @@ export function PageViewer({
   }, [preloadKey]);
 
   const counterRotation = rotation === 0 ? 0 : -rotation;
+  // 接口没有页图尺寸，先按 A4 占位，再按实际宽高适配。
+  const paperSize = fittedSize ?? computeFittedPageSize(stageSize, { width: 210, height: 297 }, rotation);
+  const loading = documentPending || imgStatus === 'loading';
 
   // 放大态若页宽超出舞台可视区，动态把右侧题号锚点内收到舞台右缘内侧，避免高倍率下文字被舞台右边界裁切
   const anchorRightPx = useMemo(() => {
@@ -567,14 +575,26 @@ export function PageViewer({
     }
   };
 
-  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    loadedPageKeyRef.current = currentPageKey;
-    const { naturalWidth, naturalHeight } = e.currentTarget;
+  const handleImageLoad = async (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (img !== imageRef.current) return;
+    const { naturalWidth, naturalHeight } = img;
     if (naturalWidth > 0 && naturalHeight > 0) {
       setNaturalSize({ width: naturalWidth, height: naturalHeight });
     } else {
       setNaturalSize(null);
     }
+    // 用节点身份而非 URL 拦截 A → B → A 及重试时迟到的解码结果。
+    if (img.decode) {
+      try {
+        await img.decode();
+      } catch {
+        if (imageRef.current === img) setImgStatus('error');
+        return;
+      }
+    }
+    if (imageRef.current !== img) return;
+    loadedPageKeyRef.current = currentPageKey;
     setImgStatus('loaded');
   };
 
@@ -605,19 +625,19 @@ export function PageViewer({
             aria-label="上一页"
             tooltip="上一页"
             tone="dark"
-            disabled={page <= 1}
+            disabled={documentPending || page <= 1}
             onClick={() => onPageChange(Math.max(1, page - 1))}
           >
             <ChevronLeft className="h-4 w-4" />
           </IconButton>
           <span className="font-mono-data px-1.5 text-white/90">
-            {page} / {Math.max(1, totalPages)}
+            {documentPending ? '—' : page} / {Math.max(1, totalPages)}
           </span>
           <IconButton
             aria-label="下一页"
             tooltip="下一页"
             tone="dark"
-            disabled={page >= totalPages}
+            disabled={documentPending || page >= totalPages}
             onClick={() => onPageChange(Math.min(totalPages, page + 1))}
           >
             <ChevronRight className="h-4 w-4" />
@@ -705,7 +725,7 @@ export function PageViewer({
 
       {/* 顶部细加载进度条：切页时不清空画面，保持平滑反馈 */}
       <div className="relative h-0.5 w-full overflow-hidden bg-transparent">
-        {imgStatus === 'loading' && (
+        {loading && (
           <div className="hb-indeterminate h-full w-1/3 bg-[var(--brand)]" />
         )}
       </div>
@@ -724,7 +744,7 @@ export function PageViewer({
           dragging ? 'cursor-grabbing' : imgStatus === 'loaded' ? 'cursor-grab' : 'cursor-default',
         )}
       >
-        {!effectiveSrc ? (
+        {!effectiveSrc && !documentPending ? (
           <p className="text-xs text-white/60">暂无可展示的原卷页面（等待后台渲染完成）</p>
         ) : imgStatus === 'error' ? (
           <div className="flex flex-col items-center gap-3 text-center text-xs text-white/75">
@@ -735,7 +755,7 @@ export function PageViewer({
               variant="secondary"
               onClick={() => {
                 setImgStatus('loading');
-                setRetrySeq((n) => n + 1);
+                setRetry({ key: currentPageKey, seq: retrySeq + 1 });
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -746,8 +766,8 @@ export function PageViewer({
           <div
             data-testid="page-transform-layer"
             style={{
-              width: fittedSize ? `${fittedSize.width}px` : undefined,
-              height: fittedSize ? `${fittedSize.height}px` : undefined,
+              width: paperSize?.width,
+              height: paperSize?.height,
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
               transition:
                 smoothTransform && !dragging
@@ -756,22 +776,34 @@ export function PageViewer({
             }}
             className={cn(
               'relative flex items-center justify-center origin-center will-change-transform',
-              fittedSize ? 'shrink-0 max-h-none max-w-none' : 'max-h-full max-w-full',
+              paperSize ? 'shrink-0 max-h-none max-w-none' : 'max-h-full max-w-full',
             )}
           >
-            <img
-              src={effectiveSrc}
-              alt={`原卷第 ${page} 页`}
-              draggable={false}
-              onLoad={handleImageLoad}
-              onError={() => setImgStatus('error')}
-              className={cn(
-                'rounded-[4px] bg-white object-contain shadow-2xl transition-opacity duration-150',
-                fittedSize ? 'h-full w-full' : 'max-h-full max-w-full',
-                highContrast && 'contrast-125 brightness-105',
-                imgStatus === 'loading' ? 'opacity-65' : 'opacity-100',
-              )}
-            />
+            {loading && (
+              <div aria-live="polite" className="absolute inset-0 grid place-items-center rounded-[4px] bg-[#F1F3F6] text-xs text-[var(--ink-secondary)] shadow-2xl">
+                {documentPending ? '正在加载答卷…' : `正在加载第 ${page} 页…`}
+              </div>
+            )}
+            {effectiveSrc && (
+              <img
+                key={currentPageKey + ':' + retrySeq}
+                ref={imageRef}
+                src={effectiveSrc}
+                alt={`原卷第 ${page} 页`}
+                decoding="async"
+                draggable={false}
+                onLoad={handleImageLoad}
+                onError={(e) => {
+                  if (imageRef.current === e.currentTarget) setImgStatus('error');
+                }}
+                className={cn(
+                  'relative rounded-[4px] bg-white object-contain shadow-2xl',
+                  paperSize ? 'h-full w-full' : 'max-h-full max-w-full',
+                  highContrast && 'contrast-125 brightness-105',
+                  imgStatus === 'loaded' ? 'opacity-100 motion-safe:transition-opacity motion-safe:duration-150' : 'opacity-0',
+                )}
+              />
+            )}
             {imgStatus === 'loaded' && visibleAnswerRegions.length > 0 && (
               <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-10">
                 {visibleAnswerRegions.map((region, idx) => {

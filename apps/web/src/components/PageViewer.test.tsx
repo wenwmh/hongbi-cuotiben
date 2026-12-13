@@ -58,6 +58,32 @@ afterEach(() => {
 });
 
 describe('PageViewer 切页首帧状态与缩放锁定', () => {
+  it('A → B → A 的旧解码不能揭开新纸面；当前图解码失败可重试', async () => {
+    let finish!: () => void;
+    const delayed = new Promise<void>((resolve) => { finish = resolve; });
+    const { rerenderWith } = renderViewer({ anchor: { y: 120, label: '第 1 题' } });
+    const first = screen.getByAltText('原卷第 1 页') as HTMLImageElement;
+    first.decode = () => delayed;
+    loadImageWithNaturalSize(first, 210, 297);
+    expect(first).toHaveClass('opacity-0');
+    rerenderWith({ page: 2, imageUrl: '/page-2.png' });
+    rerenderWith({ page: 1, imageUrl: '/page-1.png' });
+    const current = screen.getByAltText('原卷第 1 页') as HTMLImageElement;
+    expect(current).not.toBe(first);
+    await act(async () => finish());
+    expect(screen.getByText('正在加载第 1 页…')).toBeInTheDocument();
+    expect(screen.queryByTestId('page-anchor')).toBeNull();
+    current.decode = () => Promise.reject(new Error('decode failed'));
+    fireEvent.load(current);
+    fireEvent.click(await screen.findByText('重新加载'));
+    const retry = screen.getByAltText('原卷第 1 页') as HTMLImageElement;
+    expect(retry.src).toContain('r=1');
+    retry.decode = () => Promise.resolve();
+    fireEvent.load(retry);
+    await screen.findByTestId('page-anchor');
+    expect(retry).toHaveClass('opacity-100', 'motion-safe:duration-150');
+  });
+
   it('默认 zoomLocked=false：新页面提交绘制前即重置缩放、旋转与偏移，不沿用上一页视图', () => {
     const { rerenderWith } = renderViewer();
     const lockBtn = screen.getByRole('button', { name: '锁定缩放' });

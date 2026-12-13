@@ -1203,7 +1203,7 @@ describe('工作台端到端交互测试', () => {
   });
 
   it('Kimi 复验回归：手动改分 pending 不回跳、失败不丢输入可重试、Enter 后 blur 不重复提交；班级批量录入逗号分隔与去重一致', async () => {
-    // 1. 手动改分：输入 4.5 -> Enter（挂起 pending）-> 值保持 4.5 不回跳 -> blur 不重复发请求 -> 首次失败仍保留 4.5 -> 再次 blur 重试成功
+    // 1. 手动改分：输入 4.5 -> Enter（挂起 pending）-> 值保持 4.5 不回跳 -> blur 不重复发请求 -> 首次失败仍保留 4.5 -> 再次 blur 不提交，显式 Enter 重试成功
     const deferredPatch: { reject?: (err: Error) => void } = {};
     mockApi.getSubmission.mockResolvedValue({
       ...sampleSubmissionDetail,
@@ -1236,11 +1236,13 @@ describe('工作台端到端交互测试', () => {
     fireEvent.blur(scoreInput);
     expect(mockApi.patchResult).toHaveBeenCalledTimes(1);
 
-    // 模拟首次失败：仍保留草稿 4.5，且失焦可直接重试成功
+    // 失败后保留草稿，点击其他控件引发失焦不应重发旧分数。
     deferredPatch.reject?.(new Error('网络瞬断'));
     await waitFor(() => expect(scoreInput).not.toBeDisabled());
     expect(scoreInput.value).toBe('4.5');
     fireEvent.blur(scoreInput);
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(scoreInput, { key: 'Enter' });
     await waitFor(() => expect(mockApi.patchResult).toHaveBeenCalledTimes(2));
     expect(mockApi.patchResult).toHaveBeenLastCalledWith('r1', { score: 4.5 });
     gradeView.unmount();
