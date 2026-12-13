@@ -72,6 +72,7 @@ import {
   shouldIgnoreGlobalShortcut,
 } from '@/lib/shortcuts';
 import { PageViewer, type PageAnchorItem, type PageAnswerRegionItem } from '@/components/PageViewer';
+import { resultPosition } from './resultPosition';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { FigureRecropModal } from '@/components/FigureRecropModal';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
@@ -438,10 +439,7 @@ function QuestionResultCard({
     return () => window.clearTimeout(timer);
   }, [item.score, reducedMotion]);
 
-  const distinctPages = useMemo(() => {
-    const raw = (item.pages ?? []).filter((p) => Number.isFinite(p) && p >= 1);
-    return raw.length > 0 ? [...new Set(raw)].sort((a, b) => a - b) : [item.page || 1];
-  }, [item.pages, item.page]);
+  const distinctPages = useMemo(() => resultPosition(item, submissionPageCount).pages, [item, submissionPageCount]);
   const studentSteps = item.studentSteps ?? EMPTY_STRINGS;
   const serverStepScores = item.stepScores ?? EMPTY_STEP_SCORES;
   const paperRubric = item.paperQuestion?.rubric ?? EMPTY_RUBRIC;
@@ -1070,7 +1068,7 @@ function QuestionResultCard({
     const pageLabel =
       distinctPages.length > 1
         ? `P${distinctPages[0]}-${distinctPages[distinctPages.length - 1]}`
-        : `P${item.page}`;
+        : `P${distinctPages[0] ?? '—'}`;
     return (
       <div
         role="button"
@@ -1165,17 +1163,17 @@ function QuestionResultCard({
                 );
               })}
             </div>
-          ) : (
+          ) : distinctPages.length === 1 && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onJumpPage(item.page || 1);
+                onJumpPage(distinctPages[0]);
               }}
-              title={`定位到原卷第 ${item.page || 1} 页`}
+              title={`定位到原卷第 ${distinctPages[0]} 页`}
               className="border-b border-transparent px-0.5 font-mono-data text-[12px] leading-tight text-[var(--ink-muted)] hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
             >
-              P{item.page}
+              P{distinctPages[0]}
             </button>
           )}
           <span
@@ -2349,7 +2347,12 @@ export function SubmissionGradePage() {
       : undefined;
   const splitLayout = useDefaultLayout({ id: 'hb-grade-split', storage: safeStorage });
 
-  const [selection, setSelection] = useState<{ key: string; id: string | null; page: number }>();
+  const [selection, setSelection] = useState<{
+    key: string;
+    id: string | null;
+    page?: number;
+    regionIndex?: number;
+  }>();
   const [narrowPane, setNarrowPane] = useState<GradeNarrowPane>('cards');
   const filter = parseResultFilterParam(searchParams.get('filter'));
   const setFilter = useCallback(
@@ -2410,7 +2413,7 @@ export function SubmissionGradePage() {
   const [deleteError, setDeleteError] = useState<string>();
   const deleteLock = useSubmitLock();
 
-  const [recropSliceTarget, setRecropSliceTarget] = useState<ResultItem | null>(null);
+  const [recropSliceTarget, setRecropSliceTarget] = useState<{ item: ResultItem; regionIndex: number } | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
@@ -2677,18 +2680,25 @@ export function SubmissionGradePage() {
   );
 
   // 在首次渲染就解析目标题和页；不能等 effect 再从 P1 纠正，图片请求会提前发出。
-  const current = !entering && filteredResults.find((r) => r.id === selection.id);
-  const fallbackPage = entering ? parsedTargetPage : null;
-  const initial = deepTarget ?? (fallbackPage === null ? undefined : filteredResults.find(
-    (r) => r.page === fallbackPage || r.pages?.includes(fallbackPage),
-  )) ?? filteredResults.find((r) => r.status === 'needs_review') ?? filteredResults[0];
-  const selectedResultId = current ? current.id : initial?.id ?? null;
-  const requestedPage = !entering && (current || !initial)
-    ? selection.page
-    : (deepTarget?.page || fallbackPage || initial?.page || 1);
-  const safePage = Math.min(Math.max(1, requestedPage), Math.max(1, submission?.pageCount ?? 1));
-  const selectResult = useCallback((id: string | null, page: number) => {
-    setSelection({ key: selectionKey, id, page });
+  const pageCount = submission?.pageCount ?? 0;
+  const positions = useMemo(() => new Map(filteredResults.map((r) => [r.id, resultPosition(r, pageCount)])),
+    [filteredResults, pageCount]);
+  const current = entering ? deepTarget : filteredResults.find((r) => r.id === selection.id);
+  const requestedPage = entering ? parsedTargetPage : selection.page;
+  // 只在用户明确翻页时固定页码。正常选题跟随最新框，重框后无需再次点击题卡。
+  const pinnedPage = requestedPage && requestedPage <= pageCount &&
+    (!current || positions.get(current.id)?.pages.includes(requestedPage)) ? requestedPage : undefined;
+  const candidates = pinnedPage ? filteredResults.filter((r) => positions.get(r.id)?.pages.includes(pinnedPage)) : filteredResults;
+  const selectedResult = current ?? candidates.find((r) => r.status === 'needs_review') ?? candidates[0];
+  const selectedResultId = selectedResult?.id ?? null;
+  const position = selectedResult && positions.get(selectedResult.id);
+  const clickedRegion = !entering && current
+    ? position?.regions.find((region) => region.regionIndex === selection.regionIndex)
+    : undefined;
+  const safePage = clickedRegion?.page ?? pinnedPage ?? position?.defaultPage ?? 1;
+  const activeRegion = clickedRegion ?? position?.regions.find((region) => region.page === safePage);
+  const selectResult = useCallback((id: string | null, page?: number, regionIndex?: number) => {
+    setSelection({ key: selectionKey, id, page, regionIndex });
   }, [selectionKey]);
 
   useLayoutEffect(() => {
@@ -2697,7 +2707,8 @@ export function SubmissionGradePage() {
       if (entering && selection) setSelection(undefined);
       return;
     }
-    if (!entering && selection.id === selectedResultId && selection.page === safePage) return;
+    if (!entering && selection.id === selectedResultId && selection.page === pinnedPage &&
+        selection.regionIndex === clickedRegion?.regionIndex) return;
     if (deepTarget) {
       pendingDeepLinkScrollRef.current = { submissionId, resultId: deepTarget.id };
       selectionOriginRef.current = 'deep_link';
@@ -2709,8 +2720,8 @@ export function SubmissionGradePage() {
       pendingDeepLinkScrollRef.current = null;
       selectionOriginRef.current = 'init';
     }
-    selectResult(selectedResultId, safePage);
-  }, [selectedResultId, safePage, submissionId, isCurrentSubmission, batchMismatch, entering, selection,
+    selectResult(selectedResultId, pinnedPage, clickedRegion?.regionIndex);
+  }, [selectedResultId, pinnedPage, clickedRegion, submissionId, isCurrentSubmission, batchMismatch, entering, selection,
     deepTarget, searchParams, setFilter, selectResult]);
 
   // 区分选中来源的跟手滚动：
@@ -2849,7 +2860,7 @@ export function SubmissionGradePage() {
           keyboardFocusResultRef.current = remaining.id;
         }
         selectionOriginRef.current = 'auto_advance';
-        selectResult(remaining.id, remaining.page || 1);
+        selectResult(remaining.id);
         setSelectionScrollSeq((n) => n + 1);
         setFocusAnchorSeq((n) => n + 1);
       }
@@ -2969,7 +2980,7 @@ export function SubmissionGradePage() {
           keyboardFocusResultRef.current =
             next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
           selectionOriginRef.current = 'keyboard';
-          selectResult(next.id, next.page || 1);
+          selectResult(next.id);
           setSelectionScrollSeq((n) => n + 1);
           setFocusAnchorSeq((n) => n + 1);
         }
@@ -3117,7 +3128,7 @@ export function SubmissionGradePage() {
         setSplitTarget(null);
         setSplitFieldErrors({});
         setSplitFormError(undefined);
-        if (created[0]) selectResult(created[0].id, created[0].page);
+        if (created[0]) selectResult(created[0].id);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3151,7 +3162,7 @@ export function SubmissionGradePage() {
         setMergeTarget(null);
         setMergeFieldErrors({});
         setMergeFormError(undefined);
-        selectResult(merged.id, merged.page);
+        selectResult(merged.id);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3182,7 +3193,7 @@ export function SubmissionGradePage() {
         setAddNo('');
         setAddFieldErrors({});
         setAddFormError(undefined);
-        selectResult(created.id, created.page);
+        selectResult(created.id);
       }
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
@@ -3292,29 +3303,29 @@ export function SubmissionGradePage() {
   const handleViewerPageChange = useCallback(
     (nextPage: number) => {
       const current = filteredResults.find((r) => r.id === selectedResultId);
-      const onPage = filteredResults.filter((r) => r.page === nextPage || r.pages?.includes(nextPage));
+      const onPage = filteredResults.filter((r) => positions.get(r.id)?.pages.includes(nextPage));
       const target = current && onPage.includes(current)
         ? current
         : onPage.find((r) => r.status === 'needs_review') ?? onPage[0];
       selectionOriginRef.current = 'page_sync';
-      selectResult(target?.id ?? selectedResultId, nextPage);
+      selectResult(target?.id ?? null, nextPage);
       if (target && target !== current) {
         setSelectionScrollSeq((n) => n + 1);
         setFocusAnchorSeq((n) => n + 1);
       }
     },
-    [filteredResults, selectedResultId, selectResult],
+    [filteredResults, positions, selectedResultId, selectResult],
   );
 
-  const handleSelectAnchor = useCallback((resultId: string) => {
+  const handleSelectAnchor = useCallback((resultId: string, regionIndex?: number) => {
     selectionOriginRef.current = 'anchor_click';
-    selectResult(resultId, safePage);
+    selectResult(resultId, safePage, regionIndex);
     setSelectionScrollSeq((n) => n + 1);
     setFocusAnchorSeq((n) => n + 1);
   }, [selectResult, safePage]);
   const pageAnchors = useMemo<PageAnchorItem[]>(() => {
     return filteredResults
-      .filter((r) => r.page === safePage && r.anchorY !== null)
+      .filter((r) => r.page === safePage && positions.get(r.id)?.anchorY != null)
       .map((r) => ({
         id: r.id,
         y: r.anchorY!,
@@ -3329,12 +3340,12 @@ export function SubmissionGradePage() {
                 ? 'wrong'
                 : 'neutral',
       }));
-  }, [filteredResults, safePage, selectedResultId]);
+  }, [filteredResults, positions, safePage, selectedResultId]);
 
   const pageAnswerRegions = useMemo<PageAnswerRegionItem[]>(() => {
     const regions: PageAnswerRegionItem[] = [];
     for (const r of filteredResults) {
-      const list = r.answerRegions ?? [];
+      const list = positions.get(r.id)?.regions ?? [];
       const tone: PageAnswerRegionItem['tone'] =
         r.status === 'needs_review'
           ? 'review'
@@ -3343,22 +3354,22 @@ export function SubmissionGradePage() {
             : r.verdict === 'wrong' || r.verdict === 'partial' || r.verdict === 'blank'
               ? 'wrong'
               : 'neutral';
-      list.forEach((reg, idx) => {
+      list.forEach((reg) => {
         if (reg.page !== safePage) return;
         regions.push({
           id: r.id,
           page: reg.page,
-          regionIndex: idx,
+          regionIndex: reg.regionIndex,
           bbox: reg.bbox,
           label: formatQuestionHeading(r.questionNo),
           kind: reg.kind,
-          selected: r.id === selectedResultId,
+          selected: r.id === selectedResultId && reg.regionIndex === activeRegion?.regionIndex,
           tone,
         });
       });
     }
     return regions;
-  }, [filteredResults, safePage, selectedResultId]);
+  }, [filteredResults, positions, safePage, selectedResultId, activeRegion]);
 
   const preloadUrls = useMemo(() => {
     if (!isCurrentSubmission || !submission || submission.pageCount <= 1) return [];
@@ -3418,14 +3429,10 @@ export function SubmissionGradePage() {
     );
   }
 
-  const selectedResult = results.find((r) => r.id === selectedResultId) ?? null;
   const imageUrl =
     isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
-  const anchor =
-    selectedResult && selectedResult.page === safePage && selectedResult.anchorY !== null
-      ? { y: selectedResult.anchorY, label: formatQuestionHeading(selectedResult.questionNo) }
-      : null;
+  const recropRegion = recropSliceTarget?.item.answerRegions?.[recropSliceTarget.regionIndex];
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
@@ -3754,10 +3761,10 @@ export function SubmissionGradePage() {
               page={safePage}
               totalPages={Math.max(1, submission.pageCount)}
               onPageChange={handleViewerPageChange}
-              anchor={anchor}
               pageAnchors={pageAnchors}
               answerRegions={pageAnswerRegions}
               onSelectAnchor={handleSelectAnchor}
+              onSelectRegion={handleSelectAnchor}
               focusAnchorSeq={focusAnchorSeq}
               preloadUrls={preloadUrls}
             />
@@ -4015,10 +4022,13 @@ export function SubmissionGradePage() {
                       savePending={savingIds.includes(item.id)}
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
                       submissionPageCount={submission.pageCount}
-                      onRequestRecropSlice={(target) => setRecropSliceTarget(target)}
+                      onRequestRecropSlice={(target) => setRecropSliceTarget({
+                        item: target,
+                        regionIndex: target.id === selectedResultId ? activeRegion?.regionIndex ?? 0 : 0,
+                      })}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
-                        selectResult(item.id, item.page || 1);
+                        selectResult(item.id);
                         setSelectionScrollSeq((n) => n + 1);
                         setFocusAnchorSeq((n) => n + 1);
                       }}
@@ -4910,25 +4920,29 @@ export function SubmissionGradePage() {
           onOpenChange={(open) => {
             if (!open) setRecropSliceTarget(null);
           }}
-          questionNo={recropSliceTarget.questionNo}
+          questionNo={recropSliceTarget.item.questionNo}
           pageCount={submission.pageCount}
-          initialPage={recropSliceTarget.answerRegions?.[0]?.page ?? recropSliceTarget.page ?? 1}
-          initialBbox={recropSliceTarget.answerRegions?.[0]?.bbox ?? null}
-          title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.questionNo)}`}
+          initialPage={recropRegion?.page ?? recropSliceTarget.item.page}
+          initialBbox={recropRegion?.bbox ?? null}
+          title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.item.questionNo)}`}
           description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新教师错题池与学生个人错题本。"
           saveLabel="保存作答切片"
           showCleanBackground={false}
           customPageUrl={(pageNum) => api.submissionPageUrl(submission.id, pageNum, 'full')}
           customSave={async ({ page: cropPage, bbox }) => {
-            const updated = await api.recropResultSlice(recropSliceTarget.id, {
+            const { item, regionIndex } = recropSliceTarget;
+            const updated = await api.recropResultSlice(item.id, {
               page: cropPage,
               bbox,
-              regionIndex: 0,
+              regionIndex,
             });
             mergeResultIntoSubmissionCache(queryClient, submission.id, updated, batchId);
+            if (selection?.id === updated.id) {
+              setSelection((latest) => latest === selection ? { ...latest, page: cropPage, regionIndex } : latest);
+            }
             void queryClient.invalidateQueries({ queryKey: ['submission', submission.id] });
             void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-            push(`已更新${formatQuestionHeading(recropSliceTarget.questionNo)}原卷作答切片`, 'success');
+            push(`已更新${formatQuestionHeading(item.questionNo)}原卷作答切片`, 'success');
           }}
         />
       )}

@@ -46,6 +46,7 @@ export interface ComputeAnchorFocusOffsetInput {
   scale: number;
   rotation: number;
   anchorY: number | null | undefined;
+  bbox?: PageAnswerRegionItem['bbox'];
 }
 
 const FOCUS_SCALE_THRESHOLD = 1.02;
@@ -59,6 +60,12 @@ const round2 = (n: number): number => {
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
+
+export function visibleRegionBox(box: PageAnswerRegionItem['bbox']): PageAnswerRegionItem['bbox'] | null {
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return null;
+  const [left, top, right, bottom] = box.map((v) => clamp(v, 0, 1000));
+  return right > left && bottom > top ? [left, top, right, bottom] : null;
+}
 
 function isReducedMotionPreferred(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -100,9 +107,8 @@ export function computeFittedPageSize(
 }
 
 /**
- * 计算放大态下将指定 anchorY（0–1000）平滑定位到舞台舒适阅读区（距顶约 40%）的平移偏移量，
- * 并严格做边界 clamp，避免页面滚出舞台边界露出大片暗色空底。
- * - scale <= 1.02 或缺尺寸/锚点时返回 { x: 0, y: 0 }。
+ * 以旋转后的作答框中心为目标；仅有 anchorY 时只沿原卷纵轴平移。
+ * 在保证整框可见的前提下优先靠近距顶 40% 的阅读区，平移不超过纸张溢出量。
  */
 export function computeAnchorFocusOffset({
   stageSize,
@@ -110,7 +116,10 @@ export function computeAnchorFocusOffset({
   scale,
   rotation,
   anchorY,
+  bbox,
 }: ComputeAnchorFocusOffsetInput): { x: number; y: number } | null {
+  const box = bbox && visibleRegionBox(bbox);
+  const y = box ? (box[1] + box[3]) / 2 : anchorY;
   if (
     !stageSize ||
     !fittedSize ||
@@ -120,42 +129,33 @@ export function computeAnchorFocusOffset({
     fittedSize.height <= 0 ||
     !Number.isFinite(scale) ||
     scale <= FOCUS_SCALE_THRESHOLD ||
-    anchorY === null ||
-    anchorY === undefined ||
-    !Number.isFinite(anchorY)
+    y == null ||
+    !Number.isFinite(y)
   ) {
     return { x: 0, y: 0 };
   }
 
-  const frac = clamp(anchorY, 0, 1000) / 1000;
-  const localY = (frac - 0.5) * fittedSize.height;
+  const width = fittedSize.width * scale;
+  const height = fittedSize.height * scale;
+  const localX = box ? ((box[0] + box[2]) / 2000 - 0.5) * width : 0;
+  const localY = (clamp(y, 0, 1000) / 1000 - 0.5) * height;
   const normalized = ((rotation % 360) + 360) % 360;
-
-  if (normalized === 0 || normalized === 180) {
-    const rotY = normalized === 0 ? localY : -localY;
-    const scaledH = fittedSize.height * scale;
-    const maxPanY = Math.max(0, (scaledH - stageSize.height) / 2);
-    const targetScreenY = (TARGET_READING_RATIO - 0.5) * stageSize.height;
-    const rawY = targetScreenY - rotY * scale;
-    return {
-      x: 0,
-      y: round2(clamp(rawY, -maxPanY, maxPanY)),
-    };
-  }
-
-  if (normalized === 90 || normalized === 270) {
-    // 90° 顺时针时原纵轴 +y 映射到舞台 -x；270° 映射到 +x
-    const rotX = normalized === 90 ? -localY : localY;
-    const scaledVisualW = fittedSize.height * scale;
-    const maxPanX = Math.max(0, (scaledVisualW - stageSize.width) / 2);
-    const rawX = -rotX * scale;
-    return {
-      x: round2(clamp(rawX, -maxPanX, maxPanX)),
-      y: 0,
-    };
-  }
-
-  return { x: 0, y: 0 };
+  if (normalized % 90 !== 0) return { x: 0, y: 0 };
+  const quarterTurn = normalized === 90 || normalized === 270;
+  const sign = normalized >= 180 ? -1 : 1;
+  const rotX = sign * (quarterTurn ? -localY : localX);
+  const rotY = sign * (quarterTurn ? localX : localY);
+  const maxPanX = Math.max(0, ((quarterTurn ? height : width) - stageSize.width) / 2);
+  const maxPanY = Math.max(0, ((quarterTurn ? width : height) - stageSize.height) / 2);
+  const boxHeight = box
+    ? (quarterTurn ? (box[2] - box[0]) * width : (box[3] - box[1]) * height) / 1000
+    : 0;
+  const readingOffset = Math.min((0.5 - TARGET_READING_RATIO) * stageSize.height,
+    Math.max(0, (stageSize.height - boxHeight) / 2));
+  return {
+    x: round2(clamp(-rotX, -maxPanX, maxPanX)),
+    y: quarterTurn && !box ? 0 : round2(clamp(-readingOffset - rotY, -maxPanY, maxPanY)),
+  };
 }
 
 /**
@@ -231,6 +231,7 @@ export interface PageViewerProps {
   answerRegions?: PageAnswerRegionItem[];
   /** 点击左图题号锚点或二维取景框时回调，用于反向选中右侧对应题卡 */
   onSelectAnchor?: (id: string) => void;
+  onSelectRegion?: (id: string, regionIndex: number) => void;
   /** 外部显式触发跟焦计数器（如切题/点击页码/深链回跳时递增） */
   focusAnchorSeq?: number;
   /** 前后相邻页原图 URL，后台静默预加载并去重 */
@@ -249,6 +250,7 @@ export function PageViewer({
   pageAnchors,
   answerRegions,
   onSelectAnchor,
+  onSelectRegion,
   focusAnchorSeq = 0,
   preloadUrls,
   className,
@@ -274,6 +276,7 @@ export function PageViewer({
   const loadedPageKeyRef = useRef<string | null>(null);
   const pendingAutoFocusAfterLoadRef = useRef(false);
   const lastFocusTriggerRef = useRef<string | null>(null);
+  const manualViewRef = useRef(false);
   const lastPulseKeyRef = useRef<string | null>(null);
   const preloadedUrlsRef = useRef<Set<string>>(new Set());
   const currentPageKey = `${documentKey ?? ''}:${imageUrl ?? ''}:${page}`;
@@ -296,30 +299,21 @@ export function PageViewer({
   );
   const visibleAnswerRegions = useMemo(
     () =>
-      (answerRegions ?? []).filter(
-        (r) =>
-          (r.page === undefined || r.page === page) &&
-          Array.isArray(r.bbox) &&
-          r.bbox.length === 4 &&
-          r.bbox.every((v) => Number.isFinite(v)),
-      ),
+      (answerRegions ?? []).flatMap((r, index) => {
+        if (r.page !== undefined && r.page !== page) return [];
+        const bbox = visibleRegionBox(r.bbox);
+        return bbox ? [{ ...r, regionIndex: r.regionIndex ?? index, bbox }] : [];
+      }),
     [answerRegions, page],
   );
   const selectedRegion = useMemo(
     () => visibleAnswerRegions.find((r) => r.selected) ?? null,
     [visibleAnswerRegions],
   );
-  const selectedRegionCenterY = selectedRegion
-    ? (() => {
-        const cy1 = clamp(selectedRegion.bbox[1], 0, 1000);
-        const cy2 = clamp(selectedRegion.bbox[3], 0, 1000);
-        return Math.round(((cy1 + cy2) / 2) * 10) / 10;
-      })()
-    : null;
-  const activeAnchorY = anchor?.y ?? selectedPageAnchor?.y ?? selectedRegionCenterY ?? null;
+  const activeBox = selectedRegion?.bbox;
+  const activeAnchorY = activeBox ? (activeBox[1] + activeBox[3]) / 2 : anchor?.y ?? selectedPageAnchor?.y ?? null;
   const activeAnchorId =
-    selectedPageAnchor?.id ??
-    selectedRegion?.id ??
+    (selectedRegion ? `${selectedRegion.id}:${selectedRegion.regionIndex}` : selectedPageAnchor?.id) ??
     (anchor ? `single:${anchor.label}:${anchor.y}` : null);
 
   // 监听主画布舞台可用尺寸，支撑 90°/270° 旋转时的视口自适应尺寸计算；无 ResizeObserver 时安全降级。
@@ -378,6 +372,7 @@ export function PageViewer({
     const documentChanged = prevDocumentKeyRef.current !== documentKey;
     prevDocumentKeyRef.current = documentKey;
     loadedPageKeyRef.current = null;
+    manualViewRef.current = false;
     setSmoothTransform(false);
     setDragging(false);
     dragOriginRef.current = null;
@@ -399,9 +394,9 @@ export function PageViewer({
     [stageSize, naturalSize, rotation],
   );
 
-  // 放大态下切页加载完成、或同页切题 / focusAnchorSeq 变化时，自动平滑平移对准目标 anchorY
+  // 同一目标下保留用户的拖动和指针缩放；切题、换框、显式定位时重新跟焦。
   useLayoutEffect(() => {
-    const triggerKey = `${currentPageKey}:${activeAnchorY ?? 'none'}:${focusAnchorSeq}`;
+    const triggerKey = `${currentPageKey}:${activeAnchorId}:${activeBox ?? activeAnchorY}:${focusAnchorSeq}`;
     if (imgStatus !== 'loaded' || !fittedSize || loadedPageKeyRef.current !== currentPageKey) {
       return;
     }
@@ -409,21 +404,22 @@ export function PageViewer({
     const triggerChanged = lastFocusTriggerRef.current !== triggerKey;
     lastFocusTriggerRef.current = triggerKey;
 
-    if (!needAfterLoad && !triggerChanged) return;
+    if (needAfterLoad || triggerChanged) manualViewRef.current = false;
     pendingAutoFocusAfterLoadRef.current = false;
 
-    if (scale <= FOCUS_SCALE_THRESHOLD || activeAnchorY === null) return;
+    if (manualViewRef.current || activeAnchorY === null) return;
     const nextOffset = computeAnchorFocusOffset({
       stageSize,
       fittedSize,
       scale,
       rotation,
       anchorY: activeAnchorY,
+      bbox: activeBox,
     });
     if (!nextOffset) return;
-    setSmoothTransform(true);
-    setOffset(nextOffset);
-  }, [currentPageKey, activeAnchorY, focusAnchorSeq, imgStatus, fittedSize, stageSize, scale, rotation]);
+    if (scale > FOCUS_SCALE_THRESHOLD && (triggerChanged || needAfterLoad)) setSmoothTransform(true);
+    setOffset((prev) => prev.x === nextOffset.x && prev.y === nextOffset.y ? prev : nextOffset);
+  }, [currentPageKey, activeAnchorId, activeBox, activeAnchorY, focusAnchorSeq, imgStatus, fittedSize, stageSize, scale, rotation]);
 
   // 选中题锚点切换时附带 450ms 克制一次性脉冲（尊重 prefers-reduced-motion）
   useLayoutEffect(() => {
@@ -484,6 +480,7 @@ export function PageViewer({
   }, [rotation, fittedSize, stageSize, scale, offset.x]);
 
   const resetView = useCallback(() => {
+    manualViewRef.current = false;
     setSmoothTransform(true);
     setScale(1);
     setRotation(0);
@@ -497,6 +494,7 @@ export function PageViewer({
 
   const handleLocateCurrentAnchor = useCallback(() => {
     if (activeAnchorY === null) return;
+    manualViewRef.current = false;
     const targetScale = scale <= 1.05 ? FOCUS_ZOOM_TARGET : scale;
     const targetOffset =
       computeAnchorFocusOffset({
@@ -505,6 +503,7 @@ export function PageViewer({
         scale: targetScale,
         rotation,
         anchorY: activeAnchorY,
+        bbox: activeBox,
       }) ?? { x: 0, y: 0 };
 
     const alreadyFocused =
@@ -521,12 +520,13 @@ export function PageViewer({
       setScale(FOCUS_ZOOM_TARGET);
     }
     setOffset(targetOffset);
-  }, [activeAnchorY, scale, stageSize, fittedSize, rotation, offset.x, offset.y, resetView]);
+  }, [activeAnchorY, activeBox, scale, stageSize, fittedSize, rotation, offset.x, offset.y, resetView]);
 
   // 真正的指针中心缩放：滚轮缩放即时响应无延迟，光标所指笔迹保持不动
   const handleWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 4) return;
     e.preventDefault();
+    manualViewRef.current = true;
     const stage = stageRef.current;
     const factor = e.deltaY > 0 ? 1 / 1.12 : 1.12;
     setSmoothTransform(false);
@@ -556,6 +556,7 @@ export function PageViewer({
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragging || !dragOriginRef.current) return;
+    manualViewRef.current = true;
     setOffset({
       x: dragOriginRef.current.ox + (e.clientX - dragOriginRef.current.x),
       y: dragOriginRef.current.oy + (e.clientY - dragOriginRef.current.y),
@@ -611,10 +612,11 @@ export function PageViewer({
       scale,
       rotation,
       anchorY: activeAnchorY,
+      bbox: activeBox,
     });
     if (!targetOffset) return false;
     return Math.abs(offset.x - targetOffset.x) <= 4 && Math.abs(offset.y - targetOffset.y) <= 4;
-  }, [activeAnchorY, scale, stageSize, fittedSize, rotation, offset.x, offset.y]);
+  }, [activeAnchorY, activeBox, scale, stageSize, fittedSize, rotation, offset.x, offset.y]);
 
   return (
     <div className={cn('flex h-full flex-col bg-[var(--bg-stage)] text-white select-none', className)}>
@@ -806,21 +808,17 @@ export function PageViewer({
             )}
             {imgStatus === 'loaded' && visibleAnswerRegions.length > 0 && (
               <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-10">
-                {visibleAnswerRegions.map((region, idx) => {
-                  const [rawX1, rawY1, rawX2, rawY2] = region.bbox;
-                  const cx1 = clamp(Math.min(rawX1, rawX2), 0, 1000);
-                  const cy1 = clamp(Math.min(rawY1, rawY2), 0, 1000);
-                  const cx2 = clamp(Math.max(rawX1, rawX2), 0, 1000);
-                  const cy2 = clamp(Math.max(rawY1, rawY2), 0, 1000);
+                {visibleAnswerRegions.map((region) => {
+                  const [cx1, cy1, cx2, cy2] = region.bbox;
                   const left = Math.min(cx1 / 10, 99);
                   const top = Math.min(cy1 / 10, 99);
                   const width = Math.min(100 - left, Math.max(1, (cx2 - cx1) / 10));
                   const height = Math.min(100 - top, Math.max(1, (cy2 - cy1) / 10));
                   const isSelected = Boolean(region.selected);
-                  const interactive = Boolean(onSelectAnchor);
+                  const interactive = Boolean(onSelectRegion || onSelectAnchor);
                   return (
                     <button
-                      key={`${region.id}-${region.regionIndex ?? idx}`}
+                      key={`${region.id}-${region.regionIndex}`}
                       type="button"
                       data-slot="page-answer-region"
                       data-region-id={region.id}
@@ -832,7 +830,8 @@ export function PageViewer({
                       onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectAnchor?.(region.id);
+                        if (onSelectRegion) onSelectRegion(region.id, region.regionIndex);
+                        else onSelectAnchor?.(region.id);
                       }}
                       style={{
                         left: `${left}%`,
