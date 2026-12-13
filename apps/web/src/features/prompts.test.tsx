@@ -478,6 +478,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     ]);
     mockAssignmentsApi.createAssignment
       .mockRejectedValueOnce(new Error('模拟暂时失败'))
+      .mockRejectedValueOnce(new Error('严格模板提交暂时失败'))
       .mockResolvedValueOnce({ id: 'assignment-retry', batchId: 'batch-retry', title: '代发布作业' });
 
     const { client } = renderAt('/batches?create=assignment');
@@ -504,6 +505,13 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
     await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(2));
     expect(mockAssignmentsApi.createAssignment.mock.calls[1][0]).toMatchObject({
+      classId: 'class-teacher-b',
+      promptTemplateId: BUILTIN_STRICT.id,
+    });
+    expect(await dialog.findByText('严格模板提交暂时失败')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(3));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[2][0]).toMatchObject({
       classId: 'class-teacher-b',
       promptTemplateId: BUILTIN_STRICT.id,
     });
