@@ -266,6 +266,7 @@
 
 .hb-overlay-in[data-state='closed'] {
   animation: hb-fade-out 120ms var(--ease-editorial);
+  pointer-events: none;
 }
 
 .hb-dialog-in[data-state='open'] {
@@ -274,6 +275,7 @@
 
 .hb-dialog-in[data-state='closed'] {
   animation: hb-dialog-out 150ms var(--ease-editorial);
+  pointer-events: none;
 }
 
 .hb-command-in[data-state='open'] {
@@ -282,6 +284,7 @@
 
 .hb-command-in[data-state='closed'] {
   animation: hb-command-out 130ms var(--ease-editorial);
+  pointer-events: none;
 }
 
 .hb-sheet-right[data-state='open'] {
@@ -290,6 +293,7 @@
 
 .hb-sheet-right[data-state='closed'] {
   animation: hb-sheet-right-out 170ms var(--ease-editorial);
+  pointer-events: none;
 }
 
 .hb-pop-in {
@@ -304,6 +308,7 @@
 
 .hb-pop-in[data-state='closed'] {
   animation: hb-pop-out 120ms var(--ease-editorial);
+  pointer-events: none;
 }
 
 /* 不确定进度：持续横向移动，而非看似确定进度的静态脉冲。 */

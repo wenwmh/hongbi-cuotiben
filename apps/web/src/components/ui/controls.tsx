@@ -67,13 +67,13 @@ export const TooltipContent = React.forwardRef<
 ));
 TooltipContent.displayName = 'TooltipContent';
 
-export function Skeleton({ className }: { className?: string }) {
-  return (
-    <div
-      className={cn(
-        'animate-pulse rounded-md bg-[var(--border-default)]/65',
-        className,
-      )}
-    />
-  );
+export function Skeleton({ className, delayMs = 0 }: { className?: string; delayMs?: number }) {
+  const [visible, setVisible] = React.useState(delayMs <= 0);
+  React.useEffect(() => {
+    if (delayMs <= 0) { setVisible(true); return; }
+    const timeout = window.setTimeout(() => setVisible(true), delayMs);
+    return () => window.clearTimeout(timeout);
+  }, [delayMs]);
+  if (!visible) return null;
+  return <div data-slot="skeleton" aria-hidden="true" className={cn('animate-pulse rounded-md bg-[var(--border-default)]/65', className)} />;
 }

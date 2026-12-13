@@ -31,6 +31,13 @@ describe('弹层定位与动效契约', () => {
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
   });
 
+  it('关闭的 Radix 弹层不会截断紧接的指针操作', () => {
+    for (const selector of [".hb-overlay-in[data-state='closed']", ".hb-dialog-in[data-state='closed']", ".hb-command-in[data-state='closed']", ".hb-sheet-right[data-state='closed']", ".hb-pop-in[data-state='closed']"]) {
+      const start = css.indexOf(selector);
+      expect(css.slice(start, css.indexOf('}', start))).toContain('pointer-events: none;');
+    }
+  });
+
   it('进度条流光与分数高亮过渡均在 prefers-reduced-motion 下严格关闭', () => {
     expect(css).toContain('@keyframes hb-progress-shimmer');
     expect(css).toContain('.hb-progress-shimmer::after');

@@ -66,16 +66,12 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={cn(
-        buttonVariants({ variant, size }),
-        // pending 态保持 85% 视觉强度不显“失效”，真正禁用才降至 45%
-        loading ? 'opacity-85 cursor-wait' : 'disabled:opacity-45',
-        className,
-      )}
+      className={cn('relative', buttonVariants({ variant, size }),
+        loading ? 'opacity-85 cursor-wait' : 'disabled:opacity-45', className)}
       {...props}
     >
-      {loading && <Spinner className="h-3.5 w-3.5 shrink-0" />}
-      {children}
+      {loading && <Spinner className="pointer-events-none absolute left-1/2 top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2" />}
+      <span className={loading ? 'invisible inline-flex items-center gap-1.5' : 'inline-flex items-center gap-1.5'}>{children}</span>
     </button>
   ),
 );
