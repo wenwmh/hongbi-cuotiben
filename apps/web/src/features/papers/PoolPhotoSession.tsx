@@ -41,7 +41,7 @@ export type PoolPhotoItem = {
   name: string;
   file?: File;
   previewUrl: string;
-  status: 'queued' | 'recognizing' | 'interrupted' | 'ready' | 'failed' | 'saving' | 'unknown' | 'saved';
+  status: 'queued' | 'recognizing' | 'interrupted' | 'ready' | 'failed' | 'saving' | 'unknown' | 'stale' | 'saved';
   result?: RecognizeQuestionResponse;
   draft?: PoolPhotoDraft;
   error?: string;
@@ -54,6 +54,7 @@ type Snapshot = {
   active: string | null;
   storage: 'loading' | 'writing' | 'local' | 'memory';
   expires?: number;
+  missing?: number;
 };
 
 const CONCURRENCY = 3;
@@ -151,7 +152,7 @@ function createSession(owner?: string) {
       storage?.dispose();
       storage = undefined;
       for (const item of store.getState().items) URL.revokeObjectURL?.(item.previewUrl);
-      store.setState({ items: [], active: null, storage: 'memory', expires: undefined });
+      store.setState({ items: [], active: null, storage: 'memory', expires: undefined, missing: undefined });
     }
     function clear() {
       stop();
@@ -169,14 +170,14 @@ function createSession(owner?: string) {
       store.setState({ storage: 'loading' });
       try {
         storage = new PhotoDraftStorage(owner);
-        const { items, active, expires, incomplete } = await storage.restore();
+        const { items, active, expires, missing } = await storage.restore();
         if (cancelled) return;
         for (const item of items) {
           if (item.file) item.previewUrl = URL.createObjectURL(item.file);
         }
         store.setState({
-          items, active: items.find((item) => item.id === active)?.id ?? null,
-          storage: incomplete ? 'memory' : 'local', expires: items.length ? setExpiry(expires) : undefined,
+          items, active: active && items.some((item) => item.id === active) ? active : null,
+          missing, storage: 'local', expires: items.length ? setExpiry(expires) : undefined,
         });
       } catch {
         if (!cancelled) {
@@ -205,7 +206,7 @@ export function PoolPhotoSession({ children }: { children: ReactNode }) {
   const session = useMemo(() => createSession(me.data?.id), [me.data?.id]);
   useEffect(() => {
     sweepPhotoDrafts();
-  }, []);
+  }, [me.data?.id]);
   useEffect(() => {
     if (me.data === null || (me.error instanceof ApiError && me.error.status === 401)) clearPhotoDrafts();
   }, [me.data, me.error]);

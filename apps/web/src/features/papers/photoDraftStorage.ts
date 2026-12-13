@@ -2,6 +2,7 @@ import { SESSION_CHANGE_STORAGE_KEY } from '@/lib/sessionChanges';
 import type { PoolPhotoItem } from './PoolPhotoSession';
 
 const MANIFEST = 'hongbi-photo-drafts-v1';
+const PENDING_ERASE = `${MANIFEST}-erase`;
 const STORE = 'drafts';
 export const PHOTO_TTL = 2 * 60 * 60 * 1000;
 
@@ -12,6 +13,7 @@ type Manifest = {
   expires: number;
   active: string | null;
   ids: string[];
+  versions?: Record<string, string>;
   saving: string[];
   pooled: string[];
 };
@@ -49,8 +51,28 @@ function erase(store: IDBObjectStore, id: string) {
   store.delete(`${id}:image`);
 }
 
+// Keep only this tab's abandoned IDs until deletion commits, even across a reload.
+function eraseAbandoned(ids: string[] = []) {
+  let pending = ids;
+  try {
+    const previous: string[] = JSON.parse(sessionStorage.getItem(PENDING_ERASE) ?? '[]');
+    pending = [...new Set([...previous, ...ids])];
+    if (ids.length) sessionStorage.setItem(PENDING_ERASE, JSON.stringify(pending));
+  } catch {
+    // Still attempt immediate deletion if storage is full or unavailable.
+  }
+  if (!pending.length) return;
+  void transact((store) => pending.forEach((id) => erase(store, id))).then(() => {
+    const latest: string[] = JSON.parse(sessionStorage.getItem(PENDING_ERASE) ?? '[]');
+    const remaining = latest.filter((id) => !pending.includes(id));
+    if (remaining.length) sessionStorage.setItem(PENDING_ERASE, JSON.stringify(remaining));
+    else sessionStorage.removeItem(PENDING_ERASE);
+  }).catch(() => {});
+}
+
 // The tab holds the only key. Expired ciphertext from closed tabs is swept on next use.
 export function sweepPhotoDrafts() {
+  eraseAbandoned();
   void transact((store) => {
     const expired = store.index('expires').openKeyCursor(IDBKeyRange.upperBound(Date.now()));
     expired.onsuccess = () => {
@@ -73,7 +95,7 @@ export function clearPhotoDrafts() {
     sessionStorage.removeItem(MANIFEST);
     if (raw) {
       const manifest: Manifest = JSON.parse(raw);
-      void transact((store) => manifest.ids.forEach((id) => erase(store, id))).catch(() => {});
+      eraseAbandoned(manifest.ids);
     }
   } catch {
     // Storage access may itself be denied.
@@ -93,6 +115,7 @@ export class PhotoDraftStorage {
   private manifest: Manifest;
   private key: Promise<CryptoKey>;
   private written = new Map<string, PoolPhotoItem>();
+  private versions = new WeakMap<PoolPhotoItem, string>();
   private pending = Promise.resolve();
   private disposed = false;
 
@@ -111,7 +134,7 @@ export class PhotoDraftStorage {
   }
 
   async restore() {
-    const { ids, active, expires, saving, pooled } = this.manifest;
+    const { ids, active, expires, versions, saving, pooled } = this.manifest;
     const key = await this.key;
     const items: PoolPhotoItem[] = [];
     for (const id of ids) {
@@ -124,16 +147,30 @@ export class PhotoDraftStorage {
         file.onsuccess = () => { image = file.result; };
       });
       if (!detail || !image) continue;
-      const { name, type, ...data } = JSON.parse(new TextDecoder().decode(await decrypt(key, detail)));
-      const file = new File([await decrypt(key, image)], name, { type });
-      const item: PoolPhotoItem = { ...data, id, name, file, previewUrl: '' };
-      if (item.status === 'queued' || item.status === 'recognizing') item.status = 'interrupted';
-      if (item.status === 'saving' || saving.includes(id)) item.status = 'unknown';
-      if (pooled.includes(id)) item.pooled = true;
-      items.push(item);
-      this.written.set(id, item);
+      try {
+        const { name, type, version, ...data } = JSON.parse(new TextDecoder().decode(await decrypt(key, detail)));
+        const file = new File([await decrypt(key, image)], name, { type });
+        const item: PoolPhotoItem = { ...data, id, name, file, previewUrl: '' };
+        // Never combine newer submission flags with an older encrypted question or target.
+        const legacyWrite = !versions && (saving.includes(id) || pooled.includes(id) || item.pooled);
+        if (legacyWrite || version !== versions?.[id] || (versions && !version)) {
+          item.status = 'stale';
+          item.pooled = false;
+          item.poolResult = undefined;
+        } else {
+          if (item.status === 'queued' || item.status === 'recognizing') item.status = 'interrupted';
+          if (item.status === 'saving') item.status = 'unknown';
+          if (version) {
+            this.versions.set(item, version);
+            this.written.set(id, item);
+          }
+        }
+        items.push(item);
+      } catch {
+        // A damaged image or detail belongs to this item only.
+      }
     }
-    return { items, active, expires, incomplete: items.length !== ids.length };
+    return { items, active, expires, missing: ids.length - items.length };
   }
 
   // Change the recovery list synchronously, before submitting a write or discarding a draft.
@@ -142,8 +179,14 @@ export class PhotoDraftStorage {
     const drafts = items.filter((item) => item.status !== 'saved');
     const ids = drafts.map((item) => item.id);
     const removed = this.manifest.ids.filter((id) => !ids.includes(id));
+    const versions: Record<string, string> = {};
+    for (const item of drafts) {
+      const version = this.versions.get(item) ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+      this.versions.set(item, version);
+      versions[item.id] = version;
+    }
     this.manifest = {
-      ...this.manifest, ids, active, expires,
+      ...this.manifest, ids, active, expires, versions,
       saving: drafts.filter((item) => item.status === 'saving' || item.status === 'unknown').map((item) => item.id),
       pooled: drafts.filter((item) => item.pooled).map((item) => item.id),
     };
@@ -161,7 +204,7 @@ export class PhotoDraftStorage {
         if (last === item) continue;
         const { file, previewUrl, ...fields } = item;
         if (!file) throw new Error('缺少拍照原图');
-        const payload = JSON.stringify({ ...fields, type: file.type });
+        const payload = JSON.stringify({ ...fields, type: file.type, version: versions[item.id] });
         const detail = await encrypt(key, new TextEncoder().encode(payload).buffer);
         const image = last ? null : await encrypt(key, await file.arrayBuffer());
         await transact((store) => {

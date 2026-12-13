@@ -69,13 +69,14 @@ function isRejected(error: unknown) {
 }
 
 function ResumePhotos({ onClick }: { onClick: () => void }) {
-  const { items, storage } = usePoolPhotos();
+  const { items, storage, missing } = usePoolPhotos();
   const remaining = items.filter((item) => item.status !== 'saved').length;
-  if (!remaining) return null;
+  if (!remaining && !missing) return null;
   return (
     <Button type="button" size="sm" variant="secondary" onClick={onClick} className="max-sm:min-h-10">
       <Camera className="h-3.5 w-3.5" />
-      继续处理 {remaining} 道拍照题{storage === 'memory' && '（暂存失败）'}
+      {remaining ? `继续处理 ${remaining} 道拍照题` : '查看拍照草稿'}{storage === 'memory' && '（暂存失败）'}
+      {Boolean(missing) && `（${missing} 道未恢复）`}
     </Button>
   );
 }
@@ -128,6 +129,7 @@ function PoolPhotoQueue({
                 {item.status === 'ready' && (item.pooled ? '已入库，待加卷' : '待核对')}
                 {item.status === 'saving' && '保存中'}
                 {item.status === 'unknown' && (item.pooled ? '加卷待查' : '入库待查')}
+                {item.status === 'stale' && '旧稿只读'}
                 {item.status === 'interrupted' && '识别中断'}
                 {item.status === 'saved' && '已保存'}
                 {item.status === 'failed' && '识别失败'}
@@ -207,6 +209,7 @@ export function PoolPhotoCaptureDialog({
   const poolResult = activePhoto ? activePhoto.poolResult : manualResult;
   const pooled = activePhoto ? activePhoto.pooled : Boolean(manualResult);
   const unknown = activePhoto ? activePhoto.status === 'unknown' : manualUnknown;
+  const stale = activePhoto?.status === 'stale';
   const choosing = !activePhoto && photoItems.some((item) => item.status !== 'saved');
   const draft = activePhoto ? activePhoto.draft ?? initialDraft() : manual;
   const {
@@ -237,7 +240,7 @@ export function PoolPhotoCaptureDialog({
   const targetPaperQuery = useQuery({
     queryKey: ['paper', targetPaperId],
     queryFn: () => api.getPaper(targetPaperId),
-    enabled: open && !choosing && Boolean(target),
+    enabled: open && !choosing && !stale && Boolean(target),
   });
 
   const paperQuestionNo = draft.paperQuestionNo ??
@@ -459,6 +462,11 @@ export function PoolPhotoCaptureDialog({
         <div className="grid w-full min-w-0 gap-2 [overflow-wrap:anywhere]">
           {receipt && <p role="status" className="text-sm text-[var(--brand-ink)]">{receipt}</p>}
           {choosing && <p className="text-xs text-[var(--ink-secondary)]">请在队列中选择下一题核对。</p>}
+          {stale && (
+            <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
+              仅恢复旧稿，最新内容和保存结果无法确认。请先核对题库、目标试卷和题号，复制所需内容后移除旧稿。
+            </p>
+          )}
           {!choosing && pooled && !busy && (
             <p className="text-xs text-[var(--ink-secondary)]">
               {poolResult === 'reused' ? '已复用题库已有题目' : '题目已入库'}，内容只读。
@@ -548,8 +556,13 @@ export function PoolPhotoCaptureDialog({
             {storage === 'loading' && '正在读取本机拍照草稿…'}
             {storage === 'writing' && '正在加密暂存拍照草稿，请稍后再刷新。'}
             {storage === 'memory' && `本机暂存不可用或不完整。当前输入仅在内存中保留${expiry ? `至 ${expiry}` : ''}，刷新或关闭标签页可能丢失。`}
-            {storage === 'local' && `拍照草稿仅限此账号在本标签页刷新恢复，${expiry ? `${expiry} 到期` : '最多保留 2 小时'}，退出登录即清除。`}
+            {storage === 'local' && `拍照草稿仅限此账号在本标签页刷新恢复，${expiry ? `${expiry} 到期` : '最多保留 2 小时'}，退出登录即移除恢复密钥。`}
           </p>
+          {Boolean(photos.missing) && (
+            <p role="alert" className="mt-2 text-xs text-[var(--verdict-wrong)]">
+              本次有 {photos.missing} 道拍照题未能恢复，请先核对题库和目标试卷。
+            </p>
+          )}
           {photoItems.length > 0 && (
             <PoolPhotoQueue
               items={photoItems}
@@ -584,10 +597,19 @@ export function PoolPhotoCaptureDialog({
             </button>
           </p>
         )}
-        {activePhoto && pooled && !poolResult && (
+        {stale && activePhoto.draft && (
           <details className="text-xs text-[var(--ink-secondary)]">
             <summary>旧草稿可能有未入库的修改，展开复制内容</summary>
-            <Textarea readOnly rows={6} aria-label="旧草稿内容" value={JSON.stringify(draft, null, 2)} />
+            <Textarea
+              readOnly
+              rows={8}
+              aria-label="旧草稿内容"
+              value={[
+                `${subject} ${QUESTION_KIND_LABEL[kind]} ${maxScoreText} 分`,
+                stemLatex, optionsText, figureCaption,
+                `参考答案：${answerLatex}`, `解析：${analysisLatex}`, `知识点：${kpText}`,
+              ].filter(Boolean).join('\n')}
+            />
           </details>
         )}
         <fieldset className="min-w-0 space-y-4" disabled={locked || pooled} hidden={choosing}>
