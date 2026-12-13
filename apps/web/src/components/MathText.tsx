@@ -965,6 +965,44 @@ function parseBareLatexChunk(
   return { segments: out, usedFormulas };
 }
 
+// 旧题把换行保存成了字面量 \n。仅处理定界公式以外的正文，跳过裸公式环境、
+// 命令参数和成对反斜杠；紧跟英文字母时只认明确的选项前缀，避免拆开 \neq 等命令。
+function restoreProseLineBreaks(text: string): string {
+  if (!text.includes('\\n')) return text;
+  const lineBreak = /(?:\\r)?\\n(?=[^a-zA-Z]|[A-H](?:[.．、:：)）]|\s)|$)/y;
+  let result = '';
+  let cursor = 0;
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '\\') {
+      i++;
+      continue;
+    }
+    const environment = scanMathEnvironment(text, i);
+    if (environment) {
+      i = environment.end;
+      continue;
+    }
+    lineBreak.lastIndex = i;
+    if (lineBreak.test(text)) {
+      result += text.slice(cursor, i) + '\n';
+      cursor = i = lineBreak.lastIndex;
+      continue;
+    }
+    if (!isAsciiLetter(text.charCodeAt(i + 1))) {
+      i += 2;
+      continue;
+    }
+    i++;
+    while (isAsciiLetter(text.charCodeAt(i))) i++;
+    while (text[i] === '{') {
+      const end = scanBalancedBraces(text, i);
+      if (end === -1) break;
+      i = end;
+    }
+  }
+  return result + text.slice(cursor);
+}
+
 /** 将含 $$...$$、$...$、\[...\]、\(...\) 以及（默认开启的）明确白名单裸 LaTeX 文本安全切分为纯文本与公式片段 */
 export function parseMathSegments(
   input: string,
@@ -982,6 +1020,7 @@ export function parseMathSegments(
 
   const appendPlainChunk = (plain: string) => {
     if (!plain) return;
+    plain = restoreProseLineBreaks(plain);
     if (!allowBareLatex || formulaCount >= MAX_FORMULAS_PER_BLOCK) {
       pushMergedText(out, plain);
       return;
@@ -1522,7 +1561,7 @@ export function formatMathSummaryText(raw: string | null | undefined): string {
   for (const match of source.matchAll(pattern)) {
     const idx = match.index ?? 0;
     if (idx > cursor) {
-      result += formatSummaryFragment(source.slice(cursor, idx), false, 0);
+      result += formatSummaryFragment(restoreProseLineBreaks(source.slice(cursor, idx)), false, 0);
     }
     const token = match[0];
     const inner =
@@ -1536,7 +1575,7 @@ export function formatMathSummaryText(raw: string | null | undefined): string {
   }
 
   if (cursor < source.length) {
-    result += formatSummaryFragment(source.slice(cursor), false, 0);
+    result += formatSummaryFragment(restoreProseLineBreaks(source.slice(cursor)), false, 0);
   }
 
   return result.replace(/\s+/g, ' ').trim();

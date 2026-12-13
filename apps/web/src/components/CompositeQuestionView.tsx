@@ -32,7 +32,8 @@ function normalizeOptionHalfWidth(input: string): string {
 }
 
 function matchLeadingOptionPrefix(raw: string): [string, string] | null {
-  const normalized = normalizeOptionHalfWidth(raw);
+  // 旧数组元素可能从字面量换行开始，先让前缀匹配器看到选项编号。
+  const normalized = normalizeOptionHalfWidth(raw).replace(/^(?:(?:\\r)?\\n\s*)+/, '');
   const punctMatch = normalized.match(OPTION_PREFIX_PUNCT_RE);
   if (punctMatch) {
     return [punctMatch[1].toUpperCase(), punctMatch[2].trim()];
@@ -528,12 +529,14 @@ export function AnswerSlicePreview({
         >
           {silentOnError ? (
             <img
+              key={src}
               src={src}
               alt={label}
               loading="lazy"
+              onLoad={(event) => event.currentTarget.setAttribute('data-loaded', 'true')}
               onError={() => setFailed(true)}
               className={cn(
-                'mx-auto w-auto max-w-full rounded-[3px] object-contain',
+                'mx-auto w-auto max-w-full rounded-[3px] object-contain motion-safe:data-[loaded=true]:animate-[hb-fade-in_var(--duration-fast)_var(--ease-editorial)]',
                 compact ? 'max-h-36' : 'max-h-52',
               )}
             />
