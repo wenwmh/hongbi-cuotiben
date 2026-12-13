@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
@@ -9,6 +10,7 @@ import { SubmissionGradePage } from './SubmissionGradePage';
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), patchResult: vi.fn(),
+  getLastUndoToken: vi.fn(), undoResult: vi.fn(),
   listPromptTemplates: vi.fn(), getBatchStats: vi.fn(), listPapers: vi.fn(),
 }));
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -48,6 +50,7 @@ function open(subs: Detail[], search = '?filter=review') {
       </AppProviders>
     </MemoryRouter>,
   );
+  return client;
 }
 
 function deferred<T>() {
@@ -69,6 +72,8 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     api.listPromptTemplates.mockResolvedValue([]);
     api.getBatchStats.mockResolvedValue([]);
     api.listPapers.mockResolvedValue([]);
+    api.getLastUndoToken.mockImplementation((id: string) => 'undo-' + id);
+    api.undoResult.mockImplementation(async (id: string) => makeSubmission('a', 2).results[Number(id.slice(1))]);
   });
 
   it('首个挂载的 img 直达深链，图未加载也能连切十题；旧卷迟到不串题、不卸载外壳', async () => {
@@ -121,6 +126,93 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     }
   });
 
+  it('从输入框切到正在保存的题，Enter 不得改写原输入框所在题', async () => {
+    const user = userEvent.setup();
+    const a = makeSubmission('a', 2);
+    const pending = deferred<Detail['results'][number]>();
+    api.patchResult.mockReturnValueOnce(pending.promise);
+    open([a], '');
+    const input = await screen.findByLabelText('第 1 题得分');
+    await user.keyboard('c');
+    await waitFor(() => expect(input).toBeDisabled());
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+    const second = screen.getByLabelText('第 2 题得分');
+    second.focus();
+    fireEvent.keyDown(second, { key: 'ArrowUp', altKey: true });
+    expectTarget('a0', 2);
+    await user.keyboard('{Control>}a{/Control}3{Enter}');
+    expect(api.patchResult.mock.calls).toEqual([['a0', { verdict: 'correct', score: 5 }]]);
+    expect(document.querySelector('article[aria-current=true]')).toHaveFocus();
+    await act(async () => pending.resolve({ ...a.results[0], score: 5, status: 'ok' }));
+  });
+
+  it.each(['0分', '下一份答卷'])('500 后点击%s：真实鼠标失焦不重发旧 4 分', async (action) => {
+    const user = userEvent.setup();
+    const a = makeSubmission('a', 2);
+    api.patchResult.mockRejectedValueOnce(new ApiError(500, '失败'))
+      .mockResolvedValue({ ...a.results[0], score: 0, status: 'ok' });
+    open([a, makeSubmission('b', 3)], '');
+    const input = await screen.findByLabelText('第 1 题得分');
+    input.focus();
+    fireEvent.change(input, { target: { value: '4' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByText('重试保存');
+    expect(input).toHaveFocus();
+    const wrong = action === '0分';
+    const button = wrong ? screen.getAllByText('0分')[0] : screen.getByLabelText(action);
+    await user.pointer({ target: button, keys: '[MouseLeft>]' });
+    expect(input).not.toHaveFocus();
+    await user.pointer('[/MouseLeft]');
+    expect(api.patchResult.mock.calls).toEqual(wrong
+      ? [['a0', { score: 4 }], ['a0', { score: 0, verdict: 'wrong' }]]
+      : [['a0', { score: 4 }]]);
+  });
+
+  it('SSE 详情先移除存疑题，后到的 PATCH 仍登记本题撤销，不能撤销前一题', async () => {
+    const a = makeSubmission('a', 2);
+    const client = open([a]);
+    for (const [i, score] of [4, 3].entries()) {
+      const input = await screen.findByLabelText(`第 ${i + 1} 题得分`);
+      const pending = deferred<Detail['results'][number]>();
+      api.patchResult.mockReturnValueOnce(pending.promise);
+      fireEvent.change(input, { target: { value: String(score) } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(api.patchResult).toHaveBeenCalledTimes(i + 1));
+      Object.assign(a.results[i], { score, status: 'ok' });
+      if (i === 1) {
+        await act(async () => { await client.invalidateQueries({ queryKey: ['submission', 'a'] }); });
+        await waitFor(() => expect(input).not.toBeInTheDocument());
+      }
+      await act(async () => pending.resolve(a.results[i]));
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    }
+    expect(api.patchResult.mock.calls).toEqual([['a0', { score: 4 }], ['a1', { score: 3 }]]);
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(api.undoResult.mock.calls).toEqual([['a1', 'undo-a1']]));
+  });
+
+  it.each([true, false])('并发改分按操作顺序撤销；后一次成功=%s', async (success) => {
+    const a = makeSubmission('a', 2);
+    const client = open([a], '');
+    const pending = deferred<Detail['results'][number]>();
+    api.patchResult.mockReturnValueOnce(pending.promise);
+    if (success) api.patchResult.mockResolvedValueOnce({ ...a.results[1], status: 'ok', score: 0 });
+    else api.patchResult.mockRejectedValueOnce(new ApiError(500, '失败'));
+    await screen.findByLabelText('第 1 题得分');
+    fireEvent.keyDown(window, { key: 'c' });
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+    fireEvent.keyDown(window, { key: 'w' });
+    await waitFor(() => expect(api.patchResult.mock.calls).toEqual([
+      ['a0', { verdict: 'correct', score: 5 }], ['a1', { verdict: 'wrong', score: 0 }],
+    ]));
+    await waitFor(() => expect(client.isMutating()).toBe(1));
+    await act(async () => pending.resolve({ ...a.results[0], status: 'ok', score: 5 }));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    const id = success ? 'a1' : 'a0';
+    await waitFor(() => expect(api.undoResult.mock.calls).toEqual([[id, 'undo-' + id]]));
+  });
+
   it('旧题保存成功仍更新该题，但不得拉回已手动切走的选中项、页或焦点', async () => {
     const a = makeSubmission('a', 3);
     const patch = deferred<Detail['results'][number]>();
@@ -150,13 +242,15 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     });
     open([a]);
     const input = await screen.findByLabelText('第 1 题得分');
+    const previousSuccesses = screen.queryAllByText(/已保存|得分已改为 4 分/).length;
     input.focus();
     fireEvent.change(input, { target: { value: '4' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     const retry = await screen.findByText('重试保存');
     expect(input).toHaveValue('4');
     expect(input).toHaveFocus();
-    expect(screen.queryByText(/已保存|得分已改为 4 分/)).toBeNull();
+    const successes = screen.queryAllByText(/已保存|得分已改为 4 分/);
+    expect(successes).toHaveLength(previousSuccesses);
     expect(screen.getByText('3 题待裁')).toBeInTheDocument();
     expect(screen.getByText('3 / 15 分')).toBeInTheDocument();
     fireEvent.click(retry);

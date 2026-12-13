@@ -169,6 +169,22 @@ interface PendingUndoAction {
   createdAt: number;
 }
 
+interface GradeWrite {
+  targetSubmissionId: string;
+  targetResultId: string;
+  questionNo: string;
+}
+
+type GradeSaved = (write: GradeWrite, order: number, label: string, token: string | null, undoLabel: string) => void;
+
+// React 重绘前也要拦截同一题的重复保存（如失焦后立即点击判分或按快捷键）。
+function isResultSaving(client: ReturnType<typeof useQueryClient>, submissionId: string, resultId: string) {
+  return client.isMutating({
+    mutationKey: ['grade-result', submissionId],
+    predicate: (mutation) => (mutation.state.variables as GradeWrite).targetResultId === resultId,
+  }) > 0;
+}
+
 interface SplitPartDraft {
   questionNo: string;
   maxScore: string;
@@ -370,9 +386,8 @@ function QuestionResultCard({
   onJumpPage,
   onAfterReview,
   onRegisterRestorer,
-  onRegisterUndo,
-  onTriggerUndo,
-  onInvalidateUndo,
+  onBeginSave,
+  onGradeSaved,
   onQuickRegrade,
   onOpenCustomRegrade,
   onOpenCalibrate,
@@ -398,9 +413,8 @@ function QuestionResultCard({
   onJumpPage: (page: number) => void;
   onAfterReview: (itemId: string, targetSubmissionId?: string) => void;
   onRegisterRestorer: (resultId: string, fn: ((restored: QuestionResult) => void) | null) => void;
-  onRegisterUndo: (entry: Omit<PendingUndoAction, 'id' | 'createdAt'>) => PendingUndoAction;
-  onTriggerUndo: (entry: PendingUndoAction) => void;
-  onInvalidateUndo: (resultId?: string) => void;
+  onBeginSave: (write: GradeWrite) => Promise<number>;
+  onGradeSaved: GradeSaved;
   onQuickRegrade: (item: ResultItem) => void;
   onOpenCustomRegrade: (item: ResultItem) => void;
   onOpenCalibrate?: (item: ResultItem) => void;
@@ -434,13 +448,9 @@ function QuestionResultCard({
 
   const [scoreInput, setScoreInput] = useState(item.score !== null ? String(item.score) : '');
   const [scoreDirty, setScoreDirty] = useState(false);
-  const scoreSubmitting = useRef(false);
+  // 每次编辑只允许一次自动提交。失败后仅显式重试、Enter 或再次编辑才能发起保存。
+  const saveOnBlur = useRef(false);
   const scoreRef = useRef<HTMLInputElement>(null);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
   const returnFocus = useRef(false);
   const [commentInput, setCommentInput] = useState(() =>
     item.teacherOverridden ? item.comment : sanitizeGradingDisplayText(item.comment),
@@ -593,19 +603,7 @@ function QuestionResultCard({
 
   const patchMutation = useMutation({
     mutationKey: ['grade-result', item.submissionId],
-    onSettled: () => { scoreSubmitting.current = false; },
-    onMutate: async (vars: {
-      targetSubmissionId: string;
-      targetResultId: string;
-      questionNo: string;
-      body: Parameters<typeof api.patchResult>[1];
-      allowUndo?: boolean;
-      wasNeedsReview?: boolean;
-      label?: string | ((updated: QuestionResult) => string);
-    }) => {
-      // 取消早于本次提交的在途详情 GET，防止迟到的旧快照回滚最新改动
-      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
-    },
+    onMutate: onBeginSave,
     mutationFn: async (vars: {
       targetSubmissionId: string;
       targetResultId: string;
@@ -619,7 +617,7 @@ function QuestionResultCard({
       const undoToken = api.getLastUndoToken(vars.targetResultId);
       return { updated, undoToken };
     },
-    onSuccess: ({ updated, undoToken }, vars) => {
+    onSuccess: ({ updated, undoToken }, vars, order) => {
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
       latestUpdatedAtRef.current = updated.updatedAt;
@@ -651,31 +649,10 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      if (!mounted.current) return;
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const resolvedLabel = typeof vars.label === 'function' ? vars.label(updated) : vars.label;
-      if (vars.allowUndo && undoToken) {
-        const undoEntry = onRegisterUndo({
-          submissionId: vars.targetSubmissionId,
-          resultId: vars.targetResultId,
-          questionNo: vars.questionNo,
-          token: undoToken,
-          successMessage: `已撤销${resolvedHeading}改判并恢复原状态`,
-        });
-        push(resolvedLabel || `${resolvedHeading}已保存`, 'success', {
-          action: {
-            label: '撤销',
-            onClick: () => onTriggerUndo(undoEntry),
-          },
-        });
-      } else {
-        if (!vars.allowUndo) {
-          onInvalidateUndo(vars.targetResultId);
-        }
-        if (resolvedLabel) {
-          push(resolvedLabel, 'success');
-        }
-      }
+      onGradeSaved(vars, order, resolvedLabel || '', vars.allowUndo ? undoToken : null,
+        `已撤销${resolvedHeading}改判并恢复原状态`);
       if (vars.wasNeedsReview && updated.status === 'ok') {
         onAfterReview(vars.targetResultId, vars.targetSubmissionId);
       }
@@ -706,10 +683,8 @@ function QuestionResultCard({
       const undoToken = api.getLastUndoToken(vars.targetResultId);
       return { updated, undoToken };
     },
-    onMutate: async (vars) => {
-      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
-    },
-    onSuccess: ({ updated, undoToken }, vars) => {
+    onMutate: onBeginSave,
+    onSuccess: ({ updated, undoToken }, vars, order) => {
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
       latestUpdatedAtRef.current = updated.updatedAt;
@@ -736,7 +711,6 @@ function QuestionResultCard({
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      if (!mounted.current) return;
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const toastLabel =
         vars.choice === 'recheck'
@@ -744,23 +718,7 @@ function QuestionResultCard({
             ? `${resolvedHeading}已采纳自动复核建议（${formatScore(updated.score)} 分）`
             : `${resolvedHeading}已采纳自动复核建议（转人工判分）`
           : `${resolvedHeading}已采纳主审原判`;
-      if (undoToken) {
-        const undoEntry = onRegisterUndo({
-          submissionId: vars.targetSubmissionId,
-          resultId: vars.targetResultId,
-          questionNo: vars.questionNo,
-          token: undoToken,
-          successMessage: `已撤销${resolvedHeading}复核裁定并恢复分歧状态`,
-        });
-        push(toastLabel, 'success', {
-          action: {
-            label: '撤销',
-            onClick: () => onTriggerUndo(undoEntry),
-          },
-        });
-      } else {
-        push(toastLabel, 'success');
-      }
+      onGradeSaved(vars, order, toastLabel, undoToken, `已撤销${resolvedHeading}复核裁定并恢复分歧状态`);
       if (vars.wasNeedsReview && updated.status === 'ok') {
         onAfterReview(vars.targetResultId, vars.targetSubmissionId);
       }
@@ -806,7 +764,9 @@ function QuestionResultCard({
     item.maxScore === 0 && (item.score === null || item.status === 'needs_review');
 
   const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
+    if (busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
     if (verdict === 'correct' && item.maxScore <= 0) return;
+    saveOnBlur.current = false;
     if (!selected) onSelect();
     patchMutation.mutate({
       targetSubmissionId: item.submissionId,
@@ -820,7 +780,7 @@ function QuestionResultCard({
   };
 
   const commitScore = () => {
-    if (!scoreDirty || busy || scoreSubmitting.current) return;
+    if (!scoreDirty || busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
     const raw = scoreInput.trim();
     if (!raw) {
       setScoreDirty(false);
@@ -836,8 +796,7 @@ function QuestionResultCard({
       setScoreDirty(false);
       return;
     }
-    // Enter 和失焦可在同一帧到达；失败保留输入，不重复提交。
-    scoreSubmitting.current = true;
+    saveOnBlur.current = false;
     returnFocus.current = document.activeElement === scoreRef.current;
     patchMutation.mutate({
       targetSubmissionId: item.submissionId,
@@ -1165,6 +1124,7 @@ function QuestionResultCard({
     <article
       onClick={onSelect}
       data-result-card="expanded"
+      tabIndex={-1}
       aria-current={selected || undefined}
       data-result-id={item.id}
       className={cn(
@@ -1386,10 +1346,11 @@ function QuestionResultCard({
               disabled={busy}
               aria-busy={savePending}
               onChange={(e) => {
+                saveOnBlur.current = true;
                 setScoreInput(e.target.value);
                 setScoreDirty(true);
               }}
-              onBlur={commitScore}
+              onBlur={() => { if (saveOnBlur.current) commitScore(); }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -2401,6 +2362,7 @@ export function SubmissionGradePage() {
   const [compactConfirmed, setCompactConfirmed] = useState(false);
   const [undoPendingResultId, setUndoPendingResultId] = useState<string | null>(null);
   const undoSeqRef = useRef(0);
+  const lastSavedOrderRef = useRef(0);
   const latestUndoRef = useRef<PendingUndoAction | null>(null);
   const consumedUndoIdsRef = useRef<Set<number>>(new Set());
   const undoInFlightRef = useRef(false);
@@ -2494,6 +2456,7 @@ export function SubmissionGradePage() {
     setCalibrateIncludeOverridden(false);
     setCalibrateFormError(undefined);
     latestUndoRef.current = null;
+    lastSavedOrderRef.current = undoSeqRef.current;
     consumedUndoIdsRef.current.clear();
   }, [submissionId]);
 
@@ -2505,18 +2468,12 @@ export function SubmissionGradePage() {
     [],
   );
 
-  const registerUndoAction = useCallback(
-    (input: Omit<PendingUndoAction, 'id' | 'createdAt'>): PendingUndoAction => {
-      const entry: PendingUndoAction = {
-        ...input,
-        id: ++undoSeqRef.current,
-        createdAt: Date.now(),
-      };
-      latestUndoRef.current = entry;
-      return entry;
-    },
-    [],
-  );
+  // 顺序在发起时分配，而不是按响应先后；卡片被 SSE 筛掉也不影响本卷登记撤销。
+  const beginSave = useCallback(async ({ targetSubmissionId }: GradeWrite) => {
+    const order = ++undoSeqRef.current;
+    await queryClient.cancelQueries({ queryKey: ['submission', targetSubmissionId] });
+    return order;
+  }, [queryClient]);
 
   const clearUndoIfMatches = useCallback((resultId?: string) => {
     if (!latestUndoRef.current) return;
@@ -2529,10 +2486,7 @@ export function SubmissionGradePage() {
     async (entry: PendingUndoAction) => {
       if (undoInFlightRef.current) return;
       if (consumedUndoIdsRef.current.has(entry.id)) return;
-      if (activeSubmissionIdRef.current !== entry.submissionId) {
-        latestUndoRef.current = null;
-        return;
-      }
+      if (activeSubmissionIdRef.current !== entry.submissionId) return;
       undoInFlightRef.current = true;
       consumedUndoIdsRef.current.add(entry.id);
       if (latestUndoRef.current?.id === entry.id) {
@@ -2542,12 +2496,12 @@ export function SubmissionGradePage() {
       try {
         await queryClient.cancelQueries({ queryKey: ['submission', entry.submissionId] });
         const restored = await api.undoResult(entry.resultId, entry.token);
-        if (activeSubmissionIdRef.current !== entry.submissionId) return;
         mergeResultIntoSubmissionCache(queryClient, entry.submissionId, restored, batchId);
-        cardRestorersRef.current.get(entry.resultId)?.(restored);
         void queryClient.invalidateQueries({ queryKey: ['submission', entry.submissionId] });
         invalidateBatchAndAssignmentCaches(queryClient, batchId);
         void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+        if (activeSubmissionIdRef.current !== entry.submissionId) return;
+        cardRestorersRef.current.get(entry.resultId)?.(restored);
         push(entry.successMessage, 'info');
       } catch (err) {
         if (activeSubmissionIdRef.current === entry.submissionId) {
@@ -2564,12 +2518,23 @@ export function SubmissionGradePage() {
     [queryClient, push, batchId],
   );
 
-  const triggerUndoEntry = useCallback(
-    (entry: PendingUndoAction) => {
-      void executeUndoEntry(entry);
-    },
-    [executeUndoEntry],
-  );
+  const gradeSaved = useCallback<GradeSaved>((write, order, label, token, successMessage) => {
+    const { targetSubmissionId: submissionId, targetResultId: resultId, questionNo } = write;
+    if (activeSubmissionIdRef.current !== submissionId) return;
+    const entry = token ? { id: order, submissionId, resultId, questionNo, token, successMessage, createdAt: Date.now() } : null;
+    if (order > lastSavedOrderRef.current) {
+      lastSavedOrderRef.current = order;
+      if (entry || label) latestUndoRef.current = entry;
+      else clearUndoIfMatches(resultId);
+    }
+    if (entry) {
+      push(label || `${formatQuestionHeading(questionNo)}已保存`, 'success', {
+        action: { label: '撤销', onClick: () => void executeUndoEntry(entry) },
+      });
+    } else if (label) {
+      push(label, 'success');
+    }
+  }, [clearUndoIfMatches, executeUndoEntry, push]);
 
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -2781,8 +2746,8 @@ export function SubmissionGradePage() {
     scrollTarget();
   }, [selectedResultId, selectionScrollSeq, prefersReducedMotion, selectionKey, narrowPane]);
 
-  // 键盘切题后把焦点同步到新题得分框，避免随后 Enter 仍提交旧题。
-  useEffect(() => {
+  // 目标正在保存时，焦点落到题卡而非留在旧题输入框，后续 Enter 不会误改旧题。
+  useLayoutEffect(() => {
     const targetId = keyboardFocusResultRef.current;
     if (!targetId) return;
     if (!selectedResultId || targetId !== selectedResultId) {
@@ -2791,7 +2756,11 @@ export function SubmissionGradePage() {
     }
     keyboardFocusResultRef.current = null;
     const card = cardRefs.current.get(targetId);
-    card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus({ preventScroll: true });
+    const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
+    if (input && !input.disabled) input.focus({ preventScroll: true });
+    if (document.activeElement !== input) {
+      card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+    }
   }, [selectedResultId]);
 
   const closePdfPreview = useCallback(() => {
@@ -2898,16 +2867,7 @@ export function SubmissionGradePage() {
   });
   const quickShortcutPatchMutation = useMutation({
     mutationKey: saveKey,
-    onMutate: async (vars: {
-      targetSubmissionId: string;
-      targetResultId: string;
-      body: Parameters<typeof api.patchResult>[1];
-      questionNo: string;
-      label: string;
-      wasNeedsReview: boolean;
-    }) => {
-      await queryClient.cancelQueries({ queryKey: ['submission', vars.targetSubmissionId] });
-    },
+    onMutate: beginSave,
     mutationFn: async ({
       targetResultId: resultId,
       body,
@@ -2923,30 +2883,13 @@ export function SubmissionGradePage() {
       const undoToken = api.getLastUndoToken(resultId);
       return { updated, undoToken };
     },
-    onSuccess: ({ updated, undoToken }, vars) => {
+    onSuccess: ({ updated, undoToken }, vars, order) => {
       mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, updated, batchId);
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
-      if (activeSubmissionIdRef.current !== vars.targetSubmissionId) return;
-      const undoEntry = undoToken
-          ? registerUndoAction({
-              submissionId: vars.targetSubmissionId,
-              resultId: vars.targetResultId,
-              questionNo: vars.questionNo,
-              token: undoToken,
-              successMessage: `已撤销${resolvedHeading}改判`,
-            })
-          : null;
-      push(`${resolvedHeading}已标为${vars.label}`, 'success', {
-        action: undoEntry
-          ? {
-              label: '撤销',
-              onClick: () => triggerUndoEntry(undoEntry),
-            }
-          : undefined,
-      });
+      gradeSaved(vars, order, `${resolvedHeading}已标为${vars.label}`, undoToken, `已撤销${resolvedHeading}改判`);
       if (vars.wasNeedsReview && updated.status === 'ok') {
         advanceToNextReview(vars.targetResultId, vars.targetSubmissionId);
       }
@@ -2987,9 +2930,14 @@ export function SubmissionGradePage() {
         ) {
           return;
         }
+        // 新改判仍在请求中时，不能用上一次的令牌替代；失败后仍可撤销最近一次成功操作。
         const entry = latestUndoRef.current;
         if (
           !entry ||
+          queryClient.isMutating({
+            mutationKey: ['grade-result', submission.id],
+            predicate: ({ state }) => typeof state.context !== 'number' || state.context > entry.id,
+          }) ||
           undoInFlightRef.current ||
           consumedUndoIdsRef.current.has(entry.id) ||
           entry.submissionId !== submission.id ||
@@ -3051,10 +2999,7 @@ export function SubmissionGradePage() {
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
       if (lower === 'c' || lower === 'w') {
-        if (queryClient.isMutating({
-          mutationKey: ['grade-result', submissionId],
-          predicate: (mutation) => (mutation.state.variables as { targetResultId: string }).targetResultId === selected.id,
-        })) return;
+        if (isResultSaving(queryClient, submission.id, selected.id)) return;
         e.preventDefault();
         if (lower === 'c' && selected.maxScore <= 0) {
           const card = cardRefs.current.get(selected.id);
@@ -4088,9 +4033,8 @@ export function SubmissionGradePage() {
                       }}
                       onAfterReview={advanceToNextReview}
                       onRegisterRestorer={registerCardRestorer}
-                      onRegisterUndo={registerUndoAction}
-                      onTriggerUndo={triggerUndoEntry}
-                      onInvalidateUndo={clearUndoIfMatches}
+                      onBeginSave={beginSave}
+                      onGradeSaved={gradeSaved}
                       onQuickRegrade={(target) => {
                         if (!isCurrentSubmission) return;
                         regradeMutation.mutate({
