@@ -2413,7 +2413,12 @@ export function SubmissionGradePage() {
   const [deleteError, setDeleteError] = useState<string>();
   const deleteLock = useSubmitLock();
 
-  const [recropSliceTarget, setRecropSliceTarget] = useState<{ item: ResultItem; regionIndex: number } | null>(null);
+  const [recropSliceTarget, setRecropSliceTarget] = useState<{
+    item: ResultItem;
+    regionIndex: number;
+    page: number;
+    bbox: PageAnswerRegionItem['bbox'] | null;
+  } | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
@@ -3432,7 +3437,20 @@ export function SubmissionGradePage() {
   const imageUrl =
     isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
-  const recropRegion = recropSliceTarget?.item.answerRegions?.[recropSliceTarget.regionIndex];
+  function openRecropSlice(item: ResultItem) {
+    const location = positions.get(item.id);
+    const page = item.id === selectedResultId || location?.pages.includes(safePage)
+      ? safePage
+      : location?.defaultPage ?? 1;
+    const region = item.id === selectedResultId ? activeRegion : location?.regions.find((r) => r.page === page);
+    // 本页没有框时追加新区域，不能把别页的第一个框作为本次重框目标。
+    const regionIndex = region?.regionIndex ?? item.answerRegions?.length ?? 0;
+    if (regionIndex >= 20) {
+      push('每题最多保存 20 个作答区，请先选中已有框再重框', 'error');
+      return;
+    }
+    setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null });
+  }
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
@@ -4022,10 +4040,7 @@ export function SubmissionGradePage() {
                       savePending={savingIds.includes(item.id)}
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
                       submissionPageCount={submission.pageCount}
-                      onRequestRecropSlice={(target) => setRecropSliceTarget({
-                        item: target,
-                        regionIndex: target.id === selectedResultId ? activeRegion?.regionIndex ?? 0 : 0,
-                      })}
+                      onRequestRecropSlice={openRecropSlice}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
                         selectResult(item.id);
@@ -4922,8 +4937,8 @@ export function SubmissionGradePage() {
           }}
           questionNo={recropSliceTarget.item.questionNo}
           pageCount={submission.pageCount}
-          initialPage={recropRegion?.page ?? recropSliceTarget.item.page}
-          initialBbox={recropRegion?.bbox ?? null}
+          initialPage={recropSliceTarget.page}
+          initialBbox={recropSliceTarget.bbox}
           title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.item.questionNo)}`}
           description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新教师错题池与学生个人错题本。"
           saveLabel="保存作答切片"

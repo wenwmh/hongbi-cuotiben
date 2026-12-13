@@ -28,6 +28,35 @@ it('完全越界或退化框不参与定位，部分越界的框与绘制共用�
   expect(visibleRegionBox([850, 500, 1200, 720])).toEqual([850, 500, 1000, 720]);
 });
 
+it('无框题锚点避开同高的右栏作答框，紧邻其他框时题号让出空间', () => {
+  const onSelectAnchor = vi.fn();
+  const onSelectRegion = vi.fn();
+  render(
+    <TooltipProvider>
+      <PageViewer
+        imageUrl="/synthetic.png" page={1} totalPages={2} onPageChange={vi.fn()}
+        pageAnchors={[{ id: 'a', label: '甲', y: 600 }, { id: 'b', label: '乙', y: 600 }]}
+        answerRegions={[
+          { id: 'a', label: '甲', page: 2, bbox: [800, 550, 950, 650] },
+          { id: 'b', label: '乙', bbox: [800, 550, 950, 650] },
+          { id: 'c', label: '丙', bbox: [800, 450, 950, 550] },
+          { id: 'd', label: '丁', bbox: [800, 650, 950, 750] },
+        ]}
+        onSelectAnchor={onSelectAnchor} onSelectRegion={onSelectRegion}
+      />
+    </TooltipProvider>,
+  );
+  fireEvent.load(screen.getByAltText('原卷第 1 页'));
+  const y = parseFloat(screen.getByTestId('page-anchor-a').style.top);
+  expect(Math.abs(y - 60)).toBeGreaterThan(15);
+  expect(screen.queryByText('乙')).toBeNull();
+  fireEvent.click(screen.getByLabelText('定位到乙作答区'));
+  expect(onSelectRegion).toHaveBeenCalledWith('b', 1);
+  expect(onSelectAnchor).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText('定位到甲'));
+  expect(onSelectAnchor).toHaveBeenCalledWith('a');
+});
+
 it('滚轮缩放后刷新同一框保留手动视口，改选同题同高度的另一框恢复跟焦', () => {
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
   const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);

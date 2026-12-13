@@ -14,11 +14,9 @@ export function resultPosition(result: LocationFields, pageCount: number) {
   const pages = [...new Set([result.page, ...(result.pages ?? []), ...regions.map((region) => region.page)]
     .filter(inRange))].sort((a, b) => a - b);
 
-  // 旧记录可能把异页首框中点写入主页面。没有同页框佐证时忽略这类锚点，保留独立的纵坐标。
-  const first = regions[0];
+  // anchorY 只属于主页面。异页框即使同高也不能证明这个锚点是复制的。
   const y = result.anchorY;
-  const copiedCenter = !primary && first && y === Math.round((first.bbox[1] + first.bbox[3]) * 5) / 10;
-  const anchorY = inRange(result.page) && y != null && y >= 0 && y <= 1000 && !copiedCenter ? y : null;
-  const defaultPage = primary?.page ?? first?.page ?? (inRange(result.page) ? result.page : pages[0]);
+  const anchorY = inRange(result.page) && y != null && Number.isFinite(y) && y >= 0 && y <= 1000 ? y : null;
+  const defaultPage = primary?.page ?? regions[0]?.page ?? (inRange(result.page) ? result.page : pages[0]);
   return { regions, pages, defaultPage, anchorY };
 }

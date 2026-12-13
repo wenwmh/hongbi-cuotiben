@@ -14,6 +14,8 @@ it('主页面只采信同页锚点，缺页作答框不能继承越窗的主页�
       { ...row, question_no: '3', answer_regions: [...row.answer_regions, { bbox }] },
       { ...row, question_no: '4', page: 99, anchor_y: 233, answer_regions: [{ bbox }, ...row.answer_regions] },
       { ...row, question_no: '5', figure_bbox: bbox, figure_page: 99 },
+      { ...row, question_no: '6', anchor_y: 670 },
+      { ...row, question_no: '7', anchor_y: 669 },
     ] }),
   });
   expect(rows[0]).toMatchObject({ page: 6, pages: [6, 7], anchorY: null, answerRegions: [{ page: 7, bbox }] });
@@ -21,6 +23,8 @@ it('主页面只采信同页锚点，缺页作答框不能继承越窗的主页�
   expect(rows[2].anchorY).toBe(670);
   expect(rows[3]).toMatchObject({ anchorY: null, status: 'needs_review', answerRegions: [{ page: 7, bbox }] });
   expect(rows[4].figureBbox).toBeUndefined();
+  expect(rows[5]).toMatchObject({ page: 6, anchorY: 670, answerRegions: [{ page: 7, bbox }] });
+  expect(rows[6]).toMatchObject({ page: 6, anchorY: 669, answerRegions: [{ page: 7, bbox }] });
 });
 
 it('省略主页面时，多页不把无页码框挂到 P1，单页保留合法取图', async () => {

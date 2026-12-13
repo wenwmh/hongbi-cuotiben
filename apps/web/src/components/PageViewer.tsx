@@ -288,15 +288,6 @@ export function PageViewer({
   const [retry, setRetry] = useState({ key: currentPageKey, seq: 0 });
   const retrySeq = retry.key === currentPageKey ? retry.seq : 0;
 
-  const hasMultiAnchors = Boolean(pageAnchors && pageAnchors.length > 0);
-  const laidOutAnchors = useMemo(
-    () => (hasMultiAnchors && pageAnchors ? layoutPageAnchors(pageAnchors) : []),
-    [hasMultiAnchors, pageAnchors],
-  );
-  const selectedPageAnchor = useMemo(
-    () => laidOutAnchors.find((a) => a.selected) ?? null,
-    [laidOutAnchors],
-  );
   const visibleAnswerRegions = useMemo(
     () =>
       (answerRegions ?? []).flatMap((r, index) => {
@@ -306,6 +297,21 @@ export function PageViewer({
       }),
     [answerRegions, page],
   );
+  const regionsById = useMemo(() => {
+    const groups = new Map<string, typeof visibleAnswerRegions>();
+    for (const region of visibleAnswerRegions) {
+      const group = groups.get(region.id);
+      if (group) group.push(region);
+      else groups.set(region.id, [region]);
+    }
+    return groups;
+  }, [visibleAnswerRegions]);
+  // 只有本页缺少有效框时才显示题号锚点，避免锚点拦截具体区域的点击。
+  const laidOutAnchors = useMemo(
+    () => layoutPageAnchors((pageAnchors ?? []).filter((item) => !regionsById.has(item.id))),
+    [pageAnchors, regionsById],
+  );
+  const selectedPageAnchor = laidOutAnchors.find((a) => a.selected);
   const selectedRegion = useMemo(
     () => visibleAnswerRegions.find((r) => r.selected) ?? null,
     [visibleAnswerRegions],
@@ -478,6 +484,38 @@ export function PageViewer({
     const neededLocalPx = (overflowRightScreenPx + 12) / scale;
     return round2(clamp(neededLocalPx, 8, Math.max(8, fittedSize.width * 0.42)));
   }, [rotation, fittedSize, stageSize, scale, offset.x]);
+
+  // 标记随纸张一同缩放，按旋转前的纸面尺寸给题号留出空间。
+  const unitsX = 1000 / (paperSize?.width || 1000);
+  const unitsY = 1000 / (paperSize?.height || 1000);
+  const labelHeight = 26 * unitsY;
+  const labelWidth = 100 * unitsX;
+  const anchorLeft = 1000 - labelWidth - anchorRightPx * unitsX;
+  const anchorHalfHeight = rotation % 180 === 0 ? labelHeight / 2 : 50 * unitsY;
+  const anchorObstacles = visibleAnswerRegions.filter(({ bbox }) => bbox[2] >= anchorLeft);
+  const displayAnchors = laidOutAnchors.map((item) => {
+    const isFree = (y: number) => anchorObstacles.every(({ bbox }) =>
+      y <= bbox[1] - anchorHalfHeight || y >= bbox[3] + anchorHalfHeight);
+    if (isFree(item.displayY)) return item;
+    const candidates = anchorObstacles.flatMap(({ bbox }) => [
+      bbox[1] - anchorHalfHeight, bbox[3] + anchorHalfHeight,
+    ]);
+    const nearest = candidates.filter((y) => y >= 0 && y <= 1000)
+      .sort((a, b) => Math.abs(a - item.displayY) - Math.abs(b - item.displayY)).find(isFree);
+    return { ...item, displayY: nearest ?? item.displayY };
+  });
+
+  function regionLabelPosition([left, top, right, bottom]: PageAnswerRegionItem['bbox']) {
+    const x = left > 500 ? right - labelWidth : left;
+    const fits = (y: number) => y >= 0 && y + labelHeight <= 1000 &&
+      visibleAnswerRegions.every(({ bbox }) => bbox[2] <= x || bbox[0] >= x + labelWidth ||
+        bbox[3] <= y || bbox[1] >= y + labelHeight) &&
+      (x + labelWidth < anchorLeft || displayAnchors.every(({ displayY }) =>
+        displayY + anchorHalfHeight <= y || displayY - anchorHalfHeight >= y + labelHeight));
+    if (fits(bottom)) return 'top-full mt-1';
+    if (fits(top - labelHeight)) return 'bottom-full mb-1';
+    return null;
+  }
 
   const resetView = useCallback(() => {
     manualViewRef.current = false;
@@ -807,7 +845,7 @@ export function PageViewer({
               />
             )}
             {imgStatus === 'loaded' && visibleAnswerRegions.length > 0 && (
-              <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-10">
+              <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-30">
                 {visibleAnswerRegions.map((region) => {
                   const [cx1, cy1, cx2, cy2] = region.bbox;
                   const left = Math.min(cx1 / 10, 99);
@@ -816,6 +854,10 @@ export function PageViewer({
                   const height = Math.min(100 - top, Math.max(1, (cy2 - cy1) / 10));
                   const isSelected = Boolean(region.selected);
                   const interactive = Boolean(onSelectRegion || onSelectAnchor);
+                  const group = regionsById.get(region.id)!;
+                  const labelPosition = region === (group.find((item) => item.selected) ?? group[0])
+                    ? regionLabelPosition(region.bbox) : null;
+                  const ordinal = group.length > 1 ? `，本页第 ${group.indexOf(region) + 1} 框` : '';
                   return (
                     <button
                       key={`${region.id}-${region.regionIndex}`}
@@ -823,7 +865,7 @@ export function PageViewer({
                       data-slot="page-answer-region"
                       data-region-id={region.id}
                       data-selected={isSelected ? 'true' : 'false'}
-                      aria-label={`定位到${region.label}作答区`}
+                      aria-label={`定位到${region.label}作答区${ordinal}`}
                       aria-pressed={isSelected}
                       disabled={!interactive}
                       onPointerDown={(e) => e.stopPropagation()}
@@ -850,26 +892,31 @@ export function PageViewer({
                           : 'z-10 border border-dashed border-[var(--brand)]/55 bg-[var(--brand)]/[0.04] hover:border-[var(--brand)] hover:bg-[var(--brand)]/10',
                       )}
                     >
-                      <span
-                        className={cn(
-                          'absolute -top-5 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold shadow-xs',
-                          isSelected
-                            ? 'bg-[var(--brand)] text-white'
-                            : 'border border-[var(--brand-border)] bg-white/90 text-[var(--brand-ink)]',
-                        )}
-                      >
-                        <span>{region.label}</span>
-                        {region.kind === 'annotated_figure' && (
-                          <span className="opacity-80">· 附图</span>
-                        )}
-                      </span>
+                      {labelPosition && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'pointer-events-none absolute inline-flex max-w-[96px] items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold shadow-xs',
+                            left > 50 ? 'right-0' : 'left-0',
+                            labelPosition,
+                            isSelected
+                              ? 'bg-[var(--brand)] text-white'
+                              : 'border border-[var(--brand-border)] bg-white/90 text-[var(--brand-ink)]',
+                          )}
+                        >
+                          <span className="truncate">{region.label}</span>
+                          {region.kind === 'annotated_figure' && (
+                            <span className="opacity-80">· 附图</span>
+                          )}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             )}
-            {imgStatus === 'loaded' && hasMultiAnchors
-              ? laidOutAnchors.map((item) => {
+            {imgStatus === 'loaded' && pageAnchors?.length
+              ? displayAnchors.map((item) => {
                   const isSelected = Boolean(item.selected);
                   const interactive = Boolean(onSelectAnchor);
                   return (
@@ -909,7 +956,7 @@ export function PageViewer({
                               : 'none',
                         }}
                         className={cn(
-                          'flex origin-center items-center gap-1 rounded-[4px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold transition-[background-color,color,border-color,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/50',
+                          'flex max-w-[96px] origin-center items-center gap-1 rounded-[4px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold transition-[background-color,color,border-color,opacity,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]/50',
                           interactive && 'cursor-pointer',
                           isSelected
                             ? cn(
@@ -925,7 +972,7 @@ export function PageViewer({
                             isSelected ? 'bg-white ring-1 ring-white/40' : anchorToneDotClass(item.tone),
                           )}
                         />
-                        <span className="whitespace-nowrap">{item.label}</span>
+                        <span className="truncate">{item.label}</span>
                       </button>
                     </div>
                   );
