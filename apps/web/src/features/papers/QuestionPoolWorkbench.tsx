@@ -193,6 +193,7 @@ export function PoolPhotoCaptureDialog({
   onCreated: (question: PoolQuestionView, reused: boolean) => void;
 }) {
   const { push } = useToast();
+  const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const saveLock = useSubmitLock();
 
@@ -246,7 +247,7 @@ export function PoolPhotoCaptureDialog({
       }
       const previewUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '';
       accepted.push({
-        id: crypto.randomUUID(),
+        id: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-'),
         name: file.name,
         file,
         previewUrl,
@@ -368,7 +369,7 @@ export function PoolPhotoCaptureDialog({
           paperQuestionNo.trim() ||
           computeNextAvailablePaperNo(targetPaperQuery.data?.questions ?? [], recQ?.no);
         try {
-          await api.addPaperQuestion(targetPaperId, {
+          const added = await api.addPaperQuestion(targetPaperId, {
             no: targetNo,
             kind,
             maxScore,
@@ -381,6 +382,10 @@ export function PoolPhotoCaptureDialog({
             knowledgePoints,
             figureImage: inlineFigure,
           });
+          if (!added?.id) throw new Error('未收到加卷确认');
+          if (!photos.isCurrent()) return;
+          void queryClient.invalidateQueries({ queryKey: ['paper', targetPaperId] });
+          void queryClient.invalidateQueries({ queryKey: ['papers'] });
         } catch (addErr) {
           if (!photos.isCurrent()) return;
           const uncertain = !isRejected(addErr);
@@ -391,7 +396,7 @@ export function PoolPhotoCaptureDialog({
           );
         }
       }
-      if (!photos.isCurrent()) return;
+      if (!photos.isCurrent() || (activePhoto && !photos.find(activePhoto.id))) return;
       if (activePhoto) {
         URL.revokeObjectURL?.(activePhoto.previewUrl);
         photos.patch(activePhoto.id, {
