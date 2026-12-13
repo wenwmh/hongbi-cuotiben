@@ -88,14 +88,7 @@ function createSession(owner?: string) {
     const finish = (state: Snapshot['storage']) => {
       if (!stopped && version === revision) store.setState({ storage: state });
     };
-    try {
-      void storage.write(items, active, expires ?? 0).then(() => finish('local'), () => finish('memory'));
-    } catch {
-      // Preserve unrelated recoverable entries if the manifest update exceeds quota.
-      storage.dispose();
-      storage = undefined;
-      finish('memory');
-    }
+    void storage.write(items, active, expires ?? 0).then(() => finish('local'), () => finish('memory'));
   }
 
   function find(id: string) {
@@ -105,6 +98,23 @@ function createSession(owner?: string) {
   function patch(id: string, change: Partial<PoolPhotoItem>) {
     if (stopped || !find(id)) return;
     update(store.getState().items.map((item) => item.id === id ? { ...item, ...change } : item));
+  }
+
+  async function beginSubmission(id: string, change?: Pick<PoolPhotoItem, 'pooled' | 'poolResult'>) {
+    patch(id, { ...change, status: 'saving' });
+    const item = find(id);
+    if (!item) return false;
+    if (!storage) return true;
+    // A blocked database must not leave the whole capture dialog locked forever.
+    let timer: number | undefined;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = window.setTimeout(() => resolve(false), 5000);
+    });
+    const allowed = await Promise.race([storage.canSubmit(item), timeout]).catch(() => false);
+    window.clearTimeout(timer);
+    if (stopped || find(id) !== item) return false;
+    if (!allowed) patch(id, { status: 'stale', pooled: false, poolResult: undefined });
+    return allowed;
   }
 
   async function recognize(item: PoolPhotoItem) {
@@ -166,6 +176,10 @@ function createSession(owner?: string) {
     }
     async function load() {
       if (!owner) return;
+      if (typeof indexedDB === 'undefined') {
+        store.setState({ storage: 'memory' });
+        return;
+      }
       store.setState({ storage: 'loading' });
       try {
         storage = new PhotoDraftStorage(owner);
@@ -180,6 +194,7 @@ function createSession(owner?: string) {
         });
       } catch {
         if (!cancelled) {
+          storage?.dispose();
           storage = undefined;
           store.setState({ storage: 'memory' });
         }
@@ -195,7 +210,7 @@ function createSession(owner?: string) {
     };
   }
 
-  return { store, start, update, find, patch, pump, isCurrent: () => !stopped };
+  return { store, start, update, find, patch, pump, beginSubmission, isCurrent: () => !stopped };
 }
 
 const Context = createContext<ReturnType<typeof createSession> | null>(null);

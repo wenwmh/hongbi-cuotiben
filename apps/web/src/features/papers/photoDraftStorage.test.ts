@@ -21,6 +21,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => localValues.get(key) ?? null,
+    removeItem: (key: string) => localValues.delete(key),
     setItem: (key: string, value: string) => localValues.set(key, value),
   });
   vi.stubGlobal('sessionStorage', {
@@ -37,6 +38,7 @@ beforeEach(() => {
           objectStore: () => ({
             put: (value: { data: ArrayBuffer }, id: string) => records.set(id, value),
             get: (id: string) => request(records.get(id)),
+            delete: (id: string) => records.delete(id),
           }),
         };
         queueMicrotask(() => queueMicrotask(() => tx.oncomplete()));
@@ -80,25 +82,86 @@ it('损坏密文和缺图分别计数，仍保留同批写入中的待查题', a
   expect(restored.items).toMatchObject([{ id: 'C', status: 'unknown' }]);
 });
 
-it('识别和入库状态的迟到版本只恢复为可人工处理的中断或待查', async () => {
+it('刷新触发的失败回调只沿用本次请求的版本，下一次提交不能解锁旧内容', async () => {
   const storage = new PhotoDraftStorage('teacher');
+  const recognizing = { ...photo('C'), status: 'recognizing' as const };
+  const saving = { ...photo('S'), status: 'saving' as const };
+  await storage.write([recognizing, saving], 'C', expires);
+  const beforeUnload = new Map(records);
   await storage.write([
-    { ...photo('C'), status: 'recognizing' },
-    { ...photo('S'), status: 'saving' },
+    { ...recognizing, status: 'failed' },
+    { ...saving, status: 'unknown' },
   ], 'C', expires);
-  const manifest = JSON.parse(values.get('hongbi-photo-drafts-v1')!);
-  manifest.versions.C = 'later-recognition-attempt';
-  manifest.versions.S = 'later-submission-attempt';
-  values.set('hongbi-photo-drafts-v1', JSON.stringify(manifest));
-  localValues.set('hongbi-photo-drafts-v1-head:C', JSON.stringify({ version: manifest.versions.C, status: 'failed' }));
-  localValues.set('hongbi-photo-drafts-v1-head:S', JSON.stringify({ version: manifest.versions.S, status: 'unknown' }));
-
-  const restored = await new PhotoDraftStorage('teacher').restore();
-
+  for (const [id, record] of beforeUnload) records.set(id, record);
+  const reloaded = new PhotoDraftStorage('teacher');
+  const restored = await reloaded.restore();
   expect(restored.items).toMatchObject([
     { id: 'C', status: 'interrupted' },
     { id: 'S', status: 'unknown' },
   ]);
+
+  await reloaded.write([restored.items[0], { ...saving, name: '第二次' }], 'S', expires);
+  records.set('S', beforeUnload.get('S')!);
+  const retry = await new PhotoDraftStorage('teacher').restore();
+  expect(retry.items[1]).toMatchObject({ name: 'S', status: 'stale' });
+});
+
+it.each(['saved', 'removed'])('清单写满后 %s 只移除当前题，并保留无关稿', async (action) => {
+  const storage = new PhotoDraftStorage('teacher');
+  const original = photo('D');
+  const other = photo('U');
+  const added = photo('E');
+  await storage.write([original, other], 'D', expires);
+  const copied = values.get('hongbi-photo-drafts-v1')!;
+  const untouched = records.get('U');
+  vi.spyOn(sessionStorage, 'setItem').mockImplementation((key, value) => {
+    if (JSON.parse(value).ids.includes('E')) throw new DOMException('full', 'QuotaExceededError');
+    values.set(key, value);
+  });
+  await expect(storage.write([original, other, added], 'D', expires)).rejects.toThrow();
+  if (action === 'saved') {
+    const saving = { ...original, status: 'saving' as const };
+    await expect(storage.write([saving, other, added], 'D', expires)).rejects.toThrow();
+    expect(await storage.canSubmit(saving)).toBe(true);
+    expect((await new PhotoDraftStorage('teacher').restore()).items[0].status).toBe('unknown');
+  }
+  await expect(storage.write([other, added], null, expires)).rejects.toThrow();
+  expect(records.get('U')).toBe(untouched);
+  expect(localValues.has('hongbi-photo-drafts-v1-head:D')).toBe(false);
+  expect(records.has('D:image')).toBe(false);
+  for (const list of [values.get('hongbi-photo-drafts-v1')!, copied]) {
+    values.set('hongbi-photo-drafts-v1', list);
+    expect((await new PhotoDraftStorage('teacher').restore()).items).toMatchObject([{ id: 'U', status: 'ready' }]);
+  }
+});
+
+it('未参与加锁的旧客户端更新密文后，副本不能提交、覆盖或删除它', async () => {
+  const storage = new PhotoDraftStorage('teacher');
+  const original = photo('A');
+  await storage.write([original], 'A', expires);
+  await storage.write([{ ...original, name: 'B' }], 'A', expires);
+  const newer = records.get('A')!;
+  await storage.write([original], 'A', expires);
+  const copy = new PhotoDraftStorage('teacher');
+  const { items } = await copy.restore();
+  records.set('A', newer);
+  const saving = { ...items[0], status: 'saving' as const };
+  await expect(copy.write([saving], 'A', expires)).rejects.toThrow();
+  expect(await copy.canSubmit(saving)).toBe(false);
+  await expect(copy.write([], null, expires)).rejects.toThrow();
+  expect(records.get('A')).toBe(newer);
+  expect(records.has('A:image')).toBe(true);
+});
+
+it('同题连续写入保留最后版本，写入期间移除不会复活', async () => {
+  const storage = new PhotoDraftStorage('teacher');
+  const original = photo('A');
+  await storage.write([original], 'A', expires);
+  await Promise.all(['B', 'C', 'D'].map(name => storage.write([{ ...original, name }], 'A', expires)));
+  expect((await new PhotoDraftStorage('teacher').restore()).items[0].name).toBe('D');
+  await Promise.all([storage.write([original], 'A', expires), storage.write([], null, expires)]);
+  expect(records.size).toBe(0);
+  expect(localValues.size).toBe(0);
 });
 
 it('旧副本移除旧稿时不覆盖或清除共享的较新密文', async () => {

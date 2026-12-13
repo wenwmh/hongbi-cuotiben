@@ -351,10 +351,10 @@ export function PoolPhotoCaptureDialog({
       };
 
       if (!photos.isCurrent() || (activePhoto && photos.find(activePhoto.id) !== activePhoto)) return;
-      if (activePhoto) photos.patch(activePhoto.id, { status: 'saving' });
       const actions: string[] = [];
       let result = poolResult;
       if (!pooled) {
+        if (activePhoto && !await photos.beginSubmission(activePhoto.id)) return;
         let created;
         try {
           created = await api.createPoolQuestion({
@@ -386,8 +386,9 @@ export function PoolPhotoCaptureDialog({
         onCreated(created.question, created.reused);
       }
       if (target) {
-        if (activePhoto) photos.patch(activePhoto.id, { pooled: true, poolResult: result });
-        else setManualResult(result);
+        if (activePhoto) {
+          if (!await photos.beginSubmission(activePhoto.id, { pooled: true, poolResult: result })) return;
+        } else setManualResult(result);
         const targetNo =
           paperQuestionNo.trim() ||
           computeNextAvailablePaperNo(targetPaperQuery.data?.questions ?? [], recQ?.no);
