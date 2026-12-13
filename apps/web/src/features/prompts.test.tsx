@@ -440,7 +440,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     renderAt('/batches?create=assignment');
     const dialog = within(await screen.findByRole('dialog'));
     await dialog.findByRole('combobox', { name: /目标班级/ });
-    fireEvent.click(await dialog.findByRole('button', { name: /本次批改 · 中高考严格过程版/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ }));
+    expect(await dialog.findByRole('button', { name: '查看教学偏好' })).toBeInTheDocument();
     fireEvent.click(dialog.getByRole('button', { name: '查看教学偏好' }));
     const choices = await screen.findByRole('dialog', { name: '本次批改要求' });
     expect(within(choices).queryByText(/初二几何严格版/)).toBeNull();

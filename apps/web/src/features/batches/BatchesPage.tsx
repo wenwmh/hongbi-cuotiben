@@ -250,6 +250,7 @@ export function BatchesPage() {
   const [paperId, setPaperId] = useState('');
   const [providerId, setProviderId] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
+  const [asgnPromptTemplateOverride, setAsgnPromptTemplateOverride] = useState<string | null | undefined>(undefined);
   const [highResOverride, setHighResOverride] = useState<boolean | null>(null);
   const [solveBeforeGradeOverride, setSolveBeforeGradeOverride] = useState<boolean | null>(null);
   const [recheckModeOverride, setRecheckModeOverride] = useState<'off' | 'smart' | null>(null);
@@ -416,7 +417,10 @@ export function BatchesPage() {
     me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off';
 
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
-  const asgnPromptTemplateId = promptTemplateOverride ?? asgnEffectiveDefaultGradeId;
+  const assigningForAnotherTeacher = Boolean(asgnTargetOwnerId && asgnTargetOwnerId !== me?.id);
+  const asgnPromptTemplateId = assigningForAnotherTeacher
+    ? asgnPromptTemplateOverride ?? undefined
+    : promptTemplateOverride ?? asgnEffectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
   const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
   const recheckMode = recheckModeOverride ?? defaultRecheckMode;
@@ -444,11 +448,11 @@ export function BatchesPage() {
         asgnGradeTemplates,
         'grade',
         asgnEffectiveDefaultGradeId,
-        undefined,
+        assigningForAnotherTeacher ? '沿用任课教师的批改要求' : undefined,
         asgnPromptTemplateId,
         gradeTemplatesLoadState,
       ),
-    [asgnGradeTemplates, asgnEffectiveDefaultGradeId, asgnPromptTemplateId, gradeTemplatesLoadState],
+    [asgnGradeTemplates, asgnEffectiveDefaultGradeId, asgnPromptTemplateId, gradeTemplatesLoadState, assigningForAnotherTeacher],
   );
   const quickPromptOptions = useMemo(
     () =>
@@ -519,13 +523,15 @@ export function BatchesPage() {
     if (providerId && providersQuery.isSuccess && createMode === 'assignment' && !asgnProviders.some((p) => p.id === providerId)) {
       setProviderId('');
     }
+    const assignmentOverride = assigningForAnotherTeacher ? asgnPromptTemplateOverride : promptTemplateOverride;
     if (
-      promptTemplateOverride &&
+      assignmentOverride &&
       gradeTemplatesQuery.isSuccess &&
       createMode === 'assignment' &&
-      !asgnGradeTemplates.some((t) => t.id === promptTemplateOverride)
+      !asgnGradeTemplates.some((t) => t.id === assignmentOverride)
     ) {
-      setPromptTemplateOverride(null);
+      if (assigningForAnotherTeacher) setAsgnPromptTemplateOverride(undefined);
+      else setPromptTemplateOverride(null);
     }
   }, [
     selectedAsgnClass,
@@ -539,6 +545,8 @@ export function BatchesPage() {
     promptTemplateOverride,
     gradeTemplatesQuery.isSuccess,
     asgnGradeTemplates,
+    assigningForAnotherTeacher,
+    asgnPromptTemplateOverride,
   ]);
 
   // 支持从试卷详情页点击“用此卷发起阅卷”（/batches?paperId=xxx）直接弹出预填
@@ -995,7 +1003,9 @@ export function BatchesPage() {
     setAsgnAttachmentError(undefined);
     setAsgnFormError(undefined);
 
-    const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
+    const omitPromptTemplate = assigningForAnotherTeacher
+      ? asgnPromptTemplateOverride == null
+      : gradeTemplatesQuery.isError && promptTemplateOverride === null;
     const base: Omit<CreateAssignmentInput, 'attachments'> = {
       classId: asgnClassId,
       title: trimmedTitle,
@@ -1341,6 +1351,9 @@ export function BatchesPage() {
 
   const createTemplates = createMode === 'assignment' ? asgnGradeTemplates : gradeTemplates;
   const createTemplateId = createMode === 'assignment' ? asgnPromptTemplateId : promptTemplateId;
+  const setCreateTemplateOverride = createMode === 'assignment' && assigningForAnotherTeacher
+    ? setAsgnPromptTemplateOverride
+    : setPromptTemplateOverride;
   const renderAdvancedGradingSection = (formPrefix: string) => (
     <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
       <button
@@ -1351,7 +1364,7 @@ export function BatchesPage() {
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 [overflow-wrap:anywhere]">
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-          <span>本次批改 · {gradeTemplatesQuery.isError ? '要求加载失败，请展开重试' : createTemplates.find((t) => t.id === createTemplateId)?.name ?? '沿用教学偏好'}</span>
+          <span>本次批改 · {gradeTemplatesQuery.isError ? '要求加载失败，请展开重试' : createTemplates.find((t) => t.id === createTemplateId)?.name ?? (createMode === 'assignment' && assigningForAnotherTeacher ? '沿用任课教师的批改要求' : '沿用教学偏好')}</span>
         </span>
         {createAdvancedOpen ? (
           <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]" />
@@ -1381,9 +1394,9 @@ export function BatchesPage() {
             <Field label="批改要求">
               <Select
                 aria-label="批改要求"
-                value={createTemplateId}
+                value={createTemplateId ?? ''}
                 options={createMode === 'assignment' ? asgnPromptOptions : createPromptOptions}
-                onValueChange={(val) => setPromptTemplateOverride(val)}
+                onValueChange={(val) => setCreateTemplateOverride(val || null)}
               />
               {gradeTemplatesQuery.isError && (
                 <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[var(--verdict-wrong)]">
@@ -1404,8 +1417,9 @@ export function BatchesPage() {
           <RuleChoice
             templates={createTemplates}
             selectedId={createTemplateId}
-            defaultId={createMode === 'assignment' ? asgnEffectiveDefaultGradeId : effectiveDefaultGradeId}
-            onSelect={setPromptTemplateOverride}
+            defaultId={createMode === 'assignment' && assigningForAnotherTeacher ? '' : createMode === 'assignment' ? asgnEffectiveDefaultGradeId : effectiveDefaultGradeId}
+            defaultLabel={createMode === 'assignment' && assigningForAnotherTeacher ? '沿用任课教师的批改要求' : '沿用默认要求'}
+            onSelect={setCreateTemplateOverride}
             disabled={isCreateSubmitting}
           />
 

@@ -8,23 +8,26 @@ export function RuleChoice({
   templates,
   selectedId,
   defaultId,
+  defaultLabel = '沿用默认要求',
   onSelect,
   disabled,
 }: {
   templates: PromptTemplateView[];
-  selectedId: string;
+  selectedId: string | undefined;
   defaultId: string;
+  defaultLabel?: string;
   onSelect: (id: string | null) => void;
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const selected = templates.find((t) => t.id === selectedId);
-  if (!templates.length) return null;
+  const effectiveSelectedId = selectedId ?? '';
+  const selected = templates.find((t) => t.id === effectiveSelectedId);
+  if (!templates.length && defaultId !== '') return null;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--ink-secondary)]">
-      <span>{selectedId === defaultId ? '沿用默认要求' : '已单独选择'} · 更改只对本次生效</span>
+      <span>{effectiveSelectedId === defaultId ? defaultLabel : '已单独选择'} · 更改只对本次生效</span>
       <Button
         ref={trigger}
         type="button"
@@ -52,9 +55,17 @@ export function RuleChoice({
         }
       >
         <div className="divide-y divide-[var(--border-default)]">
+          {defaultId === '' && (
+            <div className="flex items-center justify-between gap-2 py-3 first:pt-0">
+              <span className="text-sm font-semibold text-[var(--brand-ink)]">{defaultLabel}</span>
+              <Button type="button" size="sm" variant="secondary" disabled={disabled || selectedId === undefined} onClick={() => { onSelect(null); setOpen(false); }}>
+                {selectedId === undefined ? '本次已选' : '本次使用'}
+              </Button>
+            </div>
+          )}
           {templates.map((t) => (
             <div key={t.id} className="flex items-start gap-2 py-3 first:pt-0 last:pb-0">
-              <details className="min-w-0 flex-1 [overflow-wrap:anywhere]" open={t.id === selectedId}>
+              <details className="min-w-0 flex-1 [overflow-wrap:anywhere]" open={t.id === effectiveSelectedId}>
                 <summary className="min-h-10 cursor-pointer py-1.5 text-sm font-semibold text-[var(--brand-ink)]">
                   {t.name}
                   {t.id === defaultId && '（默认）'}
@@ -68,7 +79,7 @@ export function RuleChoice({
                 size="sm"
                 variant="secondary"
                 className="shrink-0 max-sm:min-h-[44px]"
-                disabled={disabled || t.id === selectedId}
+                disabled={disabled || t.id === effectiveSelectedId}
                 onClick={() => {
                   onSelect(t.id === defaultId ? null : t.id);
                   setOpen(false);
