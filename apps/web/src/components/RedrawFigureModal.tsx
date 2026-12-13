@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import type { FigureKind } from '@hongbi/schema';
 import type { RedrawFigureInput, RedrawFigureKind } from '@/lib/api';
@@ -28,57 +28,100 @@ function inferInitialRedrawKind(kind?: FigureKind | null): RedrawFigureKind {
   return 'geometry';
 }
 
-export interface RedrawFigureModalProps {
+export interface RedrawFigureModalProps<T> {
+  targetId: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title?: string;
   initialFigureKind?: FigureKind | null;
-  pending?: boolean;
-  error?: string | null;
-  onSubmit: (input: RedrawFigureInput) => void;
+  onSubmit: (id: string, input: RedrawFigureInput, signal: AbortSignal) => Promise<T>;
+  onSuccess: (result: T) => void;
 }
 
-export function RedrawFigureModal({
+export function RedrawFigureModal<T>({
+  targetId,
   open,
   onOpenChange,
   title = 'AI 矢量重绘配图',
   initialFigureKind,
-  pending = false,
-  error,
   onSubmit,
-}: RedrawFigureModalProps) {
+  onSuccess,
+}: RedrawFigureModalProps<T>) {
+  const activeRequest = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
   const [figureKind, setFigureKind] = useState<RedrawFigureKind>(() =>
     inferInitialRedrawKind(initialFigureKind),
   );
   const [instructions, setInstructions] = useState('');
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  useEffect(() => {
+  const stopWaiting = () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  };
+
+  useLayoutEffect(() => {
     if (!open) return;
+    setPending(false);
+    setError(undefined);
     setFigureKind(inferInitialRedrawKind(initialFigureKind));
     setInstructions('');
-  }, [open, initialFigureKind]);
+    return stopWaiting;
+    // 同题后台刷新不重置正在填写的说明；只在打开、换题时初始化。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, targetId]);
+
+  const close = () => {
+    stopWaiting();
+    onOpenChange(false);
+  };
+
+  const submit = async () => {
+    if (!open || !targetId || activeRequest.current) return;
+    const request = new AbortController();
+    activeRequest.current = request;
+    setPending(true);
+    setError(undefined);
+    const trimmed = instructions.trim();
+    try {
+      const updated = await onSubmit(
+        targetId,
+        { figureKind, ...(trimmed ? { instructions: trimmed } : {}) },
+        request.signal,
+      );
+      // 断连并不保证后台取消；即使旧请求仍正常返回，也不能写缓存、关窗或弹提示。
+      if (activeRequest.current !== request) return;
+      onSuccess(updated);
+      onOpenChange(false);
+    } catch (err) {
+      if (activeRequest.current !== request) return;
+      setError(err instanceof Error && err.message ? err.message : 'AI 矢量重绘失败，请重试');
+    } finally {
+      if (activeRequest.current === request) {
+        activeRequest.current = null;
+        setPending(false);
+      }
+    }
+  };
 
   return (
     <ModalDialog
       open={open}
-      preventClose={pending}
       onOpenChange={(next) => {
-        if (!next && pending) return;
-        onOpenChange(next);
+        if (!next) close();
       }}
       title={title}
-      description="AI 引擎将识别原题配图并直接编译为无手写污染、出版级高清矢量 SVG，原有原图仍可随时切换核对。"
+      description="AI 会根据原图与题干生成矢量图，原图可随时切换核对。停止等待不代表取消后台重绘，结果仍可能保存到本题。"
       widthClass="max-w-lg"
       footer={
-        <DialogActionBar error={error ?? undefined}>
+        <DialogActionBar error={error}>
           <Button
             variant="secondary"
-            disabled={pending}
             className="max-sm:min-h-[40px]"
-            onClick={() => onOpenChange(false)}
+            onClick={close}
           >
-            取消
+            {pending ? '停止等待并关闭' : '取消'}
           </Button>
           <Button
             type="submit"
@@ -87,8 +130,8 @@ export function RedrawFigureModal({
             loading={pending}
             className="max-sm:min-h-[40px]"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            {pending ? '正在编译矢量图…' : '开始矢量重绘'}
+            {!pending && <Sparkles className="h-3.5 w-3.5" />}
+            <span aria-live="polite">{pending ? '重绘中…' : error ? '重试重绘' : '开始矢量重绘'}</span>
           </Button>
         </DialogActionBar>
       }
@@ -97,12 +140,7 @@ export function RedrawFigureModal({
         id="redraw-figure-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (pending) return;
-          const trimmed = instructions.trim();
-          onSubmit({
-            figureKind,
-            ...(trimmed ? { instructions: trimmed } : {}),
-          });
+          void submit();
         }}
         className="space-y-4"
       >
@@ -143,7 +181,7 @@ export function RedrawFigureModal({
                     }
                   }}
                   className={cn(
-                    'flex flex-col items-start gap-0.5 rounded-[4px] border px-3 py-2.5 text-left transition-colors cursor-pointer max-sm:min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                    'flex flex-col items-start gap-0.5 rounded-[4px] border px-3 py-2.5 text-left motion-safe:transition-colors motion-safe:duration-150 cursor-pointer max-sm:min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                     active
                       ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]',

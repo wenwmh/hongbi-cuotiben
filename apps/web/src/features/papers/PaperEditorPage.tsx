@@ -47,7 +47,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse, type RedrawFigureInput } from '@/lib/api';
+import { api, type RecognizeQuestionResponse } from '@/lib/api';
 import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
@@ -375,7 +375,6 @@ function QuestionEditorPane({
   const splitLock = useSubmitLock();
   const [recropOpen, setRecropOpen] = useState(false);
   const [redrawOpen, setRedrawOpen] = useState(false);
-  const [redrawError, setRedrawError] = useState<string | null>(null);
 
   const partsAnalysis = useMemo(() => analyzePartDrafts(partDrafts), [partDrafts]);
   const hasParts = partDrafts.length > 0;
@@ -586,31 +585,24 @@ function QuestionEditorPane({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const redrawFigureMutation = useMutation({
-    mutationFn: (input: RedrawFigureInput) =>
-      api.redrawPaperQuestionFigure(paperId, question.id, input),
-    onSuccess: (updated) => {
-      setRedrawOpen(false);
-      setRedrawError(null);
-      setFigureSvg(updated.figureSvg ?? '');
-      setFigureTikz(updated.figureTikz ?? '');
-      if (updated.figureKind) setFigureKind(updated.figureKind);
-      if (updated.figureMode) setFigureMode(updated.figureMode);
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
-        prev
-          ? {
-              ...prev,
-              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
-            }
-          : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
-    },
-    onError: (err) => setRedrawError((err as Error).message || 'AI 矢量重绘失败，请重试'),
-  });
+  const applyRedraw = (updated: PaperQuestion) => {
+    setFigureSvg(updated.figureSvg ?? '');
+    setFigureTikz(updated.figureTikz ?? '');
+    if (updated.figureKind) setFigureKind(updated.figureKind);
+    if (updated.figureMode) setFigureMode(updated.figureMode);
+    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev,
+    );
+    void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+    void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+    push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
+  };
 
   const figureModeMutation = useMutation({
     mutationFn: (nextMode: 'image' | 'svg') =>
@@ -1649,10 +1641,7 @@ function QuestionEditorPane({
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      setRedrawError(null);
-                      setRedrawOpen(true);
-                    }}
+                    onClick={() => setRedrawOpen(true)}
                     className={cn(
                       'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)]',
                       SOLID_FOCUS_RING,
@@ -1956,20 +1945,13 @@ function QuestionEditorPane({
       </ModalDialog>
 
       <RedrawFigureModal
+        targetId={question.id}
         open={redrawOpen}
-        onOpenChange={(v) => {
-          if (!v && redrawFigureMutation.isPending) return;
-          setRedrawOpen(v);
-          if (!v) setRedrawError(null);
-        }}
+        onOpenChange={setRedrawOpen}
         title={`AI 矢量重绘 · 第 ${no || question.no} 题`}
         initialFigureKind={figureKind}
-        pending={redrawFigureMutation.isPending}
-        error={redrawError}
-        onSubmit={(input) => {
-          setRedrawError(null);
-          redrawFigureMutation.mutate(input);
-        }}
+        onSubmit={(id, input, signal) => api.redrawPaperQuestionFigure(paperId, id, input, { signal })}
+        onSuccess={applyRedraw}
       />
 
       {pageCount > 0 && (

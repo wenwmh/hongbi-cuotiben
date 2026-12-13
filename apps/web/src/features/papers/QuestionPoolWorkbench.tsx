@@ -26,7 +26,6 @@ import {
 import {
   api,
   type RecognizeQuestionResponse,
-  type RedrawFigureInput,
 } from '@/lib/api';
 import {
   extractClipboardImageFiles,
@@ -654,7 +653,6 @@ export function QuestionPoolView({
   const [assembleOpen, setAssembleOpen] = useState(false);
   const [photoCaptureOpen, setPhotoCaptureOpen] = useState(false);
   const [redrawTarget, setRedrawTarget] = useState<PoolQuestionView | null>(null);
-  const [redrawError, setRedrawError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PoolQuestionView | null>(null);
 
   useEffect(() => {
@@ -698,36 +696,29 @@ export function QuestionPoolView({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const redrawMutation = useMutation({
-    mutationFn: ({ id, input }: { id: string; input: RedrawFigureInput }) =>
-      api.redrawPoolQuestionFigure(id, input),
-    onSuccess: (updated) => {
-      setRedrawTarget(null);
-      setRedrawError(null);
-      queryClient.setQueryData(
-        ['pool-questions', poolQueryParams],
-        (prev: { items: PoolQuestionView[]; total: number } | undefined) =>
-          prev
-            ? {
-                ...prev,
-                items: prev.items.map((item) => (item.id === updated.id ? updated : item)),
-              }
-            : prev,
-      );
-      setSelectedMap((prev) => {
-        if (!prev.has(updated.id)) return prev;
-        const next = new Map(prev);
-        next.set(updated.id, updated);
-        return next;
-      });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['paper'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('AI 矢量重绘完成，已替换为高清矢量图', 'success');
-    },
-    onError: (err) => setRedrawError((err as Error).message || '矢量重绘失败，请重试'),
-  });
+  const applyRedraw = (updated: PoolQuestionView) => {
+    queryClient.setQueryData(
+      ['pool-questions', poolQueryParams],
+      (prev: { items: PoolQuestionView[]; total: number } | undefined) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((item) => (item.id === updated.id ? updated : item)),
+            }
+          : prev,
+    );
+    setSelectedMap((prev) => {
+      if (!prev.has(updated.id)) return prev;
+      const next = new Map(prev);
+      next.set(updated.id, updated);
+      return next;
+    });
+    void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+    void queryClient.invalidateQueries({ queryKey: ['paper'] });
+    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+    void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+    push('AI 矢量重绘完成，已替换为高清矢量图', 'success');
+  };
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deletePoolQuestion(id),
@@ -990,10 +981,7 @@ export function QuestionPoolView({
                             size="sm"
                             variant="secondary"
                             className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
-                            onClick={() => {
-                              setRedrawError(null);
-                              setRedrawTarget(q);
-                            }}
+                            onClick={() => setRedrawTarget(q)}
                           >
                             <Sparkles className="h-3 w-3 text-[var(--brand)]" />
                             AI 矢量重绘
@@ -1144,22 +1132,14 @@ export function QuestionPoolView({
       />
 
       <RedrawFigureModal
+        targetId={redrawTarget?.id}
         open={Boolean(redrawTarget)}
-        onOpenChange={(v) => {
-          if (!v && redrawMutation.isPending) return;
-          if (!v) {
-            setRedrawTarget(null);
-            setRedrawError(null);
-          }
+        onOpenChange={(open) => {
+          if (!open) setRedrawTarget(null);
         }}
         initialFigureKind={redrawTarget?.figureKind}
-        pending={redrawMutation.isPending}
-        error={redrawError}
-        onSubmit={(input) => {
-          if (!redrawTarget) return;
-          setRedrawError(null);
-          redrawMutation.mutate({ id: redrawTarget.id, input });
-        }}
+        onSubmit={(id, input, signal) => api.redrawPoolQuestionFigure(id, input, { signal })}
+        onSuccess={applyRedraw}
       />
 
       <ConfirmDialog
