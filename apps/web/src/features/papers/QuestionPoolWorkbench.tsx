@@ -64,7 +64,106 @@ import { cn } from '@/components/ui/utils';
 type PoolKindFilter = 'all' | PaperQuestion['kind'];
 type PoolStatusFilter = 'all' | PoolStatus;
 
+type PoolPhotoItem = {
+  id: string;
+  file: File;
+  previewUrl: string;
+  status: 'queued' | 'recognizing' | 'ready' | 'failed' | 'saved';
+  result?: RecognizeQuestionResponse;
+  error?: string;
+};
+
+type PoolPhotoDraft = {
+  subject: string;
+  kind: PaperQuestion['kind'];
+  optionLayout: OptionLayout;
+  maxScoreText: string;
+  stemLatex: string;
+  optionsText: string;
+  answerLatex: string;
+  analysisLatex: string;
+  kpText: string;
+  figureCaption: string;
+  keepCroppedFigure: boolean;
+  alsoAddToPaper: boolean;
+  targetPaperId: string;
+  paperQuestionNo: string;
+  createdInSession: { question: PoolQuestionView; reused: boolean } | null;
+};
+
+const POOL_PHOTO_CONCURRENCY = 3;
+const POOL_PHOTO_SESSION_LIMIT = 20;
+
 const POOL_PAGE_SIZE = 50;
+
+function PoolPhotoQueue({
+  items,
+  activeId,
+  busy,
+  onSelect,
+  onRetry,
+  onRemove,
+}: {
+  items: readonly PoolPhotoItem[];
+  activeId: string | null;
+  busy: boolean;
+  onSelect: (item: PoolPhotoItem) => void;
+  onRetry: (item: PoolPhotoItem) => void;
+  onRemove: (item: PoolPhotoItem) => void;
+}) {
+  return (
+    <ul aria-label="拍照录题队列" className="mt-3 grid gap-1.5 sm:grid-cols-2">
+      {items.map((item, index) => (
+        <li key={item.id}>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSelect(item)}
+              disabled={!item.result || busy}
+              aria-current={item.id === activeId ? 'true' : undefined}
+              className={cn(
+                'flex min-w-0 flex-1 items-center gap-2 rounded-[4px] border px-2 py-1.5 text-left text-xs transition-colors',
+                item.id === activeId
+                  ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-surface)]',
+                !item.result && 'cursor-default opacity-80',
+              )}
+            >
+              {item.previewUrl && (
+                <img src={item.previewUrl} alt="" className="h-10 w-10 shrink-0 rounded-[3px] object-cover" />
+              )}
+              <span className="min-w-0 flex-1 truncate">{index + 1}. {item.file.name}</span>
+              <span className="shrink-0">
+                {item.status === 'queued' && '排队中'}
+                {item.status === 'recognizing' && '识别中'}
+                {item.status === 'ready' && '待核对'}
+                {item.status === 'saved' && '已保存'}
+                {item.status === 'failed' && '识别失败'}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={`移除第 ${index + 1} 道拍照题`}
+              disabled={busy || item.status === 'recognizing'}
+              onClick={() => onRemove(item)}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {item.status === 'failed' && (
+            <div className="flex items-center justify-between gap-2 px-2 pt-1 text-[11px] text-[var(--verdict-wrong)]">
+              <span className="truncate">{item.error || '识别失败'}</span>
+              <button type="button" className="shrink-0 underline" onClick={() => onRetry(item)}>
+                仅重试此题
+              </button>
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function computeNextAvailablePaperNo(
   existingQuestions: readonly PaperQuestion[],
@@ -106,6 +205,10 @@ export function PoolPhotoCaptureDialog({
   const saveLock = useSubmitLock();
 
   const [dragOver, setDragOver] = useState(false);
+  const [photoItems, setPhotoItems] = useState<PoolPhotoItem[]>([]);
+  const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
+  const [photoDrafts, setPhotoDrafts] = useState<Record<string, PoolPhotoDraft>>({});
+  const previewUrlsRef = useRef<string[]>([]);
   const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string | null>(null);
   const [recognized, setRecognized] = useState<RecognizeQuestionResponse | null>(null);
   const [subject, setSubject] = useState('');
@@ -142,78 +245,198 @@ export function PoolPhotoCaptureDialog({
     setPaperQuestionNo(computeNextAvailablePaperNo(existing, recognized?.question.no));
   }, [alsoAddToPaper, targetPaperId, targetPaperQuery.data?.questions, recognized?.question.no]);
 
-  const resetState = () => {
-    setSourcePreviewUrl((prev) => {
-      if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
-      return null;
-    });
-    setRecognized(null);
-    setSubject('');
-    setKind('written');
-    setOptionLayout('auto');
-    setMaxScoreText('5');
-    setStemLatex('');
-    setOptionsText('');
-    setAnswerLatex('');
-    setAnalysisLatex('');
-    setKpText('');
-    setFigureCaption('');
-    setKeepCroppedFigure(true);
-    setAlsoAddToPaper(false);
-    setTargetPaperId('');
-    setPaperQuestionNo('');
-    setCreatedInSession(null);
-    setFormError(undefined);
-  };
+  const activePhoto = photoItems.find((item) => item.id === activePhotoId);
+  const pendingPhotoCount = photoItems.filter((item) => item.status === 'queued').length;
+  const hasUnfinishedPhotos = photoItems.some((item) => item.status !== 'saved');
 
   useEffect(() => {
-    if (!open) resetState();
-  }, [open]);
+    const urls = previewUrlsRef.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL?.(url);
+    };
+  }, []);
 
-  const recognizeMutation = useMutation({
-    mutationFn: async (file: File) => {
-      const prepared = await prepareSingleQuestionPhoto(file);
-      return api.recognizeQuestion({ image: prepared, checkDuplicates: true });
-    },
-    onSuccess: (res) => {
-      setRecognized(res);
-      setCreatedInSession(null);
-      setKind(res.question.kind);
-      setOptionLayout(res.question.optionLayout ?? 'auto');
-      setMaxScoreText(String(res.question.maxScore));
-      setStemLatex(res.question.stemLatex);
-      setOptionsText(res.question.optionsJson.join('\n'));
-      setAnswerLatex(res.question.answerLatex);
-      setAnalysisLatex(res.question.analysisLatex);
-      setKpText(res.question.knowledgePoints.join(', '));
-      setFigureCaption(res.question.figureCaption ?? '');
-      setKeepCroppedFigure(Boolean(res.croppedFigure));
+  useEffect(() => {
+    if (!hasUnfinishedPhotos) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [hasUnfinishedPhotos]);
+
+  useEffect(() => {
+    if (pendingPhotoCount === 0) return;
+    const activeCount = photoItems.filter((item) => item.status === 'recognizing').length;
+    const availableSlots = POOL_PHOTO_CONCURRENCY - activeCount;
+    if (availableSlots <= 0) return;
+
+    const queued = photoItems.filter((item) => item.status === 'queued').slice(0, availableSlots);
+    if (queued.length === 0) return;
+    setPhotoItems((current) =>
+      current.map((item) =>
+        queued.some((next) => next.id === item.id) ? { ...item, status: 'recognizing' } : item,
+      ),
+    );
+    for (const item of queued) {
+      void (async () => {
+        try {
+          const prepared = await prepareSingleQuestionPhoto(item.file);
+          const result = await api.recognizeQuestion({ image: prepared, checkDuplicates: true });
+          setPhotoItems((current) =>
+            current.map((candidate) =>
+              candidate.id === item.id
+                ? { ...candidate, status: 'ready', result, error: undefined }
+                : candidate,
+            ),
+          );
+        } catch (error) {
+          setPhotoItems((current) =>
+            current.map((candidate) =>
+              candidate.id === item.id
+                ? { ...candidate, status: 'failed', error: (error as Error).message }
+                : candidate,
+            ),
+          );
+        }
+      })();
+    }
+  }, [photoItems, pendingPhotoCount]);
+
+  useEffect(() => {
+    if (recognized || !activePhoto?.result) return;
+    showPhotoResult(activePhoto);
+  }, [activePhoto?.result, recognized]);
+
+  const showPhotoResult = (item: PoolPhotoItem) => {
+    if (!item.result) return;
+    if (activePhotoId && recognized) {
+      setPhotoDrafts((current) => ({
+        ...current,
+        [activePhotoId]: {
+          subject,
+          kind,
+          optionLayout,
+          maxScoreText,
+          stemLatex,
+          optionsText,
+          answerLatex,
+          analysisLatex,
+          kpText,
+          figureCaption,
+          keepCroppedFigure,
+          alsoAddToPaper,
+          targetPaperId,
+          paperQuestionNo,
+          createdInSession,
+        },
+      }));
+    }
+    setActivePhotoId(item.id);
+    setSourcePreviewUrl(item.previewUrl);
+    setRecognized(item.result);
+    const draft = photoDrafts[item.id];
+    if (draft) {
+      setSubject(draft.subject);
+      setKind(draft.kind);
+      setOptionLayout(draft.optionLayout);
+      setMaxScoreText(draft.maxScoreText);
+      setStemLatex(draft.stemLatex);
+      setOptionsText(draft.optionsText);
+      setAnswerLatex(draft.answerLatex);
+      setAnalysisLatex(draft.analysisLatex);
+      setKpText(draft.kpText);
+      setFigureCaption(draft.figureCaption);
+      setKeepCroppedFigure(draft.keepCroppedFigure);
+      setAlsoAddToPaper(draft.alsoAddToPaper);
+      setTargetPaperId(draft.targetPaperId);
+      setPaperQuestionNo(draft.paperQuestionNo);
+      setCreatedInSession(draft.createdInSession);
       setFormError(undefined);
-    },
-    onError: (err) => setFormError((err as Error).message),
-  });
-
-  const handleImageFile = (file: File | undefined) => {
-    if (!file || recognizeMutation.isPending) return;
-    const mime = resolveCorrectionImageMime(file);
-    if (!mime) {
-      setFormError('仅支持 JPEG、PNG 或 WebP 格式图片');
       return;
     }
-    if (file.size === 0 || file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
-      setFormError('单题图片为空或超过 30 MB 上限，请适当裁剪后重试');
-      return;
-    }
+    const res = item.result;
+    setCreatedInSession(null);
+    setKind(res.question.kind);
+    setOptionLayout(res.question.optionLayout ?? 'auto');
+    setMaxScoreText(String(res.question.maxScore));
+    setStemLatex(res.question.stemLatex);
+    setOptionsText(res.question.optionsJson.join('\n'));
+    setAnswerLatex(res.question.answerLatex);
+    setAnalysisLatex(res.question.analysisLatex);
+    setKpText(res.question.knowledgePoints.join(', '));
+    setFigureCaption(res.question.figureCaption ?? '');
+    setKeepCroppedFigure(Boolean(res.croppedFigure));
     setFormError(undefined);
-    setSourcePreviewUrl((prev) => {
-      if (prev && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(prev);
-      return typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
-    });
-    recognizeMutation.mutate(file);
   };
 
-  const handleImageFileRef = useRef(handleImageFile);
-  handleImageFileRef.current = handleImageFile;
+  const handleImageFiles = (files: FileList | readonly File[] | undefined) => {
+    if (!files?.length) return;
+    const accepted: PoolPhotoItem[] = [];
+    for (const file of Array.from(files)) {
+      const mime = resolveCorrectionImageMime(file);
+      if (!mime) {
+        setFormError('仅支持 JPEG、PNG 或 WebP 格式图片');
+        continue;
+      }
+      if (file.size === 0 || file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+        setFormError('单题图片为空或超过 30 MB 上限，请适当裁剪后重试');
+        continue;
+      }
+      if (photoItems.length + accepted.length >= POOL_PHOTO_SESSION_LIMIT) {
+        setFormError(`本次拍照录入最多保留 ${POOL_PHOTO_SESSION_LIMIT} 道，请先移除已完成的队列项目`);
+        break;
+      }
+      const previewUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '';
+      if (previewUrl) previewUrlsRef.current.push(previewUrl);
+      accepted.push({
+        id: crypto.randomUUID(),
+        file,
+        previewUrl,
+        status: 'queued',
+      });
+    }
+    if (!accepted.length) return;
+    setFormError(undefined);
+    setPhotoItems((current) => [...current, ...accepted]);
+    if (!activePhotoId) setActivePhotoId(accepted[0].id);
+  };
+
+  const retryPhoto = (item: PoolPhotoItem) => {
+    setPhotoItems((current) =>
+      current.map((candidate) =>
+        candidate.id === item.id ? { ...candidate, status: 'queued', error: undefined } : candidate,
+      ),
+    );
+  };
+
+  const removePhoto = (item: PoolPhotoItem) => {
+    if (item.previewUrl) {
+      URL.revokeObjectURL?.(item.previewUrl);
+      previewUrlsRef.current = previewUrlsRef.current.filter((url) => url !== item.previewUrl);
+    }
+    setPhotoItems((current) => current.filter((candidate) => candidate.id !== item.id));
+    setPhotoDrafts((current) => {
+      const next = { ...current };
+      delete next[item.id];
+      return next;
+    });
+    if (activePhotoId === item.id) {
+      const nextPhoto = photoItems.find((candidate) => candidate.id !== item.id && candidate.result);
+      if (nextPhoto) showPhotoResult(nextPhoto);
+      else {
+        setActivePhotoId(null);
+        setRecognized(null);
+        setSourcePreviewUrl(null);
+        setStemLatex('');
+        setFormError(undefined);
+      }
+    }
+  };
+
+  const handleImageFilesRef = useRef(handleImageFiles);
+  handleImageFilesRef.current = handleImageFiles;
 
   useEffect(() => {
     if (!open) return;
@@ -221,7 +444,7 @@ export function PoolPhotoCaptureDialog({
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
-      handleImageFileRef.current(imgs[0]);
+      handleImageFilesRef.current(imgs);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
@@ -317,7 +540,13 @@ export function PoolPhotoCaptureDialog({
     },
     onSuccess: (res) => {
       onCreated(res.question, res.reused);
-      onOpenChange(false);
+      if (activePhotoId) {
+        setPhotoItems((current) =>
+          current.map((item) =>
+            item.id === activePhotoId ? { ...item, status: 'saved' } : item,
+          ),
+        );
+      }
       push(
         res.reused
           ? '题池已存在相同题目，已自动复用避免重复录入'
@@ -326,12 +555,13 @@ export function PoolPhotoCaptureDialog({
             : '已直接存入独立题池，可随时勾选零拷贝组卷',
         'success',
       );
+      setFormError(undefined);
     },
     onError: (err) => setFormError((err as Error).message),
     onSettled: () => saveLock.release(),
   });
 
-  const busy = recognizeMutation.isPending || saveMutation.isPending || saveLock.locked;
+  const busy = saveMutation.isPending || saveLock.locked;
 
   return (
     <ModalDialog
@@ -341,8 +571,8 @@ export function PoolPhotoCaptureDialog({
         if (!next && busy) return;
         onOpenChange(next);
       }}
-      title="单题拍照直接入题池"
-      description="拍照、拖入或粘贴单题截图，AI 引擎自动识别公式与配图后直接存入独立题池，无需先创建容器试卷。"
+      title="连续拍照录入题库"
+      description="识别在后台按题进行，关闭弹窗后本次会话仍保留队列。刷新页面或离开题库会清除未保存图片和编辑稿。"
       widthClass="max-w-3xl"
       footer={
         <DialogActionBar error={formError}>
@@ -358,7 +588,7 @@ export function PoolPhotoCaptureDialog({
             type="submit"
             form="pool-photo-capture-form"
             variant="brand"
-            disabled={!stemLatex.trim() || recognizeMutation.isPending}
+            disabled={!stemLatex.trim() || busy || (activePhoto && activePhoto.status !== 'ready')}
             loading={saveMutation.isPending || saveLock.locked}
             className="max-sm:min-h-[40px]"
           >
@@ -386,7 +616,7 @@ export function PoolPhotoCaptureDialog({
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            handleImageFile(e.dataTransfer.files?.[0]);
+            handleImageFiles(e.dataTransfer.files);
           }}
           className={cn(
             'rounded-[6px] border border-dashed p-3 transition-colors',
@@ -398,43 +628,42 @@ export function PoolPhotoCaptureDialog({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs text-[var(--ink-primary)]">
               <Camera className="h-4 w-4 text-[var(--brand)]" />
-              <span className="font-medium">
-                {recognizeMutation.isPending
-                  ? '正在识别题目公式与配图…'
-                  : recognized
-                    ? '识别完成，可核对微调后直接入池'
-                    : '选择单题照片、拖拽图片，或直接 Ctrl/⌘+V 粘贴截图（也可直接手动填题）'}
-              </span>
+              <span className="font-medium">可连续选择照片，识别任务按条显示并行进度</span>
             </div>
             <Button
               size="sm"
               variant="secondary"
-              disabled={busy}
+              disabled={busy || photoItems.length >= POOL_PHOTO_SESSION_LIMIT}
               className="max-sm:min-h-[40px]"
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload className="h-3.5 w-3.5" />
-              {recognized ? '重新拍照 / 换图' : '拍照 / 选图'}
+              拍照 / 选图
             </Button>
             <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
+              multiple
               aria-label="选择单题图片入池"
               className="hidden"
               onChange={(e) => {
-                handleImageFile(e.target.files?.[0]);
+                handleImageFiles(e.target.files ?? undefined);
                 e.target.value = '';
               }}
             />
           </div>
-          {recognizeMutation.isPending && (
-            <div className="mt-2.5 flex items-center gap-2 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs text-[var(--brand-ink)]">
-              <Spinner className="h-3.5 w-3.5" />
-              <span>AI 引擎正在识别题干公式、裁剪配图并查重…</span>
-            </div>
+          {photoItems.length > 0 && (
+            <PoolPhotoQueue
+              items={photoItems}
+              activeId={activePhotoId}
+              busy={busy}
+              onSelect={showPhotoResult}
+              onRetry={retryPhoto}
+              onRemove={removePhoto}
+            />
           )}
-          {sourcePreviewUrl && !recognized && !recognizeMutation.isPending && (
+          {sourcePreviewUrl && !recognized && !activePhoto && (
             <img
               src={sourcePreviewUrl}
               alt="单题预览"

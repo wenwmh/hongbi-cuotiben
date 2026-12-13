@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DOCX_MIME, type MistakeView, type PaperDetail, type User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { PapersPage } from '@/features/papers/PapersPage';
+import { QuestionPoolView } from '@/features/papers/QuestionPoolWorkbench';
 import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 import { MistakesPage } from '@/features/mistakes/MistakesPage';
 
@@ -14,6 +15,8 @@ const mockApi = vi.hoisted(() => ({
   getPaper: vi.fn(),
   importDocxPaper: vi.fn(),
   recognizeQuestion: vi.fn(),
+  listPoolQuestions: vi.fn(),
+  createPoolQuestion: vi.fn(),
   addPaperQuestion: vi.fn(),
   listPromptTemplates: vi.fn(),
   listTopics: vi.fn(),
@@ -178,6 +181,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     mockApi.listTopics.mockResolvedValue([]);
     mockApi.listMistakes.mockResolvedValue([sampleMistake]);
     mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
   });
 
   afterEach(() => {
@@ -236,6 +240,119 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       }),
     );
     expect(await screen.findByTestId('paper-detail-landed')).toBeTruthy();
+  });
+
+  it('QuestionPoolView：十张照片并发限流、乱序归属、单项失败重试且关闭重开保留结果', async () => {
+    const deferred: Array<{
+      resolve: (result: typeof sampleRecognizeResult) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const requests: unknown[] = [];
+    mockApi.recognizeQuestion.mockImplementation((request: unknown) => {
+      requests.push(request);
+      return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers']}>
+          <QuestionPoolView papers={[]} />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
+    const input = screen.getByLabelText('选择单题图片入池') as HTMLInputElement;
+    const files = Array.from({ length: 10 }, (_, index) =>
+      new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, index + 1])], `q${index + 1}.jpg`, {
+        type: 'image/jpeg',
+      }),
+    );
+    fireEvent.change(input, { target: { files } });
+
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests[0]).toEqual(
+      expect.objectContaining({
+        checkDuplicates: true,
+        image: { data: expect.any(String), mime: 'image/jpeg' },
+      }),
+    );
+
+    const settled = new Set<number>();
+    while (settled.size < 10) {
+      const current = deferred.findLastIndex((_, index) => !settled.has(index));
+      settled.add(current);
+      if (current === 0) {
+        deferred[current].reject(new Error('模拟慢网失败'));
+      } else {
+        deferred[current].resolve({
+          ...sampleRecognizeResult,
+          question: { ...sampleRecognizeResult.question, stemLatex: `题干 ${current + 1}` },
+        });
+      }
+      await waitFor(() => {
+        expect(requests.length).toBe(Math.min(10, settled.size + 3));
+      });
+    }
+
+    await waitFor(() => expect(screen.getByText('识别失败')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '仅重试此题' }));
+    await waitFor(() => expect(requests).toHaveLength(11));
+    deferred[10].resolve({
+      ...sampleRecognizeResult,
+      question: { ...sampleRecognizeResult.question, stemLatex: '重试成功题干' },
+    });
+    expect(await screen.findByText('重试成功题干')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /10\. q10\.jpg/ }));
+    expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
+    expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
+    expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
+    expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
+  });
+
+  it('QuestionPoolView：保留人工修订与识别原图，保存双击只提交一次', async () => {
+    mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
+    let finishSave: ((result: { question: never; reused: boolean }) => void) | undefined;
+    mockApi.createPoolQuestion.mockImplementation(
+      () => new Promise((resolve) => { finishSave = resolve; }),
+    );
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers']}>
+          <QuestionPoolView papers={[]} />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '单题拍照入池' })[0]);
+    const input = screen.getByLabelText('选择单题图片入池') as HTMLInputElement;
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 3])], 'manual.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1));
+    const stemInput = await screen.findByPlaceholderText('拍照识别后自动填充，也可直接输入题干…');
+    fireEvent.change(stemInput, { target: { value: '教师核改后的题干' } });
+
+    const saveButton = screen.getByRole('button', { name: '直接存入独立题池' });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1));
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        poolStatus: 'verified',
+        stemLatex: '教师核改后的题干',
+        deduplicate: true,
+        inlineFigure: sampleRecognizeResult.croppedFigure,
+      }),
+    );
+
+    finishSave?.({ question: {} as never, reused: false });
+    await waitFor(() => expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('已保存'));
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
   });
 
   it('PaperEditorPage：纯 Word 卷隐藏重新提取，拍照录题支持预览配图、查重提示与带图入卷', async () => {
