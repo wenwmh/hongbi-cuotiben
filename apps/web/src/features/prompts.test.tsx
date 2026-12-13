@@ -1137,6 +1137,35 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(dialog.getByRole('heading', { name: /共 2 个文件/ })).toBeInTheDocument();
   });
 
+  it('编辑旧副本时隐藏工具名，预览和保存提交同一份完整正文', async () => {
+    const original = '模糊时调用 crop_and_zoom 放大核实。';
+    const body = original + '先看学生作答。';
+    mockApi.listPromptTemplates.mockResolvedValueOnce([{ ...CUSTOM_GRADE, body: original }]);
+    mockApi.previewPromptTemplate.mockResolvedValueOnce({
+      resolvedName: CUSTOM_GRADE.name,
+      prompt: `系统契约\n\n【评分口径模板】\n${body}`,
+    });
+    mockApi.updatePromptTemplate.mockResolvedValueOnce({ ...CUSTOM_GRADE, body });
+    renderAt('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const input = dialog.getByLabelText(/具体要求/);
+    expect(input).toHaveValue('模糊时放大核实。');
+    const visible = '模糊时放大核实。先看学生作答。';
+    fireEvent.change(input, { target: { value: visible + '  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: /预览要求/ }));
+    expect(await dialog.findByText(visible, { selector: 'p' })).toBeInTheDocument();
+    expect(mockApi.previewPromptTemplate).toHaveBeenCalledWith({
+      scope: 'grade',
+      templateId: CUSTOM_GRADE.id,
+      body,
+    });
+    fireEvent.click(dialog.getByRole('button', { name: '保存要求' }));
+    await waitFor(() =>
+      expect(mockApi.updatePromptTemplate).toHaveBeenCalledWith(CUSTOM_GRADE.id, expect.objectContaining({ body })),
+    );
+  });
+
   it('回归 5：编辑弹窗空正文不触发预览、未保存草稿关闭弹二次确认、Esc 关闭后焦点回到触发按钮', async () => {
     renderAt('/settings?section=prompts');
     expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();

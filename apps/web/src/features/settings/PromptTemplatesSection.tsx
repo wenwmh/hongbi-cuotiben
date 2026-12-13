@@ -4,7 +4,7 @@ import type { PromptScope, PromptTemplateView, User } from '@hongbi/schema';
 import { Check, ChevronDown, ChevronRight, Copy, Eye, Plus, Trash2 } from 'lucide-react';
 import { useBlocker } from 'react-router-dom';
 import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
-import { ruleBody, ruleText } from './ruleText';
+import { createRuleDraft, editRuleDraft, ruleBody, ruleText } from './ruleText';
 import { api, ApiError, type PromptPreviewResponse } from '@/lib/api';
 import { filterTemplatesForOwner, resolveEffectiveDefaultPromptId, splitComposedPrompt } from '@/lib/prompts';
 import {
@@ -95,7 +95,8 @@ export function PromptTemplatesSection({
   const [formScope, setFormScope] = useState<PromptScope>('grade');
   const [formName, setFormName] = useState('');
   const [formDescription, setFormDescription] = useState('');
-  const [formBody, setFormBody] = useState('');
+  const [draft, setDraft] = useState(() => createRuleDraft(''));
+  const formBody = ruleBody(draft).trim();
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewData, setPreviewData] = useState<PromptPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -142,10 +143,10 @@ export function PromptTemplatesSection({
       return (
         formName !== editingTemplate.name ||
         formDescription !== editingTemplate.description ||
-        formBody !== ruleText(editingTemplate.body)
+        formBody !== editingTemplate.body
       );
     }
-    return Boolean(formName.trim() || formDescription.trim() || formBody.trim());
+    return Boolean(formName.trim() || formDescription.trim() || formBody);
   }, [editorOpen, editingTemplate, formName, formDescription, formBody]);
 
   const blocker = useBlocker(isEditorDirty);
@@ -161,7 +162,7 @@ export function PromptTemplatesSection({
 
   useEffect(() => {
     if (!editorOpen || !previewExpanded) return;
-    if (!formBody.trim()) {
+    if (!formBody || formBody.length > 16000) {
       setPreviewData(null);
       setPreviewLoading(false);
       setPreviewError(null);
@@ -176,7 +177,7 @@ export function PromptTemplatesSection({
         .previewPromptTemplate({
           scope: formScope,
           ...(editingTemplate ? { templateId: editingTemplate.id } : {}),
-          body: ruleBody(formBody, editingTemplate?.body),
+          body: formBody,
         })
         .then((res) => {
           if (cancelled) return;
@@ -253,7 +254,7 @@ export function PromptTemplatesSection({
     setFormScope(activeScope);
     setFormName('');
     setFormDescription('');
-    setFormBody('');
+    setDraft(createRuleDraft(''));
     setPreviewExpanded(false);
     setPreviewData(null);
     setPreviewError(null);
@@ -270,7 +271,7 @@ export function PromptTemplatesSection({
     setFormScope(t.scope);
     setFormName(t.name);
     setFormDescription(t.description);
-    setFormBody(ruleText(t.body));
+    setDraft(createRuleDraft(t.body));
     setPreviewExpanded(false);
     setPreviewData(null);
     setPreviewError(null);
@@ -296,7 +297,7 @@ export function PromptTemplatesSection({
     }) => {
       const name = payload.name.trim();
       const description = payload.description.trim();
-      const body = payload.body.trim();
+      const body = payload.body;
       if (!name) throw new Error('请填写要求名称');
       if (!body) throw new Error('请填写具体要求');
       if (payload.editing) {
@@ -595,13 +596,12 @@ export function PromptTemplatesSection({
             if (saveTemplatePendingRef.current) return;
             const trimmedName = formName.trim();
             const trimmedDesc = formDescription.trim();
-            const trimmedBody = formBody.trim();
             const errors: Partial<Record<'name' | 'description' | 'body', string>> = {};
             if (!trimmedName) errors.name = '请填写要求名称';
             else if (trimmedName.length > 200) errors.name = '要求名称不能超过 200 字';
             if (trimmedDesc.length > 1000) errors.description = '适用说明不能超过 1000 字';
-            if (!trimmedBody) errors.body = '请填写具体要求';
-            else if (trimmedBody.length > 16000) errors.body = '具体要求不能超过 16000 字';
+            if (!formBody) errors.body = '请填写具体要求';
+            else if (formBody.length > 16000) errors.body = '具体要求不能超过 16000 字';
             setEditorFieldErrors(errors);
             setEditorFormError(undefined);
             const firstInvalid = (['name', 'description', 'body'] as const).find((k) => errors[k]);
@@ -624,7 +624,7 @@ export function PromptTemplatesSection({
                 scope: formScope,
                 name: formName,
                 description: formDescription,
-                body: ruleBody(formBody, editingTemplate?.body),
+                body: formBody,
               });
             } catch (err) {
               saveTemplatePendingRef.current = false;
@@ -689,9 +689,11 @@ export function PromptTemplatesSection({
             <Textarea
               rows={7}
               disabled={isEditorSaving}
-              value={formBody}
+              value={draft.text}
               onChange={(e) => {
-                setFormBody(e.target.value);
+                const { value, selectionStart } = e.currentTarget;
+                const input = e.nativeEvent as InputEvent;
+                setDraft((previous) => editRuleDraft(previous, value, selectionStart, input));
                 clearEditorFieldError('body');
               }}
               placeholder={
@@ -714,8 +716,10 @@ export function PromptTemplatesSection({
               预览要求
             </button>
             <CollapseMotion open={previewExpanded}>
-              {!formBody.trim() ? (
+              {!formBody ? (
                 <p className="text-sm text-[var(--ink-secondary)]">填写具体要求后即可预览</p>
+              ) : formBody.length > 16000 ? (
+                <p className="text-sm text-[var(--ink-secondary)]">具体要求不能超过 16000 字</p>
               ) : (
                 <RulePreview
                   preview={previewData}
