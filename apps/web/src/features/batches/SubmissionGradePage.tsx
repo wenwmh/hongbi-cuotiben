@@ -648,6 +648,10 @@ function QuestionResultCard({
           delete next[savedKey];
           return next;
         });
+        const hasOtherStepDraft = Object.keys(stepDirty).some((key) => key !== savedKey);
+        if (!selected && !hasOtherStepDraft && !scoreDirty && !commentDirty && rubricDrafts === null) {
+          setScoresOpen(false);
+        }
       }
       setStepConflictNotice(null);
       if (nextSteps.length > 0) {
@@ -1163,6 +1167,14 @@ function QuestionResultCard({
 
   return (
     <article
+      onFocusCapture={(event) => {
+        // 子控件会阻止 click 冒泡，键盘聚焦时也要同步右栏选题与左侧原卷。排除 Portal 内控件。
+        if (!selected && event.currentTarget.contains(event.target)) onSelect();
+      }}
+      onClickCapture={(event) => {
+        // 部分触屏浏览器点击按钮不会先聚焦。
+        if (!selected && event.currentTarget.contains(event.target as Node)) onSelect();
+      }}
       onClick={onSelect}
       data-result-card="expanded"
       tabIndex={-1}
@@ -1382,7 +1394,6 @@ function QuestionResultCard({
           >
             <Input
               value={scoreInput}
-              onFocus={() => { if (!selected) onSelect(); }}
               ref={scoreRef}
               disabled={busy}
               aria-busy={savePending}
@@ -2429,7 +2440,7 @@ export function SubmissionGradePage() {
   const consumedUndoIdsRef = useRef<Set<number>>(new Set());
   const undoInFlightRef = useRef(false);
   const cardRestorersRef = useRef<Map<string, (restored: QuestionResult) => void>>(new Map());
-  const keyboardFocusResultRef = useRef<string | null>(null);
+  const keyboardFocusResultRef = useRef<{ id: string; editScore: boolean } | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
     resultId: string;
     questionNo: string;
@@ -2808,19 +2819,22 @@ export function SubmissionGradePage() {
 
   // 目标正在保存时，焦点落到题卡而非留在旧题输入框，后续 Enter 不会误改旧题。
   useLayoutEffect(() => {
-    const targetId = keyboardFocusResultRef.current;
-    if (!targetId) return;
-    if (!selectedResultId || targetId !== selectedResultId) {
+    const target = keyboardFocusResultRef.current;
+    if (!target) return;
+    if (!selectedResultId || target.id !== selectedResultId) {
       if (selectedResultId) keyboardFocusResultRef.current = null;
       return;
     }
     keyboardFocusResultRef.current = null;
-    const card = cardRefs.current.get(targetId);
-    const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
-    if (input && !input.disabled) input.focus({ preventScroll: true });
-    if (document.activeElement !== input) {
-      card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+    const card = cardRefs.current.get(target.id);
+    if (target.editScore) {
+      const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
+      if (input && !input.disabled) {
+        input.focus({ preventScroll: true });
+        if (document.activeElement === input) return;
+      }
     }
+    card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
   }, [selectedResultId]);
 
   const closePdfPreview = useCallback(() => {
@@ -2906,9 +2920,11 @@ export function SubmissionGradePage() {
       const remaining = [...visible.slice(curIdx + 1), ...visible.slice(0, Math.max(0, curIdx))]
         .find((r) => r.id !== justReviewedId && r.status === 'needs_review');
       if (remaining) {
-        if (document.activeElement?.matches('input[data-score-input]') &&
-            cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
-          keyboardFocusResultRef.current = remaining.id;
+        if (cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
+          keyboardFocusResultRef.current = {
+            id: remaining.id,
+            editScore: isTextEntryShortcutTarget(document.activeElement),
+          };
         }
         selectionOriginRef.current = 'auto_advance';
         selectResult(remaining.id, remaining.page || 1);
@@ -3025,11 +3041,12 @@ export function SubmissionGradePage() {
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
-          // 仅在文本输入态且真正切到另一题时，才把焦点同步到新题得分框：
-          // 非输入态盲改流（Alt+↓ 后直接按 C/W/[ ]）不被强行塞进输入框打断，
-          // 首题按 Alt+↑ 或末题按 Alt+↓ 也不残留脏焦点锁。
+          // 从题内按钮切题后焦点跟到新题卡，保留 C/W 连续改分；输入态才进入得分框。
+          const editScore = isTextEntryShortcutTarget(e.target);
           keyboardFocusResultRef.current =
-            next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
+            next.id !== selectedResultId && (editScore || document.activeElement?.closest('[data-result-id]'))
+              ? { id: next.id, editScore }
+              : null;
           selectionOriginRef.current = 'keyboard';
           selectResult(next.id, next.page || 1);
           setSelectionScrollSeq((n) => n + 1);
@@ -3039,7 +3056,8 @@ export function SubmissionGradePage() {
       }
 
       // Alt+↑/↓ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
-      if (isEditableShortcutTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement) ||
+          e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
@@ -3059,7 +3077,15 @@ export function SubmissionGradePage() {
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
       if (lower === 'c' || lower === 'w') {
-        if (isResultSaving(queryClient, submission.id, selected.id)) return;
+        // 选题切换、紧凑行或旧卷控件仍持有焦点时，绝不能把快捷键写到另一题。
+        const currentCard = cardRefs.current.get(selected.id)?.querySelector('article[aria-current=true]');
+        if (!currentCard || selectedIdRef.current !== selected.id || selected.submissionId !== submission.id ||
+            activeSubmissionIdRef.current !== submission.id || pendingRegradeIds[selected.id] ||
+            isResultSaving(queryClient, submission.id, selected.id)) return;
+        for (const target of [e.target, document.activeElement]) {
+          const card = target instanceof Element && target.closest('[data-result-id]');
+          if (card && card !== currentCard) return;
+        }
         e.preventDefault();
         if (lower === 'c' && selected.maxScore <= 0) {
           const card = cardRefs.current.get(selected.id);

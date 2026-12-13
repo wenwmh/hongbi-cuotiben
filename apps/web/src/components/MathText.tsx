@@ -983,7 +983,11 @@ function restoreProseLineBreaks(text: string): string {
       continue;
     }
     lineBreak.lastIndex = i;
-    if (lineBreak.test(text)) {
+    const looksLikeWindowsPathSegment =
+      text[i + 2] === '\\' &&
+      isAsciiLetter(text.charCodeAt(i + 3)) &&
+      (text[i + 4] === '.' || text[i + 4] === '\\');
+    if (!looksLikeWindowsPathSegment && lineBreak.test(text)) {
       result += text.slice(cursor, i) + '\n';
       cursor = i = lineBreak.lastIndex;
       continue;
@@ -994,6 +998,7 @@ function restoreProseLineBreaks(text: string): string {
     }
     i++;
     while (isAsciiLetter(text.charCodeAt(i))) i++;
+    while (text[i] === ' ' || text[i] === '\t') i++;
     while (text[i] === '{') {
       const end = scanBalancedBraces(text, i);
       if (end === -1) break;
