@@ -41,11 +41,24 @@ const mockApi = vi.hoisted(() => ({
   paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
+const mockAssignmentsApi = vi.hoisted(() => ({
+  listAssignments: vi.fn(),
+  createAssignment: vi.fn(),
+}));
+
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
     api: { ...actual.api, ...mockApi },
+  };
+});
+
+vi.mock('@/lib/assignmentsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/assignmentsApi')>();
+  return {
+    ...actual,
+    assignmentsApi: { ...actual.assignmentsApi, ...mockAssignmentsApi },
   };
 });
 
@@ -230,6 +243,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     mockApi.listProviders.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listBatches.mockResolvedValue([]);
+    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
+    mockAssignmentsApi.createAssignment.mockResolvedValue({ id: 'assignment-new', batchId: 'batch-new', title: '发布成功' });
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listTopics.mockResolvedValue([]);
     mockApi.listMistakes.mockResolvedValue([]);
@@ -454,6 +469,77 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledWith(
       expect.objectContaining({ promptTemplateId: CUSTOM_GRADE.id }),
     ));
+  });
+
+  it('代教师发布沿用任课教师要求时省略模板字段，失败后保留显式严格版并可重试', async () => {
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, id: 'admin-1', role: 'admin' });
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'class-teacher-b', name: '教师乙班', ownerId: 'teacher-b', code: 'B01' },
+    ]);
+    mockAssignmentsApi.createAssignment
+      .mockRejectedValueOnce(new Error('模拟暂时失败'))
+      .mockResolvedValueOnce({ id: 'assignment-retry', batchId: 'batch-retry', title: '代发布作业' });
+
+    const { client } = renderAt('/batches?create=assignment');
+    const dialog = within(await screen.findByRole('dialog'));
+    const classSelect = await dialog.findByRole('combobox', { name: '目标班级' });
+    await waitFor(() => expect(classSelect).toHaveTextContent('教师乙班'));
+    expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    expect(dialog.getByRole('combobox', { name: '批改要求' })).toHaveTextContent('沿用任课教师的批改要求');
+
+    fireEvent.change(dialog.getByPlaceholderText(/八年级数学/), { target: { value: '代发布作业' } });
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(1));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[0][0]).not.toHaveProperty('promptTemplateId');
+    expect(await dialog.findByText('模拟暂时失败')).toBeInTheDocument();
+
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    mockApi.listPromptTemplates.mockRejectedValueOnce(new Error('模板请求暂时失败'));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['prompt-templates', 'grade'] });
+    });
+    expect(dialog.getByRole('combobox', { name: '批改要求' })).toHaveTextContent('中高考严格过程版');
+    await waitFor(() => expect(mockApi.listPromptTemplates).toHaveBeenCalledTimes(2));
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(2));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[1][0]).toMatchObject({
+      classId: 'class-teacher-b',
+      promptTemplateId: BUILTIN_STRICT.id,
+    });
+  });
+
+  it('取消代教师创建后新表单恢复沿用状态，切换教师归属清除旧选择且严格版不标记为默认', async () => {
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, id: 'admin-1', role: 'admin' });
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'class-teacher-b', name: '教师乙班', ownerId: 'teacher-b', code: 'B01' },
+      { id: 'class-teacher-c', name: '教师丙班', ownerId: 'teacher-c', code: 'C01' },
+    ]);
+
+    renderAt('/batches?create=assignment');
+    let dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByRole('combobox', { name: '目标班级' });
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    expect(dialog.getByRole('button', { name: /本次批改 · 中高考严格过程版/ })).toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
+    dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级在线作业' }));
+    await dialog.findByRole('combobox', { name: '目标班级' });
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument();
+
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    await selectRadixOption(dialog.getByRole('combobox', { name: '目标班级' }), /教师丙班/);
+    await waitFor(() => expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument());
+    const promptSelect = dialog.getByRole('combobox', { name: '批改要求' });
+    expect(promptSelect).toHaveTextContent('沿用任课教师的批改要求');
+    fireEvent.pointerDown(promptSelect, { button: 0, ctrlKey: false });
+    fireEvent.click(promptSelect);
+    expect(await screen.findByRole('option', { name: '中高考严格过程版（系统预设）' })).toBeInTheDocument();
   });
 
   it('批次详情页：顶部展示模板与 2400px 高清徽标，支持「批改策略」弹窗调用 PATCH /batches/:id', async () => {

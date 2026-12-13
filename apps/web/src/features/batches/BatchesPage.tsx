@@ -250,7 +250,7 @@ export function BatchesPage() {
   const [paperId, setPaperId] = useState('');
   const [providerId, setProviderId] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
-  const [asgnPromptTemplateOverride, setAsgnPromptTemplateOverride] = useState<string | null | undefined>(undefined);
+  const [asgnPromptTemplateOverride, setAsgnPromptTemplateOverride] = useState<string | undefined>(undefined);
   const [highResOverride, setHighResOverride] = useState<boolean | null>(null);
   const [solveBeforeGradeOverride, setSolveBeforeGradeOverride] = useState<boolean | null>(null);
   const [recheckModeOverride, setRecheckModeOverride] = useState<'off' | 'smart' | null>(null);
@@ -352,6 +352,13 @@ export function BatchesPage() {
     [assignmentClasses, asgnClassId],
   );
   const asgnTargetOwnerId = selectedAsgnClass?.ownerId ?? me?.id;
+  const previousAsgnTargetOwnerId = useRef(asgnTargetOwnerId);
+  useEffect(() => {
+    if (previousAsgnTargetOwnerId.current !== asgnTargetOwnerId) {
+      previousAsgnTargetOwnerId.current = asgnTargetOwnerId;
+      setAsgnPromptTemplateOverride(undefined);
+    }
+  }, [asgnTargetOwnerId]);
 
   const usablePapers = useMemo(
     () =>
@@ -447,7 +454,7 @@ export function BatchesPage() {
       buildPromptSelectOptions(
         asgnGradeTemplates,
         'grade',
-        asgnEffectiveDefaultGradeId,
+        assigningForAnotherTeacher ? undefined : asgnEffectiveDefaultGradeId,
         assigningForAnotherTeacher ? '沿用任课教师的批改要求' : undefined,
         asgnPromptTemplateId,
         gradeTemplatesLoadState,
@@ -847,6 +854,7 @@ export function BatchesPage() {
       setPaperId('');
       setProviderId('');
       setPromptTemplateOverride(null);
+      setAsgnPromptTemplateOverride(undefined);
       setHighResOverride(null);
       setSolveBeforeGradeOverride(null);
       setRecheckModeOverride(null);
@@ -909,6 +917,7 @@ export function BatchesPage() {
 
   const resetCreateOverrides = () => {
     setPromptTemplateOverride(null);
+    setAsgnPromptTemplateOverride(undefined);
     setHighResOverride(null);
     setSolveBeforeGradeOverride(null);
     setRecheckModeOverride(null);
@@ -1351,9 +1360,13 @@ export function BatchesPage() {
 
   const createTemplates = createMode === 'assignment' ? asgnGradeTemplates : gradeTemplates;
   const createTemplateId = createMode === 'assignment' ? asgnPromptTemplateId : promptTemplateId;
-  const setCreateTemplateOverride = createMode === 'assignment' && assigningForAnotherTeacher
-    ? setAsgnPromptTemplateOverride
-    : setPromptTemplateOverride;
+  const setCreateTemplateOverride = (id: string | null) => {
+    if (createMode === 'assignment' && assigningForAnotherTeacher) {
+      setAsgnPromptTemplateOverride(id ?? undefined);
+    } else {
+      setPromptTemplateOverride(id);
+    }
+  };
   const renderAdvancedGradingSection = (formPrefix: string) => (
     <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
       <button
