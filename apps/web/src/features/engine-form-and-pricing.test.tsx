@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import {
@@ -187,15 +188,17 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
 
     fireEvent.click(await screen.findByRole('button', { name: /接入 AI 引擎/ }));
     const dialog = await screen.findByRole('dialog');
-    const presetSelect = within(dialog).getByLabelText(/接入方式 \/ 服务商预设/) as HTMLSelectElement;
+    const presetSelect = within(dialog).getByRole('combobox', { name: /接入方式 \/ 服务商预设/ });
 
     // 管理员端可见本机 Ollama 分组
-    expect(within(presetSelect).getByRole('option', { name: '本机 Ollama' })).toBeInTheDocument();
-    expect(within(presetSelect).getByRole('option', { name: '自定义中转站（OpenAI Chat）' })).toBeInTheDocument();
-    expect(within(presetSelect).getByRole('option', { name: 'Anthropic Claude' })).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(presetSelect);
+    expect(await screen.findByRole('option', { name: '本机 Ollama' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '自定义中转站（OpenAI Chat）' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Anthropic Claude' })).toBeInTheDocument();
 
     // 选择 Anthropic Claude：只填充名称/协议/地址，批改模型保持空白
-    fireEvent.change(presetSelect, { target: { value: 'anthropic' } });
+    await user.click(screen.getByRole('option', { name: 'Anthropic Claude' }));
     expect((within(dialog).getByLabelText(/显示名称/) as HTMLInputElement).value).toBe('Anthropic Claude');
     expect((within(dialog).getByLabelText(/服务地址/) as HTMLInputElement).value).toBe('https://api.anthropic.com');
     expect((within(dialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
@@ -430,10 +433,11 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
       </AppProviders>,
     );
     const nonAdminDialog = await screen.findByRole('dialog');
-    const nonAdminPresetSelect = within(nonAdminDialog).getByLabelText(/接入方式 \/ 服务商预设/);
-    expect(within(nonAdminPresetSelect).queryByRole('option', { name: '本机 Ollama' })).toBeNull();
-    expect(
-      within(nonAdminPresetSelect).getByRole('option', { name: 'Anthropic Claude' }),
-    ).toBeInTheDocument();
+    const nonAdminPresetSelect = within(nonAdminDialog).getByRole('combobox', {
+      name: /接入方式 \/ 服务商预设/,
+    });
+    await userEvent.setup().click(nonAdminPresetSelect);
+    expect(screen.queryByRole('option', { name: '本机 Ollama' })).toBeNull();
+    expect(screen.getByRole('option', { name: 'Anthropic Claude' })).toBeInTheDocument();
   });
 });

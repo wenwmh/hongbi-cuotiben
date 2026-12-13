@@ -10,6 +10,8 @@ export interface SelectOption {
   label: string;
   description?: string;
   disabled?: boolean;
+  group?: string;
+  groupLabel?: string;
 }
 
 export interface RadixSelectProps {
@@ -49,6 +51,40 @@ export function RadixSelect({
   const hasMatch = options.some((o) => o.value === value);
   const mappedValue = value === '' ? EMPTY_SENTINEL : value;
   const selectValue = hasMatch ? mappedValue : undefined;
+  const optionGroups: Array<{ key: string; label?: string; options: SelectOption[] }> = [];
+  for (const option of options) {
+    const key = option.group ?? '';
+    const previous = optionGroups.at(-1);
+    if (!previous || previous.key !== key) {
+      optionGroups.push({ key, label: option.groupLabel, options: [option] });
+    } else {
+      previous.options.push(option);
+    }
+  }
+
+  const renderOption = (opt: SelectOption) => {
+    const itemVal = opt.value === '' ? EMPTY_SENTINEL : opt.value;
+    return (
+      <SelectPrimitive.Item
+        key={itemVal}
+        value={itemVal}
+        disabled={opt.disabled}
+        className="relative flex min-h-8 select-none items-center justify-between gap-2 rounded-md px-2.5 py-1.5 pr-8 text-xs text-[var(--ink-primary)] outline-none transition-colors duration-100 data-[highlighted]:bg-[var(--bg-subtle)] data-[state=checked]:font-medium data-[disabled]:pointer-events-none data-[disabled]:opacity-45 cursor-pointer"
+      >
+        <div className="min-w-0 flex-1">
+          <SelectPrimitive.ItemText>
+            <span className="block truncate">{opt.label}</span>
+          </SelectPrimitive.ItemText>
+          {opt.description && (
+            <span className="block truncate text-[10px] font-normal text-[var(--ink-muted)]">{opt.description}</span>
+          )}
+        </div>
+        <SelectPrimitive.ItemIndicator className="absolute right-2.5 flex items-center text-[var(--brand)]">
+          <Check className="h-3.5 w-3.5" />
+        </SelectPrimitive.ItemIndicator>
+      </SelectPrimitive.Item>
+    );
+  };
 
   return (
     <SelectPrimitive.Root
@@ -92,31 +128,16 @@ export function RadixSelect({
             {options.length === 0 ? (
               <div className="px-3 py-4 text-center text-xs text-[var(--ink-muted)]">暂无可选项</div>
             ) : (
-              options.map((opt) => {
-                const itemVal = opt.value === '' ? EMPTY_SENTINEL : opt.value;
-                return (
-                  <SelectPrimitive.Item
-                    key={itemVal}
-                    value={itemVal}
-                    disabled={opt.disabled}
-                    className="relative flex min-h-8 select-none items-center justify-between gap-2 rounded-md px-2.5 py-1.5 pr-8 text-xs text-[var(--ink-primary)] outline-none transition-colors duration-100 data-[highlighted]:bg-[var(--bg-subtle)] data-[state=checked]:font-medium data-[disabled]:pointer-events-none data-[disabled]:opacity-45 cursor-pointer"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <SelectPrimitive.ItemText>
-                        <span className="block truncate">{opt.label}</span>
-                      </SelectPrimitive.ItemText>
-                      {opt.description && (
-                        <span className="block truncate text-[10px] font-normal text-[var(--ink-muted)]">
-                          {opt.description}
-                        </span>
-                      )}
-                    </div>
-                    <SelectPrimitive.ItemIndicator className="absolute right-2.5 flex items-center text-[var(--brand)]">
-                      <Check className="h-3.5 w-3.5" />
-                    </SelectPrimitive.ItemIndicator>
-                  </SelectPrimitive.Item>
-                );
-              })
+              optionGroups.map((group, index) => (
+                <SelectPrimitive.Group key={`${group.key}-${index}`}>
+                  {group.label && (
+                    <SelectPrimitive.Label className="px-2.5 pb-1 pt-2 text-[10px] font-semibold tracking-wide text-[var(--ink-muted)]">
+                      {group.label}
+                    </SelectPrimitive.Label>
+                  )}
+                  {group.options.map(renderOption)}
+                </SelectPrimitive.Group>
+              ))
             )}
           </SelectPrimitive.Viewport>
           <SelectPrimitive.ScrollDownButton className="flex h-6 items-center justify-center bg-[var(--bg-surface)] text-[var(--ink-muted)]">

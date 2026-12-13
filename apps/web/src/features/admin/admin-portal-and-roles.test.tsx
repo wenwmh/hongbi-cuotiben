@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import {
@@ -429,9 +430,9 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     const sharedCheckbox = within(dialog).getByRole('checkbox');
     expect(sharedCheckbox).toHaveAttribute('data-state', 'checked');
 
-    fireEvent.change(within(dialog).getByLabelText(/接入方式 \/ 服务商预设/), {
-      target: { value: 'ollama' },
-    });
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole('combobox', { name: /接入方式 \/ 服务商预设/ }));
+    await user.click(await screen.findByRole('option', { name: '本机 Ollama' }));
     expect((within(dialog).getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');
     fireEvent.change(within(dialog).getByPlaceholderText('sk-...'), {
       target: { value: 'ollama-local-key' },

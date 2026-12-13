@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Select } from './primitives';
 import { RadixSelect } from './select';
 
@@ -51,5 +52,39 @@ describe('Select / RadixSelect 未命中非空 value 安全回退', () => {
     const trigger = screen.getByRole('combobox', { name: '错因选择' });
     expect(trigger).toHaveTextContent('错因标签');
     expect(trigger).toHaveAttribute('data-placeholder');
+  });
+
+  it('保留 options 中的分组顺序与标题，并支持键盘选择和 Escape 关闭', async () => {
+    const user = userEvent.setup();
+    const onValueChange = vi.fn();
+    render(
+      <RadixSelect
+        aria-label="服务商预设"
+        value="openai"
+        onValueChange={onValueChange}
+        options={[
+          { value: '', label: '请选择' },
+          { value: 'custom', label: '自定义入口', group: 'custom', groupLabel: '自定义 / 中转站' },
+          { value: 'openai', label: 'OpenAI 官方', group: 'international', groupLabel: '国际官方' },
+          { value: 'google', label: 'Google Gemini', group: 'international', groupLabel: '国际官方' },
+        ]}
+      />,
+    );
+
+    const trigger = screen.getByRole('combobox', { name: '服务商预设' });
+    await user.click(trigger);
+    expect(screen.getByText('自定义 / 中转站')).toBeInTheDocument();
+    expect(screen.getByText('国际官方')).toBeInTheDocument();
+    expect(screen.getAllByRole('group').map((group) => group.textContent)).toEqual([
+      '请选择',
+      '自定义 / 中转站自定义入口',
+      '国际官方OpenAI 官方Google Gemini',
+    ]);
+    await user.keyboard('g');
+    await user.keyboard('{Enter}');
+    expect(onValueChange).toHaveBeenCalledWith('google');
+    await user.click(trigger);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 });
