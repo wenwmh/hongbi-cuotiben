@@ -569,6 +569,60 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(screen.getByRole('button', { name: /开始矢量重绘/ })).toBeEnabled();
   });
 
+  it.each(['题池', '校题'])('重绘回焦：%s 等待可键盘退出，Esc 和成功都回原按钮', async (entry) => {
+    const pool = entry === '题池';
+    const redraw = pool ? mockApi.redrawPoolQuestionFigure : mockApi.redrawPaperQuestionFigure;
+    redraw.mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(pool ? samplePoolGraphicChoice : sampleCompositePaperDetail.questions[0]);
+    if (pool) renderWithProviders(<PapersPage />, ['/papers?tab=pool']);
+    else renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    const trigger = (await screen.findAllByRole('button', { name: /AI 矢量重绘/ }))[pool ? 1 : 0];
+    for (const stop of [true, false]) {
+      trigger.focus();
+      fireEvent.click(trigger);
+      const submit = screen.getByRole('button', { name: '开始矢量重绘' });
+      submit.focus();
+      fireEvent.click(submit);
+      if (stop) {
+        expect(screen.getByRole('button', { name: /停止等待/ })).toHaveFocus();
+        fireEvent.keyDown(document, { key: 'Escape' });
+      }
+      await waitFor(() => expect(trigger).toHaveFocus());
+    }
+  });
+
+  it('共享题停止等待后只改文字不回写旧图，显式编辑和清空仍发送', async () => {
+    let finish!: (question: PaperDetail['questions'][number]) => void;
+    mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    fireEvent.click(screen.getByRole('button', { name: '开始矢量重绘' }));
+    fireEvent.click(screen.getByRole('button', { name: /停止等待/ }));
+    await act(async () => { finish({ ...sampleCompositePaperDetail.questions[0], figureSvg: redrawnSvg }); });
+    const save = async (count: number) => {
+      const button = screen.getByRole('button', { name: '保存本题' });
+      fireEvent.click(button);
+      await waitFor(() => expect(mockApi.updatePaperQuestion).toHaveBeenCalledTimes(count));
+      await waitFor(() => expect(button).toBeEnabled());
+      return mockApi.updatePaperQuestion.mock.calls[count - 1][1];
+    };
+    fireEvent.change(screen.getByLabelText(/母题公共题干 LaTeX/), { target: { value: '仅改题干' } });
+    const textOnly = await save(1);
+    expect(textOnly.stemLatex).toBe('仅改题干');
+    expect(Object.keys(textOnly).filter((field) => field.startsWith('figure'))).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/SVG 矢量源码/), { target: { value: redrawnSvg } });
+    expect(await save(2)).toMatchObject({ figureSvg: redrawnSvg });
+    fireEvent.change(screen.getByLabelText(/SVG 矢量源码/), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText(/图注（可选）/), { target: { value: '' } });
+    expect(await save(3)).toMatchObject({ figureSvg: null, figureCaption: null });
+  });
+
   it('PaperEditorPage：支持复合小问自动汇总分值、AI 拟答保存即确认、图形选项无空壳、AI 矢量重绘与独立变式题分支', async () => {
     renderWithProviders(
       <Routes>

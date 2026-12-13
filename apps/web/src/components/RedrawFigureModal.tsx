@@ -36,6 +36,7 @@ export interface RedrawFigureModalProps<T> {
   initialFigureKind?: FigureKind | null;
   onSubmit: (id: string, input: RedrawFigureInput, signal: AbortSignal) => Promise<T>;
   onSuccess: (result: T) => void;
+  returnFocus?: () => HTMLElement | null;
 }
 
 export function RedrawFigureModal<T>({
@@ -46,7 +47,9 @@ export function RedrawFigureModal<T>({
   initialFigureKind,
   onSubmit,
   onSuccess,
+  returnFocus,
 }: RedrawFigureModalProps<T>) {
+  const stopButton = useRef<HTMLButtonElement>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -71,6 +74,10 @@ export function RedrawFigureModal<T>({
     // 同题后台刷新不重置正在填写的说明；只在打开、换题时初始化。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, targetId]);
+
+  useLayoutEffect(() => {
+    if (open && pending) stopButton.current?.focus();
+  }, [open, pending]);
 
   const close = () => {
     stopWaiting();
@@ -108,15 +115,25 @@ export function RedrawFigureModal<T>({
   return (
     <ModalDialog
       open={open}
+      onCloseAutoFocus={(event) => {
+        // 快速重开或切到另一弹窗时，不能让旧窗口的延迟卸载抢走焦点。
+        if (document.activeElement?.closest('[role="dialog"][data-state="open"]')) return;
+        const target = returnFocus?.();
+        if (target?.isConnected) {
+          event.preventDefault();
+          target.focus();
+        }
+      }}
       onOpenChange={(next) => {
         if (!next) close();
       }}
       title={title}
-      description="AI 会根据原图与题干生成矢量图，原图可随时切换核对。停止等待不代表取消后台重绘，结果仍可能保存到本题。"
+      description="停止等待不代表取消后台重绘。结果仍可能更新本题及关联试卷、错题；再次重绘前请刷新核对，避免互相覆盖。"
       widthClass="max-w-lg"
       footer={
         <DialogActionBar error={error}>
           <Button
+            ref={stopButton}
             variant="secondary"
             className="max-sm:min-h-[40px]"
             onClick={close}

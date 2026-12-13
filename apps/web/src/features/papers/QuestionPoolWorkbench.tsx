@@ -652,6 +652,8 @@ export function QuestionPoolView({
   const [selectedMap, setSelectedMap] = useState<Map<string, PoolQuestionView>>(() => new Map());
   const [assembleOpen, setAssembleOpen] = useState(false);
   const [photoCaptureOpen, setPhotoCaptureOpen] = useState(false);
+  const redrawTrigger = useRef<HTMLButtonElement>(null);
+  const poolSearch = useRef<HTMLInputElement>(null);
   const [redrawTarget, setRedrawTarget] = useState<PoolQuestionView | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PoolQuestionView | null>(null);
 
@@ -791,6 +793,7 @@ export function QuestionPoolView({
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <Input
+                ref={poolSearch}
                 aria-label="筛选独立题池"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
@@ -981,7 +984,10 @@ export function QuestionPoolView({
                             size="sm"
                             variant="secondary"
                             className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
-                            onClick={() => setRedrawTarget(q)}
+                            onClick={(event) => {
+                              redrawTrigger.current = event.currentTarget;
+                              setRedrawTarget(q);
+                            }}
                           >
                             <Sparkles className="h-3 w-3 text-[var(--brand)]" />
                             AI 矢量重绘
@@ -1133,6 +1139,7 @@ export function QuestionPoolView({
 
       <RedrawFigureModal
         targetId={redrawTarget?.id}
+        returnFocus={() => redrawTrigger.current?.isConnected ? redrawTrigger.current : poolSearch.current}
         open={Boolean(redrawTarget)}
         onOpenChange={(open) => {
           if (!open) setRedrawTarget(null);
