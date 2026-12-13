@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import * as React from 'react';
-import { AnimatePresence, motion, useIsPresent, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion, type HTMLMotionProps } from 'framer-motion';
 import { cn } from './utils';
 
 export const EASE_EDITORIAL = [0.22, 1, 0.36, 1] as const;
@@ -24,29 +24,21 @@ export function PageTransition({ children, className }: { children: ReactNode; c
   );
 }
 
-/** 固定外壳内只柔化局部内容；旧接口兼容，退出项立即退出交互与可访问性树。 */
-function ContentSoftSwapItem({ children, className, reduced }: {
-  children: ReactNode; className?: string; reduced: boolean;
-}) {
-  const present = useIsPresent() ?? true;
-  return (
-    <motion.div aria-hidden={!present} inert={!present} initial={false}
-      animate={{ opacity: 1 }} exit={reduced ? undefined : { opacity: 0 }}
-      transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
-      className={cn(className, !present && 'pointer-events-none')}>
-      {children}
-    </motion.div>
-  );
-}
-
+/** 切换时立即卸载旧树（包括挂到 body 的 Radix Portal），只对新内容做淡入。 */
 export function ContentSoftSwap({ swapKey, children, className }: {
   swapKey: string; children: ReactNode; className?: string;
 }) {
-  const reduced = useReducedMotion() ?? false;
+  const reduced = useReducedMotion();
   return (
-    <AnimatePresence mode="sync" initial={false}>
-      <ContentSoftSwapItem key={swapKey} reduced={reduced} className={className}>{children}</ContentSoftSwapItem>
-    </AnimatePresence>
+    <motion.div
+      key={swapKey}
+      initial={reduced ? false : { opacity: 0.4 }}
+      animate={{ opacity: 1 }}
+      transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
+      className={className}
+    >
+      {children}
+    </motion.div>
   );
 }
 
