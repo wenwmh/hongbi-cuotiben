@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { useToast } from '@/app/providers';
 import { api, type ListPoolQuestionsResponse } from '@/lib/api';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { useRouteConfirmation } from './useRouteConfirmation';
 
 type Action = 'verify' | 'delete';
 type Plan = {
@@ -46,6 +47,7 @@ async function submitQuestions({ action, targets, epoch }: Plan & { epoch: numbe
 export function useQuestionManagement(
   items: PoolQuestionView[],
   setBasket: React.Dispatch<React.SetStateAction<Map<string, PoolQuestionView>>>,
+  pageKey: string,
 ) {
   const client = useQueryClient();
   const { push } = useToast();
@@ -54,7 +56,8 @@ export function useQuestionManagement(
   const [active, setActive] = useState(false);
   const [ids, setIds] = useState(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, string>());
-  const [plan, setPlan] = useState<Plan | null>(null);
+  const confirmation = useRouteConfirmation<Plan>();
+  const plan = confirmation.target;
   const anchor = useRef<string | null>(null);
   const selected = items.filter((q) => ids.has(q.id));
 
@@ -62,8 +65,10 @@ export function useQuestionManagement(
     anchor.current = null;
     setIds(new Set());
     setErrors(new Map());
-    setPlan(null);
+    confirmation.dismiss();
   }
+
+  useLayoutEffect(clear, [pageKey]);
 
   function exit() {
     clear();
@@ -88,9 +93,9 @@ export function useQuestionManagement(
     setIds(new Set(selected.length === items.length ? [] : items.map((q) => q.id)));
   }
 
-  function prepare(action: Action, questions = selected) {
+  function prepare(action: Action, button: HTMLButtonElement, questions = selected) {
     const targets = questions.filter((q) => eligible(q, action));
-    if (targets.length) setPlan({ action, targets, skipped: questions.length - targets.length });
+    if (targets.length) confirmation.open({ action, targets, skipped: questions.length - targets.length }, button);
   }
 
   const mutation = useMutation({
@@ -119,7 +124,7 @@ export function useQuestionManagement(
         return next;
       });
       anchor.current = null;
-      setPlan(null);
+      confirmation.dismiss();
       setErrors(failures);
       setIds(new Set(failures.keys()));
       const summary = `${action === 'verify' ? '已入库' : '已删除'} ${succeeded.size} 题`;
@@ -133,14 +138,14 @@ export function useQuestionManagement(
     onSettled: lock.release,
   });
 
-  function submit(request = plan) {
-    if (!request || busy) return;
+  function submit(request: Plan) {
+    if (busy) return;
     // 后台刷新可能改变引用状态，只复核弹窗中已明确列出的题目。
     const valid = request.targets.every((target) =>
       items.some((q) => q.id === target.id && q.updatedAt === target.updatedAt && eligible(q, request.action)),
     );
     if (!valid) {
-      setPlan(null);
+      confirmation.dismiss();
       push('题目状态已变化，请核对后重新选择', 'info');
       return;
     }
@@ -157,13 +162,15 @@ export function useQuestionManagement(
   }, [active, plan, busy]);
 
   return {
-    active, busy, errors, plan, ids, toggle, togglePage, selected, clear, exit, prepare,
+    active, busy, errors, plan, ids, toggle, togglePage, selected, exit, prepare,
     enter: () => {
       clear();
       setActive(true);
     },
-    cancel: () => setPlan(null),
-    confirm: () => submit(),
+    cancel: confirmation.cancel,
+    dismiss: confirmation.dismiss,
+    onCloseAutoFocus: confirmation.onCloseAutoFocus,
+    confirm: () => confirmation.confirm(submit),
     verify: (q: PoolQuestionView) => submit({ action: 'verify', targets: [q], skipped: 0 }),
     verifyCount: selected.filter((q) => eligible(q, 'verify')).length,
     deleteCount: selected.filter((q) => eligible(q, 'delete')).length,

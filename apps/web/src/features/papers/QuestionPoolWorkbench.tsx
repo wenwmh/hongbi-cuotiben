@@ -710,16 +710,18 @@ export function QuestionPoolView({
 
   const items = poolQuery.data?.items ?? [];
   const total = poolQuery.data?.total ?? 0;
-  const manage = useQuestionManagement(items, setSelectedMap);
+  const pageKey = JSON.stringify(poolQueryParams);
+  const manage = useQuestionManagement(items, setSelectedMap, pageKey);
   const deleting = manage.plan?.action === 'delete';
   const targets = manage.plan?.targets ?? [];
   const inBasket = targets.filter((q) => selectedMap.has(q.id)).length;
-  const pageKey = JSON.stringify(poolQueryParams);
   const hasFilter = Boolean(appliedQuery || kindFilter !== 'all' || statusFilter !== 'all');
 
-  useEffect(() => {
-    manage.clear();
-  }, [pageKey]);
+  function goToPage(nextOffset: number) {
+    // 筛选、翻页与旧确认点击可能发生在同一次渲染前。
+    manage.dismiss();
+    setOffset(nextOffset);
+  }
 
   useEffect(() => {
     if (poolQuery.isSuccess && !poolQuery.isFetching && offset > 0 && offset >= total) {
@@ -786,7 +788,7 @@ export function QuestionPoolView({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              setOffset(0);
+              goToPage(0);
               setAppliedQuery(queryInput);
             }}
             className="flex w-full min-w-0 items-center gap-1.5 md:w-auto md:flex-1"
@@ -808,7 +810,7 @@ export function QuestionPoolView({
                   onClick={() => {
                     setQueryInput('');
                     setAppliedQuery('');
-                    setOffset(0);
+                    goToPage(0);
                   }}
                   className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[36px] max-sm:min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
@@ -826,7 +828,7 @@ export function QuestionPoolView({
             value={kindFilter}
             onChange={(e) => {
               setKindFilter(e.target.value as PoolKindFilter);
-              setOffset(0);
+              goToPage(0);
             }}
             className="h-8 w-28 max-sm:min-h-10 max-sm:w-32 sm:text-xs max-sm:text-sm"
           >
@@ -853,7 +855,7 @@ export function QuestionPoolView({
                   aria-pressed={active}
                   onClick={() => {
                     setStatusFilter(opt.value);
-                    setOffset(0);
+                    goToPage(0);
                   }}
                   className={cn(
                     'inline-flex h-8 max-sm:min-h-10 items-center whitespace-nowrap rounded-[4px] border px-2 text-xs font-medium transition-colors cursor-pointer',
@@ -893,11 +895,11 @@ export function QuestionPoolView({
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="brand" className="max-sm:min-h-10"
-              disabled={!manage.verifyCount || manage.busy} onClick={() => manage.prepare('verify')}>
+              disabled={!manage.verifyCount || manage.busy} onClick={(event) => manage.prepare('verify', event.currentTarget)}>
               <CheckCircle2 className="h-3.5 w-3.5" />确认入库（{manage.verifyCount}）
             </Button>
             <Button size="sm" variant="secondary" className="text-[var(--verdict-wrong)] max-sm:min-h-10"
-              disabled={!manage.deleteCount || manage.busy} onClick={() => manage.prepare('delete')}>
+              disabled={!manage.deleteCount || manage.busy} onClick={(event) => manage.prepare('delete', event.currentTarget)}>
               <Trash2 className="h-3.5 w-3.5" />删除（{manage.deleteCount}）
             </Button>
           </div>
@@ -1053,7 +1055,7 @@ export function QuestionPoolView({
                             title="删除题目"
                             aria-label={`删除第 ${index + 1} 题`}
                             className="h-7 max-sm:min-h-[40px] max-sm:min-w-[40px] px-1.5 hover:text-[var(--verdict-wrong)]"
-                            onClick={() => manage.prepare('delete', [q])}
+                            onClick={(event) => manage.prepare('delete', event.currentTarget, [q])}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -1086,7 +1088,7 @@ export function QuestionPoolView({
               size="sm"
               variant="secondary"
               disabled={offset <= 0 || poolQuery.isFetching}
-              onClick={() => setOffset((prev) => Math.max(0, prev - POOL_PAGE_SIZE))}
+              onClick={() => goToPage(Math.max(0, offset - POOL_PAGE_SIZE))}
               className="h-8 max-sm:min-h-[40px]"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
@@ -1096,7 +1098,7 @@ export function QuestionPoolView({
               size="sm"
               variant="secondary"
               disabled={offset + POOL_PAGE_SIZE >= total || poolQuery.isFetching}
-              onClick={() => setOffset((prev) => prev + POOL_PAGE_SIZE)}
+              onClick={() => goToPage(offset + POOL_PAGE_SIZE)}
               className="h-8 max-sm:min-h-[40px]"
             >
               下一页
@@ -1146,6 +1148,7 @@ export function QuestionPoolView({
 
       <ConfirmDialog
         open={Boolean(manage.plan)}
+        onCloseAutoFocus={manage.onCloseAutoFocus}
         onOpenChange={(open) => { if (!open) manage.cancel(); }}
         title={deleting ? `永久删除 ${targets.length} 道题？` : `确认将 ${targets.length} 道题入库？`}
         description={deleting

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import type {
   BatchDetail,
   Paper,
@@ -41,6 +41,7 @@ import type { EnrichedStudentMistakeView } from '@/lib/studentApi';
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
   listPapers: vi.fn(),
+  deletePaper: vi.fn(),
   getPaper: vi.fn(),
   addPaperQuestion: vi.fn(),
   updatePaperQuestion: vi.fn(),
@@ -467,6 +468,91 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(within(partsEl as HTMLElement).getByText('(1)')).toBeInTheDocument();
     expect(within(partsEl as HTMLElement).getByText('(2)')).toBeInTheDocument();
     expect(within(partsEl as HTMLElement).getAllByText('3分')).toHaveLength(2);
+  });
+
+  it('单题删除在历史快速往返时立即失效，重新确认只提交一次', async () => {
+    const q = { ...samplePoolGeometry, usageCount: 0 };
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [q], total: 1 });
+    mockApi.deletePoolQuestion.mockResolvedValue(undefined);
+    renderWithProviders(<PapersPage />, ['/papers']);
+    const trigger = await screen.findByRole('button', { name: '删除第 1 题' });
+    fireEvent.click(trigger);
+    const stale = screen.getByRole('button', { name: '确认删除' });
+    stale.focus();
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      stale.click();
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
+
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    fireEvent.click(trigger);
+    const confirm = screen.getByRole('button', { name: '确认删除' });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await waitFor(() => expect(mockApi.deletePoolQuestion.mock.calls).toEqual([[q.id]]));
+  });
+
+  it('等效路由关闭批量确认并保留勾选，筛选变化清除管理选择，组卷篮保留', async () => {
+    let navigate: ReturnType<typeof useNavigate>;
+    function Pool() {
+      navigate = useNavigate();
+      return <PapersPage />;
+    }
+    const q = { ...samplePoolGeometry, usageCount: 0 };
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [q], total: 1 });
+    renderWithProviders(<Pool />, ['/papers?tab=pool', '/papers']);
+    const button = (name: string) => screen.getByRole('button', { name });
+    const basketLabel = '勾选第 1 题加入组卷篮';
+    fireEvent.click(await screen.findByRole('checkbox', { name: basketLabel }));
+    fireEvent.click(button('批量管理'));
+    fireEvent.click(screen.getByRole('checkbox', { name: '管理第 1 题' }));
+    const trigger = button('删除（1）');
+    const filter = button('待确认');
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    fireEvent.click(trigger);
+    await act(() => navigate(-1));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(trigger).toBeEnabled();
+    fireEvent.click(button('确认入库（1）'));
+    await act(() => navigate('/papers?tab=pool', { replace: true }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.click(trigger);
+    const stale = button('确认删除');
+    act(() => {
+      filter.click();
+      stale.click();
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(button('删除（0）')).toBeDisabled();
+    fireEvent.click(button('退出管理'));
+    expect(await screen.findByRole('checkbox', { name: basketLabel })).toBeChecked();
+    expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
+    expect(mockApi.verifyPoolQuestion).not.toHaveBeenCalled();
+  });
+
+  it('试卷删除也在导航时撤销，取消后回焦试卷行', async () => {
+    renderWithProviders(<PapersPage />, ['/papers?tab=papers']);
+    const trigger = await screen.findByRole('button', { name: `删除试卷 ${assembledPaper.title}` });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    fireEvent.click(trigger);
+    const stale = screen.getByRole('button', { name: '确认永久删除' });
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      stale.click();
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockApi.deletePaper).not.toHaveBeenCalled();
   });
 
   it('批量管理仅操作当前结果，保留删除失败项，跳过引用并同步组卷篮', async () => {

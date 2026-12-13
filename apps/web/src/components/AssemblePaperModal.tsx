@@ -244,18 +244,18 @@ export function AssemblePaperModal({
                   }
                   className="h-7 w-14 shrink-0 px-1.5 text-center font-mono-data text-xs max-sm:min-h-[40px] max-sm:text-[16px]"
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="min-w-0 max-sm:order-first max-sm:w-full sm:flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 max-sm:block max-sm:leading-5 max-sm:[&>*:not(:last-child)]:mr-1.5">
                     {row.kind && <Badge tone="neutral">{getQuestionKindLabel(row.kind)}</Badge>}
                     {row.parts && row.parts.length > 0 && (
                       <Badge tone="info">{row.parts.length} 小问</Badge>
                     )}
-                    <span className="truncate font-medium text-[var(--ink-primary)]">
+                    <span className="font-medium text-[var(--ink-primary)] max-sm:text-sm max-sm:[overflow-wrap:anywhere] sm:truncate">
                       {row.title || formatMathSummaryText(row.stemLatex)}
                     </span>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
                   <Input
                     aria-label={`第 ${row.no || idx + 1} 题分值`}
                     type="number"
