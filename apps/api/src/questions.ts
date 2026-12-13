@@ -1259,8 +1259,8 @@ export function questionRoutes(ctx: Context) {
       }
     }
 
-    const checkDuplicates = deduplicate && normalized.contentFingerprint;
-    if (checkDuplicates) {
+    const dedupFingerprint = deduplicate && normalized.contentFingerprint;
+    if (dedupFingerprint) {
       const match = await findMatchingVersion(db);
       if (match) {
         return reply.code(200).send({ question: stripEmbedding(match), questionVersion: questionVersion(match), reused: true });
@@ -1274,10 +1274,10 @@ export function questionRoutes(ctx: Context) {
 
     try {
       const result = await db.transaction(async (tx) => {
-        if (checkDuplicates) {
-          // A missing candidate has no row to lock. Serialize concurrent first saves
-          // by teacher, then recheck after the preceding transaction commits.
-          await tx.lock('users', a.id);
+        if (dedupFingerprint) {
+          // Serialize first saves before rechecking. Locking the teacher here would
+          // block paper_items' FK check while a variant waits for its parent question.
+          await tx.lockQuestionFingerprint(a.id, dedupFingerprint);
           const match = await findMatchingVersion(tx);
           if (match) return { question: match, reused: true };
         }

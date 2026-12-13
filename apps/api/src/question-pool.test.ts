@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import { hashPassword, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
@@ -357,6 +357,31 @@ describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
     expect(varNeg.statusCode).toBe(201);
     expect(varNeg.json().reused).toBe(false);
     expect(varNeg.json().question.id).not.toBe(figChoice.id);
+  });
+
+  it('serializes first variant saves by owner and fingerprint without locking the teacher row', async ({ onTestFinished }) => {
+    const { db, t1, teacher1 } = await setupEnv();
+    const parent = (await t1('POST', '/questions', { stemLatex: '母题' })).json().question;
+    const variant = { stemLatex: '变式求解', variantOfId: parent.id, deduplicate: true };
+    const lock = vi.spyOn(MemoryRepositories.prototype, 'lock');
+    const dedup = vi.spyOn(MemoryRepositories.prototype, 'lockQuestionFingerprint');
+    onTestFinished(() => {
+      lock.mockRestore();
+      dedup.mockRestore();
+    });
+    const answers = ['甲', '乙', '甲', '乙'];
+    const saves = await Promise.all(answers.map((answerLatex) =>
+      t1('POST', '/questions', { ...variant, answerLatex }),
+    ));
+    expect(saves.map((r) => r.statusCode).sort()).toEqual([200, 200, 201, 201]);
+    const rows = await db.list('questions', { variantOfId: parent.id });
+    expect(rows).toHaveLength(2);
+    expect(dedup).toHaveBeenCalledWith(teacher1.id, rows[0].contentFingerprint);
+    expect(lock).not.toHaveBeenCalledWith('users', teacher1.id);
+    for (const [i, response] of saves.entries()) {
+      const saved = rows.find((q) => q.answerLatex === answers[i]);
+      expect(response.json().question.id).toBe(saved?.id);
+    }
   });
 
   it('keeps solutions distinct, verifies the selected version and preserves existing paper references', async () => {

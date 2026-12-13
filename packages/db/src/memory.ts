@@ -63,6 +63,10 @@ export class MemoryRepositories implements Repositories {
   lock<K extends Entity>(k: K, id: string) {
     return this.get(k, id);
   }
+  async lockQuestionFingerprint(_ownerId: string, _fingerprint: string) {
+    // The transaction queue already serializes all writes before taking the snapshot.
+    if (!this.inTransaction) throw new Error('Question fingerprint lock requires a transaction');
+  }
   async list<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const rows = [...(this.data.get(k)?.values() ?? [])].filter((v) =>
       Object.entries(filter).every(([key, x]) => x === undefined || field(v, key) === x),

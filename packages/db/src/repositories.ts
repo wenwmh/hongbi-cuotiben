@@ -33,6 +33,7 @@ export interface MistakeSourceRecord {
 export interface Repositories {
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
+  lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;
   list<K extends Entity>(table: K, filter?: Filter<K>): Promise<Entities[K][]>;
   put<K extends Entity>(table: K, value: EntityInput<K>): Promise<Entities[K]>;
   remove(table: Entity, id: string): Promise<void>;
