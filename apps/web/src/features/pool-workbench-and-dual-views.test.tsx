@@ -1288,8 +1288,10 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       similarPaperQuestions: [],
       similarMistakes: [],
     });
+    const confirmed = { ...samplePoolGeometry, poolStatus: 'verified', answerLatex: '见小问', analysisLatex: '见解析' };
     mockApi.createPoolQuestion.mockResolvedValue({
-      question: samplePoolGeometry,
+      question: confirmed,
+      questionVersion: 'a'.repeat(64),
       reused: false,
     });
     mockApi.addPaperQuestion.mockRejectedValueOnce(new Error('题号重复'));
@@ -1335,13 +1337,14 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
         'paper-comp-1',
         expect.objectContaining({
           no: '22',
-          figureSvg: geoSvg,
-          parts: samplePoolGeometry.parts,
+          questionId: confirmed.id,
+          questionVersion: 'a'.repeat(64),
+          maxScore: 6,
         }),
       );
     });
     // 第二步加卷报错时仍必须先回调 onCreated 刷新题池并明确提示
-    expect(onCreated).toHaveBeenCalledWith(samplePoolGeometry, false);
+    expect(onCreated).toHaveBeenCalledWith(confirmed, false);
     expect(await screen.findByText(/加入《八年级期中试卷》结果未知/)).toBeInTheDocument();
     poolCaptureView.unmount();
 

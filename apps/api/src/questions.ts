@@ -21,6 +21,8 @@ import {
   createPoolQuestionInput,
   id,
   normalizeChoiceOptions,
+  poolQuestion,
+  sameQuestionSolution,
   redrawQuestionFigureInput,
   scalePartScores,
   sumPartsMaxScore,
@@ -62,6 +64,14 @@ const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> 
   'image/png': 'png',
   'image/webp': 'webp',
 };
+
+// Adding a reference or reindexing changes metadata even when the content is identical.
+const questionContent = poolQuestion.omit({
+  usageCount: true, updatedAt: true, embedding: true, embeddingSpace: true, normalizedText: true,
+});
+export function questionVersion(question: PoolQuestion) {
+  return createHash('sha256').update(JSON.stringify(questionContent.parse(question))).digest('hex');
+}
 
 class LockOrderRetryError extends Error {
   constructor() {
@@ -1226,13 +1236,15 @@ export function questionRoutes(ctx: Context) {
       knowledgePoints: fields.knowledgePoints,
     });
 
-    if (deduplicate && normalized.contentFingerprint) {
-      const existingList = await listLite(db, 'questions', {
+    async function findMatchingVersion(repo: Repositories) {
+      const existingList = await listLite(repo, 'questions', {
         ownerId: a.id,
         contentFingerprint: normalized.contentFingerprint,
       });
       for (const candidate of existingList) {
         if (candidate.poolStatus === 'incomplete') continue;
+        if (fields.poolStatus === 'verified' && candidate.poolStatus !== 'verified') continue;
+        if (!sameQuestionSolution(candidate, fields)) continue;
         const figMatch = await isQuestionFigureMatching(
           candidate,
           {
@@ -1243,12 +1255,15 @@ export function questionRoutes(ctx: Context) {
           },
           storage,
         );
-        if (figMatch) {
-          return reply.code(200).send({
-            question: stripEmbedding(candidate),
-            reused: true,
-          });
-        }
+        if (figMatch) return candidate;
+      }
+    }
+
+    const checkDuplicates = deduplicate && normalized.contentFingerprint;
+    if (checkDuplicates) {
+      const match = await findMatchingVersion(db);
+      if (match) {
+        return reply.code(200).send({ question: stripEmbedding(match), questionVersion: questionVersion(match), reused: true });
       }
     }
 
@@ -1259,27 +1274,12 @@ export function questionRoutes(ctx: Context) {
 
     try {
       const result = await db.transaction(async (tx) => {
-        if (deduplicate && normalized.contentFingerprint) {
-          const existingList = await listLite(tx, 'questions', {
-            ownerId: a.id,
-            contentFingerprint: normalized.contentFingerprint,
-          });
-          for (const candidate of existingList) {
-            if (candidate.poolStatus === 'incomplete') continue;
-            const figMatch = await isQuestionFigureMatching(
-              candidate,
-              {
-                figureImageKey: uploadedFigureKey,
-                figureSvg: normalized.figureSvg,
-                figureTikz: fields.figureTikz,
-                figureBytesSha256,
-              },
-              storage,
-            );
-            if (figMatch) {
-              return { question: candidate, reused: true as const };
-            }
-          }
+        if (checkDuplicates) {
+          // A missing candidate has no row to lock. Serialize concurrent first saves
+          // by teacher, then recheck after the preceding transaction commits.
+          await tx.lock('users', a.id);
+          const match = await findMatchingVersion(tx);
+          if (match) return { question: match, reused: true };
         }
         if (fields.variantOfId) {
           const parent = exists(await tx.get('questions', fields.variantOfId));
@@ -1328,6 +1328,7 @@ export function questionRoutes(ctx: Context) {
       }
       return reply.code(result.reused ? 200 : 201).send({
         question: stripEmbedding(result.question),
+        questionVersion: questionVersion(result.question),
         reused: result.reused,
       });
     } catch (err) {

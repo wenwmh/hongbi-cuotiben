@@ -165,6 +165,13 @@ const sampleRecognizeResult = {
   ],
 };
 
+const questionVersion = 'a'.repeat(64);
+function poolReceipt(id: string, reused = false) {
+  const question = { ...sampleRecognizeResult.question, id, poolStatus: 'verified', parts: [] };
+  return { question, questionVersion, reused };
+}
+
+
 function makeQueryClient() {
   return new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -359,7 +366,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       }),
     );
 
-    finishSave?.({ question: { id: 'saved' }, reused: false });
+    finishSave?.(poolReceipt('saved'));
     await waitFor(() => expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('已保存'));
     expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
   });
@@ -367,9 +374,9 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
   it('保存后连点和再次提交不会入库下一题，回执只报告本题实际完成的动作', async () => {
     mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
     mockApi.createPoolQuestion
-      .mockResolvedValueOnce({ question: { id: 'first' }, reused: false })
-      .mockResolvedValueOnce({ question: { id: 'existing' }, reused: true });
-    mockApi.addPaperQuestion.mockResolvedValueOnce({ id: 'added', paperId: sampleDocxPaperDetail.id, no: '13' });
+      .mockResolvedValueOnce(poolReceipt('first'))
+      .mockResolvedValueOnce(poolReceipt('existing', true));
+    mockApi.addPaperQuestion.mockResolvedValueOnce({ ...sampleRecognizeResult.question, id: 'added', questionId: 'existing', paperId: sampleDocxPaperDetail.id, no: '13' });
     const input = await openCapture();
     const files = ['A.jpg', 'B.jpg'].map((name) => new File([name], name, { type: 'image/jpeg' }));
     fireEvent.change(input, { target: { files } });
@@ -397,13 +404,30 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(mockApi.addPaperQuestion).toHaveBeenCalledWith(sampleDocxPaperDetail.id, expect.objectContaining({ no: '13' }));
   });
 
+  it('手填与旧服务回执的答案不一致时保留解析，阻止自动加卷', async () => {
+    mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
+    mockApi.createPoolQuestion.mockResolvedValueOnce(poolReceipt('other', true));
+    await openCapture();
+    fireEvent.change(screen.getByPlaceholderText(/拍照识别后自动填充/), { target: { value: '求值' } });
+    fireEvent.change(screen.getByLabelText('参考答案（可选）'), { target: { value: '乙' } });
+    fireEvent.change(screen.getByLabelText('解析（可选）'), { target: { value: '新解析' } });
+    fireEvent.click(screen.getByText('同时加入现有试卷'));
+    await selectPaper();
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+    await screen.findByText('已核对，允许手动重试');
+    expect(screen.getByText(/回执与原稿的答案或解析不一致/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue('新解析')).toBeDisabled();
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(expect.objectContaining({ answerLatex: '乙', analysisLatex: '新解析' }));
+    expect(mockApi.addPaperQuestion).not.toHaveBeenCalled();
+  });
+
   it('加卷冲突锁定原稿，待查时先核对，改题号后只补加卷', async () => {
     mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
-    mockApi.createPoolQuestion.mockResolvedValueOnce({ question: { id: 'created' }, reused: false });
+    mockApi.createPoolQuestion.mockResolvedValueOnce(poolReceipt('created'));
     mockApi.addPaperQuestion
       .mockRejectedValueOnce(new ApiError(409, '题号冲突'))
       .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({ id: 'added', no: '17' });
+      .mockResolvedValueOnce({ ...sampleRecognizeResult.question, id: 'added', questionId: 'created', paperId: sampleDocxPaperDetail.id, no: '17' });
     const input = await openCapture();
     fireEvent.change(input, { target: { files: [new File(['F'], 'F.jpg', { type: 'image/jpeg' })] } });
     const stem = await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
@@ -428,7 +452,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
     expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(3);
     expect(mockApi.addPaperQuestion).toHaveBeenLastCalledWith(sampleDocxPaperDetail.id, expect.objectContaining({
-      no: '17', stemLatex: sampleRecognizeResult.question.stemLatex,
+      no: '17', questionId: 'created', questionVersion, maxScore: 8,
     }));
   });
 

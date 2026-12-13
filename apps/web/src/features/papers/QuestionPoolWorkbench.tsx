@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import {
   normalizeQuestionNo,
+  poolQuestionReference,
+  sameQuestionSolution,
   type Paper,
   type PaperQuestion,
   type PoolQuestionView,
@@ -66,6 +68,10 @@ const POOL_PAGE_SIZE = 50;
 
 function isRejected(error: unknown) {
   return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
+function describeSolution(question: PoolQuestionView) {
+  return `当前题库答案「${question.answerLatex || '空'}」，解析「${question.analysisLatex || '空'}」。`;
 }
 
 function ResumePhotos({ onClick }: { onClick: () => void }) {
@@ -204,11 +210,12 @@ export function PoolPhotoCaptureDialog({
   const activePhoto = photoItems.find((item) => item.id === activePhotoId);
   const recognized = activePhoto?.result;
   const [manual, setManual] = useState(() => initialDraft());
-  const [manualResult, setManualResult] = useState<PoolPhotoItem['poolResult']>();
+  const [manualResult, setManualResult] = useState<Pick<PoolPhotoItem, 'poolResult' | 'reference'>>();
   const [manualUnknown, setManualUnknown] = useState(false);
-  const poolResult = activePhoto ? activePhoto.poolResult : manualResult;
+  const { poolResult, reference } = activePhoto ?? manualResult ?? {};
   const pooled = activePhoto ? activePhoto.pooled : Boolean(manualResult);
   const unknown = activePhoto ? activePhoto.status === 'unknown' : manualUnknown;
+  const recheck = pooled && !reference;
   const stale = activePhoto?.status === 'stale';
   const choosing = !activePhoto && photoItems.some((item) => item.status !== 'saved');
   const draft = activePhoto ? activePhoto.draft ?? initialDraft() : manual;
@@ -353,9 +360,12 @@ export function PoolPhotoCaptureDialog({
       if (!photos.isCurrent() || (activePhoto && photos.find(activePhoto.id) !== activePhoto)) return;
       const actions: string[] = [];
       let result = poolResult;
+      let selected = reference;
+      const solution = { answerLatex: answerLatex.trim(), analysisLatex: analysisLatex.trim(), parts: recQ?.parts ?? [] };
       if (!pooled) {
         if (activePhoto && !await photos.beginSubmission(activePhoto.id)) return;
         let created;
+        let mismatch = '';
         try {
           created = await api.createPoolQuestion({
             poolStatus: 'verified',
@@ -365,20 +375,27 @@ export function PoolPhotoCaptureDialog({
             stemLatex: trimmedStem,
             optionsJson,
             ...sharedRichFields,
-            answerLatex: answerLatex.trim(),
-            analysisLatex: analysisLatex.trim(),
+            answerLatex: solution.answerLatex,
+            analysisLatex: solution.analysisLatex,
             figureCaption: figureCaption.trim() || null,
             knowledgePoints,
             inlineFigure,
             deduplicate: true,
           });
-          if (!created?.question?.id || typeof created.reused !== 'boolean') throw new Error('未收到入库确认');
+          if (created?.question?.poolStatus !== 'verified' || typeof created.reused !== 'boolean') {
+            throw new Error('未收到入库确认');
+          }
+          if (!sameQuestionSolution(created.question, solution)) {
+            mismatch = `回执与原稿的答案或解析不一致。${describeSolution(created.question)}`;
+            throw new Error(mismatch);
+          }
+          selected = poolQuestionReference.parse({ questionId: created.question.id, questionVersion: created.questionVersion });
         } catch (error) {
           const rejected = isRejected(error);
           if (activePhoto) photos.patch(activePhoto.id, { status: rejected ? 'ready' : 'unknown' });
           else setManualUnknown(!rejected);
           if (rejected) throw error;
-          throw new Error('入库结果未知，请先到题库核对，避免重复提交。');
+          throw new Error(mismatch || '入库结果未知，请先到题库核对，避免重复提交。');
         }
         if (!photos.isCurrent() || (activePhoto && !photos.find(activePhoto.id))) return;
         result = created.reused ? 'reused' : 'created';
@@ -386,33 +403,42 @@ export function PoolPhotoCaptureDialog({
         onCreated(created.question, created.reused);
       }
       if (target) {
-        if (activePhoto) {
-          if (!await photos.beginSubmission(activePhoto.id, { pooled: true, poolResult: result })) return;
-        } else setManualResult(result);
+        if (!selected) throw new Error('题目版本无法确认，请核对题库和目标试卷。');
         const targetNo =
           paperQuestionNo.trim() ||
           computeNextAvailablePaperNo(targetPaperQuery.data?.questions ?? [], recQ?.no);
+        // Recovery must show the attempted number even if the server already used it.
+        const submittedDraft = { ...draft, paperQuestionNo: targetNo };
+        const confirmed = { poolResult: result, reference: selected };
+        if (activePhoto) {
+          const attempt = { pooled: true, ...confirmed, draft: submittedDraft };
+          if (!await photos.beginSubmission(activePhoto.id, attempt)) return;
+        } else {
+          setManual(submittedDraft);
+          setManualResult(confirmed);
+        }
         try {
-          const added = await api.addPaperQuestion(targetPaperId, {
-            no: targetNo,
-            kind,
-            maxScore,
-            stemLatex: trimmedStem,
-            optionsJson,
-            ...sharedRichFields,
-            answerLatex: answerLatex.trim(),
-            analysisLatex: analysisLatex.trim(),
-            figureCaption: figureCaption.trim() || null,
-            knowledgePoints,
-            figureImage: inlineFigure,
-          });
-          if (!added?.id || (added.paperId && added.paperId !== target.id)) throw new Error('未收到加卷确认');
+          const added = await api.addPaperQuestion(targetPaperId, { ...selected, no: targetNo, maxScore });
+          if (!added?.id || added.paperId !== target.id || added.questionId !== selected.questionId ||
+              added.no !== targetNo || !sameQuestionSolution({ ...added, parts: added.parts ?? [] }, solution)) {
+            throw new Error('未收到匹配的加卷确认');
+          }
           if (!photos.isCurrent()) return;
-          actions.push(`已加入《${target.title}》第 ${added.no || targetNo} 题`);
+          actions.push(`已加入《${target.title}》第 ${added.no} 题`);
           void queryClient.invalidateQueries({ queryKey: ['paper', targetPaperId] });
           void queryClient.invalidateQueries({ queryKey: ['papers'] });
         } catch (addErr) {
           if (!photos.isCurrent()) return;
+          if (addErr instanceof ApiError && addErr.status === 412) {
+            if (activePhoto) photos.patch(activePhoto.id, { status: 'unknown', reference: undefined });
+            else {
+              setManualResult({ poolResult: result });
+              setManualUnknown(true);
+            }
+            const current = await api.getPoolQuestion(selected.questionId).catch(() => null);
+            const detail = current ? describeSolution(current) : '';
+            throw new Error(`加卷失败，${addErr.message}。${detail}`);
+          }
           const uncertain = !isRejected(addErr);
           if (activePhoto) photos.patch(activePhoto.id, { status: uncertain ? 'unknown' : 'ready' });
           else setManualUnknown(uncertain);
@@ -468,13 +494,15 @@ export function PoolPhotoCaptureDialog({
               仅恢复旧稿，最新内容和保存结果无法确认。请先核对题库、目标试卷和题号，复制所需内容后移除旧稿。
             </p>
           )}
-          {!choosing && pooled && !busy && (
+          {!choosing && pooled && !recheck && !busy && (
             <p className="text-xs text-[var(--ink-secondary)]">
               {poolResult === 'reused' ? '已复用题库已有题目' : '题目已入库'}，内容只读。
               {unknown ? '请先核对加卷结果。' : '仅可修改目标试卷和题号。'}
             </p>
           )}
-          <DialogActionBar error={formError || (!locked && addToPaper && !target && '请选择目标试卷')}>
+          <DialogActionBar error={formError
+            ? <span className="block max-h-[20dvh] overflow-y-auto whitespace-pre-wrap">{formError}</span>
+            : !locked && addToPaper && !target && '请选择目标试卷'}>
             <Button
               variant="secondary"
               disabled={busy}
@@ -588,13 +616,20 @@ export function PoolPhotoCaptureDialog({
 
         {!choosing && unknown && (
           <p role="alert" className="text-sm text-[var(--verdict-wrong)]">
-            {pooled ? '加卷结果未知，请先检查试卷。' : '入库结果未知，请先核对题库。'}
+            {recheck ? '入库版本无法确认，请核对题库和目标试卷。原稿已保留，可重新查重入库。'
+              : pooled ? '加卷结果未知，请先检查试卷。' : '入库结果未知，请先核对题库。'}
             <button type="button" className="ml-2 underline" onClick={() => {
               clearFeedback();
-              if (activePhoto) photos.patch(activePhoto.id, { status: 'ready' });
+              if (recheck) {
+                if (activePhoto) photos.patch(activePhoto.id, { status: 'ready', pooled: false, poolResult: undefined });
+                else {
+                  setManualUnknown(false);
+                  setManualResult(undefined);
+                }
+              } else if (activePhoto) photos.patch(activePhoto.id, { status: 'ready' });
               else setManualUnknown(false);
             }}>
-              已核对，允许手动重试
+              {recheck ? '已核对，重新检查原稿' : '已核对，允许手动重试'}
             </button>
           </p>
         )}
@@ -745,6 +780,15 @@ export function PoolPhotoCaptureDialog({
             />
           </Field>
         </div>
+
+        <Field id="pool-cap-analysis" label="解析（可选）">
+          <Textarea
+            rows={3}
+            value={analysisLatex}
+            onChange={(e) => edit({ analysisLatex: e.target.value })}
+            className="font-mono-data max-sm:text-[16px] sm:text-xs"
+          />
+        </Field>
 
         {recognized?.croppedFigure && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs">

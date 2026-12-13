@@ -58,6 +58,7 @@ import type {
   PartResult,
   PoolQuestion,
   PoolQuestionEditMode,
+  PoolQuestionReference,
   PoolQuestionView,
   PoolStatus,
   PricingCatalogSource,
@@ -215,6 +216,7 @@ export interface PoolQuestionDetailResponse extends PoolQuestionView {
 
 export interface CreatePoolQuestionResponse {
   question: PoolQuestionView;
+  questionVersion: string;
   reused: boolean;
 }
 
@@ -831,7 +833,10 @@ export const api = {
     }),
   deletePaper: (id: string) =>
     requestJson<void>(`/papers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  addPaperQuestion: (paperId: string, body: QuestionCreateInput) =>
+  addPaperQuestion: (
+    paperId: string,
+    body: QuestionCreateInput | (PoolQuestionReference & { no: string; maxScore: number }),
+  ) =>
     requestJson<PaperQuestion>(`/papers/${encodeURIComponent(paperId)}/questions`, {
       method: 'POST',
       body: JSON.stringify(body),

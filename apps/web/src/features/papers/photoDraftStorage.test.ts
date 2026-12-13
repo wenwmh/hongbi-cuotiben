@@ -61,15 +61,23 @@ function photo(id: string): PoolPhotoItem {
 
 it('已入库标记不能解锁旧密文，即使旧稿本来就已入库', async () => {
   const storage = new PhotoDraftStorage('teacher');
-  const item = { ...photo('A'), pooled: true };
+  const reference = { questionId: 'one', questionVersion: 'a'.repeat(64) };
+  const item = { ...photo('A'), pooled: true, reference };
   await storage.write([item], item.id, expires);
   const older = records.get('A')!;
   await storage.write([{ ...item, name: 'B' }], item.id, expires);
   const complete = await new PhotoDraftStorage('teacher').restore();
-  expect(complete.items[0]).toMatchObject({ name: 'B', pooled: true, status: 'ready' });
+  expect(complete.items[0]).toMatchObject({ name: 'B', pooled: true, status: 'ready', reference });
   records.set('A', older);
   const restored = await new PhotoDraftStorage('teacher').restore();
   expect(restored.items[0]).toMatchObject({ name: 'A', pooled: false, status: 'stale' });
+});
+
+it('旧版已入库草稿缺少引用，恢复时必须先核对结果', async () => {
+  const storage = new PhotoDraftStorage('teacher');
+  await storage.write([{ ...photo('A'), pooled: true }, photo('B')], 'A', expires);
+  const restored = await new PhotoDraftStorage('teacher').restore();
+  expect(restored.items).toMatchObject([{ id: 'A', status: 'unknown' }, { id: 'B', status: 'ready' }]);
 });
 
 it('损坏密文和缺图分别计数，仍保留同批写入中的待查题', async () => {

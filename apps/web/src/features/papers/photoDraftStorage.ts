@@ -1,3 +1,4 @@
+import { poolQuestionReference } from '@hongbi/schema';
 import { SESSION_CHANGE_STORAGE_KEY } from '@/lib/sessionChanges';
 import type { PoolPhotoItem } from './PoolPhotoSession';
 
@@ -198,11 +199,17 @@ export class PhotoDraftStorage {
         if (draft.release) {
           if (item.status === 'queued' || item.status === 'recognizing') item.status = 'interrupted';
           if (item.status === 'saving') item.status = 'unknown';
+          // Old clients recorded the save stage but not the actual question version.
+          if (item.pooled && !poolQuestionReference.safeParse(item.reference).success) {
+            item.reference = undefined;
+            item.status = 'unknown';
+          }
           this.drafts.set(id, draft);
         } else {
           item.status = 'stale';
           item.pooled = false;
           item.poolResult = undefined;
+          item.reference = undefined;
         }
         items.push(item);
       } catch {
@@ -275,7 +282,7 @@ export class PhotoDraftStorage {
     const previous = draft.item;
     const sameAttempt = (previous?.status === 'recognizing' && item?.status === 'failed') ||
       (previous?.status === 'saving' && item?.status === 'unknown' &&
-        previous.draft === item.draft && previous.pooled === item.pooled);
+        previous.draft === item.draft && previous.pooled === item.pooled && previous.reference === item.reference);
     const version = sameAttempt && draft.version ? draft.version : newVersion();
     draft.item = item;
     draft.version = version;

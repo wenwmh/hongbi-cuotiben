@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { createStore, useStore } from 'zustand';
-import type { OptionLayout, PaperQuestion } from '@hongbi/schema';
+import type { OptionLayout, PaperQuestion, PoolQuestionReference } from '@hongbi/schema';
 import { api, ApiError, type RecognizeQuestionResponse } from '@/lib/api';
 import { prepareSingleQuestionPhoto } from '@/lib/files';
 import { getSessionAbortSignal } from '@/lib/sessionChanges';
@@ -47,6 +47,7 @@ export type PoolPhotoItem = {
   error?: string;
   pooled?: boolean;
   poolResult?: 'created' | 'reused';
+  reference?: PoolQuestionReference;
 };
 
 type Snapshot = {
@@ -100,7 +101,7 @@ function createSession(owner?: string) {
     update(store.getState().items.map((item) => item.id === id ? { ...item, ...change } : item));
   }
 
-  async function beginSubmission(id: string, change?: Pick<PoolPhotoItem, 'pooled' | 'poolResult'>) {
+  async function beginSubmission(id: string, change?: Pick<PoolPhotoItem, 'pooled' | 'poolResult' | 'reference' | 'draft'>) {
     patch(id, { ...change, status: 'saving' });
     const item = find(id);
     if (!item) return false;
@@ -113,7 +114,7 @@ function createSession(owner?: string) {
     const allowed = await Promise.race([storage.canSubmit(item), timeout]).catch(() => false);
     window.clearTimeout(timer);
     if (stopped || find(id) !== item) return false;
-    if (!allowed) patch(id, { status: 'stale', pooled: false, poolResult: undefined });
+    if (!allowed) patch(id, { status: 'stale', pooled: false, poolResult: undefined, reference: undefined });
     return allowed;
   }
 
