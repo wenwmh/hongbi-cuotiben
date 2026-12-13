@@ -16,6 +16,7 @@ const mockApi = vi.hoisted(() => ({
   listClasses: vi.fn(),
   listClassStudents: vi.fn(),
   listPapers: vi.fn(),
+  listPoolQuestions: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   getPaper: vi.fn(),
   listProviders: vi.fn(),
   listPromptTemplates: vi.fn(),
@@ -534,7 +535,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
   });
 
   it('PapersPage：tab 与搜索词 q 同步 URL、单一混合搜索、重载恢复且非法 tab 安全回退', async () => {
-    const first = renderApp(['/papers']);
+    const first = renderApp(['/papers?tab=papers']);
     expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
 
     // 已彻底移除三档工程搜索模式切换器
@@ -704,10 +705,11 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
     reloaded.unmount();
 
-    // 非法 tab 回退 papers
+    // 非法 tab 回退题库
     const invalid = renderApp(['/papers?tab=bogus']);
-    expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /已录入试卷/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('heading', { name: '题库' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '题库' })).toHaveAttribute('aria-current', 'page');
+    invalid.unmount();
   });
 
   it('MistakesPage：URL 筛选参数读写/回退/重载恢复，以及窄屏列表/详情切换交互', async () => {

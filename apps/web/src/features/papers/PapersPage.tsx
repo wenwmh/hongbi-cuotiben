@@ -19,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { DOCX_MIME, type Paper, type PaperQuestionView } from '@hongbi/schema';
+import { DOCX_MIME, type Paper, type PaperQuestionView, type PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import {
   buildPromptSelectOptions,
@@ -86,13 +86,14 @@ export function PapersPage() {
   const searchRequestSeqRef = useRef(0);
   const autoTriggeredInitialSearchRef = useRef(false);
 
-  const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'papers');
+  const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'pool');
   const setTab = (next: PapersTab) => {
     setSelectedQuestionId(null);
-    patchSearchParams(setSearchParams, { tab: next === 'papers' ? null : next });
+    patchSearchParams(setSearchParams, { tab: next });
   };
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [basket, setBasket] = useState<Map<string, PoolQuestionView>>(() => new Map());
   const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
@@ -183,6 +184,7 @@ export function PapersPage() {
   const extractTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'extract_paper'],
     queryFn: () => api.listPromptTemplates('extract_paper'),
+    enabled: tab !== 'pool',
   });
 
   const extractTemplates = extractTemplatesQuery.data ?? [];
@@ -308,8 +310,10 @@ export function PapersPage() {
         parts.push(`解析 ${s.mathCount} 处公式、${s.imageCount} 张原图`);
       }
       if (s.notice) parts.push(s.notice);
-      push(`Word 导入完成：${parts.join('，')}`, 'success');
-      navigate(`/papers/${res.paper.id}`);
+      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+      push(`Word 导入完成：${parts.join('，')}`, 'success', {
+        action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
+      });
     },
     onError: (err) => setCreateFormError((err as Error).message),
     onSettled: () => {
@@ -546,39 +550,10 @@ export function PapersPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* 顶栏：独立题池态收敛为单层精简页头，避免与 AppShell 子导航及题池工具栏叠床架屋 */}
-      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
-        {tab === 'pool' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-7 sm:py-3.5">
-            <div className="min-w-0">
-              <h1 className="font-serif text-lg sm:text-xl font-semibold text-[var(--ink-primary)]">
-                独立题池与组卷
-              </h1>
-              <p className="mt-0.5 hidden text-xs text-[var(--ink-muted)] sm:block">
-                跨卷沉淀高清矢量原题与复合大题，支持单题拍照直入与勾选零拷贝一键组卷
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-8 max-sm:min-h-[36px] whitespace-nowrap text-xs"
-                onClick={() => setTab('search')}
-              >
-                <Search className="h-3.5 w-3.5" />
-                题库查重
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-7 sm:py-4">
-              <div className="min-w-0">
-                <h1 className="font-serif text-xl font-semibold text-[var(--ink-primary)]">试卷与题库</h1>
-                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  上传空白试卷（可选附参考答案），自动转为可编辑电子题库，供全班反复阅卷与检索
-                </p>
-              </div>
+      {tab !== 'pool' && (
+        <header className="mx-auto w-full max-w-[1120px] shrink-0 px-4 pt-4 sm:px-6 sm:pt-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+              <h1 className="text-lg font-semibold text-[var(--ink-primary)]">试卷库</h1>
 
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
@@ -659,7 +634,7 @@ export function PapersPage() {
             </div>
 
             {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 sm:px-7">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]">
               <div role="group" aria-label="试卷库视图" className="flex items-center gap-1 overflow-x-auto">
                 <button
                   type="button"
@@ -737,14 +712,18 @@ export function PapersPage() {
                 </div>
               )}
             </div>
-          </>
-        )}
-      </header>
+        </header>
+      )}
 
-      <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
-        <ContentSoftSwap swapKey={tab}>
+      <div key={tab} className="flex-1 overflow-y-auto">
+        <ContentSoftSwap swapKey={tab} className="mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6 sm:py-5">
         {tab === 'pool' ? (
-          <QuestionPoolView papers={papers} initialQuery={searchInput} />
+          <QuestionPoolView
+            papers={papers}
+            initialQuery={searchInput}
+            selectedMap={basket}
+            setSelectedMap={setBasket}
+          />
         ) : tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -920,7 +899,7 @@ export function PapersPage() {
             </StaggerList>
           )
         ) : (
-          <div className="mx-auto max-w-4xl space-y-4">
+          <div className="space-y-4">
             {photoSearchSummary && (
               <div className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-2.5 text-xs text-[var(--ink-primary)]">
                 <div>

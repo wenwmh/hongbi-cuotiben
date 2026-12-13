@@ -340,7 +340,7 @@ describe('一期收口：QuestionFigure + 纯答题卡横幅 + 沉淀进题库�
   });
 
   it('PapersPage 与 PaperEditorPage：草稿卷分组筛选、琥珀徽标与一键转正入正式题库', async () => {
-    wrap(<PapersPage />, ['/papers']);
+    wrap(<PapersPage />, ['/papers?tab=papers']);
 
     expect(await screen.findByText('高二数学周测 · 草稿卷')).toBeInTheDocument();
     expect(screen.getByText('高二期中正式试卷')).toBeInTheDocument();

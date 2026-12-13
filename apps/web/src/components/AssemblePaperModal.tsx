@@ -9,6 +9,7 @@ import {
 } from '@hongbi/schema';
 import { api, type AssemblePaperResponse } from '@/lib/api';
 import { formatScore, getQuestionKindLabel } from '@/lib/format';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatMathSummaryText } from './MathText';
 import { Badge, Button, DialogActionBar, Field, Input, ModalDialog } from './ui/primitives';
 
@@ -48,6 +49,7 @@ export function AssemblePaperModal({
   const [title, setTitle] = useState(defaultTitle);
   const [subject, setSubject] = useState(defaultSubject);
   const [rows, setRows] = useState<AssembleDraftRow[]>([]);
+  const submitLock = useSubmitLock();
   const [titleError, setTitleError] = useState<string>();
   const [formError, setFormError] = useState<string>();
 
@@ -63,7 +65,7 @@ export function AssemblePaperModal({
       items.map((item, idx) => ({
         ...item,
         no: String(idx + 1),
-        maxScoreText: String(item.defaultMaxScore > 0 ? item.defaultMaxScore : 5),
+        maxScoreText: String(item.defaultMaxScore >= 0 ? item.defaultMaxScore : 5),
       })),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -120,6 +122,7 @@ export function AssemblePaperModal({
     onError: (err) => {
       setFormError((err as Error).message || '组卷失败，请稍后重试');
     },
+    onSettled: submitLock.release,
   });
 
   const moveRow = (index: number, delta: -1 | 1) => {
@@ -144,8 +147,8 @@ export function AssemblePaperModal({
         if (!next && assembleMutation.isPending) return;
         onOpenChange(next);
       }}
-      title={`一键零拷贝组卷（${rows.length} 题 · 合计 ${formatScore(totalScore)} 分）`}
-      description="直接引用题池原题生成标准电子试卷，不重复复制图片与公式；各题题号与分值可在本卷独立覆盖。"
+      title={`组卷（${rows.length} 题 · 合计 ${formatScore(totalScore)} 分）`}
+      description="可调整题目顺序、题号和分值，调整仅对这份试卷生效。"
       widthClass="max-w-2xl"
       footer={
         <DialogActionBar error={formError}>
@@ -184,7 +187,7 @@ export function AssemblePaperModal({
             return;
           }
           setTitleError(undefined);
-          assembleMutation.mutate();
+          submitLock.trigger(() => assembleMutation.mutate());
         }}
         className="space-y-4"
       >

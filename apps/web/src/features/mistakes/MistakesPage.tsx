@@ -2873,12 +2873,12 @@ export function MistakesPage() {
                 className="max-sm:min-h-[40px]"
                 onClick={() => {
                   if (assembleCandidatesFromChecked.length === 0) {
-                    push('所选错题尚未关联独立题池原题，可先点击「出练习卷」直接打印或先匹配题库原题', 'info');
+                    push('所选错题还未关联题库原题，可点击「出练习卷」直接打印或先匹配原题', 'info');
                     return;
                   }
                   if (skippedWithoutQuestionIdCount > 0) {
                     push(
-                      `已自动跳过 ${skippedWithoutQuestionIdCount} 条未关联独立题池的历史错题，其余题目已载入组卷清单`,
+                      `已跳过 ${skippedWithoutQuestionIdCount} 条未关联题库的历史错题，其余题目已加入组卷清单`,
                       'info',
                     );
                   }
@@ -3086,13 +3086,12 @@ export function MistakesPage() {
         defaultTitle={`班级高频错题巩固卷（${assembleCandidatesFromChecked.length} 题）`}
         onAssembled={(res) => {
           setCheckedIds(new Set());
-          push(`已由错题池组卷「${res.paper.title}」（共 ${res.questions.length} 题）`, 'success', {
+          push(`已生成「${res.paper.title}」（共 ${res.questions.length} 题）`, 'success', {
             action: {
-              label: '去阅卷',
-              onClick: () => navigate(`/batches?paperId=${res.paper.id}`),
+              label: '编辑试卷',
+              onClick: () => navigate(`/papers/${res.paper.id}`),
             },
           });
-          navigate(`/papers/${res.paper.id}`);
         }}
       />
 

@@ -68,7 +68,7 @@ export function CommandPalette() {
               <Search className="h-4 w-4 text-[var(--ink-muted)]" />
               <Command.Input
                 autoFocus
-                placeholder="输入页面或命令（如：作业与阅卷、试卷与题库、班级错题池、教学偏好、快捷键）…"
+                placeholder="输入页面或命令…"
                 className="w-full bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[10px] text-[var(--ink-muted)]">
@@ -106,7 +106,8 @@ export function CommandPalette() {
               <Command.Group heading="教师工作台" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
                 {[
                   { label: '作业与阅卷 · 整卷直批与批次管理', to: '/batches', icon: ClipboardCheck },
-                  { label: '试卷与题库 · 高保真 LaTeX 与矢量配图', to: '/papers', icon: FileCode2 },
+                  { label: '题库 · 找题与组卷', to: '/papers', icon: FileCode2 },
+                  { label: '试卷库 · 上传与编辑试卷', to: '/papers?tab=papers', icon: FileCode2 },
                   { label: '班级错题池 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级 · 花名册与班级码', to: '/classes', icon: Users },
                   { label: '教学偏好 · 批改风格、评语口径与账号安全', to: '/settings', icon: SlidersHorizontal },

@@ -31,7 +31,7 @@ function interceptRequests() {
 afterEach(() => vi.unstubAllGlobals());
 
 const actions = [
-  ['删除题池题目 local', 'alertdialog', '确认删除', 'DELETE /api/questions/local'],
+  ['删除第 1 题', 'alertdialog', '确认删除', 'DELETE /api/questions/local'],
   ['AI 矢量重绘', 'dialog', '开始矢量重绘', 'POST /api/questions/local/redraw-figure'],
 ] as const;
 
@@ -39,9 +39,9 @@ describe.each(actions)('ContentSoftSwap：题池 %s', (trigger, role, submit, ex
   it.each(['Enter', 'click'])('后退即销毁旧 Portal，前进不复活；仅重开后允许 %s 提交', async (action) => {
     const writes = interceptRequests();
     const user = userEvent.setup();
-    const router = createAppRouter(['/papers']);
+    const router = createAppRouter(['/papers?tab=papers']);
     const { container } = render(<AppProviders><RouterProvider router={router} /></AppProviders>);
-    await user.click(await screen.findByRole('link', { name: '独立题池' }));
+    await user.click(await screen.findByRole('link', { name: '题库' }));
 
     async function open() {
       const button = await screen.findByRole('button', { name: trigger });
@@ -57,7 +57,7 @@ describe.each(actions)('ContentSoftSwap：题池 %s', (trigger, role, submit, ex
 
     const old = await open();
     await act(() => router.navigate(-1));
-    expect(router.state.location.search).toBe('');
+    expect(router.state.location.search).toBe('?tab=papers');
     expect(screen.getByText('还没有电子试卷')).toBeInTheDocument();
     expect(old.portal).not.toBeInTheDocument();
     expect(old.target).not.toHaveFocus();

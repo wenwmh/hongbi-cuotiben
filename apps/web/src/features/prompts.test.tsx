@@ -576,7 +576,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     const client1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const papersView = render(
-      <MemoryRouter initialEntries={['/papers']}>
+      <MemoryRouter initialEntries={['/papers?tab=papers']}>
         <AppProviders client={client1}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
@@ -642,7 +642,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         }),
     );
     render(
-      <MemoryRouter initialEntries={['/papers']}>
+      <MemoryRouter initialEntries={['/papers?tab=papers']}>
         <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
@@ -702,7 +702,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     };
     mockApi.listPapers.mockResolvedValue([paper]);
     render(
-      <MemoryRouter initialEntries={['/papers']}>
+      <MemoryRouter initialEntries={['/papers?tab=papers']}>
         <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
@@ -810,7 +810,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
   it('页序提交：原卷立即双击，等排序完成再提交一次，答案保持独立', async () => {
     const finish = delayedSort();
     mockApi.createPaper.mockRejectedValueOnce(new Error('保留表单'));
-    renderAt('/papers');
+    renderAt('/papers?tab=papers');
     fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByPlaceholderText(/2026 春八年级下/), { target: { value: '测试卷' } });
