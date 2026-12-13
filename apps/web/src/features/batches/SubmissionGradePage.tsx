@@ -2362,7 +2362,7 @@ export function SubmissionGradePage() {
   const [compactConfirmed, setCompactConfirmed] = useState(false);
   const [undoPendingResultId, setUndoPendingResultId] = useState<string | null>(null);
   const undoSeqRef = useRef(0);
-  const lastSavedOrderRef = useRef(0);
+  const lastSavedBySubmission = useRef(new Map<string, number>());
   const latestUndoRef = useRef<PendingUndoAction | null>(null);
   const consumedUndoIdsRef = useRef<Set<number>>(new Set());
   const undoInFlightRef = useRef(false);
@@ -2456,7 +2456,6 @@ export function SubmissionGradePage() {
     setCalibrateIncludeOverridden(false);
     setCalibrateFormError(undefined);
     latestUndoRef.current = null;
-    lastSavedOrderRef.current = undoSeqRef.current;
     consumedUndoIdsRef.current.clear();
   }, [submissionId]);
 
@@ -2486,12 +2485,11 @@ export function SubmissionGradePage() {
     async (entry: PendingUndoAction) => {
       if (undoInFlightRef.current) return;
       if (consumedUndoIdsRef.current.has(entry.id)) return;
-      if (activeSubmissionIdRef.current !== entry.submissionId) return;
+      // 切卷或后续改分会使仍在显示的旧提示失效；点击与键盘只认同一条记录。
+      if (activeSubmissionIdRef.current !== entry.submissionId || latestUndoRef.current !== entry) return;
       undoInFlightRef.current = true;
       consumedUndoIdsRef.current.add(entry.id);
-      if (latestUndoRef.current?.id === entry.id) {
-        latestUndoRef.current = null;
-      }
+      latestUndoRef.current = null;
       setUndoPendingResultId(entry.resultId);
       try {
         await queryClient.cancelQueries({ queryKey: ['submission', entry.submissionId] });
@@ -2520,13 +2518,13 @@ export function SubmissionGradePage() {
 
   const gradeSaved = useCallback<GradeSaved>((write, order, label, token, successMessage) => {
     const { targetSubmissionId: submissionId, targetResultId: resultId, questionNo } = write;
+    // 切卷只清空可用令牌，不把在途请求当作成功。后台完成也要按卷记序，避免旧响应抢回撤销权。
+    if (order <= (lastSavedBySubmission.current.get(submissionId) ?? 0)) return;
+    lastSavedBySubmission.current.set(submissionId, order);
     if (activeSubmissionIdRef.current !== submissionId) return;
     const entry = token ? { id: order, submissionId, resultId, questionNo, token, successMessage, createdAt: Date.now() } : null;
-    if (order > lastSavedOrderRef.current) {
-      lastSavedOrderRef.current = order;
-      if (entry || label) latestUndoRef.current = entry;
-      else clearUndoIfMatches(resultId);
-    }
+    if (entry || label) latestUndoRef.current = entry;
+    else clearUndoIfMatches(resultId);
     if (entry) {
       push(label || `${formatQuestionHeading(questionNo)}已保存`, 'success', {
         action: { label: '撤销', onClick: () => void executeUndoEntry(entry) },

@@ -191,6 +191,42 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     await waitFor(() => expect(api.undoResult.mock.calls).toEqual([['a1', 'undo-a1']]));
   });
 
+  it.each(['手动输入', '快捷键', '已有更新操作'])('A → B → A 后才收到回复，只撤销 A 最近一次有效改分：%s', async (mode) => {
+    const a = makeSubmission('a', 2);
+    const client = open([a, makeSubmission('b', 4)], '');
+    const pending = deferred<Detail['results'][number]>();
+    api.patchResult.mockReturnValueOnce(pending.promise);
+    const input = await screen.findByLabelText('第 1 题得分');
+    const manual = mode === '手动输入';
+    const newer = mode === '已有更新操作';
+    if (manual) {
+      fireEvent.change(input, { target: { value: '4' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    } else {
+      fireEvent.keyDown(window, { key: 'c' });
+    }
+    const first = ['a0', manual ? { score: 4 } : { verdict: 'correct', score: 5 }];
+    await waitFor(() => expect(api.patchResult.mock.calls).toEqual([first]));
+    fireEvent.click(screen.getByLabelText('下一份答卷'));
+    await waitFor(() => expectTarget('b0', 4));
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(api.undoResult).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('上一份答卷'));
+    await waitFor(() => expectTarget('a0', 2));
+    if (newer) {
+      api.patchResult.mockResolvedValueOnce({ ...a.results[1], status: 'ok', score: 0 });
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(window, { key: 'w' });
+      await waitFor(() => expect(api.patchResult.mock.calls).toEqual([first, ['a1', { verdict: 'wrong', score: 0 }]]));
+      await waitFor(() => expect(client.isMutating()).toBe(1));
+    }
+    await act(async () => pending.resolve({ ...a.results[0], status: 'ok', score: manual ? 4 : 5 }));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    const id = newer ? 'a1' : 'a0';
+    await waitFor(() => expect(api.undoResult.mock.calls).toEqual([[id, 'undo-' + id]]));
+  });
+
   it.each([true, false])('并发改分按操作顺序撤销；后一次成功=%s', async (success) => {
     const a = makeSubmission('a', 2);
     const client = open([a], '');
