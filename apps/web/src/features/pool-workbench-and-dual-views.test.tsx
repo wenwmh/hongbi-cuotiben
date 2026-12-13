@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type {
@@ -512,6 +512,117 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(await screen.findByTestId('assembled-paper-page')).toBeInTheDocument();
   });
 
+  it('重绘退出：题池重复提交只发一次，旧成功不关下一题，下一题失败可原地重试', async () => {
+    let finish!: (value: PoolQuestionView) => void;
+    let fail!: (reason: Error) => void;
+    mockApi.redrawPoolQuestionFigure
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce(samplePoolGraphicChoice);
+    renderWithProviders(<PapersPage />, ['/papers?tab=pool']);
+    const buttons = await screen.findAllByRole('button', { name: /AI 矢量重绘/ });
+    fireEvent.click(buttons[0]);
+    const form = screen.getByLabelText(/微调说明/).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(mockApi.redrawPoolQuestionFigure).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/停止等待不代表取消后台重绘/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /停止等待/ }));
+    expect(mockApi.redrawPoolQuestionFigure.mock.calls[0][2].signal.aborted).toBe(true);
+
+    fireEvent.click(buttons[1]);
+    fireEvent.change(screen.getByLabelText(/微调说明/), { target: { value: '  保留图例  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始矢量重绘' }));
+    await act(async () => { finish(samplePoolGeometry); });
+    expect(screen.queryByText(/AI 矢量重绘完成/)).toBeNull();
+    expect(screen.getByLabelText(/微调说明/)).toHaveValue('  保留图例  ');
+    expect(screen.getByRole('button', { name: /重绘中/ })).toBeDisabled();
+    expect(mockApi.redrawPoolQuestionFigure.mock.calls[1][2].signal.aborted).toBe(false);
+    await act(async () => { fail(new Error('本次重绘超时')); });
+    expect(screen.getByRole('alert')).toHaveTextContent('本次重绘超时');
+    fireEvent.click(screen.getByRole('button', { name: '重试重绘' }));
+    await waitFor(() => expect(screen.queryByLabelText(/微调说明/)).toBeNull());
+    expect(mockApi.redrawPoolQuestionFigure).toHaveBeenLastCalledWith(
+      samplePoolGraphicChoice.id,
+      { figureKind: 'geometry', instructions: '保留图例' },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
+  it('重绘退出：试卷请求等待时可按 Esc 离开且不显示迟到错误', async () => {
+    let fail!: (err: Error) => void;
+    mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    fireEvent.click(screen.getByRole('button', { name: /开始矢量重绘/ }));
+    await waitFor(() => expect(mockApi.redrawPaperQuestionFigure).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByLabelText(/微调说明/)).toBeNull());
+    expect(mockApi.redrawPaperQuestionFigure.mock.calls[0][3].signal.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /第 2 题/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    await act(async () => { fail(new Error('上一题错误')); });
+    expect(screen.queryByText('上一题错误')).toBeNull();
+    expect(screen.getByRole('button', { name: /开始矢量重绘/ })).toBeEnabled();
+  });
+
+  it.each(['题池', '校题'])('重绘回焦：%s 等待可键盘退出，Esc 和成功都回原按钮', async (entry) => {
+    const pool = entry === '题池';
+    const redraw = pool ? mockApi.redrawPoolQuestionFigure : mockApi.redrawPaperQuestionFigure;
+    redraw.mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(pool ? samplePoolGraphicChoice : sampleCompositePaperDetail.questions[0]);
+    if (pool) renderWithProviders(<PapersPage />, ['/papers?tab=pool']);
+    else renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    const trigger = (await screen.findAllByRole('button', { name: /AI 矢量重绘/ }))[pool ? 1 : 0];
+    for (const stop of [true, false]) {
+      trigger.focus();
+      fireEvent.click(trigger);
+      const submit = screen.getByRole('button', { name: '开始矢量重绘' });
+      submit.focus();
+      fireEvent.click(submit);
+      if (stop) {
+        expect(screen.getByRole('button', { name: /停止等待/ })).toHaveFocus();
+        fireEvent.keyDown(document, { key: 'Escape' });
+      }
+      await waitFor(() => expect(trigger).toHaveFocus());
+    }
+  });
+
+  it('共享题停止等待后只改文字不回写旧图，显式编辑和清空仍发送', async () => {
+    let finish!: (question: PaperDetail['questions'][number]) => void;
+    mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    fireEvent.click(screen.getByRole('button', { name: '开始矢量重绘' }));
+    fireEvent.click(screen.getByRole('button', { name: /停止等待/ }));
+    await act(async () => { finish({ ...sampleCompositePaperDetail.questions[0], figureSvg: redrawnSvg }); });
+    const save = async (count: number) => {
+      const button = screen.getByRole('button', { name: '保存本题' });
+      fireEvent.click(button);
+      await waitFor(() => expect(mockApi.updatePaperQuestion).toHaveBeenCalledTimes(count));
+      await waitFor(() => expect(button).toBeEnabled());
+      return mockApi.updatePaperQuestion.mock.calls[count - 1][1];
+    };
+    fireEvent.change(screen.getByLabelText(/母题公共题干 LaTeX/), { target: { value: '仅改题干' } });
+    const textOnly = await save(1);
+    expect(textOnly.stemLatex).toBe('仅改题干');
+    expect(Object.keys(textOnly).filter((field) => field.startsWith('figure'))).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/SVG 矢量源码/), { target: { value: redrawnSvg } });
+    expect(await save(2)).toMatchObject({ figureSvg: redrawnSvg });
+    fireEvent.change(screen.getByLabelText(/SVG 矢量源码/), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText(/图注（可选）/), { target: { value: '' } });
+    expect(await save(3)).toMatchObject({ figureSvg: null, figureCaption: null });
+  });
+
   it('PaperEditorPage：支持复合小问自动汇总分值、AI 拟答保存即确认、图形选项无空壳、AI 矢量重绘与独立变式题分支', async () => {
     renderWithProviders(
       <Routes>
@@ -554,7 +665,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       expect(mockApi.redrawPaperQuestionFigure).toHaveBeenCalledWith('paper-comp-1', 'pq-21', {
         figureKind: 'geometry',
         instructions: '标出中点 D 与垂足符号',
-      });
+      }, { signal: expect.any(AbortSignal) });
     });
 
     // 切换到第 2 题（图形选择题）：右栏绝无空壳选项，且可点选 A/B/C/D 标准答案键
@@ -1125,7 +1236,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
   it('回归 [4A P1-4/P1-5 & 4B P0-4/P1-4 & 3B P1-6]：重绘键盘漫游、组卷含题号无障碍、拍照入池防 409 且透传矢量/小问、学生纯小问参考答案与切片防缓存', async () => {
     // 1. RedrawFigureModal Roving tabIndex + 方向键循环切换
     const redrawView = renderWithProviders(
-      <RedrawFigureModal open onOpenChange={vi.fn()} initialFigureKind="geometry" onSubmit={vi.fn()} />,
+      <RedrawFigureModal open targetId="q" onOpenChange={vi.fn()} initialFigureKind="geometry" onSubmit={vi.fn()} onSuccess={vi.fn()} />,
     );
     const geoRadio = screen.getByRole('radio', { name: /几何图形/ });
     const fnRadio = screen.getByRole('radio', { name: /函数图像/ });

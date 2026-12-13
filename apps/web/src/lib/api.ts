@@ -937,17 +937,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  redrawPoolQuestionFigure: (id: string, body?: RedrawFigureInput) =>
+  redrawPoolQuestionFigure: (id: string, body?: RedrawFigureInput, options?: { signal?: AbortSignal }) =>
     requestJson<PoolQuestionView>(`/questions/${encodeURIComponent(id)}/redraw-figure`, {
       method: 'POST',
       body: JSON.stringify(body ?? {}),
+      signal: options?.signal,
     }),
-  redrawPaperQuestionFigure: (paperId: string, qid: string, body?: RedrawFigureInput) =>
+  redrawPaperQuestionFigure: (
+    paperId: string,
+    qid: string,
+    body?: RedrawFigureInput,
+    options?: { signal?: AbortSignal },
+  ) =>
     requestJson<PaperQuestion>(
       `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(qid)}/redraw-figure`,
       {
         method: 'POST',
         body: JSON.stringify(body ?? {}),
+        signal: options?.signal,
       },
     ),
   resultSliceUrl: (resultId: string, options?: { region?: number; cacheBust?: string | null }) => {

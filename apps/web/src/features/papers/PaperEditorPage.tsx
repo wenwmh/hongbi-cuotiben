@@ -47,7 +47,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse, type RedrawFigureInput } from '@/lib/api';
+import { api, type RecognizeQuestionResponse } from '@/lib/api';
 import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
@@ -375,7 +375,10 @@ function QuestionEditorPane({
   const splitLock = useSubmitLock();
   const [recropOpen, setRecropOpen] = useState(false);
   const [redrawOpen, setRedrawOpen] = useState(false);
-  const [redrawError, setRedrawError] = useState<string | null>(null);
+  const redrawTrigger = useRef<HTMLButtonElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  // 同题后台可能已更新；仅提交教师亲自编辑的图字段，不能靠与最新缓存的差异推断编辑。
+  const editedFigure = useRef(new Set<'figureSvg' | 'figureTikz' | 'figureCaption' | 'figureMode'>());
 
   const partsAnalysis = useMemo(() => analyzePartDrafts(partDrafts), [partDrafts]);
   const hasParts = partDrafts.length > 0;
@@ -437,11 +440,10 @@ function QuestionEditorPane({
       answerLatex: nextAnswerLatex,
       analysisLatex: analysisLatex.trim(),
       ...(nextAnswerSource ? { answerSource: nextAnswerSource } : {}),
-      figureKind,
-      figureSvg: figureSvg.trim() || null,
-      figureTikz: figureTikz.trim() || null,
-      figureCaption: figureCaption.trim() || null,
-      figureMode,
+      ...(editedFigure.current.has('figureSvg') ? { figureSvg: figureSvg.trim() || null } : {}),
+      ...(editedFigure.current.has('figureTikz') ? { figureTikz: figureTikz.trim() || null } : {}),
+      ...(editedFigure.current.has('figureCaption') ? { figureCaption: figureCaption.trim() || null } : {}),
+      ...(editedFigure.current.has('figureMode') ? { figureMode } : {}),
       knowledgePoints,
       rubric: rubricAnalysisNow.normalized,
     };
@@ -461,6 +463,7 @@ function QuestionEditorPane({
       setOptionsText((updated.optionsJson ?? []).join('\n'));
       setAnswerLatex(updated.answerLatex);
       setAnalysisLatex(updated.analysisLatex);
+      editedFigure.current.clear();
       setFigureKind(updated.figureKind ?? 'none');
       setFigureSvg(updated.figureSvg ?? '');
       setFigureTikz(updated.figureTikz ?? '');
@@ -510,7 +513,6 @@ function QuestionEditorPane({
         answerLatex: payload.answerLatex,
         analysisLatex: payload.analysisLatex,
         answerSource: payload.answerSource ?? 'teacher',
-        figureKind: payload.figureKind,
         figureSvg: payload.figureSvg,
         figureTikz: payload.figureTikz,
         figureCaption: payload.figureCaption,
@@ -535,6 +537,7 @@ function QuestionEditorPane({
       setOptionsText((forkedQ.optionsJson ?? []).join('\n'));
       setAnswerLatex(forkedQ.answerLatex);
       setAnalysisLatex(forkedQ.analysisLatex);
+      editedFigure.current.clear();
       setFigureKind(forkedQ.figureKind ?? 'none');
       setFigureSvg(forkedQ.figureSvg ?? '');
       setFigureTikz(forkedQ.figureTikz ?? '');
@@ -586,36 +589,33 @@ function QuestionEditorPane({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const redrawFigureMutation = useMutation({
-    mutationFn: (input: RedrawFigureInput) =>
-      api.redrawPaperQuestionFigure(paperId, question.id, input),
-    onSuccess: (updated) => {
-      setRedrawOpen(false);
-      setRedrawError(null);
-      setFigureSvg(updated.figureSvg ?? '');
-      setFigureTikz(updated.figureTikz ?? '');
-      if (updated.figureKind) setFigureKind(updated.figureKind);
-      if (updated.figureMode) setFigureMode(updated.figureMode);
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
-        prev
-          ? {
-              ...prev,
-              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
-            }
-          : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
-    },
-    onError: (err) => setRedrawError((err as Error).message || 'AI 矢量重绘失败，请重试'),
-  });
+  const applyRedraw = (updated: PaperQuestion) => {
+    editedFigure.current.delete('figureSvg');
+    editedFigure.current.delete('figureTikz');
+    editedFigure.current.delete('figureMode');
+    setFigureSvg(updated.figureSvg ?? '');
+    setFigureTikz(updated.figureTikz ?? '');
+    if (updated.figureKind) setFigureKind(updated.figureKind);
+    if (updated.figureMode) setFigureMode(updated.figureMode);
+    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev,
+    );
+    void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+    void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+    push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
+  };
 
   const figureModeMutation = useMutation({
     mutationFn: (nextMode: 'image' | 'svg') =>
       api.updatePaperQuestion(question.id, { figureMode: nextMode }),
     onSuccess: (updated) => {
+      editedFigure.current.delete('figureMode');
       setFigureMode(updated.figureMode);
       queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
         prev
@@ -945,6 +945,7 @@ function QuestionEditorPane({
                   question.questionId && 'rounded-r-none',
                   SOLID_FOCUS_RING,
                 )}
+                ref={saveButton}
                 loading={saveMutation.isPending}
                 disabled={forkVariantMutation.isPending}
                 onClick={() => saveMutation.mutate()}
@@ -1563,7 +1564,10 @@ function QuestionEditorPane({
               <Input
                 id={`q-${question.id}-fig-caption`}
                 value={figureCaption}
-                onChange={(e) => setFigureCaption(e.target.value)}
+                onChange={(e) => {
+                  editedFigure.current.add('figureCaption');
+                  setFigureCaption(e.target.value);
+                }}
                 className={cn('sm:h-7 max-sm:min-h-[40px] bg-white sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
             </div>
@@ -1575,7 +1579,10 @@ function QuestionEditorPane({
                 id={`q-${question.id}-fig-svg`}
                 rows={4}
                 value={figureSvg}
-                onChange={(e) => setFigureSvg(e.target.value)}
+                onChange={(e) => {
+                  editedFigure.current.add('figureSvg');
+                  setFigureSvg(e.target.value);
+                }}
                 placeholder="<svg viewBox='0 0 240 160' ...>...</svg>"
                 className={cn('bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
@@ -1588,7 +1595,10 @@ function QuestionEditorPane({
                 id={`q-${question.id}-fig-tikz`}
                 rows={3}
                 value={figureTikz}
-                onChange={(e) => setFigureTikz(e.target.value)}
+                onChange={(e) => {
+                  editedFigure.current.add('figureTikz');
+                  setFigureTikz(e.target.value);
+                }}
                 placeholder="\begin{tikzpicture}...\end{tikzpicture}"
                 className={cn('bg-white font-mono-data sm:text-[11px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
@@ -1621,6 +1631,7 @@ function QuestionEditorPane({
               figureKind={figureKind}
               figureCaption={figureCaption}
               onFigureModeChange={(nextMode) => {
+                editedFigure.current.add('figureMode');
                 setFigureMode(nextMode);
                 figureModeMutation.mutate(nextMode);
               }}
@@ -1649,10 +1660,8 @@ function QuestionEditorPane({
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      setRedrawError(null);
-                      setRedrawOpen(true);
-                    }}
+                    ref={redrawTrigger}
+                    onClick={() => setRedrawOpen(true)}
                     className={cn(
                       'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)]',
                       SOLID_FOCUS_RING,
@@ -1956,20 +1965,14 @@ function QuestionEditorPane({
       </ModalDialog>
 
       <RedrawFigureModal
+        targetId={question.id}
+        returnFocus={() => redrawTrigger.current ?? saveButton.current}
         open={redrawOpen}
-        onOpenChange={(v) => {
-          if (!v && redrawFigureMutation.isPending) return;
-          setRedrawOpen(v);
-          if (!v) setRedrawError(null);
-        }}
+        onOpenChange={setRedrawOpen}
         title={`AI 矢量重绘 · 第 ${no || question.no} 题`}
         initialFigureKind={figureKind}
-        pending={redrawFigureMutation.isPending}
-        error={redrawError}
-        onSubmit={(input) => {
-          setRedrawError(null);
-          redrawFigureMutation.mutate(input);
-        }}
+        onSubmit={(id, input, signal) => api.redrawPaperQuestionFigure(paperId, id, input, { signal })}
+        onSuccess={applyRedraw}
       />
 
       {pageCount > 0 && (
@@ -1982,6 +1985,7 @@ function QuestionEditorPane({
           pageCount={pageCount}
           initialPage={currentPage}
           onSaved={(updated) => {
+            editedFigure.current.delete('figureMode');
             setFigureMode(updated.figureMode);
             queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
               prev
