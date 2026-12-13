@@ -29,7 +29,6 @@ import {
   extractClipboardImageFiles,
   fileToBase64,
   isDocxFile,
-  mergeReorderedItems,
   prepareSingleQuestionPhoto,
   prepareUploadPayloads,
   stripExtension,
@@ -101,6 +100,8 @@ export function PapersPage() {
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
   const [promptTemplateOverride, setPromptTemplateOverride] = useState<string | null>(null);
+  const [waitingForOrder, setWaitingForOrder] = useState(false);
+  const [orderFailed, setOrderFailed] = useState(false);
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
   const [answerFiles, setAnswerFiles] = useState<File[]>([]);
   const [docxFile, setDocxFile] = useState<File | null>(null);
@@ -141,8 +142,10 @@ export function PapersPage() {
   };
 
   const handleIncomingVisualFiles = (list: File[]) => {
+    if (createPaperPendingRef.current) return;
     const docxHit = list.find((f) => isDocxFile(f));
     if (docxHit) {
+      setWaitingForOrder(false);
       setCreateMode('docx');
       handlePickDocxFile(docxHit);
       push(`已检测到 Word 试卷「${docxHit.name}」，自动切换至 Word (.docx) 原生直导模式`, 'info');
@@ -207,7 +210,7 @@ export function PapersPage() {
   );
 
   const createMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (sourceFiles: File[]) => {
       if (!sourceFiles.length) throw new Error('请上传至少 1 份空白试卷 PDF 或图片');
       const combinedFiles = [...sourceFiles, ...answerFiles];
       const combinedPayloads = await prepareUploadPayloads(combinedFiles);
@@ -318,6 +321,7 @@ export function PapersPage() {
 
   const closeCreateDialog = () => {
     if (createPaperPendingRef.current || isCreatePending) return;
+    setWaitingForOrder(false);
     setCreateOpen(false);
     setCreateTitleError(undefined);
     setCreateSourceError(undefined);
@@ -1104,9 +1108,10 @@ export function PapersPage() {
               type="submit"
               form="create-paper-form"
               variant="primary"
-              loading={isCreatePending}
+              loading={isCreatePending || (waitingForOrder && !orderFailed)}
+              disabled={waitingForOrder}
             >
-              {createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
+              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
             </Button>
           </DialogActionBar>
         }
@@ -1115,7 +1120,7 @@ export function PapersPage() {
           id="create-paper-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (createPaperPendingRef.current) return;
+            if (createPaperPendingRef.current || waitingForOrder) return;
             if (createMode === 'docx') {
               const sourceError = docxFile ? undefined : '请选择一份 Word (.docx) 试卷文件';
               setCreateTitleError(undefined);
@@ -1140,8 +1145,7 @@ export function PapersPage() {
               }, 0);
               return;
             }
-            createPaperPendingRef.current = true;
-            createMutation.mutate();
+            setWaitingForOrder(true);
           }}
           className="space-y-4"
         >
@@ -1152,6 +1156,7 @@ export function PapersPage() {
               value={createMode}
               onValueChange={(next) => {
                 if (isCreatePending) return;
+                setWaitingForOrder(false);
                 setCreateMode(next as 'visual' | 'docx');
                 setCreateSourceError(undefined);
                 setCreateFormError(undefined);
@@ -1390,6 +1395,8 @@ export function PapersPage() {
                   </span>
                   <Button
                     id="paper-source-picker"
+                    className="shrink-0 max-sm:min-h-[40px]"
+                    disabled={isCreatePending}
                     size="sm"
                     variant="secondary"
                     onClick={() => sourceInputRef.current?.click()}
@@ -1410,9 +1417,20 @@ export function PapersPage() {
                     }}
                   />
                 </div>
-                {sourceFiles.length > 0 && (
+                {createOpen && sourceFiles.length > 0 && (
                   <FileThumbStrip
                     files={sourceFiles}
+                    disabled={isCreatePending}
+                    onSubmitReady={waitingForOrder ? (ordered) => {
+                      if (createPaperPendingRef.current) return;
+                      setWaitingForOrder(false);
+                      if (!title.trim()) {
+                        setCreateTitleError('请填写试卷名称');
+                        return;
+                      }
+                      createPaperPendingRef.current = true;
+                      createMutation.mutate(ordered);
+                    } : undefined}
                     onMove={(idx, delta) => {
                       const target = idx + delta;
                       if (target < 0 || target >= sourceFiles.length) return;
@@ -1422,8 +1440,8 @@ export function PapersPage() {
                         return next;
                       });
                     }}
-                    onReorderFiles={(ordered) => setSourceFiles((prev) => mergeReorderedItems(prev, ordered))}
-                    onReplaceFiles={(nextFiles) => setSourceFiles(nextFiles)}
+                    onSortFailedChange={setOrderFailed}
+                    onUpdateFiles={setSourceFiles}
                     onRemove={(idx) => setSourceFiles((prev) => prev.filter((_, i) => i !== idx))}
                   />
                 )}
@@ -1438,7 +1456,7 @@ export function PapersPage() {
               <div className="rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选）</span>
-                  <Button size="sm" variant="ghost" onClick={() => answerInputRef.current?.click()}>
+                  <Button size="sm" variant="ghost" disabled={isCreatePending} onClick={() => answerInputRef.current?.click()}>
                     <Upload className="h-3.5 w-3.5" />
                     选择答案
                   </Button>
@@ -1450,7 +1468,7 @@ export function PapersPage() {
                     className="hidden"
                     onChange={(e) => {
                       const list = Array.from(e.target.files ?? []);
-                      if (list.length) setAnswerFiles((prev) => [...prev, ...list]);
+                      if (list.length && !createPaperPendingRef.current) setAnswerFiles((prev) => [...prev, ...list]);
                       e.target.value = '';
                     }}
                   />
@@ -1465,6 +1483,7 @@ export function PapersPage() {
                         {f.name}
                         <button
                           type="button"
+                          disabled={isCreatePending}
                           aria-label={`移除参考答案文件 ${f.name}`}
                           onClick={() => setAnswerFiles((prev) => prev.filter((_, i) => i !== idx))}
                           className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] rounded-[2px] cursor-pointer"
