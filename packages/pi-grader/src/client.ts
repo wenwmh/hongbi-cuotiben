@@ -10,6 +10,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import {
   createAssistantMessageEventStream,
+  getSupportedThinkingLevels,
   InMemoryCredentialStore,
   InMemoryModelsStore,
   type AssistantMessage,
@@ -17,6 +18,7 @@ import {
   type JsonObject,
   type Tool,
 } from '@earendil-works/pi-ai';
+import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import {
   registerBuiltInApiProviders,
   streamSimpleAnthropic,
@@ -33,6 +35,7 @@ import {
   embedding,
   extractHttpStatusCode,
   sanitizeDiagnosticText,
+  thinkingLevel,
   toolInputs,
   z,
   type GradingErrorCategory,
@@ -53,10 +56,10 @@ export type ModelApi =
   | 'anthropic-messages'
   | 'google-generative-ai';
 
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ThinkingLevel = z.output<typeof thinkingLevel>;
 export type ImageDetail = 'low' | 'high' | 'auto';
 
-const THINKING_ORDER: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const THINKING_ORDER = thinkingLevel.options;
 const DEFAULT_MAX_TOKENS = 32768;
 const CONSERVATIVE_UNKNOWN_MAX_TOKENS = 8192;
 const MIN_GOOGLE_OUTPUT_HEADROOM = 1024;
@@ -69,12 +72,46 @@ const MAX_TOOL_TEXT_OUTPUT_CHARS = 4000;
 const DEFAULT_MAX_CROP_CALLS = 6;
 const CACHE_READ_COST_MULTIPLIER = 0.1;
 
-function clampThinkingLevel(configured: ThinkingLevel, cap?: ThinkingLevel): ThinkingLevel {
+function clampThinkingLevel(
+  configured: ThinkingLevel,
+  cap: ThinkingLevel | undefined,
+  model?: BuiltInModel,
+  target?: ModelTarget,
+): ThinkingLevel {
   if (!cap) return configured;
-  const ci = THINKING_ORDER.indexOf(configured);
-  const mi = THINKING_ORDER.indexOf(cap);
-  if (ci < 0 || mi < 0) return configured;
-  return ci > mi ? cap : configured;
+  const capIndex = THINKING_ORDER.indexOf(cap);
+  if (capIndex < 0 || THINKING_ORDER.indexOf(configured) <= capIndex) return configured;
+  if (configured !== 'max' || !model) return cap;
+
+  const usable = getUsableThinkingLevels(model, target);
+  const capped = usable.filter((level) => THINKING_ORDER.indexOf(level) <= capIndex).at(-1);
+  if (!capped) {
+    throw new ProviderRequestError(
+      '当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。',
+      400,
+      'upstream_or_parse',
+      { localConfiguration: true },
+    );
+  }
+  return capped;
+}
+
+function getUsableThinkingLevels(model: BuiltInModel, target?: ModelTarget): ThinkingLevel[] {
+  const levels = getSupportedThinkingLevels(model) as ThinkingLevel[];
+  if (!levels.includes('off') || canExplicitlyDisableThinking(model, target)) return levels;
+  return levels.filter((level) => level !== 'off');
+}
+
+function canExplicitlyDisableThinking(model: BuiltInModel, target?: ModelTarget): boolean {
+  if (typeof model.thinkingLevelMap?.off === 'string') return true;
+  if (!target || target.api !== 'openai-completions') return true;
+
+  const host = safeHost(target.baseUrl);
+  if (host === 'opencode.ai' && target.baseUrl.includes('/inference/go/')) {
+    return model.id === 'deepseek-v4-pro';
+  }
+
+  return ['api.deepseek.com', 'api.cloudflare.com', 'openrouter.ai', 'api.z.ai', 'open.bigmodel.cn'].includes(host ?? '');
 }
 
 function safeTruncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
@@ -204,15 +241,17 @@ export interface ModelRequest {
 /** 上游模型接口调用失败（错误消息已在抛错前强制脱敏，不含 API Key 或敏感凭据） */
 export class ProviderRequestError extends Error {
   readonly truncated: boolean;
+  readonly localConfiguration: boolean;
   constructor(
     message: string,
     readonly status?: number,
     readonly category?: GradingErrorCategory,
-    options?: { truncated?: boolean },
+    options?: { truncated?: boolean; localConfiguration?: boolean },
   ) {
     super(message);
     this.name = 'ProviderRequestError';
     this.truncated = Boolean(options?.truncated);
+    this.localConfiguration = Boolean(options?.localConfiguration);
   }
 }
 
@@ -583,7 +622,16 @@ const FIRST_PARTY_PROVIDERS = new Set([
 function safeHost(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
-    return new URL(raw).hostname.toLowerCase();
+    return new URL(raw).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function safePath(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw).pathname.replace(/\/+$/, '') || '/';
   } catch {
     return null;
   }
@@ -794,6 +842,8 @@ function extractMaxTokensOverflowNextBudget(
   return null;
 }
 
+type BuiltInModel = ReturnType<ModelRuntime['getModels']>[number];
+
 function resolveCatalogModel(
   builtIns: ReturnType<ModelRuntime['getModels']>,
   modelId: string,
@@ -806,8 +856,8 @@ function resolveCatalogModel(
   const targetCanonical = stripVariantAndDateSuffix(cleanedRaw);
   const targetVerNorm = normalizeVersionSeparators(targetCanonical);
   const targetHost = safeHost(baseUrl);
+  const targetPath = safePath(baseUrl);
 
-  type BuiltInModel = ReturnType<ModelRuntime['getModels']>[number];
   const scored: Array<{ model: BuiltInModel; tier: number }> = [];
   let bestTier = 0;
 
@@ -852,10 +902,15 @@ function resolveCatalogModel(
     const mh = safeHost(m.baseUrl);
     return Boolean(targetHost && mh && mh === targetHost);
   };
+  const pathMatch = (m: BuiltInModel) => safePath(m.baseUrl) === targetPath;
   const firstParty = (m: BuiltInModel) => FIRST_PARTY_PROVIDERS.has(m.provider);
   const notAzure = (m: BuiltInModel) => m.provider !== 'azure';
 
   return (
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactId(m) && exactApi(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactId(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m) && exactApi(m)) ??
+    candidates.find((m) => hostMatch(m) && pathMatch(m)) ??
     candidates.find((m) => hostMatch(m) && exactId(m) && exactApi(m)) ??
     candidates.find((m) => hostMatch(m) && exactId(m)) ??
     candidates.find((m) => hostMatch(m) && exactApi(m)) ??
@@ -871,6 +926,62 @@ function resolveCatalogModel(
     candidates[0]
   );
 }
+
+const builtinModels = getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider));
+const builtinHosts = new Set(builtinModels.map((model) => safeHost(model.baseUrl)));
+type ModelTarget = Pick<ModelConfig, 'api' | 'baseUrl' | 'model'>;
+
+function canSendMax(model: BuiltInModel): boolean {
+  if (!getSupportedThinkingLevels(model).includes('max')) return false;
+  const compat = model.compat;
+  switch (model.api) {
+    case 'openai-completions':
+      return !(compat && 'supportsReasoningEffort' in compat && compat.supportsReasoningEffort === false);
+    case 'anthropic-messages':
+      return Boolean(compat && 'forceAdaptiveThinking' in compat && compat.forceAdaptiveThinking);
+    case 'openai-responses':
+      return true;
+    default:
+      return false;
+  }
+}
+
+// max 只按协议和完整模型 ID 匹配。已知主机限定本厂商，自定义中转若目录能力有冲突则拒绝。
+function resolveMaxThinkingModel({ api, baseUrl, model }: ModelTarget) {
+  const host = safeHost(baseUrl);
+  if (!host) return;
+  const knownHost = builtinHosts.has(host);
+  const candidates = builtinModels.filter(
+    (m) => m.api === api && m.id === model && (!knownHost || safeHost(m.baseUrl) === host),
+  );
+  if (!candidates.length || !candidates.every(canSendMax)) return;
+  return resolveCatalogModel(candidates, model, api, baseUrl);
+}
+
+export function supportsMaxThinking(target: ModelTarget): boolean {
+  return getMaxThinkingCapability(target).supportsMax;
+}
+
+export function getMaxThinkingCapability(target: ModelTarget) {
+  const model = resolveMaxThinkingModel(target);
+  const supportedLevels = model ? getUsableThinkingLevels(model, target) : [];
+  const supportsThrough = (cap: ThinkingLevel) => {
+    const capIndex = THINKING_ORDER.indexOf(cap);
+    return supportedLevels.some((level) => THINKING_ORDER.indexOf(level) <= capIndex);
+  };
+  return {
+    supportsMax: Boolean(model),
+    supportedLevels,
+    restrictedTasks: model
+      ? [
+          ...(!supportsThrough('low') ? ['low'] : []),
+          ...(!supportsThrough('medium') ? ['medium'] : []),
+        ]
+      : [],
+  };
+}
+
+export const MAX_THINKING_UNAVAILABLE = '当前模型与接口未确认支持 max，请选择其他推理强度或更换模型。';
 
 export type AskModel = (request: ModelRequest) => Promise<unknown>;
 
@@ -1655,7 +1766,14 @@ export function modelClient(
     });
 
     // 参照 Pi 内置模型目录获取已知模型的真实上限与推理能力（大小写不敏感 + 前缀/日期归一化，优先匹配 baseUrl host 与第一方官方提供商）
-    const knownModel = resolveCatalogModel(modelRuntime.getModels(), c.model, c.api, normalizedBaseUrl);
+    const knownModel = c.thinking === 'max'
+      ? resolveMaxThinkingModel(c)
+      : resolveCatalogModel(modelRuntime.getModels(), c.model, c.api, normalizedBaseUrl);
+    if (c.thinking === 'max' && !knownModel) {
+      throw new ProviderRequestError(MAX_THINKING_UNAVAILABLE, 400, 'upstream_or_parse', { localConfiguration: true });
+    }
+
+    const rawThinking = clampThinkingLevel(c.thinking ?? 'off', req.maxThinking, knownModel, c);
 
     // 前置拦截纯文本模型处理识图请求，免除无效建连与晦涩 400 报错
     const hasVisualInputs = req.pages.length > 0 || req.references.length > 0;
@@ -1689,7 +1807,6 @@ export function modelClient(
       modelMaxTokens,
     );
     const modelContextWindow = knownModel?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-    const rawThinking: ThinkingLevel = clampThinkingLevel(c.thinking ?? 'off', req.maxThinking);
     const thinking: ThinkingLevel = !knownModel && rawThinking === 'xhigh' ? 'high' : rawThinking;
     const effectiveImageDetail: ImageDetail = req.imageDetail ?? 'high';
     const isGoogleNonThinking = c.api === 'google-generative-ai' && isNonThinkingGoogleModel(c.model);

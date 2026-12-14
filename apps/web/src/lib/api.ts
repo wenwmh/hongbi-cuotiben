@@ -735,6 +735,12 @@ export const api = {
 
   // Providers
   listProviders: () => requestJson<Provider[]>('/providers'),
+  getModelCapabilities: (body: Pick<Provider, 'api' | 'baseUrl' | 'model'>) =>
+    requestJson<{
+      supportsMax: boolean;
+      supportedLevels: string[];
+      restrictedTasks: ('low' | 'medium')[];
+    }>('/providers/capabilities', { method: 'POST', body: JSON.stringify(body) }),
   createProvider: (body: ProviderCreateInput) =>
     requestJson<Provider>('/providers', { method: 'POST', body: JSON.stringify(body) }),
   updateProvider: (id: string, body: ProviderPatchInput) =>

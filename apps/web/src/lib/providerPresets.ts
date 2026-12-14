@@ -153,6 +153,7 @@ export const THINKING_LABELS: Record<Provider['thinking'], string> = {
   medium: '中（medium · 推荐）',
   high: '高（high · 复杂推导）',
   xhigh: '极高（xhigh · 深度推理）',
+  max: '最高（max）',
 };
 
 export const PRICING_CATALOG_SOURCE_LABELS: Record<PricingCatalogSource, string> = {

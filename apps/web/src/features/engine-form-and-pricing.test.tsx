@@ -22,6 +22,7 @@ const mockApi = vi.hoisted(() => ({
   deleteProvider: vi.fn(),
   testProvider: vi.fn(),
   getModelCatalog: vi.fn(),
+  getModelCapabilities: vi.fn(),
   discoverModels: vi.fn(),
   listPromptTemplates: vi.fn(),
   listBatches: vi.fn(),
@@ -170,6 +171,7 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
     mockApi.me.mockResolvedValue(adminUser);
     mockApi.listProviders.mockResolvedValue([]);
     mockApi.getModelCatalog.mockResolvedValue(sampleCatalog);
+    mockApi.getModelCapabilities.mockResolvedValue({ supportsMax: false, supportedLevels: [], restrictedTasks: [] });
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
@@ -209,6 +211,63 @@ describe('AI 引擎弹窗重构、模型发现、计费倍率折算与定价目�
       'false',
     );
     expect(within(dialog).queryByLabelText(/输入单价/)).toBeNull();
+  });
+
+  it('编辑 max 时按当前协议、地址和模型验证能力，切换到未知模型后须手动选择其他档位', async () => {
+    const engine = { ...sampleEngines[0], model: 'gpt-5.6-sol', thinking: 'max' };
+    mockAdminApi.listEngines.mockResolvedValue([engine]);
+    mockApi.getModelCapabilities.mockResolvedValueOnce({ supportsMax: true, supportedLevels: ['max'], restrictedTasks: ['low', 'medium'] });
+    mockApi.updateProvider.mockResolvedValueOnce({ ...engine, model: 'unknown', thinking: 'high' });
+    renderAt('/admin/engines');
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const save = screen.getByRole('button', { name: '保存修改' });
+    const thinking = screen.getByRole('combobox', { name: '推理强度' });
+    expect(thinking).toHaveTextContent('最高（max）');
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(await screen.findByText(/连通性测试、试卷排序和单题提取/)).toBeInTheDocument();
+    expect(screen.getByText(/因模型缺少对应低档位而受限/)).toBeInTheDocument();
+    expect(mockApi.getModelCapabilities).toHaveBeenCalledWith({
+      api: engine.api, baseUrl: engine.baseUrl, model: engine.model,
+    });
+    fireEvent.change(screen.getByLabelText(/批改模型/), { target: { value: 'unknown' } });
+    expect(save).toBeDisabled();
+    expect(await screen.findByText(/当前模型与接口未确认支持 max/)).toBeInTheDocument();
+    expect(thinking).toHaveTextContent('最高（max）');
+    await selectRadixOption(thinking, /^高（high/);
+    fireEvent.click(save);
+    await waitFor(() => expect(mockApi.updateProvider).toHaveBeenCalledWith('eng-1', { model: 'unknown', thinking: 'high' }));
+  });
+
+  it('能力核验失败可原地重试，保留编辑输入并区分不支持状态', async () => {
+    const engine = { ...sampleEngines[0], model: 'gpt-5.6-sol', thinking: 'max' };
+    let finishRetry: ((value: { supportsMax: boolean; supportedLevels: string[]; restrictedTasks: ('low' | 'medium')[] }) => void) | undefined;
+    mockAdminApi.listEngines.mockResolvedValue([engine]);
+    mockApi.getModelCapabilities
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRetry = resolve; }));
+    renderAt('/admin/engines');
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+
+    const name = await screen.findByLabelText(/显示名称/) as HTMLInputElement;
+    fireEvent.change(name, { target: { value: '保留的名称' } });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('能力核验失败'));
+    expect(screen.getByRole('button', { name: '重新核验' })).toBeInTheDocument();
+
+    const retry = screen.getByRole('button', { name: '重新核验' });
+    expect(retry).toHaveAttribute('type', 'button');
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(await screen.findByText('正在重新核验当前模型能力…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '正在重新核验…' })).toBeDisabled();
+    expect(mockApi.getModelCapabilities).toHaveBeenCalledTimes(2);
+    finishRetry?.({ supportsMax: true, supportedLevels: ['low', 'max'], restrictedTasks: ['medium'] });
+    expect(mockApi.getModelCapabilities).toHaveBeenLastCalledWith({
+      api: engine.api, baseUrl: engine.baseUrl, model: engine.model,
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存修改' })).toBeEnabled());
+    expect(name.value).toBe('保留的名称');
+    expect((screen.getByLabelText(/批改模型/) as HTMLInputElement).value).toBe(engine.model);
+    expect(mockApi.updateProvider).not.toHaveBeenCalled();
   });
 
   it('点击「获取模型」搜索选择模型、自动回填目录定价，并在高级选项按 0.2× 倍率实时折算与点选向量模型', async () => {

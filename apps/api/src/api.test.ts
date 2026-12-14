@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import type { Entity, Repositories } from '@hongbi/db';
 import { hashPassword, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
-import { modelClient, normalizeVisionImage } from '@hongbi/pi-grader';
+import { modelClient, normalizeVisionImage, ProviderRequestError } from '@hongbi/pi-grader';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -438,6 +438,57 @@ it('streams paper and batch snapshots and progress over HTTP, and closes after r
     }
   }
 });
+it('validates max against the effective provider on create and partial updates', async () => {
+  const { request, db } = f;
+  const target = { api: 'openai-responses', model: 'gpt-5.6-sol', baseUrl: 'http://127.0.0.1' };
+  const body = { ...target, name: '测试', apiKey: 'fixture', thinking: 'max' };
+  expect((await request('POST', '/providers/capabilities', target)).json()).toMatchObject({ supportsMax: true });
+  const supportsMax = async (api: string, model: string, baseUrl: string) => {
+    const response = await request('POST', '/providers/capabilities', { api, model, baseUrl });
+    return response.json().supportsMax;
+  };
+  expect(await supportsMax('anthropic-messages', 'claude-opus-4-6', 'https://api.anthropic.com')).toBe(true);
+  expect(await supportsMax(target.api, target.model, 'https://api.anthropic.com')).toBe(false);
+  expect(await supportsMax('openai-completions', 'kimi-k3', 'https://api.moonshot.cn')).toBe(true);
+  expect(await supportsMax('openai-completions', 'kimi-k3', target.baseUrl)).toBe(false);
+  const opencode = async (model: string, baseUrl: string) =>
+    (await request('POST', '/providers/capabilities', {
+      api: 'openai-completions', model, baseUrl,
+    })).json();
+  expect(await opencode('kimi-k3', 'https://opencode.ai/inference/go/openai/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['max'], restrictedTasks: ['low', 'medium'],
+  });
+  expect(await opencode('deepseek-v4-pro', 'https://opencode.ai/inference/go/openai/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['off', 'high', 'max'], restrictedTasks: [],
+  });
+  expect(await opencode('glm-5', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1')).toMatchObject({
+    supportsMax: true, supportedLevels: ['high', 'max'], restrictedTasks: ['low', 'medium'],
+  });
+  expect(await opencode('kimi-k3', 'https://opencode.ai/inference/openai/v1')).toMatchObject({
+    supportsMax: true, restrictedTasks: [],
+  });
+  expect(await supportsMax('anthropic-messages', 'claude-opus-4-6', 'https://api.anthropic.com./v1')).toBe(true);
+  for (const change of [{ model: 'gpt-5.5' }, { model: 'unknown' }, { api: 'openai-completions' }]) {
+    expect((await request('POST', '/providers/capabilities', { ...target, ...change })).json()).toMatchObject({ supportsMax: false });
+    const invalid = await request('POST', '/providers', { ...body, ...change });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toContain('max');
+  }
+  const created = await request('POST', '/providers', body);
+  expect(created.statusCode).toBe(201);
+  const { id } = created.json();
+  const path = `/providers/${id}`;
+  expect((await request('GET', '/admin/engines')).json()).toMatchObject([{ id, thinking: 'max' }]);
+  expect((await request('PATCH', path, { model: 'gpt-5.5' })).statusCode).toBe(400);
+  expect((await request('PATCH', path, { api: 'google-generative-ai' })).statusCode).toBe(400);
+  expect(await db.get('providers', id)).toMatchObject({ ...target, thinking: 'max' });
+  const changed = await request('PATCH', path, { model: 'gpt-5.5', thinking: 'xhigh' });
+  expect(changed.json().thinking).toBe('xhigh');
+  expect((await request('PATCH', path, { thinking: 'max' })).statusCode).toBe(400);
+  expect((await request('PATCH', path, { ...target, thinking: 'max' })).statusCode).toBe(200);
+  expect((await request('GET', path)).json()).toMatchObject({ ...target, thinking: 'max' });
+});
+
 it('keeps provider credentials encrypted and redacted, and supports clearing preferences', async () => {
   const { request, db } = f;
   const res = await request('POST', '/providers', {
@@ -449,6 +500,7 @@ it('keeps provider credentials encrypted and redacted, and supports clearing pre
   });
   expect(res.statusCode).toBe(201);
   const p = res.json();
+  expect(p.thinking).toBe('off');
   expect(p.encryptedKey).toBeUndefined();
   expect(p.apiKey).toBeUndefined();
   expect((await db.get('providers', p.id))?.encryptedKey).not.toBe('test-only');
@@ -4259,6 +4311,17 @@ it('PR #8 拆包 4：POST /mistakes/:id/hint 全面安全加固（防泄题隔�
   const blankHintRes = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
   expect(blankHintRes.statusCode).toBe(502);
   expect(blankHintRes.json().error).toContain('未返回有效的辅导提示');
+
+  nextHandler = async () => { throw new ProviderRequestError('脱敏上游拒绝', 400, 'upstream_or_parse'); };
+  const upstream400 = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
+  expect(upstream400.statusCode).toBe(502);
+  expect(upstream400.json().error).toBe('脱敏上游拒绝');
+  nextHandler = async () => {
+    throw new ProviderRequestError('本地任务推理上限无可用档位', 400, 'upstream_or_parse', { localConfiguration: true });
+  };
+  const localConfiguration400 = await request('POST', '/mistakes/m-hint-1/hint', { level: 1 });
+  expect(localConfiguration400.statusCode).toBe(400);
+  expect(localConfiguration400.json().error).toBe('本地任务推理上限无可用档位');
 
   // 8. 思考模型开启时 maxTokens 仍严格受上限约束（2048，绝非 32768），且 solved 状态自动清空 nextPrompt
   vi.spyOn(wf.deps, 'resolveModel').mockResolvedValueOnce({

@@ -152,6 +152,52 @@ function EngineFormModalInner({
   } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const capabilityRetryLocksRef = useRef(new Set<string>());
+
+  const target = useMemo(
+    () => ({ api: form.api, baseUrl: form.baseUrl.trim(), model: form.model.trim() }),
+    [form.api, form.baseUrl, form.model],
+  );
+  const [settledTarget, setSettledTarget] = useState(target);
+  const [retryingCapabilityKey, setRetryingCapabilityKey] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledTarget(target), 250);
+    return () => window.clearTimeout(timer);
+  }, [target]);
+  const capabilities = useQuery({
+    queryKey: ['model-capabilities', target],
+    queryFn: () => api.getModelCapabilities(target),
+    enabled: open && target === settledTarget && Boolean(target.model && target.baseUrl),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const retryCapabilities = async () => {
+    const targetKey = JSON.stringify(target);
+    if (capabilityRetryLocksRef.current.has(targetKey)) return;
+    capabilityRetryLocksRef.current.add(targetKey);
+    setRetryingCapabilityKey(targetKey);
+    try {
+      await capabilities.refetch();
+    } finally {
+      capabilityRetryLocksRef.current.delete(targetKey);
+      setRetryingCapabilityKey((current) => current === targetKey ? null : current);
+    }
+  };
+  const retryingCurrentCapability = retryingCapabilityKey === JSON.stringify(target);
+  const supportsMax = capabilities.isSuccess && capabilities.data.supportsMax === true;
+  const restrictedTaskNames = capabilities.isSuccess
+    ? (capabilities.data.restrictedTasks ?? []).flatMap((level) => level === 'low'
+      ? ['连通性测试、试卷排序和单题提取']
+      : ['班级总结、订正检查、错题提示和变式练习'])
+    : [];
+  const maxBlocked = form.thinking === 'max' && !supportsMax;
+  const maxHint = !target.model || !target.baseUrl
+    ? '填写服务地址和批改模型后可确认 max 支持情况。'
+    : capabilities.isPending
+      ? '正在确认模型是否支持 max…'
+      : capabilities.isError
+        ? '能力核验失败，当前无法确认 max 支持情况。'
+        : '当前模型与接口未确认支持 max，请选择其他推理强度或更换模型。';
 
   const catalogQuery = useQuery({
     queryKey: ['model-catalog'],
@@ -168,9 +214,11 @@ function EngineFormModalInner({
     return PRICING_CATALOG_SOURCE_LABELS[snap.source] ?? snap.source;
   }, [catalogQuery.data]);
 
+  // 切换预设时保留已明确选择的 max，待新协议和模型确认能力后再允许保存。
   const availablePresets = useMemo(
-    () => PROVIDER_PRESETS.filter((p) => !p.adminOnly || isAdmin),
-    [isAdmin],
+    () => PROVIDER_PRESETS.filter((p) => !p.adminOnly || isAdmin)
+      .map((p) => form.thinking === 'max' ? { ...p, thinking: form.thinking } : p),
+    [isAdmin, form.thinking],
   );
 
   const selectedPreset = useMemo(
@@ -474,7 +522,7 @@ function EngineFormModalInner({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (saveLock.lockedRef.current) return;
+    if (saveLock.lockedRef.current || maxBlocked) return;
     const errors: Partial<Record<FormFieldKey, string>> = {};
     if (!form.name.trim()) errors.name = '请填写引擎显示名称';
     if (!form.baseUrl.trim()) errors.baseUrl = '请填写服务地址';
@@ -542,6 +590,7 @@ function EngineFormModalInner({
             type="submit"
             form={formId}
             variant="primary"
+            disabled={maxBlocked}
             loading={saveMutation.isPending || saveLock.locked}
           >
             {editingEngine ? '保存修改' : '接入引擎'}
@@ -947,18 +996,44 @@ function EngineFormModalInner({
         </Field>
 
         {/* 6. 推理强度 */}
-        <Field label="推理强度（Thinking / Effort）">
-          <Select
-            aria-label="推理强度"
-            value={form.thinking}
-            onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
-          >
-            {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
-              <option key={lvl} value={lvl}>
-                {THINKING_LABELS[lvl]}
-              </option>
-            ))}
-          </Select>
+        <Field
+          label="推理强度（Thinking / Effort）"
+          error={maxBlocked && !capabilities.isPending && !capabilities.isError ? maxHint : undefined}
+          hint={maxBlocked && capabilities.isPending ? maxHint : undefined}
+        >
+          <div className="space-y-2">
+            <Select
+              aria-label="推理强度"
+              value={form.thinking}
+              onChange={(e) => setForm({ ...form, thinking: e.target.value as Provider['thinking'] })}
+            >
+              {(Object.keys(THINKING_LABELS) as Provider['thinking'][]).map((lvl) => (
+                <option key={lvl} value={lvl} disabled={lvl === 'max' && !supportsMax}>
+                  {THINKING_LABELS[lvl]}
+                  {lvl === 'max' && !supportsMax && !maxBlocked ? ' · 暂不可用' : ''}
+                </option>
+              ))}
+            </Select>
+            {(capabilities.isError || retryingCurrentCapability) && target.model && target.baseUrl && (
+              <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--danger)]">
+                <span>{retryingCurrentCapability ? '正在重新核验当前模型能力…' : maxHint}</span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={capabilities.isFetching || retryingCurrentCapability}
+                  onClick={() => void retryCapabilities()}
+                >
+                  {retryingCurrentCapability || capabilities.isFetching ? '正在重新核验…' : '重新核验'}
+                </Button>
+              </div>
+            )}
+            {supportsMax && form.thinking === 'max' && restrictedTaskNames.length > 0 && (
+              <p role="status" className="text-xs text-[var(--ink-secondary)]">
+                max 可用于常规批改。{restrictedTaskNames.join('、')}因模型缺少对应低档位而受限，任务仍按原上限执行并报告原因，不会自动提高档位或切换引擎。
+              </p>
+            )}
+          </div>
         </Field>
 
         {/* 7. 全校共享勾选框 */}
