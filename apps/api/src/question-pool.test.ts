@@ -186,7 +186,188 @@ async function setupEnv() {
   };
 }
 
+async function setupRepeatedQuestion() {
+  const env = await setupEnv();
+  const question = (
+    await env.t1('POST', '/questions', { poolStatus: 'verified', stemLatex: '同题复用' })
+  ).json().question;
+  const assembled = await env.t1('POST', '/papers/assemble', {
+    title: '同题复用试卷',
+    items: ['1', '2'].map((no) => ({ questionId: question.id, no })),
+  });
+  expect(assembled.statusCode).toBe(201);
+  const {
+    paper,
+    questions: [first, second],
+  } = assembled.json();
+  return { ...env, question, paper, first, second };
+}
+
 describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
+  it.each(['paperItemId', 'paperQuestionId'] as const)(
+    'protects results linked only by %s while allowing removal of another slot of the same question',
+    async (link) => {
+      const { db, t1, at, teacher1, question, paper, first, second } = await setupRepeatedQuestion();
+      // An unbound batch forces whole-paper deletion to check the actual result link.
+      const batch = await db.put('batches', {
+        id: randomUUID(),
+        ownerId: teacher1.id,
+        title: '历史批次',
+        createdAt: at,
+      });
+      const sub = await db.put('submissions', {
+        id: randomUUID(),
+        batchId: batch.id,
+        label: '历史答卷',
+        sourceFiles: [{ key: 'a.png', mime: 'image/png', name: 'a.png', bytes: 10 }],
+        status: 'done',
+        createdAt: at,
+        updatedAt: at,
+      });
+      if (link === 'paperQuestionId') await db.remove('paperItems', first.id);
+      const result = await db.put('questionResults', {
+        id: randomUUID(),
+        submissionId: sub.id,
+        questionId: question.id,
+        [link]: first.id,
+        orderIndex: 0,
+        questionNo: '1',
+        verdict: 'wrong',
+        score: 0,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+      expect((await t1('DELETE', `/paper-questions/${second.id}`)).statusCode).toBe(204);
+      expect((await t1('DELETE', `/paper-questions/${first.id}`)).statusCode).toBe(409);
+      expect((await t1('DELETE', `/papers/${paper.id}`)).statusCode).toBe(409);
+      expect(await db.get('questionResults', result.id)).toEqual(result);
+      expect(await db.get('paperQuestions', first.id)).toBeDefined();
+      expect(await db.get('questions', question.id)).toMatchObject({ usageCount: 1 });
+    },
+  );
+
+  it('keeps the grading standard for submitted work after the assignment closes', async () => {
+    const { db, t1, at, teacher1, student1, paper, first } = await setupRepeatedQuestion();
+    const cls = await db.put('classes', {
+      id: randomUUID(),
+      ownerId: teacher1.id,
+      name: '班级',
+      code: '123456',
+      createdAt: at,
+    });
+    const batch = await db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher1.id,
+      title: '待批',
+      classId: cls.id,
+      paperId: paper.id,
+      createdAt: at,
+    });
+    const assignment = await db.put('assignments', {
+      id: randomUUID(),
+      ownerId: teacher1.id,
+      classId: cls.id,
+      batchId: batch.id,
+      title: '已关闭作业',
+      status: 'closed',
+      createdAt: at,
+      updatedAt: at,
+    });
+    const submitted = await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: assignment.id,
+      studentId: student1.id,
+      files: [{ key: 'a.png', mime: 'image/png', name: 'a.png', bytes: 10 }],
+      state: 'submitted',
+      submittedAt: at,
+      updatedAt: at,
+    });
+    const original = await db.list('paperQuestions', { paperId: paper.id });
+    expect((await t1('DELETE', `/paper-questions/${first.id}`)).statusCode).toBe(409);
+    expect((await t1('DELETE', `/papers/${paper.id}`)).statusCode).toBe(409);
+    expect(await db.get('assignmentSubmissions', submitted.id)).toEqual(submitted);
+    const grade = await t1('POST', `/assignments/${assignment.id}/grade`, {});
+    expect(grade.json().queuedIds).toEqual([student1.id]);
+    expect(await db.list('paperQuestions', { paperId: paper.id })).toEqual(original);
+    expect(await db.get('batches', batch.id)).toMatchObject({ paperId: paper.id });
+  });
+
+  it('counts each remaining position once across current slots and legacy mirrors', async () => {
+    const { db, t1, paper, first, question } = await setupRepeatedQuestion();
+    const other = (
+      await t1('POST', '/papers/assemble', {
+        title: '保留卷',
+        items: [{ questionId: question.id, no: '1' }],
+      })
+    ).json();
+    await db.remove('paperItems', first.id);
+    expect((await t1('DELETE', `/papers/${paper.id}`)).statusCode).toBe(204);
+    expect(await db.get('questions', question.id)).toMatchObject({ usageCount: 1 });
+    await db.remove('paperItems', other.questions[0].id);
+    expect((await t1('DELETE', `/questions/${question.id}`)).statusCode).toBe(409);
+    expect((await t1('DELETE', `/papers/${other.paper.id}`)).statusCode).toBe(204);
+    expect(await db.get('questions', question.id)).toMatchObject({ usageCount: 0 });
+  });
+
+  it('checks deletion versions and keeps omitted-version callers compatible', async () => {
+    const env = await setupEnv();
+    const question = (
+      await env.t1('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '删除版本题',
+      })
+    ).json().question;
+    const originalQuestionVersion = question.updatedAt;
+    expect((await env.t1('PATCH', `/questions/${question.id}`, { stemLatex: '改写后的题' })).statusCode).toBe(200);
+    const staleQuestionDelete = await env.t1(
+      'DELETE',
+      `/questions/${question.id}?expectedUpdatedAt=${encodeURIComponent(originalQuestionVersion)}`,
+    );
+    expect(staleQuestionDelete.statusCode).toBe(412);
+    expect(await env.db.get('questions', question.id)).toBeTruthy();
+    expect((await env.t1('DELETE', `/questions/${question.id}`)).statusCode).toBe(204);
+
+    const linked = (
+      await env.t1('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '卷内删除版本题',
+      })
+    ).json().question;
+    const assembled = (
+      await env.t1('POST', '/papers/assemble', {
+        title: '删除版本试卷',
+        items: [{ questionId: linked.id, no: '1' }],
+      })
+    ).json();
+    const paper = assembled.paper;
+    const originalPaperVersion = paper.updatedAt;
+    expect((await env.t1('PATCH', `/papers/${paper.id}`, { title: '确认后改名' })).statusCode).toBe(200);
+    const stalePaperDelete = await env.t1(
+      'DELETE',
+      `/papers/${paper.id}?expectedUpdatedAt=${encodeURIComponent(originalPaperVersion)}`,
+    );
+    expect(stalePaperDelete.statusCode).toBe(412);
+    expect(await env.db.get('papers', paper.id)).toBeTruthy();
+    expect((await env.t1('DELETE', `/papers/${paper.id}`)).statusCode).toBe(204);
+
+    const single = (
+      await env.t1('POST', '/papers/assemble', {
+        title: '卷内题版本',
+        items: [{ questionId: linked.id, no: '1' }],
+      })
+    ).json();
+    const slot = single.questions[0];
+    expect((await env.t1('PATCH', `/paper-questions/${slot.id}`, { stemLatex: '卷内新题干' })).statusCode).toBe(200);
+    const staleSlotDelete = await env.t1(
+      'DELETE',
+      `/paper-questions/${slot.id}?expectedUpdatedAt=${encodeURIComponent(slot.updatedAt)}`,
+    );
+    expect(staleSlotDelete.statusCode).toBe(412);
+    expect(await env.db.get('paperQuestions', slot.id)).toBeTruthy();
+    expect((await env.t1('DELETE', `/paper-questions/${slot.id}`)).statusCode).toBe(204);
+  });
+
   it('supports standalone pool CRUD, tenant isolation, hybrid search, verify, and figure ETag caching', async () => {
     const env = await setupEnv();
 

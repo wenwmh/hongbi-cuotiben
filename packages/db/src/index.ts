@@ -6,6 +6,7 @@ import type {
   Entity,
   Filter,
   MistakeSourceRecord,
+  PaperPositions,
   Repositories,
   SearchFilter,
   SearchTable,
@@ -105,6 +106,50 @@ export class PgRepositories implements Repositories {
       params,
     );
     return rows.map((row) => parse(k, row));
+  }
+  async exists<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const params: unknown[] = [];
+    const clauses = buildWhere(k, filter, params);
+    const where = clauses.join(' AND ');
+    const { rows } = await this.query(
+      `SELECT EXISTS (SELECT 1 FROM ${table(k)} ${where ? 'WHERE ' + where : ''}) AS found`,
+      params,
+    );
+    return Boolean(rows[0]?.found);
+  }
+  async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
+    const params = positionId ? [paperId, positionId] : [paperId];
+    const where = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} ORDER BY id FOR UPDATE`;
+    // Block new FK references until deletion commits. Check history in a fresh statement after both locks.
+    const mirrors = await this.query(
+      `SELECT id, question_id AS "questionId", figure_image_key AS "figureImageKey" FROM paper_questions ${where}`,
+      params,
+    );
+    const items = await this.query(`SELECT id, question_id AS "questionId" FROM paper_items ${where}`, params);
+    return { items: items.rows, mirrors: mirrors.rows };
+  }
+  async paperPositionHistory({ items, mirrors }: PaperPositions) {
+    const { rows } = await this.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM question_results
+         WHERE paper_item_id = ANY($1::text[]) OR paper_question_id = ANY($2::text[])
+       ) AS results,
+       EXISTS (SELECT 1 FROM mistakes WHERE paper_question_id = ANY($2::text[])) AS mistakes`,
+      [items.map((item) => item.id), mirrors.map((mirror) => mirror.id)],
+    );
+    return { results: Boolean(rows[0].results), mistakes: Boolean(rows[0].mistakes) };
+  }
+  async questionUsageCounts(questionIds: readonly string[]): Promise<Map<string, number>> {
+    // UNION counts each slot once, including legacy mirrors without a matching item.
+    const { rows } = await this.query(
+      `SELECT question_id, count(*)::int AS uses FROM (
+         SELECT question_id, paper_id, id FROM paper_items WHERE question_id = ANY($1::text[])
+         UNION
+         SELECT question_id, paper_id, id FROM paper_questions WHERE question_id = ANY($1::text[])
+       ) positions GROUP BY question_id`,
+      [questionIds],
+    );
+    return new Map(rows.map((row) => [row.question_id, row.uses]));
   }
   async listLite<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const params: unknown[] = [];

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { countRows, listIn, listLite, listQuestionsPage } from '@hongbi/db';
+import { listIn, listLite, listQuestionsPage } from '@hongbi/db';
 import type { Repositories, SearchFilter } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
@@ -53,6 +53,7 @@ import {
 } from './context.js';
 import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
 import { searchScored } from './search.js';
+import { assertExpectedUpdatedAt, nextUpdatedAt } from './deletion-guards.js';
 
 export { cleanupRetiredQuestionFigureKeys };
 
@@ -1456,7 +1457,7 @@ export function questionRoutes(ctx: Context) {
               : autoLocalEmbed
                 ? LOCAL_EMBEDDING_SPACE
                 : '';
-            const stamp = now();
+            const stamp = nextUpdatedAt(live.updatedAt);
 
             if (editMode === 'fork_variant') {
               let reboundItem: Entities['paperItems'] | null = null;
@@ -1672,7 +1673,7 @@ export function questionRoutes(ctx: Context) {
         const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
         const live = exists(liveQuestion);
         own(a, live.ownerId);
-        const stamp = now();
+        const stamp = nextUpdatedAt(live.updatedAt);
         const saved = await tx.put('questions', {
           ...live,
           figureSvg: redrawn.figureSvg,
@@ -1707,26 +1708,45 @@ export function questionRoutes(ctx: Context) {
       return tx.put('questions', {
         ...live,
         poolStatus: 'verified',
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
     });
     return stripEmbedding(updated);
   });
 
-  app.delete(prefix + '/questions/:id', { schema: { params: one } }, async (req, reply) => {
-    const a = await teacher(req);
-    const retiredFigureKey = await db.transaction(async (tx) => {
-      const live = exists(await tx.lock('questions', req.params.id));
-      own(a, live.ownerId);
-      if ((await countRows(tx, 'paperItems', { questionId: live.id })) > 0) {
-        throw new HttpError(409, '该题目已被试卷引用，请先从关联试卷中移除后再删除');
+  app.delete(
+    prefix + '/questions/:id',
+    {
+      schema: {
+        params: one,
+        querystring: z.object({ expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }),
+      },
+    },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const retiredFigureKey = await db.transaction(async (tx) => {
+        const live = exists(await tx.lock('questions', req.params.id));
+        own(a, live.ownerId);
+        assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '题库题目');
+        if (
+          (await tx.exists('paperItems', { questionId: live.id })) ||
+          (await tx.exists('paperQuestions', { questionId: live.id }))
+        ) {
+          throw new HttpError(409, '该题目已被试卷引用，无法删除');
+        }
+        if (await tx.exists('questionResults', { questionId: live.id })) {
+          throw new HttpError(409, '该题目仍关联批改结果，删除会影响历史答卷');
+        }
+        if (await tx.exists('mistakes', { questionId: live.id })) {
+          throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
+        }
+        await tx.remove('questions', live.id);
+        return live.figureImageKey;
+      });
+      if (retiredFigureKey) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, [retiredFigureKey]).catch(() => {});
       }
-      await tx.remove('questions', live.id);
-      return live.figureImageKey;
-    });
-    if (retiredFigureKey) {
-      await cleanupRetiredQuestionFigureKeys(db, storage, [retiredFigureKey]).catch(() => {});
-    }
-    return reply.code(204).send();
-  });
+      return reply.code(204).send();
+    },
+  );
 }

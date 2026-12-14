@@ -461,10 +461,12 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         stepStats: [],
       });
 
-      // PG 外键 ON DELETE SET NULL 不更新结果 updatedAt：Undo 摘要必须仍检出 paperQuestionId 变化并返回 409
       const undoToken = String(pgManualPatch.headers['x-undo-token'] ?? '');
       const deleteLinkedQuestion = await call('DELETE', `/paper-questions/${pr3bQRes.json().id}`);
-      expect(deleteLinkedQuestion.statusCode).toBe(204);
+      expect(deleteLinkedQuestion.statusCode).toBe(409);
+      expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBe(pr3bQRes.json().id);
+      // 直接模拟历史数据的 ON DELETE SET NULL，未更新 updatedAt 时 Undo 仍须检出关联变化。
+      await db.remove('paperQuestions', pr3bQRes.json().id);
       expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBeNull();
       const staleUndo = await call('POST', `/results/${pr3bQr.id}/undo`, { token: undoToken });
       expect(staleUndo.statusCode).toBe(409);

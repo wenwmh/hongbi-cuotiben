@@ -788,9 +788,10 @@ it('enforces P1 invariants: isolated promote assets, versioned server undo, cont
   expect(promoted.paper.sourceFiles[0].key).not.toBe(sub.sourceFiles[0].key);
   expect(promoted.paper.pageCount).toBe(1);
   expect((await request('GET', `/papers/${promoted.paper.id}/pages/1?resolution=preview`)).statusCode).toBe(200);
-  expect((await request('DELETE', `/papers/${promoted.paper.id}`)).statusCode).toBe(204);
+  expect((await request('DELETE', `/papers/${promoted.paper.id}`)).statusCode).toBe(409);
+  expect(await db.get('papers', promoted.paper.id)).toBeTruthy();
   expect(storage.has(sub.sourceFiles[0].key)).toBe(true);
-  expect(storage.has(promoted.paper.sourceFiles[0].key)).toBe(false);
+  expect(storage.has(promoted.paper.sourceFiles[0].key)).toBe(true);
 
   // P1 #7: 向量空间隔离（只命中同 embeddingSpace 的记录）
   const pIso = await db.put('papers', {

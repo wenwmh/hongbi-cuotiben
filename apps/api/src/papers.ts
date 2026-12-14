@@ -92,6 +92,12 @@ import {
   withLockOrderRetry,
 } from './questions.js';
 import { buildHybridScored, searchBody, searchScored } from './search.js';
+import {
+  assertExpectedUpdatedAt,
+  guardPaperDeletion,
+  lockPaperForDeletion,
+  nextUpdatedAt,
+} from './deletion-guards.js';
 
 const RECOGNIZE_QUESTION_TIMEOUT_MS = 60_000;
 const RECOGNIZE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
@@ -113,23 +119,27 @@ export function paperRoutes(ctx: Context) {
   const questions = async (paperId: string) =>
     (await listLite(db, 'paperQuestions', { paperId })).sort(byOrder).map(stripEmbedding);
 
-  async function decrementQuestionUsage(
+  async function refreshQuestionUsage(
     tx: Repositories,
     questionIds: Iterable<string | null | undefined>,
     stamp: string,
   ) {
-    const counts = new Map<string, number>();
-    for (const qid of questionIds) {
-      if (!qid) continue;
-      counts.set(qid, (counts.get(qid) ?? 0) + 1);
-    }
-    for (const qid of [...counts.keys()].sort()) {
+    const ids = [...new Set(questionIds)].filter((id): id is string => Boolean(id)).sort();
+    if (!ids.length) return;
+    const locked = [];
+    for (const qid of ids) {
       const q = await tx.lock('questions', qid);
-      if (!q) continue;
-      const dec = counts.get(qid) ?? 0;
-      const nextCount = Math.max(0, q.usageCount - dec);
+      if (q) locked.push(q);
+    }
+    const counts = await tx.questionUsageCounts(ids);
+    for (const q of locked) {
+      const nextCount = counts.get(q.id) ?? 0;
       if (nextCount !== q.usageCount) {
-        await tx.put('questions', { ...q, usageCount: nextCount, updatedAt: stamp });
+        await tx.put('questions', {
+          ...q,
+          usageCount: nextCount,
+          updatedAt: nextUpdatedAt(q.updatedAt, stamp),
+        });
       }
     }
   }
@@ -267,7 +277,7 @@ export function paperRoutes(ctx: Context) {
           const bumped = await tx.put('questions', {
             ...locked,
             usageCount: locked.usageCount + 1,
-            updatedAt: args.at,
+            updatedAt: nextUpdatedAt(locked.updatedAt, args.at),
           });
           return { question: bumped, reused: true };
         }
@@ -457,7 +467,7 @@ export function paperRoutes(ctx: Context) {
           await tx.put('questions', {
             ...q,
             usageCount: q.usageCount + inc,
-            updatedAt: at,
+            updatedAt: nextUpdatedAt(q.updatedAt, at),
           });
         }
 
@@ -1072,41 +1082,48 @@ export function paperRoutes(ctx: Context) {
           ...live,
           ...req.body,
           fullLatex: renderPaperFullLatex(req.body.title ?? live.title, qs),
-          updatedAt: now(),
+          updatedAt: nextUpdatedAt(live.updatedAt),
         });
       });
     },
   );
-  app.delete(prefix + '/papers/:id', { schema: { params: one } }, async (req, reply) => {
-    const a = await teacher(req);
-    const pre = await read(a, req.params.id);
-    const deleted = await db.transaction(async (tx) => {
-      const live = exists(await tx.lock('papers', pre.id));
-      own(a, live.ownerId);
-      requireState(!['extracting', 'queued'].includes(live.status), '请等待提取完成');
-      const [pis, qs] = await Promise.all([
-        tx.list('paperItems', { paperId: live.id }),
-        listLite(tx, 'paperQuestions', { paperId: live.id }),
-      ]);
-      const retiredFigureKeys = qs.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
-      const referencedQuestionIds =
-        pis.length > 0 ? pis.map((pi) => pi.questionId) : qs.map((q) => q.questionId);
-      const stamp = now();
-      await tx.remove('papers', live.id);
-      await decrementQuestionUsage(tx, referencedQuestionIds, stamp);
-      return { paper: live, retiredFigureKeys };
-    });
-    await removeFiles(storage, [...deleted.paper.sourceFiles, ...deleted.paper.answerFiles]).catch(() => {});
-    for (let i = 1; i <= deleted.paper.pageCount; i++) {
-      for (const r of ['preview', 'full'] as const) {
-        await storage.delete(pageKey('paper', deleted.paper.id, i, r)).catch(() => {});
+  app.delete(
+    prefix + '/papers/:id',
+    {
+      schema: {
+        params: one,
+        querystring: z.object({ expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }),
+      },
+    },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const pre = await read(a, req.params.id);
+      const deleted = await db.transaction(async (tx) => {
+        const { paper, lockedIds } = await lockPaperForDeletion(tx, pre.id);
+        const live = exists(paper);
+        own(a, live.ownerId);
+        assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '试卷');
+        requireState(!['extracting', 'queued'].includes(live.status), '请等待提取完成');
+        const { items, mirrors } = await guardPaperDeletion(tx, live.id, lockedIds);
+        const retiredFigureKeys = mirrors.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
+        const referencedQuestionIds = [...items, ...mirrors].map((row) => row.questionId);
+        const stamp = nextUpdatedAt(live.updatedAt);
+        await tx.remove('papers', live.id);
+        await refreshQuestionUsage(tx, referencedQuestionIds, stamp);
+        return { paper: live, retiredFigureKeys };
+      });
+      await removeFiles(storage, [...deleted.paper.sourceFiles, ...deleted.paper.answerFiles]).catch(() => {});
+      for (let i = 1; i <= deleted.paper.pageCount; i++) {
+        for (const r of ['preview', 'full'] as const) {
+          await storage.delete(pageKey('paper', deleted.paper.id, i, r)).catch(() => {});
+        }
       }
-    }
-    if (deleted.retiredFigureKeys.length) {
-      await cleanupRetiredQuestionFigureKeys(db, storage, deleted.retiredFigureKeys).catch(() => {});
-    }
-    return reply.code(204).send();
-  });
+      if (deleted.retiredFigureKeys.length) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, deleted.retiredFigureKeys).catch(() => {});
+      }
+      return reply.code(204).send();
+    },
+  );
   async function editQuestion(
     a: Actor,
     pid: string,
@@ -1119,6 +1136,7 @@ export function paperRoutes(ctx: Context) {
       preferredPoolQuestionId?: string;
       uploadedFigureSha256?: string | null;
       explicitMaxScore?: boolean;
+      expectedUpdatedAt?: string;
     },
   ) {
     let autoLocalEmbed = false;
@@ -1134,30 +1152,36 @@ export function paperRoutes(ctx: Context) {
     }
     const txRes = await withLockOrderRetry(() =>
       db.transaction(async (tx) => {
-        const prePq = qid ? await tx.get('paperQuestions', qid) : null;
+        const prePq = fields && qid ? await tx.get('paperQuestions', qid) : null;
         let livePoolQ: PoolQuestion | undefined;
-        if (fields && prePq?.questionId) {
+        const deletion = fields ? undefined : await lockPaperForDeletion(tx, pid);
+        if (prePq?.questionId) {
           const locked = await lockPapersAndQuestion(tx, prePq.questionId, [pid]);
           livePoolQ = locked.liveQuestion;
-        } else {
+        } else if (!deletion) {
           await tx.lock('papers', pid);
         }
-        const p = exists(await tx.get('papers', pid));
+        const p = exists(deletion ? deletion.paper : await tx.get('papers', pid));
         own(a, p.ownerId);
         requireState(p.status === 'done', '试卷尚未完成');
-        const old = qid ? exists(await tx.get('paperQuestions', qid)) : null;
+        const old = qid
+          ? exists(deletion ? await tx.lock('paperQuestions', qid) : await tx.get('paperQuestions', qid))
+          : null;
         if (old && old.paperId !== pid) {
           throw new HttpError(404, '题目不存在');
+        }
+        if (!fields && old) {
+          assertExpectedUpdatedAt(opts?.expectedUpdatedAt, old.updatedAt, '试卷题目');
         }
         if (fields && old?.questionId && !livePoolQ) {
           livePoolQ = await tx.lock('questions', old.questionId);
         }
-        const qs = await listLite(tx, 'paperQuestions', { paperId: pid });
-        const stamp = now();
+        const stamp = old ? nextUpdatedAt(p.updatedAt, old.updatedAt) : nextUpdatedAt(p.updatedAt);
         const retired = new Set<string>();
         let saved: PaperQuestion | undefined;
 
         if (fields) {
+          const qs = await listLite(tx, 'paperQuestions', { paperId: pid });
           validateSubFigureImageKeys({
             existing: livePoolQ ?? old,
             structuredOptions: fields.structuredOptions,
@@ -1177,7 +1201,11 @@ export function paperRoutes(ctx: Context) {
             const orderIndex = Math.max(-1, ...qs.map((row) => row.orderIndex)) + 1;
             const scores = resolveCompositeSlotScores(q.parts, q.defaultMaxScore, fields.maxScore);
             saved = await writeSlot(tx, p, { q, no, orderIndex, ...scores }, stamp);
-            await tx.put('questions', { ...q, usageCount: q.usageCount + 1, updatedAt: stamp });
+            await tx.put('questions', {
+              ...q,
+              usageCount: q.usageCount + 1,
+              updatedAt: nextUpdatedAt(q.updatedAt, stamp),
+            });
           } else if (!old) {
             // Create new question in paper
             const partsForCreate = fields.parts ?? [];
@@ -1542,15 +1570,13 @@ export function paperRoutes(ctx: Context) {
               await syncPaperItemOrder(tx, pid, refreshedForItems, stamp);
             }
           }
-        } else if (qid) {
-          // 移除试卷单题槽位：仅删除该卷的 paper_items 与 paper_questions 并扣减 usageCount，绝不连坐删除题池母题
-          const oldItem = await tx.get('paperItems', qid);
-          const linkedQuestionId = oldItem?.questionId ?? old?.questionId ?? null;
-          if (oldItem) {
+        } else if (qid && deletion) {
+          const { items, mirrors } = await guardPaperDeletion(tx, pid, deletion.lockedIds, qid);
+          if (items.length) {
             await tx.remove('paperItems', qid);
           }
           await tx.remove('paperQuestions', qid);
-          await decrementQuestionUsage(tx, [linkedQuestionId], stamp);
+          await refreshQuestionUsage(tx, [...items, ...mirrors].map((row) => row.questionId), stamp);
           // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
           const remaining = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
           for (const [idx, row] of remaining.entries()) {
@@ -1793,7 +1819,7 @@ export function paperRoutes(ctx: Context) {
             if (liveQ.paperId !== livePaper.id) {
               throw new HttpError(404, '题目不存在');
             }
-            const stamp = now();
+            const stamp = nextUpdatedAt(livePaper.updatedAt, liveQ.updatedAt);
             const updated = await tx.put('paperQuestions', {
               ...liveQ,
               figureImageKey: nextFigureKey,
@@ -1940,7 +1966,7 @@ export function paperRoutes(ctx: Context) {
           if (liveQ.paperId !== livePaper.id) {
             throw new HttpError(404, '题目不存在');
           }
-          const stamp = now();
+          const stamp = nextUpdatedAt(livePaper.updatedAt, liveQ.updatedAt);
           if (liveQ.questionId) {
             const poolQ = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
             if (poolQ) {
@@ -1997,15 +2023,24 @@ export function paperRoutes(ctx: Context) {
       return stripEmbedding(savedPq);
     },
   );
-  app.delete(prefix + '/paper-questions/:qid', { schema: { params } }, async (req, reply) => {
-    const a = await teacher(req),
-      q = exists(await db.get('paperQuestions', req.params.qid));
-    await editQuestion(a, q.paperId, q.id, null);
-    if (q.figureImageKey) {
-      await cleanupRetiredQuestionFigureKeys(db, storage, [q.figureImageKey]);
-    }
-    return reply.code(204).send();
-  });
+  app.delete(
+    prefix + '/paper-questions/:qid',
+    {
+      schema: {
+        params,
+        querystring: z.object({ expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }),
+      },
+    },
+    async (req, reply) => {
+      const a = await teacher(req),
+        q = exists(await db.get('paperQuestions', req.params.qid));
+      await editQuestion(a, q.paperId, q.id, null, { expectedUpdatedAt: req.query.expectedUpdatedAt });
+      if (q.figureImageKey) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, [q.figureImageKey]);
+      }
+      return reply.code(204).send();
+    },
+  );
   app.post(
     prefix + '/paper-questions/:qid/split',
     { schema: { params, body: splitPaperQuestionInput } },
@@ -2040,7 +2075,7 @@ export function paperRoutes(ctx: Context) {
             }),
           );
         });
-        const stamp = now();
+        const stamp = nextUpdatedAt(p.updatedAt, ...all.map((row) => row.updatedAt));
         const idx = all.findIndex((x) => x.id === live.id);
         const shift = prepared.length - 1;
         // 统一紧致分配顺序：idx 之前为 0..idx-1，拆出小问占 idx..idx+shift，之后紧接 idx+shift+1..
@@ -2449,7 +2484,7 @@ export function paperRoutes(ctx: Context) {
         const retiredMergeFigureKeys = picked
           .map((q) => q.figureImageKey)
           .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
-        const stamp = now();
+        const stamp = nextUpdatedAt(p.updatedAt, ...picked.map((row) => row.updatedAt));
         const normMerged = normalizeQuestionContent({
           kind: merged.kind,
           stemLatex: merged.stemLatex,
@@ -2578,7 +2613,6 @@ export function paperRoutes(ctx: Context) {
           if (rItem) await tx.remove('paperItems', r.id);
           await tx.remove('paperQuestions', r.id);
         }
-        await decrementQuestionUsage(tx, restQuestionIdsToDecrement, stamp);
 
         const firstItem = await tx.get('paperItems', first.id);
         if (firstItem && mergedQuestionId) {
@@ -2614,6 +2648,7 @@ export function paperRoutes(ctx: Context) {
           createdAt: first.createdAt,
           updatedAt: stamp,
         });
+        await refreshQuestionUsage(tx, restQuestionIdsToDecrement, stamp);
         if (mergedPoolQ) {
           await syncLinkedMistakesForQuestion(tx, {
             updated: mergedPoolQ,
@@ -2660,7 +2695,7 @@ export function paperRoutes(ctx: Context) {
       if (unchanged) {
         return sorted.map(stripEmbedding);
       }
-      const stamp = now();
+      const stamp = nextUpdatedAt(p.updatedAt, ...current.map((row) => row.updatedAt));
       const out = [];
       for (const [orderIndex, row] of sorted.entries()) {
         out.push(
