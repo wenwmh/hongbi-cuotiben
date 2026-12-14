@@ -491,7 +491,7 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
     expect(within(confirmDialog).getByText(/题库原题和其他试卷保留/)).toBeInTheDocument();
     fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
-      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1');
+      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1', '2026-04-02T00:00:00.000Z');
     });
     expect(await screen.findByText('全卷总分 57 分')).toBeInTheDocument();
 

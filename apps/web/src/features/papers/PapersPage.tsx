@@ -549,7 +549,11 @@ export function PapersPage() {
       {tab !== 'pool' && (
         <header className="mx-auto w-full max-w-[1120px] shrink-0 px-4 pt-4 sm:px-6 sm:pt-6">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
-              <h1 className="text-lg font-semibold text-[var(--ink-primary)]">试卷库</h1>
+              <h1 className="text-lg font-semibold text-[var(--ink-primary)]">{tab === 'search' ? '试卷查重' : '试卷'}</h1>
+
+              <Button size="sm" variant="ghost" onClick={() => setTab(tab === 'search' ? 'papers' : 'search')}>
+                {tab === 'search' ? '返回试卷' : '题干/图片查重'}
+              </Button>
 
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
@@ -630,51 +634,8 @@ export function PapersPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]">
-              <div role="group" aria-label="试卷库视图" className="flex items-center gap-1 overflow-x-auto">
-                <button
-                  type="button"
-                  aria-pressed={tab === 'papers'}
-                  onClick={() => setTab('papers')}
-                  className={cn(
-                    'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
-                    tab === 'papers'
-                      ? 'text-[var(--brand-ink)] font-semibold'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span>已录入试卷（{papers.length}）</span>
-                  {tab === 'papers' && (
-                    <motion.span
-                      layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
-                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
-                      aria-hidden="true"
-                      className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
-                    />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={tab === 'search'}
-                  onClick={() => setTab('search')}
-                  className={cn(
-                    'relative inline-flex min-h-9 max-sm:min-h-[40px] shrink-0 items-center gap-1.5 px-3 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]',
-                    tab === 'search'
-                      ? 'text-[var(--brand-ink)] font-semibold'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  <Search className="h-3.5 w-3.5" />
-                  <span>题库检索与查重</span>
-                  {tab === 'search' && (
-                    <motion.span
-                      layoutId={reducedMotion ? undefined : 'papers-workbench-tab-indicator'}
-                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
-                      aria-hidden="true"
-                      className="absolute inset-x-3 bottom-0 h-[2px] bg-[var(--brand)]"
-                    />
-                  )}
-                </button>
+              <div className="flex min-h-9 items-center text-xs text-[var(--ink-secondary)]">
+                {tab === 'search' ? '按题干或图片在题库中查重' : '管理试卷与筛选草稿、正式卷'}
               </div>
 
               {tab === 'papers' && draftPapersCount > 0 && (
@@ -916,6 +877,7 @@ export function PapersPage() {
           )
         ) : (
           <div className="space-y-4">
+            <p className="text-xs text-[var(--ink-muted)]">试卷类型筛选仅作用于试卷列表。此处的文字与图片查重搜索题库题目，可定位题目所属试卷。</p>
             {photoSearchSummary && (
               <div className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-2.5 text-xs text-[var(--ink-primary)]">
                 <div>

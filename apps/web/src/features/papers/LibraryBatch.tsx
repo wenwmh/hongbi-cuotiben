@@ -69,7 +69,7 @@ export function useLibraryBatch(scope: 'papers' | 'questions') {
           if (action !== '入库' && error instanceof ApiError && [409, 412].includes(error.status)) {
             reason = error.status === 412
               ? '内容已变更，已停止删除。请核对最新内容并重新确认。'
-              : `正在使用或有历史记录依赖，无法删除。${error.message}`;
+              : error.message || '删除失败，请核对后重试。';
             void client.invalidateQueries({ queryKey: [listKey] });
             void client.invalidateQueries({ queryKey: scope === 'papers' ? ['paper', item.id] : ['question-references', item.id] });
           }

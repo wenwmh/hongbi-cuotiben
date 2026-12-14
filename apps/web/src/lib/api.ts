@@ -854,8 +854,8 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  deletePaperQuestion: (qid: string) =>
-    requestJson<void>(`/paper-questions/${encodeURIComponent(qid)}`, { method: 'DELETE' }),
+  deletePaperQuestion: (qid: string, expectedUpdatedAt: string) =>
+    requestJson<void>(`/paper-questions/${encodeURIComponent(qid)}?${new URLSearchParams({ expectedUpdatedAt })}`, { method: 'DELETE' }),
   splitPaperQuestion: (qid: string, body: SplitPaperQuestionInput) =>
     requestJson<PaperQuestion[]>(`/paper-questions/${encodeURIComponent(qid)}/split`, {
       method: 'POST',

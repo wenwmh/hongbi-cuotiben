@@ -561,7 +561,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(screen.queryByRole('group', { name: /检索模式/ })).toBeNull();
     expect(screen.queryByText(/本地免配置向量/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /题库检索与查重/ }));
+    fireEvent.click(screen.getByRole('button', { name: '题干/图片查重' }));
     await waitFor(() => {
       expect(first.router.state.location.search).toBe('?tab=search');
     });

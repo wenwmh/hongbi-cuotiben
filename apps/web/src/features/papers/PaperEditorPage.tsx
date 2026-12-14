@@ -48,7 +48,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse } from '@/lib/api';
+import { api, ApiError, type RecognizeQuestionResponse } from '@/lib/api';
 import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
@@ -331,7 +331,7 @@ function QuestionEditorPane({
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
   focusPartRequest?: { partId: string; seq: number } | null;
-  onDeleted: () => void;
+  onDeleted: (questionId: string) => void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
   editorHandleRef?: React.MutableRefObject<ActiveQuestionEditorHandle | null>;
@@ -368,6 +368,7 @@ function QuestionEditorPane({
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const deleteLock = useSubmitLock();
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitDrafts, setSplitDrafts] = useState<PaperSplitDraft[]>([]);
@@ -624,7 +625,7 @@ function QuestionEditorPane({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => api.deletePaperQuestion(question.id),
+    mutationFn: () => api.deletePaperQuestion(question.id, question.updatedAt),
     onSuccess: () => {
       setDeleteOpen(false);
       setDeleteError(undefined);
@@ -632,9 +633,16 @@ function QuestionEditorPane({
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       refreshReferences(queryClient);
       push('已从本卷移除该题', 'info');
-      onDeleted();
+      onDeleted(question.id);
     },
-    onError: (err) => setDeleteError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        setDeleteError('本题内容已变更或已重新关联，未执行移除。请先重新加载并核对本题，再确认移除。');
+        void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+        return;
+      }
+      setDeleteError((err as Error).message);
+    },
     onSettled: () => deleteLock.release(),
   });
 
@@ -921,8 +929,15 @@ function QuestionEditorPane({
               )}
               onClick={() => {
                 setDeleteError(undefined);
+                if (!question.updatedAt?.trim()) {
+                  setDeleteError('本题缺少更新时间，已重新读取试卷。请核对最新内容后再次操作。');
+                  void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+                  setDeleteOpen(true);
+                  return;
+                }
                 setDeleteOpen(true);
               }}
+              ref={deleteTrigger}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -1738,13 +1753,21 @@ function QuestionEditorPane({
 
       <ConfirmDialog
         open={deleteOpen}
+        onCloseAutoFocus={(event) => {
+          if (deleteMutation.isSuccess) return;
+          const trigger = deleteTrigger.current;
+          if (trigger?.isConnected && !trigger.disabled) {
+            event.preventDefault();
+            trigger.focus({ preventScroll: true });
+          }
+        }}
         onOpenChange={(v) => {
           if (!v && (deleteMutation.isPending || deleteLock.locked)) return;
           setDeleteOpen(v);
           if (!v) setDeleteError(undefined);
         }}
         title={`从本卷移除第 ${question.no} 题？`}
-        description="仅移除本卷这一题并更新整卷 LaTeX。题库原题和其他试卷保留。已批改的分数、作答和错题记录保留，历史答卷可能无法再显示原题。此操作无法撤销。"
+        description="只移除本卷编排中的这道题及其卷内文件，题库原题和其他试卷保留。"
         confirmLabel="确认移除"
         loading={deleteMutation.isPending || deleteLock.locked}
         error={deleteError}
@@ -3825,6 +3848,7 @@ export function PaperEditorPage() {
                 {/* Gradescope 式「父组 → 子问」缩进大纲树 */}
                 <div
                   id="paper-outline-tree-list"
+                tabIndex={-1}
                   className={cn(
                     'flex-1 overflow-y-auto p-1.5 space-y-0.5 max-sm:max-h-[232px]',
                     !mobileOutlineOpen && 'max-sm:hidden',
@@ -4199,9 +4223,18 @@ export function PaperEditorPage() {
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                   focusPartRequest={focusPartRequest}
                   editorHandleRef={activeEditorHandleRef}
-                  onDeleted={() => {
-                    setSelectedQid(null);
+                  onDeleted={(deletedId) => {
+                    const index = questions.findIndex((item) => item.id === deletedId);
+                    const next = questions[index + 1] ?? questions[index - 1];
+                    setSelectedQid(next?.id ?? null);
                     setSelectionAnchorQid(null);
+                    if (next) {
+                      requestAnimationFrame(() => {
+                        const nextFocus = document.querySelector<HTMLElement>('#paper-outline-tree-list button[aria-current="true"]')
+                          ?? document.querySelector<HTMLElement>('#paper-outline-tree-list');
+                        nextFocus?.focus({ preventScroll: true });
+                      });
+                    }
                   }}
                   onSelectQuestion={(qid, rebuild) => {
                     setSelectedQid(qid);

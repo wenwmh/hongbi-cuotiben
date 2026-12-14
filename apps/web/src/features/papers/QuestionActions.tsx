@@ -43,7 +43,6 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
 }) {
   const count = manage.selected.length;
   const hidden = selected.length - count;
-  const protectedCount = manage.selected.filter((q) => q.usageCount > 0).length;
   const incomplete = selected.filter((q) => q.poolStatus === 'incomplete').length;
   const deleting = selected.some((q) => manage.batch.busy(q.id) && manage.batch.byId.get(q.id)?.action === '删除题目');
   return (
@@ -71,7 +70,6 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
         </div>
       </div>
       {hidden > 0 && <p className="mt-1">本页已选 {count} 题，入库和删除仅限本页。另 {hidden} 题仅参与组卷。</p>}
-      {protectedCount > 0 && <p className="mt-1">本页 {protectedCount} 道已选题被试卷引用，删除时跳过。</p>}
       {incomplete > 0 && <p className="mt-1">{incomplete} 道待补全题将跳过入库和组卷，可组卷 {selected.length - incomplete} 题。</p>}
       <BatchProgress batch={manage.batch} />
     </div>
