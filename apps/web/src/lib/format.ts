@@ -106,7 +106,7 @@ export const POOL_STATUS_META: Record<
   PoolStatus,
   { label: string; tone: 'correct' | 'review' | 'neutral' }
 > = {
-  verified: { label: '已入池', tone: 'correct' },
+  verified: { label: '已入库', tone: 'correct' },
   candidate: { label: '待确认', tone: 'review' },
   incomplete: { label: '待补全', tone: 'neutral' },
 };

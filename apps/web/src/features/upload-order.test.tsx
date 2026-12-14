@@ -57,7 +57,7 @@ for (const paper of [false, true]) {
         return Response.json({ error: '上传测试结束' }, { status: 503 });
       }));
       render(
-        <MemoryRouter initialEntries={[paper ? '/papers' : '/batches']}>
+        <MemoryRouter initialEntries={[paper ? '/papers?tab=papers' : '/batches']}>
           <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             {paper ? <PapersPage /> : <BatchesPage />}
           </AppProviders>

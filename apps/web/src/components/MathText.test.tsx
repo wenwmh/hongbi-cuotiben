@@ -61,6 +61,16 @@ describe('MathText 公式解析、安全裸 LaTeX 与摘要格式化', () => {
     }
   });
 
+  it('旧题换行恢复跳过带空格的 LaTeX 参数并保留 Windows 路径', () => {
+    const spacedTextArgument = String.raw`\text {\nA.}`;
+    const windowsPath = String.raw`C:\n\a.txt`;
+
+    expect(parseMathSegments(spacedTextArgument)).toEqual([
+      { type: 'text', value: spacedTextArgument },
+    ]);
+    expect(parseMathSegments(windowsPath)).toEqual([{ type: 'text', value: windowsPath }]);
+  });
+
   it('明确白名单裸 LaTeX 命令、数学环境与含 \\text{...} 均正确渲染为 KaTeX', () => {
     const frac = render(<MathText text={'\\dfrac{x+1}{2} = 3'} />);
     expect(frac.container.querySelectorAll('.katex')).toHaveLength(1);

@@ -497,7 +497,7 @@ function QuestionEditorPane({
   const forkVariantMutation = useMutation({
     mutationFn: async () => {
       if (!question.questionId) {
-        throw new Error('本题尚未绑定独立题池实体，请直接点击保存本题');
+        throw new Error('本题还未关联题库原题，请点击「保存本题」');
       }
       const payload = buildSavePayload();
       const forkedRes = await api.updatePoolQuestion(question.questionId, {
@@ -3107,9 +3107,9 @@ export function PaperEditorPage() {
               <Button
                 variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                onClick={() => navigate('/papers')}
+                onClick={() => navigate('/papers?tab=papers')}
               >
-                返回试卷与题库
+                返回试卷库
               </Button>
             </div>
           }
@@ -3241,8 +3241,8 @@ export function PaperEditorPage() {
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-2.5">
         <div className="flex items-center gap-3 min-w-0">
           <Link
-            to="/papers"
-            aria-label="返回试卷与题库"
+            to="/papers?tab=papers"
+            aria-label="返回试卷库"
             className={cn(
               'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
               SOLID_FOCUS_RING,
@@ -3530,7 +3530,7 @@ export function PaperEditorPage() {
                   <Button
                     variant="secondary"
                     className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                    onClick={() => navigate('/papers')}
+                    onClick={() => navigate('/papers?tab=papers')}
                   >
                     返回试卷库
                   </Button>
@@ -3605,7 +3605,7 @@ export function PaperEditorPage() {
                   pageCount={paper.pageCount}
                   startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
                   backLabel="返回列表，后台继续处理"
-                  onBack={() => navigate('/papers')}
+                  onBack={() => navigate('/papers?tab=papers')}
                 />
               </div>
             </div>
@@ -3622,7 +3622,7 @@ export function PaperEditorPage() {
               pageCount={0}
               startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
               backLabel="返回列表，后台继续处理"
-              onBack={() => navigate('/papers')}
+              onBack={() => navigate('/papers?tab=papers')}
             />
           </div>
         )

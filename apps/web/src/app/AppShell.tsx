@@ -75,6 +75,8 @@ export function AppShell() {
   const isAdmin = user?.role === 'admin';
 
   const isFullscreenWorkbench = FULLSCREEN_ROUTE_PATTERNS.some((re) => re.test(location.pathname));
+  const libraryTab = new URLSearchParams(location.search).get('tab');
+  const showPapers = libraryTab === 'papers' || libraryTab === 'search';
 
   const showLibrarySwitch =
     location.pathname === '/papers' ||
@@ -214,17 +216,13 @@ export function AppShell() {
           {[
             {
               to: '/papers',
-              label: '试卷库',
-              active:
-                location.pathname.startsWith('/papers') &&
-                new URLSearchParams(location.search).get('tab') !== 'pool',
+              label: '题库',
+              active: location.pathname === '/papers' && !showPapers,
             },
             {
-              to: '/papers?tab=pool',
-              label: '独立题池',
-              active:
-                location.pathname === '/papers' &&
-                new URLSearchParams(location.search).get('tab') === 'pool',
+              to: '/papers?tab=papers',
+              label: '试卷库',
+              active: location.pathname === '/papers' && showPapers,
             },
             {
               to: '/mistakes',

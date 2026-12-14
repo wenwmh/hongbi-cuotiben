@@ -165,7 +165,8 @@ const extractedQuestionSchema = questionInput.extend({
   figureKind: figureKindSchema.optional().catch(undefined),
   diagramSpec: lenientDiagramSpec,
   figure_bbox: lenientFigureBbox,
-  figure_page: z.number().int().nullish().catch(null),
+  // 只有省略页码时才允许单页推断，格式错误按越窗处理。
+  figure_page: z.number().int().nullish().catch(0),
 });
 
 // 宽容解析：自动剥离模型附带的多余元信息字段，并对缺失/重复的 rubric.id 自动补齐；单窗允许 0 题（空白页/封面），全卷归并后再检查总题数
@@ -1440,12 +1441,8 @@ export async function extractPaper(input: EngineInput) {
     }
     const allowedPages = new Set(pages.map((p) => p.page));
     for (const rawQ of extractedSchema.parse(raw).questions) {
-      const resolvedBbox = rawQ.figure_bbox ?? null;
-      const resolvedPage = resolvedBbox
-        ? rawQ.figure_page != null && allowedPages.has(rawQ.figure_page)
-          ? rawQ.figure_page
-          : pages[0].page
-        : null;
+      const resolvedPage = rawQ.figure_page ?? (pages.length === 1 ? pages[0].page : null);
+      const resolvedBbox = resolvedPage !== null && allowedPages.has(resolvedPage) ? rawQ.figure_bbox : null;
       const hasFigure = Boolean(
         rawQ.figureSvg ||
           rawQ.figureTikz ||

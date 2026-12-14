@@ -178,7 +178,7 @@ export interface GradedPartResult {
 // 宽容 Schema：自动剥离模型顺手输出的多余字段；page/pages 接受任意整数，在窗口校验处统一夹紧到合法范围
 const rowSchema = z.object({
   question_no: questionNo,
-  page: z.number().int().optional().default(1),
+  page: z.number().int().optional(),
   pages: z.array(z.number().int()).max(40).optional().default([]),
   anchor_y: z.number().min(0).max(1000).nullish(),
   answer_regions: lenientAnswerRegionsSchema,
@@ -195,7 +195,8 @@ const rowSchema = z.object({
   comment: z.string().max(12000).optional().default(''),
   wrong_excerpt_latex: z.string().max(100000).nullish(),
   figure_bbox: lenientFigureBbox,
-  figure_page: z.number().int().nullish().catch(null),
+  // 0 表示显式传入了非法值，区别于允许继承题目页的空值。
+  figure_page: z.number().int().nullish().catch(0),
 });
 
 interface RubricMatchResult {
@@ -656,8 +657,12 @@ async function gradeWindow(
     input.onAnswerSheetDetected?.(notice);
   }
   const rows = results.map((r) => {
-    const pageValid = allowedSet.has(r.page);
-    const safePage = pageValid ? r.page : allowedPages[0];
+    // 保留既有判分与复核的页码默认值，但多页缺页码时不能据此定位或取图。
+    const reportedPage = r.page ?? 1;
+    const pageValid = allowedSet.has(reportedPage);
+    const safePage = pageValid ? reportedPage : allowedPages[0];
+    const locationPage = r.page ?? (allowedPages.length === 1 ? safePage : null);
+    const canLocate = locationPage === safePage;
     const invalidExtraPages = r.pages.filter((p) => !allowedSet.has(p));
 
     // 解析二维作答区域（含原图辅助线）：逐元素容错清洗、轻微越界夹紧，严禁把越界页码篡改贴到 safePage
@@ -672,6 +677,7 @@ async function gradeWindow(
 
       let regPage: number;
       if (rawReg.page === undefined || rawReg.page === null) {
+        if (!canLocate) continue;
         regPage = safePage;
       } else if (typeof rawReg.page === 'number' && Number.isInteger(rawReg.page)) {
         if (!allowedSet.has(rawReg.page)) {
@@ -692,20 +698,22 @@ async function gradeWindow(
     }
 
     const allInvalidExtraPages = [...invalidExtraPages, ...invalidRegionPages];
-    const droppedPages = [...new Set([...(pageValid ? [] : [r.page]), ...allInvalidExtraPages])];
+    const droppedPages = [...new Set([...(pageValid ? [] : [reportedPage]), ...allInvalidExtraPages])];
     const hasInvalidExtraPages = allInvalidExtraPages.length > 0;
     const hasIncompletePages = droppedPages.length > 0;
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
 
-    let resolvedAnchorY: number | null = pageValid ? (r.anchor_y ?? null) : null;
+    let resolvedAnchorY: number | null = canLocate ? (r.anchor_y ?? null) : null;
     if (parsedRegions.length === 0 && resolvedAnchorY !== null) {
       const y1 = Math.max(0, Math.min(940, Math.round(resolvedAnchorY - 35)));
       const y2 = Math.min(1000, Math.max(y1 + 40, Math.round(resolvedAnchorY + 85)));
       parsedRegions.push({ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' });
     } else if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
-      const primary = parsedRegions.find((rg) => rg.page === safePage) ?? parsedRegions[0];
-      const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
-      resolvedAnchorY = Math.max(0, Math.min(1000, Math.round(midY * 10) / 10));
+      const primary = parsedRegions.find((rg) => rg.page === safePage);
+      if (primary) {
+        const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
+        resolvedAnchorY = Math.round(midY * 10) / 10;
+      }
     }
 
     const regionPages = parsedRegions.map((rg) => rg.page);
@@ -749,15 +757,12 @@ async function gradeWindow(
       !hasStandards && !standard && (finalVerdict !== 'correct' || needsReview)
         ? rawExcerpt || (r.comment.trim() || r.student_answer_latex.trim() || `第 ${r.question_no} 题`)
         : null;
+    const resolvedFigurePage = r.figure_page ?? locationPage;
     const resolvedFigureBbox: FigureBbox | null =
-      !hasStandards && !standard && (finalVerdict !== 'correct' || needsReview)
+      !hasStandards && !standard && (finalVerdict !== 'correct' || needsReview) &&
+      resolvedFigurePage !== null && allowedSet.has(resolvedFigurePage)
         ? (r.figure_bbox ?? null)
         : null;
-    const resolvedFigurePage: number | null = resolvedFigureBbox
-      ? r.figure_page != null && allowedSet.has(r.figure_page)
-        ? r.figure_page
-        : safePage
-      : null;
 
     // 保留模型原始题号，交由 reconcileGrades 按写入时最新标准卷统一归并
     return {
@@ -780,7 +785,7 @@ async function gradeWindow(
       errorTag: finalErrorTag,
       comment: [
         stripNul(r.comment),
-        !pageValid ? `模型标注页码(${r.page})超出范围，已暂定第 ${safePage} 页，请核对` : '',
+        !pageValid ? `模型标注页码(${reportedPage})超出范围，已暂定第 ${safePage} 页，请核对` : '',
         hasInvalidExtraPages
           ? `模型标注跨页页码(${[...new Set(allInvalidExtraPages)].join(',')})超出范围，已过滤，请核对`
           : '',
@@ -1378,6 +1383,7 @@ function foldFlatRowsIntoCompositeParent(
   }
 
   const first = sorted[0];
+  const primaryPage = mergedPages[0] ?? first.page;
   const combinedComment = [
     ...sorted.map((r, idx) =>
       r.comment.trim() ? `${partResults[idx].partNo} ${r.comment.trim()}` : '',
@@ -1397,9 +1403,9 @@ function foldFlatRowsIntoCompositeParent(
   return {
     aiMeta: mergedMeta,
     questionNo: std.no,
-    page: mergedPages[0] ?? first.page,
+    page: primaryPage,
     pages: mergedPages,
-    anchorY: first.anchorY,
+    anchorY: sorted.find((row) => row.page === primaryPage && row.anchorY !== null)?.anchorY ?? null,
     ...(mergedRegions ? { answerRegions: mergedRegions } : {}),
     selectedOption: null,
     partResults,

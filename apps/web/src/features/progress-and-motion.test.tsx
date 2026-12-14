@@ -297,7 +297,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MemoryRouter initialEntries={['/papers']}>
+      <MemoryRouter initialEntries={['/papers?tab=papers']}>
         <AppProviders client={client}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
@@ -308,7 +308,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
     );
 
     expect(
-      await screen.findByText(/上传空白试卷（可选附参考答案），自动转为可编辑电子题库/),
+      await screen.findByRole('heading', { name: '试卷库' }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/pgvector/i)).toBeNull();
 
@@ -356,7 +356,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MemoryRouter initialEntries={['/papers']}>
+      <MemoryRouter initialEntries={['/papers?tab=papers']}>
         <AppProviders client={client}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />

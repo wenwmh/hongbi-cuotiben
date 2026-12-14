@@ -238,7 +238,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
 
     render(
       <AppProviders client={makeQueryClient()}>
-        <MemoryRouter initialEntries={['/papers']}>
+        <MemoryRouter initialEntries={['/papers?tab=papers']}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
             <Route path="/papers/:id" element={<div data-testid="paper-detail-landed">paper-landed</div>} />
@@ -273,6 +273,9 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
         useAi: true,
       }),
     );
+    expect(await screen.findByText(/Word 导入完成/)).toBeTruthy();
+    expect(screen.queryByTestId('paper-detail-landed')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '编辑试卷' }));
     expect(await screen.findByTestId('paper-detail-landed')).toBeTruthy();
   });
 

@@ -4118,7 +4118,7 @@ it('enforces bound-paper SSOT zero-duplication, free-grading figure_bbox + answe
   expect(freeRows[0].figurePage).toBe(2);
   expect(freeRows[1].figureBbox).toBeUndefined();
 
-  // 3. 试卷提取提示词与 extractPaper 透传 figureBbox / figurePage（越界页码自动回落窗口首页）
+  // 3. 试卷提取提示词与 extractPaper 透传 figureBbox / figurePage（越界页码保留题目并跳过裁图）
   const extractPrompt = composeExtractPrompt();
   expect(extractPrompt).toContain('figure_bbox');
   expect(extractPrompt).toContain('figure_page');
@@ -4160,11 +4160,9 @@ it('enforces bound-paper SSOT zero-duplication, free-grading figure_bbox + answe
     figureBbox: [150, 300, 820, 760],
     figurePage: 2,
   });
-  expect(extracted[1]).toMatchObject({
-    no: '9',
-    figureBbox: [200, 200, 600, 600],
-    figurePage: 1,
-  });
+  expect(extracted[1].no).toBe('9');
+  expect(extracted[1].figureBbox).toBeUndefined();
+  expect(extracted[1].figurePage).toBeUndefined();
 
   // 4. computeFigureCropRect & cropPageFigure 实测裁剪高清 JPEG 与容错跳过
   const rect = computeFigureCropRect(1000, 1000, [100, 200, 500, 600]);
