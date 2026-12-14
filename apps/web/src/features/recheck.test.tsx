@@ -317,7 +317,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     const recheckCb = within(dialog).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });
@@ -453,7 +453,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     const openBtns1 = await screen.findAllByRole('button', { name: '新建作业 / 阅卷' });
     fireEvent.click(openBtns1[0]);
     const dialog1 = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog1).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog1).getByRole('button', { name: /本次批改 ·/ }));
     const cb1 = within(dialog1).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });
@@ -464,7 +464,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
     const dialog2 = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog2).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog2).getByRole('button', { name: /本次批改 ·/ }));
     const cb2 = within(dialog2).getByRole('checkbox', {
       name: '高分题与存疑题自动复核',
     });

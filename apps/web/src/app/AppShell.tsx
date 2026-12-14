@@ -1,7 +1,9 @@
+import { useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ChevronDown, Keyboard, LogOut, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, CircleUserRound, Keyboard, KeyRound, LogOut, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { PasswordDialog } from '@/features/settings/PasswordDialog';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
@@ -39,6 +41,8 @@ export function AppShell() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
+  const accountTrigger = useRef<HTMLButtonElement>(null);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const { setCommandPaletteOpen, setShortcutsHelpOpen } = useWorkbenchStore();
 
   const meQuery = useQuery({
@@ -129,6 +133,16 @@ export function AppShell() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            <Link
+              to="/settings"
+              aria-current={location.pathname === '/settings' ? 'page' : undefined}
+              aria-label="教学偏好"
+              title="教学偏好"
+              className="inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-[4px] px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] aria-[current=page]:bg-[var(--brand-tint)] aria-[current=page]:text-[var(--brand-ink)] sm:h-8"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span className="hidden md:inline">教学偏好</span>
+            </Link>
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
@@ -170,21 +184,32 @@ export function AppShell() {
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
+                    ref={accountTrigger}
                     type="button"
                     aria-label={`账号菜单 ${user.username}`}
-                    className="inline-flex h-8 max-sm:min-h-[40px] max-w-[6.75rem] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] cursor-pointer sm:max-w-[9.5rem] sm:gap-1.5"
+                    className="inline-flex h-8 max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center max-w-[6.75rem] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] cursor-pointer sm:max-w-[9.5rem] sm:gap-1.5"
                   >
-                    <span className="truncate">{user.username}</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                    <CircleUserRound className="h-4 w-4 sm:hidden" />
+                    <span className="hidden truncate sm:inline">{user.username}</span>
+                    <ChevronDown className="hidden h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] sm:block" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-[188px]">
+                <DropdownMenuContent
+                  align="end"
+                  className="min-w-[188px] max-sm:[&_[role=menuitem]]:min-h-11"
+                  onCloseAutoFocus={(event) => { if (passwordOpen) event.preventDefault(); }}
+                >
                   <DropdownMenuLabel>
+                    <span className="block max-w-44 truncate sm:hidden">{user.username}</span>
                     {isAdmin ? '管理员（教学视角）' : '教师工作台'}
                   </DropdownMenuLabel>
                   <DropdownMenuItem onSelect={() => navigate('/settings')}>
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     教学偏好
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setPasswordOpen(true)}>
+                    <KeyRound className="h-3.5 w-3.5" />
+                    修改密码
                   </DropdownMenuItem>
                   {isAdmin && (
                     <DropdownMenuItem onSelect={() => navigate('/admin/overview')}>
@@ -262,6 +287,9 @@ export function AppShell() {
         </div>
       </main>
       <CommandPalette />
+      {user && (
+        <PasswordDialog key={user.id} open={passwordOpen} onClose={() => setPasswordOpen(false)} trigger={accountTrigger} />
+      )}
       <ShortcutsHelpDialog />
     </div>
   );

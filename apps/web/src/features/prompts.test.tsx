@@ -41,11 +41,24 @@ const mockApi = vi.hoisted(() => ({
   paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
+const mockAssignmentsApi = vi.hoisted(() => ({
+  listAssignments: vi.fn(),
+  createAssignment: vi.fn(),
+}));
+
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
     api: { ...actual.api, ...mockApi },
+  };
+});
+
+vi.mock('@/lib/assignmentsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/assignmentsApi')>();
+  return {
+    ...actual,
+    assignmentsApi: { ...actual.assignmentsApi, ...mockAssignmentsApi },
   };
 });
 
@@ -230,6 +243,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     mockApi.listProviders.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listBatches.mockResolvedValue([]);
+    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
+    mockAssignmentsApi.createAssignment.mockResolvedValue({ id: 'assignment-new', batchId: 'batch-new', title: '发布成功' });
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listTopics.mockResolvedValue([]);
     mockApi.listMistakes.mockResolvedValue([]);
@@ -278,29 +293,29 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     });
 
     // 2. 同页下方内嵌「Prompt 模板库」查看系统预设与自定义模板渲染
-    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
     expect(await screen.findByText('中高考严格过程版')).toBeInTheDocument();
     expect(screen.getByText('初二几何严格版')).toBeInTheDocument();
     expect(screen.getAllByText('系统预设').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('当前默认')).toBeInTheDocument();
 
     // 3. 克隆系统预设
-    const cloneBtns = screen.getAllByRole('button', { name: '克隆为我的模板' });
+    const cloneBtns = screen.getAllByRole('button', { name: '复制到我的要求' });
     fireEvent.click(cloneBtns[0]);
     await waitFor(() => {
       expect(mockApi.clonePromptTemplate).toHaveBeenCalledWith('builtin-grade-strict');
     });
 
-    // 4. 新建自定义模板并展开「预览完整提示词」实时调用 preview 接口
-    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
+    // 4. 新建自定义模板并展开「预览要求」实时调用 preview 接口
+    fireEvent.click(screen.getByRole('button', { name: '新建要求' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText(/模板名称/), {
+    fireEvent.change(within(dialog).getByLabelText(/要求名称/), {
       target: { value: '九年级代数专练版' },
     });
-    fireEvent.change(within(dialog).getByLabelText(/纯中文口径正文/), {
+    fireEvent.change(within(dialog).getByLabelText(/具体要求/), {
       target: { value: '重点检查移项符号。' },
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览要求/ }));
     await waitFor(() => {
       expect(mockApi.previewPromptTemplate).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -309,8 +324,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         }),
       );
     });
-    expect(await within(dialog).findByText(/系统安全与输出契约（代码固化 · 只读）/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole('button', { name: '创建模板' }));
+    expect(await within(dialog).findByText('重点检查移项符号。', { selector: 'p' })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/系统安全|输出契约|提示词/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存要求' }));
     await waitFor(() => {
       expect(mockApi.createPromptTemplate).toHaveBeenCalledWith({
         scope: 'grade',
@@ -323,10 +339,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     // 5. 编辑自定义模板
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
     const editDialog = await screen.findByRole('dialog');
-    fireEvent.change(within(editDialog).getByLabelText(/模板名称/), {
+    fireEvent.change(within(editDialog).getByLabelText(/要求名称/), {
       target: { value: '初二几何严格版 v2' },
     });
-    fireEvent.click(within(editDialog).getByRole('button', { name: '保存模板' }));
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存要求' }));
     await waitFor(() => {
       expect(mockApi.updatePromptTemplate).toHaveBeenCalledWith(
         'custom-grade-1',
@@ -393,18 +409,25 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     // 打开统一新建弹窗并展开高级批改策略，验证预选默认模板与高清勾选，切换后提交
     fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     const highResCheckbox = within(dialog).getByRole('checkbox', { name: '高清原卷识别' });
     expect(highResCheckbox).toBeChecked();
-    expect(within(dialog).getByRole('combobox', { name: '批改口径模板' })).toHaveTextContent(
+    expect(within(dialog).getByRole('combobox', { name: '批改要求' })).toHaveTextContent(
       '初二几何严格版',
     );
 
     fireEvent.change(within(dialog).getByPlaceholderText(/八年级 3 班/), {
       target: { value: '九年级物理月考' },
     });
+    fireEvent.click(within(dialog).getByRole('button', { name: '查看教学偏好' }));
+    const choices = await screen.findByRole('dialog', { name: '本次批改要求' });
+    fireEvent.click(within(choices).getAllByRole('button', { name: '本次使用' })[0]);
+    await waitFor(() => expect(choices).not.toBeInTheDocument());
+    expect(within(dialog).getByPlaceholderText(/八年级 3 班/)).toHaveValue('九年级物理月考');
+    expect(within(dialog).getByRole('combobox', { name: '批改要求' })).toHaveTextContent('中高考严格过程版');
+    expect(mockApi.updatePrefs).not.toHaveBeenCalled();
     await selectRadixOption(
-      within(dialog).getByRole('combobox', { name: '批改口径模板' }),
+      within(dialog).getByRole('combobox', { name: '批改要求' }),
       /常规作业版/,
     );
     fireEvent.click(highResCheckbox); // 取消勾选 -> false
@@ -419,6 +442,112 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         }),
       );
     });
+  });
+
+  it('管理员切换他人班级再回教师传卷，显示和提交的默认要求都属于自己', async () => {
+    mockApi.me.mockResolvedValue({
+      ...sampleTeacher,
+      role: 'admin',
+      prefs: { ...sampleTeacher.prefs, defaultGradePromptId: CUSTOM_GRADE.id },
+    });
+    mockApi.listClasses.mockResolvedValue([{ id: 'class-other', name: '示例班', ownerId: 'other', code: '01' }]);
+    mockApi.createBatch.mockRejectedValueOnce(new Error('模拟提交失败'));
+    renderAt('/batches?create=assignment');
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByRole('combobox', { name: /目标班级/ });
+    fireEvent.click(await dialog.findByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ }));
+    expect(await dialog.findByRole('button', { name: '查看教学偏好' })).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '查看教学偏好' }));
+    const choices = await screen.findByRole('dialog', { name: '本次批改要求' });
+    expect(within(choices).queryByText(/初二几何严格版/)).toBeNull();
+    fireEvent.click(within(choices).getByRole('button', { name: '返回填写' }));
+    await waitFor(() => expect(choices).not.toBeInTheDocument());
+    fireEvent.click(dialog.getByRole('button', { name: '教师传卷批改' }));
+    expect(await dialog.findByRole('button', { name: /本次批改 · 初二几何严格版/ })).toBeInTheDocument();
+    fireEvent.change(dialog.getByPlaceholderText(/八年级 3 班/), { target: { value: '周练' } });
+    fireEvent.click(dialog.getByRole('button', { name: '创建并进入阅卷' }));
+    await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledWith(
+      expect.objectContaining({ promptTemplateId: CUSTOM_GRADE.id }),
+    ));
+  });
+
+  it('代教师发布沿用任课教师要求时省略模板字段，失败后保留显式严格版并可重试', async () => {
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, id: 'admin-1', role: 'admin' });
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'class-teacher-b', name: '教师乙班', ownerId: 'teacher-b', code: 'B01' },
+    ]);
+    mockAssignmentsApi.createAssignment
+      .mockRejectedValueOnce(new Error('模拟暂时失败'))
+      .mockRejectedValueOnce(new Error('严格模板提交暂时失败'))
+      .mockResolvedValueOnce({ id: 'assignment-retry', batchId: 'batch-retry', title: '代发布作业' });
+
+    const { client } = renderAt('/batches?create=assignment');
+    const dialog = within(await screen.findByRole('dialog'));
+    const classSelect = await dialog.findByRole('combobox', { name: '目标班级' });
+    await waitFor(() => expect(classSelect).toHaveTextContent('教师乙班'));
+    expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    expect(dialog.getByRole('combobox', { name: '批改要求' })).toHaveTextContent('沿用任课教师的批改要求');
+
+    fireEvent.change(dialog.getByPlaceholderText(/八年级数学/), { target: { value: '代发布作业' } });
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(1));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[0][0]).not.toHaveProperty('promptTemplateId');
+    expect(await dialog.findByText('模拟暂时失败')).toBeInTheDocument();
+
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    mockApi.listPromptTemplates.mockRejectedValueOnce(new Error('模板请求暂时失败'));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['prompt-templates', 'grade'] });
+    });
+    expect(dialog.getByRole('combobox', { name: '批改要求' })).toHaveTextContent('中高考严格过程版');
+    await waitFor(() => expect(mockApi.listPromptTemplates).toHaveBeenCalledTimes(2));
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(2));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[1][0]).toMatchObject({
+      classId: 'class-teacher-b',
+      promptTemplateId: BUILTIN_STRICT.id,
+    });
+    expect(await dialog.findByText('严格模板提交暂时失败')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(mockAssignmentsApi.createAssignment).toHaveBeenCalledTimes(3));
+    expect(mockAssignmentsApi.createAssignment.mock.calls[2][0]).toMatchObject({
+      classId: 'class-teacher-b',
+      promptTemplateId: BUILTIN_STRICT.id,
+    });
+  });
+
+  it('取消代教师创建后新表单恢复沿用状态，切换教师归属清除旧选择且严格版不标记为默认', async () => {
+    mockApi.me.mockResolvedValue({ ...sampleTeacher, id: 'admin-1', role: 'admin' });
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'class-teacher-b', name: '教师乙班', ownerId: 'teacher-b', code: 'B01' },
+      { id: 'class-teacher-c', name: '教师丙班', ownerId: 'teacher-c', code: 'C01' },
+    ]);
+
+    renderAt('/batches?create=assignment');
+    let dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByRole('combobox', { name: '目标班级' });
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    expect(dialog.getByRole('button', { name: /本次批改 · 中高考严格过程版/ })).toBeInTheDocument();
+
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
+    dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: '发布班级在线作业' }));
+    await dialog.findByRole('combobox', { name: '目标班级' });
+    fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
+    expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument();
+
+    await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);
+    await selectRadixOption(dialog.getByRole('combobox', { name: '目标班级' }), /教师丙班/);
+    await waitFor(() => expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument());
+    const promptSelect = dialog.getByRole('combobox', { name: '批改要求' });
+    expect(promptSelect).toHaveTextContent('沿用任课教师的批改要求');
+    fireEvent.pointerDown(promptSelect, { button: 0, ctrlKey: false });
+    fireEvent.click(promptSelect);
+    expect(await screen.findByRole('option', { name: '中高考严格过程版（系统预设）' })).toBeInTheDocument();
   });
 
   it('批次详情页：顶部展示模板与 2400px 高清徽标，支持「批改策略」弹窗调用 PATCH /batches/:id', async () => {
@@ -588,7 +717,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
     const dialog = await screen.findByRole('dialog');
     await waitFor(() => {
-      expect(within(dialog).getByRole('combobox', { name: '试卷提取口径模板' })).toHaveTextContent(
+      expect(within(dialog).getByRole('combobox', { name: '试卷提取要求' })).toHaveTextContent(
         /物理压轴题提取版/,
       );
     });
@@ -994,9 +1123,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(await within(dialogReopened).findByRole('alert')).toHaveTextContent('上传临时失败');
 
     // 修改策略（展开折叠区、换模板、勾选高清、改补充口径、改卷名与模型）
-    fireEvent.click(within(dialogReopened).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialogReopened).getByRole('button', { name: /本次批改 ·/ }));
     await selectRadixOption(
-      within(dialogReopened).getByRole('combobox', { name: '弹窗批改口径模板' }),
+      within(dialogReopened).getByRole('combobox', { name: '弹窗批改要求' }),
       /常规作业版/,
     );
     fireEvent.click(within(dialogReopened).getByRole('checkbox', { name: '高清原卷识别' }));
@@ -1103,22 +1232,51 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(dialog.getByRole('heading', { name: /共 2 个文件/ })).toBeInTheDocument();
   });
 
+  it('编辑旧副本时隐藏工具名，预览和保存提交同一份完整正文', async () => {
+    const original = '模糊时调用 crop_and_zoom 放大核实。';
+    const body = original + '先看学生作答。';
+    mockApi.listPromptTemplates.mockResolvedValueOnce([{ ...CUSTOM_GRADE, body: original }]);
+    mockApi.previewPromptTemplate.mockResolvedValueOnce({
+      resolvedName: CUSTOM_GRADE.name,
+      prompt: `系统契约\n\n【评分口径模板】\n${body}`,
+    });
+    mockApi.updatePromptTemplate.mockResolvedValueOnce({ ...CUSTOM_GRADE, body });
+    renderAt('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const input = dialog.getByLabelText(/具体要求/);
+    expect(input).toHaveValue('模糊时放大核实。');
+    const visible = '模糊时放大核实。先看学生作答。';
+    fireEvent.change(input, { target: { value: visible + '  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: /预览要求/ }));
+    expect(await dialog.findByText(visible, { selector: 'p' })).toBeInTheDocument();
+    expect(mockApi.previewPromptTemplate).toHaveBeenCalledWith({
+      scope: 'grade',
+      templateId: CUSTOM_GRADE.id,
+      body,
+    });
+    fireEvent.click(dialog.getByRole('button', { name: '保存要求' }));
+    await waitFor(() =>
+      expect(mockApi.updatePromptTemplate).toHaveBeenCalledWith(CUSTOM_GRADE.id, expect.objectContaining({ body })),
+    );
+  });
+
   it('回归 5：编辑弹窗空正文不触发预览、未保存草稿关闭弹二次确认、Esc 关闭后焦点回到触发按钮', async () => {
     renderAt('/settings?section=prompts');
-    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
 
     // 1. 新建弹窗：记录触发按钮焦点，空正文展开预览不发请求
-    const createBtn = screen.getByRole('button', { name: '新建模板' });
+    const createBtn = screen.getByRole('button', { name: '新建要求' });
     createBtn.focus();
     fireEvent.click(createBtn);
     const dialog = await screen.findByRole('dialog');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
-    expect(await within(dialog).findByText('请输入纯中文口径正文后实时预览')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览要求/ }));
+    expect(await within(dialog).findByText('填写具体要求后即可预览')).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 250));
     expect(mockApi.previewPromptTemplate).not.toHaveBeenCalled();
 
-    // 未输入内容直接按 Esc 关闭 -> 立即关闭且焦点回到「新建模板」按钮
+    // 未输入内容直接按 Esc 关闭 -> 立即关闭且焦点回到「新建要求」按钮
     fireEvent.keyDown(dialog, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(createBtn));
@@ -1127,17 +1285,17 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     createBtn.focus();
     fireEvent.click(createBtn);
     const dialog2 = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog2).getByLabelText(/模板名称/), {
+    fireEvent.change(within(dialog2).getByLabelText(/要求名称/), {
       target: { value: '未保存草稿' },
     });
     fireEvent.click(within(dialog2).getByRole('button', { name: '取消' }));
     const discardAlert = await screen.findByRole('alertdialog');
-    expect(within(discardAlert).getByText('放弃未保存的模板草稿？')).toBeInTheDocument();
+    expect(within(discardAlert).getByText('放弃未保存的要求？')).toBeInTheDocument();
     expect(screen.getByRole('dialog', { hidden: true })).toBeInTheDocument();
 
     fireEvent.click(within(discardAlert).getByRole('button', { name: '继续编辑' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect((within(screen.getByRole('dialog')).getByLabelText(/模板名称/) as HTMLInputElement).value).toBe(
+    expect((within(screen.getByRole('dialog')).getByLabelText(/要求名称/) as HTMLInputElement).value).toBe(
       '未保存草稿',
     );
 
@@ -1181,8 +1339,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     // 打开统一新建弹窗并展开高级策略：选择器显示占位文案而非空白，且有「重试」按钮
     fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
-    const selectTrigger = within(dialog).getByRole('combobox', { name: '批改口径模板' });
+    fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
+    const selectTrigger = within(dialog).getByRole('combobox', { name: '批改要求' });
     expect(selectTrigger).toHaveTextContent('自定义模板列表加载失败');
     expect(within(dialog).getByRole('button', { name: '重试' })).toBeInTheDocument();
 
@@ -1196,7 +1354,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect('promptTemplateId' in submittedPayload).toBe(false);
     firstView.unmount();
 
-    // 验证点击弹窗高级策略内「重试」会重新拉取模板列表并恢复显示默认模板名称
+    // 验证点击弹窗高级策略内「重试」会重新拉取模板列表并恢复显示默认要求名称
     const clientRetry = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mockApi.listPromptTemplates
       .mockRejectedValueOnce(new Error('模板服务暂不可用'))
@@ -1212,11 +1370,11 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     );
     fireEvent.click(await retryView.findByRole('button', { name: '新建作业 / 阅卷' }));
     const retryDialog = await retryView.findByRole('dialog');
-    fireEvent.click(within(retryDialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(retryDialog).getByRole('button', { name: /本次批改 ·/ }));
     const retryBtn = await within(retryDialog).findByRole('button', { name: '重试' });
     fireEvent.click(retryBtn);
     await waitFor(() => {
-      expect(within(retryDialog).getByRole('combobox', { name: '批改口径模板' })).toHaveTextContent(
+      expect(within(retryDialog).getByRole('combobox', { name: '批改要求' })).toHaveTextContent(
         '初二几何严格版',
       );
     });
@@ -1274,8 +1432,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     mockApi.listPromptTemplates.mockRejectedValue(new Error('网络中断'));
 
     renderAt('/settings');
-    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
-    expect(await screen.findByText('加载 Prompt 模板失败：网络中断')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
+    expect(await screen.findByText('暂时无法读取要求')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
@@ -1302,23 +1460,23 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       });
 
     renderAt('/settings?section=prompts');
-    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建要求' }));
     const dialog = await screen.findByRole('dialog');
     const footer = dialog.querySelector('[data-slot="dialog-footer"]') as HTMLElement;
     expect(footer).not.toBeNull();
     expect(within(footer).getByRole('button', { name: '取消' })).toBeInTheDocument();
-    expect(within(footer).getByRole('button', { name: '创建模板' })).toBeInTheDocument();
+    expect(within(footer).getByRole('button', { name: '保存要求' })).toBeInTheDocument();
 
     // 1. 空提交：名称与正文均显示行内错误、绑定 aria-invalid / aria-describedby，并自动聚焦首个错误字段（名称）
-    const nameInput = within(dialog).getByLabelText(/模板名称/) as HTMLInputElement;
-    const descInput = within(dialog).getByLabelText(/模板简介/) as HTMLInputElement;
-    const bodyInput = within(dialog).getByLabelText(/纯中文口径正文/) as HTMLTextAreaElement;
+    const nameInput = within(dialog).getByLabelText(/要求名称/) as HTMLInputElement;
+    const descInput = within(dialog).getByLabelText(/适用说明/) as HTMLInputElement;
+    const bodyInput = within(dialog).getByLabelText(/具体要求/) as HTMLTextAreaElement;
 
-    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
-    expect(await within(dialog).findByText('请填写模板名称')).toBeInTheDocument();
-    expect(within(dialog).getByText('请填写纯中文口径正文')).toBeInTheDocument();
+    fireEvent.click(within(footer).getByRole('button', { name: '保存要求' }));
+    expect(await within(dialog).findByText('请填写要求名称')).toBeInTheDocument();
+    expect(within(dialog).getByText('请填写具体要求')).toBeInTheDocument();
     expect(nameInput).toHaveAttribute('aria-invalid', 'true');
     expect(nameInput).toHaveAttribute('aria-describedby', 'prompt-template-name-desc');
     expect(bodyInput).toHaveAttribute('aria-invalid', 'true');
@@ -1328,17 +1486,17 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     // 输入名称后立即清除名称错误；再次提交应聚焦剩余错误的口径正文字段，同时验证超长简介拦截
     fireEvent.change(nameInput, { target: { value: '高二解析几何严判版' } });
-    expect(within(dialog).queryByText('请填写模板名称')).toBeNull();
+    expect(within(dialog).queryByText('请填写要求名称')).toBeNull();
     expect(nameInput).not.toHaveAttribute('aria-invalid');
 
     fireEvent.change(descInput, { target: { value: '简'.repeat(1001) } });
-    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
-    expect(await within(dialog).findByText('模板简介不能超过 1000 字')).toBeInTheDocument();
+    fireEvent.click(within(footer).getByRole('button', { name: '保存要求' }));
+    expect(await within(dialog).findByText('适用说明不能超过 1000 字')).toBeInTheDocument();
     await waitFor(() => expect(document.activeElement).toBe(descInput));
 
     fireEvent.change(descInput, { target: { value: '圆锥曲线过程分' } });
-    expect(within(dialog).queryByText('模板简介不能超过 1000 字')).toBeNull();
-    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    expect(within(dialog).queryByText('适用说明不能超过 1000 字')).toBeNull();
+    fireEvent.click(within(footer).getByRole('button', { name: '保存要求' }));
     await waitFor(() => expect(document.activeElement).toBe(bodyInput));
 
     // 2. IME 输入与全局快捷键隔离：弹窗内合成态或按 ? / Ctrl+K 不得打开快捷键帮助或叠开命令面板
@@ -1350,9 +1508,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     // 3. 填入正文并展开回退预览：确认弹窗内部只有 ModalDialog 主体这一层 overflow-y-auto，无嵌套内层滚动框
     fireEvent.change(bodyInput, { target: { value: '联立判别式与韦达定理分步给分。' } });
-    expect(within(dialog).queryByText('请填写纯中文口径正文')).toBeNull();
-    fireEvent.click(within(dialog).getByRole('button', { name: /预览完整提示词/ }));
-    expect(await within(dialog).findByText(/纯文本长提示词回退预览内容/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('请填写具体要求')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: /预览要求/ }));
+    expect(await within(dialog).findByText(bodyInput.value, { selector: 'p' })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/纯文本长提示词回退预览内容/)).toBeNull();
     expect(dialog.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
 
     // 4. 同帧连续两次 submit + 同帧 Escape：同步 ref 锁必须拦截第二次提交与未重绘前的 Esc 误触，且 pending 期间隐藏右上角关闭按钮、禁用取消
@@ -1364,7 +1523,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     await waitFor(() => expect(mockApi.createPromptTemplate).toHaveBeenCalledTimes(1));
     await waitFor(() => {
       expect(within(footer).getByRole('button', { name: '取消' })).toBeDisabled();
-      expect(within(footer).getByRole('button', { name: '创建模板' })).toBeDisabled();
+      expect(within(footer).getByRole('button', { name: '保存要求' })).toBeDisabled();
     });
     expect(within(dialog).queryByRole('button', { name: '关闭' })).toBeNull();
     fireEvent.keyDown(dialog, { key: 'Escape' });
@@ -1378,7 +1537,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(descInput.value).toBe('圆锥曲线过程分');
     expect(bodyInput.value).toBe('联立判别式与韦达定理分步给分。');
 
-    fireEvent.click(within(footer).getByRole('button', { name: '创建模板' }));
+    fireEvent.click(within(footer).getByRole('button', { name: '保存要求' }));
     await waitFor(() => expect(mockApi.createPromptTemplate).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 

@@ -1,3 +1,4 @@
+import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Paperclip, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
@@ -132,8 +133,8 @@ export function AssignmentFormModal({
       ? 'error'
       : 'ready';
   const effectiveDefaultGradeId = useMemo(
-    () => resolveEffectiveDefaultPromptId('grade', me?.prefs, gradeTemplates),
-    [me?.prefs, gradeTemplates],
+    () => resolveEffectiveDefaultPromptId('grade', me?.id === classOwnerId ? me?.prefs : undefined, gradeTemplates),
+    [me?.id, me?.prefs, classOwnerId, gradeTemplates],
   );
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
   const highRes = highResOverride ?? Boolean(me?.prefs.defaultHighRes);
@@ -590,7 +591,7 @@ export function AssignmentFormModal({
             >
               <span className="flex items-center gap-1.5">
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                批改口径与模型设置（可选）
+                本次批改 · {gradeTemplatesQuery.isError ? '要求加载失败，请展开重试' : gradeTemplates.find((t) => t.id === promptTemplateId)?.name ?? '沿用教学偏好'}
               </span>
               {gradingOptionsOpen ? (
                 <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]" />
@@ -614,7 +615,7 @@ export function AssignmentFormModal({
                       ]}
                     />
                   </Field>
-                  <Field id="assignment-prompt-template" label="批改口径模板">
+                  <Field id="assignment-prompt-template" label="批改要求">
                     <Select
                       value={promptTemplateId}
                       onValueChange={(v) => setPromptTemplateOverride(v)}
@@ -622,6 +623,17 @@ export function AssignmentFormModal({
                     />
                   </Field>
                 </div>
+
+                {gradeTemplatesQuery.isError && (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => void gradeTemplatesQuery.refetch()}>重新读取批改要求</Button>
+                )}
+                <RuleChoice
+                  templates={gradeTemplates}
+                  selectedId={promptTemplateId}
+                  defaultId={effectiveDefaultGradeId}
+                  onSelect={setPromptTemplateOverride}
+                  disabled={isPending}
+                />
 
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--ink-secondary)]">
                   <label className="inline-flex cursor-pointer items-center gap-2">

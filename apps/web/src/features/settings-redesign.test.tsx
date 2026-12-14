@@ -136,7 +136,7 @@ describe('教师端教学偏好瘦身回归套件', () => {
     setViewportWidth(1440);
   });
 
-  it('单页案头：保留三档预设、细项开关、口径模板与改密，彻底移除 AI 引擎接入与向量检索工程项', async () => {
+  it('单页案头：保留三档预设、细项开关、批改要求，改密移至账号菜单，彻底移除 AI 引擎接入与向量检索工程项', async () => {
     renderSettings('/settings');
 
     expect(await screen.findByRole('heading', { name: '教学偏好' })).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe('教师端教学偏好瘦身回归套件', () => {
     expect(screen.queryByLabelText('外接向量模型通道')).toBeNull();
     expect(screen.queryByLabelText('整卷阅卷默认模型')).toBeNull();
 
-    // 教学偏好主体仍在：三档预设 + 三个细项开关 + 口径模板 + 账号安全
+    // 教学偏好主体仍在：三档预设 + 三个细项开关 + 批改要求
     expect(screen.getByRole('button', { name: /轻快作业/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /标准均衡/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /大考严谨/ })).toBeInTheDocument();
@@ -158,8 +158,10 @@ describe('教师端教学偏好瘦身回归套件', () => {
       screen.getByRole('switch', { name: '无参考答案时先独立解题定标准' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '高分题与存疑题二次独立复核' })).toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: 'Prompt 模板库' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '账号安全' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '教学偏好' })).toHaveAttribute('href', '/settings');
+    expect(screen.queryByText(/Prompt|账号安全|输出契约/)).toBeNull();
+    expect(screen.queryByLabelText(/当前密码/)).toBeNull();
 
     // 普通教师看不到管理后台配置入口
     expect(screen.queryByRole('link', { name: /前往管理后台配置 AI 引擎/ })).toBeNull();
@@ -274,12 +276,14 @@ describe('教师端教学偏好瘦身回归套件', () => {
           resolvePwd = resolve;
         }),
     );
-    renderSettings('/settings');
-
+    renderSettings('/batches');
+    const account = await screen.findByRole('button', { name: /账号菜单/ });
+    fireEvent.keyDown(account, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '修改密码' }));
     const oldPwd = await screen.findByLabelText(/当前密码/);
     const newPwd = screen.getByLabelText(/新密码（至少 12 位）/);
     const confirmPwd = screen.getByLabelText(/确认新密码/);
-    const submitPwd = screen.getByRole('button', { name: '更新我的密码' });
+    const submitPwd = screen.getByRole('button', { name: '确认修改' });
 
     // 短于 12 位必须拦截
     fireEvent.change(oldPwd, { target: { value: 'OldPassword1234' } });
@@ -297,7 +301,7 @@ describe('教师端教学偏好瘦身回归套件', () => {
 
     // 合法 12+ 位密码同帧连续两次提交：useSubmitLock 必须拦截第二次请求，pending 期间禁用密码框
     fireEvent.change(confirmPwd, { target: { value: 'NewStrongPass2026!' } });
-    const form = submitPwd.closest('form')!;
+    const form = (submitPwd as HTMLButtonElement).form!;
     fireEvent.submit(form);
     fireEvent.submit(form);
     await waitFor(() => {
@@ -312,10 +316,30 @@ describe('教师端教学偏好瘦身回归套件', () => {
     expect(confirmPwd).toBeDisabled();
 
     resolvePwd({ ok: true });
-    await waitFor(() => {
-      expect((oldPwd as HTMLInputElement).value).toBe('');
-      expect((newPwd as HTMLInputElement).value).toBe('');
-      expect((confirmPwd as HTMLInputElement).value).toBe('');
-    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(account).toHaveFocus());
+    fireEvent.keyDown(account, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '修改密码' }));
+    expect(await screen.findByLabelText(/当前密码/)).toHaveValue('');
+    expect(screen.getByLabelText(/新密码（至少 12 位）/)).toHaveValue('');
+    expect(screen.getByLabelText(/确认新密码/)).toHaveValue('');
+  });
+
+  it('保存失败保留原默认，重试同一设置，并过滤其他教师的个人要求', async () => {
+    mockApi.listPromptTemplates.mockResolvedValue([
+      ...SAMPLE_TEMPLATES,
+      { ...SAMPLE_TEMPLATES[0], id: 'other', builtin: false, ownerId: 'other', name: '别人的要求' },
+    ]);
+    mockApi.updatePrefs.mockRejectedValueOnce(new Error('网络中断'));
+    renderSettings('/settings?section=prompts');
+    expect(await screen.findByText('当前默认')).toBeInTheDocument();
+    expect(screen.queryByText('别人的要求')).toBeNull();
+    const hd = screen.getByRole('switch', { name: '高清原卷识别' });
+    fireEvent.click(hd);
+    const retry = await screen.findByRole('button', { name: '重试' });
+    expect(hd).not.toBeChecked();
+    fireEvent.click(retry);
+    await waitFor(() => expect(hd).toBeChecked());
+    expect(mockApi.updatePrefs).toHaveBeenCalledTimes(2);
   });
 });

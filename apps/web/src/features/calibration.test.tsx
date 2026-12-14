@@ -509,7 +509,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
     const quickDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(quickDialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(quickDialog).getByRole('button', { name: /本次批改 ·/ }));
     const quickSolveCb = within(quickDialog).getByRole('checkbox', {
       name: '先独立求解，再统一评分',
     });

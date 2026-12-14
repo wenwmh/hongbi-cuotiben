@@ -601,7 +601,7 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
 
     fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: /高级批改策略/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     expect(within(dialog).getByRole('checkbox', { name: '高清原卷识别' })).toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: '先独立求解，再统一评分' })).toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: '高分题与存疑题自动复核' })).toBeChecked();
