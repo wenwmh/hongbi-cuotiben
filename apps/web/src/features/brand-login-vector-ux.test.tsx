@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_BRAND_CONFIG, type PaperDetail, type User } from '@hongbi/schema';
@@ -428,8 +429,9 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
 
     // 打开接入引擎弹窗并从分组下拉选择「模力方舟」预设
     fireEvent.click(await screen.findByRole('button', { name: '接入 AI 引擎' }));
-    const presetSelect = await screen.findByLabelText(/接入方式 \/ 服务商预设/);
-    fireEvent.change(presetSelect, { target: { value: 'gitee-ai' } });
+    const presetSelect = await screen.findByRole('combobox', { name: /接入方式 \/ 服务商预设/ });
+    await userEvent.setup().click(presetSelect);
+    await userEvent.setup().click(await screen.findByRole('option', { name: '模力方舟' }));
 
     expect((screen.getByLabelText(/Base URL/) as HTMLInputElement).value).toBe('https://ai.gitee.com/v1');
     expect((screen.getByLabelText(/批改模型/) as HTMLInputElement).value).toBe('');

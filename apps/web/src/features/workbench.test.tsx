@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
@@ -1003,9 +1004,10 @@ describe('工作台端到端交互测试', () => {
     const providerDialog = await screen.findByRole('dialog');
     fireEvent.click(within(providerDialog).getByRole('button', { name: '接入引擎' }));
     expect(await within(providerDialog).findByText('请填写批改模型标识')).toBeInTheDocument();
-    fireEvent.change(within(providerDialog).getByLabelText(/接入方式 \/ 服务商预设/), {
-      target: { value: 'deepseek' },
-    });
+    await userEvent.setup().click(
+      within(providerDialog).getByRole('combobox', { name: /接入方式 \/ 服务商预设/ }),
+    );
+    await userEvent.setup().click(await screen.findByRole('option', { name: 'DeepSeek 官方' }));
     expect((screen.getByPlaceholderText('https://api.openai.com/v1') as HTMLInputElement).value).toBe(
       'https://api.deepseek.com',
     );

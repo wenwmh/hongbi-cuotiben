@@ -553,49 +553,40 @@ function EngineFormModalInner({
         {/* 1. 分组服务商预设下拉（仅新增模式显示，只填协议/地址/默认名，绝不塞入旧模型 ID） */}
         {!editingEngine && (
           <Field id="engine-form-preset" label="接入方式 / 服务商预设">
-            <div className="relative">
-              <select
-                id="engine-form-preset"
-                aria-label="接入方式 / 服务商预设"
-                value={selectedPresetId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedPresetId(id);
-                  const preset = availablePresets.find((p) => p.id === id);
-                  if (!preset) return;
-                  setForm((prev) => ({
-                    ...prev,
-                    name: nameManuallyEdited ? prev.name : preset.label,
-                    api: preset.api,
-                    baseUrl: preset.baseUrl,
-                    thinking: preset.thinking,
-                  }));
-                  clearFieldError('name');
-                  clearFieldError('baseUrl');
-                  setDiscoverError(undefined);
-                }}
-                className="h-9 w-full appearance-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-3 pr-8 text-sm text-[var(--ink-primary)] transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-strong)] focus:border-[var(--brand)] focus:outline-none focus:ring-2 focus:ring-[var(--brand)]/20 cursor-pointer"
-              >
-                <option value="">选择服务商预设（可选，或直接填写下方字段）</option>
-                {PROVIDER_PRESET_GROUPS.map((group) => {
-                  const items = availablePresets.filter((p) => p.group === group.id);
-                  if (items.length === 0) return null;
-                  return (
-                    <optgroup key={group.id} label={group.label}>
-                      {items.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
-              <ChevronDown
-                className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
-                aria-hidden="true"
-              />
-            </div>
+            <Select
+              id="engine-form-preset"
+              aria-label="接入方式 / 服务商预设"
+              value={selectedPresetId}
+              onValueChange={(id) => {
+                setSelectedPresetId(id);
+                const preset = availablePresets.find((p) => p.id === id);
+                if (!preset) return;
+                setForm((prev) => ({
+                  ...prev,
+                  name: nameManuallyEdited ? prev.name : preset.label,
+                  api: preset.api,
+                  baseUrl: preset.baseUrl,
+                  thinking: preset.thinking,
+                }));
+                clearFieldError('name');
+                clearFieldError('baseUrl');
+                setDiscoverError(undefined);
+              }}
+              placeholder="选择服务商预设（可选，或直接填写下方字段）"
+              options={[
+                { value: '', label: '选择服务商预设（可选，或直接填写下方字段）' },
+                ...PROVIDER_PRESET_GROUPS.flatMap((group) =>
+                  availablePresets
+                    .filter((preset) => preset.group === group.id)
+                    .map((preset) => ({
+                      value: preset.id,
+                      label: preset.label,
+                      group: group.id,
+                      groupLabel: group.label,
+                    })),
+                ),
+              ]}
+            />
           </Field>
         )}
 
