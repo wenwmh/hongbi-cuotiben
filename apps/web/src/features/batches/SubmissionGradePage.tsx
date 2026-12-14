@@ -110,6 +110,7 @@ import { Sheet, SheetContent } from '@/components/ui/sheet';
 import {
   AnimatedLayoutItem,
   ClearCelebration,
+  CollapseMotion,
   EASE_EDITORIAL,
 } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
@@ -338,9 +339,15 @@ export function isRedundantStemVsComment(stem: string, comment: string): boolean
   return false;
 }
 
+function sameReading(a: string, b: string): boolean {
+  const clean = (value: string) => value.trim().replace(/[。！？]+$/, '');
+  return clean(a) === clean(b);
+}
+
 function extractTriageFocusSummary(item: ResultItem): string {
   if (item.recheck?.status === 'pending') {
-    return '自动复核与主审存在分歧，请对比下方复核建议并一键裁定';
+    return item.recheck.issues.find((issue) => issue.trim()) || item.recheck.comment.trim() ||
+      '自动复核与主审存在分歧，请核对下方复核建议';
   }
   const cleanComment = sanitizeGradingDisplayText(item.comment).trim();
   if (cleanComment) {
@@ -355,7 +362,7 @@ function extractTriageFocusSummary(item: ResultItem): string {
       return keySentence.length > 68 ? `${keySentence.slice(0, 68)}…` : keySentence;
     }
   }
-  return 'AI 对本题把握不足，请对照左侧原卷确认并直接赋分';
+  return '请对照原卷确认作答并赋分';
 }
 
 const LONG_STEM_THRESHOLD = 130;
@@ -458,6 +465,10 @@ function QuestionResultCard({
   const commentBoxRef = useRef<HTMLDivElement>(null);
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const [scoresOpen, setScoresOpen] = useState(false);
+  const scoresTrigger = useRef<HTMLButtonElement>(null);
+  const [inkOpen, setInkOpen] = useState(false);
+  const inkTrigger = useRef<HTMLButtonElement>(null);
   const [stemExpandedManual, setStemExpandedManual] = useState(false);
   const [longStemExpanded, setLongStemExpanded] = useState(false);
   const [refStepsOpen, setRefStepsOpen] = useState(false);
@@ -490,8 +501,8 @@ function QuestionResultCard({
     });
     return initial;
   });
-  const [stepDirty, setStepDirty] = useState<Record<string, boolean>>({});
-  const stepDirtyRef = useRef<Record<string, boolean>>(stepDirty);
+  const [stepDirty, setStepDirty] = useState<Record<string, 'editing' | 'unsaved'>>({});
+  const stepDirtyRef = useRef(stepDirty);
   stepDirtyRef.current = stepDirty;
 
   useEffect(() => {
@@ -607,6 +618,7 @@ function QuestionResultCard({
       targetResultId: string;
       questionNo: string;
       body: Parameters<typeof api.patchResult>[1];
+      stepKey?: string;
       allowUndo?: boolean;
       wasNeedsReview?: boolean;
       label?: string | ((updated: QuestionResult) => string);
@@ -619,31 +631,32 @@ function QuestionResultCard({
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
       latestUpdatedAtRef.current = updated.updatedAt;
-      const nextKeys = buildStepKeys(nextSteps);
-      const nextInputs: Record<string, string> = {};
-      nextSteps.forEach((s, i) => {
-        nextInputs[nextKeys[i]] = String(s.score);
-      });
-      prevStepStructureRef.current = JSON.stringify(nextSteps.map((s, i) => [nextKeys[i], s.maxScore]));
       // 同步合入详情缓存（保留 paperQuestion 并重算总分与待核数），连续修改多个采分点绝不使用旧快照
       mergeResultIntoSubmissionCache(queryClient, vars.targetSubmissionId, updated, batchId);
-      setScoreDirty(false);
-      setCommentDirty(false);
-      setCommentEditing(false);
-      setStepDirty({});
+      if (vars.body.score !== undefined) setScoreDirty(false);
+      if (vars.body.comment !== undefined) {
+        setCommentDirty(false);
+        setCommentEditing(false);
+      }
+      // 单步重试期间，其他步骤可能仍有未提交的修改。
+      const savedKey = vars.stepKey;
+      if (savedKey) {
+        setStepDirty((prev) => {
+          const next = { ...prev };
+          delete next[savedKey];
+          return next;
+        });
+        const hasOtherStepDraft = Object.keys(stepDirty).some((key) => key !== savedKey);
+        if (!selected && !hasOtherStepDraft && !scoreDirty && !commentDirty && rubricDrafts === null) {
+          setScoresOpen(false);
+        }
+      }
       setStepConflictNotice(null);
       if (nextSteps.length > 0) {
         setRubricDrafts(null);
         setRubricDraftSourceSig(null);
         setRubricDraftBaseUpdatedAt(null);
-        setStepInputs(nextInputs);
-      } else {
-        setStepInputs({});
       }
-      setScoreInput(updated.score !== null ? String(updated.score) : '');
-      setCommentInput(
-        updated.teacherOverridden ? updated.comment : sanitizeGradingDisplayText(updated.comment),
-      );
       void queryClient.invalidateQueries({ queryKey: ['submission', vars.targetSubmissionId] });
       invalidateBatchAndAssignmentCaches(queryClient, batchId);
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
@@ -747,6 +760,16 @@ function QuestionResultCard({
     !submissionDone;
   const hasUnsavedEdits =
     scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
+  const wasSelected = useRef(selected);
+  useEffect(() => {
+    const leaving = wasSelected.current && !selected;
+    wasSelected.current = selected;
+    if (!leaving) return;
+    setStepsOpen(false);
+    setRefStepsOpen(false);
+    setInkOpen(false);
+    if (!Object.keys(stepDirtyRef.current).length) setScoresOpen(false);
+  }, [selected]);
   const vMeta = getVerdictMeta(item.verdict);
   const sMeta = getResultStatusMeta(item.status);
   const showCompactRow =
@@ -818,7 +841,7 @@ function QuestionResultCard({
   };
 
   const submitStepScoreByKey = (stepKey: string, nextScore: number) => {
-    if (busy) return;
+    if (busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
     const currentSteps = latestServerStepsRef.current;
     const currentKeys = buildStepKeys(currentSteps);
     const idx = currentKeys.indexOf(stepKey);
@@ -833,6 +856,7 @@ function QuestionResultCard({
       return;
     }
     if (rounded === target.score && !item.stepScoresOverridden) {
+      setStepInputs((prev) => ({ ...prev, [stepKey]: String(target.score) }));
       setStepDirty((prev) => {
         if (!prev[stepKey]) return prev;
         const next = { ...prev };
@@ -845,12 +869,16 @@ function QuestionResultCard({
     const uniqueByName =
       currentSteps.filter((s) => normStep(s.step) === normStep(target.step)).length === 1;
 
+    setStepInputs((prev) => ({ ...prev, [stepKey]: String(rounded) }));
+    setStepDirty((prev) => ({ ...prev, [stepKey]: 'unsaved' }));
+
     if (target.stepId || uniqueByName) {
       // 原子单步更新：只提交目标采分点与新分值，服务端在数据库行锁内基于最新行更新，避免双标签页静默互相覆盖
       patchMutation.mutate({
         targetSubmissionId: item.submissionId,
         targetResultId: item.id,
         questionNo: item.questionNo,
+        stepKey,
         body: {
           stepScoreUpdate: target.stepId
             ? { stepId: target.stepId, score: rounded }
@@ -879,6 +907,7 @@ function QuestionResultCard({
       targetSubmissionId: item.submissionId,
       targetResultId: item.id,
       questionNo: item.questionNo,
+      stepKey,
       body: { stepScores: updatedSteps, expectedUpdatedAt: latestUpdatedAtRef.current },
       allowUndo: true,
       wasNeedsReview: item.status === 'needs_review',
@@ -1022,7 +1051,21 @@ function QuestionResultCard({
     item.paperQuestion?.answerLatex?.trim() || item.draftQuestion?.answerLatex?.trim() || '';
   const refKeySteps = !item.paperQuestion ? (item.draftQuestion?.keySteps ?? EMPTY_STRINGS) : EMPTY_STRINGS;
   const hasRefSection = Boolean(refAnswerLatex) || refKeySteps.length > 0;
-  const hasStudentSection = Boolean(item.studentAnswerLatex) || studentSteps.length > 0;
+  const studentAnswer = item.studentAnswerLatex?.trim() || item.selectedOption?.trim() || '';
+  const visibleAnswer = studentAnswer || studentSteps[0];
+  const hasStudentSection = Boolean(visibleAnswer);
+  const showTranscript = studentSteps.length > 1 ||
+    (studentSteps.length === 1 && !sameReading(studentSteps[0], visibleAnswer));
+  const isChoice = item.paperQuestion?.kind === 'choice' ||
+    (!item.paperQuestion && (Boolean(item.selectedOption) || /^[A-H]$/i.test(studentAnswer) && /^[A-H]$/i.test(refAnswerLatex)));
+  const needsReview = item.status === 'needs_review' || item.verdict === 'review' || item.recheck?.status === 'pending';
+  const hasInk = Boolean(item.answerSliceKey || item.answerRegions?.length);
+  const deferInk = isChoice && !needsReview && Boolean(studentAnswer) &&
+    !/涂改|模糊|不清|歧义|难辨|无法辨|无法确认|存疑|[?？]/.test(`${studentAnswer} ${item.comment}`) &&
+    !/[A-H]\s*或\s*[A-H]/i.test(studentAnswer);
+  const recrop = submissionPageCount > 0 && onRequestRecropSlice
+    ? () => onRequestRecropSlice(item)
+    : undefined;
   const rawRecognizedStem = !item.paperQuestion
     ? item.wrongExcerptLatex?.trim() || item.draftQuestion?.stemLatex?.trim() || ''
     : '';
@@ -1036,9 +1079,11 @@ function QuestionResultCard({
     return sanitizeGradingDisplayText(rawRecognizedStem);
   }, [rawRecognizedStem, item.comment]);
   const triageFocusSummary = useMemo(
-    () => (item.status === 'needs_review' ? extractTriageFocusSummary(item) : null),
-    [item],
+    () => (needsReview ? extractTriageFocusSummary(item) : null),
+    [item, needsReview],
   );
+  const focusIsComment = triageFocusSummary && sameReading(triageFocusSummary, sanitizedCommentDisplay);
+  const otherIssues = item.recheck?.issues.filter((issue) => !sameReading(issue, triageFocusSummary ?? '')) ?? [];
   const showPaperStemExpanded = selected || stemExpandedManual;
   const commentLabel = item.teacherOverridden || commentDirty ? '教师评语' : 'AI 批改评语';
   const openCommentEditor = () => {
@@ -1120,13 +1165,21 @@ function QuestionResultCard({
 
   return (
     <article
+      onFocusCapture={(event) => {
+        // 子控件会阻止 click 冒泡，键盘聚焦时也要同步右栏选题与左侧原卷。排除 Portal 内控件。
+        if (!selected && event.currentTarget.contains(event.target)) onSelect();
+      }}
+      onClickCapture={(event) => {
+        // 部分触屏浏览器点击按钮不会先聚焦。
+        if (!selected && event.currentTarget.contains(event.target as Node)) onSelect();
+      }}
       onClick={onSelect}
       data-result-card="expanded"
       tabIndex={-1}
       aria-current={selected || undefined}
       data-result-id={item.id}
       className={cn(
-        'relative space-y-3 px-5 py-4 transition-colors duration-150 cursor-pointer',
+        'relative space-y-2.5 px-4 py-3 transition-colors duration-150 cursor-pointer',
         selected
           ? 'bg-[var(--brand-tint)]/35 shadow-[inset_3px_0_0_var(--brand)]'
           : item.status === 'needs_review'
@@ -1339,7 +1392,6 @@ function QuestionResultCard({
           >
             <Input
               value={scoreInput}
-              onFocus={() => { if (!selected) onSelect(); }}
               ref={scoreRef}
               disabled={busy}
               aria-busy={savePending}
@@ -1415,26 +1467,22 @@ function QuestionResultCard({
       {(hasStudentSection || hasRefSection) && (
         <div
           className={cn(
-            'grid grid-cols-1 gap-3 border-t border-[var(--border-default)]/65 pt-3',
+            'grid grid-cols-1 gap-2 border-t border-[var(--border-default)]/65 pt-2',
             hasStudentSection && hasRefSection && 'sm:grid-cols-2 sm:divide-x sm:divide-[var(--border-default)]/65',
+            isChoice && hasStudentSection && hasRefSection && 'grid-cols-2 divide-x divide-[var(--border-default)]/65',
           )}
         >
           {hasStudentSection && (
-            <div data-slot="student-answer-hero" className="space-y-1.5">
+            <div data-slot="student-answer-hero" className="min-w-0 space-y-1">
               <div className="flex items-baseline gap-2">
                 <span className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
                   学生作答
                 </span>
-                <span className="text-[12px] text-[var(--ink-muted)]">识别自答卷</span>
               </div>
-              {item.studentAnswerLatex ? (
-                <div className="py-2 font-serif text-[16px] sm:text-[17px] font-semibold leading-relaxed text-[var(--brand-ink)]">
-                  <MathText text={item.studentAnswerLatex} />
-                </div>
-              ) : (
-                <p className="py-1 text-[13px] text-[var(--ink-muted)]">（详见下方手写步骤）</p>
-              )}
-              {studentSteps.length > 0 && (
+              <div className="font-serif text-[16px] sm:text-[17px] font-semibold leading-relaxed text-[var(--brand-ink)]">
+                <MathText text={visibleAnswer} />
+              </div>
+              {showTranscript && (
                 <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
                   <button
                     type="button"
@@ -1450,7 +1498,7 @@ function QuestionResultCard({
                       }`}
                     />
                   </button>
-                  {stepsOpen && (
+                  <CollapseMotion open={stepsOpen}>
                     <ol className="mt-1.5 divide-y divide-[var(--border-default)]/50 border-t border-[var(--border-default)]/50 pt-1">
                       {studentSteps.map((step, idx) => (
                         <li key={idx} className="flex items-start gap-2 py-1.5 text-[13.5px] leading-relaxed">
@@ -1463,7 +1511,7 @@ function QuestionResultCard({
                         </li>
                       ))}
                     </ol>
-                  )}
+                  </CollapseMotion>
                 </div>
               )}
             </div>
@@ -1472,7 +1520,7 @@ function QuestionResultCard({
           {hasRefSection && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className={cn('space-y-1.5', hasStudentSection && 'sm:pl-4')}
+              className={cn('min-w-0 space-y-1', hasStudentSection && (isChoice ? 'pl-3' : 'sm:pl-4'))}
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="text-[12px] font-semibold tracking-wide text-[var(--verdict-correct)]">
@@ -1485,7 +1533,7 @@ function QuestionResultCard({
                 )}
               </div>
               {refAnswerLatex ? (
-                <div className="py-1.5 font-serif text-[14px] leading-relaxed text-[var(--ink-secondary)]">
+                <div className="font-serif text-[14px] leading-relaxed text-[var(--ink-secondary)]">
                   <MathText text={refAnswerLatex} />
                 </div>
               ) : (
@@ -1506,7 +1554,7 @@ function QuestionResultCard({
                       }`}
                     />
                   </button>
-                  {refStepsOpen && (
+                  <CollapseMotion open={refStepsOpen}>
                     <ol className="mt-1 space-y-1 border-t border-[var(--border-default)]/50 pt-1 text-[12.5px] text-[var(--ink-secondary)]">
                       {refKeySteps.map((ks, idx) => (
                         <li key={idx} className="flex items-start gap-1.5 leading-snug">
@@ -1519,7 +1567,7 @@ function QuestionResultCard({
                         </li>
                       ))}
                     </ol>
-                  )}
+                  </CollapseMotion>
                 </div>
               )}
             </div>
@@ -1527,209 +1575,7 @@ function QuestionResultCard({
         </div>
       )}
 
-      {/* 4. 原题 / 识别原题（退居次级配角 13px；与评语高度重合时自动去重隐藏，超长默认折叠至 3 行） */}
-      {item.paperQuestion && (
-        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
-              原题
-            </span>
-            {!selected ? (
-              <button
-                type="button"
-                aria-expanded={showPaperStemExpanded}
-                onClick={() => setStemExpandedManual((v) => !v)}
-                className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
-              >
-                {showPaperStemExpanded ? '收起题干' : '展开题干'}
-              </button>
-            ) : (
-              item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
-              !item.paperQuestion.figureImageKey &&
-              !item.paperQuestion.figureSvg && (
-                <button
-                  type="button"
-                  aria-expanded={longStemExpanded}
-                  onClick={() => setLongStemExpanded((v) => !v)}
-                  className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
-                >
-                  {longStemExpanded ? '收起全文' : '展开全文'}
-                </button>
-              )
-            )}
-          </div>
-          {showPaperStemExpanded ? (
-            <div className="space-y-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
-              <CompositeQuestionView
-                stemLatex={item.paperQuestion.stemLatex}
-                stemClassName={cn(
-                  'text-[13px] text-[var(--ink-secondary)]',
-                  item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
-                    !item.paperQuestion.figureImageKey &&
-                    !item.paperQuestion.figureSvg &&
-                    !(item.paperQuestion.parts && item.paperQuestion.parts.length > 0) &&
-                    !longStemExpanded &&
-                    'line-clamp-3',
-                )}
-                figureImageUrl={
-                  item.paperQuestion.figureImageKey
-                    ? api.paperQuestionFigureUrl(
-                        item.paperQuestion.paperId,
-                        item.paperQuestion.id,
-                        item.paperQuestion.figureImageKey,
-                      )
-                    : null
-                }
-                figureSvg={item.paperQuestion.figureSvg}
-                figureMode={item.paperQuestion.figureMode}
-                figureKind={item.paperQuestion.figureKind}
-                figureCaption={item.paperQuestion.figureCaption}
-                figureClassName="w-full border-0 bg-transparent p-0"
-                structuredOptions={item.paperQuestion.structuredOptions}
-                optionsJson={item.paperQuestion.optionsJson}
-                optionLayout={item.paperQuestion.optionLayout}
-                parts={item.paperQuestion.parts}
-                compact
-              />
-            </div>
-          ) : (
-            <div className="line-clamp-1 text-[13px] text-[var(--ink-secondary)]">
-              <MathText text={item.paperQuestion.stemLatex} />
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 复合大题分小问判分明细（partResults） */}
-      {item.partResults && item.partResults.length > 0 && (
-        <div
-          data-slot="part-results-breakdown"
-          onClick={(e) => e.stopPropagation()}
-          className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5 text-xs"
-        >
-          <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-            分小问判分明细
-          </span>
-          <ul className="divide-y divide-[var(--border-default)]/60">
-            {item.partResults.map((pr, idx) => {
-              const pMeta = getVerdictMeta(pr.verdict);
-              return (
-                <li key={pr.partId ?? `${pr.partNo}-${idx}`} className="py-1.5 space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-data font-semibold text-[var(--brand-ink)]">
-                        {pr.partNo}
-                      </span>
-                      <span
-                        className={cn(
-                          'text-[11.5px] font-medium',
-                          pMeta.tone === 'correct'
-                            ? 'text-[var(--verdict-correct)]'
-                            : pMeta.tone === 'wrong'
-                              ? 'text-[var(--verdict-wrong)]'
-                              : 'text-[var(--verdict-review)]',
-                        )}
-                      >
-                        {pMeta.symbol} {pMeta.label}
-                      </span>
-                    </div>
-                    <span className="font-mono-data font-semibold tabular-nums text-[var(--ink-primary)]">
-                      {formatScore(pr.score)} / {formatScore(pr.maxScore)} 分
-                    </span>
-                  </div>
-                  {pr.studentAnswerLatex && (
-                    <div className="text-[12px] text-[var(--ink-secondary)]">
-                      <span className="mr-1 text-[11px] text-[var(--ink-muted)]">作答：</span>
-                      <MathText text={pr.studentAnswerLatex} />
-                    </div>
-                  )}
-                  {pr.comment && (
-                    <div className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
-                      <MathText text={sanitizeGradingDisplayText(pr.comment)} />
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
-      {/* 学生原卷作答与辅助线切片（上方净矢量原题 + 下方学生原卷手写切片分离呈现） */}
-      {(item.answerSliceKey ||
-        (item.answerRegions && item.answerRegions.length > 0) ||
-        (selected &&
-          submissionPageCount > 0 &&
-          (item.status === 'needs_review' ||
-            item.verdict === 'wrong' ||
-            item.verdict === 'partial' ||
-            item.paperQuestion?.figureKind === 'geometry'))) && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="border-t border-[var(--border-default)]/65 pt-2.5"
-        >
-          {item.answerSliceKey || (item.answerRegions && item.answerRegions.length > 0) ? (
-            <AnswerSlicePreview
-              src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
-              label="学生原卷作答与辅助线切片"
-              compact
-              onRecrop={
-                submissionPageCount > 0 && onRequestRecropSlice
-                  ? () => onRequestRecropSlice(item)
-                  : undefined
-              }
-            />
-          ) : (
-            onRequestRecropSlice && (
-              <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
-                <span>需要留存该题原卷手写与辅助线截图？</span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="h-7 max-sm:min-h-[40px] px-2 text-[11px]"
-                  onClick={() => onRequestRecropSlice(item)}
-                >
-                  框选作答切片
-                </Button>
-              </div>
-            )
-          )}
-        </div>
-      )}
-
-      {!item.paperQuestion && recognizedStemLatex && (
-        <div
-          data-slot="recognized-stem-block"
-          onClick={(e) => e.stopPropagation()}
-          className="space-y-1 border-t border-[var(--border-default)]/65 pt-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
-              识别原题
-            </p>
-            {recognizedStemLatex.length > LONG_STEM_THRESHOLD && (
-              <button
-                type="button"
-                aria-expanded={longStemExpanded}
-                onClick={() => setLongStemExpanded((v) => !v)}
-                className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
-              >
-                {longStemExpanded ? '收起全文' : '展开全文'}
-              </button>
-            )}
-          </div>
-          <div
-            className={cn(
-              'text-[13px] leading-relaxed text-[var(--ink-secondary)]',
-              recognizedStemLatex.length > LONG_STEM_THRESHOLD && !longStemExpanded && 'line-clamp-3',
-            )}
-          >
-            <MathText text={recognizedStemLatex} />
-          </div>
-        </div>
-      )}
-
-      {/* 4. 过程分采分点细线行（无外层框，每行右对齐直点赋分） */}
+      {/* 过程分与单步改分 */}
       {stepConflictNotice && (
         <div
           role="status"
@@ -1753,101 +1599,132 @@ function QuestionResultCard({
       {serverStepScores.length > 0 ? (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5 text-xs"
+          className="border-t border-[var(--border-default)]/65 pt-1 text-xs"
         >
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
-                过程分采分点
-              </span>
-              <span className="font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                合计 {formatScore(stepScoresSum)} / {formatScore(item.maxScore)} 分
-              </span>
-              {item.stepScoresOverridden && (
-                <span className="text-[10.5px] text-[var(--ink-muted)]">已由人工总分覆盖</span>
-              )}
-            </div>
-          </div>
-          <ul className="divide-y divide-[var(--border-default)]/55">
-            {serverStepScores.map((st, idx) => {
-              const stepKey = serverStepKeys[idx];
-              return (
-                <li
-                  key={stepKey}
-                  className="flex flex-wrap items-start justify-between gap-2 py-1.5 first:pt-0.5 last:pb-0"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
-                      <span className="mt-0.5 shrink-0 font-mono-data text-[10.5px] text-[var(--ink-muted)]">
-                        {idx + 1}.
-                      </span>
-                      <div className="min-w-0 flex-1 font-serif text-[13px] leading-relaxed">
-                        <MathText text={st.step} />
+          <button
+            ref={scoresTrigger}
+            type="button"
+            aria-expanded={scoresOpen}
+            onClick={() => setScoresOpen((open) => !open)}
+            className="flex min-h-8 w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 py-1 text-left text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10"
+          >
+            <ChevronRight className={cn('size-3.5 motion-safe:transition-transform', scoresOpen && 'rotate-90')} />
+            <span className="font-semibold">过程分</span>
+            <span>{serverStepScores.length} 步</span>
+            {item.stepScoresOverridden && (
+              <span className="text-[11px] text-[var(--ink-muted)]">已由人工总分覆盖</span>
+            )}
+            {Object.keys(stepDirty).length > 0 && (
+              <span className="text-[var(--verdict-review)]">{busy ? '保存中' : '未保存'}</span>
+            )}
+            <span className="ml-auto font-mono-data text-[var(--ink-secondary)]">
+              合计 {formatScore(stepScoresSum)} / {formatScore(item.maxScore)} 分
+            </span>
+          </button>
+          <div inert={!scoresOpen} aria-hidden={!scoresOpen}>
+            <CollapseMotion open={scoresOpen} triggerRef={scoresTrigger}>
+              <ul className="divide-y divide-[var(--border-default)]/55 px-0.5 py-1">
+                {serverStepScores.map((st, idx) => {
+                  const stepKey = serverStepKeys[idx];
+                  return (
+                    <li
+                      key={stepKey}
+                      className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
+                          <span className="mt-0.5 shrink-0 font-mono-data text-[10.5px] text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1 font-serif text-[13px] leading-relaxed">
+                            <MathText text={st.step} />
+                          </div>
+                        </div>
+                        {st.note && !sameReading(st.note, st.step) && !sameReading(st.note, sanitizedCommentDisplay) && (
+                          <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
+                            <MathText text={st.note} />
+                          </p>
+                        )}
                       </div>
-                    </div>
-                    {st.note && (
-                      <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
-                        <MathText text={st.note} />
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
-                      title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
-                      onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
-                      className={cn(
-                        'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
-                        st.score >= st.maxScore && !item.stepScoresOverridden
-                          ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
+                      <div className="flex shrink-0 items-center gap-1 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-10">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
+                          title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
+                          onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
+                          className={cn(
+                            'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
+                            st.score >= st.maxScore && !item.stepScoresOverridden
+                              ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
+                          )}
+                        >
+                          满分
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
+                          title={`给步骤 ${idx + 1} 0 分`}
+                          onClick={() => submitStepScoreByKey(stepKey, 0)}
+                          className={cn(
+                            'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
+                            st.score === 0 && !item.stepScoresOverridden
+                              ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
+                          )}
+                        >
+                          0分
+                        </button>
+                        <Input
+                          aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
+                          readOnly={busy}
+                          aria-busy={busy}
+                          inputMode="decimal"
+                          value={stepInputs[stepKey] ?? String(st.score)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setStepInputs((prev) => ({ ...prev, [stepKey]: val }));
+                            setStepDirty((prev) => ({ ...prev, [stepKey]: 'editing' }));
+                          }}
+                          onBlur={() => {
+                            if (stepDirty[stepKey] === 'editing') commitStepInputByKey(stepKey);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitStepInputByKey(stepKey);
+                            }
+                          }}
+                          className="h-6 max-sm:min-h-[36px] w-12 max-sm:w-14 rounded-[3px] px-1.5 text-right font-mono-data sm:text-[11px] max-sm:text-[16px] font-semibold"
+                        />
+                        <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                          /{formatScore(st.maxScore)}
+                        </span>
+                      </div>
+                      {stepDirty[stepKey] === 'unsaved' && !busy && (
+                        <div role="alert" className="flex w-full items-center justify-between text-[var(--verdict-wrong)]">
+                          步骤 {idx + 1} 未保存，已保留输入
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={(event) => {
+                              event.currentTarget.closest('li')?.querySelector('input')?.focus({ preventScroll: true });
+                              commitStepInputByKey(stepKey);
+                            }}
+                          >
+                            重试保存
+                          </Button>
+                        </div>
                       )}
-                    >
-                      满分
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
-                      title={`给步骤 ${idx + 1} 0 分`}
-                      onClick={() => submitStepScoreByKey(stepKey, 0)}
-                      className={cn(
-                        'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
-                        st.score === 0 && !item.stepScoresOverridden
-                          ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
-                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
-                      )}
-                    >
-                      0分
-                    </button>
-                    <Input
-                      aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
-                      disabled={busy}
-                      value={stepInputs[stepKey] ?? String(st.score)}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setStepInputs((prev) => ({ ...prev, [stepKey]: val }));
-                        setStepDirty((prev) => ({ ...prev, [stepKey]: true }));
-                      }}
-                      onBlur={() => commitStepInputByKey(stepKey)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitStepInputByKey(stepKey);
-                        }
-                      }}
-                      className="h-6 max-sm:min-h-[36px] w-12 max-sm:w-14 rounded-[3px] px-1.5 text-right font-mono-data sm:text-[11px] max-sm:text-[16px] font-semibold"
-                    />
-                    <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                      /{formatScore(st.maxScore)}
-                    </span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+            </CollapseMotion>
+          </div>
         </div>
       ) : rubricDrafts && draftAllocationSummary ? (
         <div
@@ -1994,6 +1871,202 @@ function QuestionResultCard({
         </div>
       ) : null}
 
+      {hasInk ? (
+        <div onClick={(e) => e.stopPropagation()} className="border-t border-[var(--border-default)]/65 pt-1.5">
+          {deferInk && (
+            <button
+              ref={inkTrigger}
+              type="button"
+              aria-expanded={inkOpen}
+              onClick={() => setInkOpen((open) => !open)}
+              className="inline-flex min-h-7 items-center gap-1 text-xs text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10"
+            >
+              <ChevronRight className={cn('size-3.5 motion-safe:transition-transform', inkOpen && 'rotate-90')} />
+              原卷笔迹
+            </button>
+          )}
+          <CollapseMotion open={!deferInk || inkOpen} triggerRef={inkTrigger}>
+            <AnswerSlicePreview
+              src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
+              label="学生原卷作答与辅助线切片"
+              compact
+              onRecrop={recrop}
+            />
+          </CollapseMotion>
+        </div>
+      ) : selected && recrop && (needsReview || item.verdict === 'wrong' || item.verdict === 'partial' || item.paperQuestion?.figureKind === 'geometry') && (
+        <button
+          type="button"
+          className="inline-flex min-h-7 items-center gap-1 text-xs text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10"
+          onClick={(event) => {
+            event.stopPropagation();
+            recrop();
+          }}
+        >
+          <Scissors className="size-3.5" /> 框选作答切片
+        </button>
+      )}
+
+      {/* 4. 原题 / 识别原题（退居次级配角 13px；与评语高度重合时自动去重隐藏，超长默认折叠至 3 行） */}
+      {item.paperQuestion && (
+        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
+              原题
+            </span>
+            {!selected ? (
+              <button
+                type="button"
+                aria-expanded={showPaperStemExpanded}
+                onClick={() => setStemExpandedManual((v) => !v)}
+                className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
+              >
+                {showPaperStemExpanded ? '收起题干' : '展开题干'}
+              </button>
+            ) : (
+              item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+              !item.paperQuestion.figureImageKey &&
+              !item.paperQuestion.figureSvg && (
+                <button
+                  type="button"
+                  aria-expanded={longStemExpanded}
+                  onClick={() => setLongStemExpanded((v) => !v)}
+                  className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+                >
+                  {longStemExpanded ? '收起全文' : '展开全文'}
+                </button>
+              )
+            )}
+          </div>
+          {showPaperStemExpanded ? (
+            <div className="space-y-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              <CompositeQuestionView
+                stemLatex={item.paperQuestion.stemLatex}
+                stemClassName={cn(
+                  'text-[13px] text-[var(--ink-secondary)]',
+                  item.paperQuestion.stemLatex.length > LONG_STEM_THRESHOLD &&
+                    !item.paperQuestion.figureImageKey &&
+                    !item.paperQuestion.figureSvg &&
+                    !(item.paperQuestion.parts && item.paperQuestion.parts.length > 0) &&
+                    !longStemExpanded &&
+                    'line-clamp-3',
+                )}
+                figureImageUrl={
+                  item.paperQuestion.figureImageKey
+                    ? api.paperQuestionFigureUrl(
+                        item.paperQuestion.paperId,
+                        item.paperQuestion.id,
+                        item.paperQuestion.figureImageKey,
+                      )
+                    : null
+                }
+                figureSvg={item.paperQuestion.figureSvg}
+                figureMode={item.paperQuestion.figureMode}
+                figureKind={item.paperQuestion.figureKind}
+                figureCaption={item.paperQuestion.figureCaption}
+                figureClassName="w-full border-0 bg-transparent p-0"
+                structuredOptions={item.paperQuestion.structuredOptions}
+                optionsJson={item.paperQuestion.optionsJson}
+                optionLayout={item.paperQuestion.optionLayout}
+                parts={item.paperQuestion.parts}
+                compact
+              />
+            </div>
+          ) : (
+            <div className="line-clamp-1 text-[13px] text-[var(--ink-secondary)]">
+              <MathText text={item.paperQuestion.stemLatex} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 复合大题分小问判分明细（partResults） */}
+      {item.partResults && item.partResults.length > 0 && (
+        <div
+          data-slot="part-results-breakdown"
+          onClick={(e) => e.stopPropagation()}
+          className="space-y-1.5 border-t border-[var(--border-default)]/65 pt-2.5 text-xs"
+        >
+          <span className="text-[11px] font-medium tracking-[0.06em] text-[var(--ink-muted)]">
+            分小问判分明细
+          </span>
+          <ul className="divide-y divide-[var(--border-default)]/60">
+            {item.partResults.map((pr, idx) => {
+              const pMeta = getVerdictMeta(pr.verdict);
+              return (
+                <li key={pr.partId ?? `${pr.partNo}-${idx}`} className="py-1.5 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono-data font-semibold text-[var(--brand-ink)]">
+                        {pr.partNo}
+                      </span>
+                      <span
+                        className={cn(
+                          'text-[11.5px] font-medium',
+                          pMeta.tone === 'correct'
+                            ? 'text-[var(--verdict-correct)]'
+                            : pMeta.tone === 'wrong'
+                              ? 'text-[var(--verdict-wrong)]'
+                              : 'text-[var(--verdict-review)]',
+                        )}
+                      >
+                        {pMeta.symbol} {pMeta.label}
+                      </span>
+                    </div>
+                    <span className="font-mono-data font-semibold tabular-nums text-[var(--ink-primary)]">
+                      {formatScore(pr.score)} / {formatScore(pr.maxScore)} 分
+                    </span>
+                  </div>
+                  {pr.studentAnswerLatex && (
+                    <div className="text-[12px] text-[var(--ink-secondary)]">
+                      <span className="mr-1 text-[11px] text-[var(--ink-muted)]">作答：</span>
+                      <MathText text={pr.studentAnswerLatex} />
+                    </div>
+                  )}
+                  {pr.comment && (
+                    <div className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
+                      <MathText text={sanitizeGradingDisplayText(pr.comment)} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {!item.paperQuestion && recognizedStemLatex && (
+        <div
+          data-slot="recognized-stem-block"
+          onClick={(e) => e.stopPropagation()}
+          className="space-y-1 border-t border-[var(--border-default)]/65 pt-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium tracking-wide text-[var(--ink-muted)]">
+              识别原题
+            </p>
+            {recognizedStemLatex.length > LONG_STEM_THRESHOLD && (
+              <button
+                type="button"
+                aria-expanded={longStemExpanded}
+                onClick={() => setLongStemExpanded((v) => !v)}
+                className="text-[12px] text-[var(--brand)] hover:underline cursor-pointer"
+              >
+                {longStemExpanded ? '收起全文' : '展开全文'}
+              </button>
+            )}
+          </div>
+          <div
+            className={cn(
+              'text-[13px] leading-relaxed text-[var(--ink-secondary)]',
+              recognizedStemLatex.length > LONG_STEM_THRESHOLD && !longStemExpanded && 'line-clamp-3',
+            )}
+          >
+            <MathText text={recognizedStemLatex} />
+          </div>
+        </div>
+      )}
+
       {/* 5. 自动复核分歧（左竖线边批引文，无套框） */}
       {item.recheck?.status === 'pending' && (
         <div
@@ -2013,16 +2086,16 @@ function QuestionResultCard({
                   : '待人工判分'}
               </span>
             </div>
-            {item.recheck.issues.length > 0 && (
+            {otherIssues.length > 0 && (
               <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--ink-primary)]">
-                {item.recheck.issues.map((issue, idx) => (
+                {otherIssues.map((issue, idx) => (
                   <li key={idx}>
                     <MathText text={issue} />
                   </li>
                 ))}
               </ul>
             )}
-            {item.recheck.comment && (
+            {item.recheck.comment && !sameReading(item.recheck.comment, triageFocusSummary ?? '') && (
               <p className="text-[11px] text-[var(--ink-secondary)]">
                 <MathText text={item.recheck.comment} />
               </p>
@@ -2031,7 +2104,7 @@ function QuestionResultCard({
               <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono-data text-[11px] text-[var(--ink-secondary)]">
                 {item.recheck.stepScores.map((st, idx) => (
                   <span key={st.stepId ?? `${st.step}-${idx}`}>
-                    {st.step}：{formatScore(st.score)}/{formatScore(st.maxScore)}
+                    <MathText text={st.step} />：{formatScore(st.score)}/{formatScore(st.maxScore)}
                   </span>
                 ))}
               </div>
@@ -2151,7 +2224,7 @@ function QuestionResultCard({
           </div>
         </div>
 
-        {!commentEditing && !commentDirty ? (
+        {!commentEditing && !commentDirty ? !focusIsComment && (
           <div
             role="button"
             tabIndex={0}
@@ -2370,7 +2443,7 @@ export function SubmissionGradePage() {
   const consumedUndoIdsRef = useRef<Set<number>>(new Set());
   const undoInFlightRef = useRef(false);
   const cardRestorersRef = useRef<Map<string, (restored: QuestionResult) => void>>(new Map());
-  const keyboardFocusResultRef = useRef<string | null>(null);
+  const keyboardFocusResultRef = useRef<{ id: string; editScore: boolean } | null>(null);
   const [regradeTarget, setRegradeTarget] = useState<{
     resultId: string;
     questionNo: string;
@@ -2762,19 +2835,22 @@ export function SubmissionGradePage() {
 
   // 目标正在保存时，焦点落到题卡而非留在旧题输入框，后续 Enter 不会误改旧题。
   useLayoutEffect(() => {
-    const targetId = keyboardFocusResultRef.current;
-    if (!targetId) return;
-    if (!selectedResultId || targetId !== selectedResultId) {
+    const target = keyboardFocusResultRef.current;
+    if (!target) return;
+    if (!selectedResultId || target.id !== selectedResultId) {
       if (selectedResultId) keyboardFocusResultRef.current = null;
       return;
     }
     keyboardFocusResultRef.current = null;
-    const card = cardRefs.current.get(targetId);
-    const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
-    if (input && !input.disabled) input.focus({ preventScroll: true });
-    if (document.activeElement !== input) {
-      card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+    const card = cardRefs.current.get(target.id);
+    if (target.editScore) {
+      const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
+      if (input && !input.disabled) {
+        input.focus({ preventScroll: true });
+        if (document.activeElement === input) return;
+      }
     }
+    card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
   }, [selectedResultId]);
 
   const closePdfPreview = useCallback(() => {
@@ -2860,9 +2936,11 @@ export function SubmissionGradePage() {
       const remaining = [...visible.slice(curIdx + 1), ...visible.slice(0, Math.max(0, curIdx))]
         .find((r) => r.id !== justReviewedId && r.status === 'needs_review');
       if (remaining) {
-        if (document.activeElement?.matches('input[data-score-input]') &&
-            cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
-          keyboardFocusResultRef.current = remaining.id;
+        if (cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
+          keyboardFocusResultRef.current = {
+            id: remaining.id,
+            editScore: isTextEntryShortcutTarget(document.activeElement),
+          };
         }
         selectionOriginRef.current = 'auto_advance';
         selectResult(remaining.id);
@@ -2979,11 +3057,12 @@ export function SubmissionGradePage() {
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
-          // 仅在文本输入态且真正切到另一题时，才把焦点同步到新题得分框：
-          // 非输入态盲改流（Alt+↓ 后直接按 C/W/[ ]）不被强行塞进输入框打断，
-          // 首题按 Alt+↑ 或末题按 Alt+↓ 也不残留脏焦点锁。
+          // 从题内按钮切题后焦点跟到新题卡，保留 C/W 连续改分；输入态才进入得分框。
+          const editScore = isTextEntryShortcutTarget(e.target);
           keyboardFocusResultRef.current =
-            next.id !== selectedResultId && isTextEntryShortcutTarget(e.target) ? next.id : null;
+            next.id !== selectedResultId && (editScore || document.activeElement?.closest('[data-result-id]'))
+              ? { id: next.id, editScore }
+              : null;
           selectionOriginRef.current = 'keyboard';
           selectResult(next.id);
           setSelectionScrollSeq((n) => n + 1);
@@ -2993,7 +3072,8 @@ export function SubmissionGradePage() {
       }
 
       // Alt+↑/↓ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
-      if (isEditableShortcutTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement) ||
+          e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
@@ -3013,7 +3093,15 @@ export function SubmissionGradePage() {
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
       const lower = e.key.toLowerCase();
       if (lower === 'c' || lower === 'w') {
-        if (isResultSaving(queryClient, submission.id, selected.id)) return;
+        // 选题切换、紧凑行或旧卷控件仍持有焦点时，绝不能把快捷键写到另一题。
+        const currentCard = cardRefs.current.get(selected.id)?.querySelector('article[aria-current=true]');
+        if (!currentCard || selectedIdRef.current !== selected.id || selected.submissionId !== submission.id ||
+            activeSubmissionIdRef.current !== submission.id || pendingRegradeIds[selected.id] ||
+            isResultSaving(queryClient, submission.id, selected.id)) return;
+        for (const target of [e.target, document.activeElement]) {
+          const card = target instanceof Element && target.closest('[data-result-id]');
+          if (card && card !== currentCard) return;
+        }
         e.preventDefault();
         if (lower === 'c' && selected.maxScore <= 0) {
           const card = cardRefs.current.get(selected.id);

@@ -543,6 +543,7 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(screen.getByText(/取最小值/)).toBeInTheDocument();
 
     // 3. P1-1 + P2-4 回归：步骤 2 改满分（3+5=8 -> verdict='correct'），发送原子单步 stepScoreUpdate，此时第 2 次 GET 故意挂起未返回！
+    fireEvent.click(screen.getByRole('button', { name: /过程分.*2 步/ }));
     //    (a) 缓存已同步合入 -> 正确题的错因标签选择器立即隐藏（仅剩第 23 题的 1 个）
     fireEvent.click(screen.getByRole('button', { name: '第 22 题步骤 2 满分' }));
     await waitFor(() => {
@@ -690,6 +691,7 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(await screen.findByText('第 22 题')).toBeInTheDocument();
 
     // 1. P2-5 回归：编辑步骤 1 草稿期间，后台 SSE 刷新重排了采分点结构 -> 重置旧草稿并提示冲突，不提交到错步
+    fireEvent.click(screen.getByRole('button', { name: /过程分.*2 步/ }));
     const step1Input = screen.getByLabelText('第 22 题步骤 1 得分');
     fireEvent.change(step1Input, { target: { value: '1.5' } });
     expect(step1Input).toHaveValue('1.5');

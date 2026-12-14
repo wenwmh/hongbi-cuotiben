@@ -232,8 +232,6 @@ export function QuestionFigure({
           </button>
         )}
 
-        {caption && <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">{caption}</p>}
-
         {!isImageErrorOnly && (
           <button
             type="button"
