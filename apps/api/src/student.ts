@@ -210,8 +210,9 @@ export function studentRoutes(ctx: Context) {
       const myAs = asgn ? myAsByAsgnId.get(asgn.id) : undefined;
       const cls = asgn ? classById.get(asgn.classId) : undefined;
       const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? null;
-      const pq = pqId ? pqById.get(pqId) : undefined;
-      const resolvedQid = m.questionId ?? qr?.questionId ?? pq?.questionId ?? null;
+      const slotQuestion = pqId ? pqById.get(pqId) : undefined;
+      const resolvedQid = m.questionId ?? qr?.questionId ?? slotQuestion?.questionId ?? null;
+      const pq = slotQuestion && resolvedQid && slotQuestion.questionId !== resolvedQid ? undefined : slotQuestion;
       const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
       const batchPaper = batch?.paperId ? paperById.get(batch.paperId) : undefined;
       const batchHasFormalPaper = Boolean(batch?.paperId && !isAutoDraftPaper(batchPaper));
@@ -538,10 +539,16 @@ export function studentRoutes(ctx: Context) {
             pageCount: sub.pageCount,
             showAnswers,
             results: results.sort(byOrder).map((r) => {
-              const pq = r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined;
-              const resolvedQid = r.questionId ?? pq?.questionId ?? null;
+              const slotQuestion = r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined;
+              const resolvedQid = r.questionId ?? slotQuestion?.questionId ?? null;
+              const historicalMismatch = Boolean(
+                slotQuestion && r.questionId && slotQuestion.questionId !== r.questionId,
+              );
+              const pq = historicalMismatch ? undefined : slotQuestion;
               const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
-              const dq = !pq || !batchHasFormalPaper ? draftByNo.get(normalizeQuestionNo(r.questionNo)) : undefined;
+              const dq = !historicalMismatch && (!pq || !batchHasFormalPaper)
+                ? draftByNo.get(normalizeQuestionNo(r.questionNo))
+                : undefined;
               return {
                 id: r.id,
                 questionId: resolvedQid,

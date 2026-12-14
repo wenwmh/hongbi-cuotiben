@@ -696,6 +696,11 @@ export async function syncLinkedMistakesForQuestion(
   }
 
   for (const m of sortedMistakes) {
+    // A paper slot can keep pointing at an older question after legacy data or a
+    // previous fork/rebind. Explicit result/question identity wins over that slot.
+    // Such mistakes belong to the old question and must not be rewritten as the
+    // current variant when the variant is edited.
+    if (m.questionId && m.questionId !== updated.id) continue;
     const lockedM = await tx.lock('mistakes', m.id);
     if (!lockedM) continue;
     if (lockedM.figureImageKey && lockedM.figureImageKey !== updated.figureImageKey) {
@@ -1469,6 +1474,21 @@ export function questionRoutes(ctx: Context) {
                 }
                 if (!extraPaperIds.includes(pi.paperId)) {
                   throw new LockOrderRetryError();
+                }
+                const linkedResults = await tx.list('questionResults', { paperItemId: pi.id });
+                const linkedMistakes = await tx.list('mistakes', { paperQuestionId: pi.id });
+                const linkedBatches = await tx.list('batches', { paperId: pi.paperId });
+                const batchIds = linkedBatches.map((batch) => batch.id);
+                const [linkedAssignments, linkedSubmissions] = await Promise.all([
+                  batchIds.length > 0 ? listIn(tx, 'assignments', 'batchId', batchIds) : Promise.resolve([]),
+                  batchIds.length > 0 ? listIn(tx, 'submissions', 'batchId', batchIds) : Promise.resolve([]),
+                ]);
+                const paperInUse =
+                  linkedBatches.some((batch) => batch.published) ||
+                  linkedAssignments.some((assignment) => assignment.status === 'open') ||
+                  linkedSubmissions.some((submission) => submission.status === 'queued' || submission.status === 'grading');
+                if (linkedResults.length > 0 || linkedMistakes.length > 0 || paperInUse) {
+                  bad('该卷内题目已用于答卷或已发布批次，不能直接换绑。请另建卷内位置或新建试卷版本，再将新题加入新位置');
                 }
                 reboundItem = pi;
               }

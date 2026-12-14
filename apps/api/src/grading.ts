@@ -1495,14 +1495,16 @@ export function gradingRoutes(ctx: Context) {
     const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
     const resultIds = results.map((r) => r.id);
     const questionIds = [...new Set(results.map((r) => r.questionId).filter((v): v is string => Boolean(v)))];
-    const [paperQuestions, ownerMistakesByResult, ownerMistakesByQuestion] = await Promise.all([
+    const [paperQuestions, historicalQuestions, ownerMistakesByResult, ownerMistakesByQuestion] = await Promise.all([
       b.paperId ? listLite(db, 'paperQuestions', { paperId: b.paperId }) : Promise.resolve([]),
+      questionIds.length > 0 ? listIn(db, 'questions', 'id', questionIds, {}, { lite: true }) : Promise.resolve([]),
       listIn(db, 'mistakes', 'questionResultId', resultIds, { ownerId: b.ownerId }, { lite: true }),
       questionIds.length > 0
         ? listIn(db, 'mistakes', 'questionId', questionIds, { ownerId: b.ownerId }, { lite: true })
         : Promise.resolve([]),
     ]);
     const qs = new Map(paperQuestions.map((q) => [q.id, stripEmbedding(q)]));
+    const historicalQuestionById = new Map(historicalQuestions.map((q) => [q.id, stripEmbedding(q)]));
     const draftByNo = new Map(
       (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
     );
@@ -1524,7 +1526,10 @@ export function gradingRoutes(ctx: Context) {
     return {
       ...sub,
       results: results.map((r) => {
-        const paperQuestion = r.paperQuestionId ? (qs.get(r.paperQuestionId) ?? null) : null;
+        const slotQuestion = r.paperQuestionId ? (qs.get(r.paperQuestionId) ?? null) : null;
+        const paperQuestion = slotQuestion && r.questionId && slotQuestion.questionId !== r.questionId
+          ? (historicalQuestionById.get(r.questionId) ?? null)
+          : slotQuestion;
         const matchedDraft =
           !paperQuestion && draftByNo.size > 0
             ? (draftByNo.get(normalizeQuestionNo(r.questionNo)) ?? null)
@@ -1555,7 +1560,8 @@ export function gradingRoutes(ctx: Context) {
         return {
           ...r,
           paperQuestion,
-          draftQuestion,
+        draftQuestion:
+          slotQuestion && r.questionId && slotQuestion.questionId !== r.questionId ? null : draftQuestion,
           mistakeId:
             mistakeIdByResultId.get(r.id) ??
             (r.questionId ? (mistakeIdByQuestionId.get(r.questionId) ?? null) : null),
