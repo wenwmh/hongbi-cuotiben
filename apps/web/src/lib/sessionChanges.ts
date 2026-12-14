@@ -108,6 +108,7 @@ export function watchSessionChanges(onExternalChange?: () => void): () => void {
     const current = readStoredMarker();
     if (current !== observedMarker) {
       observedMarker = current;
+      bumpSessionEpoch();
       triggerReload();
     }
   }

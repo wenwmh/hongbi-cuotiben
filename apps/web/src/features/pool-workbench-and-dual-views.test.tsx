@@ -1407,7 +1407,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(screen.queryByRole('button', { name: '定位到坏框作答区' })).toBeNull();
   });
 
-  it('回归 [4A P1-4/P1-5 & 4B P0-4/P1-4 & 3B P1-6]：重绘键盘漫游、组卷含题号无障碍、拍照入池防 409 且透传矢量/小问、学生纯小问参考答案与切片防缓存', async () => {
+  it('回归 [4A P1-4/P1-5 & 4B P0-4/P1-4 & 3B P1-6]：重绘键盘漫游、组卷含题号无障碍、拍照入库防 409 且透传矢量/小问、学生纯小问参考答案与切片防缓存', async () => {
     // 1. RedrawFigureModal Roving tabIndex + 方向键循环切换
     const redrawView = renderWithProviders(
       <RedrawFigureModal open targetId="q" onOpenChange={vi.fn()} initialFigureKind="geometry" onSubmit={vi.fn()} onSuccess={vi.fn()} />,
@@ -1462,8 +1462,10 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       similarPaperQuestions: [],
       similarMistakes: [],
     });
+    const confirmed = { ...samplePoolGeometry, poolStatus: 'verified', answerLatex: '见小问', analysisLatex: '见解析' };
     mockApi.createPoolQuestion.mockResolvedValue({
-      question: samplePoolGeometry,
+      question: confirmed,
+      questionVersion: 'a'.repeat(64),
       reused: false,
     });
     mockApi.addPaperQuestion.mockRejectedValueOnce(new Error('题号重复'));
@@ -1478,7 +1480,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       />,
     );
 
-    const fileInput = screen.getByLabelText('选择单题图片入池');
+    const fileInput = screen.getByLabelText('选择单题图片入库');
     const mockFile = new File(['fake-jpg'], 'q.jpg', { type: 'image/jpeg' });
     fireEvent.change(fileInput, { target: { files: [mockFile] } });
     await waitFor(() => {
@@ -1486,7 +1488,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     });
 
     // 打开「同时加入现有试卷」并选定已含第 21 题的试卷 -> 自动推荐第 22 题
-    fireEvent.click(screen.getByText(/同时加入某张现有试卷/));
+    fireEvent.click(screen.getByText(/同时加入现有试卷/));
     const paperSelectTrigger = await screen.findByRole('combobox', { name: '选择目标试卷' });
     fireEvent.pointerDown(paperSelectTrigger, { button: 0, ctrlKey: false });
     fireEvent.click(paperSelectTrigger);
@@ -1496,7 +1498,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       expect(paperNoInput).toHaveValue('22');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '直接存入独立题池' }));
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
     await waitFor(() => {
       expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1509,14 +1511,15 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
         'paper-comp-1',
         expect.objectContaining({
           no: '22',
-          figureSvg: geoSvg,
-          parts: samplePoolGeometry.parts,
+          questionId: confirmed.id,
+          questionVersion: 'a'.repeat(64),
+          maxScore: 6,
         }),
       );
     });
     // 第二步加卷报错时仍必须先回调 onCreated 刷新题池并明确提示
-    expect(onCreated).toHaveBeenCalledWith(samplePoolGeometry, false);
-    expect(await screen.findByText(/题目已存入独立题池，但加入所选试卷失败/)).toBeInTheDocument();
+    expect(onCreated).toHaveBeenCalledWith(confirmed, false);
+    expect(await screen.findByText(/加入《八年级期中试卷》结果未知/)).toBeInTheDocument();
     poolCaptureView.unmount();
 
     // 4. StudentAssignmentDetailPage：纯小问参考答案（母题 answerLatex 为空）仍显示「查看参考答案」，且切片带 cache-buster

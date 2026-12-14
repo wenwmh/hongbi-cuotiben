@@ -91,6 +91,11 @@ export class PgRepositories implements Repositories {
   lock<K extends Entity>(k: K, id: string) {
     return this.one(k, id, true);
   }
+  async lockQuestionFingerprint(ownerId: string, fingerprint: string) {
+    if (!this.client) throw new Error('Question fingerprint lock requires a transaction');
+    const key = JSON.stringify(['questions', ownerId, fingerprint]);
+    await this.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
+  }
   async list<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const params: unknown[] = [];
     const clauses = buildWhere(k, filter, params);

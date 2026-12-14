@@ -7,6 +7,7 @@ import { resetQueryClientForSession, StaleSessionError, watchSessionChanges } fr
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { ToastProvider, useToast } from '@/components/ui/primitives';
 import { TooltipProvider } from '@/components/ui/controls';
+import { PoolPhotoSession } from '@/features/papers/PoolPhotoSession';
 
 export { useToast };
 
@@ -92,7 +93,9 @@ export function AppProviders({
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={260}>
           <ToastProvider>
-            <AuthBridge queryClient={queryClient}>{children}</AuthBridge>
+            <AuthBridge queryClient={queryClient}>
+              <PoolPhotoSession>{children}</PoolPhotoSession>
+            </AuthBridge>
           </ToastProvider>
         </TooltipProvider>
       </QueryClientProvider>

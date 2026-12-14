@@ -29,6 +29,7 @@ async function contract(db: Repositories) {
   const v = (first: number, second: number) => [first, second, ...(Array(1534).fill(0) as number[])];
   try {
     expect(await db.insertUserIfAbsent(u)).toBe(true);
+    await expect(db.lockQuestionFingerprint(owner, 'stem')).rejects.toThrow('requires a transaction');
     expect(await db.insertUserIfAbsent({ ...u, id: randomUUID() })).toBe(false);
     const tpl = await db.put('promptTemplates', {
       id: randomUUID(),
@@ -716,6 +717,48 @@ it('PgRepositories.keywordScored and nearestScored emit normalized score and cos
   expect(nearRes[0].row.id).toBe('m-1');
   expect(nearRes[0].similarity).toBeCloseTo(0.78, 4);
 });
+it.skipIf(!process.env.TEST_DATABASE_URL)('PG16 scopes first-save locks to one transaction and fingerprint', async () => {
+  const url = process.env.TEST_DATABASE_URL!;
+  await migrate(url);
+  const config = { connectionString: url, max: 1, lock_timeout: 500 };
+  const db = new PgRepositories(new pg.Pool(config));
+  // Always probe from a different session: session locks are reentrant on the same connection.
+  const pool = new pg.Pool(config);
+  const other = new PgRepositories(pool);
+  const owner = randomUUID();
+  const acquire = (id: string, fingerprint: string) =>
+    other.transaction((tx) => tx.lockQuestionFingerprint(id, fingerprint));
+  try {
+    await db.put('users', {
+      id: owner,
+      username: owner,
+      role: 'teacher',
+      prefs: {},
+      passwordHash: '',
+      createdAt: new Date().toISOString(),
+    });
+    await db.transaction(async (tx) => {
+      await tx.lockQuestionFingerprint(owner, 'stem');
+      // A paper item referencing this teacher must be able to finish its FK check.
+      await pool.query('SELECT id FROM users WHERE id=$1 FOR KEY SHARE NOWAIT', [owner]);
+      await acquire(owner, 'another stem');
+      await acquire(randomUUID(), 'stem');
+      await expect(acquire(owner, 'stem')).rejects.toMatchObject({ code: '55P03' });
+    });
+    await acquire(owner, 'stem');
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.lockQuestionFingerprint(owner, 'stem');
+        throw new Error('abort first save');
+      }),
+    ).rejects.toThrow('abort first save');
+    await acquire(owner, 'stem');
+  } finally {
+    await db.remove('users', owner);
+    await Promise.all([db.close(), other.close()]);
+  }
+});
+
 it.skipIf(!process.env.TEST_DATABASE_URL)(
   'PG16 + pgvector: clean migration, HNSW and repository parity',
   async () => {

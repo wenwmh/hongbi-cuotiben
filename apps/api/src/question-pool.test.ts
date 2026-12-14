@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import { hashPassword, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
@@ -357,6 +357,89 @@ describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
     expect(varNeg.statusCode).toBe(201);
     expect(varNeg.json().reused).toBe(false);
     expect(varNeg.json().question.id).not.toBe(figChoice.id);
+  });
+
+  it('serializes first variant saves by owner and fingerprint without locking the teacher row', async ({ onTestFinished }) => {
+    const { db, t1, teacher1 } = await setupEnv();
+    const parent = (await t1('POST', '/questions', { stemLatex: '母题' })).json().question;
+    const variant = { stemLatex: '变式求解', variantOfId: parent.id, deduplicate: true };
+    const lock = vi.spyOn(MemoryRepositories.prototype, 'lock');
+    const dedup = vi.spyOn(MemoryRepositories.prototype, 'lockQuestionFingerprint');
+    onTestFinished(() => {
+      lock.mockRestore();
+      dedup.mockRestore();
+    });
+    const answers = ['甲', '乙', '甲', '乙'];
+    const saves = await Promise.all(answers.map((answerLatex) =>
+      t1('POST', '/questions', { ...variant, answerLatex }),
+    ));
+    expect(saves.map((r) => r.statusCode).sort()).toEqual([200, 200, 201, 201]);
+    const rows = await db.list('questions', { variantOfId: parent.id });
+    expect(rows).toHaveLength(2);
+    expect(dedup).toHaveBeenCalledWith(teacher1.id, rows[0].contentFingerprint);
+    expect(lock).not.toHaveBeenCalledWith('users', teacher1.id);
+    for (const [i, response] of saves.entries()) {
+      const saved = rows.find((q) => q.answerLatex === answers[i]);
+      expect(response.json().question.id).toBe(saved?.id);
+    }
+  });
+
+  it('keeps solutions distinct, verifies the selected version and preserves existing paper references', async () => {
+    const { t1, t2, db } = await setupEnv();
+    const stemLatex = '合成题，求解';
+    const save = async (answerLatex: string, analysisLatex = '') =>
+      (await t1('POST', '/questions', { stemLatex, answerLatex, analysisLatex, deduplicate: true })).json();
+    const original = await save('甲');
+    const paper = (await t1('POST', '/papers/assemble', {
+      title: '引用校验', items: [{ questionId: original.question.id, no: '1' }],
+    })).json().paper;
+    const path = `/papers/${paper.id}/questions`;
+    const edited = await save('乙');
+    const explained = await save('乙', '独立解析');
+    const blank = await save('');
+    expect(new Set([original, edited, explained, blank].map(r => r.question.id)).size).toBe(4);
+    for (const result of [blank, explained, original, edited]) {
+      const q = result.question;
+      expect(await save(q.answerLatex, q.analysisLatex)).toMatchObject({ reused: true, question: { id: q.id } });
+    }
+    const ref = { questionId: edited.question.id, questionVersion: edited.questionVersion, maxScore: 8, no: '2' };
+    expect((await t2('POST', path, ref)).statusCode).toBe(403);
+    const other = (await t2('POST', '/questions', { stemLatex })).json();
+    expect((await t1('POST', path, { ...ref, questionId: other.question.id })).statusCode).toBe(403);
+    expect((await t1('POST', path, { ...ref, questionVersion: undefined })).statusCode).toBe(400);
+    expect((await t1('POST', path, { ...ref, questionVersion: original.questionVersion })).statusCode).toBe(412);
+    expect((await t1('POST', path, { ...ref, no: '1' })).statusCode).toBe(409);
+    expect((await t1('POST', path, ref)).json()).toMatchObject({ questionId: ref.questionId, answerLatex: '乙', maxScore: 8 });
+    expect((await t1('POST', path, { ...ref, no: '3' })).statusCode).toBe(201);
+    const legacy = await t1('POST', path, { no: '4', stemLatex, answerLatex: '乙', analysisLatex: '独立解析' });
+    expect(legacy.json().questionId).toBe(explained.question.id);
+    expect((await t1('GET', `/papers/${paper.id}`)).json().questions[0]).toMatchObject({
+      questionId: original.question.id, answerLatex: '甲', no: '1',
+    });
+    expect(await db.get('questions', ref.questionId)).toMatchObject({ usageCount: 2, defaultMaxScore: 5 });
+    const pending = (await t1('POST', '/questions', { stemLatex, poolStatus: 'candidate' })).json();
+    expect((await t1('POST', path, {
+      ...ref, no: '5', questionId: pending.question.id, questionVersion: pending.questionVersion,
+    })).statusCode).toBe(412);
+  });
+
+  it('compares subquestion solutions independently of part IDs and scales the selected version', async () => {
+    const { t1 } = await setupEnv();
+    const save = async (analysisLatex: string) => (await t1('POST', '/questions', {
+      stemLatex: '复合题', deduplicate: true,
+      parts: [{ id: randomUUID(), partNo: '1', stemLatex: '求值', maxScore: 3, answerLatex: '1', analysisLatex }],
+    })).json();
+    const old = await save('旧');
+    const next = await save('新');
+    expect(next.question.id).not.toBe(old.question.id);
+    expect((await save(' 新 ')).question.id).toBe(next.question.id);
+    const paper = (await t1('POST', '/papers/assemble', {
+      title: '复合题', items: [{ questionId: old.question.id, no: '1' }],
+    })).json().paper;
+    const added = await t1('POST', `/papers/${paper.id}/questions`, {
+      questionId: next.question.id, questionVersion: next.questionVersion, no: '2', maxScore: 9,
+    });
+    expect(added.json().parts).toMatchObject([{ maxScore: 9, analysisLatex: '新' }]);
   });
 
   it('assembles papers zero-copy with composite score scaling, protects pool questions & figures on paper delete', async () => {

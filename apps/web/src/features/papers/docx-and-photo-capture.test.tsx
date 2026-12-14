@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DOCX_MIME, type MistakeView, type PaperDetail, type User } from '@hongbi/schema';
+import { ApiError } from '@/lib/api';
 import { AppProviders } from '@/app/providers';
 import { PapersPage } from '@/features/papers/PapersPage';
 import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
@@ -14,6 +15,8 @@ const mockApi = vi.hoisted(() => ({
   getPaper: vi.fn(),
   importDocxPaper: vi.fn(),
   recognizeQuestion: vi.fn(),
+  listPoolQuestions: vi.fn(),
+  createPoolQuestion: vi.fn(),
   addPaperQuestion: vi.fn(),
   listPromptTemplates: vi.fn(),
   listTopics: vi.fn(),
@@ -162,10 +165,44 @@ const sampleRecognizeResult = {
   ],
 };
 
+const questionVersion = 'a'.repeat(64);
+function poolReceipt(id: string, reused = false) {
+  const question = { ...sampleRecognizeResult.question, id, poolStatus: 'verified', parts: [] };
+  return { question, questionVersion, reused };
+}
+
+
 function makeQueryClient() {
   return new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+}
+
+async function openCapture() {
+  const client = makeQueryClient();
+  client.setQueryData(['me'], sampleTeacher);
+  render(
+    <AppProviders client={client}>
+      <MemoryRouter initialEntries={['/papers?tab=pool']}>
+        <Routes>
+          <Route path="/papers" element={<><Link to="/away">离开题库</Link><PapersPage /></>} />
+          <Route path="/away" element={<Link to="/papers?tab=pool">返回题库</Link>} />
+        </Routes>
+      </MemoryRouter>
+    </AppProviders>,
+  );
+  const entry = await screen.findAllByRole('button', { name: '拍照录题' });
+  fireEvent.click(entry[0]);
+  await waitFor(() => expect(screen.queryByText(/正在读取本机拍照草稿/)).toBeNull());
+  return screen.getByLabelText('选择单题图片入库');
+}
+
+async function selectPaper() {
+  const trigger = await screen.findByRole('combobox', { name: '选择目标试卷' });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('option', { name: sampleDocxPaperDetail.title }));
+  return screen.findByLabelText('加入试卷题号');
 }
 
 describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
@@ -178,6 +215,7 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     mockApi.listTopics.mockResolvedValue([]);
     mockApi.listMistakes.mockResolvedValue([sampleMistake]);
     mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
   });
 
   afterEach(() => {
@@ -239,6 +277,216 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(screen.queryByTestId('paper-detail-landed')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '编辑试卷' }));
     expect(await screen.findByTestId('paper-detail-landed')).toBeTruthy();
+  });
+
+  it('QuestionPoolView：十张照片并发限流、乱序归属、单项失败重试且关闭重开保留结果', async () => {
+    const deferred: Array<{
+      resolve: (result: typeof sampleRecognizeResult) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const requests: unknown[] = [];
+    mockApi.recognizeQuestion.mockImplementation((request: unknown) => {
+      requests.push(request);
+      return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+    });
+
+    const input = await openCapture();
+    const files = Array.from({ length: 10 }, (_, index) =>
+      new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, index + 1])], `q${index + 1}.jpg`, {
+        type: 'image/jpeg',
+      }),
+    );
+    fireEvent.change(input, { target: { files } });
+
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests[0]).toEqual(
+      expect.objectContaining({
+        checkDuplicates: true,
+        image: { data: expect.any(String), mime: 'image/jpeg' },
+      }),
+    );
+
+    const settled = new Set<number>();
+    while (settled.size < 10) {
+      const current = deferred.findLastIndex((_, index) => !settled.has(index));
+      settled.add(current);
+      if (current === 0) {
+        deferred[current].reject(new Error('模拟慢网失败'));
+      } else {
+        deferred[current].resolve({
+          ...sampleRecognizeResult,
+          question: { ...sampleRecognizeResult.question, stemLatex: `题干 ${current + 1}` },
+        });
+      }
+      await waitFor(() => {
+        expect(requests.length).toBe(Math.min(10, settled.size + 3));
+      });
+    }
+
+    await waitFor(() => expect(screen.getByText('识别失败')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '仅重试此题' }));
+    await waitFor(() => expect(requests).toHaveLength(11));
+    deferred[10].resolve({
+      ...sampleRecognizeResult,
+      question: { ...sampleRecognizeResult.question, stemLatex: '重试成功题干' },
+    });
+    expect(await screen.findByText('重试成功题干')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /10\. q10\.jpg/ }));
+    expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
+    expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: /继续处理 10 道拍照题/ }));
+    expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('10. q10.jpg');
+    expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
+  });
+
+  it('QuestionPoolView：保留人工修订与识别原图，保存双击只提交一次', async () => {
+    mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
+    let finishSave: ((result: { question: { id: string }; reused: boolean }) => void) | undefined;
+    mockApi.createPoolQuestion.mockImplementation(
+      () => new Promise((resolve) => { finishSave = resolve; }),
+    );
+
+    const input = await openCapture();
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 3])], 'manual.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1));
+    const stemInput = await screen.findByPlaceholderText('拍照识别后自动填充，也可直接输入题干…');
+    fireEvent.change(stemInput, { target: { value: '教师核改后的题干' } });
+
+    const saveButton = screen.getByRole('button', { name: '存入题库' });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1));
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        poolStatus: 'verified',
+        stemLatex: '教师核改后的题干',
+        deduplicate: true,
+        inlineFigure: sampleRecognizeResult.croppedFigure,
+      }),
+    );
+
+    finishSave?.(poolReceipt('saved'));
+    await waitFor(() => expect(screen.getByLabelText('拍照录题队列')).toHaveTextContent('已保存'));
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('保存后连点和再次提交不会入库下一题，回执只报告本题实际完成的动作', async () => {
+    mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
+    mockApi.createPoolQuestion
+      .mockResolvedValueOnce(poolReceipt('first'))
+      .mockResolvedValueOnce(poolReceipt('existing', true));
+    mockApi.addPaperQuestion.mockResolvedValueOnce({ ...sampleRecognizeResult.question, id: 'added', questionId: 'existing', paperId: sampleDocxPaperDetail.id, no: '13' });
+    const input = await openCapture();
+    const files = ['A.jpg', 'B.jpg'].map((name) => new File([name], name, { type: 'image/jpeg' }));
+    fireEvent.change(input, { target: { files } });
+    await screen.findAllByText('待核对');
+    fireEvent.click(await screen.findByRole('button', { name: /B.jpg.*待核对/ }));
+    fireEvent.click(screen.getByText('同时加入现有试卷'));
+    const submit = document.getElementById('pool-photo-capture-form')!;
+    expect(screen.getByText('请选择目标试卷')).toBeInTheDocument();
+    fireEvent.submit(submit);
+    expect(mockApi.createPoolQuestion).not.toHaveBeenCalled();
+    fireEvent.change(await selectPaper(), { target: { value: '13' } });
+    fireEvent.click(screen.getByRole('button', { name: /A.jpg/ }));
+    const save = screen.getByRole('button', { name: '存入题库' });
+    fireEvent.click(save);
+    await screen.findByText('第 1 张已存入题库');
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    fireEvent.submit(submit);
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
+    expect(mockApi.addPaperQuestion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /B.jpg/ }));
+    expect(screen.queryByText('第 1 张已存入题库')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+    await screen.findByText(`第 2 张已复用题库已有题目，已加入《${sampleDocxPaperDetail.title}》第 13 题`);
+    expect(mockApi.addPaperQuestion).toHaveBeenCalledWith(sampleDocxPaperDetail.id, expect.objectContaining({ no: '13' }));
+  });
+
+  it('手填与旧服务回执的答案不一致时保留解析，阻止自动加卷', async () => {
+    mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
+    mockApi.createPoolQuestion.mockResolvedValueOnce(poolReceipt('other', true));
+    await openCapture();
+    fireEvent.change(screen.getByPlaceholderText(/拍照识别后自动填充/), { target: { value: '求值' } });
+    fireEvent.change(screen.getByLabelText('参考答案（可选）'), { target: { value: '乙' } });
+    fireEvent.change(screen.getByLabelText('解析（可选）'), { target: { value: '新解析' } });
+    fireEvent.click(screen.getByText('同时加入现有试卷'));
+    await selectPaper();
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+    await screen.findByText('已核对，允许手动重试');
+    expect(screen.getByText(/回执与原稿的答案或解析不一致/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue('新解析')).toBeDisabled();
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledWith(expect.objectContaining({ answerLatex: '乙', analysisLatex: '新解析' }));
+    expect(mockApi.addPaperQuestion).not.toHaveBeenCalled();
+  });
+
+  it('加卷冲突锁定原稿，待查时先核对，改题号后只补加卷', async () => {
+    mockApi.listPapers.mockResolvedValue([sampleDocxPaperDetail]);
+    mockApi.createPoolQuestion.mockResolvedValueOnce(poolReceipt('created'));
+    mockApi.addPaperQuestion
+      .mockRejectedValueOnce(new ApiError(409, '题号冲突'))
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ ...sampleRecognizeResult.question, id: 'added', questionId: 'created', paperId: sampleDocxPaperDetail.id, no: '17' });
+    const input = await openCapture();
+    fireEvent.change(input, { target: { files: [new File(['F'], 'F.jpg', { type: 'image/jpeg' })] } });
+    const stem = await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
+    fireEvent.click(screen.getByText('同时加入现有试卷'));
+    await selectPaper();
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+    await screen.findByText(/加入《八年级期中数学Word卷》失败/);
+    expect(stem).toBeDisabled();
+    expect(screen.queryByText('同时加入现有试卷')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: /继续处理 1 道拍照题/ }));
+    expect(screen.getByDisplayValue(sampleRecognizeResult.question.stemLatex)).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('加入试卷题号'), { target: { value: '17' } });
+    const retry = screen.getByRole('button', { name: '仅加入试卷' });
+    fireEvent.click(retry);
+    await screen.findByText('加卷待查');
+    expect(retry).toBeDisabled();
+    expect(screen.queryByText(/已加入《/)).toBeNull();
+    fireEvent.click(screen.getByText('已核对，允许手动重试'));
+    fireEvent.click(retry);
+    await screen.findByText(`第 1 张已加入《${sampleDocxPaperDetail.title}》第 17 题`);
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
+    expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(3);
+    expect(mockApi.addPaperQuestion).toHaveBeenLastCalledWith(sampleDocxPaperDetail.id, expect.objectContaining({
+      no: '17', questionId: 'created', questionVersion, maxScore: 8,
+    }));
+  });
+
+  it('暂存不可用时仍可跨路由保留修订，重新点选当前照片不覆盖输入', async () => {
+    const input = await openCapture();
+    const photo = new File(['photo'], 'local.jpg', { type: 'image/jpeg' });
+    fireEvent.change(input, { target: { files: [photo] } });
+    const stem = await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
+    fireEvent.change(stem, { target: { value: '未保存的修订' } });
+    fireEvent.click(screen.getByRole('button', { name: /local.jpg/ }));
+    expect(screen.getByText(/本机暂存不可用/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByText('离开题库'));
+    fireEvent.click(await screen.findByText('返回题库'));
+    fireEvent.click(await screen.findByRole('button', { name: /继续处理 1 道拍照题/ }));
+    expect(screen.getByDisplayValue('未保存的修订')).toBeInTheDocument();
+    expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('网络中断导致入库结果未知时，回车和重开弹窗均不能重新提交', async () => {
+    mockApi.createPoolQuestion.mockRejectedValueOnce(new Error('网络中断'));
+    const input = await openCapture();
+    fireEvent.change(input, { target: { files: [new File(['photo'], 'save.jpg', { type: 'image/jpeg' })] } });
+    await screen.findByDisplayValue(sampleRecognizeResult.question.stemLatex);
+    fireEvent.click(screen.getByRole('button', { name: '存入题库' }));
+    await screen.findByText('入库待查');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: /继续处理 1 道拍照题/ }));
+    expect(screen.getByRole('button', { name: '存入题库' })).toBeDisabled();
+    fireEvent.submit(document.getElementById('pool-photo-capture-form')!);
+    expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1);
   });
 
   it('PaperEditorPage：纯 Word 卷隐藏重新提取，拍照录题支持预览配图、查重提示与带图入卷', async () => {

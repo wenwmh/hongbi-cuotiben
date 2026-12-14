@@ -647,6 +647,23 @@ export const poolQuestion = z.object({
   createdAt: date,
   updatedAt: date,
 });
+export const poolQuestionReference = z.strictObject({
+  questionId: id,
+  questionVersion: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type PoolQuestionReference = z.infer<typeof poolQuestionReference>;
+
+// Compare solutions separately from the stem fingerprint. Preserve case, math signs
+// and internal whitespace, including in each ordered subquestion.
+type Solution = Pick<PoolQuestion, 'answerLatex' | 'analysisLatex' | 'parts'>;
+export function sameQuestionSolution(left: Solution, right: Solution) {
+  const text = (value: string) => value.trim().replace(/\r\n?/g, '\n');
+  const matches = (a: Omit<Solution, 'parts'>, b: Omit<Solution, 'parts'>) =>
+    text(a.answerLatex) === text(b.answerLatex) && text(a.analysisLatex) === text(b.analysisLatex);
+  return matches(left, right) && left.parts.length === right.parts.length &&
+    left.parts.every((part, index) => matches(part, right.parts[index]));
+}
+
 export const paperItem = z.object({
   id,
   paperId: id,

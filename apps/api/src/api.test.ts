@@ -1757,6 +1757,7 @@ it('PR #3A review fixes: strict JSON body checks, NUL rejection, paperPatch stri
       const wrappedTx: Repositories = {
         ...tx,
         get: tx.get.bind(tx),
+        lockQuestionFingerprint: tx.lockQuestionFingerprint.bind(tx),
         list: tx.list.bind(tx),
         put: tx.put.bind(tx),
         remove: tx.remove.bind(tx),

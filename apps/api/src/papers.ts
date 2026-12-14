@@ -33,6 +33,8 @@ import {
   mergePaperQuestionsInput,
   normalizeQuestionNo,
   paperPatch,
+  poolQuestionReference,
+  sameQuestionSolution,
   questionFields,
   questionInput,
   recognizeQuestionInput,
@@ -78,6 +80,7 @@ import {
   isQuestionFigureMatching,
   lockPapersAndQuestion,
   normalizeQuestionContent,
+  questionVersion,
   redrawQuestionDiagramCore,
   renderPaperFullLatex,
   renderPaperMarkdown,
@@ -148,10 +151,67 @@ export function paperRoutes(ctx: Context) {
     }
   }
 
+  async function writeSlot(
+    tx: Repositories,
+    p: Pick<Entities['papers'], 'id' | 'ownerId'>,
+    slot: { q: PoolQuestion; no: string; orderIndex: number; maxScore: number; partScoresOverride: Record<string, number> | null },
+    at: string,
+    figureImageKey = slot.q.figureImageKey,
+  ) {
+    const { q } = slot;
+    const slotId = randomUUID();
+    await tx.put('paperItems', {
+      id: slotId,
+      paperId: p.id,
+      questionId: q.id,
+      ownerId: p.ownerId,
+      orderIndex: slot.orderIndex,
+      no: slot.no,
+      maxScore: slot.maxScore,
+      partScoresOverride: slot.partScoresOverride,
+      rubricOverride: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    return tx.put('paperQuestions', {
+      id: slotId,
+      paperId: p.id,
+      questionId: q.id,
+      ownerId: p.ownerId,
+      orderIndex: slot.orderIndex,
+      no: slot.no,
+      kind: q.kind,
+      maxScore: slot.maxScore,
+      stemLatex: q.stemLatex,
+      optionsJson: q.optionsJson,
+      structuredOptions: q.structuredOptions,
+      optionLayout: q.optionLayout,
+      parts: applyPartScoresOverride(q.parts, slot.partScoresOverride),
+      answerLatex: q.answerLatex,
+      analysisLatex: q.analysisLatex,
+      answerSource: q.answerSource,
+      figureKind: q.figureKind,
+      diagramSpec: q.diagramSpec,
+      figureSvg: q.figureSvg,
+      figureTikz: q.figureTikz,
+      figureCaption: q.figureCaption,
+      figureImageKey,
+      figureMode: q.figureMode,
+      knowledgePoints: q.knowledgePoints,
+      rubric: q.rubric,
+      normalizedText: q.normalizedText,
+      embedding: q.embedding,
+      embeddingSpace: q.embeddingSpace,
+      createdAt: at,
+      updatedAt: at,
+    });
+  }
+
   async function findOrCreatePoolQuestion(
     tx: Repositories,
     args: {
       preferredId?: string;
+      matchSolution?: boolean;
       ownerId: string;
       subject: string;
       sourceKind: 'library' | 'draft';
@@ -189,6 +249,7 @@ export function paperRoutes(ctx: Context) {
       });
       for (const c of candidates) {
         if (c.poolStatus !== 'verified') continue;
+        if (args.matchSolution && !sameQuestionSolution(c, args)) continue;
         const figMatched = await isQuestionFigureMatching(
           c,
           {
@@ -202,6 +263,7 @@ export function paperRoutes(ctx: Context) {
         if (!figMatched) continue;
         const locked = await tx.lock('questions', c.id);
         if (locked) {
+          if (args.matchSolution && questionVersion(locked) !== questionVersion(c)) continue;
           const bumped = await tx.put('questions', {
             ...locked,
             usageCount: locked.usageCount + 1,
@@ -384,54 +446,9 @@ export function paperRoutes(ctx: Context) {
         const usageIncrements = new Map<string, number>();
         const savedQuestions: PaperQuestion[] = [];
         for (const slot of resolvedSlots) {
-          const slotId = randomUUID();
           const { q } = slot;
           usageIncrements.set(q.id, (usageIncrements.get(q.id) ?? 0) + 1);
-          await tx.put('paperItems', {
-            id: slotId,
-            paperId: pid,
-            questionId: q.id,
-            ownerId: a.id,
-            orderIndex: slot.orderIndex,
-            no: slot.no,
-            maxScore: slot.maxScore,
-            partScoresOverride: slot.partScoresOverride,
-            rubricOverride: null,
-            createdAt: at,
-            updatedAt: at,
-          });
-          const pq = await tx.put('paperQuestions', {
-            id: slotId,
-            paperId: pid,
-            questionId: q.id,
-            ownerId: a.id,
-            orderIndex: slot.orderIndex,
-            no: slot.no,
-            kind: q.kind,
-            maxScore: slot.maxScore,
-            stemLatex: q.stemLatex,
-            optionsJson: q.optionsJson,
-            structuredOptions: q.structuredOptions,
-            optionLayout: q.optionLayout,
-            parts: applyPartScoresOverride(q.parts, slot.partScoresOverride),
-            answerLatex: q.answerLatex,
-            analysisLatex: q.analysisLatex,
-            answerSource: q.answerSource,
-            figureKind: q.figureKind,
-            diagramSpec: q.diagramSpec,
-            figureSvg: q.figureSvg,
-            figureTikz: q.figureTikz,
-            figureCaption: q.figureCaption,
-            figureImageKey: q.figureImageKey,
-            figureMode: q.figureMode,
-            knowledgePoints: q.knowledgePoints,
-            rubric: q.rubric,
-            normalizedText: q.normalizedText,
-            embedding: q.embedding,
-            embeddingSpace: q.embeddingSpace,
-            createdAt: at,
-            updatedAt: at,
-          });
+          const pq = await writeSlot(tx, { id: pid, ownerId: a.id }, slot, at);
           savedQuestions.push(pq);
         }
 
@@ -1096,6 +1113,7 @@ export function paperRoutes(ctx: Context) {
     qid: string | undefined,
     fields: Partial<z.infer<typeof questionFields>> | null,
     opts?: {
+      reference?: z.infer<typeof poolQuestionReference>;
       uploadedFigureImageKey?: string | null;
       uploadedPoolFigureImageKey?: string | null;
       preferredPoolQuestionId?: string;
@@ -1104,7 +1122,7 @@ export function paperRoutes(ctx: Context) {
     },
   ) {
     let autoLocalEmbed = false;
-    if (fields) {
+    if (fields && !opts?.reference) {
       const prePaper = await db.get('papers', pid);
       const targetOwnerId = prePaper?.ownerId ?? a.id;
       try {
@@ -1147,7 +1165,20 @@ export function paperRoutes(ctx: Context) {
           });
 
           const uploadedFigureImageKey = opts?.uploadedFigureImageKey ?? null;
-          if (!old) {
+          if (opts?.reference) {
+            const { questionId, questionVersion: expected } = opts.reference;
+            const q = await tx.lock('questions', questionId);
+            if (!q) throw new HttpError(412, '题库题目已删除，请重新核对原稿');
+            if (q.ownerId !== a.id || p.ownerId !== a.id) deny();
+            if (q.poolStatus !== 'verified') throw new HttpError(412, '题库题目已不可用，请重新核对原稿');
+            if (questionVersion(q) !== expected) throw new HttpError(412, '题库题目内容已变化，请重新核对原稿');
+            const no = fields.no!;
+            requireState(!qs.some((row) => normalizeQuestionNo(row.no) === normalizeQuestionNo(no)), '题号重复');
+            const orderIndex = Math.max(-1, ...qs.map((row) => row.orderIndex)) + 1;
+            const scores = resolveCompositeSlotScores(q.parts, q.defaultMaxScore, fields.maxScore);
+            saved = await writeSlot(tx, p, { q, no, orderIndex, ...scores }, stamp);
+            await tx.put('questions', { ...q, usageCount: q.usageCount + 1, updatedAt: stamp });
+          } else if (!old) {
             // Create new question in paper
             const partsForCreate = fields.parts ?? [];
             if (partsForCreate.length > 0 && opts?.explicitMaxScore && fields.maxScore !== undefined) {
@@ -1204,11 +1235,12 @@ export function paperRoutes(ctx: Context) {
               ? localTextEmbedding1536(norm.normalizedText || norm.stemLatex)
               : null;
             const nextEmbeddingSpace = autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '';
-            const slotId = randomUUID();
             const orderIndex = Math.max(-1, ...qs.map((q) => q.orderIndex)) + 1;
 
             const { question: poolQ, reused } = await findOrCreatePoolQuestion(tx, {
               preferredId: opts?.preferredPoolQuestionId,
+              // Old capture clients send the content again instead of a reference.
+              matchSolution: true,
               ownerId: p.ownerId,
               subject: p.subject,
               sourceKind: p.sourceKind,
@@ -1255,51 +1287,10 @@ export function paperRoutes(ctx: Context) {
               effectiveCreateMaxScore,
               null,
             );
-            await tx.put('paperItems', {
-              id: slotId,
-              paperId: pid,
-              questionId: poolQ.id,
-              ownerId: p.ownerId,
-              orderIndex,
-              no: prepared.no,
-              maxScore: slotScores.maxScore,
-              partScoresOverride: slotScores.partScoresOverride,
-              rubricOverride: null,
-              createdAt: stamp,
-              updatedAt: stamp,
-            });
-            saved = await tx.put('paperQuestions', {
-              id: slotId,
-              ownerId: p.ownerId,
-              paperId: pid,
-              questionId: poolQ.id,
-              orderIndex,
-              no: prepared.no,
-              kind: poolQ.kind,
-              maxScore: slotScores.maxScore,
-              stemLatex: poolQ.stemLatex,
-              optionsJson: poolQ.optionsJson,
-              structuredOptions: poolQ.structuredOptions,
-              optionLayout: poolQ.optionLayout,
-              parts: applyPartScoresOverride(poolQ.parts, slotScores.partScoresOverride),
-              answerLatex: poolQ.answerLatex,
-              analysisLatex: poolQ.analysisLatex,
-              answerSource: poolQ.answerSource,
-              figureKind: poolQ.figureKind,
-              diagramSpec: poolQ.diagramSpec,
-              figureSvg: poolQ.figureSvg,
-              figureTikz: poolQ.figureTikz,
-              figureCaption: poolQ.figureCaption,
-              figureImageKey: !reused && nextFigureImageKey ? nextFigureImageKey : poolQ.figureImageKey,
-              figureMode: poolQ.figureMode,
-              knowledgePoints: poolQ.knowledgePoints,
-              rubric: poolQ.rubric,
-              normalizedText: poolQ.normalizedText,
-              embedding: poolQ.embedding,
-              embeddingSpace: poolQ.embeddingSpace,
-              createdAt: stamp,
-              updatedAt: stamp,
-            });
+            saved = await writeSlot(
+              tx, p, { q: poolQ, no: prepared.no, orderIndex, ...slotScores }, stamp,
+              !reused && nextFigureImageKey ? nextFigureImageKey : poolQ.figureImageKey,
+            );
           } else {
             // Update existing paper question
             const existingItem = await tx.get('paperItems', old.id);
@@ -1592,12 +1583,18 @@ export function paperRoutes(ctx: Context) {
       maxScore: questionFields.shape.maxScore.optional(),
       figureImage: inlineFigureImageInput.nullable().optional(),
     })
-    .strict();
+    .strict()
+    .or(poolQuestionReference.extend({ no: questionFields.shape.no, maxScore: questionFields.shape.maxScore }));
   app.post(
     prefix + '/papers/:id/questions',
     { schema: { params: one, body: createPaperQuestionBody } },
     async (req, reply) => {
       const a = await teacher(req);
+      if ('questionId' in req.body) {
+        const { no, maxScore, ...reference } = req.body;
+        const saved = await editQuestion(a, req.params.id, undefined, { no, maxScore }, { reference });
+        return reply.code(201).send(stripEmbedding(exists(saved)));
+      }
       const { figureImage, ...fields } = req.body;
       const explicitMaxScore = fields.maxScore !== undefined;
       let uploadedFigureKey: string | null = null;
