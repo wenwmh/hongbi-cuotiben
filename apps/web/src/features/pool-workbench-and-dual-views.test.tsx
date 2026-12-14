@@ -496,10 +496,24 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       confirm.click();
       confirm.click();
     });
-    await waitFor(() => expect(mockApi.deletePoolQuestion.mock.calls).toEqual([[q.id]]));
+    await waitFor(() => expect(mockApi.deletePoolQuestion.mock.calls).toEqual([[q.id, q.updatedAt]]));
   });
 
-  it('等效路由关闭批量确认并保留勾选，筛选变化清除管理选择，组卷篮保留', async () => {
+  it('旧数据缺少版本时重新读取并要求再确认，保留原始时区与时间精度', async () => {
+    const q = { ...samplePoolGeometry, usageCount: 0, updatedAt: '2026-04-05T08:00:00.123456+08:00' };
+    mockApi.listPoolQuestions.mockResolvedValueOnce({ items: [{ ...q, updatedAt: undefined }], total: 1 })
+      .mockResolvedValue({ items: [q], total: 1 });
+    renderWithProviders(<PapersPage />, ['/papers']);
+    fireEvent.click(await screen.findByRole('button', { name: '删除第 1 题' }));
+    await screen.findByText(/缺少更新时间/);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(mockApi.deletePoolQuestion.mock.calls).toEqual([[q.id, q.updatedAt]]));
+  });
+
+  it('等效路由和筛选变化撤销旧确认，同一勾选保留', async () => {
     let navigate: ReturnType<typeof useNavigate>;
     function Pool() {
       navigate = useNavigate();
@@ -509,10 +523,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     mockApi.listPoolQuestions.mockResolvedValue({ items: [q], total: 1 });
     renderWithProviders(<Pool />, ['/papers?tab=pool', '/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
-    const basketLabel = '勾选第 1 题加入组卷篮';
+    const basketLabel = '勾选第 1 题';
     fireEvent.click(await screen.findByRole('checkbox', { name: basketLabel }));
-    fireEvent.click(button('批量管理'));
-    fireEvent.click(screen.getByRole('checkbox', { name: '管理第 1 题' }));
     const trigger = button('删除（1）');
     const filter = button('待确认');
     fireEvent.click(trigger);
@@ -522,7 +534,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     await act(() => navigate(-1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(trigger).toBeEnabled();
-    fireEvent.click(button('确认入库（1）'));
+    fireEvent.click(button('批量入库（1）'));
     await act(() => navigate('/papers?tab=pool', { replace: true }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     fireEvent.click(trigger);
@@ -532,9 +544,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       stale.click();
     });
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(button('删除（0）')).toBeDisabled();
-    fireEvent.click(button('退出管理'));
     expect(await screen.findByRole('checkbox', { name: basketLabel })).toBeChecked();
+    expect(button('删除（1）')).toBeEnabled();
     expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
     expect(mockApi.verifyPoolQuestion).not.toHaveBeenCalled();
   });
@@ -555,14 +566,57 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(mockApi.deletePaper).not.toHaveBeenCalled();
   });
 
-  it('批量管理仅操作当前结果，保留删除失败项，跳过引用并同步组卷篮', async () => {
+  it('批量删卷核对筛选范围，首项成功立即更新，慢项失败仅重试该卷', async () => {
+    let papers = [
+      { ...assembledPaper, id: 'one', title: '甲卷' },
+      { ...assembledPaper, id: 'two', title: '乙卷' },
+      { ...assembledPaper, id: 'draft', title: '丙卷', sourceKind: 'draft' },
+      { ...assembledPaper, id: 'busy', title: '丁卷', status: 'extracting' },
+    ];
+    mockApi.listPapers.mockImplementation(async () => papers);
+    let fail!: (e: Error) => void;
+    const slow = new Promise<void>((_, reject) => { fail = reject; });
+    let first = true;
+    mockApi.deletePaper.mockImplementation(async (id: string) => {
+      if (id === 'two' && first) {
+        first = false;
+        return slow;
+      }
+      papers = papers.filter((p) => p.id !== id);
+    });
+    renderWithProviders(<PapersPage />, ['/papers?tab=papers']);
+    const button = (name: string) => screen.getByRole('button', { name });
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择试卷 丙卷' }));
+    fireEvent.click(button('正式试卷 (3)'));
+    expect(screen.getByRole('checkbox', { name: '选择试卷 丁卷' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选当前试卷' }));
+    fireEvent.click(button('删除试卷（2）'));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('题库原题和其他试卷保留');
+    expect(dialog).toHaveTextContent('甲卷');
+    expect(dialog).toHaveTextContent('乙卷');
+    expect(dialog).not.toHaveTextContent(/丙卷|丁卷/);
+    const confirm = button('确认永久删除');
+    act(() => { confirm.click(); confirm.click(); });
+    await screen.findByText(/已完成 1\/2/);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText('甲卷')).toBeNull();
+    expect(button('草稿卷 (1)')).toBeEnabled();
+    fail(new Error('暂时无法删卷'));
+    fireEvent.click(await screen.findByRole('button', { name: '重试删除' }));
+    fireEvent.click(button('确认永久删除'));
+    await waitFor(() => expect(screen.queryByText('乙卷')).toBeNull());
+    expect(mockApi.deletePaper.mock.calls).toEqual(['one', 'two', 'two'].map((id) => [id, assembledPaper.updatedAt]));
+  });
+
+  it('默认勾选仅操作当前结果，保留删除失败项，跳过引用并同步组卷篮', async () => {
     let rows = [
       { ...samplePoolGeometry, id: 'protected', usageCount: 1 },
       { ...samplePoolGraphicChoice, id: 'first', usageCount: 0 },
       { ...samplePoolGeometry, id: 'second', usageCount: 0 },
     ];
     mockApi.listPoolQuestions.mockImplementation(async ({ poolStatus }) => {
-      const items = rows.filter((q) => !poolStatus || q.poolStatus === poolStatus);
+      const items = rows.filter((q) => poolStatus === 'all' || q.poolStatus === poolStatus);
       return { items, total: items.length };
     });
     let retry = false;
@@ -573,37 +627,40 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
     const checkbox = (name: string) => screen.getByRole('checkbox', { name });
-    fireEvent.click(await screen.findByRole('checkbox', { name: '勾选第 2 题加入组卷篮' }));
-    fireEvent.click(checkbox('勾选第 1 题加入组卷篮'));
-    fireEvent.click(button('批量管理'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: '勾选第 1 题' }));
     expect(button('删除（0）')).toBeDisabled();
-    fireEvent.click(checkbox('管理第 1 题'));
-    fireEvent.click(checkbox('管理第 3 题'), { shiftKey: true });
-    expect(button('确认入库（2）')).toBeEnabled();
+    fireEvent.click(checkbox('勾选第 3 题'), { shiftKey: true });
+    expect(button('批量入库（2）')).toBeEnabled();
     expect(button('删除（2）')).toBeEnabled();
     fireEvent.click(button('已入库'));
     await screen.findByText('共 1 题');
-    expect(button('删除（0）')).toBeDisabled();
+    expect(button('删除（1）')).toBeEnabled();
+    fireEvent.click(button('删除（1）'));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/本页第 1 题/);
+    fireEvent.click(button('取消'));
     fireEvent.click(button('全部状态'));
     await screen.findByText('共 3 题');
-    fireEvent.click(checkbox('全选本页'));
+    expect(checkbox('全选本页')).toBeChecked();
     fireEvent.click(button('删除（2）'));
-    expect(screen.getByText(/已跳过 1 道已被试卷引用/)).toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/已跳过.*试卷引用 1 次/);
     expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
     fireEvent.click(button('确认删除'));
     expect(await screen.findByText('临时失败')).toBeInTheDocument();
-    expect(mockApi.deletePoolQuestion.mock.calls).toEqual([['first'], ['second']]);
+    expect(mockApi.deletePoolQuestion.mock.calls).toEqual([
+      ['first', samplePoolGraphicChoice.updatedAt], ['second', samplePoolGeometry.updatedAt],
+    ]);
     retry = true;
     await waitFor(() => expect(button('删除（1）')).toBeEnabled());
-    fireEvent.click(button('删除（1）'));
+    fireEvent.click(button('重试删除'));
     fireEvent.click(button('确认删除'));
-    await waitFor(() => expect(button('退出管理')).toBeEnabled());
-    expect(mockApi.deletePoolQuestion.mock.calls).toEqual([['first'], ['second'], ['second']]);
-    fireEvent.click(button('退出管理'));
+    await screen.findByText('共 1 题');
+    expect(mockApi.deletePoolQuestion.mock.calls).toEqual([
+      ['first', samplePoolGraphicChoice.updatedAt], ['second', samplePoolGeometry.updatedAt], ['second', samplePoolGeometry.updatedAt],
+    ]);
     expect(screen.getByText('已选 1 题 · 合计 6 分')).toBeInTheDocument();
   });
 
-  it('批量入库只提交待确认项，翻页清空管理勾选，失败原地重试', async () => {
+  it('批量入库只提交本页待确认项，跨页保留勾选，失败原地重试', async () => {
     const rows = [
       samplePoolGeometry,
       samplePoolGraphicChoice,
@@ -611,7 +668,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       { ...samplePoolGeometry, id: 'retry' },
     ];
     mockApi.listPoolQuestions.mockImplementation(async ({ offset }) => ({
-      items: offset ? [samplePoolGeometry] : rows,
+      items: offset ? [{ ...samplePoolGeometry, id: 'other' }] : rows,
       total: 51,
     }));
     mockApi.verifyPoolQuestion
@@ -620,23 +677,26 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       .mockResolvedValueOnce({ ...samplePoolGeometry, id: 'retry', poolStatus: 'verified' });
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
-    fireEvent.click(await screen.findByRole('button', { name: '批量管理' }));
     await screen.findByText('共 51 题');
+    expect(mockApi.listPoolQuestions).toHaveBeenCalledWith(expect.objectContaining({ poolStatus: 'all' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 3 题' }));
+    expect(button('一键组卷')).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: '全选本页' }));
     fireEvent.click(button('下一页'));
     await screen.findByText('全选本页（1 题）');
-    expect(button('确认入库（0）')).toBeDisabled();
+    expect(button('批量入库（0）')).toBeDisabled();
+    expect(button('删除（0）')).toBeDisabled();
+    expect(button('一键组卷')).toBeEnabled();
+    expect(screen.getByText(/可组卷 3 题/)).toBeInTheDocument();
     fireEvent.click(button('上一页'));
     await screen.findByText('全选本页（4 题）');
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选本页' }));
-    fireEvent.click(button('确认入库（2）'));
+    expect(screen.getByRole('checkbox', { name: '全选本页' })).toBeChecked();
+    fireEvent.click(button('批量入库（2）'));
     expect(mockApi.verifyPoolQuestion).not.toHaveBeenCalled();
     fireEvent.click(button('确认入库'));
     expect(await screen.findByText('未能入库')).toBeInTheDocument();
-    await waitFor(() => expect(button('确认入库（1）')).toBeEnabled());
-    fireEvent.click(button('确认入库（1）'));
-    fireEvent.click(button('确认入库'));
-    await waitFor(() => expect(button('退出管理')).toBeEnabled());
+    fireEvent.click(button('重试入库'));
+    await waitFor(() => expect(mockApi.verifyPoolQuestion).toHaveBeenCalledTimes(3));
     expect(mockApi.verifyPoolQuestion.mock.calls).toEqual([['pool-q-21'], ['retry'], ['retry']]);
   });
 
@@ -649,7 +709,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       ['/papers?tab=pool'],
     );
 
-    expect(await screen.findByText(/已被 2 份试卷引用/)).toBeInTheDocument();
+    expect(await screen.findByText(/试卷引用 2 次/)).toBeInTheDocument();
 
     // 候选状态一键确认入池
     fireEvent.click(screen.getByRole('button', { name: /确认入库/ }));
@@ -658,8 +718,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     });
 
     // 勾选两道题 -> 底部组卷条显示 2 题 合计 9 分
-    fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 1 题加入组卷篮' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 2 题加入组卷篮' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 1 题' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 2 题' }));
 
     const bar = await screen.findByText(/已选 2 题 · 合计 9 分/);
     expect(bar).toBeInTheDocument();

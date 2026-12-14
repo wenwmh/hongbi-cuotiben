@@ -486,9 +486,10 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
 
     // 2. 点击第 1 题设为锚点并删除第 1 题后，直接 Shift+Click 第 18(2) 题仍能自动回退锚点正常连选
     fireEvent.click(screen.getByRole('button', { name: /第 1 题/ }));
-    fireEvent.click(screen.getByRole('button', { name: '删除本题' }));
+    fireEvent.click(screen.getByRole('button', { name: '从本卷移除本题' }));
     const confirmDialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+    expect(within(confirmDialog).getByText(/题库原题和其他试卷保留/)).toBeInTheDocument();
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
       expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1');
     });

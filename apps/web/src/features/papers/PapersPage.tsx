@@ -48,8 +48,9 @@ import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { ContentSoftSwap, StaggerItem, StaggerList, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { QuestionPoolView } from './QuestionPoolWorkbench';
-import { useRouteConfirmation } from './useRouteConfirmation';
-import { useSubmitLock } from '@/lib/useSubmitLock';
+import { PaperActions, PaperDeleteDialog, usePaperDeletion } from './PaperDeletion';
+import { BatchProgress } from './LibraryBatch';
+import { refreshReferences } from './libraryCache';
 import {
   Badge,
   Button,
@@ -61,9 +62,8 @@ import {
   ModalDialog,
   Select,
 } from '@/components/ui/primitives';
-import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Skeleton, Switch } from '@/components/ui/controls';
+import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
 import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
@@ -113,8 +113,6 @@ export function PapersPage() {
   const [docxUseAi, setDocxUseAi] = useState(true);
   const [sourceDragOver, setSourceDragOver] = useState(false);
   const [docxDragOver, setDocxDragOver] = useState(false);
-  const deletion = useRouteConfirmation<{ id: string; title: string }>();
-  const deleteLock = useSubmitLock();
   const [sourceFilter, setSourceFilter] = useState<'all' | 'library' | 'draft'>('all');
 
   // 单一混合搜索状态（默认走 hybrid 混合检索，支持拍照搜题与重新搜索严格重置焦点）
@@ -122,7 +120,8 @@ export function PapersPage() {
   const setSearchInput = (val: string) => {
     patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
-  const [searchResults, setSearchResults] = useState<PaperQuestionView[] | null>(null);
+  const [searchRows, setSearchResults] = useState<PaperQuestionView[] | null>(null);
+  const [deletedPaperIds, setDeletedPaperIds] = useState(new Set<string>());
   const [searchError, setSearchError] = useState<string | null>(null);
   const [photoSearchSummary, setPhotoSearchSummary] = useState<string | null>(null);
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
@@ -297,8 +296,7 @@ export function PapersPage() {
         prevPaperStatusesRef.current.set(res.paper.id, res.paper.status);
       }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshReferences(queryClient);
       setCreateOpen(false);
       setTitle('');
       setSubject('');
@@ -314,7 +312,6 @@ export function PapersPage() {
         parts.push(`解析 ${s.mathCount} 处公式、${s.imageCount} 张原图`);
       }
       if (s.notice) parts.push(s.notice);
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
       push(`Word 导入完成：${parts.join('，')}`, 'success', {
         action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
       });
@@ -345,19 +342,6 @@ export function PapersPage() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.deletePaper(id),
-    onSuccess: () => {
-      deletion.dismiss();
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('试卷已删除', 'info');
-    },
-    onSettled: deleteLock.release,
-    onError: (err) => push((err as Error).message, 'error'),
-  });
-
   const promoteToLibraryMutation = useMutation({
     mutationFn: (id: string) => api.updatePaper(id, { sourceKind: 'library' }),
     onSuccess: (updated) => {
@@ -367,9 +351,8 @@ export function PapersPage() {
           : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push(`「${updated.title}」已转正入正式题库`, 'success');
+      void queryClient.invalidateQueries({ queryKey: ['paper', updated.id] });
+      push(`「${updated.title}」已转为正式试卷，题库入库状态另行管理`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -489,6 +472,7 @@ export function PapersPage() {
       const prev = prevMap.get(p.id);
       if (prev === 'queued' || prev === 'extracting') {
         if (p.status === 'done') {
+          refreshReferences(queryClient);
           push(`试卷「${p.title}」提取完成，可立即进入校对`, 'success', {
             action: {
               label: '立即校对',
@@ -506,7 +490,7 @@ export function PapersPage() {
       }
     }
     prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
-  }, [papersQuery.data, push, navigate]);
+  }, [papersQuery.data, push, navigate, queryClient]);
 
   const papers = useMemo(
     () => [...(papersQuery.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -522,6 +506,13 @@ export function PapersPage() {
       sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft',
     );
   }, [papers, draftPapersCount, sourceFilter]);
+  const deletion = usePaperDeletion(visiblePapers, `${tab}-${sourceFilter}`, (id) => {
+    setDeletedPaperIds((prev) => new Set(prev).add(id));
+  });
+  const searchResults = useMemo(
+    () => searchRows?.filter((q) => !deletedPaperIds.has(q.paperId)) ?? null,
+    [searchRows, deletedPaperIds],
+  );
   const paperTitleMap = useMemo(() => new Map(papers.map((p) => [p.id, p.title])), [papers]);
 
   const activeQuestionId = useMemo(() => {
@@ -638,7 +629,6 @@ export function PapersPage() {
               </div>
             </div>
 
-            {/* 1px 纸面目录索引条（去多级灰底滑块套娃，同条集成正式题库/待入库草稿快筛） */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]">
               <div role="group" aria-label="试卷库视图" className="flex items-center gap-1 overflow-x-auto">
                 <button
@@ -692,8 +682,8 @@ export function PapersPage() {
                   {(
                     [
                       { value: 'all', label: `全部 (${papers.length})` },
-                      { value: 'library', label: `正式题库 (${papers.length - draftPapersCount})` },
-                      { value: 'draft', label: `待入库草稿 (${draftPapersCount})` },
+                      { value: 'library', label: `正式试卷 (${papers.length - draftPapersCount})` },
+                      { value: 'draft', label: `草稿卷 (${draftPapersCount})` },
                     ] as const
                   ).map((opt) => {
                     const active = sourceFilter === opt.value;
@@ -703,7 +693,7 @@ export function PapersPage() {
                         type="button"
                         aria-pressed={active}
                         onClick={() => {
-                          deletion.dismiss();
+                          deletion.dialog.dismiss();
                           setSourceFilter(opt.value);
                         }}
                         className={cn(
@@ -755,6 +745,8 @@ export function PapersPage() {
               }
             />
           ) : papers.length === 0 ? (
+            <>
+            <BatchProgress batch={deletion.batch} />
             <EmptyState
               icon={<FileCode2 className="h-7 w-7" />}
               title="还没有电子试卷"
@@ -766,12 +758,17 @@ export function PapersPage() {
                 </Button>
               }
             />
+            </>
           ) : (
+            <>
+            <PaperActions deletion={deletion} total={visiblePapers.length} />
             <StaggerList className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {visiblePapers.map((p, index) => {
                 const meta = getPaperStatusMeta(p.status);
                 const isRunning = p.status === 'queued' || p.status === 'extracting';
                 const isDraft = p.sourceKind === 'draft';
+                const deleting = deletion.batch.busy(p.id);
+                const job = deletion.batch.byId.get(p.id);
                 return (
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
@@ -783,13 +780,17 @@ export function PapersPage() {
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h2 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
-                            <Link
+                          <Checkbox className="relative z-10 mt-1 shrink-0 after:absolute after:-inset-2 max-sm:h-5 max-sm:w-5"
+                            aria-label={`选择试卷 ${p.title}`} disabled={isRunning || deleting}
+                            checked={!isRunning && deletion.ids.has(p.id)}
+                            onCheckedChange={(value) => deletion.select(p.id, value === true)} />
+                          <h2 className="min-w-0 flex-1 break-all font-serif text-base font-semibold text-[var(--ink-primary)]">
+                            {deleting ? <span>{p.title} · {job?.state}</span> : <Link
                               to={`/papers/${p.id}`}
                               className="rounded-[3px] after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                             >
                               {p.title}
-                            </Link>
+                            </Link>}
                           </h2>
                           <div className="flex shrink-0 items-center gap-1">
                             {isDraft && <Badge tone="review">草稿卷</Badge>}
@@ -810,6 +811,12 @@ export function PapersPage() {
                           {p.answerFiles.length > 0 && <Badge tone="info">含参考答案</Badge>}
                         </div>
 
+                        {job?.error && (
+                          <div role="alert" className="relative z-10 mt-2 text-xs text-[var(--verdict-wrong)]">
+                            {job.error}
+                            {!isRunning && <Button variant="ghost" size="sm" onClick={(event) => deletion.prepare([p], event.currentTarget)}>重试删除</Button>}
+                          </div>
+                        )}
                         {isRunning && (
                           <CompactTaskProgress
                             mode="extract"
@@ -836,12 +843,12 @@ export function PapersPage() {
                           <Clock className="h-3 w-3" />
                           {formatDateTime(p.createdAt)}
                         </span>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                        {!deleting && <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                           {isDraft && p.status === 'done' && (
                             <Button
                               size="sm"
                               variant="secondary"
-                              title="将草稿卷转正纳入正式题库"
+                              title="将草稿卷转为正式试卷，题目入库状态另行管理"
                               className="relative z-10 max-sm:min-h-[40px]"
                               loading={
                                 promoteToLibraryMutation.isPending && promoteToLibraryMutation.variables === p.id
@@ -849,7 +856,7 @@ export function PapersPage() {
                               onClick={() => promoteToLibraryMutation.mutate(p.id)}
                             >
                               <CheckCircle2 className="h-3.5 w-3.5 text-[var(--brand)]" />
-                              转正入库
+                              转为正式卷
                             </Button>
                           )}
                           {p.status === 'done' && (
@@ -882,8 +889,7 @@ export function PapersPage() {
                               variant="ghost"
                               className="relative z-10 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:ml-1 text-[var(--verdict-wrong)]"
                               aria-label={`删除试卷 ${p.title}`}
-                              disabled={deleteLock.locked}
-                              onClick={(event) => deletion.open({ id: p.id, title: p.title }, event.currentTarget)}
+                              onClick={(event) => deletion.prepare([p], event.currentTarget)}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
@@ -899,13 +905,14 @@ export function PapersPage() {
                             {isRunning ? '查看进度' : '校对'}
                             <ArrowRight className="h-3 w-3" />
                           </span>
-                        </div>
+                        </div>}
                       </div>
                     </Card>
                   </StaggerItem>
                 );
               })}
             </StaggerList>
+            </>
           )
         ) : (
           <div className="space-y-4">
@@ -1501,17 +1508,7 @@ export function PapersPage() {
         </form>
       </ModalDialog>
 
-      {/* 删除试卷二次确认（Radix AlertDialog，默认焦点在取消） */}
-      <ConfirmDialog
-        open={Boolean(deletion.target)}
-        onOpenChange={(open) => { if (!open) deletion.cancel(); }}
-        onCloseAutoFocus={deletion.onCloseAutoFocus}
-        title={`确认删除试卷「${deletion.target?.title ?? ''}」？`}
-        description="将移除该试卷及下属全部结构化题目（已批改的答卷结果和错题内容会保留本地快照）。"
-        confirmLabel="确认永久删除"
-        loading={deleteLock.locked}
-        onConfirm={() => deletion.confirm(({ id }) => deleteLock.trigger(() => deleteMutation.mutate(id)))}
-      />
+      <PaperDeleteDialog deletion={deletion} />
     </div>
   );
 }

@@ -837,8 +837,10 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  deletePaper: (id: string) =>
-    requestJson<void>(`/papers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deletePaper: (id: string, expectedUpdatedAt: string) =>
+    requestJson<void>(`/papers/${encodeURIComponent(id)}?${new URLSearchParams({ expectedUpdatedAt })}`, {
+      method: 'DELETE',
+    }),
   addPaperQuestion: (
     paperId: string,
     body: QuestionCreateInput | (PoolQuestionReference & { no: string; maxScore: number }),
@@ -939,8 +941,8 @@ export const api = {
     requestJson<PoolQuestionView>(`/questions/${encodeURIComponent(id)}/verify`, {
       method: 'POST',
     }),
-  deletePoolQuestion: (id: string) =>
-    requestJson<void>(`/questions/${encodeURIComponent(id)}`, {
+  deletePoolQuestion: (id: string, expectedUpdatedAt: string) =>
+    requestJson<void>(`/questions/${encodeURIComponent(id)}?${new URLSearchParams({ expectedUpdatedAt })}`, {
       method: 'DELETE',
     }),
   assemblePaper: (body: AssemblePaperInput) =>

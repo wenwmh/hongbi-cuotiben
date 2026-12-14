@@ -1,3 +1,4 @@
+import { refreshReferences, refreshSharedQuestion } from './libraryCache';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -479,11 +480,7 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshSharedQuestion(queryClient);
       push(
         question.answerSource === 'ai_generated'
           ? `第 ${updated.no.trim()} 题已保存并确认参考答案`
@@ -580,11 +577,8 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      push(`已将第 ${resolvedNo} 题另存为本卷独立变式题，不影响历史考卷`, 'success');
+      refreshSharedQuestion(queryClient);
+      push(`已在题库新建变式，本卷第 ${resolvedNo} 题已改用该变式`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -605,9 +599,7 @@ function QuestionEditorPane({
           }
         : prev,
     );
-    void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-    void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+    refreshSharedQuestion(queryClient);
     push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
   };
 
@@ -625,8 +617,7 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshSharedQuestion(queryClient);
       push(updated.figureMode === 'svg' ? '已切换为矢量配图显示' : '已切换为高清原图显示', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -639,9 +630,8 @@ function QuestionEditorPane({
       setDeleteError(undefined);
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('题目已删除', 'info');
+      refreshReferences(queryClient);
+      push('已从本卷移除该题', 'info');
       onDeleted();
     },
     onError: (err) => setDeleteError((err as Error).message),
@@ -669,8 +659,7 @@ function QuestionEditorPane({
       });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshReferences(queryClient);
       if (created[0]) onSelectQuestion(created[0].id, true);
       push(`已拆分为 ${created.length} 道小问`, 'success');
     },
@@ -924,7 +913,8 @@ function QuestionEditorPane({
             <Button
               size="sm"
               variant="ghost"
-              aria-label="删除本题"
+              aria-label="从本卷移除本题"
+              title="从本卷移除本题"
               className={cn(
                 'text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:min-w-[40px]',
                 SOLID_FOCUS_RING,
@@ -986,7 +976,7 @@ function QuestionEditorPane({
                       <div className="flex flex-col">
                         <span>另存为本卷独立变式题</span>
                         <span className="text-[10.5px] text-[var(--ink-muted)]">
-                          仅修改本卷，保护历史考卷不被改写
+                          在题库新建变式，仅将本卷这一题改为引用变式
                         </span>
                       </div>
                     </DropdownMenuItem>
@@ -997,6 +987,11 @@ function QuestionEditorPane({
           </div>
         </div>
 
+        {question.questionId && (
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+            保存、重裁或重绘会同步题库原题、引用试卷和关联错题，已发回答卷中的题干、答案或配图也可能变化。仅改本卷这道题，请在“更多保存方式”中另存变式后再改图。
+          </p>
+        )}
         <div className="grid grid-cols-3 gap-2">
           <div>
             <label htmlFor={`q-${question.id}-no`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
@@ -1748,9 +1743,9 @@ function QuestionEditorPane({
           setDeleteOpen(v);
           if (!v) setDeleteError(undefined);
         }}
-        title={`确认删除第 ${no} 题？`}
-        description="删除后将从试卷中移除该题并更新整卷 LaTeX，此操作不可撤销。"
-        confirmLabel="确认删除"
+        title={`从本卷移除第 ${question.no} 题？`}
+        description="仅移除本卷这一题并更新整卷 LaTeX。题库原题和其他试卷保留。已批改的分数、作答和错题记录保留，历史答卷可能无法再显示原题。此操作无法撤销。"
+        confirmLabel="确认移除"
         loading={deleteMutation.isPending || deleteLock.locked}
         error={deleteError}
         onConfirm={() => {
@@ -1995,11 +1990,7 @@ function QuestionEditorPane({
                   }
                 : prev,
             );
-            void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-            void queryClient.invalidateQueries({ queryKey: ['papers'] });
-            void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-            void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+            refreshSharedQuestion(queryClient);
             push(`已更新第 ${no.trim() || question.no} 题原图配图`, 'success');
           }}
         />
@@ -3004,9 +2995,7 @@ export function PaperEditorPage() {
       );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('已转正入正式题库', 'success');
+      push('已转为正式试卷，题目入库状态另行管理', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -3017,6 +3006,7 @@ export function PaperEditorPage() {
       setEditingMeta(false);
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['question-references'] });
       push('试卷信息已更新', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -3051,6 +3041,7 @@ export function PaperEditorPage() {
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      refreshReferences(queryClient);
       setSelectedQid(created.id);
       setSelectionAnchorQid(created.id);
       push(`已新增第 ${created.no} 题`, 'success');
@@ -3219,8 +3210,7 @@ export function PaperEditorPage() {
     setEditorRevision((v) => v + 1);
     void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
     void queryClient.invalidateQueries({ queryKey: ['papers'] });
-    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-    void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+    refreshReferences(queryClient);
     push(`已将 ${mergedIds.length} 道题合并为第 ${merged.no} 题（${formatScore(merged.maxScore)} 分）`, 'success');
   };
 
@@ -3500,8 +3490,8 @@ export function PaperEditorPage() {
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/75 px-5 py-2 text-xs"
         >
           <div className="flex items-center gap-2 text-[var(--ink-primary)]">
-            <Badge tone="review">待入库草稿试卷</Badge>
-            <span>当前试卷暂存为草稿，核对补全题干与答案后可一键转正纳入正式题库。</span>
+            <Badge tone="review">草稿试卷</Badge>
+            <span>核对后可转为正式试卷。待确认题目需在题库单独入库。</span>
           </div>
           <Button
             size="sm"
@@ -3511,7 +3501,7 @@ export function PaperEditorPage() {
             onClick={() => promoteDraftToLibraryMutation.mutate()}
           >
             <Check className="h-3.5 w-3.5" />
-            转正入题库
+            转为正式卷
           </Button>
         </div>
       )}
@@ -4263,6 +4253,7 @@ export function PaperEditorPage() {
         onAdded={(created) => {
           void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
           void queryClient.invalidateQueries({ queryKey: ['papers'] });
+          refreshReferences(queryClient);
           setSelectedQid(created.id);
           setSelectionAnchorQid(created.id);
         }}
