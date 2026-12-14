@@ -16,6 +16,7 @@ const mockApi = vi.hoisted(() => ({
   listClasses: vi.fn(),
   listClassStudents: vi.fn(),
   listPapers: vi.fn(),
+  listPoolQuestions: vi.fn(),
   getPaper: vi.fn(),
   listProviders: vi.fn(),
   listPromptTemplates: vi.fn(),
@@ -358,6 +359,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
       { id: 'stu1', username: 'zhang_san', role: 'student', disabled: false, prefs: { locale: 'zh-CN' }, createdAt: '2026-04-01T00:00:00Z' },
     ]);
     mockApi.listPapers.mockResolvedValue([samplePaper]);
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
     mockApi.getPaper.mockResolvedValue(samplePaper);
     mockApi.listProviders.mockResolvedValue([{ id: 'prov1', ownerId: 'u1', name: 'OpenAI', shared: true }]);
     mockApi.listPromptTemplates.mockResolvedValue([]);
@@ -533,8 +535,26 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     });
   });
 
+  it.each([
+    ['/batches/b1', '关联结构化试卷'],
+    ['/batches/b1/submissions/s1', '关联题库试卷'],
+  ])('%s 无可关联试卷时可直接前往试卷库上传', async (path, trigger) => {
+    mockApi.getBatch.mockResolvedValue({ ...sampleBatchDetail, paperId: null, paper: null });
+    mockApi.getSubmission.mockResolvedValue({ ...sampleSubmissionDetail, answerSheetWarning: '缺少原题题干' });
+    mockApi.listPapers.mockResolvedValue([]);
+    const { router } = renderApp([path]);
+
+    fireEvent.click(await screen.findByRole('button', { name: trigger }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(await dialog.findByRole('button', { name: '前往试卷库' }));
+
+    expect(await screen.findByRole('button', { name: '上传第一份试卷' })).toBeEnabled();
+    expect(router.state.location).toMatchObject({ pathname: '/papers', search: '?tab=papers' });
+    expect(router.state.historyAction).toBe('PUSH');
+  });
+
   it('PapersPage：tab 与搜索词 q 同步 URL、单一混合搜索、重载恢复且非法 tab 安全回退', async () => {
-    const first = renderApp(['/papers']);
+    const first = renderApp(['/papers?tab=papers']);
     expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
 
     // 已彻底移除三档工程搜索模式切换器
@@ -704,10 +724,11 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
     reloaded.unmount();
 
-    // 非法 tab 回退 papers
+    // 非法 tab 回退题库
     const invalid = renderApp(['/papers?tab=bogus']);
-    expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /已录入试卷/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('heading', { name: '题库' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '题库' })).toHaveAttribute('aria-current', 'page');
+    invalid.unmount();
   });
 
   it('MistakesPage：URL 筛选参数读写/回退/重载恢复，以及窄屏列表/详情切换交互', async () => {

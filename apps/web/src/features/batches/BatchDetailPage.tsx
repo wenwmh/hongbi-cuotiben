@@ -3278,9 +3278,12 @@ export function BatchDetailPage() {
               正在加载试卷库…
             </div>
           ) : linkablePapers.length === 0 ? (
-            <p className="text-xs text-[var(--ink-muted)]">
-              当前没有可绑定的已完成试卷。请先前往「试卷与题库」上传空白试卷并完成提取。
-            </p>
+            <div className="space-y-2 text-xs text-[var(--ink-secondary)]">
+              <p>暂无可关联的试卷。请先在试卷库上传空白试卷，完成提取后再回来关联。</p>
+              <Button size="sm" variant="secondary" onClick={() => navigate('/papers?tab=papers')}>
+                前往试卷库
+              </Button>
+            </div>
           ) : (
             <Field id="batch-link-paper-select" label="选择要绑定的结构化试卷" required error={linkPaperFieldError}>
               <Select

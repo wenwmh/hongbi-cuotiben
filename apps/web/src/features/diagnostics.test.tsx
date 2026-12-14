@@ -448,7 +448,7 @@ describe('Issue #3 失败诊断闭环与批次详情粘贴守卫', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <AppProviders client={client}>
-        <MemoryRouter initialEntries={['/papers']}>
+        <MemoryRouter initialEntries={['/papers?tab=papers']}>
           <Routes>
             <Route path="/papers" element={<PapersPage />} />
             <Route path="/papers/:paperId" element={<div data-testid="paper-detail-marker">detail</div>} />

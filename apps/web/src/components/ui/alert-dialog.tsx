@@ -20,6 +20,7 @@ export function ConfirmDialog({
   loading = false,
   error,
   onConfirm,
+  onCloseAutoFocus,
   children,
 }: {
   open: boolean;
@@ -32,6 +33,7 @@ export function ConfirmDialog({
   loading?: boolean;
   error?: string | null;
   onConfirm: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   children?: React.ReactNode;
 }) {
   return (
@@ -45,6 +47,7 @@ export function ConfirmDialog({
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className="no-print hb-overlay-in fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px]" />
         <AlertDialogPrimitive.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={(e) => {
             if (loading) e.preventDefault();
           }}
