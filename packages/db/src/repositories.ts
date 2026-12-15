@@ -2,6 +2,11 @@ import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
 export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
+export interface QuestionKeywordPage {
+  offset: number;
+  limit: number;
+  excludeIds?: string[];
+}
 export interface SearchFilter {
   ownerId: string;
   paperId?: string;
@@ -67,6 +72,11 @@ export interface Repositories {
     text: string,
     limit: number,
   ): Promise<Array<{ row: Entities[K]; score: number }>>;
+  questionKeywordPage(
+    filter: SearchFilter,
+    text: string,
+    page: QuestionKeywordPage,
+  ): Promise<{ items: Array<{ row: Entities['questions']; score: number }>; total: number }>;
   nearestScored<K extends SearchTable>(
     table: K,
     filter: SearchFilter,

@@ -167,6 +167,7 @@ async function setupEnv() {
 
   return {
     db,
+    workflow,
     storage,
     app,
     at,
@@ -366,6 +367,67 @@ describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
     expect(staleSlotDelete.statusCode).toBe(412);
     expect(await env.db.get('paperQuestions', slot.id)).toBeTruthy();
     expect((await env.t1('DELETE', `/paper-questions/${slot.id}`)).statusCode).toBe(204);
+  });
+
+  it('paginates tied keyword hits past 500 and deduplicates the hybrid prefix across page sizes', async () => {
+    const { db, workflow, t1, teacher1, at } = await setupEnv();
+    const text = 'pagetoken';
+    const ids = Array.from({ length: 507 }, (_, i) => `page-${String(i + 1).padStart(3, '0')}`);
+    const vector = await workflow.embedWithSpace(teacher1.id, text);
+    for (const id of [...ids, 'semantic-only']) {
+      const content = id === 'semantic-only' ? 'other' : text;
+      await db.put('questions', {
+        id, ownerId: teacher1.id, stemLatex: content, normalizedText: content, createdAt: at, updatedAt: at,
+        ...(['page-001', 'page-501', 'semantic-only'].includes(id)
+          ? { embedding: vector.embedding, embeddingSpace: vector.space }
+          : {}),
+      });
+    }
+    async function browse(mode: string, size: number, total: number) {
+      const seen: string[] = [];
+      for (let offset = 0; offset < total + size; offset += size) {
+        const page = await t1('GET', `/questions?q=${text}&mode=${mode}&limit=${size}&offset=${offset}`);
+        expect(page.statusCode).toBe(200);
+        expect(page.json().total).toBe(total);
+        expect(page.json().items).toHaveLength(Math.max(0, Math.min(size, total - offset)));
+        for (const item of page.json().items) {
+          expect(item.matchMeta.score).toBeGreaterThan(0);
+          expect(item).not.toHaveProperty('embedding');
+          seen.push(item.id);
+        }
+      }
+      return seen;
+    }
+    expect(await browse('keyword', 50, ids.length)).toEqual(ids);
+    const hybrid = await browse('hybrid', 50, ids.length + 1);
+    expect([...hybrid].sort()).toEqual([...ids, 'semantic-only']);
+    expect(hybrid.indexOf('page-501')).toBeLessThan(200);
+    expect(await browse('hybrid', 119, hybrid.length)).toEqual(hybrid);
+
+    await db.put('users', { ...teacher1, prefs: { ...teacher1.prefs, embeddingMode: 'off' } });
+    const embed = vi.spyOn(workflow, 'embedWithTarget');
+    const rerank = vi.spyOn(workflow, 'rerank');
+    expect(await browse('hybrid', 100, ids.length)).toEqual(ids);
+    expect(await browse('rerank', 100, ids.length)).toEqual(ids);
+    expect(embed).not.toHaveBeenCalled();
+    expect(rerank).not.toHaveBeenCalled();
+  });
+
+  it('uses one bounded rerank per page even when keyword hits need supplementing', async () => {
+    const { db, workflow, t1, teacher1, at } = await setupEnv();
+    for (let i = 0; i < 30; i++) {
+      await db.put('questions', {
+        id: `rank-${i}`, ownerId: teacher1.id, stemLatex: 'other', createdAt: at, updatedAt: at,
+      });
+    }
+    const target = vi.spyOn(workflow, 'resolveEmbeddingTarget');
+    const rerank = vi.spyOn(workflow, 'rerank').mockImplementation(async (_, __, rows) => rows.map((r) => r.id));
+    const page = await t1('GET', '/questions?q=unmatched&mode=rerank&limit=5&offset=20');
+    expect(page.json()).toMatchObject({ total: 25, searchWindow: { mode: 'rerank', candidateLimit: 25 } });
+    expect(page.json().items).toHaveLength(5);
+    expect(target).toHaveBeenCalledTimes(1);
+    expect(rerank).toHaveBeenCalledTimes(1);
+    expect(rerank.mock.calls[0][2]).toHaveLength(25);
   });
 
   it('supports standalone pool CRUD, tenant isolation, hybrid search, verify, and figure ETag caching', async () => {

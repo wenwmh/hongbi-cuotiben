@@ -52,9 +52,9 @@ import {
   stripEmbedding,
 } from './context.js';
 import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
-import { searchScored } from './search.js';
 import { assertExpectedUpdatedAt, nextUpdatedAt } from './deletion-guards.js';
 import { lockLinkedMistakes } from './linked-mistakes.js';
+import { searchQuestionPage } from './question-search.js';
 import {
   assertPaperIdleForRebind,
   lockPaperBatches,
@@ -65,7 +65,6 @@ export { cleanupRetiredQuestionFigureKeys };
 
 const POOL_FIGURE_MAX_BYTES = 6 * 1024 * 1024;
 const REDRAW_FIGURE_TIMEOUT_MS = 60_000;
-const MAX_SEARCH_WINDOW = 500;
 const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -1066,43 +1065,22 @@ export function questionRoutes(ctx: Context) {
       const { q, mode, poolStatus, kind, subject, limit, offset } = req.query;
       const targetOwnerId = a.role === 'admin' && req.query.ownerId ? req.query.ownerId : a.id;
 
-      if (q && q.length > 0) {
-        const filter: SearchFilter = {
-          ownerId: targetOwnerId,
-          ...(poolStatus === 'all'
-            ? { includeIncomplete: true }
-            : poolStatus
-              ? { poolStatus }
-              : {}),
-          ...(kind ? { kind } : {}),
-          ...(subject ? { subject } : {}),
-        };
-        const fetchLimit = Math.min(MAX_SEARCH_WINDOW, Math.max(limit, offset + limit));
-        const scored = await searchScored(ctx, 'questions', filter, {
-          q,
-          mode,
-          limit: fetchLimit,
-        });
-        const items =
-          offset >= MAX_SEARCH_WINDOW
-            ? []
-            : scored.slice(offset, offset + limit).map(({ row, matchMeta }) => ({
-                ...stripEmbedding(row),
-                matchMeta,
-              }));
-        return { items, total: scored.length };
-      }
-
-      const page = await listQuestionsPage(db, {
+      const filter: SearchFilter = {
         ownerId: targetOwnerId,
         poolStatus: poolStatus && poolStatus !== 'all' ? poolStatus : undefined,
         includeIncomplete: poolStatus === 'all',
         kind,
-        subject,
-        limit,
-        offset,
-      });
+        subject: subject || undefined,
+      };
+      if (q) {
+        const page = await searchQuestionPage(ctx, filter, { q, mode, limit, offset });
+        return {
+          ...page,
+          items: page.items.map(({ row, matchMeta }) => ({ ...stripEmbedding(row), matchMeta })),
+        };
+      }
 
+      const page = await listQuestionsPage(db, { ...filter, limit, offset });
       return {
         items: page.items.map(stripEmbedding),
         total: page.total,

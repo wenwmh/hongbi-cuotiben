@@ -201,6 +201,9 @@ export interface ListPoolQuestionsParams {
 export interface ListPoolQuestionsResponse {
   items: PoolQuestionView[];
   total: number;
+  searchWindow?:
+    | { mode: 'hybrid'; rankedCount: number; semanticLimit: number }
+    | { mode: 'rerank'; candidateLimit: number };
 }
 
 export interface PoolQuestionPaperRef {

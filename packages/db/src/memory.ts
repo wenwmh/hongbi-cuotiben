@@ -8,6 +8,7 @@ import type {
   PaperPositions,
   Repositories,
   SearchFilter,
+  QuestionKeywordPage,
   SearchTable,
 } from './repositories.js';
 type Row = Entities[Entity];
@@ -368,6 +369,14 @@ export class MemoryRepositories implements Repositories {
     q: string,
     limit: number,
   ): Promise<Array<{ row: Entities[K]; score: number }>> {
+    return (await this.rankKeywords(k, f, q)).slice(0, limit);
+  }
+  async questionKeywordPage(f: SearchFilter, text: string, { offset, limit, excludeIds }: QuestionKeywordPage) {
+    const excluded = new Set(excludeIds);
+    const rows = (await this.rankKeywords('questions', f, text)).filter(({ row }) => !excluded.has(row.id));
+    return { items: rows.slice(offset, offset + limit), total: rows.length };
+  }
+  private async rankKeywords<K extends SearchTable>(k: K, f: SearchFilter, q: string) {
     const cleaned = q.toLowerCase().trim().slice(0, 400);
     if (!cleaned) return [];
     const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
@@ -407,7 +416,6 @@ export class MemoryRepositories implements Repositories {
         return { row: { ...row, embedding: null } as Entities[K], score };
       })
       .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))
-      .slice(0, limit);
+      .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id));
   }
 }

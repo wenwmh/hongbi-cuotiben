@@ -589,7 +589,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择试卷 丙卷' }));
     fireEvent.click(button('正式试卷 (3)'));
     expect(screen.getByRole('checkbox', { name: '选择试卷 丁卷' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选当前试卷' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选当前列表' }));
     fireEvent.click(button('删除试卷（2）'));
     const dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent('题库原题和其他试卷保留');

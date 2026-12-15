@@ -29,7 +29,7 @@ import {
   extractClipboardImageFiles,
   SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
 } from '@/lib/files';
-import { resolveCorrectionImageMime } from '@/lib/mistakesApi';
+import { matchTierBadgeClass, resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import {
   formatScore,
   getPoolStatusMeta,
@@ -935,6 +935,7 @@ export function QuestionPoolView({
     });
   }, [poolQuery.data, setSelectedMap]);
   const total = poolQuery.data?.total ?? 0;
+  const searchWindow = poolQuery.data?.searchWindow;
   const pageKey = JSON.stringify(poolQueryParams);
   const manage = useQuestionManagement(items, selectedMap, setSelectedMap, pageKey);
   const deleting = manage.plan?.action === 'delete';
@@ -1088,6 +1089,12 @@ export function QuestionPoolView({
             试卷查重
           </Button>
       </div>
+      {searchWindow?.mode === 'hybrid' && (
+        <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+          语义检索最多取 {searchWindow.semanticLimit} 题参与排序。
+          {total > searchWindow.rankedCount && `前 ${searchWindow.rankedCount} 题综合排序，后续 ${total - searchWindow.rankedCount} 题按关键词排序。`}
+        </p>
+      )}
       <QuestionActions manage={manage} items={items} selected={selectedList} score={selectedTotalScore}
         assemble={() => setAssembleOpen(true)} />
       <ContentSoftSwap swapKey={pageKey}>
@@ -1157,6 +1164,11 @@ export function QuestionPoolView({
                     <span className="font-semibold text-[var(--ink-primary)]">{getQuestionKindLabel(q.kind)}</span>
                     <span className="font-mono-data">{formatScore(q.defaultMaxScore)} 分</span>
                     {q.subject && <span>{q.subject}</span>}
+                    {q.matchMeta && (
+                      <span className={cn('rounded-[3px] px-1.5 py-0.5 font-mono-data', matchTierBadgeClass(q.matchMeta.tier))}>
+                        {q.matchMeta.label} {q.matchMeta.score}%
+                      </span>
+                    )}
                     {q.parts && q.parts.length > 0 && <span>{q.parts.length} 小问</span>}
                     {busy && <span>{job?.action} · {job?.state}</span>}
                     {q.answerSource === 'ai_generated' && <Badge tone="review">AI 拟答</Badge>}
