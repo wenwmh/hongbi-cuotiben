@@ -1518,6 +1518,98 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         expect(overviewAfterRebind.highFrequency).toBe(0);
         expect(overviewAfterRebind.unbound.map((u) => u.id).sort()).toEqual([mBound1.id, mManual.id].sort());
         expect(overviewAfterRebind.unbound.find((u) => u.id === mBound1.id)?.stemLatex).toBe('历史原题干 $a+b=1$');
+
+        // studentMistakes SQL 3VL NULL defense:
+        // 1) online assignment missing assignment_submissions row OR state='returned' with submissionId=null MUST NOT leak analysisLatex
+        // 2) orphaned paperQuestionId mistake (questionResultId=null, questionId=null) MUST preserve stemLatex/figure
+        // 3) historyResultIds deep-link filter + combined filters
+        const bLeak1 = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          paperId: realPaper.id,
+          title: '3VL Missing Asub Batch',
+          published: true,
+          showAnswers: true,
+          createdAt: pushAt,
+        });
+        await db.put('assignments', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          batchId: bLeak1.id,
+          title: '3VL Missing Asub Asgn',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const sLeak1 = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: bLeak1.id,
+          studentId: pushStu2,
+          label: 'stu2',
+          sourceFiles: pushFile,
+          status: 'done',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const qrLeak1 = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: sLeak1.id,
+          paperQuestionId: pq1.id,
+          questionId: qNew.id,
+          orderIndex: 0,
+          questionNo: '1',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          answerSliceKey: 'slice/leak1.webp',
+          updatedAt: pushAt,
+        });
+        const mLeak1 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: pushStu2,
+          questionResultId: qrLeak1.id,
+          historyResultIds: ['hist-qr-legacy', qrLeak1.id],
+          paperQuestionId: pq1.id,
+          questionId: qNew.id,
+          title: '3VL Missing Asub Mistake',
+          stemLatex: '3VL 题干',
+          analysisLatex: '绝不能泄漏的参考解析',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const mOrphanPqDb = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: pushStu2,
+          questionResultId: null,
+          paperQuestionId: pq1.id,
+          questionId: null,
+          title: '3VL Orphan PQ Mistake',
+          stemLatex: '孤立槽位题干必须保留',
+          analysisLatex: '不应泄漏',
+          figureSvg: '<svg><path d="M0 0"/></svg>',
+          figureImageKey: 'mistakes/3vl/fig.png',
+          figureMode: 'image',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+
+        const stu2Mistakes = await db.studentMistakes({ studentId: pushStu2 });
+        const leakRow = stu2Mistakes.find((x) => x.id === mLeak1.id)!;
+        expect(leakRow.source?.showAnswers).toBe(false);
+        expect(leakRow.analysisLatex).toBe('');
+        expect(leakRow.answerSliceUrl).toBeNull();
+
+        const orphanPqRow = stu2Mistakes.find((x) => x.id === mOrphanPqDb.id)!;
+        expect(orphanPqRow.stemLatex).toBe('孤立槽位题干必须保留');
+        expect(orphanPqRow.figureSvg).toBe('<svg><path d="M0 0"/></svg>');
+        expect(orphanPqRow.hasFigureImage).toBe(true);
+        expect(orphanPqRow.figureMode).toBe('image');
+        expect(orphanPqRow.analysisLatex).toBe('');
+
+        expect((await db.studentMistakes({ studentId: pushStu2, questionResultId: 'hist-qr-legacy' })).map((x) => x.id)).toEqual([mLeak1.id]);
+        expect(await db.studentMistakes({ studentId: pushStu2, mistakeId: mLeak1.id, favorite: true })).toEqual([]);
       } finally {
         for (const uid of [pushTeacher, pushOtherTeacher, pushStu1, pushStu2, pushStuLeft]) {
           await db.remove('users', uid).catch(() => {});

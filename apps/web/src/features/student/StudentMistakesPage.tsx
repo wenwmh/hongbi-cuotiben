@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   BookMarked,
@@ -39,6 +40,7 @@ import {
 } from '@/lib/mistakesApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
+import { ContentSoftSwap, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { SafeImage } from '@/components/SafeImage';
@@ -83,6 +85,7 @@ function formatSourceSummary(source: StudentMistakeView['source']): string {
 export function StudentMistakesPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion() ?? false;
   const patchLock = useSubmitLock();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -436,7 +439,9 @@ export function StudentMistakesPage() {
                 >
                   <span>{opt.label}</span>
                   {active && (
-                    <span
+                    <motion.span
+                      layoutId={reducedMotion ? undefined : 'student-mistakes-filter-indicator'}
+                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] bg-[var(--brand)]"
                     />
@@ -447,6 +452,7 @@ export function StudentMistakesPage() {
           </div>
 
           {/* 1px 细线目录列表（零卡片堆叠、零框套框） */}
+          <ContentSoftSwap swapKey={`${filter}:${imageSearchState ? 'img' : 'list'}`}>
           {isLoading ? (
             <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-secondary)]">
               <Spinner className="mr-2 h-3.5 w-3.5" />
@@ -609,11 +615,13 @@ export function StudentMistakesPage() {
               })}
             </div>
           )}
+          </ContentSoftSwap>
         </aside>
 
         {/* ==================== 右侧：纯白练习册单页纸（#FFFFFF） ==================== */}
         <div className={cn('min-w-0', !mobileDetailOpen && 'hidden md:block')}>
           {activeMistake ? (
+            <ContentSoftSwap swapKey={activeMistake.id}>
             <MistakeWorkbookSheet
               key={activeMistake.id}
               mistake={activeMistake}
@@ -678,6 +686,7 @@ export function StudentMistakesPage() {
                 void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
               }}
             />
+            </ContentSoftSwap>
           ) : (
             !isLoading && (
               <div className="hidden rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-8 py-20 text-center md:block">

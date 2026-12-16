@@ -17,6 +17,7 @@ import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime } from '@/lib/format';
 import { Button, FormError, Input, Spinner } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { StaggerItem } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 
 const CLASS_CODE_RE = /^\d{6}$/;
@@ -266,11 +267,12 @@ export function StudentProfilePage() {
               </p>
             ) : (
               <ul className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
-                {classes.map((cls) => (
-                  <li
-                    key={cls.id}
-                    className="flex flex-wrap items-center justify-between gap-3 py-3.5"
-                  >
+                {classes.map((cls, idx) => (
+                  <li key={cls.id}>
+                    <StaggerItem
+                      index={idx}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+                    >
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-editorial-serif text-[14.5px] font-semibold text-[var(--ink-primary)]">
                         {cls.name}
@@ -295,6 +297,7 @@ export function StudentProfilePage() {
                         退出班级
                       </button>
                     </div>
+                    </StaggerItem>
                   </li>
                 ))}
               </ul>

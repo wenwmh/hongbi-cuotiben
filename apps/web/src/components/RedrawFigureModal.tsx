@@ -1,9 +1,15 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Check, Sparkles } from 'lucide-react';
 import type { FigureKind } from '@hongbi/schema';
 import type { RedrawFigureInput, RedrawFigureKind } from '@/lib/api';
+import { CollapseMotion } from './ui/motion';
 import { Button, DialogActionBar, Field, ModalDialog, Textarea } from './ui/primitives';
 import { cn } from './ui/utils';
+
+const REDRAW_STAGES = [
+  { key: 'analyze', label: '识别原图结构', detail: '正在识别原图几何结构、坐标关系与题干条件…' },
+  { key: 'compile', label: '编译矢量图', detail: '正在合成并校验出版级 SVG / TikZ 矢量配图…' },
+] as const;
 
 const REDRAW_KIND_OPTIONS: Array<{
   value: RedrawFigureKind;
@@ -50,8 +56,13 @@ export function RedrawFigureModal<T>({
   returnFocus,
 }: RedrawFigureModalProps<T>) {
   const stopButton = useRef<HTMLButtonElement>(null);
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
+  const focusInstructionsPending = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
+  const [stageIndex, setStageIndex] = useState<0 | 1>(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [abortedInPlace, setAbortedInPlace] = useState(false);
   const [error, setError] = useState<string>();
   const [figureKind, setFigureKind] = useState<RedrawFigureKind>(() =>
     inferInitialRedrawKind(initialFigureKind),
@@ -65,8 +76,15 @@ export function RedrawFigureModal<T>({
   };
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      focusInstructionsPending.current = false;
+      return;
+    }
+    focusInstructionsPending.current = false;
     setPending(false);
+    setStageIndex(0);
+    setElapsedSec(0);
+    setAbortedInPlace(false);
     setError(undefined);
     setFigureKind(inferInitialRedrawKind(initialFigureKind));
     setInstructions('');
@@ -79,9 +97,43 @@ export function RedrawFigureModal<T>({
     if (open && pending) stopButton.current?.focus();
   }, [open, pending]);
 
+  useLayoutEffect(() => {
+    if (!open || pending || !focusInstructionsPending.current) return;
+    focusInstructionsPending.current = false;
+    const el = instructionsRef.current ?? document.getElementById('redraw-figure-instructions');
+    if (el instanceof HTMLElement && el.isConnected) {
+      el.focus();
+    }
+  }, [open, pending, abortedInPlace]);
+
+  useEffect(() => {
+    if (!open || !pending) {
+      setStageIndex(0);
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const stageTimer = window.setTimeout(() => setStageIndex(1), 2200);
+    const tickTimer = window.setInterval(() => {
+      setElapsedSec(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => {
+      window.clearTimeout(stageTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, [open, pending]);
+
   const close = () => {
     stopWaiting();
     onOpenChange(false);
+  };
+
+  const abortAndStay = () => {
+    stopWaiting();
+    focusInstructionsPending.current = true;
+    setPending(false);
+    setAbortedInPlace(true);
+    setError(undefined);
   };
 
   const submit = async () => {
@@ -89,6 +141,9 @@ export function RedrawFigureModal<T>({
     const request = new AbortController();
     activeRequest.current = request;
     setPending(true);
+    setStageIndex(0);
+    setElapsedSec(0);
+    setAbortedInPlace(false);
     setError(undefined);
     const trimmed = instructions.trim();
     try {
@@ -97,7 +152,7 @@ export function RedrawFigureModal<T>({
         { figureKind, ...(trimmed ? { instructions: trimmed } : {}) },
         request.signal,
       );
-      // 断连并不保证后台取消；即使旧请求仍正常返回，也不能写缓存、关窗或弹提示。
+      // 已中止的旧请求绝不写缓存、关窗或弹提示；后端同步基于 clientSignal 阻止覆盖原图。
       if (activeRequest.current !== request) return;
       onSuccess(updated);
       onOpenChange(false);
@@ -111,6 +166,8 @@ export function RedrawFigureModal<T>({
       }
     }
   };
+
+  const currentStage = REDRAW_STAGES[stageIndex];
 
   return (
     <ModalDialog
@@ -128,7 +185,7 @@ export function RedrawFigureModal<T>({
         if (!next) close();
       }}
       title={title}
-      description="停止等待不代表取消后台重绘。结果仍可能更新本题及关联试卷、错题；再次重绘前请刷新核对，避免互相覆盖。"
+      description="点击停止将立即中止本次 HTTP 请求并阻止服务端写库覆盖原图；若底层模型调用刚刚发出仍在收尾，停止等待不代表取消后台重绘计费，但原图安全不受覆盖。"
       widthClass="max-w-lg"
       footer={
         <DialogActionBar error={error}>
@@ -138,8 +195,17 @@ export function RedrawFigureModal<T>({
             className="max-sm:min-h-[40px]"
             onClick={close}
           >
-            {pending ? '停止等待并关闭' : '取消'}
+            {pending ? '停止等待并取消重绘' : '取消'}
           </Button>
+          {pending && (
+            <Button
+              variant="ghost"
+              className="max-sm:min-h-[40px]"
+              onClick={abortAndStay}
+            >
+              仅中止并改说明
+            </Button>
+          )}
           <Button
             type="submit"
             form="redraw-figure-form"
@@ -148,7 +214,7 @@ export function RedrawFigureModal<T>({
             className="max-sm:min-h-[40px]"
           >
             {!pending && <Sparkles className="h-3.5 w-3.5" />}
-            <span aria-live="polite">{pending ? '重绘中…' : error ? '重试重绘' : '开始矢量重绘'}</span>
+            <span aria-live="polite">{pending ? '重绘中…' : error || abortedInPlace ? '重试重绘' : '开始矢量重绘'}</span>
           </Button>
         </DialogActionBar>
       }
@@ -161,6 +227,75 @@ export function RedrawFigureModal<T>({
         }}
         className="space-y-4"
       >
+        <CollapseMotion open={pending || abortedInPlace}>
+          <div
+            role="status"
+            aria-live="polite"
+            data-slot="redraw-progress-panel"
+            className={cn(
+              'rounded-[6px] border px-3.5 py-3 text-xs space-y-2',
+              abortedInPlace
+                ? 'border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]'
+                : 'border-[var(--brand-border)] bg-[var(--brand-tint)]/65 text-[var(--ink-primary)]',
+            )}
+          >
+            {abortedInPlace ? (
+              <div className="space-y-1">
+                <p className="font-medium">已中止本次重绘请求，原图不会被覆盖</p>
+                <p className="text-[11px] text-[var(--ink-secondary)]">
+                  若上游模型调用已在收尾阶段，后端会直接丢弃其返回结果。你可以调整图类或微调说明后立即重试。
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-medium text-[var(--brand-ink)]">
+                    <span className="h-2 w-2 rounded-full bg-[var(--brand)] motion-safe:animate-pulse" aria-hidden="true" />
+                    <span>{currentStage.detail}</span>
+                  </div>
+                  {elapsedSec > 0 && (
+                    <span className="font-mono-data shrink-0 text-[11px] text-[var(--ink-muted)]">
+                      {elapsedSec}s
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  {REDRAW_STAGES.map((stage, idx) => {
+                    const done = stageIndex > idx;
+                    const active = stageIndex === idx;
+                    return (
+                      <div key={stage.key} className="flex items-center gap-1.5">
+                        {idx > 0 && <span className="text-[var(--ink-muted)]" aria-hidden="true">→</span>}
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 font-medium transition-colors',
+                            done
+                              ? 'bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+                              : active
+                                ? 'bg-[var(--bg-surface)] text-[var(--brand-ink)] shadow-2xs'
+                                : 'text-[var(--ink-muted)]',
+                          )}
+                        >
+                          {done && <Check className="h-3 w-3" />}
+                          {idx + 1}. {stage.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border-default)]">
+                  <div
+                    className={cn(
+                      'hb-progress-shimmer relative h-full rounded-full bg-[var(--brand)] transition-[width] duration-500',
+                      stageIndex === 0 ? 'w-[42%]' : 'w-[82%]',
+                    )}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </CollapseMotion>
+
         <div className="space-y-1.5">
           <span className="block text-xs font-medium text-[var(--ink-secondary)]">图形类别</span>
           <div role="radiogroup" aria-label="矢量重绘图形类别" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -218,6 +353,7 @@ export function RedrawFigureModal<T>({
           hint="例如：标出直角符号与中点 M、去除卷面铅笔辅助线、只保留正方形 ABCD 与对角线"
         >
           <Textarea
+            ref={instructionsRef}
             rows={3}
             disabled={pending}
             value={instructions}

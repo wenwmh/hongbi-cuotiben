@@ -365,8 +365,84 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
+  async function loadEnrichedStudentMistakes(
+    studentId: string,
+    opts: {
+      rows?: Mistake[];
+      favorite?: boolean;
+      corrected?: boolean;
+      mistakeId?: string;
+      questionResultId?: string;
+      orderedIds?: readonly string[];
+      matchMetaById?: Map<string, MistakeMatchMeta>;
+    },
+  ): Promise<StudentMistakeView[]> {
+    if (db.studentMistakes) {
+      const items = await db.studentMistakes({
+        studentId,
+        favorite: opts.favorite,
+        corrected: opts.corrected,
+        mistakeId: opts.mistakeId,
+        questionResultId: opts.questionResultId,
+        ids: opts.orderedIds,
+      });
+      if (opts.orderedIds) {
+        const byId = new Map(items.map((item) => [item.id, item]));
+        return opts.orderedIds.flatMap((mid) => {
+          const item = byId.get(mid);
+          if (!item) return [];
+          const meta = opts.matchMetaById?.get(mid);
+          return [meta ? { ...item, matchMeta: meta } : item];
+        });
+      }
+      return opts.matchMetaById
+        ? items.map((item) => {
+            const meta = opts.matchMetaById?.get(item.id);
+            return meta ? { ...item, matchMeta: meta } : item;
+          })
+        : items;
+    }
+    let rows = opts.rows;
+    if (!rows) {
+      if (opts.mistakeId) {
+        const oneRow = await db.get('mistakes', opts.mistakeId);
+        rows = oneRow && oneRow.ownerId === studentId ? [oneRow] : [];
+      } else if (opts.orderedIds) {
+        const fetched = await listIn(db, 'mistakes', 'id', opts.orderedIds, { ownerId: studentId }, { lite: true });
+        const byId = new Map(fetched.map((m) => [m.id, m]));
+        rows = opts.orderedIds.flatMap((mid) => {
+          const m = byId.get(mid);
+          return m ? [m] : [];
+        });
+      } else {
+        rows = await listLite(db, 'mistakes', {
+          ownerId: studentId,
+          ...(opts.favorite !== undefined ? { favorite: opts.favorite } : {}),
+        });
+      }
+      if (opts.favorite !== undefined) {
+        rows = rows.filter((m) => m.favorite === opts.favorite);
+      }
+      if (opts.corrected !== undefined) {
+        rows = rows.filter((m) => (opts.corrected ? m.corrections.length > 0 : m.corrections.length === 0));
+      }
+      if (opts.questionResultId) {
+        rows = rows.filter(
+          (m) =>
+            m.questionResultId === opts.questionResultId ||
+            (m.historyResultIds ?? []).includes(opts.questionResultId!),
+        );
+      }
+      if (!opts.orderedIds) {
+        rows = [...rows].sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
+      }
+    }
+    return enrichStudentMistakes(studentId, rows, opts.matchMetaById);
+  }
+
   app.get(prefix + '/student/classes', async (req) => {
     const a = await student(req);
+    if (db.studentClasses) return db.studentClasses(a.id);
     const memberships = await db.list('memberships', { studentId: a.id });
     if (memberships.length === 0) return [];
     const classes = await listIn(db, 'classes', 'id', memberships.map((m) => m.classId));
@@ -856,16 +932,16 @@ export function studentRoutes(ctx: Context) {
         querystring: z.object({
           favorite: z.stringbool().optional(),
           corrected: z.stringbool().optional(),
+          mistakeId: z.string().min(1).max(128).optional(),
+          questionResultId: z.string().min(1).max(128).optional(),
           q: z.string().max(4000).optional(),
         }),
       },
     },
     async (req) => {
       const a = await student(req);
-      const { favorite, corrected, q } = req.query;
+      const { favorite, corrected, mistakeId, questionResultId, q } = req.query;
       const cleaned = normalizeLatexForSearch(q ?? '');
-      let rows: Mistake[];
-      let matchMetaById: Map<string, MistakeMatchMeta> | undefined;
       if (cleaned) {
         const scored = await searchScored(
           ctx,
@@ -873,20 +949,31 @@ export function studentRoutes(ctx: Context) {
           { ownerId: a.id, favorite },
           { q: (q ?? '').trim(), mode: 'keyword', limit: 200 },
         );
-        rows = scored.map((x) => x.row);
-        matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
-      } else {
-        rows = db.browseMistakes
-          ? await db.browseMistakes({ ownerId: a.id, favorite, corrected })
-          : await listLite(db, 'mistakes', { ownerId: a.id, favorite });
+        let rows = scored.map((x) => x.row);
+        if (corrected !== undefined) {
+          rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));
+        }
+        if (mistakeId) rows = rows.filter((m) => m.id === mistakeId);
+        if (questionResultId) {
+          rows = rows.filter(
+            (m) =>
+              m.questionResultId === questionResultId ||
+              (m.historyResultIds ?? []).includes(questionResultId),
+          );
+        }
+        const matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
+        return loadEnrichedStudentMistakes(a.id, {
+          rows,
+          orderedIds: rows.map((r) => r.id),
+          matchMetaById,
+        });
       }
-      if (corrected !== undefined) {
-        rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));
-      }
-      if (!cleaned) {
-        rows = [...rows].sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
-      }
-      return enrichStudentMistakes(a.id, rows, matchMetaById);
+      return loadEnrichedStudentMistakes(a.id, {
+        favorite,
+        corrected,
+        mistakeId,
+        questionResultId,
+      });
     },
   );
 
@@ -903,11 +990,12 @@ export function studentRoutes(ctx: Context) {
           input: req.body,
           signal,
         });
-        const items = await enrichStudentMistakes(
-          a.id,
-          res.scored.map((x) => x.row),
-          new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
-        );
+        const rows = res.scored.map((x) => x.row);
+        const items = await loadEnrichedStudentMistakes(a.id, {
+          rows,
+          orderedIds: rows.map((r) => r.id),
+          matchMetaById: new Map(res.scored.map((x) => [x.row.id, x.matchMeta])),
+        });
         return {
           extractedQuery: res.extractedQuery,
           extractedSummary: res.extractedSummary,
@@ -961,8 +1049,8 @@ export function studentRoutes(ctx: Context) {
     const a = await student(req);
     const m = exists(await db.get('mistakes', req.params.id));
     if (m.ownerId !== a.id) deny();
-    const [enriched] = await enrichStudentMistakes(a.id, [m]);
-    return enriched;
+    const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [m], mistakeId: m.id });
+    return exists(enriched);
   });
 
   app.patch(
@@ -980,8 +1068,8 @@ export function studentRoutes(ctx: Context) {
           updatedAt: now(),
         });
       });
-      const [enriched] = await enrichStudentMistakes(a.id, [updated]);
-      return enriched;
+      const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [updated], mistakeId: updated.id });
+      return enriched ?? (await enrichStudentMistakes(a.id, [updated]))[0];
     },
   );
 
@@ -1032,8 +1120,8 @@ export function studentRoutes(ctx: Context) {
           throw err;
         });
 
-      const [enriched] = await enrichStudentMistakes(a.id, [updated]);
-      return reply.code(201).send(enriched);
+      const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [updated], mistakeId: updated.id });
+      return reply.code(201).send(enriched ?? (await enrichStudentMistakes(a.id, [updated]))[0]);
     },
   );
 

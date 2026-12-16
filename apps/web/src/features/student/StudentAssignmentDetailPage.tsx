@@ -41,6 +41,7 @@ import {
 } from '@/lib/format';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Spinner, Textarea, cn } from '@/components/ui/primitives';
+import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
 import { SafeImage } from '@/components/SafeImage';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
@@ -72,6 +73,7 @@ export function StudentAssignmentDetailPage() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const albumInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const paperViewerTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [draftFiles, setDraftFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
@@ -931,6 +933,7 @@ export function StudentAssignmentDetailPage() {
                   </Button>
                   {feedback.pageCount > 0 && (
                     <Button
+                      ref={paperViewerTriggerRef}
                       type="button"
                       variant="secondary"
                       size="md"
@@ -959,7 +962,7 @@ export function StudentAssignmentDetailPage() {
               </div>
 
               {/* 内联展开原卷翻页对照（不另起嵌套卡片） */}
-              {paperViewerOpen && feedback.pageCount > 0 && (
+              <CollapseMotion open={paperViewerOpen && feedback.pageCount > 0} triggerRef={paperViewerTriggerRef}>
                 <div className="border-t border-[var(--border-default)] pt-4">
                   <div className="flex items-center justify-between gap-2 pb-3">
                     <Button
@@ -1014,7 +1017,7 @@ export function StudentAssignmentDetailPage() {
                     点击答卷可全屏放大检视高清原卷
                   </p>
                 </div>
-              )}
+              </CollapseMotion>
             </section>
 
             {/* 逐题批阅明细（彻底拆掉多层嵌套灰框，纯 1px 细横线编排） */}
@@ -1065,6 +1068,7 @@ export function StudentAssignmentDetailPage() {
                 </div>
               </div>
 
+              <ContentSoftSwap swapKey={questionFilter}>
               {visibleResults.length === 0 ? (
                 <div className="border-t border-[var(--border-default)] py-10 text-center">
                   <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--verdict-correct)]" />
@@ -1083,6 +1087,7 @@ export function StudentAssignmentDetailPage() {
                   ))}
                 </div>
               )}
+              </ContentSoftSwap>
             </section>
           </div>
         )}
@@ -1106,6 +1111,7 @@ function FeedbackQuestionProofRow({
   showAnswers: boolean;
 }) {
   const [answerOpen, setAnswerOpen] = useState(false);
+  const answerTriggerRef = useRef<HTMLButtonElement>(null);
   const enrichedItem = item as EnrichedStudentAssignmentFeedbackResult;
   const verdictMeta = getVerdictMeta(item.verdict);
   const errorTagMeta = getErrorTagMeta(item.errorTag);
@@ -1328,6 +1334,7 @@ function FeedbackQuestionProofRow({
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-1">
           {hasReferenceContent ? (
             <button
+              ref={answerTriggerRef}
               type="button"
               aria-expanded={answerOpen}
               onClick={() => setAnswerOpen((v) => !v)}
@@ -1356,7 +1363,7 @@ function FeedbackQuestionProofRow({
         </div>
       )}
 
-      {hasReferenceContent && answerOpen && (
+      <CollapseMotion open={hasReferenceContent && answerOpen} triggerRef={answerTriggerRef}>
         <div className="mt-2.5 space-y-2 border-l-2 border-[var(--verdict-correct-border)] pl-3.5 text-[13.5px] leading-[1.85]">
           {item.answerLatex && (
             <div>
@@ -1398,7 +1405,7 @@ function FeedbackQuestionProofRow({
             </div>
           )}
         </div>
-      )}
+      </CollapseMotion>
     </div>
   );
 }

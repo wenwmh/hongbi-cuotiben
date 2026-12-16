@@ -1,6 +1,19 @@
 import pg from 'pg';
-import { assignmentCounts, embedding, entities, studentAssignmentListItem } from '@hongbi/schema';
-import type { Entities, EntityInput } from '@hongbi/schema';
+import {
+  assignmentCounts,
+  embedding,
+  entities,
+  normalizeQuestionNo,
+  studentAssignmentListItem,
+  studentClassView,
+} from '@hongbi/schema';
+import type {
+  Entities,
+  EntityInput,
+  QuestionPart,
+  StudentClassView,
+  StudentMistakeView,
+} from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
 import type {
@@ -14,6 +27,7 @@ import type {
   Repositories,
   SearchFilter,
   SearchTable,
+  StudentMistakeQueryFilter,
   Summary,
   PaperListSummary,
   BatchFeedSummary,
@@ -343,6 +357,392 @@ export class PgRepositories implements Repositories {
       }
     }
     await this.query(`DELETE FROM ${table(k)} WHERE id=$1`, [id]);
+  }
+  async studentClasses(studentId: string): Promise<StudentClassView[]> {
+    const { rows } = await this.query(
+      `SELECT c.id, c.name, c.code, COALESCE(u.username, '') AS teacher_username, m.joined_at
+       FROM memberships m
+       JOIN classes c ON c.id = m.class_id
+       LEFT JOIN users u ON u.id = c.owner_id
+       WHERE m.student_id = $1
+       ORDER BY m.joined_at DESC, c.id COLLATE "C" ASC`,
+      [studentId],
+    );
+    return rows
+      .map((row) => studentClassView.parse(decodeRow(row)))
+      .sort((x, y) => y.joinedAt.localeCompare(x.joinedAt) || x.id.localeCompare(y.id));
+  }
+  async studentMistakes(filter: StudentMistakeQueryFilter): Promise<StudentMistakeView[]> {
+    if (filter.ids && filter.ids.length === 0) return [];
+    const params: unknown[] = [filter.studentId];
+    const where: string[] = ['m.owner_id = $1'];
+    if (filter.favorite !== undefined) {
+      params.push(filter.favorite);
+      where.push(`m.favorite = $${params.length}`);
+    }
+    if (filter.corrected !== undefined) {
+      params.push(filter.corrected);
+      where.push(`(jsonb_array_length(m.corrections) > 0) = $${params.length}`);
+    }
+    if (filter.ids) {
+      params.push([...new Set(filter.ids.filter(Boolean))]);
+      where.push(`m.id = ANY($${params.length}::text[])`);
+    }
+    if (filter.mistakeId) {
+      params.push(filter.mistakeId);
+      where.push(`m.id = $${params.length}`);
+    }
+    if (filter.questionResultId) {
+      params.push(filter.questionResultId);
+      where.push(
+        `(m.question_result_id = $${params.length} OR m.history_result_ids @> jsonb_build_array($${params.length}::text))`,
+      );
+    }
+    const { rows } = await this.query(
+      `WITH base AS (
+         SELECT
+           m.id, m.attempt_count, m.title, m.question_result_id, m.paper_question_id, m.question_id AS m_qid,
+           m.stem_latex AS m_stem, m.student_wrong_latex, m.analysis_latex AS m_analysis,
+           m.figure_svg AS m_fig_svg, m.figure_image_key AS m_fig_key, m.figure_mode AS m_fig_mode,
+           m.favorite, m.mastered, m.corrections, m.created_at, m.updated_at,
+           qr.id AS qr_id, qr.question_no, qr.page AS qr_page, qr.wrong_excerpt_latex, qr.comment AS qr_comment,
+           qr.answer_slice_key,
+           COALESCE(
+             qr.id IS NOT NULL
+             AND (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL),
+             false
+           ) AS has_slice_evidence,
+           CASE
+             WHEN qr.id IS NULL THEN NULL
+             WHEN qr.question_id IS NOT NULL THEN qr.question_id
+             WHEN hist.distinct_qids = 1 THEN hist.sole_qid
+             ELSE NULL
+           END AS eff_qr_qid,
+           CASE
+             WHEN qr.id IS NULL THEN NULL
+             WHEN qr.question_id IS NULL AND hist.distinct_qids > 1 THEN NULL
+             ELSE qr.paper_question_id
+           END AS eff_qr_pq_id,
+           CASE
+             WHEN qr.id IS NULL THEN NULL
+             WHEN qr.question_id IS NULL AND hist.distinct_qids > 1 THEN NULL
+             ELSE qr.paper_item_id
+           END AS eff_qr_pi_id,
+           s.id AS sub_id,
+           b.id AS batch_id, b.owner_id AS batch_owner_id, b.title AS batch_title,
+           b.paper_id AS batch_paper_id, b.published AS batch_published, b.show_answers AS batch_show_answers,
+           b.draft_standard AS batch_draft_standard,
+           COALESCE(
+             b.id IS NOT NULL AND b.paper_id IS NOT NULL
+             AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND jsonb_array_length(p.source_files) = 0, false),
+             false
+           ) AS batch_has_formal_paper,
+           a.id AS asgn_id, a.title AS asgn_title,
+           c.id AS class_id, c.name AS class_name,
+           asub.state AS my_as_state, asub.submission_id AS my_as_sub_id
+         FROM mistakes m
+         LEFT JOIN question_results qr ON qr.id = m.question_result_id
+         LEFT JOIN LATERAL (
+           SELECT
+             count(DISTINCT hm.question_id) FILTER (WHERE hm.question_id IS NOT NULL) AS distinct_qids,
+             min(hm.question_id) FILTER (WHERE hm.question_id IS NOT NULL) AS sole_qid
+           FROM mistakes hm
+           WHERE hm.question_result_id = qr.id
+         ) hist ON qr.id IS NOT NULL AND qr.question_id IS NULL
+         LEFT JOIN submissions s ON s.id = qr.submission_id AND s.student_id = $1
+         LEFT JOIN batches b ON b.id = s.batch_id
+         LEFT JOIN papers p ON p.id = b.paper_id
+         LEFT JOIN assignments a ON a.batch_id = b.id
+         LEFT JOIN classes c ON c.id = a.class_id
+         LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_id = $1
+         WHERE ${where.join(' AND ')}
+       ), joined AS (
+         SELECT
+           base.*,
+           COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
+           COALESCE(pq.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pq.owner_id = base.batch_owner_id, false) AS slot_valid,
+           pq.id AS pq_id, pq.question_id AS pq_qid, pq.stem_latex AS pq_stem, pq.analysis_latex AS pq_analysis,
+           pq.figure_svg AS pq_fig_svg, pq.figure_image_key AS pq_fig_key, pq.figure_mode AS pq_fig_mode,
+           pq.parts AS pq_parts, pq.options_json AS pq_options_json, pq.structured_options AS pq_structured_options,
+           pq.option_layout AS pq_option_layout, pq.figure_kind AS pq_figure_kind, pq.answer_source AS pq_answer_source
+         FROM base
+         LEFT JOIN paper_questions pq
+           ON pq.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+       ), resolved AS (
+         SELECT
+           j.*,
+           COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END) AS resolved_qid,
+           COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid) AS hist_id,
+           COALESCE(q.id IS NOT NULL AND (j.batch_id IS NULL OR (j.batch_owner_id IS NOT NULL AND q.owner_id = j.batch_owner_id)), false) AS pool_valid,
+           q.id AS q_id, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
+           q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
+           q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
+           q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source
+         FROM joined j
+         LEFT JOIN questions q
+           ON q.id = COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END)
+       ), flags AS (
+         SELECT
+           r.*,
+           COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false) AS pq_matched,
+           COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false) AS hist_matched,
+           COALESCE(
+             (r.hist_id IS NOT NULL AND r.m_qid IS NOT NULL AND r.hist_id <> r.m_qid)
+             OR (
+               r.m_qid IS NULL
+               AND r.slot_valid IS TRUE
+               AND NOT COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false)
+             ),
+             false
+           ) AS use_hist_source,
+           COALESCE(
+             r.qr_id IS NOT NULL AND r.sub_id IS NOT NULL AND r.batch_id IS NOT NULL
+             AND r.batch_published IS TRUE
+             AND (r.asgn_id IS NULL OR COALESCE(r.my_as_state = 'returned' AND r.my_as_sub_id = r.sub_id, false)),
+             false
+           ) AS can_view_batch_result,
+           COALESCE(
+             r.batch_id IS NULL
+             AND (r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
+             false
+           ) AS is_orphaned
+         FROM resolved r
+       ), content AS (
+         SELECT
+           f.*,
+           COALESCE(
+             CASE
+               WHEN f.batch_id IS NOT NULL THEN (f.can_view_batch_result IS TRUE AND f.batch_show_answers IS TRUE)
+               ELSE (f.is_orphaned IS NOT TRUE)
+             END,
+             false
+           ) AS show_answers,
+           CASE
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_stem
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_stem, '')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_stem, '')
+             ELSE COALESCE(CASE WHEN f.sub_id IS NOT NULL THEN f.wrong_excerpt_latex END, '')
+           END AS content_stem,
+           CASE
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_analysis
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_analysis, '')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_analysis, '')
+             ELSE ''
+           END AS content_analysis,
+           CASE
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_fig_svg
+             WHEN f.hist_matched IS TRUE THEN f.pq_fig_svg
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN f.q_fig_svg
+             ELSE NULL
+           END AS content_fig_svg,
+           CASE
+             WHEN f.use_hist_source IS NOT TRUE THEN (f.m_fig_key IS NOT NULL)
+             WHEN f.hist_matched IS TRUE THEN (f.pq_fig_key IS NOT NULL)
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN (f.q_fig_key IS NOT NULL)
+             ELSE false
+           END AS has_figure_image,
+           CASE
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_fig_mode
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_fig_mode, 'auto')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_fig_mode, 'auto')
+             ELSE 'auto'
+           END AS content_fig_mode
+         FROM flags f
+       )
+       SELECT
+         c.id,
+         c.resolved_qid AS question_id,
+         c.attempt_count,
+         c.title,
+         c.content_stem AS stem_latex,
+         c.student_wrong_latex,
+         CASE
+           WHEN c.show_answers IS NOT TRUE THEN ''
+           WHEN c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN
+             COALESCE(
+               NULLIF(c.content_analysis, ''),
+               NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, ''),
+               NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+               ''
+             )
+           ELSE
+             COALESCE(
+               NULLIF(c.content_analysis, ''),
+               NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+               ''
+             )
+         END AS base_analysis_latex,
+         CASE
+           WHEN c.show_answers IS TRUE
+             AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL
+             AND NULLIF(c.content_analysis, '') IS NULL
+             AND NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, '') IS NULL
+             AND NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, '') IS NULL
+             AND c.batch_draft_standard IS NOT NULL
+             AND c.batch_draft_standard->>'status' = 'ready'
+             AND (
+               (c.pq_matched IS NOT TRUE AND c.slot_lookup_id IS NULL AND c.resolved_qid IS NULL)
+               OR (c.batch_has_formal_paper IS NOT TRUE AND c.pq_matched IS TRUE)
+             )
+           THEN c.batch_draft_standard->'questions'
+           ELSE NULL
+         END AS fallback_draft_questions,
+         CASE
+           WHEN c.show_answers IS TRUE AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN COALESCE(c.qr_comment, '')
+           ELSE ''
+         END AS fallback_qr_comment,
+         c.content_fig_svg AS figure_svg,
+         c.has_figure_image,
+         c.content_fig_mode AS figure_mode,
+         CASE
+           WHEN c.pq_matched AND jsonb_array_length(c.pq_parts) > 0 THEN c.pq_parts
+           WHEN c.pool_valid THEN c.q_parts
+           ELSE '[]'::jsonb
+         END AS parts,
+         CASE
+           WHEN c.pq_matched AND jsonb_array_length(c.pq_options_json) > 0 THEN c.pq_options_json
+           WHEN c.pool_valid THEN c.q_options_json
+           ELSE '[]'::jsonb
+         END AS options_json,
+         CASE
+           WHEN c.pq_matched AND jsonb_array_length(c.pq_structured_options) > 0 THEN c.pq_structured_options
+           WHEN c.pool_valid THEN c.q_structured_options
+           ELSE '[]'::jsonb
+         END AS structured_options,
+         CASE
+           WHEN c.pq_matched AND c.pq_option_layout <> 'auto' THEN c.pq_option_layout
+           WHEN c.pool_valid THEN c.q_option_layout
+           WHEN c.pq_matched THEN c.pq_option_layout
+           ELSE 'auto'
+         END AS option_layout,
+         CASE
+           WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind
+           WHEN c.pool_valid THEN c.q_figure_kind
+           WHEN c.pq_matched THEN c.pq_figure_kind
+           ELSE 'none'
+         END AS figure_kind,
+         CASE
+           WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source
+           WHEN c.pool_valid THEN c.q_answer_source
+           WHEN c.pq_matched THEN c.pq_answer_source
+           ELSE 'none'
+         END AS answer_source,
+         c.can_view_batch_result,
+         c.has_slice_evidence,
+         c.answer_slice_key,
+         c.favorite,
+         c.mastered,
+         c.corrections,
+         c.show_answers,
+         (c.qr_id IS NOT NULL AND c.sub_id IS NOT NULL AND c.batch_id IS NOT NULL) AS has_source,
+         c.class_id,
+         c.class_name,
+         c.asgn_id,
+         c.asgn_title,
+         c.batch_title,
+         c.qr_id,
+         c.question_no,
+         c.qr_page,
+         c.created_at,
+         c.updated_at
+       FROM content c
+       ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`,
+      params,
+    );
+
+    return rows.map((row) => {
+      const showAnswers = Boolean(row.show_answers);
+      let analysisLatex = showAnswers ? String(row.base_analysis_latex ?? '') : '';
+      if (showAnswers && !analysisLatex) {
+        const draftQs = Array.isArray(row.fallback_draft_questions)
+          ? (row.fallback_draft_questions as Array<{ no?: string; analysisLatex?: string }>)
+          : null;
+        if (draftQs && typeof row.question_no === 'string') {
+          const normNo = normalizeQuestionNo(row.question_no);
+          const hit = draftQs.find((dq) => typeof dq.no === 'string' && normalizeQuestionNo(dq.no) === normNo);
+          if (hit?.analysisLatex) analysisLatex = hit.analysisLatex;
+        }
+        if (!analysisLatex && row.fallback_qr_comment) {
+          analysisLatex = String(row.fallback_qr_comment);
+        }
+      }
+      const rawParts = (Array.isArray(row.parts) ? row.parts : []) as QuestionPart[];
+      const parts = showAnswers
+        ? rawParts
+        : rawParts.map((p) => ({
+            ...p,
+            answerLatex: '',
+            analysisLatex: '',
+            rubric: [],
+          }));
+      const rawCorrections = (Array.isArray(row.corrections) ? row.corrections : []) as Array<{
+        createdAt: string;
+        answer: string;
+        note?: string;
+        imageKey?: string | null;
+        imageMime?: 'image/jpeg' | 'image/png' | 'image/webp' | null;
+        aiReview?: Entities['mistakes']['corrections'][number]['aiReview'];
+      }>;
+      const qrId = typeof row.qr_id === 'string' ? row.qr_id : null;
+      const answerSliceKey = typeof row.answer_slice_key === 'string' && row.answer_slice_key ? row.answer_slice_key : null;
+      const answerSliceUrl =
+        Boolean(row.can_view_batch_result) && Boolean(row.has_slice_evidence) && qrId
+          ? '/api/results/' +
+            encodeURIComponent(qrId) +
+            '/slice' +
+            (answerSliceKey ? '?v=' + encodeURIComponent(answerSliceKey) : '')
+          : null;
+      const pageNum = typeof row.qr_page === 'number' ? row.qr_page : Number(row.qr_page);
+      const source =
+        Boolean(row.has_source) && qrId
+          ? {
+              classId: typeof row.class_id === 'string' ? row.class_id : null,
+              className: String(row.class_name ?? ''),
+              assignmentId: typeof row.asgn_id === 'string' ? row.asgn_id : null,
+              assignmentTitle: String(row.asgn_title ?? row.batch_title ?? ''),
+              questionResultId: qrId,
+              questionNo: String(row.question_no ?? ''),
+              page: Number.isInteger(pageNum) && pageNum >= 1 ? pageNum : null,
+              showAnswers,
+            }
+          : null;
+
+      return {
+        id: String(row.id),
+        questionId: typeof row.question_id === 'string' ? row.question_id : null,
+        attemptCount: Number(row.attempt_count ?? 1),
+        title: String(row.title ?? ''),
+        stemLatex: String(row.stem_latex ?? ''),
+        studentWrongLatex: String(row.student_wrong_latex ?? ''),
+        analysisLatex,
+        figureSvg: typeof row.figure_svg === 'string' ? row.figure_svg : null,
+        hasFigureImage: Boolean(row.has_figure_image),
+        figureMode: (row.figure_mode ?? 'auto') as StudentMistakeView['figureMode'],
+        parts,
+        optionsJson: Array.isArray(row.options_json) ? row.options_json : [],
+        structuredOptions: Array.isArray(row.structured_options) ? row.structured_options : [],
+        optionLayout: (row.option_layout ?? 'auto') as StudentMistakeView['optionLayout'],
+        figureKind: (row.figure_kind ?? 'none') as StudentMistakeView['figureKind'],
+        answerSource: (row.answer_source ?? 'none') as StudentMistakeView['answerSource'],
+        answerSliceUrl,
+        favorite: Boolean(row.favorite),
+        mastered: Boolean(row.mastered),
+        correctionCount: rawCorrections.length,
+        corrected: rawCorrections.length > 0,
+        corrections: rawCorrections.map((c, index) => ({
+          index,
+          createdAt: c.createdAt,
+          answer: c.answer,
+          ...(c.note !== undefined ? { note: c.note } : {}),
+          hasImage: Boolean(c.imageKey),
+          imageMime: c.imageMime ?? null,
+          ...(c.aiReview ? { aiReview: c.aiReview } : {}),
+        })),
+        source,
+        createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+        updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      };
+    }).sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
   }
   async studentAssignments(studentId: string) {
     const { rows } = await this.query(

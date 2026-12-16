@@ -47,8 +47,16 @@ describe('shared interaction motion contracts', () => {
     const trigger = screen.getByRole('button', { name: 'Details' });
     fireEvent.click(trigger);
     const close = screen.getByRole('button', { name: 'Close details' });
+    const collapseEl = close.parentElement!;
+    expect(collapseEl.hasAttribute('inert')).toBe(false);
     close.focus();
     fireEvent.click(close);
+    // 关闭瞬间同步为退场层加上 inert 与 aria-hidden，并立即把焦点归还 trigger，避免 180ms 退场窗内键盘渗漏
+    expect(trigger).toHaveFocus();
+    if (collapseEl.isConnected) {
+      expect(collapseEl.getAttribute('aria-hidden')).toBe('true');
+      expect(collapseEl.hasAttribute('inert')).toBe(true);
+    }
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
