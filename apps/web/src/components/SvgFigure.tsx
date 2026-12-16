@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { ModalDialog, cn } from './ui/primitives';
 
@@ -71,7 +71,7 @@ const ALLOWED_SVG_ATTRS = new Set([
 
 const SAFE_ATTR_VALUE = /^(?!.*(?:javascript:|data:|expression\s*\(|url\s*\(\s*["']?\s*(?:https?:|\/\/|data:|javascript:)))[\s\S]*$/i;
 
-function cloneAllowedElement(el: Element, outDoc: XMLDocument): Element | null {
+function cloneAllowedElement(el: Element, outDoc: XMLDocument, safePrefix?: string): Element | null {
   const tag = el.localName.toLowerCase();
   if (!ALLOWED_SVG_TAGS.has(tag)) return null;
   const clean = outDoc.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -80,11 +80,21 @@ function cloneAllowedElement(el: Element, outDoc: XMLDocument): Element | null {
     const name = attr.name.toLowerCase();
     if (!ALLOWED_SVG_ATTRS.has(name)) continue;
     if (!SAFE_ATTR_VALUE.test(attr.value)) continue;
+    let nextValue = attr.value;
     // marker-* / fill / stroke 中若使用 url(...) 仅允许同文档 #id 引用
-    if (/url\s*\(/i.test(attr.value) && !/^url\(\s*#[a-zA-Z0-9_-]+\s*\)$/.test(attr.value.trim())) {
-      continue;
+    if (/url\s*\(/i.test(nextValue)) {
+      const m = nextValue.trim().match(/^url\(\s*#([a-zA-Z0-9_-]+)\s*\)$/);
+      if (!m) continue;
+      if (safePrefix) {
+        nextValue = `url(#${safePrefix}-${m[1]})`;
+      }
+    } else if (name === 'id' && safePrefix) {
+      const trimmedId = nextValue.trim();
+      if (/^[a-zA-Z0-9_-]+$/.test(trimmedId)) {
+        nextValue = `${safePrefix}-${trimmedId}`;
+      }
     }
-    clean.setAttribute(attr.name, attr.value);
+    clean.setAttribute(attr.name, nextValue);
   }
 
   for (const child of Array.from(el.childNodes)) {
@@ -93,15 +103,15 @@ function cloneAllowedElement(el: Element, outDoc: XMLDocument): Element | null {
         clean.appendChild(outDoc.createTextNode(child.textContent ?? ''));
       }
     } else if (child.nodeType === Node.ELEMENT_NODE) {
-      const sanitizedChild = cloneAllowedElement(child as Element, outDoc);
+      const sanitizedChild = cloneAllowedElement(child as Element, outDoc, safePrefix);
       if (sanitizedChild) clean.appendChild(sanitizedChild);
     }
   }
   return clean;
 }
 
-/** 使用 XML DOMParser 严格解析并按元素/属性白名单重建单一 <svg> 根节点，杜绝草稿实时预览中的 DOM XSS */
-export function sanitizeSvgClient(raw: string): string {
+/** 使用 XML DOMParser 严格解析并按元素/属性白名单重建单一 <svg> 根节点，杜绝草稿实时预览中的 DOM XSS；支持按 idPrefix 隔离同页多 SVG 的 id/url(#...) 命名空间 */
+export function sanitizeSvgClient(raw: string, idPrefix?: string): string {
   const trimmed = raw.trim();
   if (!trimmed || typeof DOMParser === 'undefined') return '';
   try {
@@ -112,8 +122,9 @@ export function sanitizeSvgClient(raw: string): string {
     // 拒绝文档内带有非 SVG 前置/后置注入元素
     if (doc.childNodes.length !== 1) return '';
 
+    const safePrefix = idPrefix?.replace(/[^a-zA-Z0-9_-]/g, '') || undefined;
     const outDoc = document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg', null);
-    const rebuilt = cloneAllowedElement(root, outDoc);
+    const rebuilt = cloneAllowedElement(root, outDoc, safePrefix);
     if (!rebuilt) return '';
     rebuilt.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     return new XMLSerializer().serializeToString(rebuilt);
@@ -132,7 +143,13 @@ export function SvgFigure({
   className?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg) : ''), [svg]);
+  const reactId = useId();
+  const idPrefix = useMemo(() => `svg-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [reactId]);
+  const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg, idPrefix) : ''), [svg, idPrefix]);
+  const modalSafeSvg = useMemo(
+    () => (svg && expanded ? sanitizeSvgClient(svg, `${idPrefix}-modal`) : ''),
+    [svg, expanded, idPrefix],
+  );
 
   if (!safeSvg) return null;
 
@@ -174,7 +191,7 @@ export function SvgFigure({
       >
         <div
           className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65dvh] [&>svg]:max-w-full [&>svg]:h-auto"
-          dangerouslySetInnerHTML={{ __html: safeSvg }}
+          dangerouslySetInnerHTML={{ __html: modalSafeSvg || safeSvg }}
         />
       </ModalDialog>
     </>

@@ -1,8 +1,9 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CompositeQuestionView,
   normalizeDisplayChoiceOptions,
+  parseOptionLinePrefix,
   resolveOptionFigureUrl,
 } from './CompositeQuestionView';
 
@@ -157,5 +158,97 @@ describe('CompositeQuestionView per-option figures', () => {
     });
     expect(res.layout).toBe('inline-4');
     expect(res.options).toHaveLength(4);
+  });
+
+  it('prefers explicit questionId over storage key prefix for forked variants (Frontend P0-1)', () => {
+    expect(
+      resolveOptionFigureUrl({
+        optionKey: 'A',
+        figureImageKey: 'questions/q1/figures/opt-A-orig.jpg',
+        questionId: 'q2',
+      }),
+    ).toBe('/api/questions/q2/options/A/figure?v=questions%2Fq1%2Ffigures%2Fopt-A-orig.jpg');
+
+    const { container } = render(
+      <CompositeQuestionView
+        questionId="q2"
+        stemLatex="变式题：下列图形中是中心对称图形的是（ ）"
+        optionLayout="inline-4"
+        structuredOptions={[
+          { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q1/figures/opt-A.jpg' },
+          { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q1/figures/opt-B.jpg' },
+        ]}
+      />,
+    );
+    const imgs = container.querySelectorAll('img');
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0].getAttribute('src')).toContain('/api/questions/q2/options/A/figure');
+    expect(imgs[1].getAttribute('src')).toContain('/api/questions/q2/options/B/figure');
+  });
+
+  it('namespaces inline SVG id and url(#...) per option instance to prevent cross-option marker collision (Frontend P1-6)', () => {
+    const svgWithMarker =
+      '<svg viewBox="0 0 80 60"><defs><marker id="arrow" refX="4" refY="4" markerWidth="6" markerHeight="6"><path d="M0,0 L6,3 L0,6 Z" fill="#111"/></marker></defs><line x1="10" y1="30" x2="70" y2="30" stroke="#111" marker-end="url(#arrow)"/></svg>';
+    const { container } = render(
+      <CompositeQuestionView
+        questionId="q-svg-ns"
+        stemLatex="向量箭头选项"
+        optionLayout="grid-2"
+        structuredOptions={[
+          { key: 'A', contentLatex: '', figureSvg: svgWithMarker, figureImageKey: null },
+          { key: 'B', contentLatex: '', figureSvg: svgWithMarker, figureImageKey: null },
+        ]}
+      />,
+    );
+
+    const markers = Array.from(container.querySelectorAll('marker'));
+    expect(markers).toHaveLength(2);
+    const ids = markers.map((m) => m.getAttribute('id'));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(ids[0]).not.toBe(ids[1]);
+
+    const lines = Array.from(container.querySelectorAll('line'));
+    expect(lines).toHaveLength(2);
+    expect(lines[0].getAttribute('marker-end')).toBe(`url(#${ids[0]})`);
+    expect(lines[1].getAttribute('marker-end')).toBe(`url(#${ids[1]})`);
+  });
+
+  it('produces 4 distinct accessible Tab stops without floating compact zoom badge and accessible error state (Frontend P1-5 & P2-2)', () => {
+    const { container } = render(
+      <CompositeQuestionView
+        questionId="q-a11y"
+        stemLatex="四图无障碍验证"
+        optionLayout="inline-4"
+        structuredOptions={[
+          { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q-a11y/figures/opt-A.jpg' },
+          { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q-a11y/figures/opt-B.jpg' },
+          { key: 'C', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q-a11y/figures/opt-C.jpg' },
+          { key: 'D', contentLatex: '', figureSvg: null, figureImageKey: 'questions/q-a11y/figures/opt-D.jpg' },
+        ]}
+      />,
+    );
+
+    // Exactly 4 focusable image buttons (no duplicate floating zoom buttons in compact mode!)
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons).toHaveLength(4);
+    expect(buttons[0].getAttribute('aria-label')).toContain('A');
+    expect(buttons[1].getAttribute('aria-label')).toContain('B');
+    expect(buttons[2].getAttribute('aria-label')).toContain('C');
+    expect(buttons[3].getAttribute('aria-label')).toContain('D');
+
+    // Trigger load error on option A -> role="group" (not role="img") with focusable retry button
+    const firstImg = container.querySelector('img')!;
+    fireEvent.error(firstImg);
+    const errBox = container.querySelector('[data-slot="question-figure-error"]')!;
+    expect(errBox.getAttribute('role')).toBe('group');
+    const retryBtn = screen.getByRole('button', { name: '重新加载' });
+    expect(retryBtn.className).toContain('max-sm:min-h-[40px]');
+  });
+
+  it('parses bare option key lines cleanly without duplicating A. A (Frontend P2-3)', () => {
+    expect(parseOptionLinePrefix('A', 0)).toEqual({ key: 'A', contentLatex: '' });
+    expect(parseOptionLinePrefix('B.', 1)).toEqual({ key: 'B', contentLatex: '' });
+    expect(parseOptionLinePrefix('C. 文心一言', 2)).toEqual({ key: 'C', contentLatex: '文心一言' });
   });
 });

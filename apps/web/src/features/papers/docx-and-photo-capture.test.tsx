@@ -593,4 +593,110 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       );
     });
   });
+
+  it('PaperPhotoCaptureDialog：修改选项文字后合并 structuredOptions 避免 400，且切为解答题时不发送 optionFigureImages (Frontend P1-4)', async () => {
+    const svgA = '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>';
+    mockApi.recognizeQuestion.mockResolvedValue({
+      question: {
+        title: 'AI 图标对称性',
+        no: '2',
+        kind: 'choice',
+        maxScore: 3,
+        stemLatex: '下列图标是中心对称图形的是（ ）',
+        optionsJson: ['A. DeepSeek', 'B. ChatGPT'],
+        structuredOptions: [
+          { key: 'A', contentLatex: 'DeepSeek', figureSvg: svgA, figureImageKey: null },
+          { key: 'B', contentLatex: 'ChatGPT', figureSvg: null, figureImageKey: null },
+        ],
+        optionLayout: 'inline-4',
+        parts: [],
+        answerLatex: 'B',
+        analysisLatex: 'B 中心对称',
+        answerSource: 'official',
+        knowledgePoints: ['中心对称'],
+        figure_bbox: null,
+        figureCaption: null,
+        figureKind: 'none',
+        figureSvg: null,
+        figureTikz: null,
+        figureMode: 'auto',
+        diagramSpec: null,
+      },
+      croppedFigure: null,
+      croppedOptionFigures: [
+        { optionKey: 'A', mime: 'image/jpeg', data: 'AAAA' },
+        { optionKey: 'B', mime: 'image/jpeg', data: 'BBBB' },
+      ],
+      similarPaperQuestions: [],
+      similarMistakes: [],
+    });
+    mockApi.addPaperQuestion.mockResolvedValue({
+      ...sampleDocxPaperDetail.questions[0],
+      id: 'pq-added-2',
+      no: '2',
+    });
+
+    render(
+      <AppProviders client={makeQueryClient()}>
+        <MemoryRouter initialEntries={['/papers/paper-docx-1']}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const captureBtns = await screen.findAllByRole('button', { name: /拍照录题/ });
+    fireEvent.click(captureBtns[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    const fileInput = dialog.querySelector('input[type="file"][accept^="image/"]') as HTMLInputElement;
+    const photoFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])], 'choice.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(fileInput, { target: { files: [photoFile] } });
+
+    await waitFor(() => {
+      expect(mockApi.recognizeQuestion).toHaveBeenCalledTimes(1);
+    });
+
+    // 1. Edit optionsText -> structuredOptions must merge updated text while keeping figureSvg & optionFigureImages
+    const optionsBox = (await screen.findByDisplayValue(/DeepSeek/)) as HTMLTextAreaElement;
+    fireEvent.change(optionsBox, { target: { value: 'A. DeepSeek-R1\nB. ChatGPT' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /加入当前试卷/ }));
+    await waitFor(() => {
+      expect(mockApi.addPaperQuestion).toHaveBeenCalledWith(
+        'paper-docx-1',
+        expect.objectContaining({
+          optionsJson: ['A. DeepSeek-R1', 'B. ChatGPT'],
+          structuredOptions: [
+            { key: 'A', contentLatex: 'DeepSeek-R1', figureSvg: svgA, figureImageKey: null },
+            { key: 'B', contentLatex: 'ChatGPT', figureSvg: null, figureImageKey: null },
+          ],
+          optionFigureImages: [
+            { optionKey: 'A', mime: 'image/jpeg', data: 'AAAA' },
+            { optionKey: 'B', mime: 'image/jpeg', data: 'BBBB' },
+          ],
+        }),
+      );
+    });
+
+    // 2. Re-open, recognize, switch kind to written -> MUST NOT send optionFigureImages
+    mockApi.addPaperQuestion.mockClear();
+    fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);
+    const dialog2 = await screen.findByRole('dialog');
+    const fileInput2 = dialog2.querySelector('input[type="file"][accept^="image/"]') as HTMLInputElement;
+    fireEvent.change(fileInput2, { target: { files: [photoFile] } });
+    await screen.findByDisplayValue(/DeepSeek/);
+
+    const kindSelect = dialog2.querySelector('select') as HTMLSelectElement;
+    fireEvent.change(kindSelect, { target: { value: 'written' } });
+    fireEvent.click(screen.getByRole('button', { name: /加入当前试卷/ }));
+    await waitFor(() => {
+      expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(1);
+    });
+    const sentPayload = mockApi.addPaperQuestion.mock.calls[0][1];
+    expect(sentPayload.optionFigureImages).toBeUndefined();
+  });
 });

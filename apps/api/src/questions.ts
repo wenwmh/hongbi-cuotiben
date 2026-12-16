@@ -38,7 +38,12 @@ import type {
   QuestionPart,
   StructuredOption,
 } from '@hongbi/schema';
-import { byOrder, cleanupRetiredQuestionFigureKeys, now } from '@hongbi/worker';
+import {
+  byOrder,
+  cleanupRetiredQuestionFigureKeys,
+  collectQuestionFigureKeys,
+  now,
+} from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import {
   bad,
@@ -394,7 +399,8 @@ export function reconcileSlotAfterErrata(
 }
 
 /**
- * 严格校验候选题与入参题的顶层配图一致性，杜绝“有图复用无图”或“异图按文本误合并”。
+ * 严格校验候选题与入参题的顶层配图、分选项配图及复合题小问配图一致性，
+ * 杜绝“有图复用无图”或“异图按文本误合并”，同时支持同图重扫字节级 SHA-256 精确去重。
  */
 export async function isQuestionFigureMatching(
   candidate: PoolQuestion,
@@ -403,9 +409,46 @@ export async function isQuestionFigureMatching(
     figureSvg: string | null;
     figureTikz: string | null;
     figureBytesSha256?: string | null;
+    structuredOptions?: readonly StructuredOption[];
+    parts?: readonly QuestionPart[];
+    figureBytesSha256ByKey?: ReadonlyMap<string, string>;
   },
   storage?: StorageAdapter,
 ): Promise<boolean> {
+  const hashCache = new Map<string, string | null>();
+  const getKeySha256 = async (key: string | null | undefined, explicitHash?: string | null): Promise<string | null> => {
+    if (explicitHash) return explicitHash;
+    const trimmed = key?.trim();
+    if (!trimmed) return null;
+    const fromMap = incoming.figureBytesSha256ByKey?.get(trimmed);
+    if (fromMap) return fromMap;
+    if (hashCache.has(trimmed)) return hashCache.get(trimmed) ?? null;
+    if (!storage) return null;
+    const buf = await storage.get(trimmed).catch(() => undefined);
+    const hash = buf ? createHash('sha256').update(buf).digest('hex') : null;
+    hashCache.set(trimmed, hash);
+    return hash;
+  };
+
+  const rasterKeysMatch = async (
+    candKey: string | null | undefined,
+    incKey: string | null | undefined,
+    incExplicitHash?: string | null,
+  ): Promise<boolean> => {
+    const cKey = candKey?.trim() || null;
+    const iKey = incKey?.trim() || null;
+    const candHas = Boolean(cKey);
+    const incHas = Boolean(iKey || incExplicitHash);
+    if (candHas !== incHas) return false;
+    if (!candHas) return true;
+    if (cKey && iKey && cKey === iKey) return true;
+    const [candHash, incHash] = await Promise.all([
+      getKeySha256(cKey),
+      getKeySha256(iKey, incExplicitHash),
+    ]);
+    return Boolean(candHash && incHash && candHash === incHash);
+  };
+
   const candHasImg = Boolean(candidate.figureImageKey);
   const candHasSvg = Boolean(candidate.figureSvg?.trim());
   const candHasTikz = Boolean(candidate.figureTikz?.trim());
@@ -417,24 +460,65 @@ export async function isQuestionFigureMatching(
   const incHasTopFig = incHasImg || incHasSvg || incHasTikz;
 
   if (candHasTopFig !== incHasTopFig) return false;
-  if (!candHasTopFig && !incHasTopFig) return true;
+  if (candHasTopFig) {
+    if ((candidate.figureSvg?.trim() ?? '') !== (incoming.figureSvg?.trim() ?? '')) return false;
+    if ((candidate.figureTikz?.trim() ?? '') !== (incoming.figureTikz?.trim() ?? '')) return false;
+    if (!(await rasterKeysMatch(candidate.figureImageKey, incoming.figureImageKey, incoming.figureBytesSha256))) {
+      return false;
+    }
+  }
 
-  if ((candidate.figureSvg?.trim() ?? '') !== (incoming.figureSvg?.trim() ?? '')) return false;
-  if ((candidate.figureTikz?.trim() ?? '') !== (incoming.figureTikz?.trim() ?? '')) return false;
-
-  if (candHasImg !== incHasImg) return false;
-  if (!candHasImg) return true;
-
-  if (candidate.figureImageKey && incoming.figureImageKey && candidate.figureImageKey === incoming.figureImageKey) {
+  const optionsMatch = async (
+    candOpts: readonly StructuredOption[],
+    incOpts: readonly StructuredOption[],
+  ): Promise<boolean> => {
+    const candHasAny = candOpts.some((o) => Boolean(o.figureSvg?.trim() || o.figureImageKey?.trim()));
+    const incHasAny = incOpts.some((o) => Boolean(o.figureSvg?.trim() || o.figureImageKey?.trim()));
+    if (!candHasAny && !incHasAny) return true;
+    if (candHasAny !== incHasAny) return false;
+    if (candOpts.length !== incOpts.length) return false;
+    const candByKey = new Map(candOpts.map((o) => [o.key.trim().toUpperCase(), o]));
+    for (const incOpt of incOpts) {
+      const k = incOpt.key.trim().toUpperCase();
+      const candOpt = candByKey.get(k);
+      if (!candOpt) return false;
+      if ((candOpt.figureSvg?.trim() ?? '') !== (incOpt.figureSvg?.trim() ?? '')) return false;
+      if (!(await rasterKeysMatch(candOpt.figureImageKey, incOpt.figureImageKey))) {
+        return false;
+      }
+    }
     return true;
+  };
+
+  const incStructured = incoming.structuredOptions ?? [];
+  if (!(await optionsMatch(candidate.structuredOptions ?? [], incStructured))) {
+    return false;
   }
-  if (incoming.figureBytesSha256 && candidate.figureImageKey && storage) {
-    const candBuf = await storage.get(candidate.figureImageKey).catch(() => undefined);
-    if (!candBuf) return false;
-    const candHash = createHash('sha256').update(candBuf).digest('hex');
-    return candHash === incoming.figureBytesSha256;
+
+  const candParts = candidate.parts ?? [];
+  const incParts = incoming.parts ?? [];
+  const candPartsHaveFig = candParts.some(
+    (p) =>
+      Boolean(p.figureSvg?.trim() || p.figureImageKey?.trim()) ||
+      p.structuredOptions.some((o) => Boolean(o.figureSvg?.trim() || o.figureImageKey?.trim())),
+  );
+  const incPartsHaveFig = incParts.some(
+    (p) =>
+      Boolean(p.figureSvg?.trim() || p.figureImageKey?.trim()) ||
+      p.structuredOptions.some((o) => Boolean(o.figureSvg?.trim() || o.figureImageKey?.trim())),
+  );
+  if (candPartsHaveFig || incPartsHaveFig) {
+    if (candParts.length !== incParts.length) return false;
+    for (let idx = 0; idx < candParts.length; idx++) {
+      const cp = candParts[idx];
+      const ip = incParts[idx];
+      if ((cp.figureSvg?.trim() ?? '') !== (ip.figureSvg?.trim() ?? '')) return false;
+      if (!(await rasterKeysMatch(cp.figureImageKey, ip.figureImageKey))) return false;
+      if (!(await optionsMatch(cp.structuredOptions ?? [], ip.structuredOptions ?? []))) return false;
+    }
   }
-  return false;
+
+  return true;
 }
 
 export function formatPartNoLabel(partNo: string): string {
@@ -741,6 +825,8 @@ export async function syncPoolQuestionToPapersAndMistakes(
   const itemById = new Map(linkedItems.map((pi) => [pi.id, pi]));
   const affectedPaperIds = new Set<string>();
 
+  const updatedKeptKeys = new Set(collectQuestionFigureKeys(updated));
+
   for (const pq of [...linkedPqs].sort((a, b) => compareLockId(a.id, b.id))) {
     if (pq.id === skipPaperQuestionId) {
       affectedPaperIds.add(pq.paperId);
@@ -769,8 +855,10 @@ export async function syncPoolQuestionToPapersAndMistakes(
       }
     }
 
-    if (pq.figureImageKey && pq.figureImageKey !== updated.figureImageKey) {
-      retired.add(pq.figureImageKey);
+    for (const prevKey of collectQuestionFigureKeys(pq)) {
+      if (!updatedKeptKeys.has(prevKey)) {
+        retired.add(prevKey);
+      }
     }
 
     const effectiveParts = applyPartScoresOverride(updated.parts, effectivePartOverride);
@@ -1265,6 +1353,8 @@ export function questionRoutes(ctx: Context) {
             figureSvg: normalized.figureSvg,
             figureTikz: fields.figureTikz,
             figureBytesSha256,
+            structuredOptions: normalized.structuredOptions,
+            parts: normalized.parts,
           },
           storage,
         );
@@ -1603,8 +1693,17 @@ export function questionRoutes(ctx: Context) {
 
             // editMode === 'errata': 原地勘误/净图升级，全站同步 paper_items、paper_questions、papers 与 mistakes
             const retired = new Set<string>();
-            if (live.figureImageKey && live.figureImageKey !== nextFigureImageKey) {
-              retired.add(live.figureImageKey);
+            const nextKeptKeys = new Set(
+              collectQuestionFigureKeys({
+                figureImageKey: nextFigureImageKey,
+                structuredOptions: normalized.structuredOptions,
+                parts: normalized.parts,
+              }),
+            );
+            for (const prevKey of collectQuestionFigureKeys(live)) {
+              if (!nextKeptKeys.has(prevKey)) {
+                retired.add(prevKey);
+              }
             }
 
             const updated = await tx.put('questions', {
@@ -1752,23 +1851,6 @@ export function questionRoutes(ctx: Context) {
     });
     return stripEmbedding(updated);
   });
-
-  function collectQuestionFigureKeys(
-    q: Partial<Pick<PoolQuestion, 'figureImageKey' | 'structuredOptions' | 'parts'>>,
-  ): string[] {
-    const keys = new Set<string>();
-    if (q.figureImageKey) keys.add(q.figureImageKey);
-    for (const opt of q.structuredOptions ?? []) {
-      if (opt.figureImageKey) keys.add(opt.figureImageKey);
-    }
-    for (const part of q.parts ?? []) {
-      if (part.figureImageKey) keys.add(part.figureImageKey);
-      for (const opt of part.structuredOptions ?? []) {
-        if (opt.figureImageKey) keys.add(opt.figureImageKey);
-      }
-    }
-    return [...keys];
-  }
 
   function resolvePaperBlockReason(
     actor: Actor,

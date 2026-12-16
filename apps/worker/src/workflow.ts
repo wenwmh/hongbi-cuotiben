@@ -2263,16 +2263,19 @@ export class Workflow {
               expectedCount: optionKeys.length,
             });
             if (splitRes.splittable && splitRes.items.length === optionKeys.length) {
-              for (let idx = 0; idx < optionKeys.length; idx++) {
-                const sliceBuf = Buffer.from(splitRes.items[idx].data, 'base64');
-                if (sliceBuf.length === 0) continue;
-                const optKey = optionKeys[idx];
-                const optFigKey = `questions/${planned.poolQuestionId}/figures/opt-${safeKeySegment(optKey)}-${randomUUID()}.jpg`;
-                writtenFigureKeys.push(optFigKey);
-                await storage.put(optFigKey, sliceBuf);
-                optMap.set(`::${optKey}`, optFigKey);
-              }
-              if (optMap.size === optionKeys.length) {
+              // 原子校验：先完整解码全部切片并确认无空切片，再统一写入存储，避免半拆双图重复或孤儿写入
+              const decodedSlices = splitRes.items.map((item) => Buffer.from(item.data, 'base64'));
+              if (
+                decodedSlices.length === optionKeys.length &&
+                decodedSlices.every((sliceBuf) => sliceBuf.length > 0)
+              ) {
+                for (let idx = 0; idx < optionKeys.length; idx++) {
+                  const optKey = optionKeys[idx];
+                  const optFigKey = `questions/${planned.poolQuestionId}/figures/opt-${safeKeySegment(optKey)}-${randomUUID()}.jpg`;
+                  writtenFigureKeys.push(optFigKey);
+                  await storage.put(optFigKey, decodedSlices[idx]);
+                  optMap.set(`::${optKey}`, optFigKey);
+                }
                 croppedByNormNo.delete(key);
                 autoSplitLayoutByNormNo.set(key, 'inline-4');
               }
@@ -2289,6 +2292,12 @@ export class Workflow {
       await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' }, 'extracting');
       const retiredFigureKeys: string[] = [];
       const usedFigureKeys = new Set<string>();
+      const rehomeQueue: Array<{
+        slotId: string;
+        questionId: string;
+        fromPrefix: string;
+        toPrefix: string;
+      }> = [];
       const saved = await db.transaction(async (tx) => {
         const live = await tx.lock('papers', id);
         if (live?.status !== 'extracting') return;
@@ -2328,7 +2337,23 @@ export class Workflow {
           if (nextFigureImageKey) usedFigureKeys.add(nextFigureImageKey);
 
           const optCropped = optionCroppedByNormNo.get(key);
-          const nextStructuredOptions = cleanRow.structuredOptions.map((opt) => {
+          const baseStructuredOptions = [...cleanRow.structuredOptions];
+          if (autoSplitLayoutByNormNo.has(key) && optCropped && optCropped.size > 0) {
+            const existingKeys = new Set(baseStructuredOptions.map((o) => o.key.trim().toUpperCase()));
+            for (const mapKey of optCropped.keys()) {
+              if (!mapKey.startsWith('::')) continue;
+              const optKey = mapKey.slice(2).trim().toUpperCase();
+              if (!optKey || existingKeys.has(optKey)) continue;
+              baseStructuredOptions.push({
+                key: optKey,
+                contentLatex: '',
+                figureSvg: null,
+                figureImageKey: null,
+              });
+              existingKeys.add(optKey);
+            }
+          }
+          const nextStructuredOptions = baseStructuredOptions.map((opt) => {
             const normOptKey = opt.key.trim().toUpperCase();
             const croppedOptKey = optCropped?.get(`::${normOptKey}`) ?? null;
             const resolvedOptKey = croppedOptKey ?? opt.figureImageKey ?? null;
@@ -2525,6 +2550,23 @@ export class Workflow {
             createdAt: prevItem?.createdAt ?? prev?.createdAt ?? stamp,
             updatedAt: stamp,
           });
+          if (
+            planned?.poolQuestionId &&
+            resolvedQuestionId !== planned.poolQuestionId &&
+            optCropped &&
+            optCropped.size > 0
+          ) {
+            const fromPrefix = `questions/${planned.poolQuestionId}/figures/`;
+            const toPrefix = `questions/${resolvedQuestionId}/figures/`;
+            if ([...optCropped.values()].some((k) => k.startsWith(fromPrefix))) {
+              rehomeQueue.push({
+                slotId,
+                questionId: resolvedQuestionId,
+                fromPrefix,
+                toPrefix,
+              });
+            }
+          }
           await tx.put('paperQuestions', {
             ...cleanRow,
             id: slotId,
@@ -2580,6 +2622,93 @@ export class Workflow {
           updatedAt: stamp,
         });
       });
+      if (saved && rehomeQueue.length > 0) {
+        // 并发 usageCount 升级导致新建母题 Q2 而非复用预规划 Q1 时，将选项图规范迁移至 questions/{Q2}/figures/ 并清理旧临时对象
+        const rehomeCopies: Array<{
+          slotId: string;
+          questionId: string;
+          keyMap: Map<string, string>;
+        }> = [];
+        const createdRehomeKeys: string[] = [];
+        try {
+          for (const item of rehomeQueue) {
+            const poolQ = await db.get('questions', item.questionId);
+            if (!poolQ) continue;
+            const matchingKeys = collectQuestionFigureKeys(poolQ).filter((k) =>
+              k.startsWith(item.fromPrefix),
+            );
+            if (matchingKeys.length === 0) continue;
+            const keyMap = new Map<string, string>();
+            for (const oldKey of matchingKeys) {
+              const buf = await storage.get(oldKey).catch(() => undefined);
+              if (!buf) continue;
+              const newKey = `${item.toPrefix}${oldKey.slice(item.fromPrefix.length)}`;
+              await storage.put(newKey, buf);
+              createdRehomeKeys.push(newKey);
+              keyMap.set(oldKey, newKey);
+            }
+            if (keyMap.size > 0) {
+              rehomeCopies.push({ slotId: item.slotId, questionId: item.questionId, keyMap });
+            }
+          }
+          if (rehomeCopies.length > 0) {
+            const oldKeysToRetire: string[] = [];
+            await db.transaction(async (tx) => {
+              const livePaper = await tx.lock('papers', id);
+              if (!livePaper) return;
+              const qids = [...new Set(rehomeCopies.map((r) => r.questionId))].sort();
+              for (const qid of qids) {
+                await tx.lock('questions', qid);
+              }
+              const remapOpts = (
+                opts: PaperQuestion['structuredOptions'],
+                keyMap: Map<string, string>,
+              ) =>
+                (opts ?? []).map((o) => {
+                  const mapped = o.figureImageKey ? keyMap.get(o.figureImageKey) : undefined;
+                  return mapped ? { ...o, figureImageKey: mapped } : o;
+                });
+              const remapParts = (
+                parts: PaperQuestion['parts'],
+                keyMap: Map<string, string>,
+              ) =>
+                (parts ?? []).map((pt) => ({
+                  ...pt,
+                  figureImageKey: pt.figureImageKey ? (keyMap.get(pt.figureImageKey) ?? pt.figureImageKey) : null,
+                  structuredOptions: remapOpts(pt.structuredOptions, keyMap),
+                }));
+              for (const entry of rehomeCopies) {
+                const liveQ = await tx.get('questions', entry.questionId);
+                if (liveQ) {
+                  await tx.put('questions', {
+                    ...liveQ,
+                    structuredOptions: remapOpts(liveQ.structuredOptions, entry.keyMap),
+                    parts: remapParts(liveQ.parts, entry.keyMap),
+                    updatedAt: nextUpdatedAt(liveQ.updatedAt),
+                  });
+                }
+                const livePq = await tx.get('paperQuestions', entry.slotId);
+                if (livePq && livePq.questionId === entry.questionId) {
+                  await tx.put('paperQuestions', {
+                    ...livePq,
+                    structuredOptions: remapOpts(livePq.structuredOptions, entry.keyMap),
+                    parts: remapParts(livePq.parts, entry.keyMap),
+                    updatedAt: nextUpdatedAt(livePq.updatedAt),
+                  });
+                }
+                for (const oldKey of entry.keyMap.keys()) {
+                  oldKeysToRetire.push(oldKey);
+                }
+              }
+            });
+            if (oldKeysToRetire.length > 0) {
+              retiredFigureKeys.push(...oldKeysToRetire);
+            }
+          }
+        } catch {
+          await Promise.allSettled(createdRehomeKeys.map((k) => storage.delete(k)));
+        }
+      }
       const unusedWritten = writtenFigureKeys.filter((k) => !usedFigureKeys.has(k));
       if (unusedWritten.length) {
         await Promise.allSettled(unusedWritten.map((k) => storage.delete(k)));

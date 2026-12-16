@@ -2392,6 +2392,7 @@ class CleanIllustrationCropInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
     mode: Literal['default', 'option'] = 'default'
+    strip_stray_edges: bool = True
 
 
 class SplitOptionStripInput(BaseModel):
@@ -2517,12 +2518,14 @@ def _is_stray_text_line_band(
             nx0, nx1 = int(n_active[0]), int(n_active[-1])
             main_w = nx1 - nx0 + 1
             main_cx = 0.5 * (nx0 + nx1)
-            # Centered short caption directly underneath the option icon -> always preserve!
+            # Centered short caption underneath (e.g. 'DeepSeek') or centered title/formula above
+            # the option graphic -> preserve even in tight crops as long as it is not truncated at
+            # the left/right crop edges (<= 2px) like a cross-column stray sentence.
             if (
-                edge == 'bottom'
-                and abs(band_cx - main_cx) <= max(18.0, main_w * 0.30)
-                and span_w <= max(int(main_w * 1.15), main_w + 24)
-                and span_ratio < 0.78
+                abs(band_cx - main_cx) <= max(18.0, main_w * 0.22)
+                and span_w <= max(int(main_w * 1.35), main_w + 36)
+                and left_margin > 2
+                and right_margin > 2
             ):
                 return False
             # Cross-width sentence running straight across edge of a single-option crop -> strip!
@@ -2611,6 +2614,7 @@ def _clean_illustration_crop(
     bgr: np.ndarray,
     *,
     mode: Literal['default', 'option'] = 'default',
+    strip_stray_edges: bool = True,
 ) -> tuple[np.ndarray, bool, bool]:
     """Clean pale paper/watermark background, strip stray top/bottom stem text lines
     without removing A/B/C/D option labels, single-option centered captions, chart titles/axes,
@@ -2658,7 +2662,7 @@ def _clean_illustration_crop(
     bands.append((start_y, prev_y))
 
     trimmed_edges = False
-    if len(bands) >= 2:
+    if strip_stray_edges and len(bands) >= 2:
         content_h = bands[-1][1] - bands[0][0] + 1
         main_band = max(bands, key=lambda b: b[1] - b[0] + 1)
         main_band_h = main_band[1] - main_band[0] + 1
@@ -2785,11 +2789,40 @@ def _split_option_strip(
     if len(valid_gutters) < expected_count - 1:
         return []
 
-    # Pick the (expected_count - 1) widest interior gutters and sort left-to-right
-    chosen = sorted(
-        sorted(valid_gutters, key=lambda g: g[0], reverse=True)[: expected_count - 1],
-        key=lambda g: g[1],
-    )
+    # Pick (expected_count - 1) interior gutters balancing gutter width and approximate equal-spacing
+    # so layouts like "A. [fig1]  B. [fig2]  C. [fig3]  D. [fig4]" don't split between "A." and "[fig1]".
+    need_cuts = expected_count - 1
+    if len(valid_gutters) == need_cuts:
+        chosen = sorted(valid_gutters, key=lambda g: g[1])
+    else:
+        from itertools import combinations
+
+        slot_w = float(content_w) / float(expected_count)
+        ideal_cuts = [content_x0 + slot_w * (k + 1) for k in range(need_cuts)]
+        candidates = sorted(
+            sorted(valid_gutters, key=lambda g: g[0], reverse=True)[: min(len(valid_gutters), 12)],
+            key=lambda g: g[1],
+        )
+        best_comb = None
+        best_score = -1e9
+        for comb in combinations(candidates, need_cuts):
+            mids = [0.5 * (g[1] + g[2]) for g in comb]
+            max_rel_dev = max(abs(mids[k] - ideal_cuts[k]) / slot_w for k in range(need_cuts))
+            if max_rel_dev > 0.45:
+                continue
+            pos_err = sum(abs(mids[k] - ideal_cuts[k]) / slot_w for k in range(need_cuts))
+            w_score = sum(min(float(g[0]), content_w * 0.15) for g in comb) / float(max(1, content_w))
+            score = w_score - 0.18 * pos_err
+            if score > best_score:
+                best_score = score
+                best_comb = comb
+        if best_comb is not None:
+            chosen = list(best_comb)
+        else:
+            chosen = sorted(
+                sorted(valid_gutters, key=lambda g: g[0], reverse=True)[:need_cuts],
+                key=lambda g: g[1],
+            )
     cuts = [content_x0] + [int((g[1] + g[2]) // 2) for g in chosen] + [content_x1 + 1]
 
     raw_slices: list[tuple[int, int, int]] = []  # (sx0, sx1, ink_count)
@@ -2827,7 +2860,11 @@ def clean_illustration_crop(body: CleanIllustrationCropInput):
         raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
-        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(bgr, mode=body.mode)
+        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(
+            bgr,
+            mode=body.mode,
+            strip_stray_edges=body.strip_stray_edges,
+        )
         ok, buf = cv2.imencode('.jpg', cleaned, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
         if not ok:
             raise DocumentError('failed to encode cleaned illustration JPEG')

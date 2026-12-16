@@ -384,6 +384,9 @@ export function CompactStemSection({
       >
         {paperQuestion ? (
           <CompositeQuestionView
+            paperId={paperQuestion.paperId}
+            paperQuestionId={paperQuestion.id}
+            questionId={paperQuestion.questionId}
             stemLatex={paperQuestion.stemLatex}
             stemClassName="text-[12.5px] text-[var(--ink-secondary)]"
             figureImageUrl={figureImageUrl}
@@ -440,6 +443,9 @@ export function CompactStemSection({
         <div className="mt-1.5 rounded-[4px] border border-[var(--border-default)]/65 bg-[var(--bg-subtle)]/35 px-2.5 py-2 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
           {paperQuestion ? (
             <CompositeQuestionView
+              paperId={paperQuestion.paperId}
+              paperQuestionId={paperQuestion.id}
+              questionId={paperQuestion.questionId}
               stemLatex={paperQuestion.stemLatex}
               stemClassName="text-[12.5px] text-[var(--ink-secondary)]"
               figureImageUrl={figureImageUrl}

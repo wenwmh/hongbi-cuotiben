@@ -134,6 +134,10 @@ function preventOrphanTrailingParens(text: string): string {
   );
 }
 
+export function parseOptionLinePrefix(raw: string, fallbackIdx: number): NormalizedChoiceOption {
+  return stripLeadingOptionPrefix(raw, fallbackIdx);
+}
+
 function stripLeadingOptionPrefix(raw: string, fallbackIdx: number): NormalizedChoiceOption {
   const trimmed = raw.trim();
   const normalizedForBare = normalizeOptionHalfWidth(trimmed);

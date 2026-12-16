@@ -101,6 +101,8 @@ export const recropPaperQuestionOptionFigureInput = z.strictObject({
   bbox: figureBbox,
   cleanBackground: z.boolean().optional(),
   partId: z.string().trim().min(1).max(128).optional(),
+  clearStemFigure: z.boolean().optional(),
+  expectedUpdatedAt: z.iso.datetime().optional(),
 });
 export type RecropPaperQuestionOptionFigureInput = z.input<
   typeof recropPaperQuestionOptionFigureInput

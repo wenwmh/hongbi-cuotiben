@@ -982,11 +982,31 @@ export const api = {
     paperId: string,
     questionId: string,
     optionKey: string,
-    partId?: string | null,
+    opts?: string | { partId?: string | null; expectedUpdatedAt?: string } | null,
   ) => {
-    const qs = partId ? `?${new URLSearchParams({ partId }).toString()}` : '';
+    const sp = new URLSearchParams();
+    if (typeof opts === 'string') {
+      if (opts) sp.set('partId', opts);
+    } else if (opts) {
+      if (opts.partId) sp.set('partId', opts.partId);
+      if (opts.expectedUpdatedAt) sp.set('expectedUpdatedAt', opts.expectedUpdatedAt);
+    }
+    const qs = sp.toString();
     return requestJson<PaperQuestion>(
-      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/figure${qs}`,
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/figure${qs ? `?${qs}` : ''}`,
+      { method: 'DELETE' },
+    );
+  },
+  clearPaperQuestionStemFigure: (
+    paperId: string,
+    questionId: string,
+    opts?: { expectedUpdatedAt?: string },
+  ) => {
+    const sp = new URLSearchParams();
+    if (opts?.expectedUpdatedAt) sp.set('expectedUpdatedAt', opts.expectedUpdatedAt);
+    const qs = sp.toString();
+    return requestJson<PaperQuestion>(
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure${qs ? `?${qs}` : ''}`,
       { method: 'DELETE' },
     );
   },

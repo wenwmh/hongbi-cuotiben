@@ -453,6 +453,10 @@ function formatWorksheetOptionLines(
       .filter((o) => o.contentLatex.trim().length > 0)
       .map((o) => `${o.key}. ${o.contentLatex.trim()}`);
     if (lines.length > 0) return lines;
+    // 纯图选项（所有选项均无文本但携带图片或矢量图）：加载失败时绝不回退渲染无意义的 "A."/"B." 空壳列表
+    if (structuredOptions.some((o) => Boolean(o.figureSvg?.trim() || o.figureImageKey?.trim()))) {
+      return [];
+    }
   }
   return optionsJson.map((o) => o.trim()).filter(Boolean);
 }
@@ -1229,6 +1233,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     questionNo: string,
     layout: OptionLayout,
     opts: readonly StructuredOption[],
+    figureMode: 'auto' | 'svg' | 'image' = 'auto',
   ): Promise<MistakeWorksheetOption[]> => {
     if (layout === 'in_stem_figure' || opts.length === 0) return [];
     const resolved: MistakeWorksheetOption[] = [];
@@ -1237,7 +1242,8 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
       const safeOptNo = `${questionNo}_opt_${optKey.replace(/[^A-Za-z0-9]/g, '') || 'x'}`;
       let optFigure: MistakeWorksheetFigure | null = null;
       const cleanOptSvg = opt.figureSvg?.trim() ? sanitizeSvg(opt.figureSvg) : null;
-      if (cleanOptSvg) {
+      const toSvgOpt = (): MistakeWorksheetFigure | null => {
+        if (!cleanOptSvg) return null;
         const svgHash = createHash('sha256').update(cleanOptSvg, 'utf8').digest('hex');
         const mdPath = registerFigureAsset(
           `svg:${svgHash}`,
@@ -1247,27 +1253,32 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           Buffer.from(cleanOptSvg, 'utf8'),
         );
         figureInstanceCount += 1;
-        optFigure = { kind: 'svg', svg: cleanOptSvg, caption: '', mdPath };
-      } else if (opt.figureImageKey?.trim()) {
+        return { kind: 'svg', svg: cleanOptSvg, caption: '', mdPath };
+      };
+      const toImageOpt = async (): Promise<MistakeWorksheetFigure | null> => {
+        if (!opt.figureImageKey?.trim()) return null;
         const raster = await loadRasterFigure(opt.figureImageKey.trim());
-        if (raster) {
-          const mdPath = registerFigureAsset(
-            `image:${opt.figureImageKey.trim()}`,
-            safeOptNo,
-            raster.sha8,
-            raster.ext,
-            raster.buffer,
-          );
-          figureInstanceCount += 1;
-          optFigure = {
-            kind: 'image',
-            mime: raster.mime,
-            base64: raster.base64,
-            caption: '',
-            mdPath,
-          };
-        }
-      }
+        if (!raster) return null;
+        const mdPath = registerFigureAsset(
+          `image:${opt.figureImageKey.trim()}`,
+          safeOptNo,
+          raster.sha8,
+          raster.ext,
+          raster.buffer,
+        );
+        figureInstanceCount += 1;
+        return {
+          kind: 'image',
+          mime: raster.mime,
+          base64: raster.base64,
+          caption: '',
+          mdPath,
+        };
+      };
+      optFigure =
+        figureMode === 'image'
+          ? (await toImageOpt()) ?? toSvgOpt()
+          : toSvgOpt() ?? (await toImageOpt());
       resolved.push({
         key: optKey,
         contentLatex: opt.contentLatex.trim(),
@@ -1332,10 +1343,12 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
           rawStructuredOptions,
         );
+        const resolvedFigureMode = pq?.figureMode ?? poolQ?.figureMode ?? 'auto';
         const structuredOptions = await resolveStructuredOptions(
           r.questionNo,
           optionLayout,
           rawStructuredOptions,
+          resolvedFigureMode,
         );
         const parts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
         const partOptions = await Promise.all(
@@ -1344,6 +1357,7 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
               `${r.questionNo}_p${part.partNo}`,
               part.optionLayout,
               part.structuredOptions,
+              resolvedFigureMode,
             ),
           ),
         );

@@ -6250,3 +6250,206 @@ it('per-option figures: preserves per-option figureBbox, compiles option diagram
   expect(single.optionFigures).toHaveLength(2);
   expect(single.optionFigures?.[0].figureBbox).toEqual([60, 300, 240, 520]);
 });
+
+it('PR-2 P1-7 & P2-2 regressions: foldFlatSubquestionsIntoComposite preserves & remaps optionFigures, and Stage 2 part option self-heal includes part.stemLatex', async () => {
+  // 1. Case B: two flat subquestions 21(1) (with optionFigures) & 21(2) fold into composite 21
+  const q21_1 = prepareQuestion(
+    {
+      no: '21(1)',
+      kind: 'choice',
+      maxScore: 4,
+      stemLatex: '已知函数 $f(x)$，请选出第一问图像',
+      optionsJson: ['A.', 'B.'],
+      answerLatex: 'A',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['函数'],
+      rubric: [],
+    },
+    {
+      structuredOptions: [
+        { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null },
+        { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: null },
+      ],
+      optionLayout: 'grid-2',
+      optionFigures: [
+        { optionKey: 'A', figureBbox: [10, 20, 200, 220], figurePage: 1 },
+        { optionKey: 'B', diagramSpec: { kind: 'function_plot', curves: [{ expr: 'x**2' }] } },
+      ],
+    },
+  );
+  const q21_2 = prepareQuestion({
+    no: '21(2)',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '已知函数 $f(x)$，求第二问最大值',
+    optionsJson: [],
+    answerLatex: '3',
+    analysisLatex: '',
+    figureSvg: null,
+    figureTikz: null,
+    figureCaption: null,
+    figureMode: 'auto',
+    knowledgePoints: ['函数'],
+    rubric: [],
+  });
+
+  const foldedB = foldFlatSubquestionsIntoComposite([q21_1, q21_2]);
+  expect(foldedB).toHaveLength(1);
+  expect(foldedB[0].parts).toHaveLength(2);
+  expect(foldedB[0].optionFigures).toHaveLength(2);
+  expect(foldedB[0].optionFigures?.[0]).toMatchObject({
+    optionKey: 'A',
+    partId: foldedB[0].parts[0].id,
+    partNo: '(1)',
+    figureBbox: [10, 20, 200, 220],
+  });
+  expect(foldedB[0].optionFigures?.[1]).toMatchObject({
+    optionKey: 'B',
+    partId: foldedB[0].parts[0].id,
+    partNo: '(1)',
+  });
+
+  // 2. Case A: parent 22 already exists with optionFigures & absorbs flat 22(2) with optionFigures
+  const parent22 = prepareQuestion(
+    {
+      no: '22',
+      kind: 'written',
+      maxScore: 4,
+      stemLatex: '母题 22 公共条件',
+      optionsJson: [],
+      answerLatex: '',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: [],
+      rubric: [],
+    },
+    {
+      parts: [
+        {
+          id: 'p-1',
+          partNo: '(1)',
+          kind: 'choice',
+          maxScore: 4,
+          stemLatex: '第一小问',
+          structuredOptions: [{ key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null }],
+          optionLayout: 'grid-2',
+          answerLatex: 'A',
+          analysisLatex: '',
+          rubric: [],
+          figureSvg: null,
+          figureImageKey: null,
+        },
+      ],
+      optionFigures: [{ optionKey: 'A', partId: 'p-1', partNo: '(1)', figureBbox: [1, 2, 30, 40], figurePage: 1 }],
+    },
+  );
+  const child22_2 = prepareQuestion(
+    {
+      no: '22(2)',
+      kind: 'choice',
+      maxScore: 4,
+      stemLatex: '第二小问选图',
+      optionsJson: ['A.', 'B.'],
+      answerLatex: 'B',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: [],
+      rubric: [],
+    },
+    {
+      structuredOptions: [
+        { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null },
+        { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: null },
+      ],
+      optionLayout: 'grid-2',
+      optionFigures: [{ optionKey: 'B', figureBbox: [50, 60, 150, 160], figurePage: 2 }],
+    },
+  );
+  const foldedA = foldFlatSubquestionsIntoComposite([parent22, child22_2]);
+  expect(foldedA).toHaveLength(1);
+  expect(foldedA[0].parts).toHaveLength(2);
+  expect(foldedA[0].optionFigures).toHaveLength(2);
+  expect(foldedA[0].optionFigures?.some((f) => f.partNo === '(1)' && f.optionKey === 'A')).toBe(true);
+  expect(
+    foldedA[0].optionFigures?.some(
+      (f) => f.partNo === '(2)' && f.partId === foldedA[0].parts[1].id && f.optionKey === 'B',
+    ),
+  ).toBe(true);
+
+  // 3. Stage 2 composite part option diagramSpec self-healing receives part.stemLatex in prompt
+  const seenSelfHealUserPrompts: string[] = [];
+  let renderAttempts = 0;
+  const extractedComp = await extractPaper({
+    pages: [{ page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '第1页' }],
+    ask: async (req) => {
+      if (req.userPrompt) {
+        seenSelfHealUserPrompts.push(`${req.system}\n${req.userPrompt}`);
+        return {
+          spec: {
+            kind: 'function_plot',
+            x_range: [-3, 3],
+            y_range: [-2, 6],
+            curves: [{ expr: 'x**2' }],
+          },
+        };
+      }
+      return {
+        questions: [
+          {
+            no: '23',
+            kind: 'written',
+            maxScore: 6,
+            stemLatex: '公共函数题干',
+            parts: [
+              {
+                partNo: '(1)',
+                kind: 'choice',
+                maxScore: 6,
+                stemLatex: '小问专属条件：开口向上且过点(0,1)的抛物线是',
+                optionLayout: 'grid-2',
+                structuredOptions: [
+                  {
+                    key: 'A',
+                    contentLatex: '',
+                    diagramSpec: { kind: 'function_plot', curves: [{ expr: 'broken(' }] },
+                  },
+                ],
+                answerLatex: 'A',
+                analysisLatex: '',
+              },
+            ],
+            answerLatex: '(1) A',
+            analysisLatex: '',
+          },
+        ],
+      };
+    },
+    renderDiagram: async (spec) => {
+      renderAttempts += 1;
+      if (renderAttempts === 1) {
+        throw new Error('HTTP 422 ExpressionError: invalid syntax');
+      }
+      void spec;
+      return {
+        svg: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" /></svg>',
+        tikz: '',
+        width: 100,
+        height: 100,
+      };
+    },
+  });
+  expect(renderAttempts).toBe(2);
+  expect(seenSelfHealUserPrompts.length).toBeGreaterThan(0);
+  expect(seenSelfHealUserPrompts[0]).toContain('小问专属条件：开口向上且过点(0,1)的抛物线是');
+  expect(extractedComp[0].parts[0].structuredOptions[0].figureSvg).toContain('<svg');
+});

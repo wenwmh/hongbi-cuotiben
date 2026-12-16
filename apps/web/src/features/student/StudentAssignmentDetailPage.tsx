@@ -1186,6 +1186,7 @@ function FeedbackQuestionProofRow({
       {(item.stemLatex || item.figureSvg || item.figureImageUrl || (enrichedItem.parts && enrichedItem.parts.length > 0)) && (
         <div className="mt-2.5">
           <CompositeQuestionView
+            questionId={(item as { questionId?: string | null }).questionId ?? null}
             stemLatex={item.stemLatex}
             stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]"
             contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"

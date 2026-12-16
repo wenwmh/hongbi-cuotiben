@@ -1041,6 +1041,7 @@ function MistakeWorkbookSheet({
             原题
           </div>
           <CompositeQuestionView
+            questionId={mistake.questionId}
             stemLatex={mistake.stemLatex}
             stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]"
             contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"

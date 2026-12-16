@@ -1101,6 +1101,9 @@ export function PapersPage() {
                       </div>
                       <div className="relative z-10" onClick={(e) => e.stopPropagation()}>
                         <CompositeQuestionView
+                          paperId={q.paperId}
+                          paperQuestionId={q.id}
+                          questionId={q.questionId}
                           stemLatex={q.stemLatex}
                           figureImageUrl={
                             hasFigure && q.figureImageKey

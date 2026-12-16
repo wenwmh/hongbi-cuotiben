@@ -207,7 +207,7 @@ export async function cleanupOrphanedAutoDraftPaper(
     tx.list('paperQuestions', { paperId: oldPaperId }),
   ]);
   for (const pq of oldPqs) {
-    if (pq.figureImageKey) retiredFigureKeys?.push(pq.figureImageKey);
+    retiredFigureKeys?.push(...collectQuestionFigureKeys(pq));
   }
   const usageDec = new Map<string, number>();
   const refQids = oldItems.length > 0 ? oldItems.map((i) => i.questionId) : oldPqs.map((p) => p.questionId);
@@ -228,7 +228,7 @@ export async function cleanupOrphanedAutoDraftPaper(
       (await countRows(tx, 'questionResults', { questionId: qid })) === 0 &&
       (await countRows(tx, 'mistakes', { questionId: qid })) === 0
     ) {
-      if (liveQ.figureImageKey) retiredFigureKeys?.push(liveQ.figureImageKey);
+      retiredFigureKeys?.push(...collectQuestionFigureKeys(liveQ));
       await tx.remove('questions', qid);
       continue;
     }

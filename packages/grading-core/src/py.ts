@@ -424,7 +424,9 @@ export class PyToolsClient {
   }
   async cleanIllustrationCrop(
     input: Buffer,
-    signalOrOptions?: AbortSignal | { mode?: 'default' | 'option'; signal?: AbortSignal },
+    signalOrOptions?:
+      | AbortSignal
+      | { mode?: 'default' | 'option'; stripStrayEdges?: boolean; signal?: AbortSignal },
   ): Promise<CleanIllustrationCropOutput> {
     if (input.length === 0 || input.length > 15_000_000) {
       throw new Error('插图裁剪图片不能为空且不能超过 15 MB');
@@ -432,9 +434,14 @@ export class PyToolsClient {
     const isSignal = signalOrOptions instanceof AbortSignal;
     const signal = isSignal ? signalOrOptions : signalOrOptions?.signal;
     const mode = isSignal ? undefined : signalOrOptions?.mode;
+    const stripStrayEdges = isSignal ? undefined : signalOrOptions?.stripStrayEdges;
     const raw = await this.call(
       '/image/clean-illustration-crop',
-      { data: input.toString('base64'), ...(mode ? { mode } : {}) },
+      {
+        data: input.toString('base64'),
+        ...(mode ? { mode } : {}),
+        ...(stripStrayEdges !== undefined ? { strip_stray_edges: stripStrayEdges } : {}),
+      },
       cleanIllustrationCropRawSchema,
       signal,
     );

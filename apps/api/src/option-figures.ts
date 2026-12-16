@@ -17,9 +17,9 @@ import type {
   StructuredOption,
 } from '@hongbi/schema';
 import {
+  byOrder,
   cleanupRetiredQuestionFigureKeys,
   cropPageFigure,
-  nextUpdatedAt,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import {
@@ -32,8 +32,14 @@ import {
   requireState,
   stripEmbedding,
 } from './context.js';
+import { assertExpectedUpdatedAt, compareLockId, nextUpdatedAt } from './deletion-guards.js';
 import { lockLinkedMistakes } from './linked-mistakes.js';
-import { lockPapersAndQuestion, withLockOrderRetry } from './questions.js';
+import {
+  LockOrderRetryError,
+  lockPapersAndQuestion,
+  renderPaperFullLatex,
+  withLockOrderRetry,
+} from './questions.js';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -47,6 +53,26 @@ const optionKeyParam = z
 const partIdQuery = z.object({
   partId: id.optional(),
 });
+
+const deleteOptionFigureQuery = z.object({
+  partId: id.optional(),
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+});
+
+const deleteStemFigureQuery = z.object({
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+});
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(',') : header;
+  const stripWeak = (tag: string) => tag.trim().replace(/^W\//i, '');
+  const target = stripWeak(etag);
+  return raw.split(',').some((part) => {
+    const trimmed = part.trim();
+    return trimmed === '*' || stripWeak(trimmed) === target;
+  });
+}
 
 function normalizeOptionKey(raw: string): string {
   return raw
@@ -289,15 +315,11 @@ export function optionFigureRoutes(ctx: Context) {
     student: Actor,
     pq: PaperQuestion,
   ): Promise<boolean> {
-    if (pq.questionId && (await canStudentReadQuestionFigure(student, pq.questionId))) {
-      return true;
-    }
+    // 严格限定在当前试卷槽位 pq.id 维度鉴权：禁止通过 pq.questionId 跨卷回退放行未发布/未发还试卷的选项图
     const { subs, isSubVisible, isMistakeAuthorized } = await loadStudentVisibility(student);
 
     const studentMistakes = await listLite(db, 'mistakes', { ownerId: student.id });
-    const matchingMistakes = studentMistakes.filter(
-      (m) => m.paperQuestionId === pq.id || (pq.questionId && m.questionId === pq.questionId),
-    );
+    const matchingMistakes = studentMistakes.filter((m) => m.paperQuestionId === pq.id);
     if (await isMistakeAuthorized(matchingMistakes)) return true;
 
     if (subs.length === 0) return false;
@@ -305,12 +327,7 @@ export function optionFigureRoutes(ctx: Context) {
     if (visibleSubIds.length === 0) return false;
 
     const results = await listIn(db, 'questionResults', 'submissionId', visibleSubIds);
-    return results.some(
-      (r) =>
-        r.paperQuestionId === pq.id ||
-        r.paperItemId === pq.id ||
-        (pq.questionId !== null && r.questionId === pq.questionId),
-    );
+    return results.some((r) => r.paperQuestionId === pq.id || r.paperItemId === pq.id);
   }
 
   async function loadOrRenderPaperPage(
@@ -383,7 +400,7 @@ export function optionFigureRoutes(ctx: Context) {
         throw new HttpError(404, '选项配图不存在');
       }
       const etag = `"${createHash('sha1').update(figKey).update(':').update(String(buf.length)).digest('hex')}"`;
-      if (req.headers['if-none-match'] === etag) {
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
         return reply
           .code(304)
           .header('ETag', etag)
@@ -437,7 +454,7 @@ export function optionFigureRoutes(ctx: Context) {
         throw new HttpError(404, '选项配图不存在');
       }
       const etag = `"${createHash('sha1').update(figKey).update(':').update(String(buf.length)).digest('hex')}"`;
-      if (req.headers['if-none-match'] === etag) {
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
         return reply
           .code(304)
           .header('ETag', etag)
@@ -453,7 +470,176 @@ export function optionFigureRoutes(ctx: Context) {
     },
   );
 
-  // 3. 校题台单选项原卷框选重裁（支持从 in_stem_figure 平滑切换为 grid-2，联动更新题库母题/兄弟镜像/错题，并安全清理无引用旧图）
+  type FigureMutationPatch = {
+    structuredOptions: StructuredOption[];
+    optionsJson: string[];
+    optionLayout: OptionLayout;
+    parts: QuestionPart[];
+    contentFingerprint: string;
+    clearStemFigure?: boolean;
+  };
+
+  async function runPaperQuestionFigureTx(opts: {
+    actor: Actor;
+    paperId: string;
+    paperQuestionId: string;
+    expectedUpdatedAt?: string;
+    clearStemFigure?: boolean;
+    mutateEntity: <
+      T extends {
+        kind: PaperQuestion['kind'];
+        stemLatex: string;
+        structuredOptions?: StructuredOption[];
+        optionsJson: string[];
+        optionLayout?: OptionLayout;
+        parts?: QuestionPart[];
+        figureImageKey?: string | null;
+      },
+    >(
+      entity: T,
+      retired: Set<string>,
+    ) => FigureMutationPatch;
+  }): Promise<{ updated: PaperQuestion; retiredKeys: string[] }> {
+    return withLockOrderRetry(() =>
+      db.transaction(async (tx) => {
+        const preLiveQ = await tx.get('paperQuestions', opts.paperQuestionId);
+        const preQid = preLiveQ?.questionId ?? null;
+        let livePoolQ: PoolQuestion | undefined;
+        let lockedPaperIds: Set<string>;
+        if (preQid) {
+          const locked = await lockPapersAndQuestion(tx, preQid, [opts.paperId]);
+          livePoolQ = locked.liveQuestion;
+          lockedPaperIds = locked.lockedPaperIds;
+        } else {
+          await tx.lock('papers', opts.paperId);
+          lockedPaperIds = new Set([opts.paperId]);
+        }
+
+        const livePaper = exists(await tx.get('papers', opts.paperId));
+        own(opts.actor, livePaper.ownerId);
+        requireState(livePaper.status === 'done', '试卷尚未完成');
+        const liveQ = exists(await tx.get('paperQuestions', opts.paperQuestionId));
+        if (liveQ.paperId !== livePaper.id) {
+          throw new HttpError(404, '题目不存在');
+        }
+        // 并发换绑检测：加锁前预读的 questionId 与持锁后不一致时安全重试，杜绝反向加锁与写错母题
+        if ((liveQ.questionId ?? null) !== preQid) {
+          throw new LockOrderRetryError();
+        }
+        if (liveQ.questionId && !livePoolQ) {
+          throw new LockOrderRetryError();
+        }
+
+        assertExpectedUpdatedAt(opts.expectedUpdatedAt, liveQ.updatedAt, '试卷题目');
+
+        const siblingPqs = liveQ.questionId
+          ? await tx.list('paperQuestions', { questionId: liveQ.questionId })
+          : [];
+        const allPqsMap = new Map<string, PaperQuestion>();
+        allPqsMap.set(liveQ.id, liveQ);
+        for (const sib of siblingPqs) {
+          if (!lockedPaperIds.has(sib.paperId)) {
+            throw new LockOrderRetryError();
+          }
+          allPqsMap.set(sib.id, sib);
+        }
+        const sortedPqs = [...allPqsMap.values()].sort((aPq, bPq) => compareLockId(aPq.id, bPq.id));
+
+        const stamp = nextUpdatedAt(
+          livePaper.updatedAt,
+          liveQ.updatedAt,
+          ...(livePoolQ ? [livePoolQ.updatedAt] : []),
+          ...sortedPqs.map((row) => row.updatedAt),
+        );
+        const retired = new Set<string>();
+        const stemClearFields = opts.clearStemFigure
+          ? {
+              figureImageKey: null,
+              figureSvg: null,
+              figureTikz: null,
+              figureCaption: null,
+              diagramSpec: null,
+              figureKind: 'none' as const,
+              figureMode: 'auto' as const,
+            }
+          : null;
+
+        // 严格遵守全局锁序：先更新已持锁 questions，再按 ID 升序更新 paperQuestions，再按 ID 升序刷新 papers，最后锁并更新 mistakes
+        if (livePoolQ) {
+          if (opts.clearStemFigure && livePoolQ.figureImageKey) {
+            retired.add(livePoolQ.figureImageKey);
+          }
+          const nextForPool = opts.mutateEntity(livePoolQ, retired);
+          await tx.put('questions', {
+            ...livePoolQ,
+            ...(stemClearFields ?? {}),
+            structuredOptions: nextForPool.structuredOptions,
+            optionsJson: nextForPool.optionsJson,
+            optionLayout: nextForPool.optionLayout,
+            parts: nextForPool.parts,
+            contentFingerprint: nextForPool.contentFingerprint,
+            updatedAt: nextUpdatedAt(livePoolQ.updatedAt, stamp),
+          });
+        }
+
+        let updatedLiveQ: PaperQuestion | undefined;
+        const affectedPaperIds = new Set<string>([livePaper.id]);
+        for (const pqRow of sortedPqs) {
+          affectedPaperIds.add(pqRow.paperId);
+          if (opts.clearStemFigure && pqRow.figureImageKey) {
+            retired.add(pqRow.figureImageKey);
+          }
+          const nextForPq = opts.mutateEntity(pqRow, retired);
+          const savedPq = await tx.put('paperQuestions', {
+            ...pqRow,
+            ...(stemClearFields ?? {}),
+            structuredOptions: nextForPq.structuredOptions,
+            optionsJson: nextForPq.optionsJson,
+            optionLayout: nextForPq.optionLayout,
+            parts: nextForPq.parts,
+            updatedAt: nextUpdatedAt(pqRow.updatedAt, stamp),
+          });
+          if (savedPq.id === liveQ.id) {
+            updatedLiveQ = savedPq;
+          }
+        }
+
+        for (const pid of [...affectedPaperIds].sort(compareLockId)) {
+          const targetPaper = await tx.get('papers', pid);
+          if (!targetPaper) continue;
+          const paperQs = (await listLite(tx, 'paperQuestions', { paperId: pid })).sort(byOrder);
+          await tx.put('papers', {
+            ...targetPaper,
+            fullLatex: renderPaperFullLatex(targetPaper.title, paperQs),
+            updatedAt: nextUpdatedAt(targetPaper.updatedAt, stamp),
+          });
+        }
+
+        const { mistakes } = await lockLinkedMistakes(
+          tx,
+          liveQ.questionId,
+          sortedPqs.map((r) => r.id),
+        );
+        for (const lockedM of mistakes) {
+          if (opts.clearStemFigure && lockedM.figureImageKey) {
+            retired.add(lockedM.figureImageKey);
+          }
+          await tx.put('mistakes', {
+            ...lockedM,
+            ...(liveQ.questionId ? { questionId: liveQ.questionId } : {}),
+            ...(opts.clearStemFigure
+              ? { figureImageKey: null, figureSvg: null, figureMode: 'auto' as const }
+              : {}),
+            updatedAt: nextUpdatedAt(lockedM.updatedAt, stamp),
+          });
+        }
+
+        return { updated: exists(updatedLiveQ), retiredKeys: [...retired] };
+      }),
+    );
+  }
+
+  // 3. 校题台单选项原卷框选重裁（支持从 in_stem_figure 平滑切换为 grid-2、可选同步移除旧题干整图，联动更新题库母题/兄弟镜像/错题，并安全清理无引用旧图）
   app.post(
     prefix + '/papers/:paperId/questions/:qid/options/:optionKey/recrop-figure',
     {
@@ -482,8 +668,16 @@ export function optionFigureRoutes(ctx: Context) {
       if (!normOptKey) {
         return bad('选项标识无效');
       }
-      if (req.body.partId && !(existingQ.parts ?? []).some((pt) => pt.id === req.body.partId)) {
-        throw new HttpError(404, '指定小问不存在');
+      if (req.body.partId) {
+        const targetPart = (existingQ.parts ?? []).find((pt) => pt.id === req.body.partId);
+        if (!targetPart) {
+          throw new HttpError(404, '指定小问不存在');
+        }
+        if (targetPart.kind !== 'choice') {
+          return bad('仅选择题小问支持分选项独立配图');
+        }
+      } else if (existingQ.kind !== 'choice') {
+        return bad('仅选择题支持分选项独立配图');
       }
       limitUpload(a.id);
 
@@ -500,7 +694,11 @@ export function optionFigureRoutes(ctx: Context) {
       }
       if (req.body.cleanBackground !== false) {
         try {
-          const cleaned = await workflow.deps.py.cleanIllustrationCrop(cropped, { mode: 'option' });
+          // 教师手动精准框选走净底去阴影，不激进剥离上下边缘文字带（保留图注与公式标签）
+          const cleaned = await workflow.deps.py.cleanIllustrationCrop(cropped, {
+            mode: 'option',
+            stripStrayEdges: false,
+          });
           if (cleaned.data) {
             const decoded = Buffer.from(cleaned.data, 'base64');
             if (decoded.length > 0) cropped = decoded;
@@ -519,249 +717,23 @@ export function optionFigureRoutes(ctx: Context) {
       let saved: PaperQuestion;
       let retiredKeys: string[] = [];
       try {
-        const txResult = await withLockOrderRetry(() =>
-          db.transaction(async (tx) => {
-            const preLiveQ = await tx.get('paperQuestions', existingQ.id);
-            let livePoolQ: PoolQuestion | undefined;
-            if (preLiveQ?.questionId) {
-              const locked = await lockPapersAndQuestion(tx, preLiveQ.questionId, [p.id]);
-              livePoolQ = locked.liveQuestion;
-            } else {
-              await tx.lock('papers', p.id);
-            }
-            const livePaper = exists(await tx.get('papers', p.id));
-            own(a, livePaper.ownerId);
-            requireState(livePaper.status === 'done', '试卷尚未完成');
-            const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
-            if (liveQ.paperId !== livePaper.id) {
-              throw new HttpError(404, '题目不存在');
-            }
-
-            const stamp = nextUpdatedAt(
-              livePaper.updatedAt > liveQ.updatedAt ? livePaper.updatedAt : liveQ.updatedAt,
-            );
-            const retired = new Set<string>();
-            const applyToEntity = <
-              T extends {
-                kind: PaperQuestion['kind'];
-                stemLatex: string;
-                structuredOptions?: StructuredOption[];
-                optionsJson: string[];
-                optionLayout?: OptionLayout;
-                parts?: QuestionPart[];
-              },
-            >(
-              entity: T,
-            ): {
-              structuredOptions: StructuredOption[];
-              optionsJson: string[];
-              optionLayout: OptionLayout;
-              parts: QuestionPart[];
-              contentFingerprint: string;
-            } => {
-              const entityStructured = entity.structuredOptions ?? [];
-              const entityLayout = entity.optionLayout ?? 'auto';
-              const entityParts = entity.parts ?? [];
-              if (req.body.partId) {
-                const targetIdx = entityParts.findIndex((pt) => pt.id === req.body.partId);
-                if (targetIdx < 0) {
-                  throw new HttpError(404, '指定小问不存在');
-                }
-                const nextParts = entityParts.map((pt, idx) => {
-                  if (idx !== targetIdx) return pt;
-                  const res = applyOptionFigureUpdate({
-                    structuredOptions: pt.structuredOptions,
-                    optionsJson: [],
-                    optionLayout: pt.optionLayout,
-                    optionKey: normOptKey,
-                    nextFigureKey,
-                    clearSvg: true,
-                  });
-                  if (res.replacedKey) retired.add(res.replacedKey);
-                  return {
-                    ...pt,
-                    structuredOptions: res.structuredOptions,
-                    optionLayout: res.optionLayout,
-                  };
-                });
-                const fp = computeQuestionFingerprint({
-                  kind: entity.kind,
-                  stemLatex: entity.stemLatex,
-                  structuredOptions: entityStructured,
-                  optionsJson: entity.optionsJson,
-                  parts: nextParts,
-                });
-                return {
-                  structuredOptions: entityStructured,
-                  optionsJson: entity.optionsJson,
-                  optionLayout: entityLayout,
-                  parts: nextParts,
-                  contentFingerprint: fp,
-                };
-              }
-
-              const res = applyOptionFigureUpdate({
-                structuredOptions: entityStructured,
-                optionsJson: entity.optionsJson,
-                optionLayout: entityLayout,
-                optionKey: normOptKey,
-                nextFigureKey,
-                clearSvg: true,
-              });
-              if (res.replacedKey) retired.add(res.replacedKey);
-              const fp = computeQuestionFingerprint({
-                kind: entity.kind,
-                stemLatex: entity.stemLatex,
-                structuredOptions: res.structuredOptions,
-                optionsJson: res.optionsJson,
-                parts: entityParts,
-              });
-              return {
-                structuredOptions: res.structuredOptions,
-                optionsJson: res.optionsJson,
-                optionLayout: res.optionLayout,
-                parts: entityParts,
-                contentFingerprint: fp,
-              };
-            };
-
-            const nextForLiveQ = applyToEntity(liveQ);
-            const updated = await tx.put('paperQuestions', {
-              ...liveQ,
-              structuredOptions: nextForLiveQ.structuredOptions,
-              optionsJson: nextForLiveQ.optionsJson,
-              optionLayout: nextForLiveQ.optionLayout,
-              parts: nextForLiveQ.parts,
-              updatedAt: stamp,
-            });
-
-            const allAffectedPqIds = new Set<string>([liveQ.id]);
-            if (liveQ.questionId) {
-              const poolQToUpdate = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
-              if (poolQToUpdate) {
-                const nextForPool = applyToEntity(poolQToUpdate);
-                await tx.put('questions', {
-                  ...poolQToUpdate,
-                  structuredOptions: nextForPool.structuredOptions,
-                  optionsJson: nextForPool.optionsJson,
-                  optionLayout: nextForPool.optionLayout,
-                  parts: nextForPool.parts,
-                  contentFingerprint: nextForPool.contentFingerprint,
-                  updatedAt: stamp,
-                });
-              }
-              const siblingPqs = await tx.list('paperQuestions', { questionId: liveQ.questionId });
-              for (const sib of siblingPqs) {
-                allAffectedPqIds.add(sib.id);
-                if (sib.id === liveQ.id) continue;
-                const nextForSib = applyToEntity(sib);
-                await tx.put('paperQuestions', {
-                  ...sib,
-                  structuredOptions: nextForSib.structuredOptions,
-                  optionsJson: nextForSib.optionsJson,
-                  optionLayout: nextForSib.optionLayout,
-                  parts: nextForSib.parts,
-                  updatedAt: stamp,
-                });
-              }
-            }
-
-            const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [...allAffectedPqIds]);
-            for (const lockedM of mistakes) {
-              await tx.put('mistakes', {
-                ...lockedM,
-                ...(liveQ.questionId ? { questionId: liveQ.questionId } : {}),
-                updatedAt: stamp,
-              });
-            }
-
-            await tx.put('papers', { ...livePaper, updatedAt: stamp });
-            return { updated, retiredKeys: [...retired] };
-          }),
-        );
-        saved = txResult.updated;
-        retiredKeys = txResult.retiredKeys;
-      } catch (err) {
-        await storage.delete(nextFigureKey).catch(() => {});
-        throw err;
-      }
-
-      if (retiredKeys.length > 0) {
-        await cleanupRetiredQuestionFigureKeys(db, storage, retiredKeys).catch(() => {});
-      }
-
-      return stripEmbedding(saved);
-    },
-  );
-
-  // 4. 清除单个选项配图（原子同步题库母题/镜像/错题，并清理无引用旧图）
-  app.delete(
-    prefix + '/papers/:paperId/questions/:qid/options/:optionKey/figure',
-    {
-      schema: {
-        params: z.object({
-          paperId: id,
-          qid: id,
-          optionKey: optionKeyParam,
-        }),
-        querystring: partIdQuery,
-      },
-    },
-    async (req) => {
-      const a = await teacher(req);
-      const p = exists(await db.get('papers', req.params.paperId));
-      own(a, p.ownerId);
-      requireState(p.status === 'done', '试卷尚未完成');
-      const existingQ = exists(await db.get('paperQuestions', req.params.qid));
-      if (existingQ.paperId !== p.id) {
-        throw new HttpError(404, '题目不存在');
-      }
-      const normOptKey = normalizeOptionKey(req.params.optionKey);
-      if (!normOptKey) {
-        return bad('选项标识无效');
-      }
-
-      const txResult = await withLockOrderRetry(() =>
-        db.transaction(async (tx) => {
-          const preLiveQ = await tx.get('paperQuestions', existingQ.id);
-          let livePoolQ: PoolQuestion | undefined;
-          if (preLiveQ?.questionId) {
-            const locked = await lockPapersAndQuestion(tx, preLiveQ.questionId, [p.id]);
-            livePoolQ = locked.liveQuestion;
-          } else {
-            await tx.lock('papers', p.id);
-          }
-          const livePaper = exists(await tx.get('papers', p.id));
-          own(a, livePaper.ownerId);
-          requireState(livePaper.status === 'done', '试卷尚未完成');
-          const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
-          if (liveQ.paperId !== livePaper.id) {
-            throw new HttpError(404, '题目不存在');
-          }
-
-          const stamp = nextUpdatedAt(
-              livePaper.updatedAt > liveQ.updatedAt ? livePaper.updatedAt : liveQ.updatedAt,
-            );
-          const retired = new Set<string>();
-          const clearOnEntity = <
-            T extends {
-              kind: PaperQuestion['kind'];
-              stemLatex: string;
-              structuredOptions?: StructuredOption[];
-              optionsJson: string[];
-              optionLayout?: OptionLayout;
-              parts?: QuestionPart[];
-            },
-          >(
-            entity: T,
-          ) => {
+        const txResult = await runPaperQuestionFigureTx({
+          actor: a,
+          paperId: p.id,
+          paperQuestionId: existingQ.id,
+          expectedUpdatedAt: req.body.expectedUpdatedAt,
+          clearStemFigure: req.body.clearStemFigure === true,
+          mutateEntity: (entity, retired) => {
             const entityStructured = entity.structuredOptions ?? [];
             const entityLayout = entity.optionLayout ?? 'auto';
             const entityParts = entity.parts ?? [];
-            if (req.query.partId) {
-              const targetIdx = entityParts.findIndex((pt) => pt.id === req.query.partId);
+            if (req.body.partId) {
+              const targetIdx = entityParts.findIndex((pt) => pt.id === req.body.partId);
               if (targetIdx < 0) {
                 throw new HttpError(404, '指定小问不存在');
+              }
+              if (entityParts[targetIdx].kind !== 'choice') {
+                return bad('仅选择题小问支持分选项独立配图');
               }
               const nextParts = entityParts.map((pt, idx) => {
                 if (idx !== targetIdx) return pt;
@@ -770,7 +742,7 @@ export function optionFigureRoutes(ctx: Context) {
                   optionsJson: [],
                   optionLayout: pt.optionLayout,
                   optionKey: normOptKey,
-                  nextFigureKey: null,
+                  nextFigureKey,
                   clearSvg: true,
                 });
                 if (res.replacedKey) retired.add(res.replacedKey);
@@ -796,12 +768,15 @@ export function optionFigureRoutes(ctx: Context) {
               };
             }
 
+            if (entity.kind !== 'choice') {
+              return bad('仅选择题支持分选项独立配图');
+            }
             const res = applyOptionFigureUpdate({
               structuredOptions: entityStructured,
               optionsJson: entity.optionsJson,
               optionLayout: entityLayout,
               optionKey: normOptKey,
-              nextFigureKey: null,
+              nextFigureKey,
               clearSvg: true,
             });
             if (res.replacedKey) retired.add(res.replacedKey);
@@ -819,62 +794,180 @@ export function optionFigureRoutes(ctx: Context) {
               parts: entityParts,
               contentFingerprint: fp,
             };
-          };
+          },
+        });
+        saved = txResult.updated;
+        retiredKeys = txResult.retiredKeys;
+      } catch (err) {
+        await storage.delete(nextFigureKey).catch(() => {});
+        throw err;
+      }
 
-          const nextForLiveQ = clearOnEntity(liveQ);
-          const updated = await tx.put('paperQuestions', {
-            ...liveQ,
-            structuredOptions: nextForLiveQ.structuredOptions,
-            optionsJson: nextForLiveQ.optionsJson,
-            optionLayout: nextForLiveQ.optionLayout,
-            parts: nextForLiveQ.parts,
-            updatedAt: stamp,
-          });
+      if (retiredKeys.length > 0) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, retiredKeys).catch(() => {});
+      }
 
-          const allAffectedPqIds = new Set<string>([liveQ.id]);
-          if (liveQ.questionId) {
-            const poolQToUpdate = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
-            if (poolQToUpdate) {
-              const nextForPool = clearOnEntity(poolQToUpdate);
-              await tx.put('questions', {
-                ...poolQToUpdate,
-                structuredOptions: nextForPool.structuredOptions,
-                optionsJson: nextForPool.optionsJson,
-                optionLayout: nextForPool.optionLayout,
-                parts: nextForPool.parts,
-                contentFingerprint: nextForPool.contentFingerprint,
-                updatedAt: stamp,
-              });
-            }
-            const siblingPqs = await tx.list('paperQuestions', { questionId: liveQ.questionId });
-            for (const sib of siblingPqs) {
-              allAffectedPqIds.add(sib.id);
-              if (sib.id === liveQ.id) continue;
-              const nextForSib = clearOnEntity(sib);
-              await tx.put('paperQuestions', {
-                ...sib,
-                structuredOptions: nextForSib.structuredOptions,
-                optionsJson: nextForSib.optionsJson,
-                optionLayout: nextForSib.optionLayout,
-                parts: nextForSib.parts,
-                updatedAt: stamp,
-              });
-            }
-          }
+      return stripEmbedding(saved);
+    },
+  );
 
-          const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [...allAffectedPqIds]);
-          for (const lockedM of mistakes) {
-            await tx.put('mistakes', {
-              ...lockedM,
-              ...(liveQ.questionId ? { questionId: liveQ.questionId } : {}),
-              updatedAt: stamp,
-            });
-          }
-
-          await tx.put('papers', { ...livePaper, updatedAt: stamp });
-          return { updated, retiredKeys: [...retired] };
+  // 4. 清除单个选项配图（原子同步题库母题/镜像/错题，并清理无引用旧图）
+  app.delete(
+    prefix + '/papers/:paperId/questions/:qid/options/:optionKey/figure',
+    {
+      schema: {
+        params: z.object({
+          paperId: id,
+          qid: id,
+          optionKey: optionKeyParam,
         }),
-      );
+        querystring: deleteOptionFigureQuery,
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const p = exists(await db.get('papers', req.params.paperId));
+      own(a, p.ownerId);
+      requireState(p.status === 'done', '试卷尚未完成');
+      const existingQ = exists(await db.get('paperQuestions', req.params.qid));
+      if (existingQ.paperId !== p.id) {
+        throw new HttpError(404, '题目不存在');
+      }
+      const normOptKey = normalizeOptionKey(req.params.optionKey);
+      if (!normOptKey) {
+        return bad('选项标识无效');
+      }
+
+      const txResult = await runPaperQuestionFigureTx({
+        actor: a,
+        paperId: p.id,
+        paperQuestionId: existingQ.id,
+        expectedUpdatedAt: req.query.expectedUpdatedAt,
+        mutateEntity: (entity, retired) => {
+          const entityStructured = entity.structuredOptions ?? [];
+          const entityLayout = entity.optionLayout ?? 'auto';
+          const entityParts = entity.parts ?? [];
+          if (req.query.partId) {
+            const targetIdx = entityParts.findIndex((pt) => pt.id === req.query.partId);
+            if (targetIdx < 0) {
+              throw new HttpError(404, '指定小问不存在');
+            }
+            const nextParts = entityParts.map((pt, idx) => {
+              if (idx !== targetIdx) return pt;
+              const res = applyOptionFigureUpdate({
+                structuredOptions: pt.structuredOptions,
+                optionsJson: [],
+                optionLayout: pt.optionLayout,
+                optionKey: normOptKey,
+                nextFigureKey: null,
+                clearSvg: true,
+              });
+              if (res.replacedKey) retired.add(res.replacedKey);
+              return {
+                ...pt,
+                structuredOptions: res.structuredOptions,
+                optionLayout: res.optionLayout,
+              };
+            });
+            const fp = computeQuestionFingerprint({
+              kind: entity.kind,
+              stemLatex: entity.stemLatex,
+              structuredOptions: entityStructured,
+              optionsJson: entity.optionsJson,
+              parts: nextParts,
+            });
+            return {
+              structuredOptions: entityStructured,
+              optionsJson: entity.optionsJson,
+              optionLayout: entityLayout,
+              parts: nextParts,
+              contentFingerprint: fp,
+            };
+          }
+
+          const res = applyOptionFigureUpdate({
+            structuredOptions: entityStructured,
+            optionsJson: entity.optionsJson,
+            optionLayout: entityLayout,
+            optionKey: normOptKey,
+            nextFigureKey: null,
+            clearSvg: true,
+          });
+          if (res.replacedKey) retired.add(res.replacedKey);
+          const fp = computeQuestionFingerprint({
+            kind: entity.kind,
+            stemLatex: entity.stemLatex,
+            structuredOptions: res.structuredOptions,
+            optionsJson: res.optionsJson,
+            parts: entityParts,
+          });
+          return {
+            structuredOptions: res.structuredOptions,
+            optionsJson: res.optionsJson,
+            optionLayout: res.optionLayout,
+            parts: entityParts,
+            contentFingerprint: fp,
+          };
+        },
+      });
+
+      if (txResult.retiredKeys.length > 0) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, txResult.retiredKeys).catch(() => {});
+      }
+
+      return stripEmbedding(txResult.updated);
+    },
+  );
+
+  // 5. 移除题目题干整图（用于从 in_stem_figure 拆分独立选项图后一键清除旧四联题干图，原子同步母题/兄弟镜像/错题并安全回收无引用旧图）
+  app.delete(
+    prefix + '/papers/:paperId/questions/:qid/figure',
+    {
+      schema: {
+        params: z.object({
+          paperId: id,
+          qid: id,
+        }),
+        querystring: deleteStemFigureQuery,
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const p = exists(await db.get('papers', req.params.paperId));
+      own(a, p.ownerId);
+      requireState(p.status === 'done', '试卷尚未完成');
+      const existingQ = exists(await db.get('paperQuestions', req.params.qid));
+      if (existingQ.paperId !== p.id) {
+        throw new HttpError(404, '题目不存在');
+      }
+
+      const txResult = await runPaperQuestionFigureTx({
+        actor: a,
+        paperId: p.id,
+        paperQuestionId: existingQ.id,
+        expectedUpdatedAt: req.query.expectedUpdatedAt,
+        clearStemFigure: true,
+        mutateEntity: (entity) => {
+          const entityStructured = entity.structuredOptions ?? [];
+          const entityLayout = entity.optionLayout ?? 'auto';
+          const entityParts = entity.parts ?? [];
+          const fp = computeQuestionFingerprint({
+            kind: entity.kind,
+            stemLatex: entity.stemLatex,
+            structuredOptions: entityStructured,
+            optionsJson: entity.optionsJson,
+            parts: entityParts,
+          });
+          return {
+            structuredOptions: entityStructured,
+            optionsJson: entity.optionsJson,
+            optionLayout: entityLayout,
+            parts: entityParts,
+            contentFingerprint: fp,
+            clearStemFigure: true,
+          };
+        },
+      });
 
       if (txResult.retiredKeys.length > 0) {
         await cleanupRetiredQuestionFigureKeys(db, storage, txResult.retiredKeys).catch(() => {});

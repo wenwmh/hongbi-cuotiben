@@ -418,12 +418,12 @@ export function normalizeChoiceOptions(input: {
 
   const safeLayout: OptionLayout =
     normalizedLayout && normalizedLayout !== 'in_stem_figure'
-      ? anyOptionHasFigure && normalizedLayout === 'auto'
-        ? defaultOptionFigureLayout
-        : normalizedLayout
+      ? normalizedLayout
       : anyOptionHasFigure
         ? defaultOptionFigureLayout
-        : 'list';
+        : normalizedLayout === 'in_stem_figure'
+          ? 'list'
+          : 'auto';
 
   // 普通文字/图文选项：双向补齐 structuredOptions 与 optionsJson
   if (cleanStructured.length > 0 && (cleanOptions.length === 0 || anyOptionHasFigure)) {
@@ -1327,6 +1327,24 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
         FIGURE_KIND_PRIORITY[cur] > FIGURE_KIND_PRIORITY[best] ? cur : best,
       );
 
+      const mergedOptionFigures: ExtractedOptionFigureMeta[] = [
+        ...(parent.optionFigures ?? []),
+      ];
+      for (let ci = 0; ci < childQs.length; ci++) {
+        const child = childQs[ci];
+        const partNo = incomingParts[ci].partNo;
+        const resolvedPart =
+          mergedParts.find((p) => normalizeQuestionNo(p.partNo) === normalizeQuestionNo(partNo)) ??
+          incomingParts[ci];
+        for (const optFig of child.q.optionFigures ?? []) {
+          mergedOptionFigures.push({
+            ...optFig,
+            partId: resolvedPart.id,
+            partNo: resolvedPart.partNo,
+          });
+        }
+      }
+
       const mergedParent = prepareQuestion(
         {
           ...parent,
@@ -1342,6 +1360,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
           ...(figBbox ? { figureBbox: figBbox, figurePage: figPage ?? null } : {}),
           parts: mergedParts,
           structuredOptions: parent.structuredOptions,
+          ...(mergedOptionFigures.length > 0 ? { optionFigures: mergedOptionFigures } : {}),
           optionLayout: parent.optionLayout,
           answerSource,
           figureKind: bestKind,
@@ -1519,6 +1538,19 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
     const parentStemLatex =
       sharedStem || (cleanedPartStems[0] === first.stemLatex.trim() ? `第 ${parentNo} 题` : first.stemLatex);
 
+    const foldedOptionFigures: ExtractedOptionFigureMeta[] = [];
+    for (let si = 0; si < siblings.length; si++) {
+      const sibling = siblings[si];
+      const part = parts[si];
+      for (const optFig of sibling.q.optionFigures ?? []) {
+        foldedOptionFigures.push({
+          ...optFig,
+          partId: part.id,
+          partNo: part.partNo,
+        });
+      }
+    }
+
     const folded = prepareQuestion(
       {
         ...first,
@@ -1541,6 +1573,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
           : {}),
         parts,
         structuredOptions: [],
+        ...(foldedOptionFigures.length > 0 ? { optionFigures: foldedOptionFigures } : {}),
         optionLayout: 'list',
         answerSource,
         figureKind: bestFigureKind,
@@ -1751,12 +1784,24 @@ export async function extractPaper(input: EngineInput) {
             }));
             for (const optMeta of optionSpecs) {
               if (!optMeta.diagramSpec) continue;
+              const matchedPartForContext =
+                optMeta.partId || optMeta.partNo
+                  ? nextParts.find(
+                      (p) =>
+                        (optMeta.partId && p.id === optMeta.partId) ||
+                        (optMeta.partNo &&
+                          normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                    )
+                  : undefined;
+              const optionStemContext = matchedPartForContext
+                ? `${q.stemLatex}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
+                : `${q.stemLatex}\n选项 ${optMeta.optionKey}`;
               let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
               try {
                 optSynthesized = await synthesizeQuestionDiagram({
                   ask: input.ask,
                   renderDiagram: input.renderDiagram!,
-                  stemLatex: `${q.stemLatex}\n选项 ${optMeta.optionKey}`,
+                  stemLatex: optionStemContext,
                   figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
                   existingSpec: optMeta.diagramSpec,
                   loadReferenceImage:
@@ -2669,12 +2714,24 @@ export async function extractSingleQuestion(
   if (input.renderDiagram) {
     for (const optMeta of allOptionFigures) {
       if (!optMeta.diagramSpec) continue;
+      const matchedPartForContext =
+        optMeta.partId || optMeta.partNo
+          ? parts.find(
+              (p) =>
+                (optMeta.partId && p.id === optMeta.partId) ||
+                (optMeta.partNo &&
+                  normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+            )
+          : undefined;
+      const optionStemContext = matchedPartForContext
+        ? `${stem}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
+        : `${stem}\n选项 ${optMeta.optionKey}`;
       let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
       try {
         optSynthesized = await synthesizeQuestionDiagram({
           ask: input.ask,
           renderDiagram: input.renderDiagram,
-          stemLatex: `${stem}\n选项 ${optMeta.optionKey}`,
+          stemLatex: optionStemContext,
           figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
           existingSpec: optMeta.diagramSpec,
           loadReferenceImage:

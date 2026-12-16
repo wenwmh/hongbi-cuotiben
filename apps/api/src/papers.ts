@@ -31,6 +31,7 @@ import {
   importDocxPaperInput,
   inlineFigureImageInput,
   mergePaperQuestionsInput,
+  normalizeChoiceOptions,
   normalizeQuestionNo,
   paperPatch,
   poolQuestionReference,
@@ -251,6 +252,7 @@ export function paperRoutes(ctx: Context) {
       figureCaption: string | null;
       figureImageKey: string | null;
       figureBytesSha256?: string | null;
+      figureBytesSha256ByKey?: ReadonlyMap<string, string>;
       figureMode: PoolQuestion['figureMode'];
       knowledgePoints: string[];
       rubric: PoolQuestion['rubric'];
@@ -281,6 +283,9 @@ export function paperRoutes(ctx: Context) {
             figureSvg: args.figureSvg,
             figureTikz: args.figureTikz,
             figureBytesSha256: args.figureBytesSha256,
+            structuredOptions: args.structuredOptions,
+            parts: args.parts,
+            figureBytesSha256ByKey: args.figureBytesSha256ByKey,
           },
           storage,
         );
@@ -980,6 +985,7 @@ export function paperRoutes(ctx: Context) {
       }> = [];
       let resolvedRecognizedLayout = recognized.optionLayout ?? 'auto';
       let resolvedRecognizedStructuredOptions = recognized.structuredOptions ?? [];
+      let resolvedRecognizedOptionsJson = recognized.optionsJson ?? [];
 
       for (const optMeta of recognized.optionFigures ?? []) {
         if (!optMeta.figureBbox) continue;
@@ -1022,7 +1028,11 @@ export function paperRoutes(ctx: Context) {
           const splitRes = await workflow.deps.py.splitOptionStrip(croppedFigureBuf, {
             expectedCount: keys.length,
           });
-          if (splitRes.splittable && splitRes.items.length === keys.length) {
+          if (
+            splitRes.splittable &&
+            splitRes.items.length === keys.length &&
+            splitRes.items.every((item) => Boolean(item.data && item.data.trim().length > 0))
+          ) {
             for (let idx = 0; idx < keys.length; idx++) {
               croppedOptionFigures.push({
                 optionKey: keys[idx],
@@ -1031,14 +1041,23 @@ export function paperRoutes(ctx: Context) {
               });
             }
             resolvedRecognizedLayout = 'inline-4';
-            if (resolvedRecognizedStructuredOptions.length === 0) {
-              resolvedRecognizedStructuredOptions = keys.map((k) => ({
-                key: k,
-                contentLatex: '',
-                figureSvg: null,
-                figureImageKey: null,
-              }));
+            if (resolvedRecognizedStructuredOptions.length !== keys.length) {
+              const existingByKey = new Map(
+                resolvedRecognizedStructuredOptions.map((o) => [o.key.trim().toUpperCase(), o]),
+              );
+              resolvedRecognizedStructuredOptions = keys.map((k) => {
+                const prevOpt = existingByKey.get(k);
+                return {
+                  key: k,
+                  contentLatex: prevOpt?.contentLatex ?? '',
+                  figureSvg: prevOpt?.figureSvg ?? null,
+                  figureImageKey: prevOpt?.figureImageKey ?? null,
+                };
+              });
             }
+            resolvedRecognizedOptionsJson = resolvedRecognizedStructuredOptions.map((o) =>
+              o.contentLatex.trim() ? `${o.key}. ${o.contentLatex.trim()}` : `${o.key}.`,
+            );
             croppedFigure = null;
           }
         } catch {
@@ -1138,7 +1157,7 @@ export function paperRoutes(ctx: Context) {
           kind: recognized.kind,
           maxScore: recognized.maxScore,
           stemLatex: recognized.stemLatex,
-          optionsJson: recognized.optionsJson,
+          optionsJson: resolvedRecognizedOptionsJson,
           structuredOptions: resolvedRecognizedStructuredOptions,
           optionLayout: resolvedRecognizedLayout,
           parts: recognized.parts ?? [],
@@ -1277,6 +1296,8 @@ export function paperRoutes(ctx: Context) {
       uploadedFigureImageKey?: string | null;
       uploadedPoolFigureImageKey?: string | null;
       uploadedOptionFigureKeys?: Map<string, string>;
+      uploadedExtraKeys?: string[];
+      uploadedOptionFigureSha256ByKey?: Map<string, string>;
       preferredPoolQuestionId?: string;
       uploadedFigureSha256?: string | null;
       explicitMaxScore?: boolean;
@@ -1376,7 +1397,12 @@ export function paperRoutes(ctx: Context) {
             );
             const resolvedOpts = resolvePatchOptionsInput({
               nextKind: prepared.kind,
-              patchStructuredOptions: fields.structuredOptions,
+              patchStructuredOptions:
+                fields.structuredOptions && fields.structuredOptions.length > 0
+                  ? fields.structuredOptions
+                  : fields.optionLayout === 'in_stem_figure'
+                    ? []
+                    : undefined,
               patchOptionsJson: fields.optionsJson,
               patchOptionLayout: fields.optionLayout,
               liveStructuredOptions: [],
@@ -1385,13 +1411,29 @@ export function paperRoutes(ctx: Context) {
               hasFigure,
             });
             const uploadedOptMap = opts?.uploadedOptionFigureKeys;
+            let baseStructuredForUpload = resolvedOpts.structuredOptions;
+            if (
+              uploadedOptMap &&
+              uploadedOptMap.size > 0 &&
+              (!baseStructuredForUpload || baseStructuredForUpload.length === 0) &&
+              resolvedOpts.optionsJson &&
+              resolvedOpts.optionsJson.length > 0
+            ) {
+              baseStructuredForUpload = normalizeChoiceOptions({
+                kind: prepared.kind,
+                stemLatex: prepared.stemLatex,
+                optionsJson: resolvedOpts.optionsJson,
+                optionLayout: resolvedOpts.optionLayout,
+                hasFigure,
+              }).structuredOptions;
+            }
             const structuredWithUploaded =
               uploadedOptMap && uploadedOptMap.size > 0
-                ? (resolvedOpts.structuredOptions ?? []).map((o) => {
+                ? (baseStructuredForUpload ?? []).map((o) => {
                     const uk = uploadedOptMap.get(`::${o.key.trim().toUpperCase()}`);
                     return uk ? { ...o, figureImageKey: uk } : o;
                   })
-                : resolvedOpts.structuredOptions;
+                : baseStructuredForUpload;
             const partsWithUploaded =
               uploadedOptMap && uploadedOptMap.size > 0
                 ? (mergedInput.parts ?? []).map((part) => ({
@@ -1449,6 +1491,7 @@ export function paperRoutes(ctx: Context) {
               figureCaption: prepared.figureCaption,
               figureImageKey: opts?.uploadedPoolFigureImageKey ?? nextFigureImageKey,
               figureBytesSha256: opts?.uploadedFigureSha256 ?? null,
+              figureBytesSha256ByKey: opts?.uploadedOptionFigureSha256ByKey,
               figureMode: prepared.figureMode,
               knowledgePoints: prepared.knowledgePoints,
               rubric: prepared.rubric,
@@ -1458,6 +1501,7 @@ export function paperRoutes(ctx: Context) {
               embeddingSpace: nextEmbeddingSpace,
               at: stamp,
             });
+            const keptPoolKeys = new Set(collectQuestionFigureKeys(poolQ));
             if (reused) {
               if (nextFigureImageKey && nextFigureImageKey !== poolQ.figureImageKey) {
                 retired.add(nextFigureImageKey);
@@ -1468,11 +1512,13 @@ export function paperRoutes(ctx: Context) {
               ) {
                 retired.add(opts.uploadedPoolFigureImageKey);
               }
-              if (uploadedOptMap && uploadedOptMap.size > 0) {
-                const keptPoolKeys = new Set(collectQuestionFigureKeys(poolQ));
-                for (const uk of uploadedOptMap.values()) {
-                  if (!keptPoolKeys.has(uk)) retired.add(uk);
-                }
+            }
+            for (const uk of opts?.uploadedExtraKeys ?? []) {
+              if (!keptPoolKeys.has(uk)) retired.add(uk);
+            }
+            if (uploadedOptMap && uploadedOptMap.size > 0) {
+              for (const uk of uploadedOptMap.values()) {
+                if (!keptPoolKeys.has(uk)) retired.add(uk);
               }
             }
             const slotScores = resolveCompositeSlotScores(
@@ -1674,19 +1720,19 @@ export function paperRoutes(ctx: Context) {
               updatedAt: stamp,
             });
 
+            const nextKeptKeys = new Set([
+              ...(nextFigureImageKey ? [nextFigureImageKey] : []),
+              ...collectQuestionFigureKeys({
+                structuredOptions: norm.structuredOptions,
+                parts: norm.parts,
+              }),
+            ]);
+            for (const prevKey of collectQuestionFigureKeys(old)) {
+              if (!nextKeptKeys.has(prevKey)) retired.add(prevKey);
+            }
             if (livePoolQ && resolvedQuestionId) {
               const previousDefaultMaxScore = livePoolQ.defaultMaxScore;
-              const nextKeptKeys = new Set([
-                ...(nextFigureImageKey ? [nextFigureImageKey] : []),
-                ...collectQuestionFigureKeys({
-                  structuredOptions: norm.structuredOptions,
-                  parts: norm.parts,
-                }),
-              ]);
               for (const prevKey of collectQuestionFigureKeys(livePoolQ)) {
-                if (!nextKeptKeys.has(prevKey)) retired.add(prevKey);
-              }
-              for (const prevKey of collectQuestionFigureKeys(old)) {
                 if (!nextKeptKeys.has(prevKey)) retired.add(prevKey);
               }
               const updatedPoolQ = await tx.put('questions', {
@@ -1754,6 +1800,9 @@ export function paperRoutes(ctx: Context) {
           const { items, mirrors } = await guardPaperDeletion(tx, pid, deletion.lockedIds, qid);
           const lockedMirror = exists(await tx.get('paperQuestions', qid));
           assertExpectedUpdatedAt(opts?.expectedUpdatedAt, lockedMirror.updatedAt, '试卷题目');
+          for (const prevKey of collectQuestionFigureKeys(lockedMirror)) {
+            retired.add(prevKey);
+          }
           if (items.length) {
             await tx.remove('paperItems', qid);
           }
@@ -1822,7 +1871,28 @@ export function paperRoutes(ctx: Context) {
       let preferredPoolQuestionId: string | undefined;
       let uploadedFigureSha256: string | null = null;
       const uploadedOptionFigureKeys = new Map<string, string>();
+      const uploadedOptionFigureSha256ByKey = new Map<string, string>();
       const uploadedExtraKeys: string[] = [];
+      if (optionFigureImages && optionFigureImages.length > 0) {
+        const seenOptionTargets = new Set<string>();
+        for (const item of optionFigureImages) {
+          const optKey = item.optionKey
+            .trim()
+            .replace(/[\uFF21-\uFF3A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+            .replace(/[\uFF41-\uFF5A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+            .replace(/^[(\s（]+/, '')
+            .replace(/[.．、:：)）\s]+$/, '')
+            .toUpperCase();
+          if (!optKey) {
+            bad('选项标识无效');
+          }
+          const mapKey = `${item.partId ?? ''}::${optKey}`;
+          if (seenOptionTargets.has(mapKey)) {
+            bad(`选项 ${optKey} 配图重复上传`);
+          }
+          seenOptionTargets.add(mapKey);
+        }
+      }
       if (figureImage || (optionFigureImages && optionFigureImages.length > 0)) {
         await read(a, req.params.id);
         limitUpload(a.id);
@@ -1842,12 +1912,22 @@ export function paperRoutes(ctx: Context) {
           for (const item of optionFigureImages) {
             const decoded = decodeImageByMagic(item.data, RECOGNIZE_IMAGE_MAX_BYTES);
             const ext = IMAGE_MIME_EXT[decoded.mime];
-            const optKey = item.optionKey.trim().toUpperCase();
+            const optKey = item.optionKey
+              .trim()
+              .replace(/[\uFF21-\uFF3A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+              .replace(/[\uFF41-\uFF5A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+              .replace(/^[(\s（]+/, '')
+              .replace(/[.．、:：)）\s]+$/, '')
+              .toUpperCase();
             const safeOpt = optKey.replace(/[^A-Za-z0-9]/g, '') || 'opt';
             const key = `questions/${preferredPoolQuestionId}/figures/opt-${safeOpt}-${randomUUID()}.${ext}`;
             await storage.put(key, decoded.buf);
             uploadedExtraKeys.push(key);
             uploadedOptionFigureKeys.set(`${item.partId ?? ''}::${optKey}`, key);
+            uploadedOptionFigureSha256ByKey.set(
+              key,
+              createHash('sha256').update(decoded.buf).digest('hex'),
+            );
           }
         }
         const saved = await editQuestion(a, req.params.id, undefined, fields, {
@@ -1855,6 +1935,9 @@ export function paperRoutes(ctx: Context) {
           uploadedPoolFigureImageKey: uploadedPoolFigureKey,
           uploadedOptionFigureKeys:
             uploadedOptionFigureKeys.size > 0 ? uploadedOptionFigureKeys : undefined,
+          uploadedExtraKeys: uploadedExtraKeys.length > 0 ? uploadedExtraKeys : undefined,
+          uploadedOptionFigureSha256ByKey:
+            uploadedOptionFigureSha256ByKey.size > 0 ? uploadedOptionFigureSha256ByKey : undefined,
           preferredPoolQuestionId,
           uploadedFigureSha256,
           explicitMaxScore,
@@ -2270,10 +2353,6 @@ export function paperRoutes(ctx: Context) {
       const a = await teacher(req),
         q = exists(await db.get('paperQuestions', req.params.qid));
       await editQuestion(a, q.paperId, q.id, null, { expectedUpdatedAt: req.query.expectedUpdatedAt });
-      const retiredKeys = collectQuestionFigureKeys(q);
-      if (retiredKeys.length > 0) {
-        await cleanupRetiredQuestionFigureKeys(db, storage, retiredKeys);
-      }
       return reply.code(204).send();
     },
   );
@@ -2283,12 +2362,13 @@ export function paperRoutes(ctx: Context) {
     async (req) => {
       const a = await teacher(req),
         target = exists(await db.get('paperQuestions', req.params.qid));
-      return db.transaction(async (tx) => {
+      const splitTxRes = await db.transaction(async (tx) => {
         const p = exists(await tx.lock('papers', target.paperId));
         own(a, p.ownerId);
         requireState(p.status === 'done', '试卷尚未完成');
         const all = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         const live = exists(all.find((x) => x.id === target.id));
+        const retired = new Set<string>(collectQuestionFigureKeys(live));
         const otherNos = new Set(all.filter((x) => x.id !== live.id).map((x) => normalizeQuestionNo(x.no)));
         const seenNew = new Set<string>();
         const prepared = req.body.parts.map((part) => {
@@ -2357,6 +2437,9 @@ export function paperRoutes(ctx: Context) {
           if (isFirst && live.questionId) {
             const oldPoolQ = await tx.lock('questions', live.questionId);
             if (oldPoolQ && oldPoolQ.usageCount <= 1) {
+              for (const prevKey of collectQuestionFigureKeys(oldPoolQ)) {
+                retired.add(prevKey);
+              }
               syncedPoolQ = await tx.put('questions', {
                 ...oldPoolQ,
                 kind: part.kind,
@@ -2524,16 +2607,28 @@ export function paperRoutes(ctx: Context) {
               updated: syncedPoolQ,
               linkedPqIds: [live.id],
               stamp,
-              retired: new Set<string>(),
+              retired,
               autoLocalEmbed: false,
             });
+          }
+          for (const keptKey of collectQuestionFigureKeys(inserted[inserted.length - 1])) {
+            retired.delete(keptKey);
+          }
+          if (syncedPoolQ) {
+            for (const keptKey of collectQuestionFigureKeys(syncedPoolQ)) {
+              retired.delete(keptKey);
+            }
           }
         }
         const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
         await syncPaperItemOrder(tx, p.id, refreshed, stamp);
         await tx.put('papers', { ...p, fullLatex: renderPaperFullLatex(p.title, refreshed), updatedAt: stamp });
-        return inserted.map(stripEmbedding);
+        return { rows: inserted.map(stripEmbedding), retiredKeys: [...retired] };
       });
+      if (splitTxRes.retiredKeys.length > 0) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, splitTxRes.retiredKeys).catch(() => {});
+      }
+      return splitTxRes.rows;
     },
   );
   app.post(
