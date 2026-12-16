@@ -56,6 +56,8 @@ export function RedrawFigureModal<T>({
   returnFocus,
 }: RedrawFigureModalProps<T>) {
   const stopButton = useRef<HTMLButtonElement>(null);
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
+  const focusInstructionsPending = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
   const [stageIndex, setStageIndex] = useState<0 | 1>(0);
@@ -74,7 +76,11 @@ export function RedrawFigureModal<T>({
   };
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      focusInstructionsPending.current = false;
+      return;
+    }
+    focusInstructionsPending.current = false;
     setPending(false);
     setStageIndex(0);
     setElapsedSec(0);
@@ -90,6 +96,15 @@ export function RedrawFigureModal<T>({
   useLayoutEffect(() => {
     if (open && pending) stopButton.current?.focus();
   }, [open, pending]);
+
+  useLayoutEffect(() => {
+    if (!open || pending || !focusInstructionsPending.current) return;
+    focusInstructionsPending.current = false;
+    const el = instructionsRef.current ?? document.getElementById('redraw-figure-instructions');
+    if (el instanceof HTMLElement && el.isConnected) {
+      el.focus();
+    }
+  }, [open, pending, abortedInPlace]);
 
   useEffect(() => {
     if (!open || !pending) {
@@ -115,6 +130,7 @@ export function RedrawFigureModal<T>({
 
   const abortAndStay = () => {
     stopWaiting();
+    focusInstructionsPending.current = true;
     setPending(false);
     setAbortedInPlace(true);
     setError(undefined);
@@ -337,6 +353,7 @@ export function RedrawFigureModal<T>({
           hint="例如：标出直角符号与中点 M、去除卷面铅笔辅助线、只保留正方形 ABCD 与对角线"
         >
           <Textarea
+            ref={instructionsRef}
             rows={3}
             disabled={pending}
             value={instructions}

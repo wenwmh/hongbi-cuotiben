@@ -41,7 +41,7 @@ import {
   getQuestionKindLabel,
 } from '@/lib/format';
 import { matchTierBadgeClass } from '@/lib/mistakesApi';
-import { StaleSessionError } from '@/lib/sessionChanges';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
@@ -96,6 +96,12 @@ export function PapersPage() {
   const wordImportAbortRef = useRef<AbortController | null>(null);
   const wordImportJobSeqRef = useRef(0);
   const [wordImportJob, setWordImportJob] = useState<WordImportJobState | null>(null);
+
+  useEffect(() => () => {
+    wordImportJobSeqRef.current += 1;
+    wordImportAbortRef.current?.abort();
+    wordImportAbortRef.current = null;
+  }, []);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'pool');
   const setTab = (next: PapersTab) => {
@@ -270,6 +276,7 @@ export function PapersPage() {
   });
 
   const startWordImport = async (payload: WordImportJobPayload) => {
+    const startedEpoch = getSessionEpoch();
     if (payload.docxFile.size === 0 || payload.docxFile.size > 15_000_000) {
       setCreateFormError('Word (.docx) 文件为空或超过 15 MB 限制');
       return;
@@ -282,6 +289,10 @@ export function PapersPage() {
     const controller = new AbortController();
     wordImportAbortRef.current = controller;
     const jobId = ++wordImportJobSeqRef.current;
+    const isStaleOrAborted = () =>
+      controller.signal.aborted ||
+      wordImportJobSeqRef.current !== jobId ||
+      getSessionEpoch() !== startedEpoch;
 
     // 非锁窗提交：立即收起弹窗让老师继续浏览题库/试卷，在页顶提供柔和进度条与取消/重试入口
     setCreateOpen(false);
@@ -297,11 +308,11 @@ export function PapersPage() {
 
     try {
       const docxData = await fileToBase64(payload.docxFile);
-      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+      if (isStaleOrAborted()) return;
       const answerDocx = payload.answerDocxFile
         ? { name: payload.answerDocxFile.name, data: await fileToBase64(payload.answerDocxFile) }
         : null;
-      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+      if (isStaleOrAborted()) return;
 
       const res = await api.importDocxPaper({
         title: payload.title.trim() || undefined,
@@ -313,7 +324,7 @@ export function PapersPage() {
         signal: controller.signal,
       });
 
-      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+      if (isStaleOrAborted()) return;
       wordImportAbortRef.current = null;
       queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
         const list = prev ?? [];
@@ -345,7 +356,16 @@ export function PapersPage() {
         action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
       });
     } catch (err) {
-      if (wordImportJobSeqRef.current !== jobId) return;
+      if (
+        err instanceof StaleSessionError ||
+        getSessionEpoch() !== startedEpoch ||
+        wordImportJobSeqRef.current !== jobId
+      ) {
+        if (wordImportAbortRef.current === controller) {
+          wordImportAbortRef.current = null;
+        }
+        return;
+      }
       wordImportAbortRef.current = null;
       if (controller.signal.aborted) {
         setWordImportJob((prev) =>

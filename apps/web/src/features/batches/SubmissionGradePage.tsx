@@ -3191,17 +3191,15 @@ export function SubmissionGradePage() {
       }
 
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && sameQuestionEntries.length > 1) {
+        if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement)) return;
         if (!isCurrentSubmission) return;
+        e.preventDefault();
         const target = e.key === 'ArrowLeft' ? sameQuestionNeighbors.prev : sameQuestionNeighbors.next;
-        if (target) {
-          e.preventDefault();
-          const editScore = isTextEntryShortcutTarget(e.target);
-          jumpToSameQuestion(target, editScore);
-        }
+        if (target) jumpToSameQuestion(target, false);
         return;
       }
 
-      // Alt+↑/↓/←/→ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
+      // Alt+↑/↓ 已处理；Alt+←/→ 及单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
       if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement) ||
           e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -3768,7 +3766,7 @@ export function SubmissionGradePage() {
               size="sm"
               variant="brand"
               onClick={() =>
-                navigate(`/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`, { flushSync: true })
+                executeGuardedNavigation(`/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`)
               }
             >
               <span className="hidden sm:inline">下一份待核卷（{nextReviewSub.label}）</span>

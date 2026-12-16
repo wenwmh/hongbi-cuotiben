@@ -116,13 +116,21 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
     expect(screen.getByText(/同题连阅 · 第 12 题/)).toBeInTheDocument();
     expect(screen.getByText('2/3 位')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '上一位学生同题' }));
+    const prevBtn = screen.getByRole('button', { name: '上一位学生同题' });
+    const nextBtn = screen.getByRole('button', { name: '下一位学生同题' });
+    const allBtn = screen.getByRole('button', { name: /全部 3/ });
+    const issueBtn = screen.getByRole('button', { name: /存疑\/失分 2/ });
+    for (const btn of [prevBtn, nextBtn, allBtn, issueBtn]) {
+      expect(btn.className).toContain('max-sm:min-h-[40px]');
+    }
+
+    fireEvent.click(prevBtn);
     expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ submissionId: 'sub-1', resultId: 'r-1-12' }));
 
-    fireEvent.click(screen.getByRole('button', { name: '下一位学生同题' }));
+    fireEvent.click(nextBtn);
     expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ submissionId: 'sub-3', resultId: 'r-3-12', page: 3 }));
 
-    fireEvent.click(screen.getByRole('button', { name: /存疑\/失分 2/ }));
+    fireEvent.click(issueBtn);
     expect(onScopeChange).toHaveBeenCalledWith('issues');
   });
 
@@ -179,5 +187,82 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
       siblingSubs,
     );
     expect(entries.map((e) => e.submissionId)).toEqual(['sub-1', 'sub-2']);
+  });
+
+  it('不将同题号但绑定了不同 paperQuestionId 的另一题混入同一连阅序列', () => {
+    const splitSectionStats: BatchQuestionStat[] = [
+      {
+        questionNo: '1',
+        paperQuestionId: 'pq-partA-1',
+        count: 1,
+        averageScore: 2,
+        maxScore: 5,
+        errorRate: 1,
+        samples: [
+          {
+            resultId: 'r-A1',
+            submissionId: 'sub-1',
+            label: '张三',
+            score: 2,
+            maxScore: 5,
+            verdict: 'wrong',
+            status: 'needs_review',
+            studentAnswerLatex: 'A',
+            comment: '错',
+            page: 1,
+          },
+        ],
+      },
+      {
+        questionNo: '1',
+        paperQuestionId: 'pq-partB-1',
+        count: 1,
+        averageScore: 4,
+        maxScore: 5,
+        errorRate: 0,
+        samples: [
+          {
+            resultId: 'r-B1',
+            submissionId: 'sub-2',
+            label: '李四',
+            score: 4,
+            maxScore: 5,
+            verdict: 'partial',
+            status: 'ok',
+            studentAnswerLatex: 'B',
+            comment: '二卷第1题',
+            page: 2,
+          },
+        ],
+      },
+      {
+        questionNo: '1',
+        paperQuestionId: null,
+        count: 1,
+        averageScore: 5,
+        maxScore: 5,
+        errorRate: 0,
+        samples: [
+          {
+            resultId: 'r-unbound-1',
+            submissionId: 'sub-3',
+            label: '王五',
+            score: 5,
+            maxScore: 5,
+            verdict: 'correct',
+            status: 'ok',
+            studentAnswerLatex: 'C',
+            comment: '历史未绑定',
+            page: 1,
+          },
+        ],
+      },
+    ];
+    const entries = buildSameQuestionEntries(
+      splitSectionStats,
+      { questionNo: '1', paperQuestionId: 'pq-partA-1' },
+      siblingSubs,
+    );
+    expect(entries.map((e) => e.submissionId)).toEqual(['sub-1', 'sub-3']);
   });
 });

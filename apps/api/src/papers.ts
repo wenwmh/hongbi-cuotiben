@@ -728,6 +728,7 @@ export function paperRoutes(ctx: Context) {
             });
             const savedQuestions: PaperQuestion[] = [];
             for (let idx = 0; idx < parsedQuestions.length; idx++) {
+              assertNotAborted();
               const { figureImageId, ...rest } = parsedQuestions[idx];
               const boundKey = figureImageId ? (figureKeyByImgId.get(figureImageId) ?? null) : null;
               const boundSha = figureImageId ? (figureShaByImgId.get(figureImageId) ?? null) : null;
@@ -841,6 +842,7 @@ export function paperRoutes(ctx: Context) {
               ...savedPaperInitial,
               fullLatex: renderPaperFullLatex(resolvedTitle, savedQuestions),
             });
+            assertNotAborted();
             return { savedPaper, savedQuestions };
           };
 
@@ -1787,35 +1789,50 @@ export function paperRoutes(ctx: Context) {
     p: Awaited<ReturnType<typeof read>>,
     targetPage: number,
     resolution: 'preview' | 'full' = 'full',
+    signal?: AbortSignal,
   ): Promise<Buffer | undefined> {
+    const catchUnlessAborted =
+      <T>(fallback: T) =>
+      (err: unknown): T => {
+        if (signal?.aborted) throw err;
+        return fallback;
+      };
+    signal?.throwIfAborted();
     const primaryRes = resolution;
     const fallbackRes = resolution === 'full' ? 'preview' : 'full';
     const cachedPrimary = await storage
-      .get(pageKey('paper', p.id, targetPage, primaryRes))
-      .catch(() => undefined);
+      .get(pageKey('paper', p.id, targetPage, primaryRes), undefined, signal)
+      .catch(catchUnlessAborted(undefined));
     if (cachedPrimary && cachedPrimary.length > 0) return cachedPrimary;
+    signal?.throwIfAborted();
     const cachedFallback = await storage
-      .get(pageKey('paper', p.id, targetPage, fallbackRes))
-      .catch(() => undefined);
+      .get(pageKey('paper', p.id, targetPage, fallbackRes), undefined, signal)
+      .catch(catchUnlessAborted(undefined));
     if (cachedFallback && cachedFallback.length > 0) return cachedFallback;
 
     // 兼容历史未落盘渲染页：按原卷文件顺序经 py-tools 单页按需渲染并回写 full/preview 缓存
     let cursor = 0;
     for (const file of p.sourceFiles) {
+      signal?.throwIfAborted();
       if (file.mime === DOCX_MIME) continue;
-      const raw = await storage.get(file.key, 21_000_000).catch(() => undefined);
+      const raw = await storage
+        .get(file.key, 21_000_000, signal)
+        .catch(catchUnlessAborted(undefined));
       if (!raw) continue;
+      signal?.throwIfAborted();
       const filePages =
         file.mime === 'application/pdf'
-          ? await workflow.deps.py.pageCount(raw, file.mime).catch(() => 0)
+          ? await workflow.deps.py.pageCount(raw, file.mime, signal).catch(catchUnlessAborted(0))
           : 1;
       if (filePages <= 0) continue;
       if (targetPage <= cursor + filePages) {
+        signal?.throwIfAborted();
         const localPage = targetPage - cursor;
         const pageImg = await workflow.deps.py
-          .renderSinglePage(raw, file.mime, localPage)
-          .catch(() => undefined);
+          .renderSinglePage(raw, file.mime, localPage, signal)
+          .catch(catchUnlessAborted(undefined));
         if (!pageImg) return undefined;
+        signal?.throwIfAborted();
         const fullBuf = pageImg.full ? Buffer.from(pageImg.full, 'base64') : Buffer.alloc(0);
         const previewBuf = pageImg.preview ? Buffer.from(pageImg.preview, 'base64') : Buffer.alloc(0);
         if (fullBuf.length > 0) {
@@ -1997,6 +2014,7 @@ export function paperRoutes(ctx: Context) {
         }
       };
       try {
+        assertNotAborted();
         let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
         try {
           redrawn = await redrawQuestionDiagramCore(ctx, a, targetForRedraw, body, {
@@ -2004,7 +2022,7 @@ export function paperRoutes(ctx: Context) {
               p.pageCount >= 1
                 ? async () => {
                     signal.throwIfAborted();
-                    return loadOrRenderPaperPage(p, 1, 'preview');
+                    return loadOrRenderPaperPage(p, 1, 'preview', signal);
                   }
                 : undefined,
             signal,
@@ -2064,7 +2082,9 @@ export function paperRoutes(ctx: Context) {
                   retired,
                   autoLocalEmbed,
                 });
-                return exists(await tx.get('paperQuestions', liveQ.id));
+                const refreshed = exists(await tx.get('paperQuestions', liveQ.id));
+                assertNotAborted();
+                return refreshed;
               }
             }
             const updated = await tx.put('paperQuestions', {
@@ -2091,6 +2111,7 @@ export function paperRoutes(ctx: Context) {
                 updatedAt: stamp,
               });
             }
+            assertNotAborted();
             return updated;
           }),
         );

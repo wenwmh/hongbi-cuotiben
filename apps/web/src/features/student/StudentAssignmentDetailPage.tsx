@@ -73,6 +73,7 @@ export function StudentAssignmentDetailPage() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const albumInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const paperViewerTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [draftFiles, setDraftFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
@@ -932,6 +933,7 @@ export function StudentAssignmentDetailPage() {
                   </Button>
                   {feedback.pageCount > 0 && (
                     <Button
+                      ref={paperViewerTriggerRef}
                       type="button"
                       variant="secondary"
                       size="md"
@@ -960,7 +962,7 @@ export function StudentAssignmentDetailPage() {
               </div>
 
               {/* 内联展开原卷翻页对照（不另起嵌套卡片） */}
-              <CollapseMotion open={paperViewerOpen && feedback.pageCount > 0}>
+              <CollapseMotion open={paperViewerOpen && feedback.pageCount > 0} triggerRef={paperViewerTriggerRef}>
                 <div className="border-t border-[var(--border-default)] pt-4">
                   <div className="flex items-center justify-between gap-2 pb-3">
                     <Button
@@ -1109,6 +1111,7 @@ function FeedbackQuestionProofRow({
   showAnswers: boolean;
 }) {
   const [answerOpen, setAnswerOpen] = useState(false);
+  const answerTriggerRef = useRef<HTMLButtonElement>(null);
   const enrichedItem = item as EnrichedStudentAssignmentFeedbackResult;
   const verdictMeta = getVerdictMeta(item.verdict);
   const errorTagMeta = getErrorTagMeta(item.errorTag);
@@ -1331,6 +1334,7 @@ function FeedbackQuestionProofRow({
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-1">
           {hasReferenceContent ? (
             <button
+              ref={answerTriggerRef}
               type="button"
               aria-expanded={answerOpen}
               onClick={() => setAnswerOpen((v) => !v)}
@@ -1359,7 +1363,7 @@ function FeedbackQuestionProofRow({
         </div>
       )}
 
-      <CollapseMotion open={hasReferenceContent && answerOpen}>
+      <CollapseMotion open={hasReferenceContent && answerOpen} triggerRef={answerTriggerRef}>
         <div className="mt-2.5 space-y-2 border-l-2 border-[var(--verdict-correct-border)] pl-3.5 text-[13.5px] leading-[1.85]">
           {item.answerLatex && (
             <div>

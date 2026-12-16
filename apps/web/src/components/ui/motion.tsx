@@ -79,17 +79,58 @@ export function CollapseMotion({ open, children, className, triggerRef }: {
   const reduced = useReducedMotion() ?? false;
   const contentRef = React.useRef<HTMLDivElement>(null);
   const restoreFocusRef = React.useRef(false);
-  React.useLayoutEffect(() => {
-    if (!open && contentRef.current?.contains(document.activeElement)) restoreFocusRef.current = true;
-  }, [open]);
+  const hadFocusInsideRef = React.useRef(false);
   const restoreFocus = React.useCallback(() => {
     if (!restoreFocusRef.current) return;
     restoreFocusRef.current = false;
-    triggerRef?.current?.focus({ preventScroll: true });
+    hadFocusInsideRef.current = false;
+    const active = document.activeElement;
+    if (triggerRef?.current) {
+      triggerRef.current.focus({ preventScroll: true });
+    } else if (active instanceof HTMLElement && contentRef.current?.contains(active)) {
+      active.blur();
+    }
   }, [triggerRef]);
-  React.useLayoutEffect(() => { if (reduced && !open) restoreFocus(); }, [open, reduced, restoreFocus]);
-  if (reduced) return open ? <div ref={contentRef} className={className}>{children}</div> : null;
+  React.useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!open) {
+      if (el) {
+        el.inert = true;
+        el.setAttribute('inert', '');
+        el.setAttribute('aria-hidden', 'true');
+      }
+      if ((el && el.contains(document.activeElement)) || hadFocusInsideRef.current) {
+        restoreFocusRef.current = true;
+        restoreFocus();
+      }
+    } else if (el) {
+      el.inert = false;
+      el.removeAttribute('inert');
+      el.removeAttribute('aria-hidden');
+    }
+  }, [open, restoreFocus]);
+  const handleFocusCapture = () => {
+    hadFocusInsideRef.current = true;
+  };
+  const handleBlurCapture = (e: React.FocusEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      hadFocusInsideRef.current = false;
+    }
+  };
+  if (reduced) {
+    return open ? (
+      <div
+        ref={contentRef}
+        className={className}
+        onFocusCapture={handleFocusCapture}
+        onBlurCapture={handleBlurCapture}
+      >
+        {children}
+      </div>
+    ) : null;
+  }
   return <AnimatePresence initial={false}>{open && <motion.div ref={contentRef} aria-hidden={!open} inert={!open}
+    onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}
     initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0, pointerEvents: 'none' }}
     onAnimationComplete={restoreFocus} transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
     className={cn("overflow-hidden", className)}>{children}</motion.div>}</AnimatePresence>;

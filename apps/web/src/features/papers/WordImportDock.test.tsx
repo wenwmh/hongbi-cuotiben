@@ -4,6 +4,8 @@ import { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DOCX_MIME, type PaperDetail, type User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
+import { bumpSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
+import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 import { PapersPage } from './PapersPage';
 
 const mockApi = vi.hoisted(() => ({
@@ -120,10 +122,15 @@ describe('Word (.docx) 非锁窗后台导入与取消/重试闭环', () => {
     await waitFor(() => expect(mockApi.importDocxPaper).toHaveBeenCalledTimes(1));
     expect(firstSignal?.aborted).toBe(false);
 
-    // 2. 取消导入：真实中止 AbortSignal，并保留原文件提供一键重试
-    fireEvent.click(screen.getByRole('button', { name: '取消导入' }));
+    // 2. 取消导入：真实中止 AbortSignal，并保留原文件提供一键重试（含 360px 触控热区）
+    const cancelBtn = screen.getByRole('button', { name: '取消导入' });
+    expect(cancelBtn.className).toContain('max-sm:min-h-[40px]');
+    fireEvent.click(cancelBtn);
     expect(firstSignal?.aborted).toBe(true);
     expect(await screen.findByText(/已取消导入「期中 Word 模拟卷」/)).toBeInTheDocument();
+    const dismissBtn = screen.getByRole('button', { name: '收起 Word 导入提示' });
+    expect(dismissBtn.className).toContain('max-sm:min-h-[40px]');
+    expect(dismissBtn.className).toContain('max-sm:min-w-[40px]');
 
     // 3. 一键重试无需重选文件
     fireEvent.click(screen.getByRole('button', { name: '一键重试' }));
@@ -149,5 +156,125 @@ describe('Word (.docx) 非锁窗后台导入与取消/重试闭环', () => {
     expect(screen.queryByTestId('landed-editor')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /前往校题/ }));
     expect(await screen.findByTestId('landed-editor')).toBeInTheDocument();
+  });
+
+  it('会话切换（bumpSessionEpoch / StaleSessionError）时静默丢弃 Word 导入响应，零脏 Toast、零缓存污染', async () => {
+    let rejectInFlight!: (err: unknown) => void;
+    mockApi.importDocxPaper.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectInFlight = reject;
+        }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <AppProviders client={client}>
+        <MemoryRouter initialEntries={['/papers?tab=papers']}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /提取新试卷/ }));
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    const docx = new File(['PK\x03\x04session'], '切号隔离测试.docx', { type: DOCX_MIME });
+    fireEvent.change(fileInput, { target: { files: [docx] } });
+
+    await waitFor(() => expect(screen.getByText('Word (.docx) 原生直导试卷')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '一键解析并导入题库' }));
+    await waitFor(() => expect(mockApi.importDocxPaper).toHaveBeenCalledTimes(1));
+
+    // 模拟退登/切号触发会话纪元递增 + requestJson 抛出 StaleSessionError
+    await act(async () => {
+      bumpSessionEpoch();
+      rejectInFlight(new StaleSessionError());
+    });
+
+    // 绝不弹出「Word 导入失败」脏 Toast，绝不写入新会话 ['papers'] 缓存
+    expect(screen.queryByText(/Word 导入失败/)).toBeNull();
+    expect(screen.queryByText(/会话已切换/)).toBeNull();
+    expect(client.getQueryData(['papers'])).toEqual([]);
+  });
+
+  it('离开 PapersPage 卸载组件时立即中止在途 Word 导入请求（signal.aborted === true）且不写缓存', async () => {
+    let observedSignal: AbortSignal | undefined;
+    let resolveLate!: (v: unknown) => void;
+    mockApi.importDocxPaper.mockImplementationOnce((payload: { signal?: AbortSignal }) => {
+      observedSignal = payload.signal;
+      return new Promise((resolve) => {
+        resolveLate = resolve;
+      });
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const { unmount } = render(
+      <AppProviders client={client}>
+        <MemoryRouter initialEntries={['/papers?tab=papers']}>
+          <Routes>
+            <Route path="/papers" element={<PapersPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /提取新试卷/ }));
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    const docx = new File(['PK\x03\x04unmount'], '离页中止测试.docx', { type: DOCX_MIME });
+    fireEvent.change(fileInput, { target: { files: [docx] } });
+
+    await waitFor(() => expect(screen.getByText('Word (.docx) 原生直导试卷')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '一键解析并导入题库' }));
+    await waitFor(() => expect(mockApi.importDocxPaper).toHaveBeenCalledTimes(1));
+    expect(observedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(observedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveLate({
+        paper: importedPaper,
+        questions: [],
+        stats: { questionCount: 1, mathCount: 0, imageCount: 0, skippedUnsupportedImages: 0, mode: 'local', notice: null },
+      });
+    });
+    expect(client.getQueryData(['papers'])).toEqual([]);
+  });
+
+  it('RedrawFigureModal 点击「仅中止并改说明」后中止请求并将焦点自动移交至微调说明输入框', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const onSubmit = vi.fn((_id: string, _input: unknown, signal: AbortSignal) => {
+      observedSignal = signal;
+      return new Promise(() => {});
+    });
+
+    render(
+      <RedrawFigureModal
+        open
+        targetId="q-redraw-focus"
+        onOpenChange={vi.fn()}
+        initialFigureKind="geometry"
+        onSubmit={onSubmit}
+        onSuccess={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /开始矢量重绘/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(observedSignal?.aborted).toBe(false);
+
+    const abortStayBtn = await screen.findByRole('button', { name: '仅中止并改说明' });
+    fireEvent.click(abortStayBtn);
+    expect(observedSignal?.aborted).toBe(true);
+
+    const textarea = document.getElementById('redraw-figure-instructions') as HTMLTextAreaElement;
+    expect(textarea).toBeInstanceOf(HTMLTextAreaElement);
+    await waitFor(() => expect(textarea).toHaveFocus());
   });
 });

@@ -305,4 +305,88 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     fireEvent.click(screen.getByText('全部（3）'));
     expect(await screen.findByLabelText('第 1 题得分')).toHaveValue('4');
   });
+
+  it('Alt+←/→ 在输入框与评语域内完全禁用，且非编辑态首尾边界仍阻止浏览器默认后退并拦截脏草稿切待核卷', async () => {
+    const a = makeSubmission('a', 2);
+    const b = makeSubmission('b', 4);
+    api.getBatchStats.mockResolvedValue([
+      {
+        questionNo: '1',
+        paperQuestionId: null,
+        count: 2,
+        averageScore: 1,
+        maxScore: 5,
+        errorRate: 1,
+        samples: [
+          {
+            resultId: 'a0',
+            submissionId: 'a',
+            label: '样卷 a',
+            score: 1,
+            maxScore: 5,
+            verdict: 'review',
+            status: 'needs_review',
+            studentAnswerLatex: 'x=1',
+            comment: '请核对移项',
+            page: 2,
+          },
+          {
+            resultId: 'b0',
+            submissionId: 'b',
+            label: '样卷 b',
+            score: 1,
+            maxScore: 5,
+            verdict: 'review',
+            status: 'needs_review',
+            studentAnswerLatex: 'x=2',
+            comment: '请核对移项',
+            page: 4,
+          },
+        ],
+      },
+    ]);
+
+    open([a, b], '?filter=review');
+    const scoreInput = await screen.findByLabelText('第 1 题得分');
+    await screen.findByText(/同题连阅 · 第 1 题/);
+
+    // 1. 焦点在得分 <input> 内：Alt+ArrowRight 不切卷且不 preventDefault（不冲突 macOS 按词移动光标）
+    scoreInput.focus();
+    const inInputEvent = new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true });
+    scoreInput.dispatchEvent(inInputEvent);
+    expect(inInputEvent.defaultPrevented).toBe(false);
+    expectTarget('a0', 2);
+
+    // 2. 失焦到非编辑态：处于第 1 位学生（prev === null）按 Alt+ArrowLeft，必须 preventDefault 防浏览器后退
+    scoreInput.blur();
+    const boundaryEvent = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true });
+    act(() => {
+      window.dispatchEvent(boundaryEvent);
+    });
+    expect(boundaryEvent.defaultPrevented).toBe(true);
+    expectTarget('a0', 2);
+
+    // 3. 修改得分产生未保存草稿后点击顶栏「下一份待核卷」，必须触发脏草稿保护确认框而非静默丢失草稿
+    fireEvent.change(scoreInput, { target: { value: '3' } });
+    const nextReviewBtn = screen.getByRole('button', { name: /下一份待核卷|下一待核/ });
+    fireEvent.click(nextReviewBtn);
+    expect(await screen.findByText('当前有未保存的改分或评语')).toBeInTheDocument();
+    expectTarget('a0', 2);
+
+    // 选择留在此卷仍停留在样卷 a；再次点击并确认放弃改动则跳往样卷 b
+    fireEvent.click(screen.getByRole('button', { name: '留在此卷' }));
+    expectTarget('a0', 2);
+    fireEvent.click(nextReviewBtn);
+    expect(await screen.findByText('当前有未保存的改分或评语')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '放弃改动并跳转' }));
+    await waitFor(() => expectTarget('b0', 4));
+
+    // 4. 切到样卷 b（干净状态）后，非编辑态按 Alt+ArrowLeft 跳回样卷 a
+    const jumpBackEvent = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true });
+    act(() => {
+      window.dispatchEvent(jumpBackEvent);
+    });
+    expect(jumpBackEvent.defaultPrevented).toBe(true);
+    await waitFor(() => expectTarget('a0', 2));
+  });
 });

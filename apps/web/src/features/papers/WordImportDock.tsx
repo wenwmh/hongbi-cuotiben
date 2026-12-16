@@ -165,17 +165,17 @@ export function WordImportDock({
 
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {job.status === 'running' && (
-                <Button size="sm" variant="secondary" onClick={onCancel}>
+                <Button size="sm" variant="secondary" className="max-sm:min-h-[40px]" onClick={onCancel}>
                   取消导入
                 </Button>
               )}
               {(job.status === 'error' || job.status === 'cancelled') && (
                 <>
-                  <Button size="sm" variant="ghost" onClick={onReopenConfig}>
+                  <Button size="sm" variant="ghost" className="max-sm:min-h-[40px]" onClick={onReopenConfig}>
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     调整参数
                   </Button>
-                  <Button size="sm" variant="brand" onClick={onRetry}>
+                  <Button size="sm" variant="brand" className="max-sm:min-h-[40px]" onClick={onRetry}>
                     <RotateCw className="h-3.5 w-3.5" />
                     一键重试
                   </Button>
@@ -185,6 +185,7 @@ export function WordImportDock({
                 <Button
                   size="sm"
                   variant="brand"
+                  className="max-sm:min-h-[40px]"
                   onClick={() => onOpenPaper(job.result!.paper.id)}
                 >
                   前往校题
@@ -196,7 +197,7 @@ export function WordImportDock({
                   type="button"
                   aria-label="收起 Word 导入提示"
                   onClick={onDismiss}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="inline-flex h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-black/5 hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

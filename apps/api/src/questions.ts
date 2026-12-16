@@ -1650,6 +1650,7 @@ export function questionRoutes(ctx: Context) {
       }
     };
     try {
+      assertNotAborted();
       let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
       try {
         redrawn = await redrawQuestionDiagramCore(ctx, a, pre, body, { signal });
@@ -1687,6 +1688,7 @@ export function questionRoutes(ctx: Context) {
             retired,
             autoLocalEmbed,
           });
+          assertNotAborted();
           return saved;
         }),
       );

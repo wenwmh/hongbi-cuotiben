@@ -394,7 +394,9 @@ export class PgRepositories implements Repositories {
     }
     if (filter.questionResultId) {
       params.push(filter.questionResultId);
-      where.push(`m.question_result_id = $${params.length}`);
+      where.push(
+        `(m.question_result_id = $${params.length} OR m.history_result_ids @> jsonb_build_array($${params.length}::text))`,
+      );
     }
     const { rows } = await this.query(
       `WITH base AS (
@@ -405,7 +407,11 @@ export class PgRepositories implements Repositories {
            m.favorite, m.mastered, m.corrections, m.created_at, m.updated_at,
            qr.id AS qr_id, qr.question_no, qr.page AS qr_page, qr.wrong_excerpt_latex, qr.comment AS qr_comment,
            qr.answer_slice_key,
-           (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL) AS has_slice_evidence,
+           COALESCE(
+             qr.id IS NOT NULL
+             AND (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL),
+             false
+           ) AS has_slice_evidence,
            CASE
              WHEN qr.id IS NULL THEN NULL
              WHEN qr.question_id IS NOT NULL THEN qr.question_id
@@ -426,7 +432,11 @@ export class PgRepositories implements Repositories {
            b.id AS batch_id, b.owner_id AS batch_owner_id, b.title AS batch_title,
            b.paper_id AS batch_paper_id, b.published AS batch_published, b.show_answers AS batch_show_answers,
            b.draft_standard AS batch_draft_standard,
-           (b.id IS NOT NULL AND b.paper_id IS NOT NULL AND NOT (p.id IS NOT NULL AND p.source_kind = 'draft' AND jsonb_array_length(p.source_files) = 0)) AS batch_has_formal_paper,
+           COALESCE(
+             b.id IS NOT NULL AND b.paper_id IS NOT NULL
+             AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND jsonb_array_length(p.source_files) = 0, false),
+             false
+           ) AS batch_has_formal_paper,
            a.id AS asgn_id, a.title AS asgn_title,
            c.id AS class_id, c.name AS class_name,
            asub.state AS my_as_state, asub.submission_id AS my_as_sub_id
@@ -450,7 +460,7 @@ export class PgRepositories implements Repositories {
          SELECT
            base.*,
            COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
-           (pq.id IS NOT NULL AND pq.owner_id = base.batch_owner_id) AS slot_valid,
+           COALESCE(pq.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pq.owner_id = base.batch_owner_id, false) AS slot_valid,
            pq.id AS pq_id, pq.question_id AS pq_qid, pq.stem_latex AS pq_stem, pq.analysis_latex AS pq_analysis,
            pq.figure_svg AS pq_fig_svg, pq.figure_image_key AS pq_fig_key, pq.figure_mode AS pq_fig_mode,
            pq.parts AS pq_parts, pq.options_json AS pq_options_json, pq.structured_options AS pq_structured_options,
@@ -463,7 +473,7 @@ export class PgRepositories implements Repositories {
            j.*,
            COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END) AS resolved_qid,
            COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid) AS hist_id,
-           (q.id IS NOT NULL AND (j.batch_id IS NULL OR q.owner_id = j.batch_owner_id)) AS pool_valid,
+           COALESCE(q.id IS NOT NULL AND (j.batch_id IS NULL OR (j.batch_owner_id IS NOT NULL AND q.owner_id = j.batch_owner_id)), false) AS pool_valid,
            q.id AS q_id, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
            q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
            q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
@@ -474,54 +484,67 @@ export class PgRepositories implements Repositories {
        ), flags AS (
          SELECT
            r.*,
-           (r.slot_valid AND (r.resolved_qid IS NULL OR r.pq_qid = r.resolved_qid)) AS pq_matched,
-           (r.slot_valid AND (r.hist_id IS NULL OR r.pq_qid = r.hist_id)) AS hist_matched,
-           (
+           COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false) AS pq_matched,
+           COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false) AS hist_matched,
+           COALESCE(
              (r.hist_id IS NOT NULL AND r.m_qid IS NOT NULL AND r.hist_id <> r.m_qid)
-             OR (r.m_qid IS NULL AND r.slot_valid AND NOT (r.slot_valid AND (r.hist_id IS NULL OR r.pq_qid = r.hist_id)))
+             OR (
+               r.m_qid IS NULL
+               AND r.slot_valid IS TRUE
+               AND NOT COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false)
+             ),
+             false
            ) AS use_hist_source,
-           (
+           COALESCE(
              r.qr_id IS NOT NULL AND r.sub_id IS NOT NULL AND r.batch_id IS NOT NULL
-             AND r.batch_published
-             AND (r.asgn_id IS NULL OR (r.my_as_state = 'returned' AND r.my_as_sub_id = r.sub_id))
+             AND r.batch_published IS TRUE
+             AND (r.asgn_id IS NULL OR COALESCE(r.my_as_state = 'returned' AND r.my_as_sub_id = r.sub_id, false)),
+             false
            ) AS can_view_batch_result,
-           (
+           COALESCE(
              r.batch_id IS NULL
-             AND (r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL)
+             AND (r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
+             false
            ) AS is_orphaned
          FROM resolved r
        ), content AS (
          SELECT
            f.*,
-           CASE WHEN f.batch_id IS NOT NULL THEN (f.can_view_batch_result AND f.batch_show_answers) ELSE (NOT f.is_orphaned) END AS show_answers,
+           COALESCE(
+             CASE
+               WHEN f.batch_id IS NOT NULL THEN (f.can_view_batch_result IS TRUE AND f.batch_show_answers IS TRUE)
+               ELSE (f.is_orphaned IS NOT TRUE)
+             END,
+             false
+           ) AS show_answers,
            CASE
-             WHEN NOT f.use_hist_source THEN f.m_stem
-             WHEN f.hist_matched THEN COALESCE(f.pq_stem, '')
-             WHEN f.pool_valid AND f.q_id = f.hist_id THEN COALESCE(f.q_stem, '')
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_stem
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_stem, '')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_stem, '')
              ELSE COALESCE(CASE WHEN f.sub_id IS NOT NULL THEN f.wrong_excerpt_latex END, '')
            END AS content_stem,
            CASE
-             WHEN NOT f.use_hist_source THEN f.m_analysis
-             WHEN f.hist_matched THEN COALESCE(f.pq_analysis, '')
-             WHEN f.pool_valid AND f.q_id = f.hist_id THEN COALESCE(f.q_analysis, '')
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_analysis
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_analysis, '')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_analysis, '')
              ELSE ''
            END AS content_analysis,
            CASE
-             WHEN NOT f.use_hist_source THEN f.m_fig_svg
-             WHEN f.hist_matched THEN f.pq_fig_svg
-             WHEN f.pool_valid AND f.q_id = f.hist_id THEN f.q_fig_svg
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_fig_svg
+             WHEN f.hist_matched IS TRUE THEN f.pq_fig_svg
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN f.q_fig_svg
              ELSE NULL
            END AS content_fig_svg,
            CASE
-             WHEN NOT f.use_hist_source THEN (f.m_fig_key IS NOT NULL)
-             WHEN f.hist_matched THEN (f.pq_fig_key IS NOT NULL)
-             WHEN f.pool_valid AND f.q_id = f.hist_id THEN (f.q_fig_key IS NOT NULL)
+             WHEN f.use_hist_source IS NOT TRUE THEN (f.m_fig_key IS NOT NULL)
+             WHEN f.hist_matched IS TRUE THEN (f.pq_fig_key IS NOT NULL)
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN (f.q_fig_key IS NOT NULL)
              ELSE false
            END AS has_figure_image,
            CASE
-             WHEN NOT f.use_hist_source THEN f.m_fig_mode
-             WHEN f.hist_matched THEN COALESCE(f.pq_fig_mode, 'auto')
-             WHEN f.pool_valid AND f.q_id = f.hist_id THEN COALESCE(f.q_fig_mode, 'auto')
+             WHEN f.use_hist_source IS NOT TRUE THEN f.m_fig_mode
+             WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_fig_mode, 'auto')
+             WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_fig_mode, 'auto')
              ELSE 'auto'
            END AS content_fig_mode
          FROM flags f
@@ -534,38 +557,38 @@ export class PgRepositories implements Repositories {
          c.content_stem AS stem_latex,
          c.student_wrong_latex,
          CASE
-           WHEN NOT c.show_answers THEN ''
+           WHEN c.show_answers IS NOT TRUE THEN ''
            WHEN c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN
              COALESCE(
                NULLIF(c.content_analysis, ''),
-               NULLIF(CASE WHEN c.pq_matched THEN c.pq_analysis END, ''),
-               NULLIF(CASE WHEN c.pool_valid THEN c.q_analysis END, ''),
+               NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, ''),
+               NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
                ''
              )
            ELSE
              COALESCE(
                NULLIF(c.content_analysis, ''),
-               NULLIF(CASE WHEN c.pool_valid THEN c.q_analysis END, ''),
+               NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
                ''
              )
          END AS base_analysis_latex,
          CASE
-           WHEN c.show_answers
+           WHEN c.show_answers IS TRUE
              AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL
              AND NULLIF(c.content_analysis, '') IS NULL
-             AND NULLIF(CASE WHEN c.pq_matched THEN c.pq_analysis END, '') IS NULL
-             AND NULLIF(CASE WHEN c.pool_valid THEN c.q_analysis END, '') IS NULL
+             AND NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, '') IS NULL
+             AND NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, '') IS NULL
              AND c.batch_draft_standard IS NOT NULL
              AND c.batch_draft_standard->>'status' = 'ready'
              AND (
-               (NOT c.pq_matched AND c.slot_lookup_id IS NULL AND c.resolved_qid IS NULL)
-               OR (NOT c.batch_has_formal_paper AND c.pq_matched)
+               (c.pq_matched IS NOT TRUE AND c.slot_lookup_id IS NULL AND c.resolved_qid IS NULL)
+               OR (c.batch_has_formal_paper IS NOT TRUE AND c.pq_matched IS TRUE)
              )
            THEN c.batch_draft_standard->'questions'
            ELSE NULL
          END AS fallback_draft_questions,
          CASE
-           WHEN c.show_answers AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN COALESCE(c.qr_comment, '')
+           WHEN c.show_answers IS TRUE AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN COALESCE(c.qr_comment, '')
            ELSE ''
          END AS fallback_qr_comment,
          c.content_fig_svg AS figure_svg,
@@ -629,7 +652,7 @@ export class PgRepositories implements Repositories {
 
     return rows.map((row) => {
       const showAnswers = Boolean(row.show_answers);
-      let analysisLatex = String(row.base_analysis_latex ?? '');
+      let analysisLatex = showAnswers ? String(row.base_analysis_latex ?? '') : '';
       if (showAnswers && !analysisLatex) {
         const draftQs = Array.isArray(row.fallback_draft_questions)
           ? (row.fallback_draft_questions as Array<{ no?: string; analysisLatex?: string }>)

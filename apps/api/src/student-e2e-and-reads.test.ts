@@ -169,6 +169,185 @@ describe('AI 矢量重绘与 Word 导入服务端真取消 + 学生端完整闭�
     }
   });
 
+  it('AI 矢量重绘：事务内多表同步阶段客户端取消时，COMMIT 前最后一道 assertNotAborted 拦截回滚绝不落库', async () => {
+    const db = new MemoryRepositories();
+    const { store: storage } = makeStorage();
+    const py = new PyToolsClient('http://unused');
+    const events = new LocalEvents();
+    const box = new SecretBox('e'.repeat(64));
+    const at = now();
+
+    const teacherId = 'teacher-redraw-tx-abort';
+    await db.put('users', {
+      id: teacherId,
+      username: 'teacher_redraw_tx_abort',
+      role: 'teacher',
+      passwordHash: await hashPassword('Password123456!'),
+      prefs: {},
+      createdAt: at,
+    });
+
+    const originalSvg = '<svg viewBox="0 0 20 20"><rect width="10" height="10"/></svg>';
+    const poolQ = await db.put('questions', {
+      id: 'q-redraw-tx-abort',
+      ownerId: teacherId,
+      subject: '数学',
+      kind: 'written',
+      stemLatex: '事务中取消重绘回归题。',
+      figureKind: 'geometry',
+      figureMode: 'svg',
+      figureSvg: originalSvg,
+      normalizedText: '事务中取消重绘回归题',
+      poolStatus: 'verified',
+      createdAt: at,
+      updatedAt: at,
+    });
+    const paper = await db.put('papers', {
+      id: 'paper-redraw-tx-abort',
+      ownerId: teacherId,
+      title: '事务中止测试卷',
+      sourceKind: 'library',
+      sourceFiles: SAMPLE_SOURCE_FILES,
+      status: 'done',
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.put('paperItems', {
+      id: 'pi-redraw-tx-abort',
+      paperId: paper.id,
+      questionId: poolQ.id,
+      ownerId: teacherId,
+      orderIndex: 0,
+      no: '1',
+      maxScore: 5,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const pq = await db.put('paperQuestions', {
+      id: 'pi-redraw-tx-abort',
+      paperId: paper.id,
+      questionId: poolQ.id,
+      ownerId: teacherId,
+      orderIndex: 0,
+      no: '1',
+      stemLatex: poolQ.stemLatex,
+      figureKind: 'geometry',
+      figureMode: 'svg',
+      figureSvg: originalSvg,
+      createdAt: at,
+      updatedAt: at,
+    });
+
+    let syncEnteredResolve!: () => void;
+    const syncEntered = new Promise<void>((r) => {
+      syncEnteredResolve = r;
+    });
+    let releaseSync!: () => void;
+    const syncGate = new Promise<void>((r) => {
+      releaseSync = r;
+    });
+
+    const origTransaction = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation((fn) =>
+      origTransaction(async (tx) => {
+        const origList = tx.list.bind(tx);
+        let paused = false;
+        tx.list = (async (table, filter) => {
+          if (!paused && table === 'paperQuestions' && (filter as { questionId?: string })?.questionId === poolQ.id) {
+            paused = true;
+            syncEnteredResolve();
+            await syncGate;
+          }
+          return origList(table, filter);
+        }) as typeof tx.list;
+        return fn(tx);
+      }),
+    );
+
+    const workflow = new Workflow({
+      db,
+      storage,
+      py,
+      events,
+      resolveModel: async () => ({
+        provider: 'openai',
+        api: 'openai-completions',
+        key: 'sk-test',
+        baseUrl: 'https://mock.local/v1',
+        model: 'mock-vision',
+        admin: false,
+        inputCost: 0,
+        outputCost: 0,
+      }),
+      client: () =>
+        (async () => ({
+          spec: {
+            kind: 'geometry',
+            points: [
+              { id: 'A', op: 'coords', x: 0, y: 4 },
+              { id: 'B', op: 'coords', x: -3, y: 0 },
+              { id: 'C', op: 'coords', x: 3, y: 0 },
+            ],
+            segments: [
+              { a: 'A', b: 'B' },
+              { a: 'A', b: 'C' },
+              { a: 'B', b: 'C' },
+            ],
+          },
+        })) as unknown as ReturnType<Workflow['client']>,
+    });
+
+    vi.spyOn(py, 'renderDiagram').mockResolvedValue({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 280" width="360" height="280"><line x1="20" y1="240" x2="340" y2="240" stroke="#0F172A" stroke-width="1.6" /></svg>',
+      tikz: '\\begin{tikzpicture}\\draw (0,0) -- (3,0);\\end{tikzpicture}',
+      width: 360,
+      height: 280,
+    });
+
+    const app = await buildApi({
+      workflow,
+      dispatcher: { enqueue: async () => {} },
+      box,
+      origin: ORIGIN,
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({ username: 'teacher_redraw_tx_abort', password: 'Password123456!' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+
+      const controller = new AbortController();
+      const redrawPromise = fetch(
+        `http://127.0.0.1:${port}/api/questions/${poolQ.id}/redraw-figure`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: ORIGIN, cookie },
+          body: JSON.stringify({ figureKind: 'geometry', instructions: '补充垂线' }),
+          signal: controller.signal,
+        },
+      );
+
+      await syncEntered;
+      controller.abort();
+      await expect(redrawPromise).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 80));
+      releaseSync();
+      await new Promise((r) => setTimeout(r, 80));
+
+      expect((await db.get('questions', poolQ.id))?.figureSvg).toBe(originalSvg);
+      expect((await db.get('paperQuestions', pq.id))?.figureSvg).toBe(originalSvg);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('Word (.docx) 导入：客户端中途取消导入时，后端透传 signal、不写入孤儿试卷且清理已存对象', async () => {
     const db = new MemoryRepositories();
     const { store: storage, map: storageMap } = makeStorage();
@@ -683,8 +862,9 @@ describe.runIf(Boolean(pgUrl))('PG16 学生读量 SQL 瘦身与语义完全等�
       await putBoth('assignments', { id: aShow, ownerId: t1, classId: cB, batchId: bShow, title: '作业1', createdAt: at1, updatedAt: at1 });
       await putBoth('submissions', { id: sShow, batchId: bShow, studentId: stu1, label: 'stu1', sourceFiles: SAMPLE_SOURCE_FILES, status: 'done', createdAt: at1, updatedAt: at1 });
       await putBoth('assignmentSubmissions', { id: id('as_show'), assignmentId: aShow, studentId: stu1, submissionId: sShow, state: 'returned', submittedAt: at1, returnedAt: at1, updatedAt: at1 });
+      const qrOldExam = id('qr_old_exam');
       await putBoth('questionResults', { id: qrShow, submissionId: sShow, paperQuestionId: pq1, questionId: q1, orderIndex: 0, questionNo: '1', page: 2, verdict: 'wrong', score: 0, maxScore: 4, status: 'ok', answerSliceKey: 'slice/1.webp', updatedAt: at1 });
-      await putBoth('mistakes', { id: mShow, ownerId: stu1, questionResultId: qrShow, paperQuestionId: pq1, questionId: q1, title: 'M1', stemLatex: '题1题干', analysisLatex: '题1解析', favorite: true, createdAt: at1, updatedAt: at3 });
+      await putBoth('mistakes', { id: mShow, ownerId: stu1, questionResultId: qrShow, historyResultIds: [qrOldExam, qrShow], paperQuestionId: pq1, questionId: q1, title: 'M1', stemLatex: '题1题干', normalizedText: '题1题干', analysisLatex: '题1解析', favorite: true, createdAt: at1, updatedAt: at3 });
 
       // 场景 2：published + returned + showAnswers=false（严禁泄题！）
       const bHide = id('b_hide');
@@ -727,6 +907,68 @@ describe.runIf(Boolean(pgUrl))('PG16 学生读量 SQL 瘦身与语义完全等�
       // 场景 4：手工错题（无 batch / 无 source）vs 孤立来源错题（有 questionId 但无 batch）
       await putBoth('mistakes', { id: id('m_manual'), ownerId: stu1, title: '手工题', stemLatex: '手工题干', analysisLatex: '手工解析', createdAt: at1, updatedAt: at1 });
       await putBoth('mistakes', { id: id('m_orphan'), ownerId: stu1, questionId: q1, title: '孤立题', stemLatex: '孤立题干', analysisLatex: '不应泄漏的解析', createdAt: at1, updatedAt: at1 });
+
+      // 场景 5（Backend P0-1 3VL NULL 回归 A）：在线作业缺 assignment_submissions 行 + batch(published=true, showAnswers=true)
+      const bNoAsub = id('b_no_asub');
+      const aNoAsub = id('a_no_asub');
+      const sNoAsub = id('s_no_asub');
+      const qrNoAsub = id('qr_no_asub');
+      const mNoAsub = id('m_no_asub');
+      await putBoth('batches', { id: bNoAsub, ownerId: t1, classId: cB, paperId: pFormal, title: '无asub在线作业批', published: true, showAnswers: true, createdAt: at1 });
+      await putBoth('assignments', { id: aNoAsub, ownerId: t1, classId: cB, batchId: bNoAsub, title: '无asub作业', createdAt: at1, updatedAt: at1 });
+      await putBoth('submissions', { id: sNoAsub, batchId: bNoAsub, studentId: stu1, label: 'stu1', sourceFiles: SAMPLE_SOURCE_FILES, status: 'done', createdAt: at1, updatedAt: at1 });
+      await putBoth('questionResults', { id: qrNoAsub, submissionId: sNoAsub, paperQuestionId: pq1, questionId: q1, orderIndex: 0, questionNo: '1', page: 1, verdict: 'wrong', score: 0, maxScore: 4, status: 'ok', answerSliceKey: 'slice/noasub.webp', updatedAt: at1 });
+      await putBoth('mistakes', { id: mNoAsub, ownerId: stu1, questionResultId: qrNoAsub, paperQuestionId: pq1, questionId: q1, title: '无asub防泄题', stemLatex: '题1题干', analysisLatex: '绝不可泄漏解析A', createdAt: at1, updatedAt: at2 });
+
+      // 场景 6（Backend P0-1 3VL NULL 回归 B）：assignment_submissions.state='returned' 但 submissionId=null
+      const bNullSub = id('b_null_sub');
+      const aNullSub = id('a_null_sub');
+      const sNullSub = id('s_null_sub');
+      const qrNullSub = id('qr_null_sub');
+      const mNullSub = id('m_null_sub');
+      await putBoth('batches', { id: bNullSub, ownerId: t1, classId: cB, paperId: pFormal, title: '空subId在线作业批', published: true, showAnswers: true, createdAt: at1 });
+      await putBoth('assignments', { id: aNullSub, ownerId: t1, classId: cB, batchId: bNullSub, title: '空subId作业', createdAt: at1, updatedAt: at1 });
+      await putBoth('submissions', { id: sNullSub, batchId: bNullSub, studentId: stu1, label: 'stu1', sourceFiles: SAMPLE_SOURCE_FILES, status: 'done', createdAt: at1, updatedAt: at1 });
+      await putBoth('assignmentSubmissions', { id: id('as_null_sub'), assignmentId: aNullSub, studentId: stu1, submissionId: null, state: 'returned', submittedAt: at1, returnedAt: at1, updatedAt: at1 });
+      await putBoth('questionResults', { id: qrNullSub, submissionId: sNullSub, paperQuestionId: pq1, questionId: q1, orderIndex: 0, questionNo: '1', page: 1, verdict: 'wrong', score: 0, maxScore: 4, status: 'ok', answerSliceKey: 'slice/nullsub.webp', updatedAt: at1 });
+      await putBoth('mistakes', { id: mNullSub, ownerId: stu1, questionResultId: qrNullSub, paperQuestionId: pq1, questionId: q1, title: '空subId防泄题', stemLatex: '题1题干', analysisLatex: '绝不可泄漏解析B', createdAt: at1, updatedAt: at2 });
+
+      // 场景 7（Backend P1-1 slot_valid / use_hist_source 3VL NULL 回归）：孤立 paperQuestionId 错题绝不抹空题干与配图
+      const mOrphanPq = id('m_orphan_pq');
+      await putBoth('mistakes', {
+        id: mOrphanPq,
+        ownerId: stu1,
+        questionResultId: null,
+        paperQuestionId: pq1,
+        questionId: null,
+        title: '孤立试卷槽位题',
+        stemLatex: '历史保留题干',
+        analysisLatex: '孤立槽位不可泄题',
+        figureSvg: '<svg><circle r="5"/></svg>',
+        figureImageKey: 'mistakes/orphan-pq/fig.png',
+        figureMode: 'image',
+        createdAt: at1,
+        updatedAt: at1,
+      });
+
+      // 场景 8（Backend P1-1 补充）：有效 slot 的 paper_questions.question_id IS NULL 且错题/结果有 questionId
+      const pqNoPool = id('pq_no_pool');
+      const qrNoPoolSlot = id('qr_no_pool_slot');
+      const mNoPoolSlot = id('m_no_pool_slot');
+      await putBoth('paperQuestions', {
+        id: pqNoPool,
+        paperId: pFormal,
+        questionId: null,
+        ownerId: t1,
+        orderIndex: 1,
+        no: '2',
+        stemLatex: '历史未入池槽位题干',
+        analysisLatex: '历史未入池槽位解析',
+        createdAt: at1,
+        updatedAt: at1,
+      });
+      await putBoth('questionResults', { id: qrNoPoolSlot, submissionId: sShow, paperQuestionId: pqNoPool, questionId: q1, orderIndex: 1, questionNo: '2', page: 2, verdict: 'wrong', score: 0, maxScore: 4, status: 'ok', updatedAt: at1 });
+      await putBoth('mistakes', { id: mNoPoolSlot, ownerId: stu1, questionResultId: qrNoPoolSlot, paperQuestionId: pqNoPool, questionId: null, title: '未入池槽位失配回归', stemLatex: '旧缓存题干', analysisLatex: '旧缓存解析', createdAt: at1, updatedAt: at1 });
 
       const buildTestApp = async (repo: PgRepositories | MemoryRepositories) => {
         const { store: storage } = makeStorage();
@@ -771,14 +1013,19 @@ describe.runIf(Boolean(pgUrl))('PG16 学生读量 SQL 瘦身与语义完全等�
         expect(pgClasses).toEqual(memClasses);
         expect(classesSqlCount).toBeLessThanOrEqual(3);
 
-        // 2. /student/mistakes 全量与各种筛选/深链参数 100% 等价
+        // 2. /student/mistakes 全量与各种筛选/深链参数/组合过滤 100% 等价
         for (const qs of [
           '',
           '?favorite=true',
           '?corrected=true',
           '?corrected=false',
           `?mistakeId=${encodeURIComponent(mDraft)}`,
+          `?mistakeId=${encodeURIComponent(mHide)}&favorite=true`,
+          `?mistakeId=${encodeURIComponent(mShow)}&favorite=true`,
+          `?mistakeId=${encodeURIComponent(mShow)}&questionResultId=${encodeURIComponent(qrHide)}`,
+          `?mistakeId=${encodeURIComponent(mShow)}&questionResultId=${encodeURIComponent(qrShow)}`,
           `?questionResultId=${encodeURIComponent(qrHide)}`,
+          `?questionResultId=${encodeURIComponent(qrOldExam)}`,
         ]) {
           sqlLog.length = 0;
           const pgOut = (await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes${qs}`, headers: { cookie: pgCtx.cookie } })).json();
@@ -788,8 +1035,42 @@ describe.runIf(Boolean(pgUrl))('PG16 学生读量 SQL 瘦身与语义完全等�
           expect(pgOut).toEqual(memOut);
           // 仅 2 auth + 1 业务 SQL，且严禁读出 32KiB papers.full_latex 或 8KiB batches.reference_text
           expect(sqlCount).toBeLessThanOrEqual(3);
-          expect(totalBytes).toBeLessThan(16_000);
+          expect(totalBytes).toBeLessThan(24_000);
         }
+
+        // 3. 显式断言 P0-1 / P1-1 / P1-2 / P2-1 关键防线
+        const pgAll = (await pgCtx.app.inject({ method: 'GET', url: '/api/student/mistakes', headers: { cookie: pgCtx.cookie } })).json() as Array<Record<string, unknown>>;
+        const byId = new Map(pgAll.map((item) => [item.id as string, item]));
+        for (const leakId of [mNoAsub, mNullSub]) {
+          const item = byId.get(leakId)!;
+          expect(item).toBeDefined();
+          expect((item.source as { showAnswers: boolean }).showAnswers).toBe(false);
+          expect(item.analysisLatex).toBe('');
+          expect((item.parts as Array<{ answerLatex: string }>)[0].answerLatex).toBe('');
+          expect(item.answerSliceUrl).toBeNull();
+          const singlePg = (await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes/${leakId}`, headers: { cookie: pgCtx.cookie } })).json();
+          const singleMem = (await memCtx.app.inject({ method: 'GET', url: `/api/student/mistakes/${leakId}`, headers: { cookie: memCtx.cookie } })).json();
+          expect(singlePg).toEqual(singleMem);
+          expect(singlePg.analysisLatex).toBe('');
+        }
+        const orphanPqItem = byId.get(mOrphanPq)!;
+        expect(orphanPqItem.stemLatex).toBe('历史保留题干');
+        expect(orphanPqItem.figureSvg).toBe('<svg><circle r="5"/></svg>');
+        expect(orphanPqItem.hasFigureImage).toBe(true);
+        expect(orphanPqItem.figureMode).toBe('image');
+        expect(orphanPqItem.analysisLatex).toBe('');
+
+        // P1-2 组合过滤严格命中空集
+        expect((await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?mistakeId=${encodeURIComponent(mHide)}&favorite=true`, headers: { cookie: pgCtx.cookie } })).json()).toEqual([]);
+        expect((await memCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?mistakeId=${encodeURIComponent(mHide)}&favorite=true`, headers: { cookie: memCtx.cookie } })).json()).toEqual([]);
+
+        // P2-1 跨考 historyResultIds 深链命中（含关键词搜索组合）
+        const pgOldHit = (await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?questionResultId=${encodeURIComponent(qrOldExam)}`, headers: { cookie: pgCtx.cookie } })).json();
+        expect(pgOldHit.map((x: { id: string }) => x.id)).toEqual([mShow]);
+        const pgOldSearchHit = (await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?q=${encodeURIComponent('题1题干')}&questionResultId=${encodeURIComponent(qrOldExam)}`, headers: { cookie: pgCtx.cookie } })).json();
+        const memOldSearchHit = (await memCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?q=${encodeURIComponent('题1题干')}&questionResultId=${encodeURIComponent(qrOldExam)}`, headers: { cookie: memCtx.cookie } })).json();
+        expect(pgOldSearchHit).toEqual(memOldSearchHit);
+        expect(pgOldSearchHit.map((x: { id: string }) => x.id)).toEqual([mShow]);
       } finally {
         await pgCtx.app.close();
         await memCtx.app.close();

@@ -418,11 +418,20 @@ export function studentRoutes(ctx: Context) {
         rows = await listLite(db, 'mistakes', {
           ownerId: studentId,
           ...(opts.favorite !== undefined ? { favorite: opts.favorite } : {}),
-          ...(opts.questionResultId ? { questionResultId: opts.questionResultId } : {}),
         });
+      }
+      if (opts.favorite !== undefined) {
+        rows = rows.filter((m) => m.favorite === opts.favorite);
       }
       if (opts.corrected !== undefined) {
         rows = rows.filter((m) => (opts.corrected ? m.corrections.length > 0 : m.corrections.length === 0));
+      }
+      if (opts.questionResultId) {
+        rows = rows.filter(
+          (m) =>
+            m.questionResultId === opts.questionResultId ||
+            (m.historyResultIds ?? []).includes(opts.questionResultId!),
+        );
       }
       if (!opts.orderedIds) {
         rows = [...rows].sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || x.id.localeCompare(y.id));
@@ -945,7 +954,13 @@ export function studentRoutes(ctx: Context) {
           rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));
         }
         if (mistakeId) rows = rows.filter((m) => m.id === mistakeId);
-        if (questionResultId) rows = rows.filter((m) => m.questionResultId === questionResultId);
+        if (questionResultId) {
+          rows = rows.filter(
+            (m) =>
+              m.questionResultId === questionResultId ||
+              (m.historyResultIds ?? []).includes(questionResultId),
+          );
+        }
         const matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
         return loadEnrichedStudentMistakes(a.id, {
           rows,
@@ -1035,7 +1050,7 @@ export function studentRoutes(ctx: Context) {
     const m = exists(await db.get('mistakes', req.params.id));
     if (m.ownerId !== a.id) deny();
     const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [m], mistakeId: m.id });
-    return enriched;
+    return exists(enriched);
   });
 
   app.patch(
@@ -1054,7 +1069,7 @@ export function studentRoutes(ctx: Context) {
         });
       });
       const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [updated], mistakeId: updated.id });
-      return enriched;
+      return enriched ?? (await enrichStudentMistakes(a.id, [updated]))[0];
     },
   );
 
@@ -1106,7 +1121,7 @@ export function studentRoutes(ctx: Context) {
         });
 
       const [enriched] = await loadEnrichedStudentMistakes(a.id, { rows: [updated], mistakeId: updated.id });
-      return reply.code(201).send(enriched);
+      return reply.code(201).send(enriched ?? (await enrichStudentMistakes(a.id, [updated]))[0]);
     },
   );
 

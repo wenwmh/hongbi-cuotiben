@@ -50,9 +50,9 @@ export function buildSameQuestionEntries(
     ? stats.filter((s) => s.paperQuestionId && s.paperQuestionId === currentQuestion.paperQuestionId)
     : [];
   const byNormalizedNo = stats.filter((s) => normalizeQuestionNo(s.questionNo) === normNo);
-  // 优先精确匹配 paperQuestionId，同时合入同批次同题号的历史/未绑定桶（如中途关联试卷前的答卷）
+  // 优先精确匹配 paperQuestionId，同时合入同批次同题号的历史/未绑定桶（如中途关联试卷前的答卷，不混入其他已绑定题目）
   const matchedStats = byPaperQuestion.length > 0
-    ? [...byPaperQuestion, ...byNormalizedNo.filter((s) => !byPaperQuestion.includes(s))]
+    ? [...byPaperQuestion, ...byNormalizedNo.filter((s) => !s.paperQuestionId && !byPaperQuestion.includes(s))]
     : byNormalizedNo;
 
   if (!matchedStats.length) return [];
@@ -202,7 +202,7 @@ export function SameQuestionNav({
             aria-pressed={scope === 'all'}
             onClick={() => onScopeChange('all')}
             className={cn(
-              'rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+              'inline-flex items-center justify-center rounded-[2px] px-1.5 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 text-[10.5px] font-medium transition-colors cursor-pointer',
               scope === 'all'
                 ? 'bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -215,7 +215,7 @@ export function SameQuestionNav({
             aria-pressed={scope === 'issues'}
             onClick={() => onScopeChange('issues')}
             className={cn(
-              'rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer',
+              'inline-flex items-center justify-center rounded-[2px] px-1.5 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 text-[10.5px] font-medium transition-colors cursor-pointer',
               scope === 'issues'
                 ? 'bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
@@ -236,7 +236,7 @@ export function SameQuestionNav({
                 ? `上一位同题：${prev.label}（${formatScore(prev.score)}/${formatScore(prev.maxScore)} 分） [Alt+←]`
                 : '已是当前范围第一位学生 [Alt+←]'
             }
-            className="inline-flex h-6 max-sm:min-h-[36px] items-center gap-0.5 px-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center items-center gap-0.5 px-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">上一位</span>
@@ -252,7 +252,7 @@ export function SameQuestionNav({
                 ? `下一位同题：${next.label}（${formatScore(next.score)}/${formatScore(next.maxScore)} 分） [Alt+→]`
                 : '已是当前范围最后一位学生 [Alt+→]'
             }
-            className="inline-flex h-6 max-sm:min-h-[36px] items-center gap-0.5 px-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center items-center gap-0.5 px-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-35 cursor-pointer"
           >
             <span className="hidden sm:inline">下一位</span>
             <ChevronRight className="h-3.5 w-3.5" />
