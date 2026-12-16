@@ -9,6 +9,7 @@ export * from './workflow.js';
 export * from './runtime.js';
 export * from './transport.js';
 export * from './results.js';
+export * from './question-history.js';
 export * from './vectors.js';
 
 export const DEFAULT_STALE_JOB_LEASE_MS = 15 * 60_000;

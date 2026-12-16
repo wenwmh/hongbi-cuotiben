@@ -117,15 +117,28 @@ export class PgRepositories implements Repositories {
     );
     return Boolean(rows[0]?.found);
   }
+  async lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]> {
+    const params = positionId ? [paperId, positionId] : [paperId];
+    const filter = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} AND question_id IS NOT NULL`;
+    const { rows } = await this.query(
+      `SELECT * FROM questions WHERE id IN (
+         SELECT question_id FROM paper_items ${filter}
+         UNION
+         SELECT question_id FROM paper_questions ${filter}
+       ) ORDER BY id FOR UPDATE`,
+      params,
+    );
+    return rows.map((row) => parse('questions', row));
+  }
   async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
     const params = positionId ? [paperId, positionId] : [paperId];
     const where = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} ORDER BY id FOR UPDATE`;
-    // Block new FK references until deletion commits. Check history in a fresh statement after both locks.
+    // Block new FK references in global lock order (paper_items -> paper_questions). Check history in a fresh statement after both locks.
+    const items = await this.query(`SELECT id, question_id AS "questionId" FROM paper_items ${where}`, params);
     const mirrors = await this.query(
       `SELECT id, question_id AS "questionId", figure_image_key AS "figureImageKey" FROM paper_questions ${where}`,
       params,
     );
-    const items = await this.query(`SELECT id, question_id AS "questionId" FROM paper_items ${where}`, params);
     return { items: items.rows, mirrors: mirrors.rows };
   }
   async paperPositionHistory({ items, mirrors }: PaperPositions) {

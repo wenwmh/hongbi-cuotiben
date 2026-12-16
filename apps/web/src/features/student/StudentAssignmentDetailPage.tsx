@@ -1177,13 +1177,14 @@ function FeedbackQuestionProofRow({
       </div>
 
       {/* 原题题干、矢量配图、智能选项与复合小问（直印纸面，数理图优先干净矢量） */}
-      {(item.stemLatex || item.figureSvg || (enrichedItem.parts && enrichedItem.parts.length > 0)) && (
+      {(item.stemLatex || item.figureSvg || item.figureImageUrl || (enrichedItem.parts && enrichedItem.parts.length > 0)) && (
         <div className="mt-2.5">
           <CompositeQuestionView
             stemLatex={item.stemLatex}
             stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]"
             contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
             figureSvg={item.figureSvg}
+            figureImageUrl={item.figureImageUrl}
             figureKind={enrichedItem.figureKind}
             figureClassName="w-full rounded-none border-0 bg-transparent p-0"
             structuredOptions={enrichedItem.structuredOptions}

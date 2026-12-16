@@ -10,7 +10,7 @@ import {
   type ZipEntryValue,
 } from '@hongbi/grading-core';
 import type { Workflow } from '@hongbi/worker';
-import { byOrder, isAutoDraftPaper } from '@hongbi/worker';
+import { byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, withHistoricalIds } from '@hongbi/worker';
 import { normalizeQuestionNo } from '@hongbi/schema';
 import type {
   Batch,
@@ -978,7 +978,6 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     ? await db.list('paperQuestions', { paperId: b.paperId })
     : [];
   const pqById = new Map(paperQuestions.map((q) => [q.id, q]));
-  const pqByNo = new Map(paperQuestions.map((q) => [normalizeQuestionNo(q.no), q]));
   const dqByNo = new Map<string, DraftStandardQuestion>(
     (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
   );
@@ -1002,8 +1001,14 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
   const allQuestionIds = new Set<string>(
     paperQuestions.map((q) => q.questionId).filter((v): v is string => Boolean(v)),
   );
+  for (const m of ownerMistakes) {
+    if (m.questionId) allQuestionIds.add(m.questionId);
+  }
   for (const sub of doneSubs) {
-    const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
+    const results = await withHistoricalIds(
+      db,
+      (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder),
+    );
     resultsBySub.set(sub.id, results);
     for (const r of results) {
       if (r.questionId) allQuestionIds.add(r.questionId);
@@ -1162,16 +1167,20 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           qTrack.tagCounts.set(r.errorTag, (qTrack.tagCounts.get(r.errorTag) ?? 0) + 1);
         }
 
-        const pq = (r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined) ?? pqByNo.get(norm) ?? null;
-        const resolvedQid = r.questionId ?? pq?.questionId ?? null;
+        const slotId = r.paperQuestionId ?? r.paperItemId;
+        const slot = slotId ? pqById.get(slotId) : undefined;
+        const stored = mistakeByResultId.get(r.id);
+        const resolvedQid = r.questionId ?? stored?.questionId ?? slot?.questionId ?? null;
+        const pq = matchingSlot(resolvedQid, slot) ?? null;
         const poolQ = resolvedQid ? (poolQById.get(resolvedQid) ?? null) : null;
-        const linkedMistake =
-          mistakeByResultId.get(r.id) ??
-          (resolvedQid ? (mistakeByQuestionId.get(resolvedQid) ?? null) : null);
-        const dq = !pq || !hasFormalPaper ? (dqByNo.get(norm) ?? null) : null;
+        const linkedMistake = stored
+          ? historicalMistake(stored, r, slot, poolQ ?? undefined)
+          : (resolvedQid ? (mistakeByQuestionId.get(resolvedQid) ?? null) : null);
+        const dq = !hasFormalPaper && ((!resolvedQid && !slotId) || Boolean(pq)) ? (dqByNo.get(norm) ?? null) : null;
         const stemLatex =
           pq?.stemLatex?.trim() ||
           poolQ?.stemLatex?.trim() ||
+          linkedMistake?.stemLatex?.trim() ||
           r.wrongExcerptLatex?.trim() ||
           dq?.stemLatex?.trim() ||
           '';
@@ -1202,7 +1211,11 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
         });
         const answerLatex = pq?.answerLatex?.trim() || poolQ?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
         const analysisLatex =
-          pq?.analysisLatex?.trim() || poolQ?.analysisLatex?.trim() || dq?.analysisLatex?.trim() || '';
+          pq?.analysisLatex?.trim() ||
+          poolQ?.analysisLatex?.trim() ||
+          linkedMistake?.analysisLatex?.trim() ||
+          dq?.analysisLatex?.trim() ||
+          '';
         const rubric = pq?.rubric?.length ? pq.rubric : poolQ?.rubric?.length ? poolQ.rubric : (dq?.rubric ?? []);
         const rubricSummary = rubric.map((rb) =>
           rb.rule.trim()

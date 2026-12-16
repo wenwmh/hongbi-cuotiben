@@ -81,6 +81,22 @@ export class MemoryRepositories implements Repositories {
     }
     return false;
   }
+  async lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]> {
+    const ids = new Set<string>();
+    for (const table of ['paperItems', 'paperQuestions'] as const) {
+      for (const row of this.data.get(table)?.values() ?? []) {
+        const rec = row as Entities[typeof table];
+        if (rec.paperId !== paperId || (positionId && rec.id !== positionId)) continue;
+        if (rec.questionId) ids.add(rec.questionId);
+      }
+    }
+    const out: Entities['questions'][] = [];
+    for (const qid of [...ids].sort((a, b) => a.localeCompare(b))) {
+      const q = await this.lock('questions', qid);
+      if (q) out.push(q);
+    }
+    return out;
+  }
   async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
     const items: PaperPositions['items'] = [];
     const mirrors: PaperPositions['mirrors'] = [];

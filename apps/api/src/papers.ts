@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { listIn, listLite } from '@hongbi/db';
+import { countRows, listIn, listLite } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
@@ -68,6 +68,12 @@ import {
   stripEmbedding,
 } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
+import { lockLinkedMistakes } from './linked-mistakes.js';
+import {
+  assertPaperIdleForMerge,
+  assertSlotsUnusedForMerge,
+  lockPaperBatches,
+} from './variant-rebind.js';
 import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
 import {
   lockAndValidatePromptTemplateId,
@@ -123,12 +129,13 @@ export function paperRoutes(ctx: Context) {
     tx: Repositories,
     questionIds: Iterable<string | null | undefined>,
     stamp: string,
+    prelocked?: ReadonlyMap<string, PoolQuestion>,
   ) {
     const ids = [...new Set(questionIds)].filter((id): id is string => Boolean(id)).sort();
     if (!ids.length) return;
     const locked = [];
     for (const qid of ids) {
-      const q = await tx.lock('questions', qid);
+      const q = prelocked?.get(qid) ?? (await tx.lock('questions', qid));
       if (q) locked.push(q);
     }
     const counts = await tx.questionUsageCounts(ids);
@@ -1104,12 +1111,15 @@ export function paperRoutes(ctx: Context) {
         own(a, live.ownerId);
         assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '试卷');
         requireState(!['extracting', 'queued'].includes(live.status), '请等待提取完成');
+        const lockedQuestions = new Map(
+          (await tx.lockPaperReferencedQuestions(live.id)).map((q) => [q.id, q]),
+        );
         const { items, mirrors } = await guardPaperDeletion(tx, live.id, lockedIds);
         const retiredFigureKeys = mirrors.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
         const referencedQuestionIds = [...items, ...mirrors].map((row) => row.questionId);
         const stamp = nextUpdatedAt(live.updatedAt);
         await tx.remove('papers', live.id);
-        await refreshQuestionUsage(tx, referencedQuestionIds, stamp);
+        await refreshQuestionUsage(tx, referencedQuestionIds, stamp, lockedQuestions);
         return { paper: live, retiredFigureKeys };
       });
       await removeFiles(storage, [...deleted.paper.sourceFiles, ...deleted.paper.answerFiles]).catch(() => {});
@@ -1164,9 +1174,7 @@ export function paperRoutes(ctx: Context) {
         const p = exists(deletion ? deletion.paper : await tx.get('papers', pid));
         own(a, p.ownerId);
         requireState(p.status === 'done', '试卷尚未完成');
-        const old = qid
-          ? exists(deletion ? await tx.lock('paperQuestions', qid) : await tx.get('paperQuestions', qid))
-          : null;
+        const old = qid ? exists(await tx.get('paperQuestions', qid)) : null;
         if (old && old.paperId !== pid) {
           throw new HttpError(404, '题目不存在');
         }
@@ -1335,7 +1343,8 @@ export function paperRoutes(ctx: Context) {
             let nextSlotMaxScore: number;
             let nextSlotPartOverride: Record<string, number> | null;
 
-            if (fields.parts !== undefined) {
+            // 编辑器保存单题也会提交 parts: []，沿用单卷满分覆盖逻辑。
+            if (fields.parts !== undefined && (fields.parts.length || authoritativeBase.parts?.length)) {
               const incomingParts = fields.parts;
               if (incomingParts.length > 0 && fields.maxScore !== undefined) {
                 const partsSum = sumPartsMaxScore(incomingParts);
@@ -1571,12 +1580,22 @@ export function paperRoutes(ctx: Context) {
             }
           }
         } else if (qid && deletion) {
+          const lockedQuestions = new Map(
+            (await tx.lockPaperReferencedQuestions(pid, qid)).map((q) => [q.id, q]),
+          );
           const { items, mirrors } = await guardPaperDeletion(tx, pid, deletion.lockedIds, qid);
+          const lockedMirror = exists(await tx.get('paperQuestions', qid));
+          assertExpectedUpdatedAt(opts?.expectedUpdatedAt, lockedMirror.updatedAt, '试卷题目');
           if (items.length) {
             await tx.remove('paperItems', qid);
           }
           await tx.remove('paperQuestions', qid);
-          await refreshQuestionUsage(tx, [...items, ...mirrors].map((row) => row.questionId), stamp);
+          await refreshQuestionUsage(
+            tx,
+            [...items, ...mirrors].map((row) => row.questionId),
+            stamp,
+            lockedQuestions,
+          );
           // 删除后压紧剩余 orderIndex，防止后续拆题出现重复或空洞顺序
           const remaining = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
           for (const [idx, row] of remaining.entries()) {
@@ -1861,17 +1880,8 @@ export function paperRoutes(ctx: Context) {
               }
             }
             // 同步刷新全部关联错题记录（覆盖当前卷与所有兄弟卷的 paperQuestionId 及 questionId），按 id 升序防死锁
-            const linkedMistakesByPq = await listIn(tx, 'mistakes', 'paperQuestionId', [...allAffectedPqIds]);
-            const linkedMistakesByQ = liveQ.questionId
-              ? await tx.list('mistakes', { questionId: liveQ.questionId })
-              : [];
-            const mistakeMap = new Map<string, Entities['mistakes']>();
-            for (const m of [...linkedMistakesByPq, ...linkedMistakesByQ]) {
-              mistakeMap.set(m.id, m);
-            }
-            for (const m of [...mistakeMap.values()].sort((x, y) => x.id.localeCompare(y.id))) {
-              const lockedM = await tx.lock('mistakes', m.id);
-              if (!lockedM) continue;
+            const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [...allAffectedPqIds]);
+            for (const lockedM of mistakes) {
               if (lockedM.figureImageKey && lockedM.figureImageKey !== nextFigureKey) {
                 retired.add(lockedM.figureImageKey);
               }
@@ -2005,10 +2015,8 @@ export function paperRoutes(ctx: Context) {
             fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
             updatedAt: stamp,
           });
-          const linkedMistakes = await tx.list('mistakes', { paperQuestionId: liveQ.id });
-          for (const m of [...linkedMistakes].sort((x, y) => x.id.localeCompare(y.id))) {
-            const lockedM = await tx.lock('mistakes', m.id);
-            if (!lockedM) continue;
+          const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [liveQ.id]);
+          for (const lockedM of mistakes) {
             await tx.put('mistakes', {
               ...lockedM,
               figureSvg: redrawn.figureSvg,
@@ -2319,7 +2327,7 @@ export function paperRoutes(ctx: Context) {
         autoLocalEmbed = false;
       }
       return db.transaction(async (tx) => {
-        const p = exists(await tx.lock('papers', req.params.id));
+        const { paper: p, batches } = await lockPaperBatches(tx, req.params.id);
         own(a, p.ownerId);
         requireState(p.status === 'done', '试卷尚未完成');
         const all = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
@@ -2349,6 +2357,26 @@ export function paperRoutes(ctx: Context) {
           bad('合并后的题号与现有题目冲突');
         }
         const [first, ...rest] = picked;
+        const allItems = await tx.list('paperItems', { paperId: p.id });
+        const pickedIdSet = new Set(picked.map((q) => q.id));
+        const pickedNoSet = new Set(picked.map((q) => q.no));
+        const pickedQuestionIds = [
+          ...new Set(
+            [
+              ...picked.map((q) => q.questionId),
+              ...allItems
+                .filter((it) => pickedIdSet.has(it.id) || pickedNoSet.has(it.no))
+                .map((it) => it.questionId),
+            ].filter((v): v is string => Boolean(v)),
+          ),
+        ].sort((x, y) => x.localeCompare(y));
+        const lockedPoolQuestions = new Map<string, PoolQuestion>();
+        for (const qid of pickedQuestionIds) {
+          const lockedQ = await tx.lock('questions', qid);
+          if (lockedQ) lockedPoolQuestions.set(qid, lockedQ);
+        }
+        await assertPaperIdleForMerge(tx, p, batches);
+        await assertSlotsUnusedForMerge(tx, p.id, picked);
         const combinedRubric = picked.flatMap((q) => q.rubric);
         if (combinedRubric.length > 30) {
           bad(`合并后采分点总数（${combinedRubric.length}）超过上限 30 条，请先精简后再合并`);
@@ -2514,8 +2542,14 @@ export function paperRoutes(ctx: Context) {
         let mergedQuestionId = first.questionId ?? null;
         let mergedPoolQ: PoolQuestion | null = null;
         if (mergedQuestionId) {
-          const oldFirstPool = await tx.lock('questions', mergedQuestionId);
-          if (oldFirstPool && oldFirstPool.usageCount <= 1) {
+          const oldFirstPool = lockedPoolQuestions.get(mergedQuestionId);
+          const poolResultCount = oldFirstPool
+            ? await countRows(tx, 'questionResults', { questionId: oldFirstPool.id })
+            : 0;
+          const poolMistakeCount = oldFirstPool
+            ? await countRows(tx, 'mistakes', { questionId: oldFirstPool.id })
+            : 0;
+          if (oldFirstPool && oldFirstPool.usageCount <= 1 && poolResultCount === 0 && poolMistakeCount === 0) {
             mergedPoolQ = await tx.put('questions', {
               ...oldFirstPool,
               kind: merged.kind,
@@ -2585,28 +2619,7 @@ export function paperRoutes(ctx: Context) {
           }
         }
 
-        const restIds = rest.map((r) => r.id);
         const restQuestionIdsToDecrement: Array<string | null> = [];
-        if (restIds.length > 0) {
-          const linkedMistakes = await listIn(tx, 'mistakes', 'paperQuestionId', restIds);
-          for (const m of [...linkedMistakes].sort((x, y) => x.id.localeCompare(y.id))) {
-            await tx.put('mistakes', {
-              ...m,
-              paperQuestionId: first.id,
-              ...(mergedQuestionId ? { questionId: mergedQuestionId } : {}),
-              updatedAt: stamp,
-            });
-          }
-          const linkedResults = await listIn(tx, 'questionResults', 'paperQuestionId', restIds);
-          for (const qr of linkedResults) {
-            await tx.put('questionResults', {
-              ...qr,
-              paperQuestionId: first.id,
-              ...(mergedQuestionId ? { questionId: mergedQuestionId } : {}),
-              updatedAt: stamp,
-            });
-          }
-        }
         for (const r of rest) {
           const rItem = await tx.get('paperItems', r.id);
           restQuestionIdsToDecrement.push(rItem?.questionId ?? r.questionId ?? null);
@@ -2648,7 +2661,7 @@ export function paperRoutes(ctx: Context) {
           createdAt: first.createdAt,
           updatedAt: stamp,
         });
-        await refreshQuestionUsage(tx, restQuestionIdsToDecrement, stamp);
+        await refreshQuestionUsage(tx, restQuestionIdsToDecrement, stamp, lockedPoolQuestions);
         if (mergedPoolQ) {
           await syncLinkedMistakesForQuestion(tx, {
             updated: mergedPoolQ,

@@ -20,6 +20,7 @@ import type {
 } from '@hongbi/schema';
 import { Conflict, countRows, isFigureKeyReferencedInJsonb, listIn } from '@hongbi/db';
 import type { Repositories } from '@hongbi/db';
+import { resolveMistakeSource, withHistoricalIds } from './question-history.js';
 export const now = () => new Date().toISOString();
 export const nextUpdatedAt = (previousIso?: string | null) => {
   const currentMs = Date.now();
@@ -242,7 +243,6 @@ export async function syncMistake(
   croppedFigureKey?: string | null,
   hideAnalysis = false,
 ) {
-  const effectiveQuestionId = question?.questionId ?? result.questionId ?? null;
   const owner = await db.get('users', ownerId);
   const isStudentDedupe = owner?.role === 'student';
 
@@ -253,6 +253,10 @@ export async function syncMistake(
   }
 
   const byResult = await db.list('mistakes', { ownerId, questionResultId: result.id });
+  if (!result.questionId && !byResult[0]?.questionId) {
+    [result] = await withHistoricalIds(db, [result]);
+  }
+  const effectiveQuestionId = result.questionId ?? byResult[0]?.questionId ?? question?.questionId ?? null;
   const byQuestion =
     isStudentDedupe && effectiveQuestionId
       ? await db.list('mistakes', { ownerId, questionId: effectiveQuestionId })
@@ -267,21 +271,19 @@ export async function syncMistake(
   if (!isStudentDedupe) {
     // 教师错题按 (ownerId, questionResultId) 逐份答卷独立建档（仍写入权威 questionId），
     // 绝不跨全班不同学生互相覆盖，也绝不按 questionId 误删教师手动错题（questionResultId === null）。
-    const previous = lockedCandidates.find((m) => m.questionResultId === result.id);
+    const existing = lockedCandidates.find((m) => m.questionResultId === result.id);
     if (!['wrong', 'partial', 'blank'].includes(result.verdict)) {
-      if (result.verdict === 'correct' && previous) {
-        if (previous.figureImageKey) retiredFigureKeys?.push(previous.figureImageKey);
+      if (result.verdict === 'correct' && existing) {
+        if (existing.figureImageKey) retiredFigureKeys?.push(existing.figureImageKey);
         if (retiredCorrectionKeys) {
-          retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(previous));
+          retiredCorrectionKeys.push(...collectMistakeCorrectionImageKeys(existing));
         }
-        await db.remove('mistakes', previous.id);
+        await db.remove('mistakes', existing.id);
       }
       return;
     }
 
-    const original =
-      question ??
-      (previous?.paperQuestionId ? await db.get('paperQuestions', previous.paperQuestionId) : undefined);
+    const { original, paperQuestionId, previous } = await resolveMistakeSource(db, result, question, existing);
     const stem = original?.stemLatex ?? (previous?.stemLatex || result.wrongExcerptLatex) ?? '';
     const analysisLatex = hideAnalysis
       ? ''
@@ -325,7 +327,7 @@ export async function syncMistake(
       id: previous?.id ?? randomUUID(),
       ownerId,
       questionResultId: result.id,
-      paperQuestionId: original?.id ?? null,
+      paperQuestionId,
       questionId: effectiveQuestionId ?? previous?.questionId ?? null,
       attemptCount: 1,
       historyResultIds: [result.id],
@@ -350,7 +352,7 @@ export async function syncMistake(
     ? lockedCandidates.find((m) => m.questionId === effectiveQuestionId)
     : undefined;
   const resultMatch = lockedCandidates.find((m) => m.questionResultId === result.id);
-  const previous = questionMatch ?? resultMatch;
+  const existing = questionMatch ?? resultMatch;
   const absorbed =
     questionMatch && resultMatch && questionMatch.id !== resultMatch.id ? resultMatch : undefined;
 
@@ -381,6 +383,7 @@ export async function syncMistake(
         } else {
           const fallbackResultId = aliveHistory[aliveHistory.length - 1];
           const fallbackQr = aliveById.get(fallbackResultId)!;
+          const fallback = await resolveMistakeSource(db, fallbackQr, undefined, target);
           const fallbackSub = await db.get('submissions', fallbackQr.submissionId);
           const fallbackBatch = fallbackSub ? await db.get('batches', fallbackSub.batchId) : undefined;
           const fallbackAsgns = fallbackBatch
@@ -404,30 +407,24 @@ export async function syncMistake(
           );
           let fallbackAnalysis = '';
           if (canShowFallbackAnalysis) {
-            const fallbackPq = fallbackQr.paperQuestionId
-              ? await db.get('paperQuestions', fallbackQr.paperQuestionId)
-              : undefined;
-            const fbQid = fallbackQr.questionId ?? fallbackPq?.questionId ?? target.questionId ?? null;
-            const fallbackPoolQ = fbQid ? await db.get('questions', fbQid) : undefined;
             const fbHasFormal = fallbackBatch ? await hasFormalPaper(db, fallbackBatch) : false;
             const fallbackDq =
-              !fbHasFormal && fallbackBatch?.draftStandard?.status === 'ready'
+              !fbHasFormal && !fallbackQr.questionId && fallbackBatch?.draftStandard?.status === 'ready'
                 ? fallbackBatch.draftStandard.questions.find(
                     (dq) => normalizeQuestionNo(dq.no) === normalizeQuestionNo(fallbackQr.questionNo),
                   )
                 : undefined;
             fallbackAnalysis =
-              fallbackPq?.analysisLatex ||
-              fallbackPoolQ?.analysisLatex ||
+              fallback.original?.analysisLatex ||
               fallbackDq?.analysisLatex ||
-              target.analysisLatex ||
+              fallback.previous?.analysisLatex ||
               fallbackQr.comment ||
               '';
           }
           await db.put('mistakes', {
-            ...target,
+            ...(fallback.previous ?? target),
             questionResultId: fallbackQr.id,
-            paperQuestionId: fallbackQr.paperQuestionId,
+            paperQuestionId: fallback.paperQuestionId,
             attemptCount: aliveHistory.length,
             historyResultIds: aliveHistory,
             studentWrongLatex: fallbackQr.studentAnswerLatex,
@@ -441,6 +438,7 @@ export async function syncMistake(
   }
 
   // Merge absorbed mistake (e.g. when linkPaper rebinds a placeholder question to a formal questionId already in mistakes)
+  const { original, paperQuestionId, previous } = await resolveMistakeSource(db, result, question, existing);
   const absorbedHistory = absorbed ? extractMistakeHistory(absorbed) : [];
   const mergedTopicIds = absorbed
     ? [...new Set([...(previous?.topicIds ?? []), ...absorbed.topicIds])]
@@ -498,10 +496,6 @@ export async function syncMistake(
     }
   }
 
-  // Preserve teacher metadata and a manually matched original until a batch binding supersedes it.
-  const original =
-    question ??
-    (previous?.paperQuestionId ? await db.get('paperQuestions', previous.paperQuestionId) : undefined);
   const stem =
     original?.stemLatex ?? (previous?.stemLatex || result.wrongExcerptLatex) ?? '';
   const effectiveHideAnalysis = preserveLatest ? hideAnalysis || latestHidesAnalysis : hideAnalysis;
@@ -551,7 +545,7 @@ export async function syncMistake(
     id: previous?.id ?? randomUUID(),
     ownerId,
     questionResultId: preserveLatest ? latestQr!.id : result.id,
-    paperQuestionId: preserveLatest ? (previous?.paperQuestionId ?? latestQr!.paperQuestionId ?? null) : (original?.id ?? null),
+    paperQuestionId: preserveLatest ? (previous?.paperQuestionId ?? null) : paperQuestionId,
     questionId: effectiveQuestionId ?? previous?.questionId ?? null,
     attemptCount: nextAttemptCount,
     historyResultIds: nextHistoryResultIds,

@@ -49,8 +49,13 @@ import {
   findMistakeForResult,
   gradeSubmissionJob,
   hasFormalPaper,
+  canRegrade,
+  inconsistentStandard,
   isAutoDraftPaper,
   isSolveLeaseActive,
+  matchingSlot,
+  resolveMistakeSource,
+  withHistoricalIds,
   linkPaper,
   nextUpdatedAt,
   now,
@@ -529,7 +534,10 @@ export function gradingRoutes(ctx: Context) {
     if (!liveBatch) return;
     const boundPaper = liveBatch.paperId ? await tx.get('papers', liveBatch.paperId) : undefined;
     const batchHasFormalPaper = Boolean(liveBatch.paperId && !isAutoDraftPaper(boundPaper));
-    const isDraftPq = !pq || !batchHasFormalPaper;
+    const slotId = row.paperQuestionId ?? row.paperItemId;
+    const isDraftPq = pq
+      ? !batchHasFormalPaper && (!row.questionId || pq.questionId === row.questionId)
+      : !slotId && !row.questionId;
     const teacherMistake =
       isDraftPq && !pq?.figureImageKey && !pq?.figureSvg
         ? await findMistakeForResult(tx, liveBatch.ownerId, row)
@@ -546,22 +554,23 @@ export function gradingRoutes(ctx: Context) {
       !liveBatch.published || !liveBatch.showAnswers,
     );
     if (!synced) return;
+    const canUseDraft = isDraftPq && (!synced.questionId || pq?.questionId === synced.questionId);
     const dq =
-      isDraftPq && liveBatch.draftStandard?.status === 'ready'
+      canUseDraft && liveBatch.draftStandard?.status === 'ready'
         ? liveBatch.draftStandard.questions.find(
             (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(row.questionNo),
           )
         : undefined;
-    const nextStem = isDraftPq ? dq?.stemLatex?.trim() || synced.stemLatex : synced.stemLatex;
+    const nextStem = canUseDraft ? dq?.stemLatex?.trim() || synced.stemLatex : synced.stemLatex;
     const nextAnalysis =
       liveBatch.published && liveBatch.showAnswers
-        ? isDraftPq
+        ? canUseDraft
           ? synced.analysisLatex || dq?.analysisLatex || ''
           : synced.analysisLatex
         : '';
-    const nextFigureSvg = isDraftPq ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null) : synced.figureSvg;
+    const nextFigureSvg = canUseDraft ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null) : synced.figureSvg;
     const nextFigureMode =
-      isDraftPq && teacherMistake?.figureImageKey && !pq?.figureImageKey && !pq?.figureSvg
+      canUseDraft && teacherMistake?.figureImageKey && !pq?.figureImageKey && !pq?.figureSvg
         ? teacherMistake.figureMode
         : synced.figureMode;
     if (
@@ -579,6 +588,18 @@ export function gradingRoutes(ctx: Context) {
         updatedAt: now(),
       });
     }
+  }
+  async function restoreMistakeSource(tx: Repositories, previous: Mistake, restored: QuestionResult) {
+    const result = previous.questionResultId && previous.questionResultId !== restored.id
+      ? await tx.get('questionResults', previous.questionResultId)
+      : restored;
+    if (!result) return previous;
+    const source = await resolveMistakeSource(tx, result, undefined, previous);
+    const row = source.previous ?? previous;
+    const sub = await tx.get('submissions', result.submissionId);
+    const batch = sub ? await tx.get('batches', sub.batchId) : undefined;
+    const visible = row.ownerId === batch?.ownerId || (batch?.published && batch.showAnswers);
+    return { ...row, paperQuestionId: source.paperQuestionId, analysisLatex: visible ? row.analysisLatex : '' };
   }
   async function removeStudentMistakesForResult(
     tx: Repositories,
@@ -890,13 +911,13 @@ export function gradingRoutes(ctx: Context) {
     const b = await readBatch(await teacher(req), req.params.id);
     const paperQuestions = b.paperId ? await listLite(db, 'paperQuestions', { paperId: b.paperId }) : [];
     const paperQuestionById = new Map(paperQuestions.map((q) => [q.id, q]));
-    const paperQuestionByNo = new Map(paperQuestions.map((q) => [normalizeQuestionNo(q.no), q]));
     const draftQuestionByNo = new Map(
       (b.draftStandard?.questions ?? []).map((q) => [normalizeQuestionNo(q.no), q]),
     );
     type BatchStatRow = {
       questionNo: string;
-      paperQuestionId: string | null;
+      slotId: string | null;
+      questionId: string | null;
       count: number;
       scored: number;
       sum: number;
@@ -934,11 +955,15 @@ export function gradingRoutes(ctx: Context) {
     };
     const rows = new Map<string, BatchStatRow>();
     for (const s of await db.list('submissions', { batchId: b.id, status: 'done' }))
-      for (const r of await db.list('questionResults', { submissionId: s.id })) {
-        const key = r.paperQuestionId ?? normalizeQuestionNo(r.questionNo);
+      for (const r of await withHistoricalIds(db, await db.list('questionResults', { submissionId: s.id }))) {
+        const slotId = r.paperQuestionId ?? r.paperItemId ?? null;
+        const effectiveQuestionId =
+          r.questionId ?? (slotId ? paperQuestionById.get(slotId)?.questionId : undefined) ?? null;
+        const key = JSON.stringify([slotId ?? normalizeQuestionNo(r.questionNo), effectiveQuestionId]);
         const v: BatchStatRow = rows.get(key) ?? {
           questionNo: r.questionNo,
-          paperQuestionId: r.paperQuestionId,
+          slotId,
+          questionId: effectiveQuestionId,
           count: 0,
           scored: 0,
           sum: 0,
@@ -1016,17 +1041,24 @@ export function gradingRoutes(ctx: Context) {
         });
         rows.set(key, v);
       }
+    const missingIds = [...rows.values()].flatMap((v) =>
+      v.questionId && (!v.slotId || paperQuestionById.get(v.slotId)?.questionId !== v.questionId)
+        ? [v.questionId] : []);
+    const originals = await listIn(db, 'questions', 'id', missingIds, { ownerId: b.ownerId }, { lite: true });
+    const originalById = new Map(originals.map((q) => [q.id, q]));
     return [...rows.values()]
       .sort((a, b) => naturalQuestionCompare(a.questionNo, b.questionNo))
       .map((v) => {
         const normNo = normalizeQuestionNo(v.questionNo);
-        const pq = (v.paperQuestionId ? paperQuestionById.get(v.paperQuestionId) : undefined) ?? paperQuestionByNo.get(normNo) ?? null;
-        const dq = draftQuestionByNo.get(normNo) ?? null;
+        const slot = v.slotId ? paperQuestionById.get(v.slotId) : undefined;
+        const matched = matchingSlot(v.questionId, slot);
+        const pq = matched ?? (v.questionId ? originalById.get(v.questionId) : undefined);
+        const dq = !pq && !v.questionId && !v.slotId ? draftQuestionByNo.get(normNo) : null;
         const stemLatex = pq?.stemLatex?.trim() || v.firstWrongExcerpt || dq?.stemLatex?.trim() || '';
         const referenceAnswerLatex = pq?.answerLatex?.trim() || dq?.answerLatex?.trim() || '';
         return {
           questionNo: v.questionNo,
-          paperQuestionId: v.paperQuestionId,
+          paperQuestionId: matched?.id ?? null,
           count: v.count,
           wrongCount: v.wrongCount,
           averageScore: v.scored ? v.sum / v.scored : null,
@@ -1279,6 +1311,7 @@ export function gradingRoutes(ctx: Context) {
           };
         }
 
+        requireState(await canRegrade(tx, live.paperId, [...chosenExamples.map((e) => e.row), ...targets]), inconsistentStandard);
         limitAi(a.id);
         const extraInstructions = req.body.instructions?.trim();
         const targetRows: Array<{ row: QuestionResult; requestId: string }> = [];
@@ -1492,12 +1525,12 @@ export function gradingRoutes(ctx: Context) {
   });
   app.get(prefix + '/submissions/:id', { schema: { params: one } }, async (req) => {
     const { sub, b } = await readSub(await teacher(req), req.params.id);
-    const results = (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder);
+    const results = await withHistoricalIds(db, (await db.list('questionResults', { submissionId: sub.id })).sort(byOrder));
     const resultIds = results.map((r) => r.id);
     const questionIds = [...new Set(results.map((r) => r.questionId).filter((v): v is string => Boolean(v)))];
     const [paperQuestions, historicalQuestions, ownerMistakesByResult, ownerMistakesByQuestion] = await Promise.all([
       b.paperId ? listLite(db, 'paperQuestions', { paperId: b.paperId }) : Promise.resolve([]),
-      questionIds.length > 0 ? listIn(db, 'questions', 'id', questionIds, {}, { lite: true }) : Promise.resolve([]),
+      listIn(db, 'questions', 'id', questionIds, { ownerId: b.ownerId }, { lite: true }),
       listIn(db, 'mistakes', 'questionResultId', resultIds, { ownerId: b.ownerId }, { lite: true }),
       questionIds.length > 0
         ? listIn(db, 'mistakes', 'questionId', questionIds, { ownerId: b.ownerId }, { lite: true })
@@ -1526,12 +1559,20 @@ export function gradingRoutes(ctx: Context) {
     return {
       ...sub,
       results: results.map((r) => {
-        const slotQuestion = r.paperQuestionId ? (qs.get(r.paperQuestionId) ?? null) : null;
-        const paperQuestion = slotQuestion && r.questionId && slotQuestion.questionId !== r.questionId
-          ? (historicalQuestionById.get(r.questionId) ?? null)
-          : slotQuestion;
+        const slotId = r.paperQuestionId ?? r.paperItemId;
+        const slot = matchingSlot(r.questionId, slotId ? qs.get(slotId) : undefined);
+        const original = r.questionId ? historicalQuestionById.get(r.questionId) : undefined;
+        const paperQuestion = slot ?? (original ? {
+          ...original,
+          questionId: original.id,
+          paperId: b.paperId ?? '',
+          orderIndex: r.orderIndex,
+          no: r.questionNo,
+          maxScore: r.maxScore,
+          fromPool: true,
+        } : null);
         const matchedDraft =
-          !paperQuestion && draftByNo.size > 0
+          !paperQuestion && !r.questionId && !slotId && draftByNo.size > 0
             ? (draftByNo.get(normalizeQuestionNo(r.questionNo)) ?? null)
             : null;
         const draftQuestion = matchedDraft
@@ -1560,8 +1601,7 @@ export function gradingRoutes(ctx: Context) {
         return {
           ...r,
           paperQuestion,
-        draftQuestion:
-          slotQuestion && r.questionId && slotQuestion.questionId !== r.questionId ? null : draftQuestion,
+          draftQuestion,
           mistakeId:
             mistakeIdByResultId.get(r.id) ??
             (r.questionId ? (mistakeIdByQuestionId.get(r.questionId) ?? null) : null),
@@ -2024,7 +2064,8 @@ export function gradingRoutes(ctx: Context) {
       });
       const retiredFigureKeys: string[] = [];
       const retiredCorrectionKeys: string[] = [];
-      const pq = row.paperQuestionId ? await tx.get('paperQuestions', row.paperQuestionId) : undefined;
+      const pqSlotId = row.paperQuestionId ?? row.paperItemId;
+      const pq = pqSlotId ? await tx.get('paperQuestions', pqSlotId) : undefined;
       await syncMistake(
         tx,
         b.ownerId,
@@ -2133,9 +2174,7 @@ export function gradingRoutes(ctx: Context) {
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
         if (snap.previousMistake) {
-          const pqExists = snap.previousMistake.paperQuestionId
-            ? Boolean(await tx.get('paperQuestions', snap.previousMistake.paperQuestionId))
-            : false;
+          const restored = await restoreMistakeSource(tx, snap.previousMistake, restoredRow);
           for (const cm of currentMistakes) {
             if (cm.id !== snap.previousMistake.id) {
               if (cm.figureImageKey) retiredFigureKeys.push(cm.figureImageKey);
@@ -2143,8 +2182,7 @@ export function gradingRoutes(ctx: Context) {
             }
           }
           await tx.put('mistakes', {
-            ...snap.previousMistake,
-            paperQuestionId: pqExists ? snap.previousMistake.paperQuestionId : null,
+            ...restored,
             updatedAt: now(),
           });
         } else {
@@ -2157,9 +2195,7 @@ export function gradingRoutes(ctx: Context) {
           const foundCurrentStu = await findMistakeForResult(tx, sub.studentId, live);
           const currentStudentMistakes = foundCurrentStu ? [foundCurrentStu] : [];
           if (snap.previousStudentMistake) {
-            const spqExists = snap.previousStudentMistake.paperQuestionId
-              ? Boolean(await tx.get('paperQuestions', snap.previousStudentMistake.paperQuestionId))
-              : false;
+            const restored = await restoreMistakeSource(tx, snap.previousStudentMistake, restoredRow);
             for (const csm of currentStudentMistakes) {
               if (csm.id !== snap.previousStudentMistake.id) {
                 if (csm.figureImageKey) retiredFigureKeys.push(csm.figureImageKey);
@@ -2168,8 +2204,7 @@ export function gradingRoutes(ctx: Context) {
               }
             }
             await tx.put('mistakes', {
-              ...snap.previousStudentMistake,
-              paperQuestionId: spqExists ? snap.previousStudentMistake.paperQuestionId : null,
+              ...restored,
               updatedAt: now(),
             });
           } else {
@@ -2279,7 +2314,9 @@ export function gradingRoutes(ctx: Context) {
           ? structuredClone(existingStudentMistake)
           : null;
         const ts = nextUpdatedAt(live.updatedAt);
-        const pq = live.paperQuestionId ? await tx.get('paperQuestions', live.paperQuestionId) : undefined;
+        const pqSlotId = live.paperQuestionId ?? live.paperItemId;
+        const rawPq = pqSlotId ? await tx.get('paperQuestions', pqSlotId) : undefined;
+        const pq = matchingSlot(live.questionId, rawPq);
 
         let nextRowInput: QuestionResult;
         if (req.body.choice === 'primary') {
@@ -2327,7 +2364,7 @@ export function gradingRoutes(ctx: Context) {
             const pqPaper = pq ? await tx.get('papers', pq.paperId) : undefined;
             const pqIsFromAutoDraft = isAutoDraftPaper(pqPaper);
             const draftQ =
-              (!pq || pqIsFromAutoDraft) && liveBatch.draftStandard?.status === 'ready'
+              (!live.questionId || pq) && (!pq || pqIsFromAutoDraft) && (Boolean(pq) || !pqSlotId) && liveBatch.draftStandard?.status === 'ready'
                 ? liveBatch.draftStandard.questions.find(
                     (dq) => normalizeQuestionNo(dq.no) === normalizeQuestionNo(live.questionNo),
                   )
@@ -2487,6 +2524,7 @@ export function gradingRoutes(ctx: Context) {
         await lockAndValidatePromptTemplateId(tx, liveBatch.ownerId, 'grade', body.promptTemplateId);
       }
       requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+      requireState(await canRegrade(tx, liveBatch.paperId, [live]), inconsistentStandard);
       return tx.put('questionResults', {
         ...live,
         status: 'regrading',

@@ -1953,11 +1953,13 @@ function QuestionResultCard({
                 )}
                 figureImageUrl={
                   item.paperQuestion.figureImageKey
-                    ? api.paperQuestionFigureUrl(
-                        item.paperQuestion.paperId,
-                        item.paperQuestion.id,
-                        item.paperQuestion.figureImageKey,
-                      )
+                    ? item.paperQuestion.fromPool
+                      ? api.poolQuestionFigureUrl(item.paperQuestion.id, item.paperQuestion.figureImageKey)
+                      : api.paperQuestionFigureUrl(
+                          item.paperQuestion.paperId,
+                          item.paperQuestion.id,
+                          item.paperQuestion.figureImageKey,
+                        )
                     : null
                 }
                 figureSvg={item.paperQuestion.figureSvg}

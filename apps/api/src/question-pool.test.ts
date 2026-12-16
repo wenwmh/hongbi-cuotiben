@@ -695,6 +695,58 @@ describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
     expect(env.storage.has(figKey)).toBe(false);
   });
 
+  it('protects legacy results and resolves a previously rebound slot through the graded question', async () => {
+    const env = await setupEnv();
+    const ownerId = env.teacher1.id;
+    const createdAt = env.at;
+    const updatedAt = env.at;
+    const original = (await env.t1('POST', '/questions', {
+      stemLatex: '原题 2+3',
+      answerLatex: '5',
+      inlineFigure: { mime: 'image/png', data: PNG_A.toString('base64') },
+    })).json().question;
+    const paper = (await env.t1('POST', '/papers/assemble', {
+      title: '已批改',
+      items: [{ questionId: original.id, no: '1' }],
+    })).json();
+    const slot = paper.questions[0];
+    const batch = await env.db.put('batches', {
+      id: randomUUID(), ownerId, paperId: paper.paper.id, title: '历史批次', createdAt,
+    });
+    const sub = await env.db.put('submissions', {
+      id: randomUUID(), batchId: batch.id, label: 'S', status: 'done', createdAt, updatedAt,
+      sourceFiles: [{ key: 's.png', mime: 'image/png', name: 's.png', bytes: 10 }],
+    });
+    const result = await env.db.put('questionResults', {
+      id: randomUUID(), submissionId: sub.id, paperQuestionId: slot.id, questionId: original.id,
+      questionNo: '1', orderIndex: 0, status: 'ok', verdict: 'wrong', score: 0, maxScore: 5, updatedAt,
+    });
+    const copy = { editMode: 'fork_variant', stemLatex: '变式 3+6', answerLatex: '9', inlineFigure: null };
+    const path = `/questions/${original.id}`;
+    expect((await env.t1('PATCH', path, { ...copy, rebindPaperItemId: slot.id })).statusCode).toBe(409);
+    expect((await env.db.list('questions', { variantOfId: original.id }))).toHaveLength(0);
+    const variant = (await env.t1('PATCH', path, copy)).json().question;
+    expect(variant.usageCount).toBe(0);
+    const mirror = (await env.db.get('paperQuestions', slot.id))!;
+    await env.db.put('paperQuestions', {
+      ...mirror, questionId: variant.id, stemLatex: variant.stemLatex, answerLatex: '9', figureImageKey: null,
+    });
+    const old = await env.db.put('mistakes', {
+      id: randomUUID(), ownerId, title: '错题', questionResultId: result.id, paperQuestionId: slot.id,
+      questionId: variant.id, stemLatex: variant.stemLatex, createdAt, updatedAt,
+    });
+    const detail = (await env.t1('GET', `/submissions/${sub.id}`)).json().results[0];
+    expect(detail.paperQuestion).toMatchObject({
+      questionId: original.id, answerLatex: '5', stemLatex: original.stemLatex,
+      figureImageKey: original.figureImageKey, fromPool: true,
+    });
+    expect((await env.t1('PATCH', `/results/${result.id}`, { comment: '已复核' })).statusCode).toBe(200);
+    expect(await env.db.get('mistakes', old.id)).toMatchObject({
+      questionId: original.id, paperQuestionId: null, stemLatex: original.stemLatex,
+      figureImageKey: original.figureImageKey,
+    });
+  });
+
   it('distinguishes errata SSOT sync from fork_variant copy-on-write isolation', async () => {
     const env = await setupEnv();
 

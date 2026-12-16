@@ -40,6 +40,7 @@ export interface Repositories {
   lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;
   list<K extends Entity>(table: K, filter?: Filter<K>): Promise<Entities[K][]>;
   exists<K extends Entity>(table: K, filter?: Filter<K>): Promise<boolean>;
+  lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]>;
   lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions>;
   paperPositionHistory(positions: PaperPositions): Promise<{ results: boolean; mistakes: boolean }>;
   questionUsageCounts(questionIds: readonly string[]): Promise<Map<string, number>>;

@@ -806,8 +806,11 @@ export function assignmentRoutes(ctx: Context) {
           const studentAutoLocalEmbed = autoLocalEmbedByStudent.get(studentId) ?? defaultAutoLocalEmbed;
           for (const qr of results) {
             returnedResultIds.push(qr.id);
-            const pq = qr.paperQuestionId ? pqById.get(qr.paperQuestionId) : undefined;
-            const isDraftPq = !pq || !batchHasFormalPaper;
+            const slotId = qr.paperQuestionId ?? qr.paperItemId;
+            const pq = slotId ? pqById.get(slotId) : undefined;
+            const isDraftPq = pq
+              ? !batchHasFormalPaper && (!qr.questionId || pq.questionId === qr.questionId)
+              : !slotId && !qr.questionId;
             const teacherMistake =
               isDraftPq && !pq?.figureImageKey && !pq?.figureSvg
                 ? await findMistakeForResult(tx, liveBatch.ownerId, qr)
@@ -824,21 +827,22 @@ export function assignmentRoutes(ctx: Context) {
               !liveBatch.showAnswers,
             );
             if (synced) {
-              const dq = isDraftPq ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;
-              const nextStem = isDraftPq
+              const canUseDraft = isDraftPq && (!synced.questionId || pq?.questionId === synced.questionId);
+              const dq = canUseDraft ? draftByNo.get(normalizeQuestionNo(qr.questionNo)) : undefined;
+              const nextStem = canUseDraft
                 ? dq?.stemLatex?.trim() || synced.stemLatex
                 : synced.stemLatex;
               // 当 showAnswers === false 时，严禁在学生错题行中写入参考解析，彻底杜绝后续脱链或 AI 复批泄题
               const nextAnalysis = liveBatch.showAnswers
-                ? isDraftPq
+                ? canUseDraft
                   ? synced.analysisLatex || dq?.analysisLatex || ''
                   : synced.analysisLatex
                 : '';
-              const nextFigureSvg = isDraftPq
+              const nextFigureSvg = canUseDraft
                 ? (synced.figureSvg ?? teacherMistake?.figureSvg ?? null)
                 : synced.figureSvg;
               const nextFigureMode =
-                isDraftPq && teacherMistake?.figureImageKey && !pq?.figureImageKey && !pq?.figureSvg
+                canUseDraft && teacherMistake?.figureImageKey && !pq?.figureImageKey && !pq?.figureSvg
                   ? teacherMistake.figureMode
                   : synced.figureMode;
               if (
