@@ -1092,8 +1092,9 @@ function QuestionResultCard({
         triageFocusSummary,
         sanitizedComment: sanitizedCommentDisplay,
         recheckPending: item.recheck?.status === 'pending',
+        teacherOverridden: item.teacherOverridden,
       }),
-    [needsReview, triageFocusSummary, sanitizedCommentDisplay, item.recheck?.status],
+    [needsReview, triageFocusSummary, sanitizedCommentDisplay, item.recheck?.status, item.teacherOverridden],
   );
   const otherIssues = item.recheck?.issues.filter((issue) => !sameReading(issue, triageFocusSummary ?? '')) ?? [];
   const hasStemBlock = Boolean(item.paperQuestion || recognizedStemLatex);
@@ -1491,7 +1492,7 @@ function QuestionResultCard({
                     type="button"
                     aria-expanded={stepsOpen}
                     onClick={() => setStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
+                    className="inline-flex items-center gap-1 max-sm:min-h-[40px] text-left text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] cursor-pointer"
                   >
                     <FileText className="h-3 w-3 text-[var(--ink-muted)]" />
                     <span>AI 抄录了 {studentSteps.length} 步手写过程</span>
@@ -1548,7 +1549,7 @@ function QuestionResultCard({
                     type="button"
                     aria-expanded={refStepsOpen}
                     onClick={() => setRefStepsOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 text-left text-[11.5px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 max-sm:min-h-[40px] text-left text-[11.5px] font-medium text-[var(--verdict-correct)] hover:underline cursor-pointer"
                   >
                     <span>展开参考步骤（{refKeySteps.length} 步）</span>
                     <ChevronRight
@@ -1615,7 +1616,7 @@ function QuestionResultCard({
                 type="button"
                 aria-expanded={commentExpanded}
                 onClick={() => setCommentExpanded((v) => !v)}
-                className="inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-0.5 max-sm:min-h-[40px] text-[11.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
               >
                 {commentExpanded ? '收起评语' : '完整评语'}
                 <ChevronDown
@@ -1629,7 +1630,7 @@ function QuestionResultCard({
                 variant="primary"
                 loading={patchMutation.isPending}
                 onClick={commitComment}
-                className="h-6 px-2 text-[11px]"
+                className="h-6 max-sm:min-h-[40px] px-2 text-[11px]"
               >
                 保存评语
               </Button>
@@ -1641,7 +1642,7 @@ function QuestionResultCard({
                   if (commentDirty) commitComment();
                   setCommentEditing(false);
                 }}
-                className="text-[11.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                className="inline-flex items-center max-sm:min-h-[40px] text-[11.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
               >
                 完成
               </button>
@@ -1650,7 +1651,7 @@ function QuestionResultCard({
                 type="button"
                 disabled={busy}
                 onClick={openCommentEditor}
-                className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
+                className="inline-flex items-center gap-1 max-sm:min-h-[40px] text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--brand)] disabled:opacity-40 cursor-pointer"
               >
                 <Pencil className="h-3 w-3" />
                 编辑评语
@@ -1686,11 +1687,15 @@ function QuestionResultCard({
                   ),
             )}
           >
-            {(commentExpanded ? judgment.fullText : judgment.leadText) ? (
-              <MathText text={commentExpanded ? judgment.fullText : judgment.leadText} />
-            ) : (
-              <span className="text-[12.5px]">暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
-            )}
+            {(() => {
+              const showFullComment = commentExpanded && judgment.collapsible;
+              const displayComment = showFullComment ? judgment.fullText : judgment.leadText;
+              return displayComment ? (
+                <MathText text={displayComment} />
+              ) : (
+                <span className="text-[12.5px]">暂无评语，点击添加教师红笔评语或选用快捷短语…</span>
+              );
+            })()}
           </div>
         ) : (
           <>

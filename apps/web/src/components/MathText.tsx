@@ -32,6 +32,7 @@ const ALLOWED_BARE_LATEX_COMMANDS = new Set([
   'sphericalangle',
   'triangle',
   'bigtriangleup',
+  'odot',
   'perp',
   'parallel',
   'cong',
@@ -1122,6 +1123,7 @@ const SUMMARY_SYMBOL_MAP: Record<string, string> = {
   measuredangle: '∠',
   triangle: '△',
   bigtriangleup: '△',
+  odot: '⊙',
   perp: '⊥',
   parallel: '∥',
   circ: '°',
@@ -1373,28 +1375,36 @@ function formatSummaryFragment(input: string, inMathMode: boolean, depth = 0): s
       if (j > i + 1) {
         const cmd = input.slice(i + 1, j);
 
-        // 分式
+        // 分式（兼容 \frac{a}{b} 与 \frac32 / \frac{a}2 等简写）
         if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac' || cmd === 'cfrac') {
-          let p1 = j;
-          while (p1 < len && input[p1] === ' ') p1 += 1;
-          const end1 = scanBalancedBraces(input, p1);
-          if (end1 !== -1) {
-            let p2 = end1;
-            while (p2 < len && input[p2] === ' ') p2 += 1;
-            const end2 = scanBalancedBraces(input, p2);
-            if (end2 !== -1) {
-              const num = formatSummaryFragment(input.slice(p1 + 1, end1 - 1), true, depth + 1).trim();
-              const den = formatSummaryFragment(input.slice(p2 + 1, end2 - 1), true, depth + 1).trim();
-              const numStr = needsFractionParens(num) ? `(${num})` : num;
-              const denStr = needsFractionParens(den) ? `(${den})` : den;
-              out += `${numStr}/${denStr}`;
-              i = end2;
-              continue;
+          const readArg = (start: number): { raw: string; end: number } | null => {
+            let p = start;
+            while (p < len && input[p] === ' ') p += 1;
+            if (p >= len) return null;
+            const braceEnd = scanBalancedBraces(input, p);
+            if (braceEnd !== -1) {
+              return { raw: input.slice(p + 1, braceEnd - 1), end: braceEnd };
             }
+            const code = input.charCodeAt(p);
+            if (isAsciiDigit(code) || isAsciiLetter(code)) {
+              return { raw: input[p], end: p + 1 };
+            }
+            return null;
+          };
+          const arg1 = readArg(j);
+          const arg2 = arg1 ? readArg(arg1.end) : null;
+          if (arg1 && arg2) {
+            const num = formatSummaryFragment(arg1.raw, true, depth + 1).trim();
+            const den = formatSummaryFragment(arg2.raw, true, depth + 1).trim();
+            const numStr = needsFractionParens(num) ? `(${num})` : num;
+            const denStr = needsFractionParens(den) ? `(${den})` : den;
+            out += `${numStr}/${denStr}`;
+            i = arg2.end;
+            continue;
           }
         }
 
-        // 根式
+        // 根式（兼容 \sqrt{x} 与 \sqrt 2 等简写）
         if (cmd === 'sqrt') {
           let pos = j;
           let rootIdx = '';
@@ -1413,6 +1423,14 @@ function formatSummaryFragment(input: string, inMathMode: boolean, depth = 0): s
             else if (rootIdx) out += `${rootIdx}√(${inner})`;
             else out += `√(${inner})`;
             i = endBrace;
+            continue;
+          }
+          if (pos < len && (isAsciiDigit(input.charCodeAt(pos)) || isAsciiLetter(input.charCodeAt(pos)))) {
+            const inner = input[pos];
+            if (rootIdx === '3') out += `∛${inner}`;
+            else if (rootIdx) out += `${rootIdx}√${inner}`;
+            else out += `√${inner}`;
+            i = pos + 1;
             continue;
           }
         }
@@ -1452,9 +1470,9 @@ function formatSummaryFragment(input: string, inMathMode: boolean, depth = 0): s
 
         if (cmd in SUMMARY_SYMBOL_MAP) {
           out += SUMMARY_SYMBOL_MAP[cmd];
-          // 对 \triangle ABC、\angle A 紧跟大写字母的语法分隔空格做紧凑排版
+          // 对 \triangle ABC、\angle A、\odot O 紧跟大写字母的语法分隔空格做紧凑排版
           if (
-            (cmd === 'triangle' || cmd === 'bigtriangleup' || cmd === 'angle' || cmd === 'measuredangle') &&
+            (cmd === 'triangle' || cmd === 'bigtriangleup' || cmd === 'angle' || cmd === 'measuredangle' || cmd === 'odot') &&
             j + 1 < len &&
             input[j] === ' ' &&
             isAsciiUpper(input.charCodeAt(j + 1))

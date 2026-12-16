@@ -184,11 +184,20 @@ export function buildCompactJudgmentModel(opts: {
   triageFocusSummary: string | null;
   sanitizedComment: string;
   recheckPending: boolean;
+  teacherOverridden?: boolean;
 }): CompactJudgmentModel {
   const full = opts.sanitizedComment.trim();
   if (opts.recheckPending && opts.triageFocusSummary) {
     const focus = opts.triageFocusSummary.trim();
     const sameAsComment = !full || full.replace(/[。！？]+$/, '') === focus.replace(/[。！？]+$/, '');
+    if (opts.teacherOverridden && !sameAsComment) {
+      const combined = `${focus}\n教师评语：${full}`;
+      return {
+        leadText: combined,
+        fullText: combined,
+        collapsible: false,
+      };
+    }
     return {
       leadText: focus,
       fullText: sameAsComment ? focus : `${focus}\n主审评语：${full}`,

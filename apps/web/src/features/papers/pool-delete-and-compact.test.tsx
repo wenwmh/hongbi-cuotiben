@@ -4,9 +4,12 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import type { BatchDetail, Paper, PoolQuestionView, SubmissionDetail } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
+import { formatMathSummaryText, MathText } from '@/components/MathText';
+import { buildCompactJudgmentModel } from '@/features/batches/CompactReviewEvidence';
 import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
+import { bumpSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { QuestionPoolView } from './QuestionPoolWorkbench';
-import { cleanQuestionPreviewText } from './QuestionDeleteDialog';
+import { cleanQuestionPreviewText, QuestionDeleteDialog } from './QuestionDeleteDialog';
 import { useState } from 'react';
 
 const mockApi = vi.hoisted(() => ({
@@ -92,13 +95,16 @@ function PoolHost({ papers = [] }: { papers?: Paper[] }) {
   );
 }
 
-function renderWithClient(ui: React.ReactElement, initialEntries: string[] = ['/']) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <MemoryRouter initialEntries={initialEntries}>
-      <AppProviders client={qc}>{ui}</AppProviders>
-    </MemoryRouter>,
-  );
+function renderWithClient(ui: React.ReactElement, initialEntries: string[] = ['/'], customClient?: QueryClient) {
+  const qc = customClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return {
+    qc,
+    ...render(
+      <MemoryRouter initialEntries={initialEntries}>
+        <AppProviders client={qc}>{ui}</AppProviders>
+      </MemoryRouter>,
+    ),
+  };
 }
 
 describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡片降噪与分桶删题', () => {
@@ -567,5 +573,185 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
     expect(await within(blockedDialog).findByText('暂无法直接删除所选题目')).toBeInTheDocument();
     expect(within(blockedDialog).getByRole('button', { name: '知道了' })).toBeInTheDocument();
     expect(within(blockedDialog).queryByRole('button', { name: /确认删除/ })).toBeNull();
+  });
+
+  it('P1-1 & P1-2：首帧不闪现删除按钮、遗漏 ID 保守归入受保护、切号 sessionEpoch/StaleSessionError 静默丢弃', async () => {
+    const qUsed = makePoolQ({ id: 'q-used', usageCount: 2, stemLatex: '被历史答卷锁定题' });
+    const qOmittedDirect = makePoolQ({ id: 'q-omitted-zero', usageCount: 0, stemLatex: '服务端遗漏题 A' });
+    const qOmittedUsed = makePoolQ({ id: 'q-omitted-used', usageCount: 1, stemLatex: '服务端遗漏题 B' });
+
+    // 1. 首帧挂起检查：绝不露出红色「确认删除」按钮
+    let resolvePreview!: (value: unknown) => void;
+    let rejectPreview!: (err: unknown) => void;
+    let capturedSignal: AbortSignal | undefined;
+    mockDeleteApi.previewDelete.mockImplementationOnce(
+      (_ids: string[], opts?: { signal?: AbortSignal }) => {
+        capturedSignal = opts?.signal;
+        return new Promise((resolve, reject) => {
+          resolvePreview = resolve;
+          rejectPreview = reject;
+        });
+      },
+    );
+
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    const { rerender } = render(
+      <QuestionDeleteDialog
+        open={true}
+        rows={[qUsed]}
+        allPageItems={[qUsed]}
+        busySkipped={[]}
+        inBasketIds={new Set()}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const dialog = screen.getByRole('alertdialog');
+    expect(within(dialog).getByText('正在检查 1 道题的引用状态…')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /确认删除/ })).toBeNull();
+
+    // 2. P1-1：在途触发 bumpSessionEpoch + StaleSessionError -> 静默丢弃，绝不落降级错误文案
+    bumpSessionEpoch();
+    rejectPreview(new StaleSessionError());
+    await waitFor(() => {
+      expect(mockDeleteApi.previewDelete).toHaveBeenCalledTimes(1);
+    });
+    expect(within(dialog).queryByText(/引用状态检查暂时不可用/)).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /确认删除/ })).toBeNull();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // 3. P1-2：服务端响应遗漏 ID（即便前端 usageCount 为 0 或 >0）-> 全部保守归入 blocked，绝不划为 direct
+    mockDeleteApi.previewDelete.mockResolvedValueOnce({
+      items: [],
+      summary: { total: 0, direct: 0, detachable: 0, blocked: 0 },
+    });
+    rerender(
+      <QuestionDeleteDialog
+        open={true}
+        rows={[qOmittedDirect, qOmittedUsed]}
+        allPageItems={[qOmittedDirect, qOmittedUsed]}
+        busySkipped={[]}
+        inBasketIds={new Set()}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    expect(await within(dialog).findByText('暂无法直接删除所选题目')).toBeInTheDocument();
+    expect(within(dialog).getByText(/关联历史答卷\/在用作业 2 题/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /确认删除/ })).toBeNull();
+    // 展开明细确认两条均为受保护状态而非「直接删除」
+    fireEvent.click(within(dialog).getByRole('button', { name: /查看题目明细（2 题）/ }));
+    const list = dialog.querySelector('[data-slot="delete-detail-list"]') as HTMLElement;
+    expect(list.textContent).not.toContain('直接删除');
+    expect(list.textContent).toContain('状态未确认，已跳过保护');
+    expect(list.textContent).toContain('试卷引用 1 次');
+
+    // 避免 TS unused warning
+    expect(typeof resolvePreview).toBe('function');
+  });
+
+  it('P2-1..4：\\odot/\\frac32/\\right. 渲染净化、无「本页第 0 题」、recheckPending 教师改评可见、筛选取消中止与 detachUnused 缓存失效', async () => {
+    // 1. P2-1：MathText 裸 LaTeX 渲染 \odot O 与 formatMathSummaryText 清洗 \odot / \frac32 / \sqrt2 + \right. 无残留句点
+    expect(formatMathSummaryText(String.raw`已知 AB 是 \odot O 的直径，比为 \frac32，长为 \sqrt2`)).toBe(
+      '已知 AB 是 ⊙O 的直径，比为 3/2，长为 √2',
+    );
+    expect(cleanQuestionPreviewText(String.raw`\left.\frac32\right. 半径`, 30)).toBe('3/2 半径');
+    const { container: mathContainer, unmount: unmountMath } = render(
+      <MathText text={String.raw`如图，已知 AB 是 \odot O 的直径`} />,
+    );
+    const katexHtml = mathContainer.querySelector('.katex-html');
+    expect(katexHtml).not.toBeNull();
+    expect(katexHtml?.textContent).toContain('⊙');
+    expect(katexHtml?.textContent).not.toContain('\\odot');
+    unmountMath();
+
+    // 2. P2-2：单题直删时若列表刷新移除了该题，绝不渲染「本页第 0 题」
+    const qOrphan = makePoolQ({ id: 'q-orphan', usageCount: 0, stemLatex: '求 $x+1=2$' });
+    const { unmount: unmountSingle } = render(
+      <QuestionDeleteDialog
+        open={true}
+        rows={[qOrphan]}
+        allPageItems={[]}
+        busySkipped={[]}
+        inBasketIds={new Set()}
+        onCancel={vi.fn()}
+        onConfirm={vi.fn()}
+      />,
+    );
+    const singleDialog = screen.getByRole('alertdialog');
+    expect(singleDialog.textContent).not.toContain('本页第 0 题');
+    expect(singleDialog.textContent).toContain('求 x+1=2');
+    unmountSingle();
+
+    // 3. P2-3：recheckPending + teacherOverridden 时直接展示「教师评语：」而非隐藏为「主审评语：」
+    const overriddenModel = buildCompactJudgmentModel({
+      needsReview: true,
+      triageFocusSummary: '复核提示分数分歧',
+      sanitizedComment: '老师核实后按步骤给 4 分',
+      recheckPending: true,
+      teacherOverridden: true,
+    });
+    expect(overriddenModel.collapsible).toBe(false);
+    expect(overriddenModel.leadText).toContain('教师评语：老师核实后按步骤给 4 分');
+    expect(overriddenModel.leadText).not.toContain('主审评语：');
+
+    // 4. P2-4：在途 previewDelete 切换筛选时中止 AbortSignal + detachUnused=true 触发完整缓存失效
+    const qIdle = makePoolQ({ id: 'q-cache-idle', usageCount: 1, stemLatex: '联动缓存测试题' });
+    mockApi.listPoolQuestions.mockResolvedValue({ items: [qIdle], total: 1 });
+    let pendingSignal: AbortSignal | undefined;
+    mockDeleteApi.previewDelete.mockImplementationOnce(
+      (_ids: string[], opts?: { signal?: AbortSignal }) => {
+        pendingSignal = opts?.signal;
+        return new Promise(() => {});
+      },
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+    renderWithClient(<PoolHost />, ['/'], qc);
+
+    await screen.findByText('共 1 题');
+    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    await screen.findByRole('alertdialog');
+    expect(pendingSignal?.aborted).toBe(false);
+
+    // 取消弹窗应立即中止在途 previewDelete
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(pendingSignal?.aborted).toBe(true);
+
+    // 再次打开并勾选联动删闲置卷 -> 确认 refreshSharedQuestion 失效全部关联缓存键
+    mockDeleteApi.previewDelete.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'q-cache-idle',
+          category: 'detachable',
+          usageCount: 1,
+          reason: null,
+          papers: [{ paperId: 'p-1', title: '闲置卷', no: '1', idle: true, blockReason: null }],
+        },
+      ],
+      summary: { total: 1, direct: 0, detachable: 1, blocked: 0 },
+    });
+    mockDeleteApi.deletePoolQuestion.mockResolvedValueOnce(undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    const detachDialog = await screen.findByRole('alertdialog');
+    await within(detachDialog).findByText('仅被闲置试卷引用 1 题');
+    fireEvent.click(within(detachDialog).getByRole('checkbox'));
+    fireEvent.click(within(detachDialog).getByRole('button', { name: '确认删除 1 道题' }));
+
+    await waitFor(() => {
+      expect(mockDeleteApi.deletePoolQuestion).toHaveBeenCalledWith('q-cache-idle', qIdle.updatedAt, true);
+    });
+    await waitFor(() => {
+      const keys = invalidateSpy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey?: unknown })?.queryKey));
+      expect(keys).toContain(JSON.stringify(['papers']));
+      expect(keys).toContain(JSON.stringify(['paper']));
+      expect(keys).toContain(JSON.stringify(['pool-questions']));
+      expect(keys).toContain(JSON.stringify(['question-references']));
+    });
   });
 });

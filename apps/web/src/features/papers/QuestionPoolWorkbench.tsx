@@ -998,7 +998,7 @@ export function QuestionPoolView({
           <Button
             size="sm"
             variant="brand"
-            className="h-8 max-sm:min-h-[38px]"
+            className="h-8 max-sm:min-h-[40px]"
             onClick={() => setPhotoCaptureOpen(true)}
           >
             <Camera className="h-3.5 w-3.5" />
@@ -1034,7 +1034,7 @@ export function QuestionPoolView({
                     setAppliedQuery('');
                     goToPage(0);
                   }}
-                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[36px] max-sm:min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1162,7 +1162,7 @@ export function QuestionPoolView({
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
                     <Checkbox
                       checked={checked}
-                      className="relative scroll-mt-32 after:absolute after:-inset-2 max-sm:h-5 max-sm:w-5"
+                      className="relative scroll-mt-32 after:absolute after:-inset-2 max-sm:after:-inset-2.5 max-sm:h-5 max-sm:w-5"
                       aria-label={`勾选第 ${index + 1} 题`}
                       onKeyDown={(event) => {
                         if (event.shiftKey && event.key === ' ') {
@@ -1198,7 +1198,7 @@ export function QuestionPoolView({
                         disabled={busy}
                         title={q.usageCount > 0 ? '从题库删除（支持联动移出闲置试卷）' : '从题库永久删除'}
                         aria-label={`删除第 ${index + 1} 题`}
-                        className="h-7 w-7 max-sm:min-h-[38px] max-sm:min-w-[38px] p-0 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] p-0 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
                         onClick={(event) => manage.prepare('delete', event.currentTarget, [q])}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1257,10 +1257,10 @@ export function QuestionPoolView({
                       <div role="alert" className="text-xs text-[var(--verdict-wrong)]">
                         <span>{job.error}</span>
                         {job.action === '删除题目' && (
-                          <Button variant="ghost" size="sm" onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}>重试删除</Button>
+                          <Button variant="ghost" size="sm" className="max-sm:min-h-[40px]" onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}>重试删除</Button>
                         )}
                         {job.action === '入库' && q.poolStatus === 'candidate' && (
-                          <Button variant="ghost" size="sm" onClick={() => manage.verify(q)}>重试入库</Button>
+                          <Button variant="ghost" size="sm" className="max-sm:min-h-[40px]" onClick={() => manage.verify(q)}>重试入库</Button>
                         )}
                       </div>
                     )}

@@ -5,6 +5,8 @@ import type { Entity, Repositories } from '@hongbi/db';
 import { hashPassword, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import { buildApi } from './index.js';
+import { HttpError } from './context.js';
+import { LockOrderRetryError, withLockOrderRetry } from './questions.js';
 
 const ORIGIN = 'https://hongbi.test';
 const appsToClose: Array<Awaited<ReturnType<typeof buildApi>>> = [];
@@ -88,6 +90,14 @@ async function setupHarness(db: Repositories) {
     passwordHash: pwHash,
     createdAt: at,
   });
+  const admin = await db.put('users', {
+    id: randomUUID(),
+    username: `pool_del_adm_${suffix}`,
+    role: 'admin',
+    prefs: { locale: 'zh-CN', embeddingMode: 'local' },
+    passwordHash: pwHash,
+    createdAt: at,
+  });
   const cls = await db.put('classes', {
     id: randomUUID(),
     ownerId: teacher.id,
@@ -124,6 +134,8 @@ async function setupHarness(db: Repositories) {
   };
   const teacherCookie = await login(teacher.username);
   const otherCookie = await login(otherTeacher.username);
+  const studentCookie = await login(student.username);
+  const adminCookie = await login(admin.username);
 
   const reqAs =
     (cookie: string) =>
@@ -141,9 +153,12 @@ async function setupHarness(db: Repositories) {
     teacher,
     otherTeacher,
     student,
+    admin,
     cls,
     t: reqAs(teacherCookie),
     t2: reqAs(otherCookie),
+    s: reqAs(studentCookie),
+    adm: reqAs(adminCookie),
   };
 }
 
@@ -533,6 +548,379 @@ describe('题库删除预检（delete-preview）、计数纠偏与闲置试卷�
       updatedAt: now(),
     });
     expect((await t('DELETE', `/questions/${qSub.id}?detachUnused=true`)).statusCode).toBe(409);
+  });
+
+  it('P1-1：POST /questions/delete-preview 批量查询保持常数级 DB 调用，杜绝 N+1 风暴', async () => {
+    const baseDb = new MemoryRepositories();
+    const counts = { list: 0, exists: 0, paperPositionHistory: 0 };
+    const countedDb = new Proxy(baseDb, {
+      get(target, prop, receiver) {
+        if (prop === 'list') {
+          return async (...args: Parameters<Repositories['list']>) => {
+            counts.list += 1;
+            return target.list(...args);
+          };
+        }
+        if (prop === 'exists') {
+          return async (...args: Parameters<Repositories['exists']>) => {
+            counts.exists += 1;
+            return target.exists(...args);
+          };
+        }
+        if (prop === 'paperPositionHistory') {
+          return async (...args: Parameters<Repositories['paperPositionHistory']>) => {
+            counts.paperPositionHistory += 1;
+            return target.paperPositionHistory(...args);
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    const { db, teacher, cls, student, t } = await setupHarness(countedDb);
+    const qIds: string[] = [];
+    const idleIds: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const q = await createPoolQuestion(t, `批量预检题 ${i}：$x+${i}=100$`);
+      qIds.push(q.id);
+      if (i < 15) idleIds.push(q.id);
+    }
+    const idlePaper = await assemblePaper(t, '批量预检闲置卷', idleIds);
+    const blockedBatch = await db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      classId: cls.id,
+      paperId: idlePaper.paper.id,
+      providerId: null,
+      promptTemplateId: null,
+      title: '批量预检未发布批次',
+      referenceFiles: [],
+      referenceText: '',
+      instructions: '',
+      highRes: false,
+      solveBeforeGrade: false,
+      recheckMode: 'off',
+      published: false,
+      showAnswers: false,
+      createdAt: now(),
+    });
+    const sub = await db.put('submissions', {
+      id: randomUUID(),
+      batchId: blockedBatch.id,
+      studentId: student.id,
+      label: '学生甲',
+      sourceFiles: [{ key: 'subs/bulk.png', mime: 'image/png', name: 'bulk.png', bytes: 64 }],
+      pageCount: 1,
+      status: 'failed',
+      progressText: '',
+      error: 'failed',
+      totalScore: null,
+      maxScore: null,
+      needsReviewCount: 0,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: sub.id,
+      paperQuestionId: idlePaper.questions[0].id,
+      paperItemId: idlePaper.questions[0].id,
+      questionId: null,
+      orderIndex: 0,
+      questionNo: '1',
+      page: 1,
+      score: 3,
+      maxScore: 3,
+      status: 'ok',
+      verdict: 'correct',
+      studentAnswerLatex: 'C',
+      studentSteps: [],
+      stepScores: [],
+      partResults: [],
+      comment: 'ok',
+      wrongExcerptLatex: '',
+      teacherOverridden: false,
+      recheck: null,
+      updatedAt: now(),
+    });
+
+    // 重置计数器后发起 30 题预览
+    counts.list = 0;
+    counts.exists = 0;
+    counts.paperPositionHistory = 0;
+
+    const res = await t('POST', '/questions/delete-preview', { questionIds: qIds });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.summary).toEqual({ total: 30, direct: 15, detachable: 14, blocked: 1 });
+    expect(counts.exists).toBe(0);
+    expect(counts.paperPositionHistory).toBe(0);
+    // 常数级批量查询（questions / paperItems / paperQuestions / directResults / directMistakes / papers / batches / itemResults / pqResults / pqMistakes / assignments / submissions / assignmentSubmissions）
+    expect(counts.list).toBeLessThanOrEqual(13);
+  });
+
+  it('P1-2：withLockOrderRetry 重试耗尽抛出 HttpError(409) 而非泄漏 500 内部异常', async () => {
+    let attempts = 0;
+    let caught: unknown;
+    try {
+      await withLockOrderRetry(async () => {
+        attempts += 1;
+        throw new LockOrderRetryError();
+      }, 4);
+    } catch (err) {
+      caught = err;
+    }
+    expect(attempts).toBe(4);
+    expect(caught).toBeInstanceOf(HttpError);
+    expect((caught as HttpError).statusCode).toBe(409);
+
+    // 第 3 次成功应正常返回
+    let recoverAttempts = 0;
+    const ok = await withLockOrderRetry(async () => {
+      recoverAttempts += 1;
+      if (recoverAttempts < 3) throw new LockOrderRetryError();
+      return 'recovered';
+    }, 4);
+    expect(ok).toBe('recovered');
+    expect(recoverAttempts).toBe(3);
+
+    // 非重试异常立即透传，不重试
+    let nonRetryAttempts = 0;
+    await expect(
+      withLockOrderRetry(async () => {
+        nonRetryAttempts += 1;
+        throw new HttpError(412, '版本冲突');
+      }, 4),
+    ).rejects.toMatchObject({ statusCode: 412 });
+    expect(nonRetryAttempts).toBe(1);
+  });
+
+  it('P2-1..3：三角色权限、批量上限 400、越权零持锁、解析中试卷拦截、仅旧镜像与配图共享保护', async () => {
+    const baseDb = new MemoryRepositories();
+    const lockLog: Array<{ table: Entity; id: string }> = [];
+    const trackedDb = wrapLockRecorder(baseDb, lockLog);
+    const { db, storage, teacher, otherTeacher, s, t, t2, adm } = await setupHarness(trackedDb);
+
+    // 1. 学生角色严格 403
+    const qBase = await createPoolQuestion(t, '权限测试题：$1+2=3$');
+    expect((await s('GET', '/questions')).statusCode).toBe(403);
+    expect((await s('POST', '/questions/delete-preview', { questionIds: [qBase.id] })).statusCode).toBe(403);
+    expect((await s('DELETE', `/questions/${qBase.id}?detachUnused=true`)).statusCode).toBe(403);
+
+    // 2. delete-preview 批量上限（0 题 / 201 题严格 400）
+    expect((await t('POST', '/questions/delete-preview', { questionIds: [] })).statusCode).toBe(400);
+    expect(
+      (await t('POST', '/questions/delete-preview', {
+        questionIds: Array.from({ length: 201 }, () => randomUUID()),
+      })).statusCode,
+    ).toBe(400);
+
+    // 3. P2-2：越权教师调用 DELETE ?detachUnused=true 应在进入加锁事务前直接 403，零行锁
+    const idleForLock = await assemblePaper(t, '他人闲置卷', [qBase.id]);
+    lockLog.length = 0;
+    const unauthDel = await t2('DELETE', `/questions/${qBase.id}?detachUnused=true`);
+    expect(unauthDel.statusCode).toBe(403);
+    expect(lockLog).toHaveLength(0);
+
+    // 4. P2-1：跨教师试卷标题纵深脱敏（普通教师看到「其他教师的试卷」，管理员看到真实标题）
+    const otherPaper = await db.put('papers', {
+      id: randomUUID(),
+      ownerId: otherTeacher.id,
+      title: '机密教研卷',
+      subject: '数学',
+      sourceKind: 'library',
+      status: 'done',
+      sourceFiles: [],
+      answerFiles: [],
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      fullLatex: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const crossSlotId = randomUUID();
+    await db.put('paperItems', {
+      id: crossSlotId,
+      paperId: otherPaper.id,
+      ownerId: otherTeacher.id,
+      questionId: qBase.id,
+      no: '9',
+      orderIndex: 0,
+      maxScore: 3,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const prevTeacher = await t('POST', '/questions/delete-preview', { questionIds: [qBase.id] });
+    expect(prevTeacher.statusCode).toBe(200);
+    const crossRefForTeacher = prevTeacher.json().items[0].papers.find((p: { paperId: string }) => p.paperId === otherPaper.id);
+    expect(crossRefForTeacher.title).toBe('其他教师的试卷');
+    expect(prevTeacher.json().items[0].category).toBe('blocked');
+    expect(prevTeacher.json().items[0].reason).toBe('关联其他教师的试卷');
+
+    const detailTeacher = await t('GET', `/questions/${qBase.id}`);
+    expect(detailTeacher.statusCode).toBe(200);
+    expect(
+      detailTeacher.json().papers.find((p: { paperId: string }) => p.paperId === otherPaper.id)?.title,
+    ).toBe('其他教师的试卷');
+
+    // 管理员跨教师预览与删除：能看到真实标题并联动删除
+    const prevAdmin = await adm('POST', '/questions/delete-preview', { questionIds: [qBase.id] });
+    expect(prevAdmin.statusCode).toBe(200);
+    expect(
+      prevAdmin.json().items[0].papers.find((p: { paperId: string }) => p.paperId === otherPaper.id)?.title,
+    ).toBe('机密教研卷');
+    expect(prevAdmin.json().items[0].category).toBe('detachable');
+    const admDel = await adm('DELETE', `/questions/${qBase.id}?detachUnused=true`);
+    expect(admDel.statusCode).toBe(204);
+    expect(await db.get('questions', qBase.id)).toBeUndefined();
+    expect((await t('GET', `/papers/${idleForLock.paper.id}`)).json().questions).toHaveLength(0);
+
+    // 5. 解析中试卷（queued / extracting）严格拦截 409
+    for (const status of ['queued', 'extracting'] as const) {
+      const qParsing = await createPoolQuestion(t, `解析中试卷题_${status}`);
+      const parsingPaper = await assemblePaper(t, `解析中_${status}`, [qParsing.id]);
+      const rawP = (await db.get('papers', parsingPaper.paper.id))!;
+      await db.put('papers', { ...rawP, status });
+      const prevParsing = await t('POST', '/questions/delete-preview', { questionIds: [qParsing.id] });
+      expect(prevParsing.statusCode).toBe(200);
+      expect(prevParsing.json().items[0].category).toBe('blocked');
+      expect(prevParsing.json().items[0].reason).toContain('正在解析中');
+      expect((await t('DELETE', `/questions/${qParsing.id}?detachUnused=true`)).statusCode).toBe(409);
+    }
+
+    // 6. 仅剩旧镜像（paper_questions without paper_items）：闲置可删 vs 关联错题拦截 409
+    const qLegacyIdle = await createPoolQuestion(t, '旧镜像闲置题：$2a=4$');
+    const qLegacyBlocked = await createPoolQuestion(t, '旧镜像有错题：$3a=6$');
+    const legacyPaper = await db.put('papers', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      title: '历史旧镜像卷',
+      subject: '数学',
+      sourceKind: 'library',
+      status: 'done',
+      sourceFiles: [],
+      answerFiles: [],
+      pageCount: 1,
+      progressText: '',
+      error: null,
+      fullLatex: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const mirrorIdleId = randomUUID();
+    const mirrorBlockedId = randomUUID();
+    for (const [mid, qid, no, idx] of [
+      [mirrorIdleId, qLegacyIdle.id, '1', 0],
+      [mirrorBlockedId, qLegacyBlocked.id, '2', 1],
+    ] as const) {
+      await db.put('paperQuestions', {
+        id: mid,
+        paperId: legacyPaper.id,
+        ownerId: teacher.id,
+        questionId: qid,
+        no,
+        orderIndex: idx,
+        kind: 'choice',
+        stemLatex: `镜像题 ${no}`,
+        optionsJson: ['A. 1', 'B. 2'],
+        answerLatex: 'A',
+        analysisLatex: '',
+        maxScore: 3,
+        figureSvg: null,
+        figureImageKey: null,
+        figureMode: 'auto',
+        figureKind: 'none',
+        figureCaption: '',
+        rubric: [],
+        knowledgePoints: [],
+        normalizedText: `镜像题 ${no}`,
+        embedding: null,
+        embeddingSpace: '',
+        createdAt: now(),
+        updatedAt: now(),
+      });
+    }
+    await db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      questionResultId: null,
+      paperQuestionId: mirrorBlockedId,
+      questionId: null,
+      title: '旧镜像错题',
+      stemLatex: '旧镜像错题',
+      studentWrongLatex: 'B',
+      analysisLatex: '',
+      figureSvg: null,
+      figureImageKey: null,
+      figureMode: 'auto',
+      topicIds: [],
+      favorite: false,
+      mastered: false,
+      corrections: [],
+      similarItems: [],
+      normalizedText: '旧镜像错题',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+
+    const listLegacy = await t('GET', '/questions?limit=50');
+    expect(listLegacy.statusCode).toBe(200);
+    const listMap = new Map<string, { usageCount: number }>(
+      listLegacy.json().items.map((x: { id: string; usageCount: number }) => [x.id, x]),
+    );
+    expect(listMap.get(qLegacyIdle.id)?.usageCount).toBe(1);
+    expect(listMap.get(qLegacyBlocked.id)?.usageCount).toBe(1);
+
+    const prevLegacy = await t('POST', '/questions/delete-preview', {
+      questionIds: [qLegacyIdle.id, qLegacyBlocked.id],
+    });
+    expect(prevLegacy.statusCode).toBe(200);
+    const prevLegacyMap = new Map<string, { category: string }>(
+      prevLegacy.json().items.map((x: { id: string; category: string }) => [x.id, x]),
+    );
+    expect(prevLegacyMap.get(qLegacyIdle.id)?.category).toBe('detachable');
+    expect(prevLegacyMap.get(qLegacyBlocked.id)?.category).toBe('blocked');
+
+    expect((await t('DELETE', `/questions/${qLegacyBlocked.id}?detachUnused=true`)).statusCode).toBe(409);
+    expect((await t('DELETE', `/questions/${qLegacyIdle.id}?detachUnused=true`)).statusCode).toBe(204);
+    expect(await db.get('questions', qLegacyIdle.id)).toBeUndefined();
+    expect(await db.get('paperQuestions', mirrorIdleId)).toBeUndefined();
+
+    // 7. 配图共享保护 vs 独享配图清理（含 paperQuestion 选项子图）
+    const sharedKey = 'figures/shared-circle.png';
+    const exclusiveKey = 'figures/exclusive-main.png';
+    const exclusiveMirrorOptKey = 'figures/exclusive-mirror-opt.png';
+    storage.set(sharedKey, Buffer.from('shared-png'));
+    storage.set(exclusiveKey, Buffer.from('exclusive-png'));
+    storage.set(exclusiveMirrorOptKey, Buffer.from('mirror-opt-png'));
+
+    const qShared1 = await createPoolQuestion(t, '共享配图题 1');
+    const qShared2 = await createPoolQuestion(t, '共享配图题 2');
+    const rawS1 = (await db.get('questions', qShared1.id))!;
+    const rawS2 = (await db.get('questions', qShared2.id))!;
+    await db.put('questions', { ...rawS1, figureImageKey: sharedKey });
+    await db.put('questions', { ...rawS2, figureImageKey: sharedKey });
+
+    expect((await t('DELETE', `/questions/${qShared1.id}?detachUnused=true`)).statusCode).toBe(204);
+    expect(storage.has(sharedKey)).toBe(true); // 仍被 qShared2 引用，绝不误删
+
+    const qExcl = await createPoolQuestion(t, '独享配图题');
+    const rawExcl = (await db.get('questions', qExcl.id))!;
+    await db.put('questions', { ...rawExcl, figureImageKey: exclusiveKey });
+    const exclPaper = await assemblePaper(t, '独享配图闲置卷', [qExcl.id]);
+    const rawPq = (await db.get('paperQuestions', exclPaper.questions[0].id))!;
+    await db.put('paperQuestions', {
+      ...rawPq,
+      structuredOptions: [{ key: 'A', contentLatex: '图A', figureImageKey: exclusiveMirrorOptKey }],
+    });
+
+    expect((await t('DELETE', `/questions/${qExcl.id}?detachUnused=true`)).statusCode).toBe(204);
+    expect(storage.has(exclusiveKey)).toBe(false);
+    expect(storage.has(exclusiveMirrorOptKey)).toBe(false);
   });
 });
 

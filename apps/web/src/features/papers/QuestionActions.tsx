@@ -26,7 +26,7 @@ export function QuestionReferencePill({
       title="查看引用该题的试卷"
       onClick={onToggle}
       className={cn(
-        'inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+        'inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 text-[11px] font-medium transition-colors cursor-pointer',
         open
           ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
           : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/75 text-[var(--ink-secondary)] hover:border-[var(--brand-border)] hover:text-[var(--brand-ink)]',
@@ -97,12 +97,12 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
     <div data-slot="pool-assemble-bar" className="sticky top-0 z-20 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-3">
-          <label className="flex min-h-8 cursor-pointer items-center gap-2 font-medium">
+          <label className="flex min-h-8 max-sm:min-h-[40px] cursor-pointer items-center gap-2 font-medium">
             <SelectVisible label="全选本页" count={count} total={items.length} toggle={manage.togglePage} />
             全选本页（{items.length} 题）
           </label>
           <span aria-live="polite">已选 {selected.length} 题 · 合计 {formatScore(score)} 分</span>
-          {selected.length > 0 && <button type="button" className="min-h-8 underline cursor-pointer" onClick={manage.clear}>清空全部</button>}
+          {selected.length > 0 && <button type="button" className="min-h-8 max-sm:min-h-[40px] max-sm:px-1 underline cursor-pointer" onClick={manage.clear}>清空全部</button>}
         </div>
         <div className="flex flex-wrap gap-1.5">
           <Button size="sm" variant="secondary" className="px-2 max-sm:min-h-[40px]"

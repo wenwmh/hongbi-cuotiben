@@ -11,6 +11,7 @@ import {
   type QuestionDeletePreviewItem,
   type QuestionDeletePreviewResponse,
 } from '@/lib/questionDeleteApi';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 
 const EXTRA_LATEX_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\\odot\b/g, '⊙'],
@@ -29,6 +30,7 @@ const EXTRA_LATEX_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\\(?:d|t|c)?frac\s*([0-9a-zA-Z])\s*\{([^{}]+)\}/g, '$1/$2'],
   [/\\(?:d|t|c)?frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])/g, '$1/$2'],
   [/\\sqrt\s*([0-9a-zA-Z])/g, '√$1'],
+  [/\\(?:left|right)\s*\./g, ''],
   [/\\(?:left|right|big|Big|bigg|Bigg)\b/g, ''],
   [/\\(?:text|textrm|textbf|textit|mathrm|mathbf|mathit)\s*\{([^{}]*)\}/g, '$1'],
   [/\\cdot\b/g, '·'],
@@ -115,7 +117,10 @@ export function QuestionDeleteDialog({
   const rowIdsKey = useMemo(() => rows.map((q) => `${q.id}:${q.usageCount}`).join(','), [rows]);
   const needsServerPreview = useMemo(() => rows.some((q) => q.usageCount > 0), [rows]);
 
-  const [preview, setPreview] = useState<QuestionDeletePreviewResponse | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    key: string;
+    data: QuestionDeletePreviewResponse;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [detachIdlePapers, setDetachIdlePapers] = useState(false);
@@ -126,19 +131,22 @@ export function QuestionDeleteDialog({
     setDetailsOpen(false);
     setPreviewError(null);
     if (!open || rows.length === 0) {
-      setPreview(null);
+      setPreviewState(null);
       setLoading(false);
       return;
     }
     if (!needsServerPreview) {
-      setPreview(buildFallbackPreview(rows));
+      setPreviewState({ key: rowIdsKey, data: buildFallbackPreview(rows) });
       setLoading(false);
       return;
     }
 
     const controller = new AbortController();
+    const startedEpoch = getSessionEpoch();
+    const isStale = () => controller.signal.aborted || getSessionEpoch() !== startedEpoch;
+
     setLoading(true);
-    setPreview(null);
+    setPreviewState(null);
 
     void questionDeleteApi
       .previewDelete(
@@ -146,29 +154,37 @@ export function QuestionDeleteDialog({
         { signal: controller.signal },
       )
       .then((res) => {
-        if (controller.signal.aborted) return;
+        if (isStale()) return;
         if (!res || !Array.isArray(res.items)) {
-          setPreview(buildFallbackPreview(rows));
+          setPreviewState({ key: rowIdsKey, data: buildFallbackPreview(rows) });
           return;
         }
-        setPreview(res);
+        setPreviewState({ key: rowIdsKey, data: res });
       })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setPreview(buildFallbackPreview(rows));
+      .catch((err) => {
+        if (isStale() || err instanceof StaleSessionError) return;
+        setPreviewState({ key: rowIdsKey, data: buildFallbackPreview(rows) });
         setPreviewError('引用状态检查暂时不可用，已按保守策略跳过被试卷引用的题目。');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!isStale()) setLoading(false);
       });
 
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, rowIdsKey, needsServerPreview]);
 
+  const activePreview = useMemo(() => {
+    if (!open || rows.length === 0) return null;
+    if (!needsServerPreview) return buildFallbackPreview(rows);
+    return previewState?.key === rowIdsKey ? previewState.data : null;
+  }, [open, rows, needsServerPreview, previewState, rowIdsKey]);
+
+  const effectiveLoading = open && needsServerPreview && (loading || !activePreview);
+
   const previewById = useMemo(
-    () => new Map((preview?.items ?? []).map((item) => [item.id, item])),
-    [preview],
+    () => new Map((activePreview?.items ?? []).map((item) => [item.id, item])),
+    [activePreview],
   );
 
   const buckets = useMemo(() => {
@@ -177,7 +193,18 @@ export function QuestionDeleteDialog({
     const blocked: Array<{ q: PoolQuestionView; info: QuestionDeletePreviewItem }> = [];
     for (const q of rows) {
       const info = previewById.get(q.id);
-      if (!info || info.category === 'direct') {
+      if (!info) {
+        blocked.push({
+          q,
+          info: {
+            id: q.id,
+            category: 'blocked',
+            usageCount: q.usageCount,
+            reason: q.usageCount > 0 ? `试卷引用 ${q.usageCount} 次` : '状态未确认，已跳过保护',
+            papers: [],
+          },
+        });
+      } else if (info.category === 'direct') {
         direct.push(q);
       } else if (info.category === 'detachable') {
         detachable.push({ q, info });
@@ -222,20 +249,25 @@ export function QuestionDeleteDialog({
   );
 
   const isAllHardBlocked =
-    !loading &&
+    !effectiveLoading &&
     buckets.direct.length === 0 &&
     buckets.detachable.length === 0 &&
     buckets.blocked.length > 0;
 
   const isSingleSimpleDirect =
-    !loading &&
+    !effectiveLoading &&
     rows.length === 1 &&
     busySkipped.length === 0 &&
     buckets.direct.length === 1 &&
     buckets.detachable.length === 0 &&
     buckets.blocked.length === 0;
 
-  const title = loading
+  const singleIdx =
+    isSingleSimpleDirect && rows[0]
+      ? allPageItems.findIndex((item) => item.id === rows[0].id)
+      : -1;
+
+  const title = effectiveLoading
     ? `正在检查 ${rows.length} 道题的引用状态…`
     : isAllHardBlocked
       ? '暂无法直接删除所选题目'
@@ -243,7 +275,7 @@ export function QuestionDeleteDialog({
         ? `从题库永久删除 ${finalTargets.length} 道题？`
         : `已选 ${rows.length} 道题均被闲置试卷引用`;
 
-  const description = loading
+  const description = effectiveLoading
     ? '正在核对关联试卷、批改记录与作业状态，保护历史数据不被破坏。'
     : isAllHardBlocked
       ? '所选题目均关联历史批改记录、错题或在用作业，系统已自动锁定保护。'
@@ -282,15 +314,15 @@ export function QuestionDeleteDialog({
             data-slot="confirm-dialog-body"
             className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4 text-xs text-[var(--ink-secondary)]"
           >
-            {loading ? (
+            {effectiveLoading ? (
               <div className="flex items-center gap-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 px-3.5 py-3 text-xs text-[var(--ink-secondary)]">
                 <Spinner className="h-4 w-4 text-[var(--brand)]" />
                 <span>正在分析 {rows.length} 道题的试卷与历史批改引用…</span>
               </div>
             ) : isSingleSimpleDirect ? (
               <div className="space-y-2">
-                <p className="rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 px-3 py-2 text-[12.5px] text-[var(--ink-primary)]">
-                  本页第 {allPageItems.findIndex((item) => item.id === rows[0].id) + 1} 题 ·{' '}
+                <p className="rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 px-3 py-2 text-[12.5px] text-[var(--ink-primary)] break-words">
+                  {singleIdx >= 0 ? `本页第 ${singleIdx + 1} 题 · ` : ''}
                   {cleanQuestionPreviewText(rows[0].stemLatex, 42)}
                 </p>
                 {finalInBasket > 0 && (
@@ -338,19 +370,19 @@ export function QuestionDeleteDialog({
                             仅被闲置试卷引用 {buckets.detachable.length} 题
                           </div>
                           {idlePaperTitles.length > 0 && (
-                            <p className="mt-0.5 truncate text-[11px] text-[var(--ink-secondary)]">
+                            <p className="mt-0.5 break-words text-[11px] text-[var(--ink-secondary)]">
                               涉及未开考/无批改记录试卷：《{idlePaperTitles.slice(0, 2).join('》、《')}》
                               {idlePaperTitles.length > 2 ? ` 等 ${idlePaperTitles.length} 份` : ''}
                             </p>
                           )}
                         </div>
                       </div>
-                      <label className="flex cursor-pointer items-center gap-2 rounded-[4px] bg-[var(--bg-surface)]/85 px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
+                      <label className="flex cursor-pointer items-center gap-2 rounded-[4px] bg-[var(--bg-surface)]/85 px-2.5 py-1.5 max-sm:min-h-[40px] text-[12px] font-medium text-[var(--ink-primary)]">
                         <Checkbox
                           checked={detachIdlePapers}
                           onCheckedChange={(checked) => setDetachIdlePapers(checked === true)}
                         />
-                        <span>同时从闲置试卷移出并删除（+{buckets.detachable.length} 题）</span>
+                        <span className="min-w-0 break-words">同时从闲置试卷移出并删除（+{buckets.detachable.length} 题）</span>
                       </label>
                     </div>
                   )}
@@ -363,7 +395,7 @@ export function QuestionDeleteDialog({
                           关联历史答卷/在用作业 {buckets.blocked.length} 题（自动跳过保护）
                         </div>
                         {blockedReasonSummary.length > 0 && (
-                          <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                          <p className="mt-0.5 break-words text-[11px] text-[var(--ink-secondary)]">
                             原因：{blockedReasonSummary.join('；')}
                           </p>
                         )}
@@ -397,7 +429,7 @@ export function QuestionDeleteDialog({
                     type="button"
                     aria-expanded={detailsOpen}
                     onClick={() => setDetailsOpen((v) => !v)}
-                    className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    className="flex w-full cursor-pointer items-center justify-between px-3 py-2 max-sm:min-h-[40px] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   >
                     <span>查看题目明细（{rows.length} 题）</span>
                     <ChevronDown
@@ -415,7 +447,7 @@ export function QuestionDeleteDialog({
                       {rows.map((q) => {
                         const info = previewById.get(q.id);
                         const pageIdx = allPageItems.findIndex((item) => item.id === q.id);
-                        const category = info?.category ?? 'direct';
+                        const category = info?.category ?? 'blocked';
                         const badgeText =
                           category === 'direct'
                             ? '直接删除'
@@ -423,7 +455,8 @@ export function QuestionDeleteDialog({
                               ? detachIdlePapers
                                 ? '移出闲置卷'
                                 : '闲置卷引用'
-                              : info?.reason || `试卷引用 ${q.usageCount} 次`;
+                              : info?.reason ||
+                                (q.usageCount > 0 ? `试卷引用 ${q.usageCount} 次` : '状态未确认，已跳过保护');
                         const badgeClass =
                           category === 'direct'
                             ? 'text-[var(--verdict-correct)]'
@@ -433,13 +466,19 @@ export function QuestionDeleteDialog({
                         return (
                           <li
                             key={q.id}
-                            className="flex items-center justify-between gap-2 py-1.5 text-[11.5px]"
+                            className="flex items-start justify-between gap-2 py-1.5 text-[11.5px] max-sm:flex-col max-sm:items-stretch max-sm:gap-0.5"
                           >
-                            <span className="min-w-0 flex-1 truncate text-[var(--ink-primary)]">
+                            <span className="min-w-0 flex-1 truncate max-sm:whitespace-normal max-sm:break-words text-[var(--ink-primary)]">
                               {pageIdx >= 0 ? `第 ${pageIdx + 1} 题 · ` : ''}
                               {cleanQuestionPreviewText(q.stemLatex, 34)}
                             </span>
-                            <span className={cn('shrink-0 whitespace-nowrap font-medium', badgeClass)}>
+                            <span
+                              title={badgeText}
+                              className={cn(
+                                'min-w-0 shrink-0 font-medium sm:max-w-[48%] sm:truncate max-sm:whitespace-normal max-sm:break-words',
+                                badgeClass,
+                              )}
+                            >
                               {badgeText}
                             </span>
                           </li>
@@ -454,24 +493,25 @@ export function QuestionDeleteDialog({
 
           <div
             data-slot="confirm-dialog-footer"
-            className="flex shrink-0 items-center justify-end gap-2 rounded-b-[8px] border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
+            className="flex shrink-0 flex-wrap items-center justify-end gap-2 rounded-b-[8px] border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
           >
             {isAllHardBlocked ? (
               <AlertDialogPrimitive.Cancel asChild>
-                <Button variant="secondary" autoFocus>
+                <Button variant="secondary" autoFocus className="max-sm:min-h-[40px]">
                   知道了
                 </Button>
               </AlertDialogPrimitive.Cancel>
             ) : (
               <>
                 <AlertDialogPrimitive.Cancel asChild>
-                  <Button variant="secondary" autoFocus>
+                  <Button variant="secondary" autoFocus className="max-sm:min-h-[40px]">
                     取消
                   </Button>
                 </AlertDialogPrimitive.Cancel>
-                {!loading && finalTargets.length > 0 && (
+                {!effectiveLoading && finalTargets.length > 0 && (
                   <Button
                     variant="danger"
+                    className="max-sm:min-h-[40px]"
                     onClick={() =>
                       onConfirm({
                         targets: finalTargets,

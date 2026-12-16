@@ -79,7 +79,7 @@ export function questionVersion(question: PoolQuestion) {
   return createHash('sha256').update(JSON.stringify(questionContent.parse(question))).digest('hex');
 }
 
-class LockOrderRetryError extends Error {
+export class LockOrderRetryError extends Error {
   constructor() {
     super('LOCK_ORDER_RETRY');
   }
@@ -90,7 +90,7 @@ export async function withLockOrderRetry<T>(fn: () => Promise<T>, maxAttempts = 
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof LockOrderRetryError && attempt < maxAttempts) continue;
+      if (err instanceof LockOrderRetryError) continue;
       throw err;
     }
   }
@@ -1157,7 +1157,7 @@ export function questionRoutes(ctx: Context) {
         if (!p) return null;
         return {
           paperId: p.id,
-          title: p.title,
+          title: a.role !== 'admin' && p.ownerId !== a.id ? '其他教师的试卷' : p.title,
           no: s.no,
           maxScore: s.maxScore,
         };
@@ -1753,7 +1753,9 @@ export function questionRoutes(ctx: Context) {
     return stripEmbedding(updated);
   });
 
-  function collectQuestionFigureKeys(q: Pick<PoolQuestion, 'figureImageKey' | 'structuredOptions' | 'parts'>): string[] {
+  function collectQuestionFigureKeys(
+    q: Partial<Pick<PoolQuestion, 'figureImageKey' | 'structuredOptions' | 'parts'>>,
+  ): string[] {
     const keys = new Set<string>();
     if (q.figureImageKey) keys.add(q.figureImageKey);
     for (const opt of q.structuredOptions ?? []) {
@@ -1831,22 +1833,27 @@ export function questionRoutes(ctx: Context) {
       }
 
       const foundIds = uniqueIds.filter((qid) => qById.has(qid));
-      const [allItems, allPqs] = foundIds.length > 0
+      const [allItems, allPqs, directResults, directMistakes] = foundIds.length > 0
         ? await Promise.all([
             listIn(db, 'paperItems', 'questionId', foundIds),
             listIn(db, 'paperQuestions', 'questionId', foundIds, {}, { lite: true }),
+            listIn(db, 'questionResults', 'questionId', foundIds),
+            listIn(db, 'mistakes', 'questionId', foundIds, {}, { lite: true }),
           ])
-        : [[], []];
+        : [[], [], [], []];
 
       const allPaperIds = [
         ...new Set([...allItems.map((i) => i.paperId), ...allPqs.map((p) => p.paperId)]),
       ];
-      const [paperRows, batchRows] = allPaperIds.length > 0
-        ? await Promise.all([
-            listIn(db, 'papers', 'id', allPaperIds),
-            listIn(db, 'batches', 'paperId', allPaperIds),
-          ])
-        : [[], []];
+      const allItemIds = allItems.map((i) => i.id);
+      const allPqIds = allPqs.map((p) => p.id);
+      const [paperRows, batchRows, itemResults, pqResults, pqMistakes] = await Promise.all([
+        allPaperIds.length > 0 ? listIn(db, 'papers', 'id', allPaperIds) : Promise.resolve([]),
+        allPaperIds.length > 0 ? listIn(db, 'batches', 'paperId', allPaperIds) : Promise.resolve([]),
+        allItemIds.length > 0 ? listIn(db, 'questionResults', 'paperItemId', allItemIds) : Promise.resolve([]),
+        allPqIds.length > 0 ? listIn(db, 'questionResults', 'paperQuestionId', allPqIds) : Promise.resolve([]),
+        allPqIds.length > 0 ? listIn(db, 'mistakes', 'paperQuestionId', allPqIds, {}, { lite: true }) : Promise.resolve([]),
+      ]);
       const paperById = new Map(paperRows.map((p) => [p.id, p]));
       const batchesByPaper = new Map<string, Entities['batches'][]>();
       for (const b of batchRows) {
@@ -1916,98 +1923,114 @@ export function questionRoutes(ctx: Context) {
         pqsByQ.set(pq.questionId, list);
       }
 
-      const previewItems = await Promise.all(
-        foundIds.map(async (qid) => {
-          const qItems = itemsByQ.get(qid) ?? [];
-          const qPqs = pqsByQ.get(qid) ?? [];
-          const [hasDirectResult, hasDirectMistake, posHistory] = await Promise.all([
-            db.exists('questionResults', { questionId: qid }),
-            db.exists('mistakes', { questionId: qid }),
-            qItems.length > 0 || qPqs.length > 0
-              ? db.paperPositionHistory({
-                  items: qItems.map((i) => ({ id: i.id, questionId: i.questionId })),
-                  mirrors: qPqs.map((p) => ({
-                    id: p.id,
-                    questionId: p.questionId,
-                    figureImageKey: p.figureImageKey,
-                  })),
-                })
-              : Promise.resolve({ results: false, mistakes: false }),
-          ]);
+      const resultQuestionIds = new Set<string>();
+      for (const r of directResults) {
+        if (r.questionId) resultQuestionIds.add(r.questionId);
+      }
+      const mistakeQuestionIds = new Set<string>();
+      for (const m of directMistakes) {
+        if (m.questionId) mistakeQuestionIds.add(m.questionId);
+      }
+      const resultPaperItemIds = new Set<string>();
+      for (const r of itemResults) {
+        if (r.paperItemId) resultPaperItemIds.add(r.paperItemId);
+      }
+      const resultPaperQuestionIds = new Set<string>();
+      for (const r of pqResults) {
+        if (r.paperQuestionId) resultPaperQuestionIds.add(r.paperQuestionId);
+      }
+      const mistakePaperQuestionIds = new Set<string>();
+      for (const m of pqMistakes) {
+        if (m.paperQuestionId) mistakePaperQuestionIds.add(m.paperQuestionId);
+      }
 
-          const slotById = new Map<string, { paperId: string; no: string; createdAt: string; orderIndex: number }>();
-          for (const pi of qItems) {
-            slotById.set(pi.id, { paperId: pi.paperId, no: pi.no, createdAt: pi.createdAt, orderIndex: pi.orderIndex });
-          }
-          for (const pq of qPqs) {
-            if (!slotById.has(pq.id)) {
-              slotById.set(pq.id, { paperId: pq.paperId, no: pq.no, createdAt: pq.createdAt, orderIndex: pq.orderIndex });
-            }
-          }
+      const previewItems = foundIds.map((qid) => {
+        const qItems = itemsByQ.get(qid) ?? [];
+        const qPqs = pqsByQ.get(qid) ?? [];
+        const hasDirectResult = resultQuestionIds.has(qid);
+        const hasDirectMistake = mistakeQuestionIds.has(qid);
+        const hasPosResult =
+          qItems.some((i) => resultPaperItemIds.has(i.id)) ||
+          qPqs.some((p) => resultPaperQuestionIds.has(p.id));
+        const hasPosMistake = qPqs.some((p) => mistakePaperQuestionIds.has(p.id));
 
-          const refs = [...slotById.values()]
-            .sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.orderIndex - y.orderIndex)
-            .map((slot) => {
-              const paper = paperById.get(slot.paperId);
-              const blockReason = paperBlockReasonById.has(slot.paperId)
-                ? paperBlockReasonById.get(slot.paperId)!
-                : '关联试卷状态异常';
-              return {
-                paperId: slot.paperId,
-                title: paper?.title ?? '未知试卷',
-                no: slot.no,
-                idle: blockReason === null,
-                blockReason,
-              };
-            });
+        const slotById = new Map<string, { paperId: string; no: string; createdAt: string; orderIndex: number }>();
+        for (const pi of qItems) {
+          slotById.set(pi.id, { paperId: pi.paperId, no: pi.no, createdAt: pi.createdAt, orderIndex: pi.orderIndex });
+        }
+        for (const pq of qPqs) {
+          if (!slotById.has(pq.id)) {
+            slotById.set(pq.id, { paperId: pq.paperId, no: pq.no, createdAt: pq.createdAt, orderIndex: pq.orderIndex });
+          }
+        }
 
-          const usageCount = refs.length;
-          if (hasDirectResult || posHistory.results) {
+        const refs = [...slotById.values()]
+          .sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.orderIndex - y.orderIndex)
+          .map((slot) => {
+            const paper = paperById.get(slot.paperId);
+            const blockReason = paperBlockReasonById.has(slot.paperId)
+              ? paperBlockReasonById.get(slot.paperId)!
+              : '关联试卷状态异常';
+            const safeTitle = !paper
+              ? '未知试卷'
+              : a.role !== 'admin' && paper.ownerId !== a.id
+                ? '其他教师的试卷'
+                : paper.title;
             return {
-              id: qid,
-              category: 'blocked' as const,
-              usageCount,
-              reason: '已有历史批改记录',
-              papers: refs,
+              paperId: slot.paperId,
+              title: safeTitle,
+              no: slot.no,
+              idle: blockReason === null,
+              blockReason,
             };
-          }
-          if (hasDirectMistake || posHistory.mistakes) {
-            return {
-              id: qid,
-              category: 'blocked' as const,
-              usageCount,
-              reason: '仍关联错题记录',
-              papers: refs,
-            };
-          }
-          const blockedRef = refs.find((r) => !r.idle);
-          if (blockedRef) {
-            return {
-              id: qid,
-              category: 'blocked' as const,
-              usageCount,
-              reason: blockedRef.blockReason,
-              papers: refs,
-            };
-          }
-          if (refs.length > 0) {
-            return {
-              id: qid,
-              category: 'detachable' as const,
-              usageCount,
-              reason: null,
-              papers: refs,
-            };
-          }
+          });
+
+        const usageCount = refs.length;
+        if (hasDirectResult || hasPosResult) {
           return {
             id: qid,
-            category: 'direct' as const,
-            usageCount: 0,
-            reason: null,
-            papers: [],
+            category: 'blocked' as const,
+            usageCount,
+            reason: '已有历史批改记录',
+            papers: refs,
           };
-        }),
-      );
+        }
+        if (hasDirectMistake || hasPosMistake) {
+          return {
+            id: qid,
+            category: 'blocked' as const,
+            usageCount,
+            reason: '仍关联错题记录',
+            papers: refs,
+          };
+        }
+        const blockedRef = refs.find((r) => !r.idle);
+        if (blockedRef) {
+          return {
+            id: qid,
+            category: 'blocked' as const,
+            usageCount,
+            reason: blockedRef.blockReason,
+            papers: refs,
+          };
+        }
+        if (refs.length > 0) {
+          return {
+            id: qid,
+            category: 'detachable' as const,
+            usageCount,
+            reason: null,
+            papers: refs,
+          };
+        }
+        return {
+          id: qid,
+          category: 'direct' as const,
+          usageCount: 0,
+          reason: null,
+          papers: [],
+        };
+      });
 
       let direct = 0;
       let detachable = 0;
@@ -2044,6 +2067,8 @@ export function questionRoutes(ctx: Context) {
     async (req, reply) => {
       const a = await teacher(req);
       const detachUnused = req.query.detachUnused === true;
+      const pre = exists((await listLite(db, 'questions', { id: req.params.id }))[0]);
+      own(a, pre.ownerId);
 
       const retiredFigureKeys = detachUnused
         ? await withLockOrderRetry(() =>
@@ -2199,7 +2224,9 @@ export function questionRoutes(ctx: Context) {
 
               const retired = new Set<string>(collectQuestionFigureKeys(live));
               for (const pq of lockedPqsForQ) {
-                if (pq.figureImageKey) retired.add(pq.figureImageKey);
+                for (const key of collectQuestionFigureKeys(pq)) {
+                  retired.add(key);
+                }
               }
 
               for (const itemId of lockedItemsForQ.map((i) => i.id).sort(compareLockId)) {
