@@ -42,6 +42,7 @@ export function StudentAssignmentsPage() {
   const classesQuery = useQuery({
     queryKey: ['student', 'classes'],
     queryFn: studentApi.listMyClasses,
+    enabled: assignmentsQuery.isSuccess && assignmentsQuery.data.length === 0,
   });
 
   const quickJoinMutation = useMutation({
@@ -98,7 +99,8 @@ export function StudentAssignmentsPage() {
     [allItems, tab],
   );
 
-  const isLoading = assignmentsQuery.isLoading || classesQuery.isLoading;
+  const needsClasses = assignmentsQuery.isSuccess && allItems.length === 0;
+  const isLoading = assignmentsQuery.isLoading || (needsClasses && classesQuery.isLoading);
 
   const filterTabs: Array<{ value: FilterTab; label: string; count: number }> = [
     { value: 'todo', label: '待完成', count: counts.todo },
@@ -169,10 +171,10 @@ export function StudentAssignmentsPage() {
           <Spinner className="mr-2" />
           正在加载作业目录…
         </div>
-      ) : assignmentsQuery.isError || classesQuery.isError ? (
+      ) : assignmentsQuery.isError || (needsClasses && classesQuery.isError) ? (
         <section className="rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-8 text-center">
           <p className="text-sm text-[var(--verdict-wrong)]">
-            加载作业或班级失败：
+            {assignmentsQuery.isError ? '加载作业失败：' : '加载班级失败：'}
             {((assignmentsQuery.error ?? classesQuery.error) as Error).message}
           </p>
           <Button
@@ -180,8 +182,8 @@ export function StudentAssignmentsPage() {
             size="sm"
             className="mt-3 min-h-[36px]"
             onClick={() => {
-              void assignmentsQuery.refetch();
-              void classesQuery.refetch();
+              if (assignmentsQuery.isError) void assignmentsQuery.refetch();
+              else void classesQuery.refetch();
             }}
           >
             重新加载
