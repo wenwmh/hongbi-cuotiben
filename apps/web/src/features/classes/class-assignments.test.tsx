@@ -682,8 +682,8 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
       '/batches/b-asgn-1/submissions/sub-review?resultId=qr-lin-1&page=2',
     );
 
-    // 快捷联动至错题池 /mistakes?classId=c1&studentId=stu2
-    const poolLink = within(sheet).getByRole('link', { name: /在错题池查看/ });
+    // 快捷联动至高频错题 /mistakes?classId=c1&studentId=stu2
+    const poolLink = within(sheet).getByRole('link', { name: /在高频错题查看/ });
     expect(poolLink).toHaveAttribute('href', '/mistakes?classId=c1&studentId=stu2');
 
     // 切换专属错题巩固卷打印预览，并支持 Esc 关闭抽屉

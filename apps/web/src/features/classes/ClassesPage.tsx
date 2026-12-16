@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -41,7 +41,7 @@ import {
 import { MathText } from '@/components/MathText';
 import { QuestionFigure } from '@/components/QuestionFigure';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
-import { Skeleton, Switch } from '@/components/ui/controls';
+import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -64,6 +64,12 @@ import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { cn } from '@/components/ui/utils';
 import { useToast } from '@/app/providers';
+import {
+  ClassRosterBulkBar,
+  ClassRosterBulkDialog,
+  RosterSelectAllCheckbox,
+} from './ClassRosterBulk';
+import { useRosterBulkRemoval } from './useRosterBulkRemoval';
 
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 
@@ -120,10 +126,11 @@ export function ClassesPage() {
   const addStudentsLock = useSubmitLock();
   const [studentSearch, setStudentSearch] = useState('');
 
-  // 移出班级学生确认框
+  // 移出班级学生确认框（单人保留 + 焦点恢复）
   const [removingStudent, setRemovingStudent] = useState<User | null>(null);
   const [removeStudentError, setRemoveStudentError] = useState<string | null>(null);
   const removeStudentLock = useSubmitLock();
+  const removeStudentTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // 按学生穿透查看个人错题与订正档案抽屉 + 专属巩固卷打印
   const [profileStudent, setProfileStudent] = useState<User | null>(null);
@@ -295,6 +302,24 @@ export function ClassesPage() {
     if (!q) return students;
     return students.filter((s) => s.username.toLowerCase().includes(q));
   }, [students, studentSearch]);
+
+  const handleBulkStudentRemoved = useCallback((studentId: string) => {
+    setProfileStudent((cur) => {
+      if (cur?.id === studentId) {
+        setPrintMode(false);
+        return null;
+      }
+      return cur;
+    });
+  }, []);
+
+  const rosterBulk = useRosterBulkRemoval({
+    classId: activeClass?.id ?? null,
+    className: activeClass?.name ?? '',
+    visibleStudents: filteredStudents,
+    filterKey: studentSearch.trim(),
+    onStudentRemoved: handleBulkStudentRemoved,
+  });
 
   const profileData = studentMistakesQuery.data;
   const profileItems = profileData?.items ?? [];
@@ -585,6 +610,9 @@ export function ClassesPage() {
                 )}
               </div>
 
+              {/* 花名册批量移出工具条与逐项进度 */}
+              <ClassRosterBulkBar removal={rosterBulk} totalVisible={filteredStudents.length} />
+
               {studentsQuery.isLoading ? (
                 <div className="space-y-2 p-5">
                   <Skeleton className="h-8 w-full" />
@@ -620,59 +648,87 @@ export function ClassesPage() {
                   <table className="w-full text-left">
                     <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] text-[var(--ink-secondary)]">
                       <tr>
-                        <th className="whitespace-nowrap px-3 py-2.5 font-medium sm:px-5">学生</th>
+                        <th className="w-10 whitespace-nowrap py-2.5 pl-3 pr-1 sm:pl-5">
+                          <div className="flex items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center">
+                            <RosterSelectAllCheckbox removal={rosterBulk} />
+                          </div>
+                        </th>
+                        <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-4">学生</th>
                         <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-5">账号状态</th>
                         <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
                         <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium sm:px-5">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)]">
-                      {filteredStudents.map((s) => (
-                        <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/55">
-                          <td className="whitespace-nowrap px-3 py-3 text-[15px] font-medium text-[var(--ink-primary)] sm:px-5">
-                            {s.username}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-3 sm:px-5">
-                            <Badge tone={s.disabled ? 'wrong' : 'correct'}>
-                              {s.disabled ? '已停用' : '正常'}
-                            </Badge>
-                          </td>
-                          <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
-                            {formatDateTime(s.createdAt)}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-3 text-right sm:px-5">
-                            <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                aria-label={`查看错题档案 ${s.username}`}
-                                className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2.5"
-                                onClick={() => {
-                                  setPrintMode(false);
-                                  setProfileStudent(s);
-                                }}
-                              >
-                                <BookOpen className="h-3.5 w-3.5 text-[var(--brand)]" />
-                                查看错题档案
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                aria-label={`移出班级 ${s.username}`}
-                                title={`移出班级 ${s.username}`}
-                                className="whitespace-nowrap max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
-                                onClick={() => {
-                                  setRemoveStudentError(null);
-                                  setRemovingStudent(s);
-                                }}
-                              >
-                                <UserMinus className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">移出班级</span>
-                              </Button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredStudents.map((s) => {
+                        const isChecked = rosterBulk.selectedIds.has(s.id);
+                        const isBusy = rosterBulk.busy(s.id);
+                        return (
+                          <tr
+                            key={s.id}
+                            className={cn(
+                              'hover:bg-[var(--bg-subtle)]/55',
+                              isChecked && 'bg-[var(--brand-tint)]/45',
+                              isBusy && 'opacity-60',
+                            )}
+                          >
+                            <td className="w-10 whitespace-nowrap py-3 pl-3 pr-1 sm:pl-5">
+                              <div className="flex items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center">
+                                <Checkbox
+                                  aria-label={`选择学生 ${s.username}`}
+                                  checked={isChecked}
+                                  disabled={isBusy}
+                                  onCheckedChange={(checked) => rosterBulk.select(s.id, Boolean(checked))}
+                                />
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-3 text-[15px] font-medium text-[var(--ink-primary)] sm:px-4">
+                              {s.username}
+                            </td>
+                            <td className="whitespace-nowrap px-2 py-3 sm:px-5">
+                              <Badge tone={s.disabled ? 'wrong' : 'correct'}>
+                                {s.disabled ? '已停用' : '正常'}
+                              </Badge>
+                            </td>
+                            <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
+                              {formatDateTime(s.createdAt)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-3 text-right sm:px-5">
+                              <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  aria-label={`查看错题档案 ${s.username}`}
+                                  className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2.5"
+                                  onClick={() => {
+                                    setPrintMode(false);
+                                    setProfileStudent(s);
+                                  }}
+                                >
+                                  <BookOpen className="h-3.5 w-3.5 text-[var(--brand)]" />
+                                  查看错题档案
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isBusy}
+                                  aria-label={`移出班级 ${s.username}`}
+                                  title={`移出班级 ${s.username}`}
+                                  className="whitespace-nowrap max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
+                                  onClick={(event) => {
+                                    removeStudentTriggerRef.current = event.currentTarget;
+                                    setRemoveStudentError(null);
+                                    setRemovingStudent(s);
+                                  }}
+                                >
+                                  <UserMinus className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">移出班级</span>
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -770,7 +826,7 @@ export function ClassesPage() {
                         'max-sm:min-h-[40px]',
                       )}
                     >
-                      在错题池查看
+                      在高频错题查看
                       <ArrowRight className="h-3.5 w-3.5" />
                     </Link>
                     <Button
@@ -1282,7 +1338,7 @@ export function ClassesPage() {
         </form>
       </ModalDialog>
 
-      {/* 移出班级确认弹窗 */}
+      {/* 移出班级确认弹窗（单人） */}
       <ConfirmDialog
         open={Boolean(removingStudent)}
         onOpenChange={(open) => {
@@ -1292,8 +1348,15 @@ export function ClassesPage() {
             setRemoveStudentError(null);
           }
         }}
+        onCloseAutoFocus={(event) => {
+          const button = removeStudentTriggerRef.current;
+          if (!button?.isConnected || button.disabled) return;
+          removeStudentTriggerRef.current = null;
+          event.preventDefault();
+          button.focus({ preventScroll: true });
+        }}
         title={removingStudent ? `确认将「${removingStudent.username}」移出班级？` : '确认移出班级'}
-        description={`移出后该学生将不再属于「${activeClass?.name ?? ''}」，历史已交作业与错题记录仍会保留；学生后续可凭 6 位班级码重新加入。`}
+        description="移出后该生不再收到本班新作业，其历史已交答卷与个人错题记录不受影响；后续可凭 6 位班级码重新加入。"
         confirmLabel="确认移出"
         tone="danger"
         loading={removeStudentMutation.isPending || removeStudentLock.locked}
@@ -1304,6 +1367,9 @@ export function ClassesPage() {
           removeStudentLock.trigger(() => removeStudentMutation.mutate(removingStudent));
         }}
       />
+
+      {/* 批量移出班级确认弹窗 */}
+      <ClassRosterBulkDialog removal={rosterBulk} className={activeClass?.name ?? ''} />
     </div>
   );
 }

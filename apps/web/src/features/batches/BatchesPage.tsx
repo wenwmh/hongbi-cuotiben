@@ -62,6 +62,8 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
+import { BatchBulkBar, BatchDeleteDialog } from './BatchBulkBar';
+import { useBatchManagement, type BatchManageRow } from './useBatchManagement';
 
 type ModeFilter = 'all' | 'assignment' | 'upload' | 'free';
 type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
@@ -1171,6 +1173,40 @@ export function BatchesPage() {
     return { attentionRows: attention, recentRows: recent };
   }, [filtered]);
 
+  const manageRows = useMemo<BatchManageRow[]>(() => {
+    return filtered.map((row) => {
+      const meta = resolveRowAttention(row);
+      const bc = row.batch?.counts;
+      const ac = row.assignment?.counts;
+      return {
+        batchId: row.batchId,
+        displayTitle: formatAssessmentDisplayTitle(row.title, row.createdAt),
+        createdAt: row.createdAt,
+        className:
+          (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? null,
+        paperName: row.paperId ? (paperMap.get(row.paperId) ?? null) : null,
+        isOnlineAssignment: Boolean(row.assignment),
+        isOpenAssignment: row.assignment?.status === 'open',
+        runningCount: meta.runningCount,
+        failedCount: meta.failedCount,
+        doneCount: bc?.done ?? ac?.gradedCount ?? 0,
+        totalCount: bc?.total ?? ac?.submittedCount ?? 0,
+        submittedCount: ac?.submittedCount ?? 0,
+        returnedCount: ac?.returnedCount ?? 0,
+      };
+    });
+  }, [filtered, classMap, paperMap]);
+
+  const manageRowById = useMemo(
+    () => new Map(manageRows.map((item) => [item.batchId, item])),
+    [manageRows],
+  );
+
+  const batchManagement = useBatchManagement(
+    manageRows,
+    `${modeFilter}|${filterClassId}|${statusFilter}|${search.trim()}`,
+  );
+
   // 迟到的收卷信息可能使同一批次跨组移动，React 会重新挂载它的链接。
   useLayoutEffect(() => {
     const previous = focusedLink.current;
@@ -1199,6 +1235,9 @@ export function BatchesPage() {
       Boolean(row.assignment?.dueAt) &&
       !Number.isNaN(Date.parse(row.assignment!.dueAt!)) &&
       Date.parse(row.assignment!.dueAt!) < Date.now();
+    const isChecked = batchManagement.selectedIds.has(row.batchId);
+    const isDeleting = batchManagement.busy(row.batchId);
+    const manageRow = manageRowById.get(row.batchId);
 
     return (
       <article
@@ -1206,31 +1245,45 @@ export function BatchesPage() {
         data-slot="assessment-ledger-row"
         data-attention={meta.needsAttention ? 'true' : 'false'}
         className={cn(
-          'group relative px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
+          'group relative px-4 py-4 sm:px-5 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
           meta.tone === 'danger' && 'shadow-[inset_3px_0_0_var(--verdict-wrong)]',
           meta.tone === 'brand' && 'shadow-[inset_3px_0_0_var(--brand)]',
+          isChecked && 'bg-[var(--brand-tint)]/45',
+          isDeleting && 'opacity-60',
         )}
       >
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-          {/* 左侧：三级内容主角标题 + 五级元数据 */}
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
-              <Link
-                id={`batch-link-${row.batchId}`}
-                to={`/batches/${row.batchId}`}
-                onFocus={(event) => { focusedLink.current = event.currentTarget; }}
-                onBlur={({ currentTarget }) => {
-                  queueMicrotask(() => {
-                    if (focusedLink.current === currentTarget) focusedLink.current = null;
-                  });
-                }}
-                className="after:absolute after:inset-0 focus:outline-none"
-              >
-                {displayTitle}
-              </Link>
-            </h2>
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          {/* 左侧：复选框 + 三级内容主角标题与五级元数据 */}
+          <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center sm:gap-3">
+            <div
+              className="relative z-10 flex shrink-0 items-center max-sm:-ml-1.5 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center sm:py-1"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Checkbox
+                aria-label={`选择任务 ${displayTitle}`}
+                checked={isChecked}
+                disabled={isDeleting}
+                onCheckedChange={(checked) => batchManagement.select(row.batchId, Boolean(checked))}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
+                <Link
+                  id={`batch-link-${row.batchId}`}
+                  to={`/batches/${row.batchId}`}
+                  onFocus={(event) => { focusedLink.current = event.currentTarget; }}
+                  onBlur={({ currentTarget }) => {
+                    queueMicrotask(() => {
+                      if (focusedLink.current === currentTarget) focusedLink.current = null;
+                    });
+                  }}
+                  className="after:absolute after:inset-0 focus:outline-none"
+                >
+                  {displayTitle}
+                </Link>
+              </h2>
 
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--ink-muted)] max-sm:min-h-[42px]">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--ink-muted)] max-sm:min-h-[42px]">
               {row.assignment ? (
                 <>
                   <span className="font-medium text-[var(--brand-ink)]">
@@ -1295,10 +1348,11 @@ export function BatchesPage() {
                 {formatDateTime(row.createdAt)}
               </span>
             </div>
+            </div>
           </div>
 
-          {/* 右侧：核心行动标签 + 等宽数字锚点 */}
-          <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 sm:justify-end">
+          {/* 右侧：核心行动标签 + 等宽数字锚点 + 单条删除入口 */}
+          <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end">
             {reviewTopics > 0 ? (
               <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
                 {reviewTopics} 题待裁定 →
@@ -1369,6 +1423,22 @@ export function BatchesPage() {
                 )}
               </div>
             ) : null}
+
+            {manageRow && (
+              <button
+                type="button"
+                aria-label={`删除任务 ${displayTitle}`}
+                title={`删除「${displayTitle}」`}
+                disabled={isDeleting}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  batchManagement.prepare([manageRow], event.currentTarget);
+                }}
+                className="relative z-10 inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
 
             <ArrowRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />
           </div>
@@ -1761,7 +1831,11 @@ export function BatchesPage() {
             </div>
           </div>
 
-          {/* 4. 主次分明分组任务流：待处理置顶 + 近期记录 */}
+          {/* 4. 批量管理与进度栏 + 主次分明分组任务流 */}
+          {(filtered.length > 0 || batchManagement.jobs.length > 0) && (
+            <BatchBulkBar management={batchManagement} totalVisible={filtered.length} />
+          )}
+
           {batchesQuery.isPending && assignmentsQuery.isPending ? (
             <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
               {Array.from({ length: 5 }).map((_, i) => (
@@ -2570,6 +2644,8 @@ export function BatchesPage() {
           </div>
         </form>
       </ModalDialog>
+
+      <BatchDeleteDialog management={batchManagement} />
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   z,
 } from '@hongbi/schema';
 import type {
+  Assignment,
   CalibrationExample,
   ErrorTag,
   Mistake,
@@ -78,6 +79,7 @@ import {
   sha256Json,
   stripEmbedding,
 } from './context.js';
+import { compareLockId } from './deletion-guards.js';
 import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
@@ -626,9 +628,9 @@ export function gradingRoutes(ctx: Context) {
   app.delete(prefix + '/batches/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
     const b = await readBatch(a, req.params.id);
-    // 在单一事务中锁批次及全部答卷，拿到最终 exportKey / exportDetailedKey 后再删除，防止并发 exportPdf 遗留孤儿 PDF
+    // 在单一事务中按全局锁序锁批次、试卷、题目、作业及全部答卷，拿到最终 exportKey / exportDetailedKey 后再删除，防止并发竞态与遗留孤儿文件
     const deleted = await db.transaction(async (tx) => {
-      // 全局锁序：batches -> papers -> questions(asc) -> submissions(asc)
+      // 全局锁序：batches -> papers -> questions(asc) -> assignments(asc) -> submissions(asc)
       const liveBatch = exists(await tx.lock('batches', b.id));
       own(a, liveBatch.ownerId);
       const oldAutoDraftId = liveBatch.paperId;
@@ -646,14 +648,22 @@ export function gradingRoutes(ctx: Context) {
               ...oldItems.map((it) => it.questionId),
               ...oldPqs.map((pq) => pq.questionId),
             ].filter((qid): qid is string => Boolean(qid))),
-          ].sort();
+          ].sort(compareLockId);
           for (const qid of qids) {
             await tx.lock('questions', qid);
           }
         }
       }
+      const rawAssignments = (await tx.list('assignments', { batchId: liveBatch.id })).sort((x, y) =>
+        compareLockId(x.id, y.id),
+      );
+      const lockedAssignments: Assignment[] = [];
+      for (const asgn of rawAssignments) {
+        const liveAsgn = await tx.lock('assignments', asgn.id);
+        if (liveAsgn) lockedAssignments.push(liveAsgn);
+      }
       const rawSubs = (await tx.list('submissions', { batchId: liveBatch.id })).sort((x, y) =>
-        x.id.localeCompare(y.id),
+        compareLockId(x.id, y.id),
       );
       const lockedSubs: Submission[] = [];
       for (const s of rawSubs) {
@@ -662,8 +672,12 @@ export function gradingRoutes(ctx: Context) {
       }
       requireState(!isSolveLeaseActive(liveBatch.draftStandard), '正在生成批次草稿标准，请等待完成后再删除');
       requireState(
+        !lockedAssignments.some((asgn) => asgn.status === 'open'),
+        '该批次关联的在线作业正在收卷中，请先关闭作业后再删除',
+      );
+      requireState(
         !lockedSubs.some((s) => s.status === 'grading' || s.status === 'queued'),
-        '请等待批改完成',
+        '该批次仍有排队或正在批改的答卷，请等待批改完成后再删除',
       );
       const allBatchResults = await listIn(
         tx,
@@ -678,11 +692,16 @@ export function gradingRoutes(ctx: Context) {
       const sliceKeys = allBatchResults
         .map((r) => r.answerSliceKey)
         .filter((k): k is string => Boolean(k));
-      const linkedAssignments = await tx.list('assignments', { batchId: liveBatch.id });
+      const subById = new Map(lockedSubs.map((s) => [s.id, s]));
       const extraFiles: Submission['sourceFiles'] = [];
-      for (const asgn of linkedAssignments) {
+      for (const asgn of lockedAssignments) {
         extraFiles.push(...asgn.attachments);
         for (const as of await tx.list('assignmentSubmissions', { assignmentId: asgn.id })) {
+          const linkedSub = as.submissionId ? subById.get(as.submissionId) : undefined;
+          requireState(
+            !(as.state === 'grading' && (!as.submissionId || linkedSub?.status === 'queued' || linkedSub?.status === 'grading')),
+            '该批次关联的在线作业仍有正在批改的答卷，请等待批改完成后再删除',
+          );
           extraFiles.push(...as.files);
         }
       }
