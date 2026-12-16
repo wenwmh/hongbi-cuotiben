@@ -9,7 +9,7 @@ import { announceSessionChange, resetQueryClientForSession } from '@/lib/session
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn } from '@/components/ui/primitives';
 import { BrandLockup } from '@/components/BrandLockup';
-import { TRANSITION_SNAPPY } from '@/components/ui/motion';
+import { RouteSoftTransition, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
 import {
   DropdownMenu,
@@ -87,6 +87,10 @@ export function AppShell() {
     location.pathname.startsWith('/papers/') ||
     location.pathname === '/mistakes' ||
     location.pathname.startsWith('/mistakes/');
+
+  // 同批次内详情与单卷审阅共享 BatchLayout 的单一 SSE 连接，切换时不卸载 BatchLayout。
+  const batchRouteMatch = location.pathname.match(/^\/batches\/[^/]+/);
+  const routeSwapKey = batchRouteMatch ? batchRouteMatch[0] : location.pathname;
 
   return (
     <div className="print-flow flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -282,9 +286,12 @@ export function AppShell() {
       )}
 
       <main className="print-flow flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden">
+        <RouteSoftTransition
+          swapKey={routeSwapKey}
+          className="print-flow flex min-h-0 flex-1 flex-col overflow-hidden print:!transform-none"
+        >
           <Outlet />
-        </div>
+        </RouteSoftTransition>
       </main>
       <CommandPalette />
       {user && (

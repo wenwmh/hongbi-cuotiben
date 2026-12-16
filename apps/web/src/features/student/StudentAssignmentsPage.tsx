@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   BookMarked,
   Hash,
@@ -15,6 +16,7 @@ import { studentApi } from '@/lib/studentApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime, formatScore } from '@/lib/format';
 import { Button, FormError, Input, Spinner, cn } from '@/components/ui/primitives';
+import { ContentSoftSwap, StaggerItem, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { useToast } from '@/app/providers';
 import { formatDueBadge, getStudentAssignmentStateMeta } from './studentUi';
 
@@ -31,6 +33,7 @@ function bucketOf(item: StudentAssignmentListItem): FilterTab {
 export function StudentAssignmentsPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const reducedMotion = useReducedMotion() ?? false;
   const joinLock = useSubmitLock();
   const [tab, setTab] = useState<FilterTab>('todo');
   const [quickClassCode, setQuickClassCode] = useState('');
@@ -160,7 +163,9 @@ export function StudentAssignmentsPage() {
                   {assignmentsQuery.isSuccess ? t.count : '—'}
                 </span>
                 {active && (
-                  <span
+                  <motion.span
+                    layoutId={reducedMotion ? undefined : 'student-assignments-tab-indicator'}
+                    transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] bg-[var(--brand)]"
                   />
@@ -253,6 +258,7 @@ export function StudentAssignmentsPage() {
           data-slot="assignments-workbook-sheet"
           className="rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] shadow-[0_1px_0_rgba(17,22,31,0.02),0_14px_34px_-28px_rgba(17,22,31,0.32)]"
         >
+          <ContentSoftSwap swapKey={tab}>
           {filteredItems.length === 0 ? (
             <div className="px-6 py-14 text-center">
               <p className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
@@ -292,15 +298,15 @@ export function StudentAssignmentsPage() {
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-default)]">
-              {filteredItems.map((item) => {
+              {filteredItems.map((item, idx) => {
                 const stateMeta = getStudentAssignmentStateMeta(item.state);
                 const dueMeta = formatDueBadge(item.dueAt, item.state);
                 const isReturned = item.state === 'returned';
                 const isTodo = item.state === 'not_submitted';
 
                 return (
+                  <StaggerItem key={item.id} index={idx}>
                   <Link
-                    key={item.id}
                     to={`/student/assignments/${item.id}`}
                     className="group flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-[var(--bg-subtle)]/80 sm:px-7 sm:py-5"
                   >
@@ -384,10 +390,12 @@ export function StudentAssignmentsPage() {
                       </span>
                     )}
                   </Link>
+                  </StaggerItem>
                 );
               })}
             </div>
           )}
+          </ContentSoftSwap>
         </section>
       ) : null}
 

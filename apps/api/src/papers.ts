@@ -543,311 +543,348 @@ export function paperRoutes(ctx: Context) {
         await validatePromptTemplateId(db, a.id, 'extract_paper', req.body.promptTemplateId);
       }
 
-      const extracted = await workflow.deps.py.extractDocx(docxBuf).catch(() => {
-        throw new HttpError(400, '无法解析该 Word (.docx) 文件，请确认文件完整未加密');
-      });
-      if (!extracted.text.trim() && extracted.images.length === 0) {
-        bad('Word 文件内容为空，未识别到可导入的题目文本');
-      }
-
-      let answerExtractedText: string | undefined;
-      if (answerBuf) {
-        const ansOut = await workflow.deps.py.extractDocx(answerBuf).catch(() => {
-          throw new HttpError(400, '无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密');
-        });
-        answerExtractedText = ansOut.text;
-      }
-
-      const availableImageIds = extracted.images.map((img) => img.id);
-      const imageById = new Map(extracted.images.map((img) => [img.id, img]));
-
-      let mode: 'ai' | 'local' = 'local';
-      let notice: string | null = null;
-      let parsedQuestions: PreparedDocxQuestion[];
-
-      if (req.body.useAi) {
-        let modelCfg: Awaited<ReturnType<typeof workflow.model>> | null = null;
-        try {
-          modelCfg = await workflow.model(a.id, null, 'paper');
-        } catch (err) {
-          if (err instanceof ModelConfigurationError) {
-            modelCfg = null;
-          } else {
-            throw err;
-          }
+      const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(
+        req,
+        reply,
+        180_000,
+      );
+      const assertNotAborted = () => {
+        if (timeoutSignal.aborted) throw new HttpError(504, 'Word (.docx) 导入超时，请重试');
+        if (clientSignal.aborted || req.raw.aborted || reply.raw.destroyed) {
+          throw new HttpError(499, '客户端已取消导入');
         }
-        if (!modelCfg) {
-          mode = 'local';
-          notice = '当前未配置 AI 引擎，已使用本地规则零 Token 自动拆题';
-          parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
-        } else {
-          limitAi(a.id);
-          let promptBody: string | undefined;
-          const requestedPromptId = req.body.promptTemplateId ?? a.prefs.defaultExtractPromptId ?? null;
-          if (requestedPromptId) {
-            const builtin = getBuiltinPromptTemplate(requestedPromptId);
-            if (builtin && builtin.scope === 'extract_paper') {
-              promptBody = builtin.body;
+      };
+
+      try {
+        assertNotAborted();
+        const extracted = await workflow.deps.py.extractDocx(docxBuf, signal).catch((err) => {
+          assertNotAborted();
+          throw new HttpError(400, '无法解析该 Word (.docx) 文件，请确认文件完整未加密');
+        });
+        assertNotAborted();
+        if (!extracted.text.trim() && extracted.images.length === 0) {
+          bad('Word 文件内容为空，未识别到可导入的题目文本');
+        }
+
+        let answerExtractedText: string | undefined;
+        if (answerBuf) {
+          const ansOut = await workflow.deps.py.extractDocx(answerBuf, signal).catch(() => {
+            assertNotAborted();
+            throw new HttpError(400, '无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密');
+          });
+          assertNotAborted();
+          answerExtractedText = ansOut.text;
+        }
+
+        const availableImageIds = extracted.images.map((img) => img.id);
+        const imageById = new Map(extracted.images.map((img) => [img.id, img]));
+
+        let mode: 'ai' | 'local' = 'local';
+        let notice: string | null = null;
+        let parsedQuestions: PreparedDocxQuestion[];
+
+        if (req.body.useAi) {
+          let modelCfg: Awaited<ReturnType<typeof workflow.model>> | null = null;
+          try {
+            modelCfg = await workflow.model(a.id, null, 'paper');
+          } catch (err) {
+            if (err instanceof ModelConfigurationError) {
+              modelCfg = null;
             } else {
-              const custom = await db.get('promptTemplates', requestedPromptId);
-              if (custom && custom.ownerId === a.id && custom.scope === 'extract_paper') {
-                promptBody = custom.body;
+              throw err;
+            }
+          }
+          assertNotAborted();
+          if (!modelCfg) {
+            mode = 'local';
+            notice = '当前未配置 AI 引擎，已使用本地规则零 Token 自动拆题';
+            parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
+          } else {
+            limitAi(a.id);
+            let promptBody: string | undefined;
+            const requestedPromptId = req.body.promptTemplateId ?? a.prefs.defaultExtractPromptId ?? null;
+            if (requestedPromptId) {
+              const builtin = getBuiltinPromptTemplate(requestedPromptId);
+              if (builtin && builtin.scope === 'extract_paper') {
+                promptBody = builtin.body;
+              } else {
+                const custom = await db.get('promptTemplates', requestedPromptId);
+                if (custom && custom.ownerId === a.id && custom.scope === 'extract_paper') {
+                  promptBody = custom.body;
+                }
               }
             }
+            assertNotAborted();
+            try {
+              parsedQuestions = await extractPaperFromDocxText({
+                ask: workflow.client(modelCfg),
+                text: extracted.text,
+                answerText: answerExtractedText,
+                availableImageIds,
+                promptBody,
+                signal,
+                onMeta: (meta) => {
+                  recordAiUsage(a.id, meta);
+                  workflow.deps.onAiUsage?.(a.id, meta, 'extract_paper');
+                },
+              });
+            } catch (err) {
+              assertNotAborted();
+              throw err;
+            }
+            mode = 'ai';
           }
-          parsedQuestions = await extractPaperFromDocxText({
-            ask: workflow.client(modelCfg),
-            text: extracted.text,
-            answerText: answerExtractedText,
-            availableImageIds,
-            promptBody,
-            onMeta: (meta) => {
-              recordAiUsage(a.id, meta);
-              workflow.deps.onAiUsage?.(a.id, meta, 'extract_paper');
-            },
-          });
-          mode = 'ai';
-        }
-      } else {
-        mode = 'local';
-        parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
-      }
-
-      if (!parsedQuestions.length) {
-        bad('Word 文件未解析出有效题目');
-      }
-
-      let autoLocalEmbed = false;
-      try {
-        const target = await workflow.resolveEmbeddingTarget(a.id);
-        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
-      } catch {
-        autoLocalEmbed = false;
-      }
-
-      const pid = randomUUID();
-      const at = now();
-      const resolvedTitle = (
-        req.body.title?.trim() ||
-        req.body.docx.name.replace(/\.docx$/i, '').trim() ||
-        'Word 导入试卷'
-      ).slice(0, 200);
-      const writtenKeys: string[] = [];
-
-      try {
-        const docxKey = `originals/paper/${pid}/${randomUUID()}.docx`;
-        await storage.put(docxKey, docxBuf);
-        writtenKeys.push(docxKey);
-        const sourceFiles: PaperSourceAsset[] = [
-          { key: docxKey, mime: DOCX_MIME, name: req.body.docx.name, bytes: docxBuf.length },
-        ];
-
-        const answerFiles: PaperSourceAsset[] = [];
-        if (answerBuf && req.body.answerDocx) {
-          const ansKey = `originals/paper/${pid}/${randomUUID()}.docx`;
-          await storage.put(ansKey, answerBuf);
-          writtenKeys.push(ansKey);
-          answerFiles.push({
-            key: ansKey,
-            mime: DOCX_MIME,
-            name: req.body.answerDocx.name,
-            bytes: answerBuf.length,
-          });
+        } else {
+          mode = 'local';
+          parsedQuestions = parseDocxQuestionsLocally(extracted.text, answerExtractedText, availableImageIds);
         }
 
-        // 仅落盘被结果题目实际引用的提取原图
-        const figureKeyByImgId = new Map<string, string>();
-        const figureShaByImgId = new Map<string, string>();
-        for (const q of parsedQuestions) {
-          const imgId = q.figureImageId;
-          if (!imgId || figureKeyByImgId.has(imgId)) continue;
-          const img = imageById.get(imgId);
-          if (!img) continue;
-          const decodedImg = decodeImageByMagic(img.data, 5_500_000);
-          const ext = IMAGE_MIME_EXT[decodedImg.mime];
-          const safeId = imgId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'img';
-          const figKey = `papers/${pid}/figures/docx-${safeId}-${randomUUID()}.${ext}`;
-          await storage.put(figKey, decodedImg.buf);
-          writtenKeys.push(figKey);
-          figureKeyByImgId.set(imgId, figKey);
-          figureShaByImgId.set(imgId, createHash('sha256').update(decodedImg.buf).digest('hex'));
+        assertNotAborted();
+        if (!parsedQuestions.length) {
+          bad('Word 文件未解析出有效题目');
         }
-        const unusedDocxFigureKeys: string[] = [];
 
-        const persist = async (
-          tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-          resolvedPromptTemplateId: string | null,
-        ) => {
-          const savedPaperInitial = await tx.put('papers', {
-            id: pid,
-            ownerId: a.id,
-            title: resolvedTitle,
-            subject: req.body.subject.trim(),
-            sourceKind: 'library',
-            promptTemplateId: resolvedPromptTemplateId,
-            sourceFiles,
-            answerFiles,
-            status: 'done',
-            pageCount: 0,
-            progressText: 'Word 导入完成',
-            fullLatex: '',
-            createdAt: at,
-            updatedAt: at,
-          });
-          const savedQuestions: PaperQuestion[] = [];
-          for (let idx = 0; idx < parsedQuestions.length; idx++) {
-            const { figureImageId, ...rest } = parsedQuestions[idx];
-            const boundKey = figureImageId ? (figureKeyByImgId.get(figureImageId) ?? null) : null;
-            const boundSha = figureImageId ? (figureShaByImgId.get(figureImageId) ?? null) : null;
-            const norm = normalizeQuestionContent({
-              kind: rest.kind,
-              stemLatex: rest.stemLatex,
-              optionsJson: rest.optionsJson,
-              structuredOptions: rest.structuredOptions,
-              optionLayout: rest.optionLayout,
-              parts: rest.parts,
-              figureKind: rest.figureKind,
-              figureSvg: rest.figureSvg,
-              figureTikz: rest.figureTikz,
-              figureImageKey: boundKey,
-              knowledgePoints: rest.knowledgePoints,
+        let autoLocalEmbed = false;
+        try {
+          const target = await workflow.resolveEmbeddingTarget(a.id);
+          autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+        } catch {
+          autoLocalEmbed = false;
+        }
+        assertNotAborted();
+
+        const pid = randomUUID();
+        const at = now();
+        const resolvedTitle = (
+          req.body.title?.trim() ||
+          req.body.docx.name.replace(/\.docx$/i, '').trim() ||
+          'Word 导入试卷'
+        ).slice(0, 200);
+        const writtenKeys: string[] = [];
+
+        try {
+          assertNotAborted();
+          const docxKey = `originals/paper/${pid}/${randomUUID()}.docx`;
+          await storage.put(docxKey, docxBuf);
+          writtenKeys.push(docxKey);
+          const sourceFiles: PaperSourceAsset[] = [
+            { key: docxKey, mime: DOCX_MIME, name: req.body.docx.name, bytes: docxBuf.length },
+          ];
+
+          const answerFiles: PaperSourceAsset[] = [];
+          if (answerBuf && req.body.answerDocx) {
+            assertNotAborted();
+            const ansKey = `originals/paper/${pid}/${randomUUID()}.docx`;
+            await storage.put(ansKey, answerBuf);
+            writtenKeys.push(ansKey);
+            answerFiles.push({
+              key: ansKey,
+              mime: DOCX_MIME,
+              name: req.body.answerDocx.name,
+              bytes: answerBuf.length,
             });
-            const emb = autoLocalEmbed
-              ? localTextEmbedding1536(norm.normalizedText || norm.stemLatex)
-              : null;
-            const embSpace = autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '';
-            const { question: poolQ, reused } = await findOrCreatePoolQuestion(tx, {
+          }
+
+          // 仅落盘被结果题目实际引用的提取原图
+          const figureKeyByImgId = new Map<string, string>();
+          const figureShaByImgId = new Map<string, string>();
+          for (const q of parsedQuestions) {
+            assertNotAborted();
+            const imgId = q.figureImageId;
+            if (!imgId || figureKeyByImgId.has(imgId)) continue;
+            const img = imageById.get(imgId);
+            if (!img) continue;
+            const decodedImg = decodeImageByMagic(img.data, 5_500_000);
+            const ext = IMAGE_MIME_EXT[decodedImg.mime];
+            const safeId = imgId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'img';
+            const figKey = `papers/${pid}/figures/docx-${safeId}-${randomUUID()}.${ext}`;
+            await storage.put(figKey, decodedImg.buf);
+            writtenKeys.push(figKey);
+            figureKeyByImgId.set(imgId, figKey);
+            figureShaByImgId.set(imgId, createHash('sha256').update(decodedImg.buf).digest('hex'));
+          }
+          const unusedDocxFigureKeys: string[] = [];
+
+          const persist = async (
+            tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+            resolvedPromptTemplateId: string | null,
+          ) => {
+            assertNotAborted();
+            const savedPaperInitial = await tx.put('papers', {
+              id: pid,
               ownerId: a.id,
+              title: resolvedTitle,
               subject: req.body.subject.trim(),
               sourceKind: 'library',
-              kind: rest.kind,
-              maxScore: rest.maxScore,
-              stemLatex: norm.stemLatex,
-              optionsJson: norm.optionsJson,
-              structuredOptions: norm.structuredOptions,
-              optionLayout: norm.optionLayout,
-              parts: norm.parts,
-              answerLatex: rest.answerLatex,
-              analysisLatex: rest.analysisLatex,
-              answerSource: rest.answerSource ?? 'none',
-              figureKind: rest.figureKind ?? 'none',
-              diagramSpec: rest.diagramSpec ?? null,
-              figureSvg: norm.figureSvg,
-              figureTikz: rest.figureTikz,
-              figureCaption: rest.figureCaption,
-              figureImageKey: boundKey,
-              figureBytesSha256: boundSha,
-              figureMode: 'auto',
-              knowledgePoints: rest.knowledgePoints,
-              rubric: rest.rubric,
-              contentFingerprint: norm.contentFingerprint,
-              normalizedText: norm.normalizedText,
-              embedding: emb,
-              embeddingSpace: embSpace,
-              at,
-            });
-            if (reused && boundKey && boundKey !== poolQ.figureImageKey) {
-              unusedDocxFigureKeys.push(boundKey);
-            }
-            const slotScores = resolveCompositeSlotScores(
-              poolQ.parts,
-              poolQ.defaultMaxScore,
-              rest.maxScore,
-              null,
-            );
-            const slotId = randomUUID();
-            await tx.put('paperItems', {
-              id: slotId,
-              paperId: pid,
-              questionId: poolQ.id,
-              ownerId: a.id,
-              orderIndex: idx,
-              no: rest.no,
-              maxScore: slotScores.maxScore,
-              partScoresOverride: slotScores.partScoresOverride,
-              rubricOverride: null,
+              promptTemplateId: resolvedPromptTemplateId,
+              sourceFiles,
+              answerFiles,
+              status: 'done',
+              pageCount: 0,
+              progressText: 'Word 导入完成',
+              fullLatex: '',
               createdAt: at,
               updatedAt: at,
             });
-            savedQuestions.push(
-              await tx.put('paperQuestions', {
+            const savedQuestions: PaperQuestion[] = [];
+            for (let idx = 0; idx < parsedQuestions.length; idx++) {
+              const { figureImageId, ...rest } = parsedQuestions[idx];
+              const boundKey = figureImageId ? (figureKeyByImgId.get(figureImageId) ?? null) : null;
+              const boundSha = figureImageId ? (figureShaByImgId.get(figureImageId) ?? null) : null;
+              const norm = normalizeQuestionContent({
+                kind: rest.kind,
+                stemLatex: rest.stemLatex,
+                optionsJson: rest.optionsJson,
+                structuredOptions: rest.structuredOptions,
+                optionLayout: rest.optionLayout,
+                parts: rest.parts,
+                figureKind: rest.figureKind,
+                figureSvg: rest.figureSvg,
+                figureTikz: rest.figureTikz,
+                figureImageKey: boundKey,
+                knowledgePoints: rest.knowledgePoints,
+              });
+              const emb = autoLocalEmbed
+                ? localTextEmbedding1536(norm.normalizedText || norm.stemLatex)
+                : null;
+              const embSpace = autoLocalEmbed ? LOCAL_EMBEDDING_SPACE : '';
+              const { question: poolQ, reused } = await findOrCreatePoolQuestion(tx, {
+                ownerId: a.id,
+                subject: req.body.subject.trim(),
+                sourceKind: 'library',
+                kind: rest.kind,
+                maxScore: rest.maxScore,
+                stemLatex: norm.stemLatex,
+                optionsJson: norm.optionsJson,
+                structuredOptions: norm.structuredOptions,
+                optionLayout: norm.optionLayout,
+                parts: norm.parts,
+                answerLatex: rest.answerLatex,
+                analysisLatex: rest.analysisLatex,
+                answerSource: rest.answerSource ?? 'none',
+                figureKind: rest.figureKind ?? 'none',
+                diagramSpec: rest.diagramSpec ?? null,
+                figureSvg: norm.figureSvg,
+                figureTikz: rest.figureTikz,
+                figureCaption: rest.figureCaption,
+                figureImageKey: boundKey,
+                figureBytesSha256: boundSha,
+                figureMode: 'auto',
+                knowledgePoints: rest.knowledgePoints,
+                rubric: rest.rubric,
+                contentFingerprint: norm.contentFingerprint,
+                normalizedText: norm.normalizedText,
+                embedding: emb,
+                embeddingSpace: embSpace,
+                at,
+              });
+              if (reused && boundKey && boundKey !== poolQ.figureImageKey) {
+                unusedDocxFigureKeys.push(boundKey);
+              }
+              const slotScores = resolveCompositeSlotScores(
+                poolQ.parts,
+                poolQ.defaultMaxScore,
+                rest.maxScore,
+                null,
+              );
+              const slotId = randomUUID();
+              await tx.put('paperItems', {
                 id: slotId,
                 paperId: pid,
                 questionId: poolQ.id,
                 ownerId: a.id,
                 orderIndex: idx,
                 no: rest.no,
-                kind: poolQ.kind,
                 maxScore: slotScores.maxScore,
-                stemLatex: poolQ.stemLatex,
-                optionsJson: poolQ.optionsJson,
-                structuredOptions: poolQ.structuredOptions,
-                optionLayout: poolQ.optionLayout,
-                parts: applyPartScoresOverride(poolQ.parts, slotScores.partScoresOverride),
-                answerLatex: poolQ.answerLatex,
-                analysisLatex: poolQ.analysisLatex,
-                answerSource: poolQ.answerSource,
-                figureKind: poolQ.figureKind,
-                diagramSpec: poolQ.diagramSpec,
-                figureSvg: poolQ.figureSvg,
-                figureTikz: poolQ.figureTikz,
-                figureCaption: poolQ.figureCaption,
-                figureImageKey: poolQ.figureImageKey,
-                figureMode: poolQ.figureMode,
-                knowledgePoints: poolQ.knowledgePoints,
-                rubric: poolQ.rubric,
-                normalizedText: poolQ.normalizedText,
-                embedding: poolQ.embedding,
-                embeddingSpace: poolQ.embeddingSpace,
+                partScoresOverride: slotScores.partScoresOverride,
+                rubricOverride: null,
                 createdAt: at,
                 updatedAt: at,
-              }),
-            );
-          }
-          const savedPaper = await tx.put('papers', {
-            ...savedPaperInitial,
-            fullLatex: renderPaperFullLatex(resolvedTitle, savedQuestions),
-          });
-          return { savedPaper, savedQuestions };
-        };
-
-        const reqPromptTemplateId = req.body.promptTemplateId;
-        const { savedPaper, savedQuestions } =
-          reqPromptTemplateId !== undefined
-            ? await db.transaction(async (tx) => {
-                if (reqPromptTemplateId !== null) {
-                  await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', reqPromptTemplateId);
-                }
-                return persist(tx, reqPromptTemplateId);
-              })
-            : await withLockedDefaultPrompt(
-                db,
-                a.id,
-                'extract_paper',
-                a.prefs.defaultExtractPromptId,
-                persist,
+              });
+              savedQuestions.push(
+                await tx.put('paperQuestions', {
+                  id: slotId,
+                  paperId: pid,
+                  questionId: poolQ.id,
+                  ownerId: a.id,
+                  orderIndex: idx,
+                  no: rest.no,
+                  kind: poolQ.kind,
+                  maxScore: slotScores.maxScore,
+                  stemLatex: poolQ.stemLatex,
+                  optionsJson: poolQ.optionsJson,
+                  structuredOptions: poolQ.structuredOptions,
+                  optionLayout: poolQ.optionLayout,
+                  parts: applyPartScoresOverride(poolQ.parts, slotScores.partScoresOverride),
+                  answerLatex: poolQ.answerLatex,
+                  analysisLatex: poolQ.analysisLatex,
+                  answerSource: poolQ.answerSource,
+                  figureKind: poolQ.figureKind,
+                  diagramSpec: poolQ.diagramSpec,
+                  figureSvg: poolQ.figureSvg,
+                  figureTikz: poolQ.figureTikz,
+                  figureCaption: poolQ.figureCaption,
+                  figureImageKey: poolQ.figureImageKey,
+                  figureMode: poolQ.figureMode,
+                  knowledgePoints: poolQ.knowledgePoints,
+                  rubric: poolQ.rubric,
+                  normalizedText: poolQ.normalizedText,
+                  embedding: poolQ.embedding,
+                  embeddingSpace: poolQ.embeddingSpace,
+                  createdAt: at,
+                  updatedAt: at,
+                }),
               );
+            }
+            assertNotAborted();
+            const savedPaper = await tx.put('papers', {
+              ...savedPaperInitial,
+              fullLatex: renderPaperFullLatex(resolvedTitle, savedQuestions),
+            });
+            return { savedPaper, savedQuestions };
+          };
 
-        if (unusedDocxFigureKeys.length > 0) {
-          await cleanupRetiredQuestionFigureKeys(db, storage, unusedDocxFigureKeys).catch(() => {});
+          const reqPromptTemplateId = req.body.promptTemplateId;
+          const { savedPaper, savedQuestions } =
+            reqPromptTemplateId !== undefined
+              ? await db.transaction(async (tx) => {
+                  assertNotAborted();
+                  if (reqPromptTemplateId !== null) {
+                    await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', reqPromptTemplateId);
+                  }
+                  return persist(tx, reqPromptTemplateId);
+                })
+              : await withLockedDefaultPrompt(
+                  db,
+                  a.id,
+                  'extract_paper',
+                  a.prefs.defaultExtractPromptId,
+                  persist,
+                );
+
+          if (unusedDocxFigureKeys.length > 0) {
+            await cleanupRetiredQuestionFigureKeys(db, storage, unusedDocxFigureKeys).catch(() => {});
+          }
+          void workflow.indexPaper(pid, false).catch(() => {});
+
+          return reply.code(201).send({
+            paper: savedPaper,
+            questions: savedQuestions.map(stripEmbedding),
+            stats: {
+              questionCount: savedQuestions.length,
+              mathCount: extracted.stats?.mathCount ?? 0,
+              imageCount: figureKeyByImgId.size,
+              skippedUnsupportedImages: extracted.stats?.skippedUnsupportedImages ?? 0,
+              mode,
+              notice,
+            },
+          });
+        } catch (err) {
+          await Promise.allSettled(writtenKeys.map((k) => storage.delete(k)));
+          throw err;
         }
-        void workflow.indexPaper(pid, false).catch(() => {});
-
-        return reply.code(201).send({
-          paper: savedPaper,
-          questions: savedQuestions.map(stripEmbedding),
-          stats: {
-            questionCount: savedQuestions.length,
-            mathCount: extracted.stats?.mathCount ?? 0,
-            imageCount: figureKeyByImgId.size,
-            skippedUnsupportedImages: extracted.stats?.skippedUnsupportedImages ?? 0,
-            mode,
-            notice,
-          },
-        });
-      } catch (err) {
-        await Promise.allSettled(writtenKeys.map((k) => storage.delete(k)));
-        throw err;
+      } finally {
+        cleanup();
       }
     },
   );
@@ -1953,98 +1990,115 @@ export function paperRoutes(ctx: Context) {
         reply,
         RECOGNIZE_QUESTION_TIMEOUT_MS,
       );
-      let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
-      try {
-        redrawn = await redrawQuestionDiagramCore(ctx, a, targetForRedraw, body, {
-          fallbackPageBuf: p.pageCount >= 1 ? () => loadOrRenderPaperPage(p, 1, 'preview') : undefined,
-          signal,
-        });
-      } catch (err) {
+      const assertNotAborted = () => {
         if (timeoutSignal.aborted) throw new HttpError(504, 'AI 矢量重绘超时，请重试');
-        if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
-        throw err;
-      } finally {
-        cleanup();
-      }
-
-      let autoLocalEmbed = false;
+        if (clientSignal.aborted || req.raw.aborted || reply.raw.destroyed) {
+          throw new HttpError(499, '客户端已取消请求');
+        }
+      };
       try {
-        const target = await workflow.resolveEmbeddingTarget(p.ownerId);
-        autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
-      } catch {
-        autoLocalEmbed = false;
-      }
+        let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
+        try {
+          redrawn = await redrawQuestionDiagramCore(ctx, a, targetForRedraw, body, {
+            fallbackPageBuf:
+              p.pageCount >= 1
+                ? async () => {
+                    signal.throwIfAborted();
+                    return loadOrRenderPaperPage(p, 1, 'preview');
+                  }
+                : undefined,
+            signal,
+          });
+        } catch (err) {
+          assertNotAborted();
+          throw err;
+        }
+        assertNotAborted();
 
-      const savedPq = await withLockOrderRetry(() =>
-        db.transaction(async (tx) => {
-          const preLiveQ = await tx.get('paperQuestions', existingQ.id);
-          let livePoolQ: PoolQuestion | undefined;
-          if (preLiveQ?.questionId) {
-            const locked = await lockPapersAndQuestion(tx, preLiveQ.questionId, [p.id]);
-            livePoolQ = locked.liveQuestion;
-          } else {
-            await tx.lock('papers', p.id);
-          }
-          const livePaper = exists(await tx.get('papers', p.id));
-          own(a, livePaper.ownerId);
-          requireState(livePaper.status === 'done', '试卷尚未完成');
-          const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
-          if (liveQ.paperId !== livePaper.id) {
-            throw new HttpError(404, '题目不存在');
-          }
-          const stamp = nextUpdatedAt(livePaper.updatedAt, liveQ.updatedAt);
-          if (liveQ.questionId) {
-            const poolQ = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
-            if (poolQ) {
-              const updatedPoolQ = await tx.put('questions', {
-                ...poolQ,
-                figureSvg: redrawn.figureSvg,
-                figureTikz: redrawn.figureTikz,
-                diagramSpec: redrawn.diagramSpec,
-                figureKind: redrawn.figureKind,
-                figureMode: 'svg',
-                updatedAt: stamp,
-              });
-              const retired = new Set<string>();
-              await syncPoolQuestionToPapersAndMistakes(tx, {
-                updated: updatedPoolQ,
-                previousDefaultMaxScore: poolQ.defaultMaxScore,
-                stamp,
-                retired,
-                autoLocalEmbed,
-              });
-              return exists(await tx.get('paperQuestions', liveQ.id));
+        let autoLocalEmbed = false;
+        try {
+          const target = await workflow.resolveEmbeddingTarget(p.ownerId);
+          autoLocalEmbed = target.mode !== 'off' && !target.usesExternal;
+        } catch {
+          autoLocalEmbed = false;
+        }
+        assertNotAborted();
+
+        const savedPq = await withLockOrderRetry(() =>
+          db.transaction(async (tx) => {
+            assertNotAborted();
+            const preLiveQ = await tx.get('paperQuestions', existingQ.id);
+            let livePoolQ: PoolQuestion | undefined;
+            if (preLiveQ?.questionId) {
+              const locked = await lockPapersAndQuestion(tx, preLiveQ.questionId, [p.id]);
+              livePoolQ = locked.liveQuestion;
+            } else {
+              await tx.lock('papers', p.id);
             }
-          }
-          const updated = await tx.put('paperQuestions', {
-            ...liveQ,
-            figureSvg: redrawn.figureSvg,
-            figureTikz: redrawn.figureTikz,
-            diagramSpec: redrawn.diagramSpec,
-            figureKind: redrawn.figureKind,
-            figureMode: 'svg',
-            updatedAt: stamp,
-          });
-          const paperQs = (await listLite(tx, 'paperQuestions', { paperId: livePaper.id })).sort(byOrder);
-          await tx.put('papers', {
-            ...livePaper,
-            fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
-            updatedAt: stamp,
-          });
-          const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [liveQ.id]);
-          for (const lockedM of mistakes) {
-            await tx.put('mistakes', {
-              ...lockedM,
+            const livePaper = exists(await tx.get('papers', p.id));
+            own(a, livePaper.ownerId);
+            requireState(livePaper.status === 'done', '试卷尚未完成');
+            const liveQ = exists(await tx.get('paperQuestions', existingQ.id));
+            if (liveQ.paperId !== livePaper.id) {
+              throw new HttpError(404, '题目不存在');
+            }
+            assertNotAborted();
+            const stamp = nextUpdatedAt(livePaper.updatedAt, liveQ.updatedAt);
+            if (liveQ.questionId) {
+              const poolQ = livePoolQ ?? (await tx.lock('questions', liveQ.questionId));
+              if (poolQ) {
+                const updatedPoolQ = await tx.put('questions', {
+                  ...poolQ,
+                  figureSvg: redrawn.figureSvg,
+                  figureTikz: redrawn.figureTikz,
+                  diagramSpec: redrawn.diagramSpec,
+                  figureKind: redrawn.figureKind,
+                  figureMode: 'svg',
+                  updatedAt: stamp,
+                });
+                const retired = new Set<string>();
+                await syncPoolQuestionToPapersAndMistakes(tx, {
+                  updated: updatedPoolQ,
+                  previousDefaultMaxScore: poolQ.defaultMaxScore,
+                  stamp,
+                  retired,
+                  autoLocalEmbed,
+                });
+                return exists(await tx.get('paperQuestions', liveQ.id));
+              }
+            }
+            const updated = await tx.put('paperQuestions', {
+              ...liveQ,
               figureSvg: redrawn.figureSvg,
+              figureTikz: redrawn.figureTikz,
+              diagramSpec: redrawn.diagramSpec,
+              figureKind: redrawn.figureKind,
               figureMode: 'svg',
               updatedAt: stamp,
             });
-          }
-          return updated;
-        }),
-      );
+            const paperQs = (await listLite(tx, 'paperQuestions', { paperId: livePaper.id })).sort(byOrder);
+            await tx.put('papers', {
+              ...livePaper,
+              fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
+              updatedAt: stamp,
+            });
+            const { mistakes } = await lockLinkedMistakes(tx, liveQ.questionId, [liveQ.id]);
+            for (const lockedM of mistakes) {
+              await tx.put('mistakes', {
+                ...lockedM,
+                figureSvg: redrawn.figureSvg,
+                figureMode: 'svg',
+                updatedAt: stamp,
+              });
+            }
+            return updated;
+          }),
+        );
 
-      return stripEmbedding(savedPq);
+        return stripEmbedding(savedPq);
+      } finally {
+        cleanup();
+      }
     },
   );
   app.delete(

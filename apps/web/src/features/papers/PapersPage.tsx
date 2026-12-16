@@ -52,6 +52,11 @@ import { PaperActions, PaperDeleteDialog, usePaperDeletion } from './PaperDeleti
 import { BatchProgress } from './LibraryBatch';
 import { refreshReferences } from './libraryCache';
 import {
+  WordImportDock,
+  type WordImportJobPayload,
+  type WordImportJobState,
+} from './WordImportDock';
+import {
   Badge,
   Button,
   Card,
@@ -88,6 +93,9 @@ export function PapersPage() {
   const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
   const searchRequestSeqRef = useRef(0);
   const autoTriggeredInitialSearchRef = useRef(false);
+  const wordImportAbortRef = useRef<AbortController | null>(null);
+  const wordImportJobSeqRef = useRef(0);
+  const [wordImportJob, setWordImportJob] = useState<WordImportJobState | null>(null);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'pool');
   const setTab = (next: PapersTab) => {
@@ -261,30 +269,52 @@ export function PapersPage() {
     },
   });
 
-  const importDocxMutation = useMutation({
-    mutationFn: async () => {
-      if (!docxFile) throw new Error('请选择一份 Word (.docx) 试卷文件');
-      if (docxFile.size === 0 || docxFile.size > 15_000_000) {
-        throw new Error('Word (.docx) 文件为空或超过 15 MB 限制');
-      }
-      if (answerDocxFile && (answerDocxFile.size === 0 || answerDocxFile.size > 15_000_000)) {
-        throw new Error('参考答案 Word (.docx) 文件为空或超过 15 MB 限制');
-      }
-      const docxData = await fileToBase64(docxFile);
-      const answerDocx = answerDocxFile
-        ? { name: answerDocxFile.name, data: await fileToBase64(answerDocxFile) }
+  const startWordImport = async (payload: WordImportJobPayload) => {
+    if (payload.docxFile.size === 0 || payload.docxFile.size > 15_000_000) {
+      setCreateFormError('Word (.docx) 文件为空或超过 15 MB 限制');
+      return;
+    }
+    if (payload.answerDocxFile && (payload.answerDocxFile.size === 0 || payload.answerDocxFile.size > 15_000_000)) {
+      setCreateFormError('参考答案 Word (.docx) 文件为空或超过 15 MB 限制');
+      return;
+    }
+    wordImportAbortRef.current?.abort();
+    const controller = new AbortController();
+    wordImportAbortRef.current = controller;
+    const jobId = ++wordImportJobSeqRef.current;
+
+    // 非锁窗提交：立即收起弹窗让老师继续浏览题库/试卷，在页顶提供柔和进度条与取消/重试入口
+    setCreateOpen(false);
+    setCreateTitleError(undefined);
+    setCreateSourceError(undefined);
+    setCreateFormError(undefined);
+    setWordImportJob({
+      id: jobId,
+      payload,
+      status: 'running',
+      startedAt: Date.now(),
+    });
+
+    try {
+      const docxData = await fileToBase64(payload.docxFile);
+      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+      const answerDocx = payload.answerDocxFile
+        ? { name: payload.answerDocxFile.name, data: await fileToBase64(payload.answerDocxFile) }
         : null;
-      const omitPromptTemplate = extractTemplatesQuery.isError && promptTemplateOverride === null;
-      return api.importDocxPaper({
-        title: title.trim() || undefined,
-        subject: subject.trim(),
-        docx: { name: docxFile.name, data: docxData },
+      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+
+      const res = await api.importDocxPaper({
+        title: payload.title.trim() || undefined,
+        subject: payload.subject.trim(),
+        docx: { name: payload.docxFile.name, data: docxData },
         answerDocx,
-        useAi: docxUseAi,
-        ...(docxUseAi && !omitPromptTemplate ? { promptTemplateId: promptTemplateId || null } : {}),
+        useAi: payload.useAi,
+        ...(payload.useAi && !payload.omitPromptTemplate ? { promptTemplateId: payload.promptTemplateId || null } : {}),
+        signal: controller.signal,
       });
-    },
-    onSuccess: (res) => {
+
+      if (controller.signal.aborted || wordImportJobSeqRef.current !== jobId) return;
+      wordImportAbortRef.current = null;
       queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
         const list = prev ?? [];
         if (list.some((item) => item.id === res.paper.id)) {
@@ -297,15 +327,14 @@ export function PapersPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       refreshReferences(queryClient);
-      setCreateOpen(false);
       setTitle('');
       setSubject('');
       setPromptTemplateOverride(null);
       setDocxFile(null);
       setAnswerDocxFile(null);
-      setCreateTitleError(undefined);
-      setCreateSourceError(undefined);
-      setCreateFormError(undefined);
+      setWordImportJob((prev) =>
+        prev && prev.id === jobId ? { ...prev, status: 'done', result: res } : prev,
+      );
       const s = res.stats;
       const parts = [`共 ${s.questionCount} 题`];
       if (s.mathCount > 0 || s.imageCount > 0) {
@@ -315,14 +344,53 @@ export function PapersPage() {
       push(`Word 导入完成：${parts.join('，')}`, 'success', {
         action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
       });
-    },
-    onError: (err) => setCreateFormError((err as Error).message),
-    onSettled: () => {
-      createPaperPendingRef.current = false;
-    },
-  });
+    } catch (err) {
+      if (wordImportJobSeqRef.current !== jobId) return;
+      wordImportAbortRef.current = null;
+      if (controller.signal.aborted) {
+        setWordImportJob((prev) =>
+          prev && prev.id === jobId ? { ...prev, status: 'cancelled' } : prev,
+        );
+        return;
+      }
+      const message = (err as Error).message || 'Word 导入失败，请重试';
+      setWordImportJob((prev) =>
+        prev && prev.id === jobId ? { ...prev, status: 'error', error: message } : prev,
+      );
+      push(`Word 导入失败：${message}`, 'error');
+    }
+  };
 
-  const isCreatePending = createMutation.isPending || importDocxMutation.isPending;
+  const cancelWordImport = () => {
+    wordImportAbortRef.current?.abort();
+    wordImportAbortRef.current = null;
+    setWordImportJob((prev) => (prev && prev.status === 'running' ? { ...prev, status: 'cancelled' } : prev));
+    push('已取消 Word 导入，原文件已保留可随时重试', 'info');
+  };
+
+  const retryWordImport = () => {
+    if (!wordImportJob || wordImportJob.status === 'running') return;
+    void startWordImport(wordImportJob.payload);
+  };
+
+  const reopenWordImportConfig = () => {
+    if (!wordImportJob) return;
+    const { payload } = wordImportJob;
+    setCreateMode('docx');
+    setTitle(payload.title);
+    setSubject(payload.subject);
+    setDocxFile(payload.docxFile);
+    setAnswerDocxFile(payload.answerDocxFile);
+    setDocxUseAi(payload.useAi);
+    setPromptTemplateOverride(payload.promptTemplateId);
+    setCreateTitleError(undefined);
+    setCreateSourceError(undefined);
+    setCreateFormError(undefined);
+    setCreateOpen(true);
+  };
+
+  const isCreatePending = createMutation.isPending;
+  const isWordImporting = wordImportJob?.status === 'running';
 
   const closeCreateDialog = () => {
     if (createPaperPendingRef.current || isCreatePending) return;
@@ -674,8 +742,18 @@ export function PapersPage() {
         </header>
       )}
 
-      <div key={tab} className="flex-1 overflow-y-auto">
-        <ContentSoftSwap swapKey={tab} className="mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6 sm:py-5">
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1120px] px-4 pt-4 sm:px-6 sm:pt-5">
+          <WordImportDock
+            job={wordImportJob}
+            onCancel={cancelWordImport}
+            onRetry={retryWordImport}
+            onReopenConfig={reopenWordImportConfig}
+            onOpenPaper={(paperId) => navigate(`/papers/${paperId}`)}
+            onDismiss={() => setWordImportJob(null)}
+          />
+        </div>
+        <ContentSoftSwap swapKey={tab} className="mx-auto w-full max-w-[1120px] px-4 pb-4 sm:px-6 sm:pb-5">
         {tab === 'pool' ? (
           <QuestionPoolView
             papers={papers}
@@ -1078,17 +1156,28 @@ export function PapersPage() {
           onSubmit={(e) => {
             e.preventDefault();
             if (createPaperPendingRef.current || waitingForOrder) return;
-            if (createMode === 'docx') {
+              if (createMode === 'docx') {
               const sourceError = docxFile ? undefined : '请选择一份 Word (.docx) 试卷文件';
               setCreateTitleError(undefined);
               setCreateSourceError(sourceError);
               setCreateFormError(undefined);
-              if (sourceError) {
+              if (sourceError || !docxFile) {
                 window.setTimeout(() => document.getElementById('paper-docx-picker')?.focus(), 0);
                 return;
               }
-              createPaperPendingRef.current = true;
-              importDocxMutation.mutate();
+              if (isWordImporting) {
+                setCreateFormError('当前已有 Word 导入任务正在后台进行，可先在顶部进度条取消后再发起新导入');
+                return;
+              }
+              void startWordImport({
+                title,
+                subject,
+                docxFile,
+                answerDocxFile,
+                useAi: docxUseAi,
+                promptTemplateId: promptTemplateId || null,
+                omitPromptTemplate: extractTemplatesQuery.isError && promptTemplateOverride === null,
+              });
               return;
             }
             const titleError = title.trim() ? undefined : '请填写试卷名称';

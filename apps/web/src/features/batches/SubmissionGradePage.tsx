@@ -114,6 +114,13 @@ import {
   CollapseMotion,
   EASE_EDITORIAL,
 } from '@/components/ui/motion';
+import {
+  buildSameQuestionEntries,
+  findSameQuestionNeighbors,
+  SameQuestionNav,
+  type SameQuestionEntry,
+  type SameQuestionScope,
+} from './SameQuestionNav';
 import { useToast } from '@/app/providers';
 
 type ResultItem = EnrichedSubmissionResult;
@@ -404,6 +411,7 @@ function QuestionResultCard({
   onRequestMergeWithNext,
   onRequestDelete,
   onRequestRecropSlice,
+  onDirtyChange,
   submissionPageCount = 0,
 }: {
   batchId?: string;
@@ -431,6 +439,7 @@ function QuestionResultCard({
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
   onRequestDelete: (item: ResultItem) => void;
   onRequestRecropSlice?: (item: ResultItem) => void;
+  onDirtyChange?: (resultId: string, dirty: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -610,6 +619,15 @@ function QuestionResultCard({
     onRegisterRestorer(item.id, applyRestoredResult);
     return () => onRegisterRestorer(item.id, null);
   }, [item.id, applyRestoredResult, onRegisterRestorer]);
+
+  // 仅标记“尚未提交”的本地草稿（已按 Enter/保存发往服务端的在途请求不阻止慢网切卷）
+  const hasUnsavedDraft =
+    !savePending &&
+    (scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null);
+  useEffect(() => {
+    onDirtyChange?.(item.id, hasUnsavedDraft);
+    return () => onDirtyChange?.(item.id, false);
+  }, [item.id, hasUnsavedDraft, onDirtyChange]);
 
   const patchMutation = useMutation({
     mutationKey: ['grade-result', item.submissionId],
@@ -2634,6 +2652,25 @@ export function SubmissionGradePage() {
   submissionIdRef.current = submissionId;
   const mountedRef = useRef(true);
 
+  const dirtyResultIdsRef = useRef<Set<string>>(new Set());
+  const handleResultDirtyChange = useCallback((resultId: string, dirty: boolean) => {
+    if (dirty) dirtyResultIdsRef.current.add(resultId);
+    else dirtyResultIdsRef.current.delete(resultId);
+  }, []);
+  const [pendingLeaveTarget, setPendingLeaveTarget] = useState<{
+    url: string;
+    focus?: { submissionId: string; resultId: string; editScore: boolean } | null;
+  } | null>(null);
+  const sameQuestionFocusRef = useRef<{ submissionId: string; resultId: string; editScore: boolean } | null>(null);
+
+  const sameQuestionScope: SameQuestionScope = searchParams.get('sameQ') === 'issues' ? 'issues' : 'all';
+  const setSameQuestionScope = useCallback(
+    (next: SameQuestionScope) => {
+      patchSearchParams(setSearchParams, { sameQ: next === 'issues' ? 'issues' : null });
+    },
+    [setSearchParams],
+  );
+
   const batchQuery = useQuery({
     queryKey: ['batch', batchId],
     queryFn: async () => {
@@ -2644,10 +2681,11 @@ export function SubmissionGradePage() {
     enabled: Boolean(batchId),
   });
 
+  const hasMultipleSiblings = (batchQuery.data?.submissions.length ?? 0) > 1;
   const batchStatsQuery = useQuery({
     queryKey: ['batch', batchId, 'stats'],
     queryFn: () => api.getBatchStats(batchId!),
-    enabled: Boolean(batchId && calibrateItem),
+    enabled: Boolean(batchId && (calibrateItem || hasMultipleSiblings)),
   });
 
   const subQuery = useQuery({
@@ -2845,8 +2883,72 @@ export function SubmissionGradePage() {
     scrollTarget();
   }, [selectedResultId, selectionScrollSeq, prefersReducedMotion, selectionKey, narrowPane]);
 
+  const sameQuestionEntries = useMemo(
+    () => buildSameQuestionEntries(batchStatsQuery.data, selectedResult, siblingSubs),
+    [batchStatsQuery.data, selectedResult, siblingSubs],
+  );
+  const sameQuestionNeighbors = useMemo(
+    () => findSameQuestionNeighbors(sameQuestionEntries, submissionId ?? '', sameQuestionScope),
+    [sameQuestionEntries, submissionId, sameQuestionScope],
+  );
+
+  const executeGuardedNavigation = useCallback(
+    (
+      url: string,
+      focus?: { submissionId: string; resultId: string; editScore: boolean } | null,
+      bypassDirty = false,
+    ) => {
+      if (!bypassDirty && dirtyResultIdsRef.current.size > 0) {
+        setPendingLeaveTarget({ url, focus: focus ?? null });
+        return;
+      }
+      dirtyResultIdsRef.current.clear();
+      sameQuestionFocusRef.current = focus ?? null;
+      navigate(url, { flushSync: true });
+    },
+    [navigate],
+  );
+
+  const buildSameQuestionUrl = useCallback(
+    (entry: SameQuestionEntry) => {
+      const sp = new URLSearchParams();
+      sp.set('resultId', entry.resultId);
+      if (entry.page && entry.page >= 1) sp.set('page', String(entry.page));
+      if (sameQuestionScope === 'issues') sp.set('sameQ', 'issues');
+      return `/batches/${batchId}/submissions/${entry.submissionId}?${sp.toString()}`;
+    },
+    [batchId, sameQuestionScope],
+  );
+
+  const jumpToSameQuestion = useCallback(
+    (entry: SameQuestionEntry, editScore = false) => {
+      executeGuardedNavigation(buildSameQuestionUrl(entry), {
+        submissionId: entry.submissionId,
+        resultId: entry.resultId,
+        editScore,
+      });
+    },
+    [buildSameQuestionUrl, executeGuardedNavigation],
+  );
+
   // 目标正在保存时，焦点落到题卡而非留在旧题输入框，后续 Enter 不会误改旧题。
   useLayoutEffect(() => {
+    const crossTarget = sameQuestionFocusRef.current;
+    if (crossTarget && isCurrentSubmission && submissionId === crossTarget.submissionId) {
+      if (selectedResultId === crossTarget.resultId) {
+        sameQuestionFocusRef.current = null;
+        const card = cardRefs.current.get(crossTarget.resultId);
+        if (crossTarget.editScore) {
+          const input = card?.querySelector<HTMLInputElement>('input[data-score-input]');
+          if (input && !input.disabled) {
+            input.focus({ preventScroll: true });
+            if (document.activeElement === input) return;
+          }
+        }
+        card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+        return;
+      }
+    }
     const target = keyboardFocusResultRef.current;
     if (!target) return;
     if (!selectedResultId || target.id !== selectedResultId) {
@@ -2863,7 +2965,7 @@ export function SubmissionGradePage() {
       }
     }
     card?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
-  }, [selectedResultId]);
+  }, [selectedResultId, isCurrentSubmission, submissionId]);
 
   const closePdfPreview = useCallback(() => {
     pdfReqIdRef.current += 1;
@@ -2881,6 +2983,11 @@ export function SubmissionGradePage() {
   // 切换答卷（路由仅变更 submissionId）时立即中止在途 PDF 请求、释放旧 Blob URL 并关闭抽屉，杜绝串显上一位学生的 PDF
   useEffect(() => {
     keyboardFocusResultRef.current = null;
+    dirtyResultIdsRef.current.clear();
+    setPendingLeaveTarget(null);
+    if (sameQuestionFocusRef.current && sameQuestionFocusRef.current.submissionId !== submissionId) {
+      sameQuestionFocusRef.current = null;
+    }
     closePdfPreview();
   }, [submissionId, closePdfPreview]);
 
@@ -3083,18 +3190,29 @@ export function SubmissionGradePage() {
         return;
       }
 
-      // Alt+↑/↓ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && sameQuestionEntries.length > 1) {
+        if (!isCurrentSubmission) return;
+        const target = e.key === 'ArrowLeft' ? sameQuestionNeighbors.prev : sameQuestionNeighbors.next;
+        if (target) {
+          e.preventDefault();
+          const editScore = isTextEntryShortcutTarget(e.target);
+          jumpToSameQuestion(target, editScore);
+        }
+        return;
+      }
+
+      // Alt+↑/↓/←/→ 已处理；单键改分与切卷在输入框、Textarea、下拉控件中始终禁用。
       if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement) ||
           e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === '[' && subIdx > 0) {
         e.preventDefault();
-        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id), { flushSync: true });
+        executeGuardedNavigation(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id));
         return;
       }
       if (e.key === ']' && subIdx >= 0 && subIdx < siblingSubs.length - 1) {
         e.preventDefault();
-        navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id), { flushSync: true });
+        executeGuardedNavigation(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id));
         return;
       }
 
@@ -3152,6 +3270,10 @@ export function SubmissionGradePage() {
     siblingSubs,
     batchId,
     buildSiblingSubmissionUrl,
+    executeGuardedNavigation,
+    sameQuestionEntries,
+    sameQuestionNeighbors,
+    jumpToSameQuestion,
     navigate,
     results,
     batchMismatch,
@@ -3660,7 +3782,7 @@ export function SubmissionGradePage() {
               <button
                 type="button"
                 disabled={subIdx <= 0}
-                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id), { flushSync: true })}
+                onClick={() => executeGuardedNavigation(buildSiblingSubmissionUrl(siblingSubs[subIdx - 1].id))}
                 className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="上一份答卷"
                 title="上一份答卷 ([)"
@@ -3674,7 +3796,7 @@ export function SubmissionGradePage() {
               <button
                 type="button"
                 disabled={subIdx >= siblingSubs.length - 1}
-                onClick={() => navigate(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id), { flushSync: true })}
+                onClick={() => executeGuardedNavigation(buildSiblingSubmissionUrl(siblingSubs[subIdx + 1].id))}
                 className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center px-1.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
                 aria-label="下一份答卷"
                 title="下一份答卷 (])"
@@ -3983,9 +4105,19 @@ export function SubmissionGradePage() {
                 data-slot="grade-shortcut-hint"
                 className="hidden xl:inline font-mono-data text-[10.5px] whitespace-nowrap text-[var(--ink-muted)]"
               >
-                Alt+↑/↓ 切题 · C/W 改分 · ⌘Z 撤销
+                Alt+↑/↓ 切题 · Alt+←/→ 同题跨卷 · C/W 改分 · ⌘Z 撤销
               </span>
             </div>
+            {isCurrentSubmission && selectedResult && sameQuestionEntries.length > 1 && (
+              <SameQuestionNav
+                questionNo={selectedResult.questionNo}
+                entries={sameQuestionEntries}
+                currentSubmissionId={submission.id}
+                scope={sameQuestionScope}
+                onScopeChange={setSameQuestionScope}
+                onJump={(entry) => jumpToSameQuestion(entry, false)}
+              />
+            )}
           </div>
           )}
 
@@ -4153,6 +4285,7 @@ export function SubmissionGradePage() {
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
                       submissionPageCount={submission.pageCount}
                       onRequestRecropSlice={openRecropSlice}
+                      onDirtyChange={handleResultDirtyChange}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
                         selectResult(item.id);
@@ -5052,7 +5185,7 @@ export function SubmissionGradePage() {
           initialPage={recropSliceTarget.page}
           initialBbox={recropSliceTarget.bbox}
           title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.item.questionNo)}`}
-          description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新教师错题池与学生个人错题本。"
+          description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新班级高频错题与学生个人错题本。"
           saveLabel="保存作答切片"
           showCleanBackground={false}
           customPageUrl={(pageNum) => api.submissionPageUrl(submission.id, pageNum, 'full')}
@@ -5073,6 +5206,24 @@ export function SubmissionGradePage() {
           }}
         />
       )}
+
+      {/* 未保存改分/评语切卷保护确认 */}
+      <ConfirmDialog
+        open={Boolean(pendingLeaveTarget)}
+        onOpenChange={(open) => {
+          if (!open) setPendingLeaveTarget(null);
+        }}
+        tone="primary"
+        title="当前有未保存的改分或评语"
+        description="离开本份答卷将丢失尚未提交的分数、步骤分或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。"
+        cancelLabel="留在此卷"
+        confirmLabel="放弃改动并跳转"
+        onConfirm={() => {
+          const target = pendingLeaveTarget;
+          setPendingLeaveTarget(null);
+          if (target) executeGuardedNavigation(target.url, target.focus, true);
+        }}
+      />
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}
       <Sheet

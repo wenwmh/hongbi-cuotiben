@@ -89,6 +89,8 @@ export interface StudentSubmitAssignmentResponse {
 export interface ListMyMistakesParams {
   favorite?: boolean;
   corrected?: boolean;
+  mistakeId?: string;
+  questionResultId?: string;
   q?: string;
 }
 
@@ -359,6 +361,8 @@ export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<Stude
   const sp = new URLSearchParams();
   if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
   if (params.corrected !== undefined) sp.set('corrected', String(params.corrected));
+  if (params.mistakeId?.trim()) sp.set('mistakeId', params.mistakeId.trim());
+  if (params.questionResultId?.trim()) sp.set('questionResultId', params.questionResultId.trim());
   if (params.q?.trim()) sp.set('q', params.q.trim());
   const qs = sp.toString();
   return studentRequestJson<StudentMistakeView[]>(`/student/mistakes${qs ? `?${qs}` : ''}`);

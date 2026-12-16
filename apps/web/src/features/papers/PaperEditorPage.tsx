@@ -81,6 +81,7 @@ import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 import { MathText } from '@/components/MathText';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
+import { ContentSoftSwap } from '@/components/ui/motion';
 import {
   Dialog,
   DialogContent,
@@ -4234,6 +4235,10 @@ export function PaperEditorPage() {
               </aside>
 
               {activeQ ? (
+                <ContentSoftSwap
+                  swapKey={activeQ.id}
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                >
                 <QuestionEditorPane
                   key={`${activeQ.id}:${editorRevision}`}
                   paperId={paper.id}
@@ -4271,6 +4276,7 @@ export function PaperEditorPage() {
                   }}
                   onRequestMerge={openSmartMerge}
                 />
+                </ContentSoftSwap>
               ) : (
                 <div className="flex flex-1 items-center justify-center p-6">
                   <EmptyState

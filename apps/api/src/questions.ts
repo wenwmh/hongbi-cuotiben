@@ -850,8 +850,10 @@ export async function redrawQuestionDiagramCore(
   const { own, workflow, limitAi, recordAiUsage } = ctx;
   const { storage } = workflow.deps;
   own(actor, target.ownerId);
+  opts?.signal?.throwIfAborted();
 
   const modelCfg = await workflow.model(target.ownerId, null, 'paper');
+  opts?.signal?.throwIfAborted();
   limitAi(actor.id);
 
   const currentFigureKind: FigureKind = target.figureKind ?? 'none';
@@ -868,13 +870,22 @@ export async function redrawQuestionDiagramCore(
     if (target.figureImageKey) {
       refBuf = await storage
         .get(target.figureImageKey, POOL_FIGURE_MAX_BYTES, opts?.signal)
-        .catch(() => undefined);
+        .catch((err) => {
+          if (opts?.signal?.aborted) throw err;
+          return undefined;
+        });
     }
+    opts?.signal?.throwIfAborted();
     if (!refBuf && opts?.fallbackPageBuf) {
-      refBuf = await opts.fallbackPageBuf().catch(() => undefined);
+      refBuf = await opts.fallbackPageBuf().catch((err) => {
+        if (opts?.signal?.aborted) throw err;
+        return undefined;
+      });
     }
+    opts?.signal?.throwIfAborted();
     if (refBuf && refBuf.length > 0) {
       const normalized = await normalizeVisionImage(refBuf, { maxEdge: 1280, quality: 86 });
+      opts?.signal?.throwIfAborted();
       referenceImage = {
         page: 1,
         data: normalized.data,
@@ -882,7 +893,8 @@ export async function redrawQuestionDiagramCore(
         label: '原题局部配图参考',
       };
     }
-  } catch {
+  } catch (err) {
+    if (opts?.signal?.aborted) throw err;
     referenceImage = null;
   }
 
@@ -916,6 +928,7 @@ export async function redrawQuestionDiagramCore(
     },
   });
 
+  opts?.signal?.throwIfAborted();
   if (!synthesized) {
     throw new HttpError(502, 'AI 矢量重绘未成功，请补充重绘说明后重试或保留原图配图');
   }
@@ -1630,46 +1643,58 @@ export function questionRoutes(ctx: Context) {
       reply,
       REDRAW_FIGURE_TIMEOUT_MS,
     );
-    let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
-    try {
-      redrawn = await redrawQuestionDiagramCore(ctx, a, pre, body, { signal });
-    } catch (err) {
+    const assertNotAborted = () => {
       if (timeoutSignal.aborted) throw new HttpError(504, 'AI 矢量重绘超时，请重试');
-      if (clientSignal.aborted) throw new HttpError(499, '客户端已取消请求');
-      throw err;
+      if (clientSignal.aborted || req.raw.aborted || reply.raw.destroyed) {
+        throw new HttpError(499, '客户端已取消请求');
+      }
+    };
+    try {
+      let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
+      try {
+        redrawn = await redrawQuestionDiagramCore(ctx, a, pre, body, { signal });
+      } catch (err) {
+        assertNotAborted();
+        throw err;
+      }
+      assertNotAborted();
+
+      const autoLocalEmbed = await resolveAutoLocalEmbed(pre.ownerId);
+      assertNotAborted();
+
+      const updated = await withLockOrderRetry(() =>
+        db.transaction(async (tx) => {
+          assertNotAborted();
+          const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
+          const live = exists(liveQuestion);
+          own(a, live.ownerId);
+          assertNotAborted();
+          const stamp = nextUpdatedAt(live.updatedAt);
+          const saved = await tx.put('questions', {
+            ...live,
+            figureSvg: redrawn.figureSvg,
+            figureTikz: redrawn.figureTikz,
+            diagramSpec: redrawn.diagramSpec,
+            figureKind: redrawn.figureKind,
+            figureMode: 'svg',
+            updatedAt: stamp,
+          });
+          const retired = new Set<string>();
+          await syncPoolQuestionToPapersAndMistakes(tx, {
+            updated: saved,
+            previousDefaultMaxScore: live.defaultMaxScore,
+            stamp,
+            retired,
+            autoLocalEmbed,
+          });
+          return saved;
+        }),
+      );
+
+      return stripEmbedding(updated);
     } finally {
       cleanup();
     }
-
-    const autoLocalEmbed = await resolveAutoLocalEmbed(pre.ownerId);
-    const updated = await withLockOrderRetry(() =>
-      db.transaction(async (tx) => {
-        const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
-        const live = exists(liveQuestion);
-        own(a, live.ownerId);
-        const stamp = nextUpdatedAt(live.updatedAt);
-        const saved = await tx.put('questions', {
-          ...live,
-          figureSvg: redrawn.figureSvg,
-          figureTikz: redrawn.figureTikz,
-          diagramSpec: redrawn.diagramSpec,
-          figureKind: redrawn.figureKind,
-          figureMode: 'svg',
-          updatedAt: stamp,
-        });
-        const retired = new Set<string>();
-        await syncPoolQuestionToPapersAndMistakes(tx, {
-          updated: saved,
-          previousDefaultMaxScore: live.defaultMaxScore,
-          stamp,
-          retired,
-          autoLocalEmbed,
-        });
-        return saved;
-      }),
-    );
-
-    return stripEmbedding(updated);
   });
 
   app.post(prefix + '/questions/:id/verify', { schema: { params: one } }, async (req) => {

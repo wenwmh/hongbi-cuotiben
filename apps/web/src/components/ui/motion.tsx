@@ -28,13 +28,31 @@ export function PageTransition({ children, className }: { children: ReactNode; c
 export function ContentSoftSwap({ swapKey, children, className }: {
   swapKey: string; children: ReactNode; className?: string;
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useReducedMotion() ?? false;
   return (
     <motion.div
       key={swapKey}
       initial={reduced ? false : { opacity: 0.4 }}
       animate={{ opacity: 1 }}
       transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
+      className={className}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+/** 壳层路由内容柔和衔接：页头与侧栏保持静止，仅对主内容区做 140ms 纯透明度淡入，立即卸载旧路由树以防退场弹层误点。 */
+export function RouteSoftTransition({ swapKey, children, className }: {
+  swapKey: string; children: ReactNode; className?: string;
+}) {
+  const reduced = useReducedMotion() ?? false;
+  return (
+    <motion.div
+      key={swapKey}
+      initial={reduced ? false : { opacity: 0.72 }}
+      animate={{ opacity: 1 }}
+      transition={reduced ? { duration: 0 } : { duration: 0.14, ease: EASE_EDITORIAL }}
       className={className}
     >
       {children}
@@ -72,7 +90,7 @@ export function CollapseMotion({ open, children, className, triggerRef }: {
   React.useLayoutEffect(() => { if (reduced && !open) restoreFocus(); }, [open, reduced, restoreFocus]);
   if (reduced) return open ? <div ref={contentRef} className={className}>{children}</div> : null;
   return <AnimatePresence initial={false}>{open && <motion.div ref={contentRef} aria-hidden={!open} inert={!open}
-    initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+    initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0, pointerEvents: 'none' }}
     onAnimationComplete={restoreFocus} transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
     className={cn("overflow-hidden", className)}>{children}</motion.div>}</AnimatePresence>;
 }
@@ -80,7 +98,7 @@ export function CollapseMotion({ open, children, className, triggerRef }: {
 export function AnimatedLayoutItem({ children, className, ...props }: HTMLMotionProps<'div'>) {
   const reduced = useReducedMotion() ?? false;
   return <motion.div layout={reduced ? undefined : 'position'} initial={reduced ? false : { opacity: 0 }}
-    animate={{ opacity: 1 }} exit={reduced ? undefined : { opacity: 0 }}
+    animate={{ opacity: 1 }} exit={reduced ? undefined : { opacity: 0, pointerEvents: 'none' }}
     transition={reduced ? { duration: 0 } : TRANSITION_LAYOUT} className={className} {...props}>{children}</motion.div>;
 }
 

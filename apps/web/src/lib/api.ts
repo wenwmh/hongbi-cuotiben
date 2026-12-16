@@ -312,6 +312,8 @@ export interface BatchQuestionStatSample {
   updatedAt?: string;
   studentAnswerLatex: string;
   comment: string;
+  page?: number | null;
+  anchorY?: number | null;
   selectedOption?: string | null;
   partResults?: PartResult[];
   answerRegions?: AnswerRegion[];
@@ -859,11 +861,17 @@ export const api = {
     ),
   createPaper: (body: CreatePaper) =>
     requestJson<Paper>('/papers', { method: 'POST', body: JSON.stringify(body) }),
-  importDocxPaper: (body: ImportDocxPaperInput) =>
-    requestJson<DocxImportResponse>('/papers/import-docx', {
+  importDocxPaper: (
+    body: ImportDocxPaperInput & { signal?: AbortSignal },
+    options?: { signal?: AbortSignal },
+  ) => {
+    const { signal: bodySignal, ...payload } = body;
+    return requestJson<DocxImportResponse>('/papers/import-docx', {
       method: 'POST',
-      body: JSON.stringify(body),
-    }),
+      body: JSON.stringify(payload),
+      signal: options?.signal ?? bodySignal,
+    });
+  },
   getPaper: (id: string) => requestJson<PaperDetail>(`/papers/${encodeURIComponent(id)}`),
   runPaper: (id: string) =>
     requestJson<Paper>(`/papers/${encodeURIComponent(id)}/run`, { method: 'POST' }),
