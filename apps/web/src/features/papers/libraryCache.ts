@@ -18,6 +18,9 @@ export function refreshSharedQuestion(client: QueryClient) {
 export function removePaper(client: QueryClient, id: string) {
   void client.cancelQueries({ queryKey: ['papers'] });
   client.setQueryData<Paper[]>(['papers'], (rows) => rows?.filter((p) => p.id !== id));
+  client.setQueriesData<{ id: string }[]>({ queryKey: ['papers', 'summary'] }, (rows) =>
+    rows?.filter((p) => p.id !== id),
+  );
   client.removeQueries({ queryKey: ['paper', id] });
   refreshReferences(client);
 }

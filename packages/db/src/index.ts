@@ -13,6 +13,8 @@ import type {
   SearchFilter,
   SearchTable,
   Summary,
+  PaperListSummary,
+  BatchFeedSummary,
 } from './repositories.js';
 import { databaseConfig } from './migrate.js';
 export * from './repositories.js';
@@ -250,6 +252,40 @@ export class PgRepositories implements Repositories {
       ownerId ? [ownerId] : [],
     );
     return rows.map((r) => ({ ...parse('batches', r), counts: r.counts }));
+  }
+  async paperListSummaries(ownerId?: string, sourceKind?: 'library' | 'draft' | 'all'): Promise<PaperListSummary[]> {
+    const params: unknown[] = [];
+    const where: string[] = [];
+    if (ownerId) where.push(`owner_id=$${params.push(ownerId)}`);
+    if (sourceKind && sourceKind !== 'all') where.push(`source_kind=$${params.push(sourceKind)}`);
+    if (sourceKind !== 'all') where.push(`NOT (source_kind='draft' AND jsonb_array_length(source_files)=0)`);
+    const { rows } = await this.query(
+      `SELECT id,owner_id,title,subject,source_kind,status,page_count,progress_text,error,created_at,updated_at,
+       jsonb_array_length(source_files) AS source_file_count,jsonb_array_length(answer_files) AS answer_file_count,
+       COALESCE((SELECT bool_and(file->>'mime'='application/vnd.openxmlformats-officedocument.wordprocessingml.document') FROM jsonb_array_elements(source_files) file),false) AS all_source_files_word
+       FROM papers ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC`, params);
+    return rows.map((row) => ({ id: row.id, ownerId: row.owner_id, title: row.title, subject: row.subject,
+      sourceKind: row.source_kind, status: row.status, pageCount: row.page_count, progressText: row.progress_text,
+      error: row.error, sourceFileCount: Number(row.source_file_count), answerFileCount: Number(row.answer_file_count),
+      allSourceFilesWord: Boolean(row.all_source_files_word), createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString() })) as PaperListSummary[];
+  }
+  async batchFeedSummaries(ownerId?: string): Promise<BatchFeedSummary[]> {
+    const params: unknown[] = [];
+    const ownerClause = ownerId ? `WHERE b.owner_id=$${params.push(ownerId)}` : '';
+    const { rows } = await this.query(
+      `SELECT b.id,b.owner_id,b.title,b.class_id,
+       CASE WHEN p.id IS NOT NULL AND NOT (p.source_kind='draft' AND jsonb_array_length(p.source_files)=0) THEN b.paper_id ELSE NULL END AS paper_id,
+       CASE WHEN p.id IS NOT NULL AND NOT (p.source_kind='draft' AND jsonb_array_length(p.source_files)=0) THEN p.title ELSE NULL END AS paper_title,
+       b.created_at,b.published,
+       json_build_object('total',count(s.id),'running',count(*) FILTER(WHERE s.status IN ('queued','grading')),
+       'done',count(*) FILTER(WHERE s.status='done'),'failed',count(*) FILTER(WHERE s.status='failed'),
+       'needsReview',count(*) FILTER(WHERE s.needs_review_count>0)) AS counts
+       FROM batches b LEFT JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id LEFT JOIN submissions s ON s.batch_id=b.id
+       ${ownerClause} GROUP BY b.id,p.id ORDER BY b.created_at DESC`, params);
+    return rows.map((row) => ({ id: row.id, ownerId: row.owner_id, title: row.title, classId: row.class_id,
+      paperId: row.paper_id, paperTitle: row.paper_title, status: row.counts.running > 0 ? 'running' : row.counts.failed > 0 && row.counts.done === 0 ? 'failed' : row.counts.total > 0 ? 'done' : 'queued',
+      published: row.published, createdAt: new Date(row.created_at).toISOString(), counts: row.counts }));
   }
   async mistakeSourcesByResultIds(
     resultIds: string[],

@@ -332,6 +332,10 @@ export function gradingRoutes(ctx: Context) {
     const sub = exists(await db.get('submissions', id));
     return { sub, b: await readBatch(a, sub.batchId) };
   }
+  app.get(prefix + '/batches/summary', async (req) => {
+    const a = await teacher(req);
+    return db.batchFeedSummaries(a.role === 'admin' ? undefined : a.id);
+  });
   app.get(prefix + '/batches', async (req) => {
     const a = await teacher(req);
     const summaries = await db.batchSummaries(a.role === 'admin' ? undefined : a.id);

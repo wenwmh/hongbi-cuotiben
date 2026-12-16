@@ -3,7 +3,7 @@ import { newRequestId } from '@/lib/requestId';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BatchSummary } from '@hongbi/schema';
+import type { BatchFeedSummary } from '@/lib/api';
 import {
   ArrowRight,
   CalendarClock,
@@ -76,7 +76,7 @@ interface UnifiedAssessmentRow {
   classId: string | null;
   paperId: string | null;
   createdAt: string;
-  batch: BatchSummary | null;
+  batch: BatchFeedSummary | null;
   assignment: AssignmentSummaryView | null;
 }
 
@@ -309,8 +309,8 @@ export function BatchesPage() {
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const batchesQuery = useQuery({
-    queryKey: ['batches'],
-    queryFn: api.listBatches,
+    queryKey: ['batches', 'summary'],
+    queryFn: api.listBatchSummaries,
     placeholderData: keepPreviousData,
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((b) => b.counts.running > 0)
@@ -327,7 +327,7 @@ export function BatchesPage() {
         : false,
   });
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
-  const papersQuery = useQuery({ queryKey: ['papers'], queryFn: api.listPapers });
+  const papersQuery = useQuery({ queryKey: ['papers', 'summary'], queryFn: () => api.listPaperSummaries() });
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],

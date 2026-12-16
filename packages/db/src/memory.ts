@@ -6,6 +6,8 @@ import type {
   Filter,
   MistakeSourceRecord,
   PaperPositions,
+  PaperListSummary,
+  BatchFeedSummary,
   Repositories,
   SearchFilter,
   QuestionKeywordPage,
@@ -230,6 +232,29 @@ export class MemoryRepositories implements Repositories {
     return (await this.list('batches', { ownerId }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((b) => ({ ...b, counts: counts.get(b.id) ?? zero() }));
+  }
+  async paperListSummaries(ownerId?: string, sourceKind?: 'library' | 'draft' | 'all'): Promise<PaperListSummary[]> {
+    return (await this.list('papers', ownerId ? { ownerId } : {}))
+      .filter((paper) => (!sourceKind || sourceKind === 'all' || paper.sourceKind === sourceKind) &&
+        (sourceKind === 'all' || !(paper.sourceKind === 'draft' && paper.sourceFiles.length === 0)))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((paper) => ({ id: paper.id, ownerId: paper.ownerId, title: paper.title, subject: paper.subject,
+        sourceKind: paper.sourceKind, status: paper.status, pageCount: paper.pageCount, progressText: paper.progressText,
+        error: paper.error, createdAt: paper.createdAt, updatedAt: paper.updatedAt,
+        sourceFileCount: paper.sourceFiles.length, answerFileCount: paper.answerFiles.length,
+        allSourceFilesWord: paper.sourceFiles.length > 0 && paper.sourceFiles.every((file) => file.mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') }));
+  }
+  async batchFeedSummaries(ownerId?: string): Promise<BatchFeedSummary[]> {
+    const papers = new Map((await this.list('papers')).map((paper) => [paper.id, paper]));
+    const summaries = await this.batchSummaries(ownerId);
+    return summaries.map((batch) => {
+      const paper = batch.paperId ? papers.get(batch.paperId) : undefined;
+      const showPaper = Boolean(paper && paper.ownerId === batch.ownerId && !(paper.sourceKind === 'draft' && paper.sourceFiles.length === 0));
+      return { id: batch.id, ownerId: batch.ownerId, title: batch.title, classId: batch.classId,
+        paperId: showPaper ? batch.paperId : null, paperTitle: showPaper ? paper!.title : null,
+        status: batch.counts.running > 0 ? 'running' : batch.counts.failed > 0 && batch.counts.done === 0 ? 'failed' : batch.counts.total > 0 ? 'done' : 'queued',
+        published: batch.published, createdAt: batch.createdAt, counts: batch.counts };
+    });
   }
   async mistakeSourcesByResultIds(
     resultIds: string[],

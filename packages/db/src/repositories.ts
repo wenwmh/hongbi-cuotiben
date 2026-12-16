@@ -26,6 +26,34 @@ export interface PaperPositions {
   items: Pick<Entities['paperItems'], 'id' | 'questionId'>[];
   mirrors: Pick<Entities['paperQuestions'], 'id' | 'questionId' | 'figureImageKey'>[];
 }
+export interface PaperListSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  subject: string;
+  sourceKind: 'library' | 'draft';
+  status: 'queued' | 'extracting' | 'done' | 'failed';
+  pageCount: number;
+  progressText: string;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  sourceFileCount: number;
+  answerFileCount: number;
+  allSourceFilesWord: boolean;
+}
+export interface BatchFeedSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  classId: string | null;
+  paperId: string | null;
+  paperTitle: string | null;
+  status: string;
+  published: boolean;
+  createdAt: string;
+  counts: Summary['counts'];
+}
 export interface MistakeSourceRecord {
   questionResultId: string;
   ownerId: string;
@@ -53,6 +81,8 @@ export interface Repositories {
   remove(table: Entity, id: string): Promise<void>;
   transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T>;
   batchSummaries(ownerId?: string): Promise<Summary[]>;
+  paperListSummaries(ownerId?: string, sourceKind?: 'library' | 'draft' | 'all'): Promise<PaperListSummary[]>;
+  batchFeedSummaries(ownerId?: string): Promise<BatchFeedSummary[]>;
   mistakeSourcesByResultIds(resultIds: string[], ownerId?: string): Promise<Map<string, MistakeSourceRecord>>;
   keyword<K extends SearchTable>(
     table: K,
