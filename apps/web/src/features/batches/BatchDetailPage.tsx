@@ -1730,6 +1730,7 @@ export function BatchDetailPage() {
             <Button
               size="sm"
               variant="secondary"
+              className="max-sm:min-h-[40px]"
               disabled={errorQuery.isFetching}
               onClick={() => void errorQuery.refetch()}
             >

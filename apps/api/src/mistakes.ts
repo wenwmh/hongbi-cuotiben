@@ -697,15 +697,26 @@ export function mistakeRoutes(ctx: Context) {
   async function loadOverview(ownerId: string, classId?: string): Promise<MistakeOverviewData> {
     if (db.mistakeOverview) return db.mistakeOverview(ownerId, classId);
     const rows = await listLite(db, 'mistakes', { ownerId });
-    const resultIds = rows.flatMap((row) => row.questionResultId ? [row.questionResultId] : []);
-    const sources = await db.mistakeSourcesByResultIds(resultIds, ownerId);
+    const enriched = await attachSources(rows);
     const students = new Map<string, string>();
-    const unbound = rows.map(({ id, paperQuestionId, stemLatex, questionResultId }) => {
-      const source = questionResultId ? sources.get(questionResultId) ?? null : null;
+    const unbound = enriched.map(({ id, paperQuestionId, stemLatex, source }) => {
       if (source?.studentId && (!classId || source.classId === classId) && !students.has(source.studentId)) {
         students.set(source.studentId, source.submissionLabel || source.studentId);
       }
-      return { id, paperQuestionId, stemLatex, source };
+      return {
+        id,
+        paperQuestionId,
+        stemLatex,
+        source:
+          source?.batchId && source.submissionId
+            ? {
+                batchId: source.batchId,
+                questionNo: source.questionNo,
+                submissionId: source.submissionId,
+                studentId: source.studentId,
+              }
+            : null,
+      };
     });
     return {
       total: 0, highFrequency: 0, unbound,

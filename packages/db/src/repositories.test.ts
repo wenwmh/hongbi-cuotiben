@@ -1484,6 +1484,40 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         expect(overview.unbound).toHaveLength(1);
         expect(overview.unbound[0].id).toBe(mManual.id);
         expect(overview.students.map((s) => s.value).sort()).toEqual([pushStu1, pushStu2].sort());
+
+        // Mismatched paper_questions slot (e.g. historical mistake pointing to old questionId while slot rebound to new questionId)
+        // must move to unbound instead of merging with the new variant in bound groups.
+        const qOrig = await db.put('questions', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          poolStatus: 'verified',
+          subject: '数学',
+          kind: 'written',
+          defaultMaxScore: 5,
+          stemLatex: '历史原题干 $a+b=1$',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const qNew = await db.put('questions', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          poolStatus: 'verified',
+          subject: '数学',
+          kind: 'written',
+          defaultMaxScore: 5,
+          stemLatex: '新变式题干 $c+d=2$',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('paperQuestions', { ...pq1, questionId: qNew.id });
+        await db.put('questionResults', { ...qr1, questionId: qOrig.id });
+        await db.put('questionResults', { ...qr2, questionId: qNew.id });
+        await db.put('mistakes', { ...mBound1, questionId: qNew.id });
+        const overviewAfterRebind = await db.mistakeOverview(pushTeacher, cls.id);
+        expect(overviewAfterRebind.total).toBe(1);
+        expect(overviewAfterRebind.highFrequency).toBe(0);
+        expect(overviewAfterRebind.unbound.map((u) => u.id).sort()).toEqual([mBound1.id, mManual.id].sort());
+        expect(overviewAfterRebind.unbound.find((u) => u.id === mBound1.id)?.stemLatex).toBe('历史原题干 $a+b=1$');
       } finally {
         for (const uid of [pushTeacher, pushOtherTeacher, pushStu1, pushStu2, pushStuLeft]) {
           await db.remove('users', uid).catch(() => {});

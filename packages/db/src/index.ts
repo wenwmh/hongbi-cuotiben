@@ -206,18 +206,53 @@ export class PgRepositories implements Repositories {
     return rows.map((row) => parse(k, row));
   }
   async mistakeOverview(ownerId: string, classId?: string): Promise<MistakeOverviewData> {
-    // Group bound questions in PG. Only legacy keys need the shared JS normalization rules.
+    // Group bound questions in PG. Only legacy/mismatched keys need the shared JS normalization rules.
     const { rows } = await this.query(
-      `WITH facts AS (
-         SELECT m.id, m.paper_question_id, b.id AS batch_id, b.class_id, qr.question_no,
+      `WITH base AS (
+         SELECT m.id, m.owner_id, m.paper_question_id, m.question_id AS mistake_question_id, m.stem_latex,
+                b.id AS batch_id, b.class_id, qr.question_no,
+                CASE WHEN b.id IS NOT NULL THEN qr.question_id END AS result_question_id,
+                CASE WHEN b.id IS NOT NULL THEN qr.wrong_excerpt_latex END AS wrong_excerpt_latex,
                 CASE WHEN b.id IS NOT NULL THEN s.id END AS submission_id,
                 CASE WHEN b.id IS NOT NULL THEN s.student_id END AS student_id, s.label,
-                CASE WHEN m.paper_question_id IS NULL THEN m.stem_latex END AS stem
+                pq.id AS slot_id, pq.question_id AS slot_question_id
          FROM mistakes m
          LEFT JOIN question_results qr ON qr.id=m.question_result_id
          LEFT JOIN submissions s ON s.id=qr.submission_id
          LEFT JOIN batches b ON b.id=s.batch_id AND b.owner_id=m.owner_id
+         LEFT JOIN paper_questions pq ON pq.id=m.paper_question_id AND pq.owner_id=m.owner_id
          WHERE m.owner_id=$1
+       ), facts AS (
+         SELECT base.id,
+                CASE
+                  WHEN base.slot_id IS NOT NULL
+                       AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                       AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id)
+                  THEN NULL
+                  ELSE base.paper_question_id
+                END AS paper_question_id,
+                base.batch_id, base.class_id, base.question_no, base.submission_id, base.student_id, base.label,
+                CASE
+                  WHEN base.paper_question_id IS NULL
+                       OR (base.slot_id IS NOT NULL
+                           AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                           AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id))
+                  THEN CASE
+                    WHEN (coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                          AND base.mistake_question_id IS NOT NULL
+                          AND coalesce(base.result_question_id, base.mistake_question_id) <> base.mistake_question_id)
+                         OR (base.mistake_question_id IS NULL
+                             AND base.slot_id IS NOT NULL
+                             AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                             AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id))
+                    THEN coalesce(q.stem_latex, base.wrong_excerpt_latex, '')
+                    ELSE base.stem_latex
+                  END
+                END AS stem
+         FROM base
+         LEFT JOIN questions q
+           ON q.id = coalesce(base.result_question_id, base.mistake_question_id)
+          AND q.owner_id = base.owner_id
        ), groups AS (
          SELECT paper_question_id,
                 CASE WHEN count(submission_id)=0 THEN count(*)
