@@ -321,6 +321,7 @@ function QuestionEditorPane({
   nextQuestion,
   focusPartRequest,
   onDeleted,
+  onStaleReload,
   onSelectQuestion,
   onRequestMerge,
   editorHandleRef,
@@ -332,6 +333,7 @@ function QuestionEditorPane({
   nextQuestion: PaperQuestion | null;
   focusPartRequest?: { partId: string; seq: number } | null;
   onDeleted: (questionId: string) => void;
+  onStaleReload: () => Promise<void> | void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
   editorHandleRef?: React.MutableRefObject<ActiveQuestionEditorHandle | null>;
@@ -368,6 +370,7 @@ function QuestionEditorPane({
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
+  const deleteVersionRef = useRef<string | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const deleteLock = useSubmitLock();
   const [splitOpen, setSplitOpen] = useState(false);
@@ -625,10 +628,11 @@ function QuestionEditorPane({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => api.deletePaperQuestion(question.id, question.updatedAt),
+    mutationFn: (expectedUpdatedAt: string) => api.deletePaperQuestion(question.id, expectedUpdatedAt),
     onSuccess: () => {
       setDeleteOpen(false);
       setDeleteError(undefined);
+      deleteVersionRef.current = null;
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       refreshReferences(queryClient);
@@ -637,8 +641,11 @@ function QuestionEditorPane({
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 412) {
-        setDeleteError('本题内容已变更或已重新关联，未执行移除。请先重新加载并核对本题，再确认移除。');
-        void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+        setDeleteOpen(false);
+        setDeleteError(undefined);
+        deleteVersionRef.current = null;
+        push('本题内容已变更或已重新关联，未执行移除。已重新加载最新题面，请核对后再决定。', 'info');
+        void onStaleReload();
         return;
       }
       setDeleteError((err as Error).message);
@@ -930,11 +937,12 @@ function QuestionEditorPane({
               onClick={() => {
                 setDeleteError(undefined);
                 if (!question.updatedAt?.trim()) {
-                  setDeleteError('本题缺少更新时间，已重新读取试卷。请核对最新内容后再次操作。');
+                  deleteVersionRef.current = null;
                   void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-                  setDeleteOpen(true);
+                  push('本题缺少更新时间，正在重新读取试卷，请核对后再操作', 'info');
                   return;
                 }
+                deleteVersionRef.current = question.updatedAt;
                 setDeleteOpen(true);
               }}
               ref={deleteTrigger}
@@ -1764,7 +1772,10 @@ function QuestionEditorPane({
         onOpenChange={(v) => {
           if (!v && (deleteMutation.isPending || deleteLock.locked)) return;
           setDeleteOpen(v);
-          if (!v) setDeleteError(undefined);
+          if (!v) {
+            setDeleteError(undefined);
+            deleteVersionRef.current = null;
+          }
         }}
         title={`从本卷移除第 ${question.no} 题？`}
         description="只移除本卷编排中的这道题及其卷内文件，题库原题和其他试卷保留。"
@@ -1772,8 +1783,17 @@ function QuestionEditorPane({
         loading={deleteMutation.isPending || deleteLock.locked}
         error={deleteError}
         onConfirm={() => {
+          const expectedVersion = deleteVersionRef.current;
+          if (!expectedVersion || expectedVersion !== question.updatedAt) {
+            setDeleteOpen(false);
+            setDeleteError(undefined);
+            deleteVersionRef.current = null;
+            push('本题内容已变更或已重新关联，未执行移除。正在重新加载最新题面，请核对后再决定。', 'info');
+            void onStaleReload();
+            return;
+          }
           setDeleteError(undefined);
-          deleteLock.trigger(() => deleteMutation.mutate());
+          deleteLock.trigger(() => deleteMutation.mutate(expectedVersion));
         }}
       />
 
@@ -3123,7 +3143,7 @@ export function PaperEditorPage() {
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => navigate('/papers?tab=papers')}
               >
-                返回试卷库
+                返回试卷
               </Button>
             </div>
           }
@@ -3255,7 +3275,7 @@ export function PaperEditorPage() {
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/papers?tab=papers"
-            aria-label="返回试卷库"
+            aria-label="返回试卷"
             className={cn(
               'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
               SOLID_FOCUS_RING,
@@ -3545,7 +3565,7 @@ export function PaperEditorPage() {
                     className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                     onClick={() => navigate('/papers?tab=papers')}
                   >
-                    返回试卷库
+                    返回试卷
                   </Button>
                   <Button
                     variant="primary"
@@ -4234,7 +4254,15 @@ export function PaperEditorPage() {
                           ?? document.querySelector<HTMLElement>('#paper-outline-tree-list');
                         nextFocus?.focus({ preventScroll: true });
                       });
+                    } else {
+                      requestAnimationFrame(() => {
+                        document.querySelector<HTMLElement>('[data-slot="paper-empty-actions"] button')?.focus({ preventScroll: true });
+                      });
                     }
+                  }}
+                  onStaleReload={async () => {
+                    await queryClient.refetchQueries({ queryKey: ['paper', paperId] });
+                    setEditorRevision((v) => v + 1);
                   }}
                   onSelectQuestion={(qid, rebuild) => {
                     setSelectedQid(qid);
@@ -4249,7 +4277,7 @@ export function PaperEditorPage() {
                     icon={<FileCode2 className="h-6 w-6" />}
                     title="试卷中暂无题目"
                     action={
-                      <div className="flex flex-wrap items-center justify-center gap-2">
+                      <div data-slot="paper-empty-actions" className="flex flex-wrap items-center justify-center gap-2">
                         <Button
                           variant="secondary"
                           className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}

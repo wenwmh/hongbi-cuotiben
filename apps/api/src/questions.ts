@@ -52,7 +52,7 @@ import {
   stripEmbedding,
 } from './context.js';
 import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
-import { assertExpectedUpdatedAt, nextUpdatedAt } from './deletion-guards.js';
+import { assertExpectedUpdatedAt, compareLockId, nextUpdatedAt } from './deletion-guards.js';
 import { lockLinkedMistakes } from './linked-mistakes.js';
 import { searchQuestionPage } from './question-search.js';
 import {
@@ -627,7 +627,7 @@ export async function lockPapersAndQuestion(
   const prePqs = await listLite(tx, 'paperQuestions', { questionId });
   const initialPaperIds = [
     ...new Set([...extraPaperIds, ...preItems.map((i) => i.paperId), ...prePqs.map((p) => p.paperId)]),
-  ].sort();
+  ].sort(compareLockId);
 
   for (const pid of initialPaperIds) {
     await tx.lock('papers', pid);
@@ -741,7 +741,7 @@ export async function syncPoolQuestionToPapersAndMistakes(
   const itemById = new Map(linkedItems.map((pi) => [pi.id, pi]));
   const affectedPaperIds = new Set<string>();
 
-  for (const pq of [...linkedPqs].sort((a, b) => a.id.localeCompare(b.id))) {
+  for (const pq of [...linkedPqs].sort((a, b) => compareLockId(a.id, b.id))) {
     if (pq.id === skipPaperQuestionId) {
       affectedPaperIds.add(pq.paperId);
       continue;
@@ -764,7 +764,7 @@ export async function syncPoolQuestionToPapersAndMistakes(
           ...slot,
           maxScore: reconciled.maxScore,
           partScoresOverride: reconciled.partScoresOverride,
-          updatedAt: stamp,
+          updatedAt: nextUpdatedAt(slot.updatedAt, stamp),
         });
       }
     }
@@ -798,19 +798,19 @@ export async function syncPoolQuestionToPapersAndMistakes(
       normalizedText: updated.normalizedText,
       embedding: updated.embedding,
       embeddingSpace: updated.embeddingSpace,
-      updatedAt: stamp,
+      updatedAt: nextUpdatedAt(pq.updatedAt, stamp),
     });
     affectedPaperIds.add(pq.paperId);
   }
 
-  for (const pid of [...affectedPaperIds].sort()) {
+  for (const pid of [...affectedPaperIds].sort(compareLockId)) {
     const livePaper = await tx.get('papers', pid);
     if (!livePaper) continue;
     const paperQs = (await listLite(tx, 'paperQuestions', { paperId: pid })).sort(byOrder);
     await tx.put('papers', {
       ...livePaper,
       fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
-      updatedAt: stamp,
+      updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
     });
   }
 
@@ -1343,7 +1343,7 @@ export function questionRoutes(ctx: Context) {
               const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
               live = exists(liveQuestion);
             } else {
-              for (const pid of extraPaperIds.sort()) {
+              for (const pid of [...extraPaperIds].sort(compareLockId)) {
                 lockedRebindPapers.set(pid, await lockPaperBatches(tx, pid));
               }
               live = exists(await tx.lock('questions', pre.id));
@@ -1495,7 +1495,7 @@ export function questionRoutes(ctx: Context) {
                   maxScore: newQuestion.defaultMaxScore,
                   partScoresOverride: null,
                   rubricOverride: null,
-                  updatedAt: stamp,
+                  updatedAt: nextUpdatedAt(reboundItem.updatedAt, stamp),
                 });
                 await tx.put('questions', {
                   ...live,
@@ -1528,7 +1528,7 @@ export function questionRoutes(ctx: Context) {
                     normalizedText: newQuestion.normalizedText,
                     embedding: newQuestion.embedding,
                     embeddingSpace: newQuestion.embeddingSpace,
-                    updatedAt: stamp,
+                    updatedAt: nextUpdatedAt(mirrorPq.updatedAt, stamp),
                   });
                   const livePaper = await tx.get('papers', reboundItem.paperId);
                   if (livePaper) {
@@ -1536,7 +1536,7 @@ export function questionRoutes(ctx: Context) {
                     await tx.put('papers', {
                       ...livePaper,
                       fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
-                      updatedAt: stamp,
+                      updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
                     });
                   }
                 }

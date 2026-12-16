@@ -132,14 +132,14 @@ export class PgRepositories implements Repositories {
          SELECT question_id FROM paper_items ${filter}
          UNION
          SELECT question_id FROM paper_questions ${filter}
-       ) ORDER BY id FOR UPDATE`,
+       ) ORDER BY id COLLATE "C" FOR UPDATE`,
       params,
     );
     return rows.map((row) => parse('questions', row));
   }
   async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
     const params = positionId ? [paperId, positionId] : [paperId];
-    const where = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} ORDER BY id FOR UPDATE`;
+    const where = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} ORDER BY id COLLATE "C" FOR UPDATE`;
     // Block new FK references in global lock order (paper_items -> paper_questions). Check history in a fresh statement after both locks.
     const items = await this.query(`SELECT id, question_id AS "questionId" FROM paper_items ${where}`, params);
     const mirrors = await this.query(

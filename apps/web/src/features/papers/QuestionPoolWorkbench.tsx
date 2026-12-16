@@ -1043,7 +1043,7 @@ export function QuestionPoolView({
               setKindFilter(e.target.value as PoolKindFilter);
               goToPage(0);
             }}
-            className="h-8 w-28 max-sm:min-h-10 max-sm:w-32 sm:text-xs max-sm:text-sm"
+            className="h-8 w-28 max-sm:min-h-[40px] max-sm:w-32 sm:text-xs max-sm:text-[16px]"
           >
             <option value="all">全部题型</option>
             <option value="choice">选择题</option>
@@ -1072,7 +1072,7 @@ export function QuestionPoolView({
                     goToPage(0);
                   }}
                   className={cn(
-                    'inline-flex h-8 max-sm:min-h-10 items-center whitespace-nowrap rounded-[4px] border px-2 text-xs font-medium transition-colors cursor-pointer',
+                    'inline-flex h-8 max-sm:min-h-[40px] items-center whitespace-nowrap rounded-[4px] border px-2 text-xs font-medium transition-colors cursor-pointer',
                     active
                       ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
@@ -1083,7 +1083,7 @@ export function QuestionPoolView({
               );
             })}
           </div>
-          <Button size="sm" variant="ghost" className="max-sm:min-h-10 max-sm:px-1"
+          <Button size="sm" variant="ghost" className="max-sm:min-h-[40px] max-sm:px-1"
             onClick={() => navigate('/papers?tab=search')}>
             <Search className="h-3.5 w-3.5 max-sm:hidden" />
             试卷查重
@@ -1334,7 +1334,7 @@ export function QuestionPoolView({
         onOpenChange={(open) => { if (!open) manage.cancel(); }}
         title={deleting ? `从题库永久删除 ${targets.length} 道题？` : `确认将 ${targets.length} 道题入库？`}
         description={deleting
-          ? '仅删除下列本页原题，无法恢复。已批改的分数、作答和错题记录保留，历史答卷可能无法再显示题干、标准答案和配图。'
+          ? '仅删除下列未被试卷、批改结果或错题记录引用的本页原题，删除后无法恢复。'
           : '以下待确认题目将标记为已入库，已有试卷的内容和分值保持原样。'}
         tone={deleting ? 'danger' : 'brand'}
         confirmLabel={deleting ? '确认删除' : '确认入库'}

@@ -1,5 +1,6 @@
 import { listIn, type Repositories } from '@hongbi/db';
 import type { Entities } from '@hongbi/schema';
+import { compareLockId } from './deletion-guards.js';
 
 export async function lockLinkedMistakes(
   tx: Repositories,
@@ -15,7 +16,7 @@ export async function lockLinkedMistakes(
   }
   const locked = [];
   // 与改判和撤销使用相同的 ID 顺序。
-  for (const id of [...mistakeMap.keys()].sort()) {
+  for (const id of [...mistakeMap.keys()].sort(compareLockId)) {
     const row = await tx.lock('mistakes', id);
     if (row) locked.push(row);
   }

@@ -54,18 +54,18 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
             全选本页（{items.length} 题）
           </label>
           <span aria-live="polite">已选 {selected.length} 题 · 合计 {formatScore(score)} 分</span>
-          {selected.length > 0 && <button className="min-h-8 underline" onClick={manage.clear}>清空全部</button>}
+          {selected.length > 0 && <button type="button" className="min-h-8 underline" onClick={manage.clear}>清空全部</button>}
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" variant="secondary" className="px-2 max-sm:min-h-10"
+          <Button size="sm" variant="secondary" className="px-2 max-sm:min-h-[40px]"
             disabled={!manage.verifyCount} onClick={(e) => manage.prepare('verify', e.currentTarget)}>
             批量入库（{manage.verifyCount}）
           </Button>
-          <Button size="sm" variant="secondary" className="px-2 text-[var(--verdict-wrong)] max-sm:min-h-10"
+          <Button size="sm" variant="secondary" className="px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
             disabled={!manage.deleteCount} onClick={(e) => manage.prepare('delete', e.currentTarget)}>
             删除（{manage.deleteCount}）
           </Button>
-          <Button size="sm" variant="brand" className="px-2 max-sm:min-h-10"
+          <Button size="sm" variant="brand" className="px-2 max-sm:min-h-[40px]"
             disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
         </div>
       </div>

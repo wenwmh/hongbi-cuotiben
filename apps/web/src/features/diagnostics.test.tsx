@@ -532,8 +532,8 @@ describe('Issue #3 失败诊断闭环与批次详情粘贴守卫', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新提取' }));
     await waitFor(() => expect(mockApi.runPaper).toHaveBeenCalledWith('p-failed'));
 
-    // 点击「返回试卷库」跳转回 /papers
-    fireEvent.click(screen.getByRole('button', { name: '返回试卷库' }));
+    // 点击「返回试卷」跳转回 /papers
+    fireEvent.click(screen.getByRole('button', { name: '返回试卷' }));
     expect(await screen.findByTestId('papers-list-marker')).toBeInTheDocument();
   });
 

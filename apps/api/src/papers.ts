@@ -100,6 +100,7 @@ import {
 import { buildHybridScored, searchBody, searchScored } from './search.js';
 import {
   assertExpectedUpdatedAt,
+  compareLockId,
   guardPaperDeletion,
   lockPaperForDeletion,
   nextUpdatedAt,
@@ -131,7 +132,7 @@ export function paperRoutes(ctx: Context) {
     stamp: string,
     prelocked?: ReadonlyMap<string, PoolQuestion>,
   ) {
-    const ids = [...new Set(questionIds)].filter((id): id is string => Boolean(id)).sort();
+    const ids = [...new Set(questionIds)].filter((id): id is string => Boolean(id)).sort(compareLockId);
     if (!ids.length) return;
     const locked = [];
     for (const qid of ids) {
@@ -257,13 +258,18 @@ export function paperRoutes(ctx: Context) {
       embedding: number[] | null;
       embeddingSpace: string;
       at: string;
+      prelocked?: Map<string, PoolQuestion>;
     },
   ): Promise<{ question: PoolQuestion; reused: boolean }> {
     if (args.contentFingerprint) {
-      const candidates = await listLite(tx, 'questions', {
-        ownerId: args.ownerId,
-        contentFingerprint: args.contentFingerprint,
-      });
+      const candidates = args.prelocked
+        ? [...args.prelocked.values()].filter(
+            (c) => c.ownerId === args.ownerId && c.contentFingerprint === args.contentFingerprint,
+          )
+        : await listLite(tx, 'questions', {
+            ownerId: args.ownerId,
+            contentFingerprint: args.contentFingerprint,
+          });
       for (const c of candidates) {
         if (c.poolStatus !== 'verified') continue;
         if (args.matchSolution && !sameQuestionSolution(c, args)) continue;
@@ -278,7 +284,7 @@ export function paperRoutes(ctx: Context) {
           storage,
         );
         if (!figMatched) continue;
-        const locked = await tx.lock('questions', c.id);
+        const locked = args.prelocked ? args.prelocked.get(c.id) : await tx.lock('questions', c.id);
         if (locked) {
           if (args.matchSolution && questionVersion(locked) !== questionVersion(c)) continue;
           const bumped = await tx.put('questions', {
@@ -286,6 +292,7 @@ export function paperRoutes(ctx: Context) {
             usageCount: locked.usageCount + 1,
             updatedAt: nextUpdatedAt(locked.updatedAt, args.at),
           });
+          args.prelocked?.set(bumped.id, bumped);
           return { question: bumped, reused: true };
         }
       }
@@ -323,6 +330,7 @@ export function paperRoutes(ctx: Context) {
       createdAt: args.at,
       updatedAt: args.at,
     });
+    args.prelocked?.set(created.id, created);
     return { question: created, reused: false };
   }
   app.get(
@@ -415,7 +423,7 @@ export function paperRoutes(ctx: Context) {
       const at = now();
 
       const assembled = await db.transaction(async (tx) => {
-        const uniqueQids = [...new Set(items.map((item) => item.questionId))].sort();
+        const uniqueQids = [...new Set(items.map((item) => item.questionId))].sort(compareLockId);
         const questionById = new Map<string, PoolQuestion>();
         for (const qid of uniqueQids) {
           const q = exists(await tx.lock('questions', qid));
@@ -2357,26 +2365,6 @@ export function paperRoutes(ctx: Context) {
           bad('合并后的题号与现有题目冲突');
         }
         const [first, ...rest] = picked;
-        const allItems = await tx.list('paperItems', { paperId: p.id });
-        const pickedIdSet = new Set(picked.map((q) => q.id));
-        const pickedNoSet = new Set(picked.map((q) => q.no));
-        const pickedQuestionIds = [
-          ...new Set(
-            [
-              ...picked.map((q) => q.questionId),
-              ...allItems
-                .filter((it) => pickedIdSet.has(it.id) || pickedNoSet.has(it.no))
-                .map((it) => it.questionId),
-            ].filter((v): v is string => Boolean(v)),
-          ),
-        ].sort((x, y) => x.localeCompare(y));
-        const lockedPoolQuestions = new Map<string, PoolQuestion>();
-        for (const qid of pickedQuestionIds) {
-          const lockedQ = await tx.lock('questions', qid);
-          if (lockedQ) lockedPoolQuestions.set(qid, lockedQ);
-        }
-        await assertPaperIdleForMerge(tx, p, batches);
-        await assertSlotsUnusedForMerge(tx, p.id, picked);
         const combinedRubric = picked.flatMap((q) => q.rubric);
         if (combinedRubric.length > 30) {
           bad(`合并后采分点总数（${combinedRubric.length}）超过上限 30 条，请先精简后再合并`);
@@ -2539,6 +2527,42 @@ export function paperRoutes(ctx: Context) {
             ? LOCAL_EMBEDDING_SPACE
             : '';
 
+        // 严格遵守全局锁序：在锁定 assignments / submissions / paperItems / paperQuestions 之前，
+        // 将所选母题与指纹复用候选母题合并按码点升序统一加锁，杜绝反向锁 questions。
+        const allItems = await tx.list('paperItems', { paperId: p.id });
+        const pickedIdSet = new Set(picked.map((q) => q.id));
+        const pickedNoSet = new Set(picked.map((q) => q.no));
+        const pickedQuestionIds = [
+          ...new Set(
+            [
+              ...picked.map((q) => q.questionId),
+              ...allItems
+                .filter((it) => pickedIdSet.has(it.id) || pickedNoSet.has(it.no))
+                .map((it) => it.questionId),
+            ].filter((v): v is string => Boolean(v)),
+          ),
+        ];
+        const fingerprintCandidates =
+          first.questionId && normMerged.contentFingerprint
+            ? await listLite(tx, 'questions', {
+                ownerId: p.ownerId,
+                contentFingerprint: normMerged.contentFingerprint,
+              })
+            : [];
+        const questionIdsToLock = [
+          ...new Set([
+            ...pickedQuestionIds,
+            ...fingerprintCandidates.filter((c) => c.poolStatus === 'verified').map((c) => c.id),
+          ]),
+        ].sort(compareLockId);
+        const lockedPoolQuestions = new Map<string, PoolQuestion>();
+        for (const qid of questionIdsToLock) {
+          const lockedQ = await tx.lock('questions', qid);
+          if (lockedQ) lockedPoolQuestions.set(qid, lockedQ);
+        }
+        await assertPaperIdleForMerge(tx, p, batches);
+        await assertSlotsUnusedForMerge(tx, p.id, picked);
+
         let mergedQuestionId = first.questionId ?? null;
         let mergedPoolQ: PoolQuestion | null = null;
         if (mergedQuestionId) {
@@ -2575,16 +2599,10 @@ export function paperRoutes(ctx: Context) {
               normalizedText: normMerged.normalizedText,
               embedding: mergedEmbedding,
               embeddingSpace: mergedEmbeddingSpace,
-              updatedAt: stamp,
+              updatedAt: nextUpdatedAt(oldFirstPool.updatedAt, stamp),
             });
+            lockedPoolQuestions.set(mergedPoolQ.id, mergedPoolQ);
           } else {
-            if (oldFirstPool) {
-              await tx.put('questions', {
-                ...oldFirstPool,
-                usageCount: Math.max(0, oldFirstPool.usageCount - 1),
-                updatedAt: stamp,
-              });
-            }
             const { question: createdQ } = await findOrCreatePoolQuestion(tx, {
               ownerId: p.ownerId,
               subject: p.subject,
@@ -2613,6 +2631,7 @@ export function paperRoutes(ctx: Context) {
               embedding: mergedEmbedding,
               embeddingSpace: mergedEmbeddingSpace,
               at: stamp,
+              prelocked: lockedPoolQuestions,
             });
             mergedPoolQ = createdQ;
             mergedQuestionId = createdQ.id;
@@ -2637,7 +2656,7 @@ export function paperRoutes(ctx: Context) {
             partScoresOverride: null,
             rubricOverride: null,
             orderIndex: first.orderIndex,
-            updatedAt: stamp,
+            updatedAt: nextUpdatedAt(firstItem.updatedAt, stamp),
           });
         }
         let saved = await tx.put('paperQuestions', {
@@ -2661,7 +2680,12 @@ export function paperRoutes(ctx: Context) {
           createdAt: first.createdAt,
           updatedAt: stamp,
         });
-        await refreshQuestionUsage(tx, restQuestionIdsToDecrement, stamp, lockedPoolQuestions);
+        await refreshQuestionUsage(
+          tx,
+          [...pickedQuestionIds, mergedQuestionId, ...restQuestionIdsToDecrement],
+          stamp,
+          lockedPoolQuestions,
+        );
         if (mergedPoolQ) {
           await syncLinkedMistakesForQuestion(tx, {
             updated: mergedPoolQ,

@@ -92,7 +92,7 @@ export class MemoryRepositories implements Repositories {
       }
     }
     const out: Entities['questions'][] = [];
-    for (const qid of [...ids].sort((a, b) => a.localeCompare(b))) {
+    for (const qid of [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       const q = await this.lock('questions', qid);
       if (q) out.push(q);
     }
@@ -111,6 +111,8 @@ export class MemoryRepositories implements Repositories {
       if (mirror.paperId !== paperId || (positionId && mirror.id !== positionId)) continue;
       mirrors.push({ id: mirror.id, questionId: mirror.questionId, figureImageKey: mirror.figureImageKey });
     }
+    items.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    mirrors.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { items, mirrors };
   }
   async paperPositionHistory({ items, mirrors }: PaperPositions) {

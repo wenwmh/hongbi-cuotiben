@@ -1,5 +1,9 @@
-import type { Repositories } from '@hongbi/db';
+import { listIn, type Repositories } from '@hongbi/db';
 import { HttpError } from './context.js';
+
+export function compareLockId(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 export function assertExpectedUpdatedAt(
   expectedUpdatedAt: string | undefined,
@@ -19,7 +23,7 @@ export function nextUpdatedAt(...previousValues: string[]) {
 
 export async function lockPaperForDeletion(tx: Repositories, paperId: string) {
   // 批改写回也按批次、试卷的顺序加锁。拿到卷锁后不能再反向锁新关联的批次。
-  const batches = (await tx.list('batches', { paperId })).sort((a, b) => a.id.localeCompare(b.id));
+  const batches = (await tx.list('batches', { paperId })).sort((a, b) => compareLockId(a.id, b.id));
   const lockedIds = new Set<string>();
   for (const batch of batches) {
     const locked = await tx.lock('batches', batch.id);
@@ -40,25 +44,33 @@ export async function guardPaperDeletion(
     if (!lockedBatchIds.has(batch.id)) {
       throw new HttpError(409, '试卷关联的批次已变化，请刷新后重新确认');
     }
-    const assignments = (await tx.list('assignments', { batchId: batch.id })).sort((a, b) =>
-      a.id.localeCompare(b.id),
-    );
+  }
+
+  const batchIds = batches.map((batch) => batch.id);
+  if (batchIds.length > 0) {
+    const assignments = await listIn(tx, 'assignments', 'batchId', batchIds);
+    const assignmentIds = assignments.map((assignment) => assignment.id).sort(compareLockId);
     const lockedAssignments = [];
-    for (const assignment of assignments) {
-      const locked = await tx.lock('assignments', assignment.id);
+    for (const assignmentId of assignmentIds) {
+      const locked = await tx.lock('assignments', assignmentId);
       if (locked) lockedAssignments.push(locked);
     }
     if (lockedAssignments.some((assignment) => assignment.status === 'open')) {
       throw new HttpError(409, '试卷仍关联开放作业，删除会影响学生作答');
     }
 
-    if (
-      (await tx.exists('submissions', { batchId: batch.id, status: 'queued' })) ||
-      (await tx.exists('submissions', { batchId: batch.id, status: 'grading' }))
-    ) {
+    // 重试入队（queueSub）仅锁 submissions；先按全局码点升序锁全部答卷再检查状态，杜绝并发漏拦。
+    const submissions = await listIn(tx, 'submissions', 'batchId', batchIds);
+    const submissionIds = submissions.map((sub) => sub.id).sort(compareLockId);
+    const lockedSubmissions = [];
+    for (const submissionId of submissionIds) {
+      const locked = await tx.lock('submissions', submissionId);
+      if (locked) lockedSubmissions.push(locked);
+    }
+    if (lockedSubmissions.some((sub) => sub.status === 'queued' || sub.status === 'grading')) {
       throw new HttpError(409, '试卷仍有排队或正在批改的答卷，删除会影响批改');
     }
-    if (!positionId && (await tx.exists('submissions', { batchId: batch.id, status: 'done' }))) {
+    if (!positionId && lockedSubmissions.some((sub) => sub.status === 'done')) {
       throw new HttpError(409, '试卷已有批改结果，删除会影响历史答卷');
     }
 

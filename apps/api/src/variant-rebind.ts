@@ -1,6 +1,7 @@
 import { countRows, listIn, type Repositories } from '@hongbi/db';
 import type { Entities } from '@hongbi/schema';
 import { exists, HttpError, requireState } from './context.js';
+import { compareLockId } from './deletion-guards.js';
 
 const copyInstead = '请在题库另存为独立变式，保留原卷，再用变式新建试卷。';
 const mergeInstead = '请新建试卷或在无历史答卷/错题的新版本中再合并题目。';
@@ -10,7 +11,7 @@ const mergeInstead = '请新建试卷或在无历史答卷/错题的新版本中
 export async function lockPaperBatches(tx: Repositories, paperId: string) {
   const batchIds = (await tx.list('batches', { paperId }))
     .map((b) => b.id)
-    .sort((a, b) => a.localeCompare(b));
+    .sort(compareLockId);
   for (const id of batchIds) await tx.lock('batches', id);
   const paper = exists(await tx.lock('papers', paperId));
   const batches = await tx.list('batches', { paperId });
@@ -31,7 +32,7 @@ async function assertPaperIdle(
   const assignments = await listIn(tx, 'assignments', 'batchId', ids);
   const submissions = await listIn(tx, 'submissions', 'batchId', ids);
   // 关闭作业后仍可送批，需等学生提交事务结束后复查名册。
-  const assignmentIds = assignments.map((a) => a.id).sort((a, b) => a.localeCompare(b));
+  const assignmentIds = assignments.map((a) => a.id).sort(compareLockId);
   for (const id of assignmentIds) {
     const assignment = await tx.lock('assignments', id);
     requireState(assignment?.status !== 'open', busy);
@@ -39,7 +40,7 @@ async function assertPaperIdle(
   const roster = await listIn(tx, 'assignmentSubmissions', 'assignmentId', assignmentIds);
   requireState(!roster.some((r) => r.state === 'submitted' || r.state === 'grading'), busy);
   // 手动补题和重试只锁答卷。等待在先的写回后，再在槽位锁内查结果。
-  for (const id of submissions.map((s) => s.id).sort((a, b) => a.localeCompare(b))) {
+  for (const id of submissions.map((s) => s.id).sort(compareLockId)) {
     const sub = await tx.lock('submissions', id);
     requireState(sub?.status !== 'grading' && sub?.status !== 'queued', busy);
   }
@@ -88,7 +89,7 @@ export async function assertSlotsUnusedForMerge(
   paperId: string,
   picked: readonly Entities['paperQuestions'][],
 ) {
-  const pickedIds = [...new Set(picked.map((q) => q.id))].sort((a, b) => a.localeCompare(b));
+  const pickedIds = [...new Set(picked.map((q) => q.id))].sort(compareLockId);
   const pickedNoSet = new Set(picked.map((q) => q.no));
   const allItems = await tx.list('paperItems', { paperId });
   const relatedItemIds = [
@@ -96,7 +97,7 @@ export async function assertSlotsUnusedForMerge(
       ...pickedIds,
       ...allItems.filter((it) => pickedIds.includes(it.id) || pickedNoSet.has(it.no)).map((it) => it.id),
     ]),
-  ].sort((a, b) => a.localeCompare(b));
+  ].sort(compareLockId);
 
   for (const id of relatedItemIds) {
     await tx.lock('paperItems', id);

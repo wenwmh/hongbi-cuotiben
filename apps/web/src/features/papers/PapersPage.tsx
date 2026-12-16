@@ -697,7 +697,7 @@ export function PapersPage() {
           ) : papersQuery.isError ? (
             <EmptyState
               icon={<AlertCircle className="h-6 w-6 text-[var(--verdict-wrong)]" />}
-              title="加载试卷库失败"
+              title="加载试卷失败"
               description={(papersQuery.error as Error).message}
               action={
                 <Button variant="secondary" onClick={() => void papersQuery.refetch()}>

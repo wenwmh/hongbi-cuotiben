@@ -125,7 +125,7 @@ export function BatchProgress({ batch }: { batch: ReturnType<typeof useLibraryBa
           ))}
         </ul>
       </details>
-      {done === jobs.length && <button className="py-2 underline" onClick={clear}>收起结果</button>}
+      {done === jobs.length && <button type="button" className="py-2 underline" onClick={clear}>收起结果</button>}
     </div>
   );
 }

@@ -1635,4 +1635,221 @@ describe('Item #67 PR1: Question Pool & Zero-Copy Assembly API', () => {
     expect(mergedItem?.partScoresOverride).toBeNull();
     expect(mergedItem?.rubricOverride).toBeNull();
   });
+
+  it('locks submissions and sorts assignments/submissions globally by codepoint order in guardPaperDeletion', async () => {
+    const env = await setupEnv();
+    const q = (
+      await env.t1('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '删卷锁序验证题',
+      })
+    ).json().question;
+    const assembled = (
+      await env.t1('POST', '/papers/assemble', {
+        title: '删卷锁序验证卷',
+        items: [{ questionId: q.id, no: '1' }],
+      })
+    ).json();
+    const cls = await env.db.put('classes', {
+      id: randomUUID(),
+      ownerId: env.teacher1.id,
+      name: '锁序班',
+      code: '778899',
+      createdAt: env.at,
+    });
+    const bHigh = await env.db.put('batches', {
+      id: 'batch_z',
+      ownerId: env.teacher1.id,
+      classId: cls.id,
+      paperId: assembled.paper.id,
+      title: '高序批次',
+      createdAt: env.at,
+    });
+    const bLow = await env.db.put('batches', {
+      id: 'batch_A',
+      ownerId: env.teacher1.id,
+      classId: cls.id,
+      paperId: assembled.paper.id,
+      title: '低序批次',
+      createdAt: env.at,
+    });
+    // Cross-batch assignments with mixed case / punctuation to ensure global codepoint ordering
+    await env.db.put('assignments', {
+      id: 'asgn_z',
+      ownerId: env.teacher1.id,
+      classId: cls.id,
+      batchId: bLow.id,
+      title: '作业Z',
+      status: 'closed',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('assignments', {
+      id: 'asgn_A',
+      ownerId: env.teacher1.id,
+      classId: cls.id,
+      batchId: bHigh.id,
+      title: '作业A',
+      status: 'closed',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const subFailedHigh = await env.db.put('submissions', {
+      id: 'sub_z',
+      batchId: bLow.id,
+      label: '失败卷Z',
+      sourceFiles: [{ key: 'f1.png', name: 'f1.png', mime: 'image/png', bytes: 10 }],
+      status: 'failed',
+      totalScore: 0,
+      maxScore: 5,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const subFailedLow = await env.db.put('submissions', {
+      id: 'sub_A',
+      batchId: bHigh.id,
+      label: '失败卷A',
+      sourceFiles: [{ key: 'f2.png', name: 'f2.png', mime: 'image/png', bytes: 10 }],
+      status: 'failed',
+      totalScore: 0,
+      maxScore: 5,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+
+    const lockCalls: Array<{ table: string; id: string }> = [];
+    const origTx = env.db.transaction.bind(env.db);
+    vi.spyOn(env.db, 'transaction').mockImplementation(async (fn) =>
+      origTx(async (tx) => {
+        const origLock = tx.lock.bind(tx);
+        tx.lock = (async (table: Parameters<typeof tx.lock>[0], id: string) => {
+          lockCalls.push({ table, id });
+          return origLock(table, id);
+        }) as typeof tx.lock;
+        return fn(tx);
+      }),
+    );
+
+    // Deleting a paper with only failed submissions succeeds, while locking batches -> papers -> questions -> assignments -> submissions in global codepoint order.
+    const delSlot = await env.t1('DELETE', `/paper-questions/${assembled.questions[0].id}`);
+    expect(delSlot.statusCode).toBe(204);
+    expect(lockCalls.filter((c) => c.table === 'batches').map((c) => c.id)).toEqual(['batch_A', 'batch_z']);
+    expect(lockCalls.filter((c) => c.table === 'assignments').map((c) => c.id)).toEqual(['asgn_A', 'asgn_z']);
+    expect(lockCalls.filter((c) => c.table === 'submissions').map((c) => c.id)).toEqual([
+      subFailedLow.id,
+      subFailedHigh.id,
+    ]);
+    const lastAssignmentIdx = lockCalls.map((c) => c.table).lastIndexOf('assignments');
+    const firstSubmissionIdx = lockCalls.map((c) => c.table).indexOf('submissions');
+    expect(lastAssignmentIdx).toBeLessThan(firstSubmissionIdx);
+
+    // If a submission transitions to queued, DELETE /papers/:id is blocked with 409.
+    await env.db.put('submissions', { ...subFailedLow, status: 'queued' });
+    const blockedPaperDelete = await env.t1('DELETE', `/papers/${assembled.paper.id}`);
+    expect(blockedPaperDelete.statusCode).toBe(409);
+  });
+
+  it('advances target paper, paperQuestion, and paperItem updatedAt monotonically on errata and fork_variant to enforce 412', async () => {
+    const env = await setupEnv();
+    const q = (
+      await env.t1('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '单调版本原题',
+        answerLatex: '原答案',
+      })
+    ).json().question;
+    const assembled = (
+      await env.t1('POST', '/papers/assemble', {
+        title: '单调版本测试卷',
+        items: [{ questionId: q.id, no: '1', maxScore: 5 }],
+      })
+    ).json();
+    const paperId = assembled.paper.id;
+    const slotId = assembled.questions[0].id;
+
+    // Simulate a paper/slot whose updatedAt is ahead of the pool question and wall clock (same-ms / rapid writes).
+    const futurePaperStamp = new Date(Date.now() + 60_000).toISOString();
+    const futureSlotStamp = new Date(Date.now() + 65_000).toISOString();
+    const oldPoolStamp = '2026-01-01T00:00:00.000Z';
+    const liveQ = await env.db.get('questions', q.id);
+    const livePaper = await env.db.get('papers', paperId);
+    const livePq = await env.db.get('paperQuestions', slotId);
+    const livePi = await env.db.get('paperItems', slotId);
+    await env.db.put('questions', { ...liveQ!, updatedAt: oldPoolStamp });
+    await env.db.put('papers', { ...livePaper!, updatedAt: futurePaperStamp });
+    await env.db.put('paperQuestions', { ...livePq!, updatedAt: futureSlotStamp });
+    await env.db.put('paperItems', { ...livePi!, updatedAt: futureSlotStamp });
+
+    // 1. errata must push paper & paperQuestion updatedAt strictly past future timestamps
+    const errataRes = await env.t1('PATCH', `/questions/${q.id}`, {
+      editMode: 'errata',
+      stemLatex: '勘误后单调版本题',
+    });
+    expect(errataRes.statusCode).toBe(200);
+    const afterErrataPaper = await env.db.get('papers', paperId);
+    const afterErrataPq = await env.db.get('paperQuestions', slotId);
+    expect(Date.parse(afterErrataPaper!.updatedAt)).toBeGreaterThan(Date.parse(futurePaperStamp));
+    expect(Date.parse(afterErrataPq!.updatedAt)).toBeGreaterThan(Date.parse(futureSlotStamp));
+
+    expect(
+      (
+        await env.t1(
+          'DELETE',
+          `/papers/${paperId}?expectedUpdatedAt=${encodeURIComponent(futurePaperStamp)}`,
+        )
+      ).statusCode,
+    ).toBe(412);
+    expect(
+      (
+        await env.t1(
+          'DELETE',
+          `/paper-questions/${slotId}?expectedUpdatedAt=${encodeURIComponent(futureSlotStamp)}`,
+        )
+      ).statusCode,
+    ).toBe(412);
+
+    // 2. fork_variant + rebindPaperItemId must also push paper, paperItem, and paperQuestion updatedAt strictly past current timestamps
+    const futureForkPaperStamp = new Date(Date.now() + 120_000).toISOString();
+    const futureForkSlotStamp = new Date(Date.now() + 125_000).toISOString();
+    await env.db.put('questions', { ...(await env.db.get('questions', q.id))!, updatedAt: oldPoolStamp });
+    await env.db.put('papers', { ...(await env.db.get('papers', paperId))!, updatedAt: futureForkPaperStamp });
+    await env.db.put('paperQuestions', {
+      ...(await env.db.get('paperQuestions', slotId))!,
+      updatedAt: futureForkSlotStamp,
+    });
+    await env.db.put('paperItems', {
+      ...(await env.db.get('paperItems', slotId))!,
+      updatedAt: futureForkSlotStamp,
+    });
+
+    const forkRes = await env.t1('PATCH', `/questions/${q.id}`, {
+      editMode: 'fork_variant',
+      rebindPaperItemId: slotId,
+      stemLatex: '变式单调版本题',
+    });
+    expect(forkRes.statusCode).toBe(200);
+    const afterForkPaper = await env.db.get('papers', paperId);
+    const afterForkPq = await env.db.get('paperQuestions', slotId);
+    const afterForkPi = await env.db.get('paperItems', slotId);
+    expect(Date.parse(afterForkPaper!.updatedAt)).toBeGreaterThan(Date.parse(futureForkPaperStamp));
+    expect(Date.parse(afterForkPq!.updatedAt)).toBeGreaterThan(Date.parse(futureForkSlotStamp));
+    expect(Date.parse(afterForkPi!.updatedAt)).toBeGreaterThan(Date.parse(futureForkSlotStamp));
+
+    expect(
+      (
+        await env.t1(
+          'DELETE',
+          `/papers/${paperId}?expectedUpdatedAt=${encodeURIComponent(futureForkPaperStamp)}`,
+        )
+      ).statusCode,
+    ).toBe(412);
+    expect(
+      (
+        await env.t1(
+          'DELETE',
+          `/paper-questions/${slotId}?expectedUpdatedAt=${encodeURIComponent(futureForkSlotStamp)}`,
+        )
+      ).statusCode,
+    ).toBe(412);
+  });
 });

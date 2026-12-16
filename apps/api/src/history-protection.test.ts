@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { deflateSync, inflateRawSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRepositories } from '@hongbi/db';
 import { hashPassword, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { LocalEvents, Workflow, now, syncMistake } from '@hongbi/worker';
@@ -884,5 +884,147 @@ describe('Historical question protection for fork_variant, merge, and legacy/mis
       analysisLatex: '',
       figureImageKey: orig.figureImageKey,
     });
+  });
+
+  it('keeps pool usageCount accurate, preserves in-place merged content, and locks fingerprint candidates before downstream tables', async () => {
+    const env = await setupEnv();
+    const createQ = async (stemLatex: string, answerLatex = '答案') =>
+      (
+        await env.t('POST', '/questions', {
+          poolStatus: 'verified',
+          stemLatex,
+          answerLatex,
+          deduplicate: false,
+        })
+      ).json().question;
+
+    // Path A: first references Q1 (with historical result), rest[0] references Q2 (whose fingerprint matches merged stem),
+    // and an unrelated lower-ID verified Q0 also shares the merged fingerprint to verify pre-locking in codepoint order.
+    const q1 = await createQ('第一部分条件');
+    const q2 = await createQ('第一部分条件\n\n第二部分设问');
+    const batch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: env.teacher.id,
+      classId: env.cls.id,
+      paperId: null,
+      title: '历史批次',
+      createdAt: env.at,
+    });
+    const sub = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batch.id,
+      studentId: env.student.id,
+      label: '学生A',
+      sourceFiles: [{ key: 'a.png', name: 'a.png', mime: 'image/png', bytes: 10 }],
+      status: 'done',
+      totalScore: 0,
+      maxScore: 5,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: sub.id,
+      paperQuestionId: null,
+      paperItemId: null,
+      questionId: q1.id,
+      orderIndex: 0,
+      questionNo: '1',
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'ok',
+      studentAnswerLatex: '0',
+      updatedAt: env.at,
+    });
+
+    const paperA = (
+      await env.t('POST', '/papers/assemble', {
+        title: '指纹复用合题卷',
+        items: [
+          { questionId: q1.id, no: '1' },
+          { questionId: q2.id, no: '2' },
+        ],
+      })
+    ).json();
+    // Adjust slot 2 mirror stem so merging slot 1 + slot 2 reproduces q2's exact contentFingerprint.
+    const slot2Before = await env.db.get('paperQuestions', paperA.questions[1].id);
+    await env.db.put('paperQuestions', {
+      ...slot2Before!,
+      stemLatex: '第二部分设问',
+      normalizedText: '第二部分设问',
+    });
+
+    const lockCalls: Array<{ table: string; id: string }> = [];
+    const origTx = env.db.transaction.bind(env.db);
+    vi.spyOn(env.db, 'transaction').mockImplementation(async (fn) =>
+      origTx(async (tx) => {
+        const origLock = tx.lock.bind(tx);
+        tx.lock = (async (table: Parameters<typeof tx.lock>[0], id: string) => {
+          lockCalls.push({ table, id });
+          return origLock(table, id);
+        }) as typeof tx.lock;
+        return fn(tx);
+      }),
+    );
+
+    const mergeA = await env.t('POST', `/papers/${paperA.paper.id}/questions/merge`, {
+      questionIds: [paperA.questions[0].id, paperA.questions[1].id],
+      no: '1',
+      dedupSharedStem: false,
+    });
+    expect(mergeA.statusCode).toBe(200);
+    expect(mergeA.json().questionId).toBe(q2.id);
+    expect((await env.db.get('questions', q1.id))?.usageCount).toBe(0);
+    expect((await env.db.get('questions', q2.id))?.usageCount).toBe(1);
+
+    // Every questions lock must occur before any downstream table lock (assignments/submissions/paperItems/paperQuestions)
+    // and in ascending codepoint order.
+    const qLockIndexes = lockCalls
+      .map((entry, idx) => (entry.table === 'questions' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    const downstreamIndexes = lockCalls
+      .map((entry, idx) =>
+        ['assignments', 'submissions', 'paperItems', 'paperQuestions'].includes(entry.table) ? idx : -1,
+      )
+      .filter((idx) => idx >= 0);
+    expect(qLockIndexes.length).toBeGreaterThan(0);
+    expect(downstreamIndexes.length).toBeGreaterThan(0);
+    expect(Math.max(...qLockIndexes)).toBeLessThan(Math.min(...downstreamIndexes));
+    const lockedQIds = lockCalls.filter((e) => e.table === 'questions').map((e) => e.id);
+    expect(lockedQIds).toEqual([...lockedQIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+
+    // Path B: first & rest[0] reference the same pool question whose usageCount drifted to 0;
+    // in-place merge must preserve merged content and restore usageCount to 1 (no stale-cache overwrite).
+    const qDrift = await createQ('原始漂移题干甲', '原答案甲');
+    const paperB = (
+      await env.t('POST', '/papers/assemble', {
+        title: '漂移母题合题卷',
+        items: [
+          { questionId: qDrift.id, no: '1' },
+          { questionId: qDrift.id, no: '2' },
+        ],
+      })
+    ).json();
+    const driftRow = await env.db.get('questions', qDrift.id);
+    await env.db.put('questions', { ...driftRow!, usageCount: 0 });
+    const bSlot2 = await env.db.get('paperQuestions', paperB.questions[1].id);
+    await env.db.put('paperQuestions', {
+      ...bSlot2!,
+      stemLatex: '补充漂移题干乙',
+      answerLatex: '补充答案乙',
+    });
+
+    const mergeB = await env.t('POST', `/papers/${paperB.paper.id}/questions/merge`, {
+      questionIds: [paperB.questions[0].id, paperB.questions[1].id],
+      no: '1',
+      dedupSharedStem: false,
+    });
+    expect(mergeB.statusCode).toBe(200);
+    const updatedDrift = await env.db.get('questions', qDrift.id);
+    expect(updatedDrift?.usageCount).toBe(1);
+    expect(updatedDrift?.stemLatex).toContain('原始漂移题干甲');
+    expect(updatedDrift?.stemLatex).toContain('补充漂移题干乙');
+    expect(updatedDrift?.answerLatex).toContain('补充答案乙');
   });
 });

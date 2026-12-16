@@ -71,7 +71,7 @@ export function PaperActions({ deletion, total }: { deletion: Deletion; total: n
         </label>
         <span aria-live="polite">已选 {selected.length} 份</span>
         {available.length < total && <span>{total - available.length} 份提取或删除中，已跳过</span>}
-        <Button size="sm" variant="secondary" className="text-[var(--verdict-wrong)] max-sm:min-h-10"
+        <Button size="sm" variant="secondary" className="text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
           disabled={!selected.length} onClick={(event) => deletion.prepare(selected, event.currentTarget)}>
           删除试卷（{selected.length}）
         </Button>
