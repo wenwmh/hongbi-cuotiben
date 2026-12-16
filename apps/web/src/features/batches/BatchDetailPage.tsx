@@ -340,8 +340,8 @@ export function BatchDetailPage() {
     placeholderData: keepPreviousData,
   });
   const assignmentsListQuery = useQuery({
-    queryKey: ['assignments'],
-    queryFn: () => assignmentsApi.listAssignments(),
+    queryKey: ['assignments', 'batch', batchId],
+    queryFn: () => assignmentsApi.listAssignments(undefined, batchId),
     enabled: Boolean(batchId),
   });
   const matchedAssignment = useMemo(
