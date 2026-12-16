@@ -639,10 +639,8 @@ export function gradingRoutes(ctx: Context) {
         const oldPaper = await tx.lock('papers', oldAutoDraftId);
         if (isAutoDraftPaper(oldPaper)) {
           shouldCleanupAutoDraft = true;
-          const [oldItems, oldPqs] = await Promise.all([
-            tx.list('paperItems', { paperId: oldAutoDraftId }),
-            tx.list('paperQuestions', { paperId: oldAutoDraftId }),
-          ]);
+          const oldItems = await tx.list('paperItems', { paperId: oldAutoDraftId });
+          const oldPqs = await tx.list('paperQuestions', { paperId: oldAutoDraftId });
           const qids = [
             ...new Set([
               ...oldItems.map((it) => it.questionId),
@@ -697,9 +695,13 @@ export function gradingRoutes(ctx: Context) {
       for (const asgn of lockedAssignments) {
         extraFiles.push(...asgn.attachments);
         for (const as of await tx.list('assignmentSubmissions', { assignmentId: asgn.id })) {
+          requireState(
+            as.state !== 'submitted',
+            '该批次关联的在线作业仍有待批改的学生提交，请先处理后再删除',
+          );
           const linkedSub = as.submissionId ? subById.get(as.submissionId) : undefined;
           requireState(
-            !(as.state === 'grading' && (!as.submissionId || linkedSub?.status === 'queued' || linkedSub?.status === 'grading')),
+            !(as.state === 'grading' && (!linkedSub || linkedSub.status === 'queued' || linkedSub.status === 'grading')),
             '该批次关联的在线作业仍有正在批改的答卷，请等待批改完成后再删除',
           );
           extraFiles.push(...as.files);
@@ -710,16 +712,24 @@ export function gradingRoutes(ctx: Context) {
       if (shouldCleanupAutoDraft && oldAutoDraftId) {
         await cleanupOrphanedAutoDraftPaper(tx, oldAutoDraftId, liveBatch.id, now(), retiredFigureKeys);
       }
-      return { batch: liveBatch, subs: lockedSubs, extraFiles, sliceKeys, retiredFigureKeys };
+      const resultIds = allBatchResults.map((r) => r.id);
+      return { batch: liveBatch, subs: lockedSubs, extraFiles, sliceKeys, retiredFigureKeys, resultIds };
     });
+    if (deleted.resultIds.length) {
+      await ctx.invalidateUndoForResults?.(deleted.resultIds, [deleted.batch.ownerId]);
+    }
     await removeFiles(storage, deleted.batch.referenceFiles).catch(() => {});
-    if (deleted.extraFiles.length) await removeFiles(storage, deleted.extraFiles).catch(() => {});
+    const subSourceKeys = new Set(deleted.subs.flatMap((s) => s.sourceFiles.map((f) => f.key)));
+    const uniqueExtraFiles = deleted.extraFiles.filter(
+      (f, idx, arr) => !subSourceKeys.has(f.key) && arr.findIndex((x) => x.key === f.key) === idx,
+    );
+    if (uniqueExtraFiles.length) await removeFiles(storage, uniqueExtraFiles).catch(() => {});
     if (deleted.sliceKeys.length) {
       await Promise.allSettled(deleted.sliceKeys.map((k) => storage.delete(k)));
     }
     for (const s of deleted.subs) await cleanup(s);
     if (deleted.retiredFigureKeys.length) {
-      await cleanupRetiredMistakeFigureKeys(db, storage, deleted.retiredFigureKeys);
+      await cleanupMistakeFigures(deleted.retiredFigureKeys);
     }
     return reply.code(204).send();
   });

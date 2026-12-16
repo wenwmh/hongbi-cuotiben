@@ -12,11 +12,13 @@ type BulkDeleteState = ReturnType<typeof useMistakeBulkDelete>;
 export function MistakeSelectAllBar({
   totalVisible,
   checkedCount,
+  disabled = false,
   onToggleAll,
   onClear,
 }: {
   totalVisible: number;
   checkedCount: number;
+  disabled?: boolean;
   onToggleAll: (checked: boolean) => void;
   onClear: () => void;
 }) {
@@ -28,6 +30,7 @@ export function MistakeSelectAllBar({
       <label className="inline-flex max-sm:min-h-[40px] items-center gap-2 cursor-pointer select-none">
         <Checkbox
           checked={indeterminate ? 'indeterminate' : allChecked}
+          disabled={disabled}
           aria-label="全选当前列表"
           className="data-[state=indeterminate]:bg-[var(--brand)] data-[state=indeterminate]:[&_svg]:hidden data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:w-2 data-[state=indeterminate]:after:bg-white"
           onCheckedChange={() => onToggleAll(!allChecked)}
@@ -37,8 +40,9 @@ export function MistakeSelectAllBar({
       {checkedCount > 0 && (
         <button
           type="button"
+          disabled={disabled}
           onClick={onClear}
-          className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:underline cursor-pointer"
+          className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
         >
           清空已选（{checkedCount}）
         </button>
@@ -100,24 +104,29 @@ export function MistakeBulkBar({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
+              type="button"
               size="sm"
               variant="brand"
               className="max-sm:min-h-[40px]"
+              disabled={hasRunningJobs}
               onClick={onAssemble}
             >
               <FileCode2 className="h-3 w-3" />
               一键组卷
             </Button>
             <Button
+              type="button"
               size="sm"
               variant="secondary"
               className="max-sm:min-h-[40px]"
+              disabled={hasRunningJobs}
               onClick={onOpenPrint}
             >
               <Printer className="h-3 w-3" />
               出练习卷
             </Button>
             <Button
+              type="button"
               size="sm"
               variant="danger"
               className="max-sm:min-h-[40px]"
@@ -132,6 +141,7 @@ export function MistakeBulkBar({
               <Select
                 aria-label="批量归入目标专题"
                 value={bulkTopicId}
+                disabled={hasRunningJobs}
                 onChange={(e) => onBulkTopicIdChange(e.target.value)}
                 className="sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-[11px] max-sm:text-sm"
               >
@@ -143,6 +153,7 @@ export function MistakeBulkBar({
                 ))}
               </Select>
               <Button
+                type="button"
                 size="sm"
                 variant="secondary"
                 className="max-sm:min-h-[40px]"
@@ -159,8 +170,9 @@ export function MistakeBulkBar({
       {jobs.length > 0 && (
         <div
           data-slot="mistakes-bulk-progress"
+          tabIndex={-1}
           className={cn(
-            'space-y-1.5 text-[11px] text-[var(--ink-secondary)]',
+            'space-y-1.5 rounded-[4px] text-[11px] text-[var(--ink-secondary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
             checkedCount > 0 && 'border-t border-[var(--border-default)] pt-2',
           )}
         >

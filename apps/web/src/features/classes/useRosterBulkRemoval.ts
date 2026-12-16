@@ -51,6 +51,7 @@ export function useRosterBulkRemoval({
   const [confirmTargets, setConfirmTargets] = useState<User[] | null>(null);
   const pendingTargetsRef = useRef<User[] | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRef = useRef(false);
 
   const dismissDialog = useCallback(() => {
     pendingTargetsRef.current = null;
@@ -107,6 +108,7 @@ export function useRosterBulkRemoval({
     (targets: User[], button: HTMLButtonElement) => {
       const valid = targets.filter((s) => !isJobPending(byId.get(s.id)));
       if (!valid.length || !classId) return;
+      confirmedRef.current = false;
       triggerRef.current = button;
       pendingTargetsRef.current = valid;
       setConfirmTargets(valid);
@@ -115,16 +117,31 @@ export function useRosterBulkRemoval({
   );
 
   const cancel = useCallback(() => {
+    confirmedRef.current = false;
     pendingTargetsRef.current = null;
     setConfirmTargets(null);
   }, []);
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     const button = triggerRef.current;
-    if (pendingTargetsRef.current || !button?.isConnected || button.disabled) return;
+    const wasConfirmed = confirmedRef.current;
+    confirmedRef.current = false;
+    if (pendingTargetsRef.current) return;
     triggerRef.current = null;
-    event.preventDefault();
-    button.focus({ preventScroll: true });
+    if (!wasConfirmed && button?.isConnected && !button.disabled) {
+      event.preventDefault();
+      button.focus({ preventScroll: true });
+      return;
+    }
+    if (wasConfirmed) {
+      const fallback =
+        document.querySelector<HTMLElement>('[data-slot="class-roster-bulk-progress"]') ??
+        document.querySelector<HTMLElement>('[aria-label="全选当前花名册"]:not([disabled])');
+      if (fallback?.isConnected) {
+        event.preventDefault();
+        fallback.focus({ preventScroll: true });
+      }
+    }
   }, []);
 
   const runQueue = useCallback(
@@ -206,6 +223,8 @@ export function useRosterBulkRemoval({
           push(`已将 ${succeededCount} 名学生移出「${className}」`, 'success');
         } else if (succeededCount > 0 && failedCount > 0) {
           push(`已移出 ${succeededCount} 名学生，${failedCount} 名移出失败，可查看原因并重试`, 'info');
+        } else if (failedCount > 0) {
+          push(`${failedCount} 名学生移出失败，可查看原因并重试`, 'error');
         }
       });
     },
@@ -215,6 +234,7 @@ export function useRosterBulkRemoval({
   const confirm = useCallback(() => {
     const targets = confirmTargets;
     if (!targets || targets !== pendingTargetsRef.current || !classId) return;
+    confirmedRef.current = true;
     dismissDialog();
     const visibleIds = new Set(available.map((s) => s.id));
     if (!targets.every((s) => visibleIds.has(s.id))) {

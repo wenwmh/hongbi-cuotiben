@@ -22,6 +22,16 @@ export interface MistakeDeleteJob {
   error?: string;
 }
 
+export const MISTAKE_BULK_CHUNK_SIZE = 200;
+
+export function chunkMistakeIds(ids: string[], size = MISTAKE_BULK_CHUNK_SIZE): string[][] {
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < ids.length; offset += size) {
+    chunks.push(ids.slice(offset, offset + size));
+  }
+  return chunks;
+}
+
 function isJobPending(job?: MistakeDeleteJob): boolean {
   return job?.state === '等待中' || job?.state === '处理中';
 }
@@ -50,6 +60,7 @@ export function useMistakeBulkDelete({
   const [confirmTargets, setConfirmTargets] = useState<MistakeBulkTarget[] | null>(null);
   const pendingTargetsRef = useRef<MistakeBulkTarget[] | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRef = useRef(false);
 
   const dismissDialog = useCallback(() => {
     pendingTargetsRef.current = null;
@@ -77,6 +88,7 @@ export function useMistakeBulkDelete({
     (targets: MistakeBulkTarget[], button: HTMLButtonElement) => {
       const valid = targets.filter((t) => t.memberIds.length > 0 && !isJobPending(byKey.get(t.key)));
       if (!valid.length) return;
+      confirmedRef.current = false;
       triggerRef.current = button;
       pendingTargetsRef.current = valid;
       setConfirmTargets(valid);
@@ -85,16 +97,32 @@ export function useMistakeBulkDelete({
   );
 
   const cancel = useCallback(() => {
+    confirmedRef.current = false;
     pendingTargetsRef.current = null;
     setConfirmTargets(null);
   }, []);
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     const button = triggerRef.current;
-    if (pendingTargetsRef.current || !button?.isConnected || button.disabled) return;
+    const wasConfirmed = confirmedRef.current;
+    confirmedRef.current = false;
+    if (pendingTargetsRef.current) return;
     triggerRef.current = null;
-    event.preventDefault();
-    button.focus({ preventScroll: true });
+    if (!wasConfirmed && button?.isConnected && !button.disabled) {
+      event.preventDefault();
+      button.focus({ preventScroll: true });
+      return;
+    }
+    if (wasConfirmed) {
+      const fallback =
+        document.querySelector<HTMLElement>('[data-slot="mistakes-bulk-progress"]') ??
+        document.querySelector<HTMLElement>('[aria-label="全选当前列表"]:not([disabled])') ??
+        document.querySelector<HTMLElement>('[aria-label="搜索高频错题"]');
+      if (fallback?.isConnected) {
+        event.preventDefault();
+        fallback.focus({ preventScroll: true });
+      }
+    }
   }, []);
 
   const runQueue = useCallback(
@@ -123,9 +151,18 @@ export function useMistakeBulkDelete({
       }));
       client.setQueryData<MistakeDeleteJob[]>(queryKey, [...retained, ...added]);
 
-      const updateJob = (key: string, state: MistakeDeleteJob['state'], error?: string) => {
+      const updateJob = (
+        key: string,
+        state: MistakeDeleteJob['state'],
+        error?: string,
+        memberIds?: string[],
+      ) => {
         client.setQueryData<MistakeDeleteJob[]>(queryKey, (current) =>
-          current?.map((job) => (job.key === key ? { ...job, state, error } : job)),
+          current?.map((job) =>
+            job.key === key
+              ? { ...job, state, error, ...(memberIds ? { memberIds } : {}) }
+              : job,
+          ),
         );
       };
 
@@ -138,12 +175,29 @@ export function useMistakeBulkDelete({
         for (const target of queue) {
           if (!isCurrentSession()) return;
           updateJob(target.key, '处理中');
-          let updated = target.memberIds.length;
+          let updated = 0;
+          const deletedChunks: string[] = [];
+          const chunks = chunkMistakeIds(target.memberIds);
           try {
-            const res = await api.bulkMistakes({ ids: target.memberIds, action: 'delete' });
-            updated = res?.updated ?? target.memberIds.length;
+            for (const chunk of chunks) {
+              if (!isCurrentSession()) return;
+              const res = await api.bulkMistakes({ ids: chunk, action: 'delete' });
+              updated += res?.updated ?? chunk.length;
+              deletedChunks.push(...chunk);
+            }
           } catch (error) {
             if (!isCurrentSession() || error instanceof StaleSessionError) return;
+            if (deletedChunks.length > 0) {
+              const partialSet = new Set(deletedChunks);
+              client.setQueriesData<MistakeView[]>({ queryKey: ['mistakes'] }, (rows) =>
+                Array.isArray(rows) ? rows.filter((m) => !partialSet.has(m.id)) : rows,
+              );
+              onRemovedIds(deletedChunks);
+            }
+            const remainingIds =
+              deletedChunks.length > 0
+                ? target.memberIds.filter((id) => !deletedChunks.includes(id))
+                : target.memberIds;
             const reason =
               error instanceof ApiError
                 ? error.message || '删除失败，请核对后重试'
@@ -151,7 +205,7 @@ export function useMistakeBulkDelete({
                   ? error.message || '删除失败，请稍后重试'
                   : '删除失败，请稍后重试';
             failedClusters += 1;
-            updateJob(target.key, '失败', reason);
+            updateJob(target.key, '失败', reason, remainingIds);
             continue;
           }
           if (!isCurrentSession()) return;
@@ -177,6 +231,8 @@ export function useMistakeBulkDelete({
             `已删除 ${succeededClusters} 道错题，${failedClusters} 道删除失败，可查看原因并重试`,
             'info',
           );
+        } else if (failedClusters > 0) {
+          push(`${failedClusters} 道错题删除失败，可查看原因并重试`, 'error');
         }
       });
     },
@@ -186,6 +242,7 @@ export function useMistakeBulkDelete({
   const confirm = useCallback(() => {
     const targets = confirmTargets;
     if (!targets || targets !== pendingTargetsRef.current) return;
+    confirmedRef.current = true;
     dismissDialog();
     const visibleByKey = new Map(visibleTargets.map((t) => [t.key, t]));
     if (!targets.every((t) => visibleByKey.has(t.key))) {

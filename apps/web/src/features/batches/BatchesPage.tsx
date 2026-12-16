@@ -1255,8 +1255,8 @@ export function BatchesPage() {
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
           {/* 左侧：复选框 + 三级内容主角标题与五级元数据 */}
           <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center sm:gap-3">
-            <div
-              className="relative z-10 flex shrink-0 items-center max-sm:-ml-1.5 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center sm:py-1"
+            <label
+              className="relative z-10 flex shrink-0 cursor-pointer items-center max-sm:-ml-1.5 max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center sm:py-1"
               onClick={(event) => event.stopPropagation()}
             >
               <Checkbox
@@ -1265,7 +1265,7 @@ export function BatchesPage() {
                 disabled={isDeleting}
                 onCheckedChange={(checked) => batchManagement.select(row.batchId, Boolean(checked))}
               />
-            </div>
+            </label>
             <div className="min-w-0 flex-1">
               <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
                 <Link
@@ -1425,19 +1425,24 @@ export function BatchesPage() {
             ) : null}
 
             {manageRow && (
-              <button
-                type="button"
-                aria-label={`删除任务 ${displayTitle}`}
-                title={`删除「${displayTitle}」`}
-                disabled={isDeleting}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  batchManagement.prepare([manageRow], event.currentTarget);
-                }}
-                className="relative z-10 inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
+              <div
+                className="relative z-10 inline-flex"
+                onClick={(event) => event.stopPropagation()}
               >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+                <button
+                  type="button"
+                  aria-label={`删除任务 ${displayTitle}`}
+                  title={`删除「${displayTitle}」`}
+                  disabled={isDeleting}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    batchManagement.prepare([manageRow], event.currentTarget);
+                  }}
+                  className="inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             )}
 
             <ArrowRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />

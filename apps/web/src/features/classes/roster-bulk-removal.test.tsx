@@ -153,4 +153,71 @@ describe('ClassesPage 花名册批量移出学生管理', () => {
     await waitFor(() => expect(screen.queryByRole('checkbox', { name: '选择学生 lin_yue' })).toBeNull());
     expect(screen.getByText('zhao_xin')).toBeInTheDocument();
   });
+
+  it('切班加载期彻底隔离旧班花名册并自动关闭单人移出弹窗，杜绝跨班误移出', async () => {
+    const classAStudents = [
+      { id: 'stu-a1', username: 'alice_a', role: 'student' as const, prefs: {}, createdAt: '2026-04-01T08:00:00Z' },
+    ];
+    const classBStudents = [
+      { id: 'stu-b1', username: 'bob_b', role: 'student' as const, prefs: {}, createdAt: '2026-04-02T08:00:00Z' },
+    ];
+    let resolveClassB!: (rows: typeof classBStudents) => void;
+    const classBPending = new Promise<typeof classBStudents>((resolve) => {
+      resolveClassB = resolve;
+    });
+
+    mockApi.listClasses.mockResolvedValue([
+      { id: 'c-a', ownerId: 'u-teacher', name: '八年级 1 班', code: '111111', createdAt: '2026-04-01T00:00:00Z' },
+      { id: 'c-b', ownerId: 'u-teacher', name: '八年级 2 班', code: '222222', createdAt: '2026-04-02T00:00:00Z' },
+    ]);
+    mockApi.listClassStudents.mockImplementation(async (classId: string) => {
+      if (classId === 'c-a') return classAStudents;
+      return classBPending;
+    });
+
+    const { router } = renderClasses('/classes?classId=c-a');
+    expect(await screen.findByText('alice_a')).toBeInTheDocument();
+
+    // 在 A 班勾选并打开单人移出弹窗（标题展示班级名）
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择学生 alice_a' }));
+    expect(screen.getByRole('button', { name: '批量移出班级（1）' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '移出班级 alice_a' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('确认将「alice_a」移出班级「八年级 1 班」？')).toBeInTheDocument();
+
+    // 路由切往 B 班（模拟浏览器前进/后退或切班），此时 B 班花名册请求尚未返回
+    await router.navigate('/classes?classId=c-b');
+
+    // 单人弹窗必须立即关闭，且不展示任何 A 班学生占位数据或 A 班批量计数
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.queryByText('alice_a')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: '选择学生 alice_a' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /批量移出班级/ })).toBeNull();
+    expect(mockAssignmentsApi.removeClassStudent).not.toHaveBeenCalled();
+
+    // B 班数据返回后，仅呈现 B 班花名册且已选为 0
+    resolveClassB(classBStudents);
+    expect(await screen.findByText('bob_b')).toBeInTheDocument();
+    expect(screen.queryByText('alice_a')).toBeNull();
+    expect(screen.getByRole('button', { name: '批量移出班级' })).toBeDisabled();
+  });
+
+  it('全部失败时弹出错误提示，且确认移出后焦点归还至进度条而非 document.body', async () => {
+    mockAssignmentsApi.removeClassStudent.mockRejectedValue(new ApiError(500, '服务暂时不可用'));
+
+    renderClasses();
+    expect(await screen.findByText('chen_mo')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择学生 chen_mo' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量移出班级（1）' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认移出（1 人）' }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/移出班级 · 已完成 1\/1 · 成功 0 · 失败 1/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText('1 名学生移出失败，可查看原因并重试')).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+  });
 });

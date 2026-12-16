@@ -111,9 +111,10 @@ export function ClassRosterBulkBar({
       {jobs.length > 0 && (
         <div
           data-slot="class-roster-bulk-progress"
+          tabIndex={-1}
           className={cn(
-            'space-y-1.5 text-xs text-[var(--ink-secondary)]',
-            selected.length > 0 && 'mt-2 border-t border-[var(--border-default)]/70 pt-2',
+            'space-y-1.5 text-xs text-[var(--ink-secondary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] rounded-[4px]',
+            totalVisible > 0 && 'mt-2 border-t border-[var(--border-default)]/70 pt-2',
           )}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">

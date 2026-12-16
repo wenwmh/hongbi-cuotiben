@@ -262,4 +262,46 @@ describe('BatchesPage 单条删除与统一批量删除管理', () => {
     );
     await waitFor(() => expect(screen.queryByRole('link', { name: '第 4 周在线作业' })).toBeNull());
   });
+
+  it('删除进行中点击禁用单删按钮绝不穿透跳转详情页；全失败时弹出错误 Toast 且成功时移除单条详情缓存', async () => {
+    let resolveDelete!: () => void;
+    const pendingDelete = new Promise<void>((resolve) => {
+      resolveDelete = resolve;
+    });
+    mockApi.deleteBatch.mockImplementationOnce(() => pendingDelete);
+
+    const { router, qc } = renderBatches();
+    qc.setQueryData(['batch', 'b-empty'], { id: 'b-empty', title: '测试空批次' });
+
+    const deleteBtn = await screen.findByRole('button', { name: '删除任务 测试空批次' });
+    fireEvent.click(deleteBtn);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认永久删除' }));
+
+    await waitFor(() => expect(deleteBtn).toBeDisabled());
+    expect(document.activeElement).not.toBe(document.body);
+
+    // 删除进行中点击被禁用按钮的外层容器不会穿透到 stretched-link 跳转详情页
+    fireEvent.click(deleteBtn.parentElement!);
+    expect(router.state.location.pathname).toBe('/batches');
+
+    resolveDelete();
+    await waitFor(() =>
+      expect(screen.getByText(/删除任务 · 已完成 1\/1 · 成功 1 · 失败 0/)).toBeInTheDocument(),
+    );
+    expect(qc.getQueryData(['batch', 'b-empty'])).toBeUndefined();
+
+    // 单项全部失败时必须弹出 error Toast
+    mockApi.deleteBatch.mockRejectedValueOnce(
+      new ApiError(409, '该批次关联的在线作业仍有待批改的学生提交，请先处理后再删除'),
+    );
+    const openDeleteBtn = screen.getByRole('button', { name: '删除任务 第 4 周在线作业' });
+    fireEvent.click(openDeleteBtn);
+    const dialog2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认永久删除' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('1 项未删除，可在列表中查看原因并重试')).toBeInTheDocument(),
+    );
+  });
 });

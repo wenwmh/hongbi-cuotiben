@@ -52,6 +52,7 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
   const [confirmTargets, setConfirmTargets] = useState<BatchManageRow[] | null>(null);
   const pendingTargetsRef = useRef<BatchManageRow[] | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRef = useRef(false);
 
   const dismissDialog = useCallback(() => {
     pendingTargetsRef.current = null;
@@ -108,22 +109,38 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
   const prepare = useCallback((targets: BatchManageRow[], button: HTMLButtonElement) => {
     const valid = targets.filter((t) => !isJobPending(byId.get(t.batchId)));
     if (!valid.length) return;
+    confirmedRef.current = false;
     triggerRef.current = button;
     pendingTargetsRef.current = valid;
     setConfirmTargets(valid);
   }, [byId]);
 
   const cancel = useCallback(() => {
+    confirmedRef.current = false;
     pendingTargetsRef.current = null;
     setConfirmTargets(null);
   }, []);
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     const button = triggerRef.current;
-    if (pendingTargetsRef.current || !button?.isConnected || button.disabled) return;
+    const wasConfirmed = confirmedRef.current;
+    confirmedRef.current = false;
+    if (pendingTargetsRef.current) return;
     triggerRef.current = null;
-    event.preventDefault();
-    button.focus({ preventScroll: true });
+    if (!wasConfirmed && button?.isConnected && !button.disabled) {
+      event.preventDefault();
+      button.focus({ preventScroll: true });
+      return;
+    }
+    if (wasConfirmed) {
+      const fallback =
+        document.querySelector<HTMLElement>('[data-slot="batches-bulk-progress"]') ??
+        document.querySelector<HTMLElement>('[aria-label="全选当前列表"]:not([disabled])');
+      if (fallback?.isConnected) {
+        event.preventDefault();
+        fallback.focus({ preventScroll: true });
+      }
+    }
   }, []);
 
   const runDeleteQueue = useCallback(
@@ -180,6 +197,7 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
           }
           if (!isCurrentSession()) return;
           succeededCount += 1;
+          client.removeQueries({ queryKey: ['batch', item.batchId] });
           client.setQueriesData<BatchFeedSummary[]>({ queryKey: ['batches'] }, (list) =>
             Array.isArray(list) ? list.filter((b) => b.id !== item.batchId) : list,
           );
@@ -200,6 +218,7 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
         if (!isCurrentSession()) return;
         void client.invalidateQueries({ queryKey: ['batches'] });
         void client.invalidateQueries({ queryKey: ['assignments'] });
+        void client.invalidateQueries({ queryKey: ['assignment'] });
         void client.invalidateQueries({ queryKey: ['mistakes'] });
         void client.invalidateQueries({ queryKey: ['class-student-mistakes'] });
         if (succeededCount > 0 && failedCount === 0) {
@@ -211,6 +230,8 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
           );
         } else if (succeededCount > 0 && failedCount > 0) {
           push(`已删除 ${succeededCount} 项，${failedCount} 项未删除，可在列表中查看原因并重试`, 'info');
+        } else if (failedCount > 0) {
+          push(`${failedCount} 项未删除，可在列表中查看原因并重试`, 'error');
         }
       });
     },
@@ -220,6 +241,7 @@ export function useBatchManagement(rows: BatchManageRow[], filterKey: string) {
   const confirm = useCallback(() => {
     const targets = confirmTargets;
     if (!targets || targets !== pendingTargetsRef.current) return;
+    confirmedRef.current = true;
     dismissDialog();
     const visibleIds = new Set(available.map((row) => row.batchId));
     if (!targets.every((item) => visibleIds.has(item.batchId))) {

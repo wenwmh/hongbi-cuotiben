@@ -51,6 +51,22 @@ async function setupHarness(db: Repositories) {
     passwordHash: pwHash,
     createdAt: at,
   });
+  const otherTeacher = await db.put('users', {
+    id: randomUUID(),
+    username: `bulk_other_teacher_${suffix}`,
+    role: 'teacher',
+    prefs: { locale: 'zh-CN', embeddingMode: 'local' },
+    passwordHash: pwHash,
+    createdAt: at,
+  });
+  const admin = await db.put('users', {
+    id: randomUUID(),
+    username: `bulk_admin_${suffix}`,
+    role: 'admin',
+    prefs: { locale: 'zh-CN', embeddingMode: 'local' },
+    passwordHash: pwHash,
+    createdAt: at,
+  });
   const student1 = await db.put('users', {
     id: randomUUID(),
     username: `bulk_stu1_${suffix}`,
@@ -71,6 +87,13 @@ async function setupHarness(db: Repositories) {
     id: randomUUID(),
     ownerId: teacher.id,
     name: `测试班_${suffix}`,
+    code: String(Math.floor(100000 + Math.random() * 900000)),
+    createdAt: at,
+  });
+  const otherCls = await db.put('classes', {
+    id: randomUUID(),
+    ownerId: otherTeacher.id,
+    name: `别班_${suffix}`,
     code: String(Math.floor(100000 + Math.random() * 900000)),
     createdAt: at,
   });
@@ -108,6 +131,8 @@ async function setupHarness(db: Repositories) {
     return res.cookies.find((c) => c.name === 'hongbi_session')!.value;
   };
   const teacherCookie = await login(teacher.username);
+  const otherTeacherCookie = await login(otherTeacher.username);
+  const adminCookie = await login(admin.username);
   const student1Cookie = await login(student1.username);
 
   const reqAs =
@@ -125,10 +150,15 @@ async function setupHarness(db: Repositories) {
     at,
     storage,
     teacher,
+    otherTeacher,
+    admin,
     student1,
     student2,
     cls,
+    otherCls,
     t: reqAs(teacherCookie),
+    t2: reqAs(otherTeacherCookie),
+    adm: reqAs(adminCookie),
     s1: reqAs(student1Cookie),
   };
 }
@@ -296,6 +326,298 @@ describe('Batch deletion guards, lock order, and roster bulk removal (Memory)', 
       updatedAt: now(),
     });
     expect((await t('DELETE', `/batches/${failedAsgnBatch.id}`)).statusCode).toBe(204);
+
+    // 9. Closed assignment with submitted (ungraded) student work -> 409, preserving files & records
+    const submittedAsgnBatch = await seedBatch(db, teacher.id, '已关闭待批作业', cls.id);
+    const submittedAsgn = await seedAssignment(db, teacher.id, cls.id, submittedAsgnBatch.id, 'closed', '已关闭待批作业');
+    const studentFileKey = `assignments/${submittedAsgn.id}/stu1.jpg`;
+    await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: submittedAsgn.id,
+      studentId: student1.id,
+      files: [{ key: studentFileKey, name: 'stu1.jpg', mime: 'image/jpeg', bytes: 128 }],
+      submissionId: null,
+      state: 'submitted',
+      submittedAt: now(),
+      updatedAt: now(),
+    });
+    const submittedRes = await t('DELETE', `/batches/${submittedAsgnBatch.id}`);
+    expect(submittedRes.statusCode).toBe(409);
+    expect(submittedRes.json().error).toContain('待批改');
+    expect(await db.get('batches', submittedAsgnBatch.id)).toBeDefined();
+
+    // 10. Closed assignment with grading state + null or dangling submissionId -> 409
+    const nullGradingBatch = await seedBatch(db, teacher.id, '空答卷ID批改中', cls.id);
+    const nullGradingAsgn = await seedAssignment(db, teacher.id, cls.id, nullGradingBatch.id, 'closed', '空答卷ID批改中');
+    await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: nullGradingAsgn.id,
+      studentId: student1.id,
+      files: [],
+      submissionId: null,
+      state: 'grading',
+      submittedAt: now(),
+      updatedAt: now(),
+    });
+    expect((await t('DELETE', `/batches/${nullGradingBatch.id}`)).statusCode).toBe(409);
+
+    const otherBatchForCrossRef = await seedBatch(db, teacher.id, '跨批次答卷容器', cls.id);
+    const crossBatchSub = await seedSubmission(db, otherBatchForCrossRef.id, 'done', student1.id);
+    const danglingGradingBatch = await seedBatch(db, teacher.id, '跨批次答卷ID批改中', cls.id);
+    const danglingGradingAsgn = await seedAssignment(
+      db,
+      teacher.id,
+      cls.id,
+      danglingGradingBatch.id,
+      'closed',
+      '跨批次答卷ID批改中',
+    );
+    await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: danglingGradingAsgn.id,
+      studentId: student1.id,
+      files: [],
+      submissionId: crossBatchSub.id,
+      state: 'grading',
+      submittedAt: now(),
+      updatedAt: now(),
+    });
+    expect((await t('DELETE', `/batches/${danglingGradingBatch.id}`)).statusCode).toBe(409);
+
+    // 11. Active solve lease (draftStandard solving) -> 409
+    const solvingBatch = await seedBatch(db, teacher.id, '正在生成草稿标准批次', cls.id);
+    await db.put('batches', {
+      ...solvingBatch,
+      draftStandard: {
+        status: 'solving',
+        sourceSubmissionId: null,
+        solvingToken: randomUUID(),
+        solvingOwner: 'job',
+        solvingStartedAt: now(),
+        generatedAt: null,
+        updatedAt: now(),
+        error: null,
+        questions: [],
+      },
+    });
+    const solvingRes = await t('DELETE', `/batches/${solvingBatch.id}`);
+    expect(solvingRes.statusCode).toBe(409);
+    expect(solvingRes.json().error).toContain('草稿标准');
+  });
+
+  it('enforces 3-role auth matrix on batch delete, roster removal, and bulk mistakes plus idempotency', async () => {
+    const db = new MemoryRepositories();
+    const { teacher, student1, cls, otherCls, t, t2, adm, s1 } = await setupHarness(db);
+
+    // 1. Batch delete: student -> 403, otherTeacher -> 403, admin -> 204
+    const b1 = await seedBatch(db, teacher.id, '权限校验批次', cls.id);
+    expect((await s1('DELETE', `/batches/${b1.id}`)).statusCode).toBe(403);
+    expect((await t2('DELETE', `/batches/${b1.id}`)).statusCode).toBe(403);
+    expect(await db.get('batches', b1.id)).toBeDefined();
+    expect((await adm('DELETE', `/batches/${b1.id}`)).statusCode).toBe(204);
+    expect(await db.get('batches', b1.id)).toBeUndefined();
+
+    // 2. Roster removal: student -> 403, otherTeacher -> 403, wrong class -> 404, repeated delete -> 404, admin -> 204
+    expect((await s1('DELETE', `/classes/${cls.id}/students/${student1.id}`)).statusCode).toBe(403);
+    expect((await t2('DELETE', `/classes/${cls.id}/students/${student1.id}`)).statusCode).toBe(403);
+    expect((await t('DELETE', `/classes/${otherCls.id}/students/${student1.id}`)).statusCode).toBe(403);
+    expect((await adm('DELETE', `/classes/${cls.id}/students/${student1.id}`)).statusCode).toBe(204);
+    // Repeated delete is safe (404, no 500)
+    expect((await t('DELETE', `/classes/${cls.id}/students/${student1.id}`)).statusCode).toBe(404);
+
+    // 3. Bulk mistake delete: student -> 403, otherTeacher -> 403, owner -> 200 and idempotent repeat -> 200 { updated: 0 }
+    const teacherMistake = await db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      title: '教师错题权限测试',
+      stemLatex: '2x=6',
+      studentWrongLatex: 'x=2',
+      analysisLatex: '除错',
+      topicIds: [],
+      favorite: false,
+      mastered: false,
+      corrections: [],
+      similarItems: [],
+      normalizedText: '2x=6',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    expect((await s1('POST', '/mistakes/bulk', { ids: [teacherMistake.id], action: 'delete' })).statusCode).toBe(403);
+    expect((await t2('POST', '/mistakes/bulk', { ids: [teacherMistake.id], action: 'delete' })).statusCode).toBe(403);
+    expect(await db.get('mistakes', teacherMistake.id)).toBeDefined();
+
+    const del1 = await t('POST', '/mistakes/bulk', { ids: [teacherMistake.id], action: 'delete' });
+    expect(del1.statusCode).toBe(200);
+    expect(del1.json().updated).toBe(1);
+    const del2 = await t('POST', '/mistakes/bulk', { ids: [teacherMistake.id], action: 'delete' });
+    expect(del2.statusCode).toBe(200);
+    expect(del2.json().updated).toBe(0);
+  });
+
+  it('preserves returned student mistakes and still-referenced figure images when deleting auto-draft batches', async () => {
+    const db = new MemoryRepositories();
+    const { teacher, student1, cls, storage, t } = await setupHarness(db);
+
+    const sharedFigKey = `figures/shared-${randomUUID()}.png`;
+    const orphanFigKey = `figures/orphan-${randomUUID()}.png`;
+    const stuFileKey = `assignments/submitted-${randomUUID()}.jpg`;
+    storage.set(sharedFigKey, Buffer.from('shared-figure'));
+    storage.set(orphanFigKey, Buffer.from('orphan-figure'));
+    storage.set(stuFileKey, Buffer.from('student-upload'));
+
+    // Auto-draft paper with two questions: qShared (referenced by returned student mistake) and qOrphan (unreferenced)
+    const draftPaper = await db.put('papers', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      title: '自动草稿卷配图测试',
+      subject: 'math',
+      sourceKind: 'draft',
+      sourceFiles: [],
+      answerFiles: [],
+      status: 'done',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const qShared = await db.put('questions', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      stemLatex: '三角形面积',
+      answerLatex: '6',
+      analysisLatex: '',
+      knowledgePoints: [],
+      kind: 'written',
+      poolStatus: 'incomplete',
+      figureImageKey: sharedFigKey,
+      normalizedText: '三角形面积',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const qOrphan = await db.put('questions', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      stemLatex: '孤儿图题',
+      answerLatex: '3',
+      analysisLatex: '',
+      knowledgePoints: [],
+      kind: 'written',
+      poolStatus: 'incomplete',
+      figureImageKey: orphanFigKey,
+      normalizedText: '孤儿图题',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await db.put('paperItems', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      paperId: draftPaper.id,
+      questionId: qShared.id,
+      orderIndex: 1,
+      no: '1',
+      maxScore: 5,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await db.put('paperItems', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      paperId: draftPaper.id,
+      questionId: qOrphan.id,
+      orderIndex: 2,
+      no: '2',
+      maxScore: 5,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const batch = await db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      classId: cls.id,
+      paperId: draftPaper.id,
+      providerId: null,
+      promptTemplateId: null,
+      title: '配图保护测试批次',
+      referenceFiles: [],
+      referenceText: '',
+      instructions: '',
+      highRes: false,
+      solveBeforeGrade: false,
+      recheckMode: 'off',
+      published: true,
+      showAnswers: true,
+      createdAt: now(),
+    });
+    const sub = await seedSubmission(db, batch.id, 'done', student1.id);
+    const qr = await db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: sub.id,
+      questionId: qShared.id,
+      questionNo: '1',
+      orderIndex: 1,
+      page: 1,
+      anchorY: 120,
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'ok',
+      studentAnswerLatex: '4',
+      comment: '',
+      wrongExcerptLatex: '',
+      teacherOverridden: false,
+      updatedAt: now(),
+    });
+    const returnedStudentMistake = await db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: student1.id,
+      questionId: qShared.id,
+      questionResultId: qr.id,
+      title: '已发还学生错题',
+      stemLatex: '三角形面积',
+      studentWrongLatex: '4',
+      analysisLatex: '',
+      figureImageKey: sharedFigKey,
+      topicIds: [],
+      favorite: false,
+      mastered: false,
+      corrections: [],
+      similarItems: [],
+      normalizedText: '三角形面积',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+
+    // Also verify closed + submitted preserves stuFileKey on 409
+    const guardBatch = await seedBatch(db, teacher.id, '守卫存储测试批次', cls.id);
+    const guardAsgn = await seedAssignment(db, teacher.id, cls.id, guardBatch.id, 'closed', '守卫存储测试作业');
+    await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: guardAsgn.id,
+      studentId: student1.id,
+      files: [{ key: stuFileKey, name: 'upload.jpg', mime: 'image/jpeg', bytes: 14 }],
+      submissionId: null,
+      state: 'submitted',
+      submittedAt: now(),
+      updatedAt: now(),
+    });
+    expect((await t('DELETE', `/batches/${guardBatch.id}`)).statusCode).toBe(409);
+    expect(storage.has(stuFileKey)).toBe(true);
+
+    // Delete auto-draft batch
+    expect((await t('DELETE', `/batches/${batch.id}`)).statusCode).toBe(204);
+    expect(await db.get('batches', batch.id)).toBeUndefined();
+    // Returned student mistake remains intact
+    expect(await db.get('mistakes', returnedStudentMistake.id)).toBeDefined();
+    // Figure still referenced by returned student mistake is preserved
+    expect(storage.has(sharedFigKey)).toBe(true);
+    // Unreferenced orphan figure from auto-draft paper is cleaned up
+    expect(storage.has(orphanFigKey)).toBe(false);
   });
 
   it('acquires locks in strict global order batches -> papers -> questions -> assignments -> submissions', async () => {
@@ -498,6 +820,64 @@ describe.skipIf(!pgEnabled)('PG16 real database batch deletion protection and co
     expect((await t('PATCH', `/assignments/${asgn1.id}`, { status: 'closed' })).statusCode).toBe(200);
     expect((await t('DELETE', `/batches/${batch1.id}`)).statusCode).toBe(204);
     expect(await db.get('batches', batch1.id)).toBeUndefined();
+
+    // 1b. Closed assignment with submitted student work -> 409 on PG16
+    const batchSubmitted = await seedBatch(db, teacher.id, 'PG16 已关闭待批作业', cls.id);
+    const asgnSubmitted = await seedAssignment(
+      db,
+      teacher.id,
+      cls.id,
+      batchSubmitted.id,
+      'closed',
+      'PG16 已关闭待批作业',
+    );
+    await db.put('assignmentSubmissions', {
+      id: randomUUID(),
+      assignmentId: asgnSubmitted.id,
+      studentId: student1.id,
+      files: [],
+      submissionId: null,
+      state: 'submitted',
+      submittedAt: now(),
+      updatedAt: now(),
+    });
+    expect((await t('DELETE', `/batches/${batchSubmitted.id}`)).statusCode).toBe(409);
+    expect(await db.get('batches', batchSubmitted.id)).toBeDefined();
+
+    // 1c. Auto-draft paper batch deletes cleanly on real PG16 without in-transaction Promise.all
+    const draftPaper = await db.put('papers', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      title: 'PG16 自动草稿卷',
+      subject: 'math',
+      sourceKind: 'draft',
+      sourceFiles: [],
+      answerFiles: [],
+      status: 'done',
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    const draftBatch = await db.put('batches', {
+      id: randomUUID(),
+      ownerId: teacher.id,
+      classId: cls.id,
+      paperId: draftPaper.id,
+      providerId: null,
+      promptTemplateId: null,
+      title: 'PG16 自动草稿批次',
+      referenceFiles: [],
+      referenceText: '',
+      instructions: '',
+      highRes: false,
+      solveBeforeGrade: false,
+      recheckMode: 'off',
+      published: false,
+      showAnswers: false,
+      createdAt: now(),
+    });
+    expect((await t('DELETE', `/batches/${draftBatch.id}`)).statusCode).toBe(204);
+    expect(await db.get('batches', draftBatch.id)).toBeUndefined();
+    expect(await db.get('papers', draftPaper.id)).toBeUndefined();
 
     // 2. Concurrent DELETE /batches/:id vs PATCH /assignments/:id (closing/reopening) across 8 rounds -> zero deadlocks/500s
     for (let round = 0; round < 8; round++) {

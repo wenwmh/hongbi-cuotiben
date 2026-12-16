@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
@@ -99,6 +99,7 @@ function downloadStudentWorksheet(
 }
 
 export function ClassesPage() {
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -126,8 +127,12 @@ export function ClassesPage() {
   const addStudentsLock = useSubmitLock();
   const [studentSearch, setStudentSearch] = useState('');
 
-  // 移出班级学生确认框（单人保留 + 焦点恢复）
-  const [removingStudent, setRemovingStudent] = useState<User | null>(null);
+  // 移出班级学生确认框（单人保留 + 锁定目标班级 + 焦点恢复）
+  const [removingStudent, setRemovingStudent] = useState<{
+    classId: string;
+    className: string;
+    student: User;
+  } | null>(null);
   const [removeStudentError, setRemoveStudentError] = useState<string | null>(null);
   const removeStudentLock = useSubmitLock();
   const removeStudentTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -176,26 +181,28 @@ export function ClassesPage() {
     }
   }, [classesQuery.isSuccess, urlClassId, classes, setSearchParams]);
 
-  // 切换班级时清空名册搜索词并关闭旧班级学生档案抽屉
+  // 切换班级或路由变化时立即清空名册搜索词、关闭单人移出弹窗与旧班级学生档案抽屉，彻底杜绝跨班误操作
   useEffect(() => {
     setStudentSearch('');
     setProfileStudent(null);
     setPrintMode(false);
-  }, [selectedId]);
+    setRemovingStudent(null);
+    setRemoveStudentError(null);
+    removeStudentTriggerRef.current = null;
+  }, [selectedId, location.search]);
 
   const studentsQuery = useQuery({
     queryKey: ['class', selectedId, 'students'],
     queryFn: () => api.listClassStudents(selectedId!),
     enabled: Boolean(selectedId),
-    placeholderData: keepPreviousData,
   });
 
   useEffect(() => {
-    if (selectedId && studentsQuery.isSuccess && !studentsQuery.isPlaceholderData) {
+    if (selectedId && studentsQuery.isSuccess) {
       const count = studentsQuery.data.length;
       setKnownCounts((prev) => (prev[selectedId] === count ? prev : { ...prev, [selectedId]: count }));
     }
-  }, [selectedId, studentsQuery.isSuccess, studentsQuery.isPlaceholderData, studentsQuery.data]);
+  }, [selectedId, studentsQuery.isSuccess, studentsQuery.data]);
 
   const studentMistakesQuery = useQuery({
     queryKey: ['class-student-mistakes', selectedId, profileStudent?.id],
@@ -249,19 +256,22 @@ export function ClassesPage() {
   });
 
   const removeStudentMutation = useMutation({
-    mutationFn: (student: User) => assignmentsApi.removeClassStudent(selectedId!, student.id),
-    onSuccess: (_data, student) => {
-      void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes', selectedId, student.id] });
+    mutationFn: (target: { classId: string; className: string; student: User }) =>
+      assignmentsApi.removeClassStudent(target.classId, target.student.id),
+    onSuccess: (_data, target) => {
+      void queryClient.invalidateQueries({ queryKey: ['class', target.classId, 'students'] });
+      void queryClient.invalidateQueries({
+        queryKey: ['class-student-mistakes', target.classId, target.student.id],
+      });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
-      if (profileStudent?.id === student.id) {
+      if (profileStudent?.id === target.student.id) {
         setProfileStudent(null);
         setPrintMode(false);
       }
       setRemovingStudent(null);
       setRemoveStudentError(null);
-      push(`已将「${student.username}」移出班级`, 'success');
+      push(`已将「${target.student.username}」移出「${target.className}」`, 'success');
     },
     onError: (err) => setRemoveStudentError((err as Error).message),
     onSettled: () => removeStudentLock.release(),
@@ -638,25 +648,22 @@ export function ClassesPage() {
                   没有找到匹配「{studentSearch}」的学生。
                 </p>
               ) : (
-                <div
-                  aria-busy={studentsQuery.isPlaceholderData || undefined}
-                  className={cn(
-                    'overflow-x-auto transition-opacity duration-150',
-                    studentsQuery.isPlaceholderData && 'pointer-events-none opacity-60',
-                  )}
-                >
+                <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] text-[var(--ink-secondary)]">
                       <tr>
-                        <th className="w-10 whitespace-nowrap py-2.5 pl-3 pr-1 sm:pl-5">
-                          <div className="flex items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center">
+                        <th className="w-10 whitespace-nowrap py-2.5 pl-2 pr-0.5 sm:pl-5 sm:pr-1">
+                          <label
+                            className="flex cursor-pointer items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <RosterSelectAllCheckbox removal={rosterBulk} />
-                          </div>
+                          </label>
                         </th>
-                        <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-4">学生</th>
-                        <th className="whitespace-nowrap px-2 py-2.5 font-medium sm:px-5">账号状态</th>
+                        <th className="whitespace-nowrap px-1.5 py-2.5 font-medium sm:px-4">学生</th>
+                        <th className="hidden whitespace-nowrap px-2 py-2.5 font-medium sm:table-cell sm:px-5">账号状态</th>
                         <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
-                        <th className="whitespace-nowrap px-3 py-2.5 text-right font-medium sm:px-5">操作</th>
+                        <th className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right font-medium sm:px-5">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-default)]">
@@ -672,20 +679,30 @@ export function ClassesPage() {
                               isBusy && 'opacity-60',
                             )}
                           >
-                            <td className="w-10 whitespace-nowrap py-3 pl-3 pr-1 sm:pl-5">
-                              <div className="flex items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center">
+                            <td className="w-10 whitespace-nowrap py-2.5 pl-2 pr-0.5 sm:py-3 sm:pl-5 sm:pr-1">
+                              <label
+                                className="flex cursor-pointer items-center max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <Checkbox
                                   aria-label={`选择学生 ${s.username}`}
                                   checked={isChecked}
                                   disabled={isBusy}
                                   onCheckedChange={(checked) => rosterBulk.select(s.id, Boolean(checked))}
                                 />
+                              </label>
+                            </td>
+                            <td className="max-w-[136px] px-1.5 py-2.5 text-[14px] font-medium text-[var(--ink-primary)] sm:max-w-none sm:whitespace-nowrap sm:px-4 sm:py-3 sm:text-[15px]">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate">{s.username}</span>
+                                {s.disabled && (
+                                  <Badge tone="wrong" className="shrink-0 sm:hidden">
+                                    已停用
+                                  </Badge>
+                                )}
                               </div>
                             </td>
-                            <td className="whitespace-nowrap px-2 py-3 text-[15px] font-medium text-[var(--ink-primary)] sm:px-4">
-                              {s.username}
-                            </td>
-                            <td className="whitespace-nowrap px-2 py-3 sm:px-5">
+                            <td className="hidden whitespace-nowrap px-2 py-3 sm:table-cell sm:px-5">
                               <Badge tone={s.disabled ? 'wrong' : 'correct'}>
                                 {s.disabled ? '已停用' : '正常'}
                               </Badge>
@@ -693,22 +710,25 @@ export function ClassesPage() {
                             <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
                               {formatDateTime(s.createdAt)}
                             </td>
-                            <td className="whitespace-nowrap px-3 py-3 text-right sm:px-5">
+                            <td className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right sm:px-5 sm:py-3">
                               <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
                                 <Button
+                                  type="button"
                                   size="sm"
                                   variant="secondary"
                                   aria-label={`查看错题档案 ${s.username}`}
-                                  className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2.5"
+                                  className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2"
                                   onClick={() => {
                                     setPrintMode(false);
                                     setProfileStudent(s);
                                   }}
                                 >
-                                  <BookOpen className="h-3.5 w-3.5 text-[var(--brand)]" />
-                                  查看错题档案
+                                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+                                  <span className="sm:hidden">档案</span>
+                                  <span className="hidden sm:inline">查看错题档案</span>
                                 </Button>
                                 <Button
+                                  type="button"
                                   size="sm"
                                   variant="ghost"
                                   disabled={isBusy}
@@ -716,9 +736,14 @@ export function ClassesPage() {
                                   title={`移出班级 ${s.username}`}
                                   className="whitespace-nowrap max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
                                   onClick={(event) => {
+                                    if (!activeClass) return;
                                     removeStudentTriggerRef.current = event.currentTarget;
                                     setRemoveStudentError(null);
-                                    setRemovingStudent(s);
+                                    setRemovingStudent({
+                                      classId: activeClass.id,
+                                      className: activeClass.name,
+                                      student: s,
+                                    });
                                   }}
                                 >
                                   <UserMinus className="h-3.5 w-3.5" />
@@ -1350,12 +1375,25 @@ export function ClassesPage() {
         }}
         onCloseAutoFocus={(event) => {
           const button = removeStudentTriggerRef.current;
-          if (!button?.isConnected || button.disabled) return;
           removeStudentTriggerRef.current = null;
-          event.preventDefault();
-          button.focus({ preventScroll: true });
+          if (button?.isConnected && !button.disabled) {
+            event.preventDefault();
+            button.focus({ preventScroll: true });
+            return;
+          }
+          const fallback =
+            document.querySelector<HTMLElement>('[aria-label="全选当前花名册"]:not([disabled])') ??
+            document.querySelector<HTMLElement>('[aria-label="筛选班级学生"]');
+          if (fallback?.isConnected) {
+            event.preventDefault();
+            fallback.focus({ preventScroll: true });
+          }
         }}
-        title={removingStudent ? `确认将「${removingStudent.username}」移出班级？` : '确认移出班级'}
+        title={
+          removingStudent
+            ? `确认将「${removingStudent.student.username}」移出班级「${removingStudent.className}」？`
+            : '确认移出班级'
+        }
         description="移出后该生不再收到本班新作业，其历史已交答卷与个人错题记录不受影响；后续可凭 6 位班级码重新加入。"
         confirmLabel="确认移出"
         tone="danger"

@@ -125,8 +125,9 @@ export function BatchBulkBar({
       {jobs.length > 0 && (
         <div
           data-slot="batches-bulk-progress"
+          tabIndex={-1}
           className={cn(
-            'space-y-2 text-xs text-[var(--ink-secondary)]',
+            'space-y-2 rounded-[4px] text-xs text-[var(--ink-secondary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
             totalVisible > 0 && 'mt-2 border-t border-[var(--border-default)]/70 pt-2',
           )}
         >
