@@ -2,10 +2,13 @@ import pg from 'pg';
 import { embedding, entities } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
+import { keywordSql } from './keyword.js';
 import type {
   Entity,
   Filter,
   MistakeSourceRecord,
+  PaperPositions,
+  QuestionKeywordPage,
   Repositories,
   SearchFilter,
   SearchTable,
@@ -47,6 +50,11 @@ function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K
     ]),
   );
   return entities[k].parse(converted) as Entities[K];
+}
+function parseKeywordRow<K extends SearchTable>(k: K, { _score, ...rest }: Record<string, unknown>) {
+  const num = Number(_score);
+  const score = Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : 0;
+  return { row: parse(k, rest), score };
 }
 const encode = (v: unknown) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : v);
 export class PgRepositories implements Repositories {
@@ -105,6 +113,63 @@ export class PgRepositories implements Repositories {
       params,
     );
     return rows.map((row) => parse(k, row));
+  }
+  async exists<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const params: unknown[] = [];
+    const clauses = buildWhere(k, filter, params);
+    const where = clauses.join(' AND ');
+    const { rows } = await this.query(
+      `SELECT EXISTS (SELECT 1 FROM ${table(k)} ${where ? 'WHERE ' + where : ''}) AS found`,
+      params,
+    );
+    return Boolean(rows[0]?.found);
+  }
+  async lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]> {
+    const params = positionId ? [paperId, positionId] : [paperId];
+    const filter = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} AND question_id IS NOT NULL`;
+    const { rows } = await this.query(
+      `SELECT * FROM questions WHERE id IN (
+         SELECT question_id FROM paper_items ${filter}
+         UNION
+         SELECT question_id FROM paper_questions ${filter}
+       ) ORDER BY id COLLATE "C" FOR UPDATE`,
+      params,
+    );
+    return rows.map((row) => parse('questions', row));
+  }
+  async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
+    const params = positionId ? [paperId, positionId] : [paperId];
+    const where = `WHERE paper_id = $1 ${positionId ? 'AND id = $2' : ''} ORDER BY id COLLATE "C" FOR UPDATE`;
+    // Block new FK references in global lock order (paper_items -> paper_questions). Check history in a fresh statement after both locks.
+    const items = await this.query(`SELECT id, question_id AS "questionId" FROM paper_items ${where}`, params);
+    const mirrors = await this.query(
+      `SELECT id, question_id AS "questionId", figure_image_key AS "figureImageKey" FROM paper_questions ${where}`,
+      params,
+    );
+    return { items: items.rows, mirrors: mirrors.rows };
+  }
+  async paperPositionHistory({ items, mirrors }: PaperPositions) {
+    const { rows } = await this.query(
+      `SELECT EXISTS (
+         SELECT 1 FROM question_results
+         WHERE paper_item_id = ANY($1::text[]) OR paper_question_id = ANY($2::text[])
+       ) AS results,
+       EXISTS (SELECT 1 FROM mistakes WHERE paper_question_id = ANY($2::text[])) AS mistakes`,
+      [items.map((item) => item.id), mirrors.map((mirror) => mirror.id)],
+    );
+    return { results: Boolean(rows[0].results), mistakes: Boolean(rows[0].mistakes) };
+  }
+  async questionUsageCounts(questionIds: readonly string[]): Promise<Map<string, number>> {
+    // UNION counts each slot once, including legacy mirrors without a matching item.
+    const { rows } = await this.query(
+      `SELECT question_id, count(*)::int AS uses FROM (
+         SELECT question_id, paper_id, id FROM paper_items WHERE question_id = ANY($1::text[])
+         UNION
+         SELECT question_id, paper_id, id FROM paper_questions WHERE question_id = ANY($1::text[])
+       ) positions GROUP BY question_id`,
+      [questionIds],
+    );
+    return new Map(rows.map((row) => [row.question_id, row.uses]));
   }
   async listLite<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const params: unknown[] = [];
@@ -328,35 +393,39 @@ export class PgRepositories implements Repositories {
     const args: unknown[] = [f.ownerId];
     const { conditions, param } = this.buildSearchConditions(k, f, args);
 
-    const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
-    const cjkBigrams = [
-      ...new Set(
-        (cleaned.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((seg) => {
-          const out: string[] = [];
-          for (let i = 0; i < seg.length - 1 && out.length < 16; i++) out.push(seg.slice(i, i + 2));
-          return out;
-        }),
-      ),
-    ].slice(0, 16);
-    const hay = k === 'mistakes' ? "(title || ' ' || normalized_text)" : 'normalized_text';
-    const terms = [...new Set([...tokens, ...cjkBigrams])].slice(0, 28);
-    const escapeLike = (s: string) => '%' + s.replace(/[\\%_]/g, '\\$&') + '%';
-    const hits = terms.map((t) => `${hay} ILIKE ${param(escapeLike(t))}`);
-    const exactParam = param(escapeLike(cleaned));
-    const qParam = param(cleaned);
-    conditions.push(`(${hits.join(' OR ')} OR ${hay} % ${qParam})`);
-    const termRatioExpr = `(${hits.map((h) => `(${h})::int`).join('+')}::float / ${Math.max(1, terms.length)})`;
-    const scoreExpr = `LEAST(1.0, GREATEST(0.0, ((${hay} ILIKE ${exactParam})::int * 0.45 + ${termRatioExpr} * 0.50 + COALESCE(similarity(${hay}, ${qParam}), 0) * 0.35)))`;
+    const { match, scoreExpr } = keywordSql(k, cleaned, param);
+    conditions.push(match);
     const { rows } = await this.query(
       `SELECT ${liteSelectCols(k)}, (${scoreExpr}) AS _score FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY _score DESC, id LIMIT ${param(limit)}`,
       args,
     );
-    return rows.map((raw) => {
-      const { _score, ...rest } = raw as Record<string, unknown>;
-      const num = Number(_score);
-      const score = Number.isFinite(num) ? Math.min(1, Math.max(0, num)) : 0;
-      return { row: parse(k, rest), score };
-    });
+    return rows.map((row) => parseKeywordRow(k, row));
+  }
+  async questionKeywordPage(f: SearchFilter, text: string, { limit, offset, excludeIds }: QuestionKeywordPage) {
+    const cleaned = text.trim().slice(0, 400);
+    if (!cleaned) return { items: [], total: 0 };
+    const args: unknown[] = [f.ownerId];
+    const { conditions, param } = this.buildSearchConditions('questions', f, args);
+    const { match, scoreExpr } = keywordSql('questions', cleaned, param);
+    conditions.push(match);
+    if (excludeIds?.length) conditions.push(`id <> ALL(${param(excludeIds)}::text[])`);
+    const where = conditions.join(' AND ');
+    // 同一快照计数和取页。空页或只需计数时，左连接仍保留总数。
+    const { rows } = await this.query(
+      `SELECT counts.total, page.*
+       FROM (SELECT count(*)::int AS total FROM questions WHERE ${where}) counts
+       LEFT JOIN (
+         SELECT ${liteSelectCols('questions')}, ${scoreExpr} AS _score
+         FROM questions WHERE ${where}
+         ORDER BY _score DESC, id LIMIT ${param(limit)} OFFSET ${param(offset)}
+       ) page ON true
+       ORDER BY page._score DESC, page.id`,
+      args,
+    );
+    return {
+      items: rows.filter((row) => row.id != null).map(({ total, ...row }) => parseKeywordRow('questions', row)),
+      total: Number(rows[0].total),
+    };
   }
   async nearestScored<K extends SearchTable>(
     k: K,
@@ -369,8 +438,9 @@ export class PgRepositories implements Repositories {
     conditions.push('embedding IS NOT NULL');
     if (f.embeddingSpace) conditions.push('embedding_space=' + param(f.embeddingSpace));
     const vecParam = param(JSON.stringify(embedding.parse(v)));
+    const tieBreak = k === 'questions' ? ', id' : '';
     const { rows } = await this.query(
-      `SELECT ${liteSelectCols(k)}, (1 - (embedding <=> ${vecParam}::vector)) AS _sim FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY embedding <=> ${vecParam}::vector LIMIT ${param(limit)}`,
+      `SELECT ${liteSelectCols(k)}, (1 - (embedding <=> ${vecParam}::vector)) AS _sim FROM ${table(k)} WHERE ${conditions.join(' AND ')} ORDER BY embedding <=> ${vecParam}::vector${tieBreak} LIMIT ${param(limit)}`,
       args,
     );
     return rows.map((raw) => {

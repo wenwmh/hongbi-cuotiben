@@ -5,8 +5,10 @@ import type {
   Entity,
   Filter,
   MistakeSourceRecord,
+  PaperPositions,
   Repositories,
   SearchFilter,
+  QuestionKeywordPage,
   SearchTable,
 } from './repositories.js';
 type Row = Entities[Entity];
@@ -72,6 +74,83 @@ export class MemoryRepositories implements Repositories {
       Object.entries(filter).every(([key, x]) => x === undefined || field(v, key) === x),
     );
     return structuredClone(rows) as Entities[K][];
+  }
+  async exists<K extends Entity>(k: K, filter: Filter<K> = {}) {
+    const entries = Object.entries(filter);
+    for (const row of this.data.get(k)?.values() ?? []) {
+      if (entries.every(([key, value]) => value === undefined || field(row, key) === value)) return true;
+    }
+    return false;
+  }
+  async lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]> {
+    const ids = new Set<string>();
+    for (const table of ['paperItems', 'paperQuestions'] as const) {
+      for (const row of this.data.get(table)?.values() ?? []) {
+        const rec = row as Entities[typeof table];
+        if (rec.paperId !== paperId || (positionId && rec.id !== positionId)) continue;
+        if (rec.questionId) ids.add(rec.questionId);
+      }
+    }
+    const out: Entities['questions'][] = [];
+    for (const qid of [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const q = await this.lock('questions', qid);
+      if (q) out.push(q);
+    }
+    return out;
+  }
+  async lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions> {
+    const items: PaperPositions['items'] = [];
+    const mirrors: PaperPositions['mirrors'] = [];
+    for (const row of this.data.get('paperItems')?.values() ?? []) {
+      const item = row as Entities['paperItems'];
+      if (item.paperId !== paperId || (positionId && item.id !== positionId)) continue;
+      items.push({ id: item.id, questionId: item.questionId });
+    }
+    for (const row of this.data.get('paperQuestions')?.values() ?? []) {
+      const mirror = row as Entities['paperQuestions'];
+      if (mirror.paperId !== paperId || (positionId && mirror.id !== positionId)) continue;
+      mirrors.push({ id: mirror.id, questionId: mirror.questionId, figureImageKey: mirror.figureImageKey });
+    }
+    items.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    mirrors.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { items, mirrors };
+  }
+  async paperPositionHistory({ items, mirrors }: PaperPositions) {
+    const itemIds = new Set(items.map((item) => item.id));
+    const mirrorIds = new Set(mirrors.map((mirror) => mirror.id));
+    let results = false;
+    let mistakes = false;
+    for (const row of this.data.get('questionResults')?.values() ?? []) {
+      const { paperItemId, paperQuestionId } = row as Entities['questionResults'];
+      if ((paperItemId && itemIds.has(paperItemId)) || (paperQuestionId && mirrorIds.has(paperQuestionId))) {
+        results = true;
+        break;
+      }
+    }
+    for (const row of this.data.get('mistakes')?.values() ?? []) {
+      const { paperQuestionId } = row as Entities['mistakes'];
+      if (paperQuestionId && mirrorIds.has(paperQuestionId)) {
+        mistakes = true;
+        break;
+      }
+    }
+    return { results, mistakes };
+  }
+  async questionUsageCounts(questionIds: readonly string[]) {
+    const targets = new Set(questionIds);
+    const counts = new Map<string, number>();
+    for (const table of ['paperItems', 'paperQuestions'] as const) {
+      for (const row of this.data.get(table)?.values() ?? []) {
+        const { id, paperId, questionId } = row as Entities[typeof table];
+        if (!questionId || !targets.has(questionId)) continue;
+        if (table === 'paperQuestions') {
+          const item = this.data.get('paperItems')?.get(id) as Entities['paperItems'] | undefined;
+          if (item?.paperId === paperId && item.questionId === questionId) continue;
+        }
+        counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
   async put<K extends Entity>(k: K, input: EntityInput<K>): Promise<Entities[K]> {
     if (!this.inTransaction) return this.transaction((tx) => tx.put(k, input));
@@ -292,6 +371,14 @@ export class MemoryRepositories implements Repositories {
     q: string,
     limit: number,
   ): Promise<Array<{ row: Entities[K]; score: number }>> {
+    return (await this.rankKeywords(k, f, q)).slice(0, limit);
+  }
+  async questionKeywordPage(f: SearchFilter, text: string, { offset, limit, excludeIds }: QuestionKeywordPage) {
+    const excluded = new Set(excludeIds);
+    const rows = (await this.rankKeywords('questions', f, text)).filter(({ row }) => !excluded.has(row.id));
+    return { items: rows.slice(offset, offset + limit), total: rows.length };
+  }
+  private async rankKeywords<K extends SearchTable>(k: K, f: SearchFilter, q: string) {
     const cleaned = q.toLowerCase().trim().slice(0, 400);
     if (!cleaned) return [];
     const tokens = [...new Set(cleaned.split(/\s+/))].filter(Boolean).slice(0, 24);
@@ -331,7 +418,6 @@ export class MemoryRepositories implements Repositories {
         return { row: { ...row, embedding: null } as Entities[K], score };
       })
       .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id))
-      .slice(0, limit);
+      .sort((a, b) => b.score - a.score || a.row.id.localeCompare(b.row.id));
   }
 }

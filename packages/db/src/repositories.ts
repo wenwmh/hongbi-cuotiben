@@ -2,6 +2,11 @@ import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
 export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
+export interface QuestionKeywordPage {
+  offset: number;
+  limit: number;
+  excludeIds?: string[];
+}
 export interface SearchFilter {
   ownerId: string;
   paperId?: string;
@@ -17,6 +22,10 @@ export interface SearchFilter {
   kind?: 'choice' | 'boolean' | 'fill' | 'written';
 }
 export type Summary = z.infer<typeof batchSummary>;
+export interface PaperPositions {
+  items: Pick<Entities['paperItems'], 'id' | 'questionId'>[];
+  mirrors: Pick<Entities['paperQuestions'], 'id' | 'questionId' | 'figureImageKey'>[];
+}
 export interface MistakeSourceRecord {
   questionResultId: string;
   ownerId: string;
@@ -35,6 +44,11 @@ export interface Repositories {
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;
   list<K extends Entity>(table: K, filter?: Filter<K>): Promise<Entities[K][]>;
+  exists<K extends Entity>(table: K, filter?: Filter<K>): Promise<boolean>;
+  lockPaperReferencedQuestions(paperId: string, positionId?: string): Promise<Entities['questions'][]>;
+  lockPaperPositions(paperId: string, positionId?: string): Promise<PaperPositions>;
+  paperPositionHistory(positions: PaperPositions): Promise<{ results: boolean; mistakes: boolean }>;
+  questionUsageCounts(questionIds: readonly string[]): Promise<Map<string, number>>;
   put<K extends Entity>(table: K, value: EntityInput<K>): Promise<Entities[K]>;
   remove(table: Entity, id: string): Promise<void>;
   transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T>;
@@ -58,6 +72,11 @@ export interface Repositories {
     text: string,
     limit: number,
   ): Promise<Array<{ row: Entities[K]; score: number }>>;
+  questionKeywordPage(
+    filter: SearchFilter,
+    text: string,
+    page: QuestionKeywordPage,
+  ): Promise<{ items: Array<{ row: Entities['questions']; score: number }>; total: number }>;
   nearestScored<K extends SearchTable>(
     table: K,
     filter: SearchFilter,

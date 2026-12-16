@@ -561,7 +561,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(screen.queryByRole('group', { name: /检索模式/ })).toBeNull();
     expect(screen.queryByText(/本地免配置向量/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /题库检索与查重/ }));
+    fireEvent.click(screen.getByRole('button', { name: '题干/图片查重' }));
     await waitFor(() => {
       expect(first.router.state.location.search).toBe('?tab=search');
     });
@@ -715,13 +715,29 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     ]);
     const reloaded = renderApp(['/papers?tab=search&q=%E4%BA%8C%E6%AC%A1%E6%A0%B9%E5%BC%8F']);
     expect(await screen.findByPlaceholderText('搜索题干、公式片段或考点…')).toHaveValue('二次根式');
-    expect(screen.getByRole('button', { name: /题库检索与查重/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('heading', { name: '试卷查重' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '试卷' })).toHaveAttribute('aria-current', 'page');
     await waitFor(() => {
       expect(mockApi.searchQuestions).toHaveBeenCalledWith(
         expect.objectContaining({ q: '二次根式', mode: 'hybrid' }),
       );
     });
     expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
+    expect(mockApi.searchQuestions).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '返回试卷' }));
+    expect(await screen.findByRole('heading', { name: '试卷' })).toBeInTheDocument();
+    expect(await screen.findByText('八年级期中试卷')).toBeInTheDocument();
+    expect(new URLSearchParams(reloaded.router.state.location.search).get('tab')).toBe('papers');
+    expect(reloaded.router.state.historyAction).toBe('REPLACE');
+
+    fireEvent.click(screen.getByRole('button', { name: '题干/图片查重' }));
+    expect(await screen.findByRole('heading', { name: '试卷查重' })).toBeInTheDocument();
+    const params = new URLSearchParams(reloaded.router.state.location.search);
+    expect(params.get('tab')).toBe('search');
+    expect(params.get('q')).toBe('二次根式');
+    expect(await screen.findByText('精准命中 92%')).toBeInTheDocument();
+    expect(mockApi.searchQuestions).toHaveBeenCalledTimes(1);
     reloaded.unmount();
 
     // 非法 tab 回退题库

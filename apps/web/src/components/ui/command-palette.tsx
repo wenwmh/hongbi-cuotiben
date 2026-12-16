@@ -107,8 +107,8 @@ export function CommandPalette() {
                 {[
                   { label: '作业与阅卷 · 整卷直批与批次管理', to: '/batches', icon: ClipboardCheck },
                   { label: '题库 · 找题与组卷', to: '/papers', icon: FileCode2 },
-                  { label: '试卷库 · 上传与编辑试卷', to: '/papers?tab=papers', icon: FileCode2 },
-                  { label: '班级错题池 · 掌握追踪、语义查重与错题卷打印', to: '/mistakes', icon: BookmarkCheck },
+                  { label: '试卷 · 上传、编辑与查重', to: '/papers?tab=papers', icon: FileCode2 },
+                  { label: '班级高频错题 · 查看共性失分与练习', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级 · 花名册与班级码', to: '/classes', icon: Users },
                   { label: '教学偏好 · 批改要求、读图复核与试卷提取', to: '/settings', icon: SlidersHorizontal },
                 ].map((item) => {

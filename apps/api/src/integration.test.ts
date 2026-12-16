@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { pgFromEnv, migrate } from '@hongbi/db';
+import { pgFromEnv, migrate, PgRepositories } from '@hongbi/db';
 import { hashPassword, LocalFsStorageAdapter, pageKey, PyToolsClient, SecretBox } from '@hongbi/grading-core';
 import { BullDispatcher, bullWorker, LocalEvents, modelFor, RedisEvents, Workflow } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -461,13 +461,54 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         stepStats: [],
       });
 
-      // PG 外键 ON DELETE SET NULL 不更新结果 updatedAt：Undo 摘要必须仍检出 paperQuestionId 变化并返回 409
       const undoToken = String(pgManualPatch.headers['x-undo-token'] ?? '');
       const deleteLinkedQuestion = await call('DELETE', `/paper-questions/${pr3bQRes.json().id}`);
-      expect(deleteLinkedQuestion.statusCode).toBe(204);
+      expect(deleteLinkedQuestion.statusCode).toBe(409);
+      expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBe(pr3bQRes.json().id);
+      // 直接模拟历史数据的 ON DELETE SET NULL，未更新 updatedAt 时 Undo 仍须检出关联变化。
+      await db.remove('paperQuestions', pr3bQRes.json().id);
       expect((await db.get('questionResults', pr3bQr.id))?.paperQuestionId).toBeNull();
       const staleUndo = await call('POST', `/results/${pr3bQr.id}/undo`, { token: undoToken });
       expect(staleUndo.statusCode).toBe(409);
+
+      // 结果来自另一批次，整卷删除只能靠槽位关联识别历史。
+      const poolQuestion = await call('POST', '/questions', { poolStatus: 'verified', stemLatex: '同题多槽' });
+      expect(poolQuestion.statusCode).toBe(201);
+      const questionId = poolQuestion.json().question.id;
+      const assembled = await call('POST', '/papers/assemble', {
+        title: '槽位历史',
+        items: Array.from({ length: 40 }, (_, i) => ({ questionId, no: String(i + 1) })),
+      });
+      expect(assembled.statusCode).toBe(201);
+      const { paper, questions } = assembled.json();
+      const usedId = questions[0].id;
+      const itemOnly = await db.put('questionResults', {
+        ...pr3bQr,
+        id: randomUUID(),
+        questionId,
+        paperItemId: usedId,
+        paperQuestionId: null,
+        orderIndex: 1,
+        questionNo: '1',
+      });
+      const history = vi.spyOn(PgRepositories.prototype, 'paperPositionHistory');
+      try {
+        expect((await call('DELETE', `/papers/${paper.id}`)).statusCode).toBe(409);
+        expect(history).toHaveBeenCalledTimes(1);
+        expect(history.mock.calls[0][0].items).toHaveLength(40);
+        expect(history.mock.calls[0][0].mirrors).toHaveLength(40);
+      } finally {
+        history.mockRestore();
+      }
+      expect((await call('DELETE', `/paper-questions/${questions[39].id}`)).statusCode).toBe(204);
+      expect((await call('DELETE', `/paper-questions/${usedId}`)).statusCode).toBe(409);
+      expect(await db.get('questionResults', itemOnly.id)).toEqual(itemOnly);
+
+      // 移除历史后，混合有槽位和仅剩旧镜像的位置也必须全部扣清。
+      await db.remove('questionResults', itemOnly.id);
+      await db.remove('paperItems', usedId);
+      expect((await call('DELETE', `/papers/${paper.id}`)).statusCode).toBe(204);
+      expect(await db.get('questions', questionId)).toMatchObject({ usageCount: 0 });
 
       // PR #3C PG16 端到端回归：验证 0006 迁移字段（solve_before_grade / draft_standard）读写、乐观锁、Few-Shot 校准与 fromDraft 固化
       const pr3cBatchRes = await call('POST', '/batches', {

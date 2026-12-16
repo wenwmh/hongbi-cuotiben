@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { countRows, listIn, listLite, listQuestionsPage } from '@hongbi/db';
+import { listIn, listLite, listQuestionsPage } from '@hongbi/db';
 import type { Repositories, SearchFilter } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
@@ -52,13 +52,19 @@ import {
   stripEmbedding,
 } from './context.js';
 import { createInteractiveAbortSignal, decodeImageByMagic } from './mistakes.js';
-import { searchScored } from './search.js';
+import { assertExpectedUpdatedAt, compareLockId, nextUpdatedAt } from './deletion-guards.js';
+import { lockLinkedMistakes } from './linked-mistakes.js';
+import { searchQuestionPage } from './question-search.js';
+import {
+  assertPaperIdleForRebind,
+  lockPaperBatches,
+  lockUnusedMirror,
+} from './variant-rebind.js';
 
 export { cleanupRetiredQuestionFigureKeys };
 
 const POOL_FIGURE_MAX_BYTES = 6 * 1024 * 1024;
 const REDRAW_FIGURE_TIMEOUT_MS = 60_000;
-const MAX_SEARCH_WINDOW = 500;
 const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -617,13 +623,11 @@ export async function lockPapersAndQuestion(
   liveQuestion: PoolQuestion | undefined;
   lockedPaperIds: Set<string>;
 }> {
-  const [preItems, prePqs] = await Promise.all([
-    tx.list('paperItems', { questionId }),
-    listLite(tx, 'paperQuestions', { questionId }),
-  ]);
+  const preItems = await tx.list('paperItems', { questionId });
+  const prePqs = await listLite(tx, 'paperQuestions', { questionId });
   const initialPaperIds = [
     ...new Set([...extraPaperIds, ...preItems.map((i) => i.paperId), ...prePqs.map((p) => p.paperId)]),
-  ].sort();
+  ].sort(compareLockId);
 
   for (const pid of initialPaperIds) {
     await tx.lock('papers', pid);
@@ -634,10 +638,8 @@ export async function lockPapersAndQuestion(
   }
 
   const lockedSet = new Set(initialPaperIds);
-  const [postItems, postPqs] = await Promise.all([
-    tx.list('paperItems', { questionId }),
-    listLite(tx, 'paperQuestions', { questionId }),
-  ]);
+  const postItems = await tx.list('paperItems', { questionId });
+  const postPqs = await listLite(tx, 'paperQuestions', { questionId });
   for (const pid of [...postItems.map((i) => i.paperId), ...postPqs.map((p) => p.paperId)]) {
     if (!lockedSet.has(pid)) {
       throw new LockOrderRetryError();
@@ -663,24 +665,9 @@ export async function syncLinkedMistakesForQuestion(
   },
 ) {
   const { updated, linkedPqIds, stamp, retired, autoLocalEmbed } = opts;
-  const [linkedMistakesByQ, linkedMistakesByPq] = await Promise.all([
-    tx.list('mistakes', { questionId: updated.id }),
-    linkedPqIds.length > 0 ? listIn(tx, 'mistakes', 'paperQuestionId', linkedPqIds) : Promise.resolve([]),
-  ]);
-  const mistakeMap = new Map<string, Entities['mistakes']>();
-  for (const m of [...linkedMistakesByQ, ...linkedMistakesByPq]) {
-    mistakeMap.set(m.id, m);
-  }
-  const sortedMistakes = [...mistakeMap.values()].sort((a, b) => a.id.localeCompare(b.id));
-  if (sortedMistakes.length === 0) return;
-
-  // 对跨用户（学生侧）错题批量回查关联 batch.showAnswers
-  const crossOwnerQrIds = sortedMistakes
-    .filter((m) => m.ownerId !== updated.ownerId && m.questionResultId)
-    .map((m) => m.questionResultId!);
+  const { mistakes: locked, qrs } = await lockLinkedMistakes(tx, updated.id, linkedPqIds);
   const batchByQrId = new Map<string, Entities['batches']>();
-  if (crossOwnerQrIds.length > 0) {
-    const qrs = await listIn(tx, 'questionResults', 'id', crossOwnerQrIds);
+  if (locked.some((m) => m.ownerId !== updated.ownerId)) {
     const subIds = qrs.map((qr) => qr.submissionId);
     const subs = await listIn(tx, 'submissions', 'id', subIds);
     const subById = new Map(subs.map((s) => [s.id, s]));
@@ -694,9 +681,7 @@ export async function syncLinkedMistakesForQuestion(
     }
   }
 
-  for (const m of sortedMistakes) {
-    const lockedM = await tx.lock('mistakes', m.id);
-    if (!lockedM) continue;
+  for (const lockedM of locked) {
     if (lockedM.figureImageKey && lockedM.figureImageKey !== updated.figureImageKey) {
       retired.add(lockedM.figureImageKey);
     }
@@ -705,7 +690,7 @@ export async function syncLinkedMistakesForQuestion(
       nextAnalysisLatex = updated.analysisLatex;
     } else {
       const batch = lockedM.questionResultId ? batchByQrId.get(lockedM.questionResultId) : undefined;
-      nextAnalysisLatex = batch?.showAnswers === true ? updated.analysisLatex : '';
+      nextAnalysisLatex = batch?.published && batch.showAnswers ? updated.analysisLatex : '';
     }
     const textChanged = lockedM.normalizedText !== updated.normalizedText;
     const nextEmbedding = !textChanged
@@ -751,14 +736,12 @@ export async function syncPoolQuestionToPapersAndMistakes(
   },
 ) {
   const { updated, previousDefaultMaxScore, stamp, retired, autoLocalEmbed, skipPaperQuestionId } = opts;
-  const [linkedItems, linkedPqs] = await Promise.all([
-    tx.list('paperItems', { questionId: updated.id }),
-    listLite(tx, 'paperQuestions', { questionId: updated.id }),
-  ]);
+  const linkedItems = await tx.list('paperItems', { questionId: updated.id });
+  const linkedPqs = await listLite(tx, 'paperQuestions', { questionId: updated.id });
   const itemById = new Map(linkedItems.map((pi) => [pi.id, pi]));
   const affectedPaperIds = new Set<string>();
 
-  for (const pq of [...linkedPqs].sort((a, b) => a.id.localeCompare(b.id))) {
+  for (const pq of [...linkedPqs].sort((a, b) => compareLockId(a.id, b.id))) {
     if (pq.id === skipPaperQuestionId) {
       affectedPaperIds.add(pq.paperId);
       continue;
@@ -781,7 +764,7 @@ export async function syncPoolQuestionToPapersAndMistakes(
           ...slot,
           maxScore: reconciled.maxScore,
           partScoresOverride: reconciled.partScoresOverride,
-          updatedAt: stamp,
+          updatedAt: nextUpdatedAt(slot.updatedAt, stamp),
         });
       }
     }
@@ -815,19 +798,19 @@ export async function syncPoolQuestionToPapersAndMistakes(
       normalizedText: updated.normalizedText,
       embedding: updated.embedding,
       embeddingSpace: updated.embeddingSpace,
-      updatedAt: stamp,
+      updatedAt: nextUpdatedAt(pq.updatedAt, stamp),
     });
     affectedPaperIds.add(pq.paperId);
   }
 
-  for (const pid of [...affectedPaperIds].sort()) {
+  for (const pid of [...affectedPaperIds].sort(compareLockId)) {
     const livePaper = await tx.get('papers', pid);
     if (!livePaper) continue;
     const paperQs = (await listLite(tx, 'paperQuestions', { paperId: pid })).sort(byOrder);
     await tx.put('papers', {
       ...livePaper,
       fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
-      updatedAt: stamp,
+      updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
     });
   }
 
@@ -1082,43 +1065,22 @@ export function questionRoutes(ctx: Context) {
       const { q, mode, poolStatus, kind, subject, limit, offset } = req.query;
       const targetOwnerId = a.role === 'admin' && req.query.ownerId ? req.query.ownerId : a.id;
 
-      if (q && q.length > 0) {
-        const filter: SearchFilter = {
-          ownerId: targetOwnerId,
-          ...(poolStatus === 'all'
-            ? { includeIncomplete: true }
-            : poolStatus
-              ? { poolStatus }
-              : {}),
-          ...(kind ? { kind } : {}),
-          ...(subject ? { subject } : {}),
-        };
-        const fetchLimit = Math.min(MAX_SEARCH_WINDOW, Math.max(limit, offset + limit));
-        const scored = await searchScored(ctx, 'questions', filter, {
-          q,
-          mode,
-          limit: fetchLimit,
-        });
-        const items =
-          offset >= MAX_SEARCH_WINDOW
-            ? []
-            : scored.slice(offset, offset + limit).map(({ row, matchMeta }) => ({
-                ...stripEmbedding(row),
-                matchMeta,
-              }));
-        return { items, total: scored.length };
-      }
-
-      const page = await listQuestionsPage(db, {
+      const filter: SearchFilter = {
         ownerId: targetOwnerId,
         poolStatus: poolStatus && poolStatus !== 'all' ? poolStatus : undefined,
         includeIncomplete: poolStatus === 'all',
         kind,
-        subject,
-        limit,
-        offset,
-      });
+        subject: subject || undefined,
+      };
+      if (q) {
+        const page = await searchQuestionPage(ctx, filter, { q, mode, limit, offset });
+        return {
+          ...page,
+          items: page.items.map(({ row, matchMeta }) => ({ ...stripEmbedding(row), matchMeta })),
+        };
+      }
 
+      const page = await listQuestionsPage(db, { ...filter, limit, offset });
       return {
         items: page.items.map(stripEmbedding),
         total: page.total,
@@ -1366,16 +1328,23 @@ export function questionRoutes(ctx: Context) {
             let extraPaperIds: string[] = [];
             if (editMode === 'fork_variant' && rebindPaperItemId) {
               const preItem = await tx.get('paperItems', rebindPaperItemId);
-              if (preItem) extraPaperIds = [preItem.paperId];
+              if (preItem) {
+                own(a, preItem.ownerId);
+                extraPaperIds = [preItem.paperId];
+              }
             }
 
             let live: PoolQuestion;
+            const lockedRebindPapers = new Map<
+              string,
+              Awaited<ReturnType<typeof lockPaperBatches>>
+            >();
             if (editMode === 'errata') {
               const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
               live = exists(liveQuestion);
             } else {
-              for (const pid of extraPaperIds.sort()) {
-                await tx.lock('papers', pid);
+              for (const pid of [...extraPaperIds].sort(compareLockId)) {
+                lockedRebindPapers.set(pid, await lockPaperBatches(tx, pid));
               }
               live = exists(await tx.lock('questions', pre.id));
             }
@@ -1456,19 +1425,31 @@ export function questionRoutes(ctx: Context) {
               : autoLocalEmbed
                 ? LOCAL_EMBEDDING_SPACE
                 : '';
-            const stamp = now();
+            const stamp = nextUpdatedAt(live.updatedAt);
 
             if (editMode === 'fork_variant') {
               let reboundItem: Entities['paperItems'] | null = null;
+              let mirrorPq: PaperQuestion | undefined;
               if (rebindPaperItemId) {
+                const candidatePi = exists(await tx.get('paperItems', rebindPaperItemId));
+                own(a, candidatePi.ownerId);
+                if (!extraPaperIds.includes(candidatePi.paperId)) {
+                  throw new LockOrderRetryError();
+                }
+                const lockedPaper = lockedRebindPapers.get(candidatePi.paperId);
+                if (!lockedPaper) {
+                  throw new LockOrderRetryError();
+                }
+                await assertPaperIdleForRebind(tx, lockedPaper.paper, lockedPaper.batches);
                 const pi = exists(await tx.lock('paperItems', rebindPaperItemId));
                 own(a, pi.ownerId);
+                if (pi.paperId !== candidatePi.paperId) {
+                  throw new LockOrderRetryError();
+                }
                 if (pi.questionId !== live.id) {
                   bad('指定试卷槽位未绑定当前题目');
                 }
-                if (!extraPaperIds.includes(pi.paperId)) {
-                  throw new LockOrderRetryError();
-                }
+                mirrorPq = await lockUnusedMirror(tx, pi);
                 reboundItem = pi;
               }
 
@@ -1514,19 +1495,13 @@ export function questionRoutes(ctx: Context) {
                   maxScore: newQuestion.defaultMaxScore,
                   partScoresOverride: null,
                   rubricOverride: null,
-                  updatedAt: stamp,
+                  updatedAt: nextUpdatedAt(reboundItem.updatedAt, stamp),
                 });
                 await tx.put('questions', {
                   ...live,
                   usageCount: Math.max(0, live.usageCount - 1),
                   updatedAt: stamp,
                 });
-                const mirrorById = await tx.get('paperQuestions', reboundItem.id);
-                const mirrorPq =
-                  mirrorById ??
-                  (await listLite(tx, 'paperQuestions', { paperId: reboundItem.paperId })).find(
-                    (pq) => pq.no === reboundItem!.no,
-                  );
                 if (mirrorPq) {
                   await tx.put('paperQuestions', {
                     ...mirrorPq,
@@ -1553,7 +1528,7 @@ export function questionRoutes(ctx: Context) {
                     normalizedText: newQuestion.normalizedText,
                     embedding: newQuestion.embedding,
                     embeddingSpace: newQuestion.embeddingSpace,
-                    updatedAt: stamp,
+                    updatedAt: nextUpdatedAt(mirrorPq.updatedAt, stamp),
                   });
                   const livePaper = await tx.get('papers', reboundItem.paperId);
                   if (livePaper) {
@@ -1561,7 +1536,7 @@ export function questionRoutes(ctx: Context) {
                     await tx.put('papers', {
                       ...livePaper,
                       fullLatex: renderPaperFullLatex(livePaper.title, paperQs),
-                      updatedAt: stamp,
+                      updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
                     });
                   }
                 }
@@ -1672,7 +1647,7 @@ export function questionRoutes(ctx: Context) {
         const { liveQuestion } = await lockPapersAndQuestion(tx, pre.id);
         const live = exists(liveQuestion);
         own(a, live.ownerId);
-        const stamp = now();
+        const stamp = nextUpdatedAt(live.updatedAt);
         const saved = await tx.put('questions', {
           ...live,
           figureSvg: redrawn.figureSvg,
@@ -1707,26 +1682,45 @@ export function questionRoutes(ctx: Context) {
       return tx.put('questions', {
         ...live,
         poolStatus: 'verified',
-        updatedAt: now(),
+        updatedAt: nextUpdatedAt(live.updatedAt),
       });
     });
     return stripEmbedding(updated);
   });
 
-  app.delete(prefix + '/questions/:id', { schema: { params: one } }, async (req, reply) => {
-    const a = await teacher(req);
-    const retiredFigureKey = await db.transaction(async (tx) => {
-      const live = exists(await tx.lock('questions', req.params.id));
-      own(a, live.ownerId);
-      if ((await countRows(tx, 'paperItems', { questionId: live.id })) > 0) {
-        throw new HttpError(409, '该题目已被试卷引用，请先从关联试卷中移除后再删除');
+  app.delete(
+    prefix + '/questions/:id',
+    {
+      schema: {
+        params: one,
+        querystring: z.object({ expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }),
+      },
+    },
+    async (req, reply) => {
+      const a = await teacher(req);
+      const retiredFigureKey = await db.transaction(async (tx) => {
+        const live = exists(await tx.lock('questions', req.params.id));
+        own(a, live.ownerId);
+        assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '题库题目');
+        if (
+          (await tx.exists('paperItems', { questionId: live.id })) ||
+          (await tx.exists('paperQuestions', { questionId: live.id }))
+        ) {
+          throw new HttpError(409, '该题目已被试卷引用，无法删除');
+        }
+        if (await tx.exists('questionResults', { questionId: live.id })) {
+          throw new HttpError(409, '该题目仍关联批改结果，删除会影响历史答卷');
+        }
+        if (await tx.exists('mistakes', { questionId: live.id })) {
+          throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
+        }
+        await tx.remove('questions', live.id);
+        return live.figureImageKey;
+      });
+      if (retiredFigureKey) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, [retiredFigureKey]).catch(() => {});
       }
-      await tx.remove('questions', live.id);
-      return live.figureImageKey;
-    });
-    if (retiredFigureKey) {
-      await cleanupRetiredQuestionFigureKeys(db, storage, [retiredFigureKey]).catch(() => {});
-    }
-    return reply.code(204).send();
-  });
+      return reply.code(204).send();
+    },
+  );
 }

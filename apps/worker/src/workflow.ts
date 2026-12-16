@@ -81,6 +81,7 @@ import {
   recompute,
   syncMistake,
 } from './results.js';
+import { canRegrade, inconsistentStandard } from './question-history.js';
 import { cropPageFigure } from './figureCrop.js';
 import type { ModelPurpose } from './runtime.js';
 import { indexVector } from './vectors.js';
@@ -1795,6 +1796,7 @@ export class Workflow {
     let writtenCroppedKey: string | null = null;
     let writtenSliceKey: string | null = null;
     try {
+      if (!(await canRegrade(db, b.paperId, [row]))) throw new Error(inconsistentStandard);
       // 页码定位与 AI 用量元数据分离：未定位漏题（pages=[] 或 0005 历史回填漏题占位行）走全卷滑窗扫描，其余已知定位走局部跨页重批
       const pageKnown = !isUnlocatedMissedResult(row);
       // 以数据库持久化的当前轮次参数为权威；仅在未持久化 regradeOptions 时兼容直接传参的单测调用
@@ -1942,6 +1944,7 @@ export class Workflow {
                 normalizeQuestionNo(live.questionNo),
               )
             : undefined;
+        if (!(await canRegrade(tx, batch.paperId, [live]))) throw new Error(inconsistentStandard);
         const draftQ =
           !liveHasFormalPaper && batch.draftStandard?.status === 'ready'
             ? batch.draftStandard.questions.find(

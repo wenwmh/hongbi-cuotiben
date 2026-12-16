@@ -528,12 +528,12 @@ describe('工作台端到端交互测试', () => {
       expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
       expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
       expect(screen.getByRole('link', { name: '题库' })).toHaveAttribute('aria-current', 'page');
-      fireEvent.click(screen.getByRole('link', { name: '试卷库' }));
-      expect(await screen.findByRole('heading', { name: '试卷库' })).toBeInTheDocument();
-      expect(screen.getByRole('link', { name: '试卷库' })).toHaveAttribute('aria-current', 'page');
-      fireEvent.click(screen.getByRole('link', { name: '错题池' }));
+      fireEvent.click(screen.getByRole('link', { name: '试卷' }));
+      expect(await screen.findByRole('heading', { name: '试卷' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '试卷' })).toHaveAttribute('aria-current', 'page');
+      fireEvent.click(screen.getByRole('link', { name: '班级高频错题' }));
       await waitFor(() => {
-        expect(screen.getByRole('link', { name: '错题池' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByRole('link', { name: '班级高频错题' })).toHaveAttribute('aria-current', 'page');
       });
       expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
       expect(screen.getByRole('button', { name: '快捷跳转' })).toBeInTheDocument();

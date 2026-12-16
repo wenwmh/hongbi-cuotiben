@@ -339,28 +339,28 @@ describe('一期收口：QuestionFigure + 纯答题卡横幅 + 沉淀进题库�
     });
   });
 
-  it('PapersPage 与 PaperEditorPage：草稿卷分组筛选、琥珀徽标与一键转正入正式题库', async () => {
+  it('PapersPage 与 PaperEditorPage：草稿卷分组筛选、琥珀徽标与一键转为正式卷', async () => {
     wrap(<PapersPage />, ['/papers?tab=papers']);
 
     expect(await screen.findByText('高二数学周测 · 草稿卷')).toBeInTheDocument();
     expect(screen.getByText('高二期中正式试卷')).toBeInTheDocument();
     expect(screen.getByText('草稿卷')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '待入库草稿 (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '草稿卷 (1)' })).toBeInTheDocument();
 
     // 筛选仅看待入库草稿
-    fireEvent.click(screen.getByRole('button', { name: '待入库草稿 (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: '草稿卷 (1)' }));
     expect(screen.queryByText('高二期中正式试卷')).not.toBeInTheDocument();
     expect(screen.getByText('高二数学周测 · 草稿卷')).toBeInTheDocument();
 
-    // 一键转正入库
-    fireEvent.click(screen.getByRole('button', { name: /转正入库/ }));
+    // 一键转为正式卷
+    fireEvent.click(screen.getByRole('button', { name: /转为正式卷/ }));
     await waitFor(() => {
       expect(mockApi.updatePaper).toHaveBeenCalledWith('p-draft-1', { sourceKind: 'library' });
     });
 
     cleanup();
 
-    // PaperEditorPage 顶部展示草稿横幅 + 一键转正入题库
+    // PaperEditorPage 顶部展示草稿横幅 + 一键转为正式卷
     wrap(
       <Routes>
         <Route path="/papers/:paperId" element={<PaperEditorPage />} />
@@ -368,8 +368,8 @@ describe('一期收口：QuestionFigure + 纯答题卡横幅 + 沉淀进题库�
       ['/papers/p-draft-1'],
     );
 
-    expect(await screen.findByText('待入库草稿试卷')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /转正入题库/ }));
+    expect(await screen.findByText('草稿试卷')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /转为正式卷/ }));
     await waitFor(() => {
       expect(mockApi.updatePaper).toHaveBeenCalledWith('p-draft-1', { sourceKind: 'library' });
     });

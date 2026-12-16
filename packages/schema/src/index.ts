@@ -1602,6 +1602,7 @@ export const studentAssignmentFeedbackResult = z.object({
   figureKind: figureKind.optional(),
   answerSource: answerSource.optional(),
   figureSvg: latex.nullable(),
+  figureImageUrl: z.string().nullable().optional(),
   answerLatex: latex,
   analysisLatex: latex,
   rubric: rubricList,
@@ -1891,7 +1892,9 @@ export const batchDetail = batch.extend({
   submissions: z.array(submission),
 });
 export const submissionDetail = submission.extend({
-  results: z.array(questionResult.extend({ paperQuestion: paperQuestion.nullable() })),
+  results: z.array(questionResult.extend({
+    paperQuestion: paperQuestion.extend({ fromPool: z.boolean().optional() }).nullable(),
+  })),
 });
 export type PaperDetail = z.output<typeof paperDetail>;
 export type BatchDetail = z.output<typeof batchDetail>;

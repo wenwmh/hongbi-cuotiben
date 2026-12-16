@@ -116,6 +116,7 @@ export function AssemblePaperModal({
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
       void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+      void queryClient.invalidateQueries({ queryKey: ['question-references'] });
       onOpenChange(false);
       onAssembled(res);
     },

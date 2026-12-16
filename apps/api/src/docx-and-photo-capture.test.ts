@@ -723,6 +723,23 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
     updatedAt: at,
   });
 
+  // 已关联历史答卷/错题的题目合题必须返回 409，绝不改绑历史归属或触发外键置空
+  const blockedMerge20 = await teacher.req('POST', '/api/papers/paper-smart-merge-1/questions/merge', {
+    questionIds: [q20_1.id, q20_2.id, q20_3.id],
+    maxScore: 6,
+  });
+  expect(blockedMerge20.statusCode).toBe(409);
+  expect((await db.get('questionResults', 'qr-merge-20-2'))?.paperQuestionId).toBe(q20_2.id);
+  expect((await db.get('questionResults', 'qr-merge-20-3'))?.paperQuestionId).toBe(q20_3.id);
+  expect((await db.get('mistakes', 'mistake-merge-20-2'))?.paperQuestionId).toBe(q20_2.id);
+  expect((await db.get('mistakes', 'mistake-merge-20-3'))?.paperQuestionId).toBe(q20_3.id);
+
+  // 清除历史批改与错题引用后，再验证无历史正常合题（智能去重、小问拼接、满分覆盖与本地向量重算）
+  await db.remove('mistakes', 'mistake-merge-20-2');
+  await db.remove('mistakes', 'mistake-merge-20-3');
+  await db.remove('questionResults', 'qr-merge-20-2');
+  await db.remove('questionResults', 'qr-merge-20-3');
+
   // 一次合并 20(1) + 20(2) + 20(3) 三道小问（不显式传 no，传入 maxScore: 6 覆盖 6+6+6=18）
   const merge20Res = await teacher.req('POST', '/api/papers/paper-smart-merge-1/questions/merge', {
     questionIds: [q20_1.id, q20_2.id, q20_3.id],
@@ -747,16 +764,6 @@ it('POST /api/papers/:id/questions/merge merges 3 subquestions in one call, infe
   expect(merged20.analysisLatex).toContain('（3）利用轴对称');
   // 保留全部采分点不报错阻断
   expect(merged20.rubric).toHaveLength(3);
-
-  // 验证原关联到 20(2)/20(3) 的 mistakes 与 questionResults 已迁移指向合并后新题 ID，且本地 1536 维向量已重算非空
-  const migratedQr2 = await db.get('questionResults', 'qr-merge-20-2');
-  const migratedQr3 = await db.get('questionResults', 'qr-merge-20-3');
-  const migratedMistake2 = await db.get('mistakes', 'mistake-merge-20-2');
-  const migratedMistake3 = await db.get('mistakes', 'mistake-merge-20-3');
-  expect(migratedQr2?.paperQuestionId).toBe(merged20.id);
-  expect(migratedQr3?.paperQuestionId).toBe(merged20.id);
-  expect(migratedMistake2?.paperQuestionId).toBe(merged20.id);
-  expect(migratedMistake3?.paperQuestionId).toBe(merged20.id);
 
   const rawMergedInDb = await db.get('paperQuestions', merged20.id);
   expect(rawMergedInDb?.embeddingSpace).toBe(LOCAL_EMBEDDING_SPACE);

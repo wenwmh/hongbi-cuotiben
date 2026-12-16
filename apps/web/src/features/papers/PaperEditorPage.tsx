@@ -1,3 +1,4 @@
+import { refreshReferences, refreshSharedQuestion } from './libraryCache';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -47,7 +48,7 @@ import {
   Upload,
   WifiOff,
 } from 'lucide-react';
-import { api, type RecognizeQuestionResponse } from '@/lib/api';
+import { api, ApiError, type RecognizeQuestionResponse } from '@/lib/api';
 import {
   analyzeQuestionsMerge,
   buildQuestionOutline,
@@ -320,6 +321,7 @@ function QuestionEditorPane({
   nextQuestion,
   focusPartRequest,
   onDeleted,
+  onStaleReload,
   onSelectQuestion,
   onRequestMerge,
   editorHandleRef,
@@ -330,7 +332,8 @@ function QuestionEditorPane({
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
   focusPartRequest?: { partId: string; seq: number } | null;
-  onDeleted: () => void;
+  onDeleted: (questionId: string) => void;
+  onStaleReload: () => Promise<void> | void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
   editorHandleRef?: React.MutableRefObject<ActiveQuestionEditorHandle | null>;
@@ -367,6 +370,8 @@ function QuestionEditorPane({
   );
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string>();
+  const deleteVersionRef = useRef<string | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
   const deleteLock = useSubmitLock();
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitDrafts, setSplitDrafts] = useState<PaperSplitDraft[]>([]);
@@ -479,11 +484,7 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshSharedQuestion(queryClient);
       push(
         question.answerSource === 'ai_generated'
           ? `第 ${updated.no.trim()} 题已保存并确认参考答案`
@@ -580,11 +581,8 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-      void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      push(`已将第 ${resolvedNo} 题另存为本卷独立变式题，不影响历史考卷`, 'success');
+      refreshSharedQuestion(queryClient);
+      push(`已在题库新建变式，本卷第 ${resolvedNo} 题已改用该变式`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -605,9 +603,7 @@ function QuestionEditorPane({
           }
         : prev,
     );
-    void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-    void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+    refreshSharedQuestion(queryClient);
     push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
   };
 
@@ -625,26 +621,35 @@ function QuestionEditorPane({
             }
           : prev,
       );
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshSharedQuestion(queryClient);
       push(updated.figureMode === 'svg' ? '已切换为矢量配图显示' : '已切换为高清原图显示', 'info');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => api.deletePaperQuestion(question.id),
+    mutationFn: (expectedUpdatedAt: string) => api.deletePaperQuestion(question.id, expectedUpdatedAt),
     onSuccess: () => {
       setDeleteOpen(false);
       setDeleteError(undefined);
+      deleteVersionRef.current = null;
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('题目已删除', 'info');
-      onDeleted();
+      refreshReferences(queryClient);
+      push('已从本卷移除该题', 'info');
+      onDeleted(question.id);
     },
-    onError: (err) => setDeleteError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        setDeleteOpen(false);
+        setDeleteError(undefined);
+        deleteVersionRef.current = null;
+        push('本题内容已变更或已重新关联，未执行移除。已重新加载最新题面，请核对后再决定。', 'info');
+        void onStaleReload();
+        return;
+      }
+      setDeleteError((err as Error).message);
+    },
     onSettled: () => deleteLock.release(),
   });
 
@@ -669,8 +674,7 @@ function QuestionEditorPane({
       });
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      refreshReferences(queryClient);
       if (created[0]) onSelectQuestion(created[0].id, true);
       push(`已拆分为 ${created.length} 道小问`, 'success');
     },
@@ -924,15 +928,24 @@ function QuestionEditorPane({
             <Button
               size="sm"
               variant="ghost"
-              aria-label="删除本题"
+              aria-label="从本卷移除本题"
+              title="从本卷移除本题"
               className={cn(
                 'text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:min-w-[40px]',
                 SOLID_FOCUS_RING,
               )}
               onClick={() => {
                 setDeleteError(undefined);
+                if (!question.updatedAt?.trim()) {
+                  deleteVersionRef.current = null;
+                  void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
+                  push('本题缺少更新时间，正在重新读取试卷，请核对后再操作', 'info');
+                  return;
+                }
+                deleteVersionRef.current = question.updatedAt;
                 setDeleteOpen(true);
               }}
+              ref={deleteTrigger}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -986,7 +999,7 @@ function QuestionEditorPane({
                       <div className="flex flex-col">
                         <span>另存为本卷独立变式题</span>
                         <span className="text-[10.5px] text-[var(--ink-muted)]">
-                          仅修改本卷，保护历史考卷不被改写
+                          在题库新建变式，仅将本卷这一题改为引用变式
                         </span>
                       </div>
                     </DropdownMenuItem>
@@ -997,6 +1010,11 @@ function QuestionEditorPane({
           </div>
         </div>
 
+        {question.questionId && (
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+            保存、重裁或重绘会同步题库原题、引用试卷和关联错题，已发回答卷中的题干、答案或配图也可能变化。仅改本卷这道题，请在“更多保存方式”中另存变式后再改图。
+          </p>
+        )}
         <div className="grid grid-cols-3 gap-2">
           <div>
             <label htmlFor={`q-${question.id}-no`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
@@ -1743,19 +1761,39 @@ function QuestionEditorPane({
 
       <ConfirmDialog
         open={deleteOpen}
+        onCloseAutoFocus={(event) => {
+          if (deleteMutation.isSuccess) return;
+          const trigger = deleteTrigger.current;
+          if (trigger?.isConnected && !trigger.disabled) {
+            event.preventDefault();
+            trigger.focus({ preventScroll: true });
+          }
+        }}
         onOpenChange={(v) => {
           if (!v && (deleteMutation.isPending || deleteLock.locked)) return;
           setDeleteOpen(v);
-          if (!v) setDeleteError(undefined);
+          if (!v) {
+            setDeleteError(undefined);
+            deleteVersionRef.current = null;
+          }
         }}
-        title={`确认删除第 ${no} 题？`}
-        description="删除后将从试卷中移除该题并更新整卷 LaTeX，此操作不可撤销。"
-        confirmLabel="确认删除"
+        title={`从本卷移除第 ${question.no} 题？`}
+        description="只移除本卷编排中的这道题及其卷内文件，题库原题和其他试卷保留。"
+        confirmLabel="确认移除"
         loading={deleteMutation.isPending || deleteLock.locked}
         error={deleteError}
         onConfirm={() => {
+          const expectedVersion = deleteVersionRef.current;
+          if (!expectedVersion || expectedVersion !== question.updatedAt) {
+            setDeleteOpen(false);
+            setDeleteError(undefined);
+            deleteVersionRef.current = null;
+            push('本题内容已变更或已重新关联，未执行移除。正在重新加载最新题面，请核对后再决定。', 'info');
+            void onStaleReload();
+            return;
+          }
           setDeleteError(undefined);
-          deleteLock.trigger(() => deleteMutation.mutate());
+          deleteLock.trigger(() => deleteMutation.mutate(expectedVersion));
         }}
       />
 
@@ -1995,11 +2033,7 @@ function QuestionEditorPane({
                   }
                 : prev,
             );
-            void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
-            void queryClient.invalidateQueries({ queryKey: ['papers'] });
-            void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
-            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-            void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+            refreshSharedQuestion(queryClient);
             push(`已更新第 ${no.trim() || question.no} 题原图配图`, 'success');
           }}
         />
@@ -3004,9 +3038,7 @@ export function PaperEditorPage() {
       );
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
-      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      push('已转正入正式题库', 'success');
+      push('已转为正式试卷，题目入库状态另行管理', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });
@@ -3017,6 +3049,7 @@ export function PaperEditorPage() {
       setEditingMeta(false);
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      void queryClient.invalidateQueries({ queryKey: ['question-references'] });
       push('试卷信息已更新', 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -3051,6 +3084,7 @@ export function PaperEditorPage() {
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
       void queryClient.invalidateQueries({ queryKey: ['papers'] });
+      refreshReferences(queryClient);
       setSelectedQid(created.id);
       setSelectionAnchorQid(created.id);
       push(`已新增第 ${created.no} 题`, 'success');
@@ -3109,7 +3143,7 @@ export function PaperEditorPage() {
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => navigate('/papers?tab=papers')}
               >
-                返回试卷库
+                返回试卷
               </Button>
             </div>
           }
@@ -3219,8 +3253,7 @@ export function PaperEditorPage() {
     setEditorRevision((v) => v + 1);
     void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
     void queryClient.invalidateQueries({ queryKey: ['papers'] });
-    void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-    void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+    refreshReferences(queryClient);
     push(`已将 ${mergedIds.length} 道题合并为第 ${merged.no} 题（${formatScore(merged.maxScore)} 分）`, 'success');
   };
 
@@ -3242,7 +3275,7 @@ export function PaperEditorPage() {
         <div className="flex items-center gap-3 min-w-0">
           <Link
             to="/papers?tab=papers"
-            aria-label="返回试卷库"
+            aria-label="返回试卷"
             className={cn(
               'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
               SOLID_FOCUS_RING,
@@ -3500,8 +3533,8 @@ export function PaperEditorPage() {
           className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/75 px-5 py-2 text-xs"
         >
           <div className="flex items-center gap-2 text-[var(--ink-primary)]">
-            <Badge tone="review">待入库草稿试卷</Badge>
-            <span>当前试卷暂存为草稿，核对补全题干与答案后可一键转正纳入正式题库。</span>
+            <Badge tone="review">草稿试卷</Badge>
+            <span>核对后可转为正式试卷。待确认题目需在题库单独入库。</span>
           </div>
           <Button
             size="sm"
@@ -3511,7 +3544,7 @@ export function PaperEditorPage() {
             onClick={() => promoteDraftToLibraryMutation.mutate()}
           >
             <Check className="h-3.5 w-3.5" />
-            转正入题库
+            转为正式卷
           </Button>
         </div>
       )}
@@ -3532,7 +3565,7 @@ export function PaperEditorPage() {
                     className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                     onClick={() => navigate('/papers?tab=papers')}
                   >
-                    返回试卷库
+                    返回试卷
                   </Button>
                   <Button
                     variant="primary"
@@ -3835,6 +3868,7 @@ export function PaperEditorPage() {
                 {/* Gradescope 式「父组 → 子问」缩进大纲树 */}
                 <div
                   id="paper-outline-tree-list"
+                tabIndex={-1}
                   className={cn(
                     'flex-1 overflow-y-auto p-1.5 space-y-0.5 max-sm:max-h-[232px]',
                     !mobileOutlineOpen && 'max-sm:hidden',
@@ -4209,9 +4243,26 @@ export function PaperEditorPage() {
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                   focusPartRequest={focusPartRequest}
                   editorHandleRef={activeEditorHandleRef}
-                  onDeleted={() => {
-                    setSelectedQid(null);
+                  onDeleted={(deletedId) => {
+                    const index = questions.findIndex((item) => item.id === deletedId);
+                    const next = questions[index + 1] ?? questions[index - 1];
+                    setSelectedQid(next?.id ?? null);
                     setSelectionAnchorQid(null);
+                    if (next) {
+                      requestAnimationFrame(() => {
+                        const nextFocus = document.querySelector<HTMLElement>('#paper-outline-tree-list button[aria-current="true"]')
+                          ?? document.querySelector<HTMLElement>('#paper-outline-tree-list');
+                        nextFocus?.focus({ preventScroll: true });
+                      });
+                    } else {
+                      requestAnimationFrame(() => {
+                        document.querySelector<HTMLElement>('[data-slot="paper-empty-actions"] button')?.focus({ preventScroll: true });
+                      });
+                    }
+                  }}
+                  onStaleReload={async () => {
+                    await queryClient.refetchQueries({ queryKey: ['paper', paperId] });
+                    setEditorRevision((v) => v + 1);
                   }}
                   onSelectQuestion={(qid, rebuild) => {
                     setSelectedQid(qid);
@@ -4226,7 +4277,7 @@ export function PaperEditorPage() {
                     icon={<FileCode2 className="h-6 w-6" />}
                     title="试卷中暂无题目"
                     action={
-                      <div className="flex flex-wrap items-center justify-center gap-2">
+                      <div data-slot="paper-empty-actions" className="flex flex-wrap items-center justify-center gap-2">
                         <Button
                           variant="secondary"
                           className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
@@ -4263,6 +4314,7 @@ export function PaperEditorPage() {
         onAdded={(created) => {
           void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
           void queryClient.invalidateQueries({ queryKey: ['papers'] });
+          refreshReferences(queryClient);
           setSelectedQid(created.id);
           setSelectionAnchorQid(created.id);
         }}

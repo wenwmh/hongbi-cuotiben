@@ -4,6 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { DOCX_MIME, type PaperDetail, type PaperQuestion, type User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
+import { ApiError } from '@/lib/api';
 import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 import {
   analyzeQuestionsMerge,
@@ -486,11 +487,12 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
 
     // 2. 点击第 1 题设为锚点并删除第 1 题后，直接 Shift+Click 第 18(2) 题仍能自动回退锚点正常连选
     fireEvent.click(screen.getByRole('button', { name: /第 1 题/ }));
-    fireEvent.click(screen.getByRole('button', { name: '删除本题' }));
+    fireEvent.click(screen.getByRole('button', { name: '从本卷移除本题' }));
     const confirmDialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
+    expect(within(confirmDialog).getByText(/题库原题和其他试卷保留/)).toBeInTheDocument();
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
-      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1');
+      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1', '2026-04-02T00:00:00.000Z');
     });
     expect(await screen.findByText('全卷总分 57 分')).toBeInTheDocument();
 
@@ -540,6 +542,108 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
         maxScore: 4.8,
         dedupSharedStem: true,
       });
+    });
+  });
+
+  it('freezes expectedUpdatedAt on removal, refuses missing updatedAt, and closes + rebuilds editor form on 412 stale conflict', async () => {
+    const baseQuestions = buildSamplePaperQuestions();
+    const q1Old: PaperQuestion = {
+      ...baseQuestions[0],
+      stemLatex: '并发前旧题干',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+    };
+    const q1Fresh: PaperQuestion = {
+      ...baseQuestions[0],
+      stemLatex: '并发修订后的最新题干',
+      updatedAt: '2026-04-02T00:05:00.000Z',
+    };
+    let currentPaper: PaperDetail = {
+      id: 'paper-stale-1',
+      ownerId: sampleTeacher.id,
+      title: '412 版本冻结测试卷',
+      subject: '数学',
+      status: 'done',
+      sourceKind: 'library',
+      promptTemplateId: null,
+      sourceFiles: [{ key: 'a.docx', name: 'a.docx', mime: DOCX_MIME, bytes: 100 }],
+      answerFiles: [],
+      fullLatex: '',
+      pageCount: 0,
+      progressText: '',
+      error: null,
+      createdAt: '2026-04-02T00:00:00.000Z',
+      updatedAt: '2026-04-02T00:00:00.000Z',
+      questions: [{ ...q1Old, updatedAt: '' }, baseQuestions[1]],
+    };
+
+    let fetchCount = 0;
+    mockApi.getPaper.mockImplementation(async () => {
+      fetchCount += 1;
+      return currentPaper;
+    });
+    mockApi.deletePaperQuestion.mockImplementation(async (qid: string, expectedUpdatedAt: string) => {
+      const live = currentPaper.questions.find((q) => q.id === qid);
+      if (!live || live.updatedAt !== expectedUpdatedAt) {
+        throw new ApiError(412, '题目已发生变化，请刷新后重新确认删除');
+      }
+      currentPaper = {
+        ...currentPaper,
+        questions: currentPaper.questions.filter((q) => q.id !== qid),
+      };
+    });
+
+    const queryClient = makeQueryClient();
+    render(
+      <AppProviders client={queryClient}>
+        <MemoryRouter initialEntries={['/papers/paper-stale-1']}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const stemBox = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    expect(stemBox.value).toBe('并发前旧题干');
+
+    // 1. Missing updatedAt: must NOT open confirm dialog, instead triggers refetch & toast
+    currentPaper = { ...currentPaper, questions: [q1Old, baseQuestions[1]] };
+    const fetchBeforeMissing = fetchCount;
+    fireEvent.click(screen.getByRole('button', { name: '从本卷移除本题' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mockApi.deletePaperQuestion).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(fetchCount).toBeGreaterThan(fetchBeforeMissing);
+      expect(
+        queryClient.getQueryData<PaperDetail>(['paper', 'paper-stale-1'])?.questions[0]?.updatedAt,
+      ).toBe(q1Old.updatedAt);
+    });
+
+    // 2. Open dialog with q1Old.updatedAt frozen, then simulate concurrent update on server before confirming
+    fireEvent.click(screen.getByRole('button', { name: '从本卷移除本题' }));
+    const dialog1 = await screen.findByRole('alertdialog');
+    currentPaper = { ...currentPaper, questions: [q1Fresh, baseQuestions[1]] };
+
+    fireEvent.click(within(dialog1).getByRole('button', { name: '确认移除' }));
+
+    // Must send frozen old version, receive 412, close dialog, refetch paper, and rebuild editor with fresh stem
+    await waitFor(() => {
+      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1', '2026-04-02T00:00:00.000Z');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      const rebuiltStemBox = screen.getByLabelText(/题干 LaTeX 源码/) as HTMLTextAreaElement;
+      expect(rebuiltStemBox.value).toBe('并发修订后的最新题干');
+    });
+
+    // 3. Re-opening after seeing latest stem uses fresh version and succeeds
+    fireEvent.click(screen.getByRole('button', { name: '从本卷移除本题' }));
+    const dialog2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认移除' }));
+    await waitFor(() => {
+      expect(mockApi.deletePaperQuestion).toHaveBeenCalledWith('pq-1', '2026-04-02T00:05:00.000Z');
     });
   });
 });

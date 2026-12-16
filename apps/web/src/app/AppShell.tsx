@@ -246,12 +246,12 @@ export function AppShell() {
             },
             {
               to: '/papers?tab=papers',
-              label: '试卷库',
+              label: '试卷',
               active: location.pathname === '/papers' && showPapers,
             },
             {
               to: '/mistakes',
-              label: '错题池',
+              label: '班级高频错题',
               active: location.pathname.startsWith('/mistakes'),
             },
           ].map((sub) => (

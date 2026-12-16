@@ -1,4 +1,4 @@
-import { listLite } from '@hongbi/db';
+import { listLite, listQuestionsPage } from '@hongbi/db';
 import type { Filter, SearchFilter, SearchTable } from '@hongbi/db';
 import { LOCAL_EMBEDDING_SPACE, normalizeLatexForSearch, reciprocalRankFusion } from '@hongbi/grading-core';
 import type { Entities, MistakeMatchMeta } from '@hongbi/schema';
@@ -112,7 +112,7 @@ function analyzeMatches<K extends SearchTable>(row: Entities[K], rawQ: string, n
   return { matchedTerms, exactTitle, exactPhrase };
 }
 
-function scoreKeywordItem<K extends SearchTable>(
+export function scoreKeywordItem<K extends SearchTable>(
   row: Entities[K],
   kwScore: number,
   rawQ: string,
@@ -282,6 +282,7 @@ export async function searchScored<K extends SearchTable>(
   k: K,
   f: SearchFilter,
   body: z.infer<typeof searchBody>,
+  resolvedTarget?: Awaited<ReturnType<Context['workflow']['resolveEmbeddingTarget']>>,
 ): Promise<ScoredSearchItem<K>[]> {
   const { db } = workflow.deps;
   const q = normalizeLatexForSearch(body.q);
@@ -294,7 +295,7 @@ export async function searchScored<K extends SearchTable>(
   }
 
   // 单次快照读取用户检索策略：off 模式下无论 hybrid 还是 rerank 均严格降级为纯关键词检索
-  const target = await workflow.resolveEmbeddingTarget(f.ownerId);
+  const target = resolvedTarget ?? await workflow.resolveEmbeddingTarget(f.ownerId);
   if (target.mode === 'off') {
     const kwRows = await db.keywordScored(k, f, q, body.limit);
     return kwRows.map((x) => scoreKeywordItem(x.row, x.score, body.q, q));
@@ -326,7 +327,10 @@ export async function searchScored<K extends SearchTable>(
         k === 'questions' && f.paperId
           ? new Set((await db.list('paperItems', { paperId: f.paperId })).map((pi) => pi.questionId))
           : null;
-      let extra = (await listLite(db, k, listFilter as Filter<K>)).filter((r) => {
+      const candidates = k === 'questions' && !f.paperId
+        ? (await listQuestionsPage(db, { ...f, offset: 0, limit: 25 })).items as Entities[K][]
+        : await listLite(db, k, listFilter as Filter<K>);
+      let extra = candidates.filter((r) => {
         if (paperQuestionIdSet && !paperQuestionIdSet.has(r.id)) return false;
         if (f.topicId && !('topicIds' in r && r.topicIds.includes(f.topicId))) return false;
         if (
@@ -392,9 +396,10 @@ export async function searchScored<K extends SearchTable>(
       if (!rankedIds.length) return hybridRanked.slice(0, body.limit);
       const byId = new Map(pool.map((r) => [r.id, r]));
       const out: ScoredSearchItem<K>[] = [];
-      const total = rankedIds.length;
+      const uniqueIds = k === 'questions' ? [...new Set(rankedIds)] : rankedIds;
+      const total = uniqueIds.length;
       for (let idx = 0; idx < total; idx++) {
-        const rid = rankedIds[idx];
+        const rid = uniqueIds[idx];
         const row = byId.get(rid);
         if (!row) continue;
         const base = hybridById.get(rid);

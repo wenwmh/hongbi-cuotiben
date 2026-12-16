@@ -25,7 +25,7 @@ import type {
   StudentAssignmentListItem,
   StudentMistakeView,
 } from '@hongbi/schema';
-import { buildAnswerSliceUrl, byOrder, isAutoDraftPaper, now } from '@hongbi/worker';
+import { buildAnswerSliceUrl, byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, now, withHistoricalIds } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import type { Context } from './context.js';
 import {
@@ -134,13 +134,14 @@ export function studentRoutes(ctx: Context) {
     const myAsByAsgnId = new Map<string, AssignmentSubmission>();
     const paperById = new Map<string, Paper>();
     if (resultIds.length > 0) {
-      const qrs = await listIn(db, 'questionResults', 'id', resultIds);
+      const qrs = await withHistoricalIds(db, await listIn(db, 'questionResults', 'id', resultIds));
       const subIds = new Set<string>();
       const pqIds = new Set<string>();
       for (const qr of qrs) {
         qrById.set(qr.id, qr);
         subIds.add(qr.submissionId);
         if (qr.paperQuestionId) pqIds.add(qr.paperQuestionId);
+        else if (qr.paperItemId) pqIds.add(qr.paperItemId);
         if (qr.questionId) questionIds.add(qr.questionId);
       }
       for (const m of rows) {
@@ -209,10 +210,14 @@ export function studentRoutes(ctx: Context) {
       const asgn = batch ? asgnByBatchId.get(batch.id) : undefined;
       const myAs = asgn ? myAsByAsgnId.get(asgn.id) : undefined;
       const cls = asgn ? classById.get(asgn.classId) : undefined;
-      const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? null;
-      const pq = pqId ? pqById.get(pqId) : undefined;
-      const resolvedQid = m.questionId ?? qr?.questionId ?? pq?.questionId ?? null;
-      const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
+      const pqId = m.paperQuestionId ?? qr?.paperQuestionId ?? qr?.paperItemId;
+      const candidate = pqId ? pqById.get(pqId) : undefined;
+      const slotQuestion = candidate?.ownerId === batch?.ownerId ? candidate : undefined;
+      const resolvedQid = (sub && qr?.questionId) ?? m.questionId ?? slotQuestion?.questionId ?? null;
+      const pq = matchingSlot(resolvedQid, slotQuestion);
+      const original = resolvedQid ? poolQById.get(resolvedQid) : undefined;
+      const poolQ = !batch || original?.ownerId === batch.ownerId ? original : undefined;
+      const content = historicalMistake(m, sub ? qr : undefined, slotQuestion, poolQ);
       const batchPaper = batch?.paperId ? paperById.get(batch.paperId) : undefined;
       const batchHasFormalPaper = Boolean(batch?.paperId && !isAutoDraftPaper(batchPaper));
       // 严禁未发布/未发还/撤回发布考试泄题：
@@ -232,20 +237,21 @@ export function studentRoutes(ctx: Context) {
       if (showAnswers) {
         if (batch && qr) {
           const dq =
-            (!pq || !batchHasFormalPaper) && batch.draftStandard?.status === 'ready'
+            ((!pq && !pqId && !resolvedQid) || (!batchHasFormalPaper && Boolean(pq))) &&
+            batch.draftStandard?.status === 'ready'
               ? batch.draftStandard.questions.find(
                   (item) => normalizeQuestionNo(item.no) === normalizeQuestionNo(qr.questionNo),
                 )
               : undefined;
           resolvedAnalysis =
-            m.analysisLatex ||
+            content.analysisLatex ||
             pq?.analysisLatex ||
             poolQ?.analysisLatex ||
             dq?.analysisLatex ||
             qr.comment ||
             '';
         } else {
-          resolvedAnalysis = m.analysisLatex || poolQ?.analysisLatex || '';
+          resolvedAnalysis = content.analysisLatex || poolQ?.analysisLatex || '';
         }
       }
       const source =
@@ -267,12 +273,12 @@ export function studentRoutes(ctx: Context) {
         questionId: resolvedQid,
         attemptCount: m.attemptCount,
         title: m.title,
-        stemLatex: m.stemLatex,
+        stemLatex: content.stemLatex,
         studentWrongLatex: m.studentWrongLatex,
         analysisLatex: resolvedAnalysis,
-        figureSvg: m.figureSvg,
-        hasFigureImage: Boolean(m.figureImageKey),
-        figureMode: m.figureMode,
+        figureSvg: content.figureSvg,
+        hasFigureImage: Boolean(content.figureImageKey),
+        figureMode: content.figureMode,
         parts: sanitizePartsForStudent(
           pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []),
           showAnswers,
@@ -502,9 +508,9 @@ export function studentRoutes(ctx: Context) {
       let feedback: StudentAssignmentDetailView['feedback'] = null;
       if (as && as.state === 'returned' && as.submissionId && liveBatch.published) {
         const sub = await db.get('submissions', as.submissionId);
-        if (sub && sub.studentId === a.id) {
+        if (sub && sub.studentId === a.id && sub.batchId === liveBatch.id) {
           const [results, paperQuestions, boundPaper] = await Promise.all([
-            db.list('questionResults', { submissionId: sub.id }),
+            db.list('questionResults', { submissionId: sub.id }).then((rows) => withHistoricalIds(db, rows)),
             liveBatch.paperId
               ? listLite(db, 'paperQuestions', { paperId: liveBatch.paperId })
               : Promise.resolve([]),
@@ -520,7 +526,7 @@ export function studentRoutes(ctx: Context) {
           ];
           const poolQuestions =
             poolQuestionIds.length > 0
-              ? await listIn(db, 'questions', 'id', poolQuestionIds, {}, { lite: true })
+              ? await listIn(db, 'questions', 'id', poolQuestionIds, { ownerId: liveBatch.ownerId }, { lite: true })
               : [];
           const poolQById = new Map(poolQuestions.map((q) => [q.id, q]));
           const draftByNo = new Map(
@@ -538,10 +544,15 @@ export function studentRoutes(ctx: Context) {
             pageCount: sub.pageCount,
             showAnswers,
             results: results.sort(byOrder).map((r) => {
-              const pq = r.paperQuestionId ? pqById.get(r.paperQuestionId) : undefined;
-              const resolvedQid = r.questionId ?? pq?.questionId ?? null;
+              const slotId = r.paperQuestionId ?? r.paperItemId;
+              const slotQuestion = slotId ? pqById.get(slotId) : undefined;
+              const resolvedQid = r.questionId ?? slotQuestion?.questionId ?? null;
+              const pq = matchingSlot(r.questionId, slotQuestion);
               const poolQ = resolvedQid ? poolQById.get(resolvedQid) : undefined;
-              const dq = !pq || !batchHasFormalPaper ? draftByNo.get(normalizeQuestionNo(r.questionNo)) : undefined;
+              const dq =
+                (!pq && !slotId && !r.questionId) || (!batchHasFormalPaper && Boolean(pq))
+                  ? draftByNo.get(normalizeQuestionNo(r.questionNo))
+                  : undefined;
               return {
                 id: r.id,
                 questionId: resolvedQid,
@@ -582,6 +593,9 @@ export function studentRoutes(ctx: Context) {
                     ? pq.answerSource
                     : (poolQ?.answerSource ?? pq?.answerSource ?? 'none'),
                 figureSvg: pq?.figureSvg ?? poolQ?.figureSvg ?? null,
+                figureImageUrl: pq?.figureImageKey || poolQ?.figureImageKey
+                  ? `${prefix}/student/assignments/${encodeURIComponent(asgn.id)}/results/${encodeURIComponent(r.id)}/figure`
+                  : null,
                 answerLatex: showAnswers ? (pq?.answerLatex || poolQ?.answerLatex || dq?.answerLatex || '') : '',
                 analysisLatex: showAnswers
                   ? (pq?.analysisLatex || poolQ?.analysisLatex || dq?.analysisLatex || '')
@@ -749,6 +763,33 @@ export function studentRoutes(ctx: Context) {
   );
 
   app.get(
+    prefix + '/student/assignments/:id/results/:resultId/figure',
+    { schema: { params: one.extend({ resultId: one.shape.id }) } },
+    async (req, reply) => {
+      const a = await student(req);
+      const assignment = await requireEnrollment(a.id, req.params.id);
+      const batch = exists(await db.get('batches', assignment.batchId));
+      const [record] = await db.list('assignmentSubmissions', { assignmentId: assignment.id, studentId: a.id });
+      if (!batch.published || record?.state !== 'returned' || !record.submissionId) return deny();
+      const sub = exists(await db.get('submissions', record.submissionId));
+      const result = exists(await db.get('questionResults', req.params.resultId));
+      if (sub.studentId !== a.id || sub.batchId !== batch.id || result.submissionId !== sub.id) deny();
+      const [row] = await withHistoricalIds(db, [result]);
+      const slotId = row.paperQuestionId ?? row.paperItemId;
+      const slot = slotId ? await db.get('paperQuestions', slotId) : undefined;
+      const pq = matchingSlot(row.questionId, slot?.paperId === batch.paperId ? slot : undefined);
+      const qid = row.questionId ?? pq?.questionId;
+      const pool = qid && !pq?.figureImageKey ? await db.get('questions', qid) : undefined;
+      const key = pq?.figureImageKey ?? (pool?.ownerId === batch.ownerId ? pool.figureImageKey : null);
+      const buf = key && await storage.get(key).catch(() => undefined);
+      if (!buf) throw new HttpError(404, '原图配图不存在');
+      return reply.header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .type(detectCorrectionImageMime(buf) ?? 'image/jpeg')
+        .send(buf);
+    },
+  );
+  app.get(
     prefix + '/student/assignments/:id/pages/:page',
     {
       schema: {
@@ -881,10 +922,30 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
+  async function readStudentMistake(studentId: string, id: string) {
+    const m = exists(await db.get('mistakes', id));
+    if (m.ownerId !== studentId) deny();
+    const rawResult = m.questionResultId ? await db.get('questionResults', m.questionResultId) : undefined;
+    const result = rawResult ? (await withHistoricalIds(db, [rawResult]))[0] : undefined;
+    if (!result) return m;
+    const sub = await db.get('submissions', result.submissionId);
+    if (sub && sub.studentId !== studentId) deny();
+    const batch = sub ? await db.get('batches', sub.batchId) : undefined;
+    const slotId = m.paperQuestionId ?? result.paperQuestionId ?? result.paperItemId;
+    const slot = slotId ? await db.get('paperQuestions', slotId) : undefined;
+    const resolvedQid = result.questionId ?? m.questionId;
+    const original = resolvedQid ? await db.get('questions', resolvedQid) : undefined;
+    return historicalMistake(
+      m,
+      sub ? result : undefined,
+      batch && slot?.ownerId === batch.ownerId ? slot : undefined,
+      !batch || original?.ownerId === batch.ownerId ? original : undefined,
+    );
+  }
+
   app.get(prefix + '/student/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {
     const a = await student(req);
-    const m = exists(await db.get('mistakes', req.params.id));
-    if (m.ownerId !== a.id) deny();
+    const m = await readStudentMistake(a.id, req.params.id);
     if (!m.figureImageKey) throw new HttpError(404, '该错题没有原图配图');
     const buf = await storage.get(m.figureImageKey).catch(() => undefined);
     if (!buf) throw new HttpError(404, '原图配图不存在');
@@ -999,8 +1060,7 @@ export function studentRoutes(ctx: Context) {
     { schema: { params: one, body: correctionCheckInput } },
     async (req, reply) => {
       const a = await student(req);
-      const m = exists(await db.get('mistakes', req.params.id));
-      if (m.ownerId !== a.id) deny();
+      const m = await readStudentMistake(a.id, req.params.id);
       const [preEnriched] = await enrichStudentMistakes(a.id, [m]);
       const hideReferenceAnswer = preEnriched?.source
         ? !preEnriched.source.showAnswers
