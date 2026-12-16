@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { assignmentCounts, embedding, entities } from '@hongbi/schema';
+import { assignmentCounts, embedding, entities, studentAssignmentListItem } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
@@ -45,14 +45,16 @@ function buildWhere<K extends Entity>(k: K, filter: Filter<K> = {}, params: unkn
     return `${col} = $${params.length}`;
   });
 }
-function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K] {
-  const converted = Object.fromEntries(
+function decodeRow(row: Record<string, unknown>) {
+  return Object.fromEntries(
     Object.entries(row).map(([key, v]) => [
       camel(key),
       v instanceof Date ? v.toISOString() : key === 'embedding' && typeof v === 'string' ? JSON.parse(v) : v,
     ]),
   );
-  return entities[k].parse(converted) as Entities[K];
+}
+function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K] {
+  return entities[k].parse(decodeRow(row)) as Entities[K];
 }
 function parseKeywordRow<K extends SearchTable>(k: K, { _score, ...rest }: Record<string, unknown>) {
   const num = Number(_score);
@@ -263,6 +265,26 @@ export class PgRepositories implements Repositories {
       }
     }
     await this.query(`DELETE FROM ${table(k)} WHERE id=$1`, [id]);
+  }
+  async studentAssignments(studentId: string) {
+    const { rows } = await this.query(
+      `SELECT a.id, a.class_id, c.name AS class_name, a.title, a.description, a.due_at,
+              a.allow_resubmit, a.status, jsonb_array_length(a.attachments) AS attachment_count,
+              a.created_at, coalesce(h.state, 'not_submitted') AS state, coalesce(h.revision, 0) AS revision,
+              coalesce(jsonb_array_length(h.files), 0) AS file_count, h.submitted_at,
+              s.total_score, s.max_score,
+              CASE WHEN b.published THEN h.returned_at END AS returned_at,
+              CASE WHEN b.published THEN h.teacher_note END AS teacher_note
+       FROM memberships m
+       JOIN classes c ON c.id=m.class_id
+       JOIN assignments a ON a.class_id=c.id
+       LEFT JOIN assignment_submissions h ON h.assignment_id=a.id AND h.student_id=m.student_id
+       LEFT JOIN batches b ON b.id=a.batch_id AND h.state='returned' AND b.published
+       LEFT JOIN submissions s ON s.id=h.submission_id AND s.batch_id=b.id AND s.student_id=m.student_id
+       WHERE m.student_id=$1`,
+      [studentId],
+    );
+    return rows.map((row) => studentAssignmentListItem.parse(decodeRow(row)));
   }
   async assignmentSummaries({ ownerId, classId, batchId }: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>) {
     // One membership and one hand-in per student. Count former members only on their own assignment.

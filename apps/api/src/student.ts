@@ -407,15 +407,15 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
-  app.get(prefix + '/student/assignments', async (req) => {
-    const a = await student(req);
-    const memberships = await db.list('memberships', { studentId: a.id });
+  async function loadStudentAssignments(studentId: string) {
+    if (db.studentAssignments) return db.studentAssignments(studentId);
+    const memberships = await db.list('memberships', { studentId });
     if (memberships.length === 0) return [];
     const classIdList = [...new Set(memberships.map((m) => m.classId))];
     const [classes, myAssignments, mySubmissions] = await Promise.all([
       listIn(db, 'classes', 'id', classIdList),
       listIn(db, 'assignments', 'classId', classIdList),
-      db.list('assignmentSubmissions', { studentId: a.id }),
+      db.list('assignmentSubmissions', { studentId }),
     ]);
     const classById = new Map(classes.map((c) => [c.id, c]));
     const myAsByAssignment = new Map<string, AssignmentSubmission>(
@@ -439,12 +439,13 @@ export function studentRoutes(ctx: Context) {
     const subById = new Map(returnedSubs.map((s) => [s.id, s]));
     const batchById = new Map(returnedBatches.map((b) => [b.id, b]));
 
-    const items: StudentAssignmentListItem[] = myAssignments.map((asgn) => {
+    return myAssignments.map((asgn): StudentAssignmentListItem => {
       const as = myAsByAssignment.get(asgn.id);
       const state: AssignmentRosterState = as ? as.state : 'not_submitted';
       const isReturned = state === 'returned';
       const isPublishedReturned = isReturned && Boolean(batchById.get(asgn.batchId)?.published);
-      const sub = isPublishedReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
+      const linked = isPublishedReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
+      const sub = linked?.studentId === studentId && linked.batchId === asgn.batchId ? linked : undefined;
       return {
         id: asgn.id,
         classId: asgn.classId,
@@ -467,6 +468,11 @@ export function studentRoutes(ctx: Context) {
       };
     });
 
+  }
+
+  app.get(prefix + '/student/assignments', async (req) => {
+    const a = await student(req);
+    const items = await loadStudentAssignments(a.id);
     return items.sort((x, y) => {
       const px = assignmentListPriority(x);
       const py = assignmentListPriority(y);
