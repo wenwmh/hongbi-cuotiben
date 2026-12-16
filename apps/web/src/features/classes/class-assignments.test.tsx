@@ -42,7 +42,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
-    api: { ...actual.api, ...mockApi },
+    api: {
+      ...actual.api,
+      ...mockApi,
+      listBatchSummaries: mockApi.listBatches,
+      listPaperSummaries: mockApi.listPapers,
+    },
   };
 });
 
@@ -697,6 +702,10 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     // 1. 普通教师：引导联系学校管理员，绝不出现死链 /settings 或诱导填 API Key
     const teacherView = renderAt('/batches');
     expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(mockApi.listProviders).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(
       await screen.findByText('当前尚未接入全校 AI 阅卷引擎，请联系学校管理员在管理后台配置'),
     ).toBeInTheDocument();
@@ -721,6 +730,9 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     // 3. 管理员：提供「前往管理后台接入 AI 引擎 →」按钮直达 /admin/engines
     mockApi.me.mockResolvedValue({ ...TEACHER, role: 'admin' as const, username: 'admin_root' });
     const adminView = renderAt('/batches');
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
     const adminBtn = await screen.findByRole('button', { name: /前往管理后台接入 AI 引擎/ });
     expect(adminBtn).toBeInTheDocument();
     adminView.unmount();
@@ -754,6 +766,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
 
     const { router } = renderAt('/batches?create=assignment&classId=c1');
     const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('combobox', { name: '目标班级' });
     const footer = dialog.querySelector('[data-slot="dialog-footer"]') as HTMLElement;
     expect(footer).not.toBeNull();
 

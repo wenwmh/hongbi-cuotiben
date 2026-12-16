@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient } from '@tanstack/react-query';
 import { MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import type { BatchDetail, Provider, SubmissionDetail, User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
@@ -12,14 +12,14 @@ const mockApi = vi.hoisted(() => ({
   updatePrefs: vi.fn(),
   listProviders: vi.fn(),
   listPromptTemplates: vi.fn(),
-  listBatches: vi.fn(),
+  listBatchSummaries: vi.fn(),
   createBatch: vi.fn(),
   createSubmission: vi.fn(),
   updateBatch: vi.fn(),
   getBatch: vi.fn(),
   getBatchStats: vi.fn(),
   listClasses: vi.fn(),
-  listPapers: vi.fn(),
+  listPaperSummaries: vi.fn(),
   getSubmission: vi.fn(),
   patchResult: vi.fn(),
   resolveRecheck: vi.fn(),
@@ -32,11 +32,21 @@ const mockApi = vi.hoisted(() => ({
   paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
 
+const mockAssignmentsApi = vi.hoisted(() => ({ listAssignments: vi.fn() }));
+
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
     api: { ...actual.api, ...mockApi },
+  };
+});
+
+vi.mock('@/lib/assignmentsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/assignmentsApi')>();
+  return {
+    ...actual,
+    assignmentsApi: { ...actual.assignmentsApi, ...mockAssignmentsApi },
   };
 });
 
@@ -46,11 +56,9 @@ function renderAt(path: string, client?: QueryClient) {
   return {
     client: qc,
     ...render(
-      <QueryClientProvider client={qc}>
-        <AppProviders>
-          <RouterProvider router={router} />
-        </AppProviders>
-      </QueryClientProvider>,
+      <AppProviders client={qc}>
+        <RouterProvider router={router} />
+      </AppProviders>,
     ),
   };
 }
@@ -250,9 +258,10 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     });
     mockApi.listProviders.mockResolvedValue(sampleProviders);
     mockApi.listPromptTemplates.mockResolvedValue([]);
-    mockApi.listBatches.mockResolvedValue([]);
+    mockApi.listBatchSummaries.mockResolvedValue([]);
+    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
-    mockApi.listPapers.mockResolvedValue([]);
+    mockApi.listPaperSummaries.mockResolvedValue([]);
     mockApi.getBatch.mockResolvedValue(sampleBatch);
     mockApi.getBatchStats.mockResolvedValue([]);
     mockApi.getSubmission.mockResolvedValue(sampleSubmission);
@@ -290,6 +299,101 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenCalledWith({ defaultRecheckMode: 'off' });
     });
+  });
+
+  it('批次列表先到即呈现可点，在线作业迟到期间不以空态或不完整计数覆盖列表', async () => {
+    let resolveAssignments!: (rows: never[]) => void;
+    mockApi.listBatchSummaries.mockResolvedValueOnce([
+      { ...sampleBatch, counts: { total: 1, done: 1, running: 0, failed: 0, needsReview: 0 } },
+    ]);
+    mockAssignmentsApi.listAssignments.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAssignments = resolve; }),
+    );
+
+    renderAt('/batches');
+    const batchLink = await screen.findByRole('link', { name: /高三压轴挑刺测试/ });
+    expect(batchLink).toHaveAttribute('href', '/batches/b-3d');
+    expect(screen.queryByText('还没有作业或阅卷记录')).toBeNull();
+    expect(mockApi.listProviders).not.toHaveBeenCalled();
+
+    expect(screen.getByText('作业类型同步中')).toBeInTheDocument();
+    await act(async () => resolveAssignments([]));
+    expect(await screen.findByText('教师传卷 · 自由直批')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /高三压轴挑刺测试/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    await screen.findByRole('dialog');
+    await waitFor(() => {
+      expect(mockApi.listProviders).toHaveBeenCalledTimes(1);
+      expect(mockApi.listPromptTemplates).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('卷名搜索在试卷信息迟到时保留关键词并等待，信息成功后显示匹配结果', async () => {
+    let resolvePapers!: (papers: unknown[]) => void;
+    const paperRow = {
+      ...sampleBatch,
+      id: 'paper-match-batch',
+      title: '阅卷任务',
+      paperId: 'paper-late',
+      counts: { total: 1, done: 1, running: 0, failed: 0, needsReview: 0 },
+    };
+    mockApi.listBatchSummaries.mockResolvedValueOnce([paperRow]);
+    mockApi.listPaperSummaries.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePapers = resolve; }),
+    );
+
+    renderAt('/batches?q=%E5%9C%86%E9%94%A5%E6%9B%B2%E7%BA%BF');
+    expect(await screen.findByText('正在同步班名和卷名，暂不判断没有匹配结果。')).toBeInTheDocument();
+    expect(screen.queryByText('没有匹配的作业或阅卷任务')).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除全部筛选' })).toBeNull();
+    expect(screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…')).toHaveValue('圆锥曲线');
+
+    await act(async () => resolvePapers([
+      { id: 'paper-late', title: '圆锥曲线复习卷', status: 'done', ownerId: 'u-teacher' },
+    ]));
+    expect(await screen.findByRole('link', { name: /阅卷任务/ })).toBeInTheDocument();
+  });
+
+  it('卷名搜索的元数据请求失败时不清除筛选，并可只重试试卷信息', async () => {
+    let rejectPapers!: (error: Error) => void;
+    mockApi.listBatchSummaries.mockResolvedValueOnce([
+      { ...sampleBatch, id: 'paper-error-batch', paperId: 'paper-error', counts: { total: 0, done: 0, running: 0, failed: 0, needsReview: 0 } },
+    ]);
+    mockApi.listPaperSummaries.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectPapers = reject; }),
+    );
+
+    renderAt('/batches?q=%E5%8D%95%E5%85%83%E6%B5%8B%E9%AA%8C');
+    expect(await screen.findByText('正在同步班名和卷名，暂不判断没有匹配结果。')).toBeInTheDocument();
+    await act(async () => rejectPapers(new Error('试卷信息 503')));
+    expect(await screen.findByText(/试卷信息暂时无法同步：试卷信息 503/)).toBeInTheDocument();
+    expect(screen.queryByText('没有匹配的作业或阅卷任务')).toBeNull();
+    expect(screen.queryByRole('button', { name: '清除全部筛选' })).toBeNull();
+    expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(1);
+    expect(screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…')).toHaveValue('单元测验');
+    mockApi.listPaperSummaries.mockResolvedValueOnce([{ id: 'paper-error', title: '单元测验' }]);
+    fireEvent.click(screen.getByRole('button', { name: '重试试卷信息' }));
+    expect(await screen.findByRole('link', { name: /高三压轴挑刺测试/ })).toBeInTheDocument();
+    expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('在线作业先到后批次失败，仅重试批次并保留同一条记录的焦点', async () => {
+    mockAssignmentsApi.listAssignments.mockResolvedValueOnce([{
+      batchId: sampleBatch.id, title: '线上作业', createdAt: sampleBatch.createdAt,
+      counts: { submittedCount: 1, gradingCount: 0, gradedCount: 1, returnedCount: 1, studentCount: 2 },
+    }]);
+    mockApi.listBatchSummaries.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce([
+      { ...sampleBatch, counts: { total: 1, done: 1, needsReview: 1, failed: 0, running: 0 } },
+    ]);
+    renderAt('/batches');
+    const link = await screen.findByRole('link', { name: '线上作业' });
+    expect(link).toHaveAttribute('href', '/batches/b-3d');
+    fireEvent.click(await screen.findByRole('button', { name: '重试阅卷批次' }));
+    link.focus();
+    expect(await screen.findByText('待处理（1）')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '线上作业' })).toHaveFocus();
+    expect(mockAssignmentsApi.listAssignments).toHaveBeenCalledTimes(1);
+    expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(2);
   });
 
   it('BatchesPage：默认开启智能挑刺时快速直批弹窗取消勾选显式提交 recheckMode=off', async () => {

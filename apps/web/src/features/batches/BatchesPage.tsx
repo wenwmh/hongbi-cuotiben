@@ -1,8 +1,8 @@
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { newRequestId } from '@/lib/requestId';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BatchFeedSummary } from '@/lib/api';
 import {
   ArrowRight,
@@ -41,6 +41,7 @@ import {
   validateUploadFile,
 } from '@/lib/files';
 import { localDateTimeInputToIso } from '@/features/classes/AssignmentFormModal';
+import { ListSyncError } from '@/components/ListSyncError';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Button,
@@ -214,6 +215,8 @@ export function BatchesPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
   const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusedLink = useRef<HTMLAnchorElement | null>(null);
   const refFileInputRef = useRef<HTMLInputElement>(null);
   const asgnFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -308,33 +311,40 @@ export function BatchesPage() {
   }, [createOpen]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const me = meQuery.data;
+  const viewer = { userId: me?.id, role: me?.role };
   const batchesQuery = useQuery({
-    queryKey: ['batches', 'summary'],
+    queryKey: ['batches', 'summary', viewer],
     queryFn: api.listBatchSummaries,
-    placeholderData: keepPreviousData,
+    enabled: Boolean(me),
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((b) => b.counts.running > 0)
         ? 3000
         : false,
   });
   const assignmentsQuery = useQuery({
-    queryKey: ['assignments'],
+    queryKey: ['assignments', viewer],
     queryFn: () => assignmentsApi.listAssignments(),
-    placeholderData: keepPreviousData,
+    enabled: Boolean(me),
     refetchInterval: (query) =>
       Array.isArray(query.state.data) && query.state.data.some((a) => a.counts.gradingCount > 0)
         ? 3000
         : false,
   });
-  const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
-  const papersQuery = useQuery({ queryKey: ['papers', 'summary'], queryFn: () => api.listPaperSummaries() });
-  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.listProviders });
+  const classesQuery = useQuery({ queryKey: ['classes', viewer], queryFn: api.listClasses, enabled: Boolean(me) });
+  const papersQuery = useQuery({ queryKey: ['papers', 'summary', viewer], queryFn: () => api.listPaperSummaries(), enabled: Boolean(me) });
+  const createConfigEnabled = Boolean(me) && (createOpen || quickOpen);
+  const providersQuery = useQuery({
+    queryKey: ['providers', viewer],
+    queryFn: api.listProviders,
+    enabled: createConfigEnabled,
+  });
   const gradeTemplatesQuery = useQuery({
-    queryKey: ['prompt-templates', 'grade'],
+    queryKey: ['prompt-templates', 'grade', viewer],
     queryFn: () => api.listPromptTemplates('grade'),
+    enabled: createConfigEnabled,
   });
 
-  const me = meQuery.data;
   const allClasses = useMemo(
     () => (Array.isArray(classesQuery.data) ? classesQuery.data : []),
     [classesQuery.data],
@@ -559,7 +569,7 @@ export function BatchesPage() {
   // 支持从试卷详情页点击“用此卷发起阅卷”（/batches?paperId=xxx）直接弹出预填
   const urlPaperId = searchParams.get('paperId');
   useEffect(() => {
-    if (!urlPaperId || papersQuery.isLoading) return;
+    if (!urlPaperId || !papersQuery.isSuccess) return;
     const hit = usablePapers.find((p) => p.id === urlPaperId);
     setPaperId(urlPaperId);
     setAsgnPaperId(urlPaperId);
@@ -567,7 +577,7 @@ export function BatchesPage() {
     setCreateMode('upload');
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { paperId: null });
-  }, [urlPaperId, papersQuery.isLoading, usablePapers, title, setSearchParams]);
+  }, [urlPaperId, papersQuery.isSuccess, usablePapers, title, setSearchParams]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -577,9 +587,12 @@ export function BatchesPage() {
 
   const paperMap = useMemo(() => {
     const map = new Map<string, string>();
+    for (const batch of batchesQuery.data ?? []) {
+      if (batch.paperId && batch.paperTitle) map.set(batch.paperId, batch.paperTitle);
+    }
     for (const p of papersQuery.data ?? []) map.set(p.id, p.title);
     return map;
-  }, [papersQuery.data]);
+  }, [batchesQuery.data, papersQuery.data]);
 
   const openQuickFiles = (raw: FileList | File[], append = quickOpen) => {
     if (quickGradePendingRef.current) return 0;
@@ -981,9 +994,9 @@ export function BatchesPage() {
 
   const handleSubmitAssignment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (asgnSubmitLock.lockedRef.current) return;
+    if (asgnSubmitLock.lockedRef.current || !classesQuery.isSuccess) return;
 
-    if (!asgnClassId) {
+    if (!selectedAsgnClass) {
       setAsgnClassError('请选择要发布作业的目标班级');
       setAsgnFormError(undefined);
       window.setTimeout(() => document.getElementById('assignment-class')?.focus(), 0);
@@ -1049,6 +1062,7 @@ export function BatchesPage() {
     const seenBatchIds = new Set<string>();
 
     for (const b of batches) {
+      if (seenBatchIds.has(b.id)) continue;
       seenBatchIds.add(b.id);
       const asgn = assignmentByBatchId.get(b.id) ?? null;
       rows.push({
@@ -1079,11 +1093,13 @@ export function BatchesPage() {
     return rows.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
   }, [batchesQuery.data, assignmentsQuery.data]);
 
+  const listSourcesComplete = batchesQuery.isSuccess && assignmentsQuery.isSuccess;
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return unifiedRows.filter((row) => {
       if (filterClassId && row.classId !== filterClassId) return false;
       if (modeFilter === 'assignment' && !row.assignment) return false;
+      if ((modeFilter === 'upload' || modeFilter === 'free') && !assignmentsQuery.isSuccess) return false;
       if (modeFilter === 'upload' && row.assignment) return false;
       if (modeFilter === 'free' && (row.assignment || row.classId)) return false;
 
@@ -1105,7 +1121,7 @@ export function BatchesPage() {
       if (statusFilter === 'running' && runningCount === 0) return false;
       if (statusFilter === 'review' && reviewCount === 0) return false;
       if (statusFilter === 'failed' && failedCount === 0) return false;
-      if (statusFilter === 'done' && !isDone) return false;
+      if (statusFilter === 'done' && (!listSourcesComplete || !isDone)) return false;
 
       if (q) {
         const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
@@ -1123,7 +1139,7 @@ export function BatchesPage() {
       }
       return true;
     });
-  }, [unifiedRows, filterClassId, modeFilter, statusFilter, search, classMap, paperMap]);
+  }, [unifiedRows, assignmentsQuery.isSuccess, listSourcesComplete, filterClassId, modeFilter, statusFilter, search, classMap, paperMap]);
 
   const classFilterOptions = useMemo(() => {
     const base = [{ value: '', label: '全部班级' }];
@@ -1140,6 +1156,9 @@ export function BatchesPage() {
 
   const hasActiveFilter =
     Boolean(search) || Boolean(filterClassId) || modeFilter !== 'all' || statusFilter !== 'all';
+  const searchMetadataPending = Boolean(search) && (classesQuery.isPending || papersQuery.isPending);
+  const searchMetadataFailed = Boolean(search) && (classesQuery.isError || papersQuery.isError);
+  const resultsComplete = listSourcesComplete && !searchMetadataPending && !searchMetadataFailed;
 
   const { attentionRows, recentRows } = useMemo(() => {
     const attention: Array<{ row: UnifiedAssessmentRow; meta: RowAttentionMeta }> = [];
@@ -1151,6 +1170,14 @@ export function BatchesPage() {
     }
     return { attentionRows: attention, recentRows: recent };
   }, [filtered]);
+
+  // 迟到的收卷信息可能使同一批次跨组移动，React 会重新挂载它的链接。
+  useLayoutEffect(() => {
+    const previous = focusedLink.current;
+    if (!previous || previous.isConnected || document.activeElement !== document.body) return;
+    focusedLink.current = null;
+    document.getElementById(previous.id)?.focus();
+  }, [attentionRows, recentRows]);
 
   const renderLedgerRow = (row: UnifiedAssessmentRow, meta: RowAttentionMeta) => {
     const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
@@ -1189,14 +1216,21 @@ export function BatchesPage() {
           <div className="min-w-0 flex-1">
             <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
               <Link
+                id={`batch-link-${row.batchId}`}
                 to={`/batches/${row.batchId}`}
+                onFocus={(event) => { focusedLink.current = event.currentTarget; }}
+                onBlur={({ currentTarget }) => {
+                  queueMicrotask(() => {
+                    if (focusedLink.current === currentTarget) focusedLink.current = null;
+                  });
+                }}
                 className="after:absolute after:inset-0 focus:outline-none"
               >
                 {displayTitle}
               </Link>
             </h2>
 
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--ink-muted)]">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--ink-muted)] max-sm:min-h-[42px]">
               {row.assignment ? (
                 <>
                   <span className="font-medium text-[var(--brand-ink)]">
@@ -1233,6 +1267,8 @@ export function BatchesPage() {
                     </>
                   )}
                 </>
+              ) : !assignmentsQuery.isSuccess ? (
+                <span className="text-[var(--ink-muted)]">{assignmentsQuery.isError ? '作业类型待确认' : '作业类型同步中'}</span>
               ) : row.classId ? (
                 <span className="font-medium text-[var(--ink-secondary)]">
                   {clsName ? `${clsName} · ` : ''}教师传卷
@@ -1262,7 +1298,7 @@ export function BatchesPage() {
           </div>
 
           {/* 右侧：核心行动标签 + 等宽数字锚点 */}
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 sm:justify-end">
+          <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 sm:justify-end">
             {reviewTopics > 0 ? (
               <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
                 {reviewTopics} 题待裁定 →
@@ -1291,7 +1327,7 @@ export function BatchesPage() {
               </span>
             )}
 
-            {returnableCount > 0 && (
+            {batchesQuery.isSuccess && returnableCount > 0 && (
               <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-2 py-0.5 text-[13px] font-semibold text-[var(--verdict-correct)]">
                 去发还
               </span>
@@ -1313,6 +1349,10 @@ export function BatchesPage() {
                   </span>
                 )}
               </div>
+            ) : bc && !assignmentsQuery.isSuccess ? (
+              <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
+                已批改 {bc.done} 份
+              </span>
             ) : bc ? (
               <div className="inline-flex items-baseline gap-2">
                 <span className="font-mono-data text-[15px] font-semibold tabular-nums text-[var(--ink-primary)]">
@@ -1580,7 +1620,7 @@ export function BatchesPage() {
                 ]}
               />
 
-              {(assignmentClasses.length > 0 || Boolean(filterClassId)) && (
+              {(classesQuery.isPending || assignmentClasses.length > 0 || Boolean(filterClassId)) && (
                 <Select
                   aria-label="按班级筛选"
                   size="sm"
@@ -1610,6 +1650,7 @@ export function BatchesPage() {
             <div className="relative w-full sm:min-w-[220px] sm:max-w-xs sm:flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <Input
+                ref={searchInputRef}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索作业、阅卷任务、班级或试卷…"
@@ -1619,7 +1660,10 @@ export function BatchesPage() {
                 <button
                   type="button"
                   aria-label="清空搜索"
-                  onClick={() => setSearch('')}
+                  onClick={() => {
+                    setSearch('');
+                    searchInputRef.current?.focus();
+                  }}
                   className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:right-0 items-center justify-center rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1717,22 +1761,8 @@ export function BatchesPage() {
             </div>
           </div>
 
-          {assignmentsQuery.isError && !(batchesQuery.isLoading || assignmentsQuery.isLoading) && (
-            <div
-              data-slot="assignments-error-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-[13px] text-[var(--verdict-review)]"
-            >
-              <span>
-                班级在线作业列表同步失败：{(assignmentsQuery.error as Error)?.message ?? '请稍后重试'}
-              </span>
-              <Button size="sm" variant="secondary" onClick={() => void assignmentsQuery.refetch()}>
-                重试同步
-              </Button>
-            </div>
-          )}
-
           {/* 4. 主次分明分组任务流：待处理置顶 + 近期记录 */}
-          {batchesQuery.isLoading || assignmentsQuery.isLoading ? (
+          {batchesQuery.isPending && assignmentsQuery.isPending ? (
             <div className="divide-y divide-[var(--border-default)] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
               {Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="flex items-center justify-between gap-4 px-5 py-4">
@@ -1744,20 +1774,17 @@ export function BatchesPage() {
                 </div>
               ))}
             </div>
-          ) : batchesQuery.isError &&
-            !(Array.isArray(assignmentsQuery.data) && assignmentsQuery.data.length > 0) ? (
-            <EmptyState
-              icon={<ClipboardCheck className="h-6 w-6 text-[var(--verdict-wrong)]" />}
-              title="加载作业与阅卷列表失败"
-              description={(batchesQuery.error as Error).message}
-              action={
-                <Button variant="secondary" onClick={() => void batchesQuery.refetch()}>
-                  重试
-                </Button>
-              }
-            />
           ) : filtered.length === 0 ? (
-            hasActiveFilter ? (
+            batchesQuery.isPending || assignmentsQuery.isPending ? (
+              <div className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--ink-secondary)]" role="status">
+                <Skeleton className="h-3 w-3 rounded-full" />
+                正在同步其余列表，完整结果随后显示。
+              </div>
+            ) : searchMetadataPending ? (
+              <div className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--ink-secondary)]" role="status">
+                正在同步班名和卷名，暂不判断没有匹配结果。
+              </div>
+            ) : !resultsComplete ? null : hasActiveFilter ? (
               <EmptyState
                 icon={<Search className="h-6 w-6" />}
                 title="没有匹配的作业或阅卷任务"
@@ -1766,6 +1793,7 @@ export function BatchesPage() {
                   <Button
                     variant="secondary"
                     onClick={() => {
+                      searchInputRef.current?.focus();
                       patchSearchParams(setSearchParams, {
                         q: null,
                         classId: null,
@@ -1795,16 +1823,13 @@ export function BatchesPage() {
             <div
               aria-label="作业与阅卷列表"
               data-slot="assessment-ledger"
-              className={cn(
-                'space-y-5 transition-opacity duration-150',
-                (batchesQuery.isPlaceholderData || assignmentsQuery.isPlaceholderData) && 'opacity-70',
-              )}
+              className="space-y-5"
             >
               {attentionRows.length > 0 && (
                 <section data-slot="assessment-attention-group" className="space-y-2">
                   <div className="flex items-center justify-between px-0.5">
                     <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-secondary)]">
-                      待处理（{attentionRows.length}）
+                      待处理{resultsComplete ? `（${attentionRows.length}）` : ''}
                     </h2>
                     <span className="text-[12px] text-[var(--ink-muted)]">
                       优先展示待裁定、批改中、待送批与可发还任务
@@ -1821,7 +1846,7 @@ export function BatchesPage() {
                   {attentionRows.length > 0 && (
                     <div className="px-0.5">
                       <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
-                        近期记录（{recentRows.length}）
+                        近期记录{resultsComplete ? `（${recentRows.length}）` : ''}
                       </h2>
                     </div>
                   )}
@@ -1830,8 +1855,23 @@ export function BatchesPage() {
                   </div>
                 </section>
               )}
+              {(batchesQuery.isPending || assignmentsQuery.isPending) && (
+                <div className="flex items-center gap-2 px-1 py-2 text-xs text-[var(--ink-muted)]" role="status">
+                  <Skeleton className="h-3 w-3 rounded-full" />
+                  {batchesQuery.isPending ? '正在同步阅卷批次…' : '正在同步在线作业…'}
+                </div>
+              )}
+              {searchMetadataPending && (
+                <div className="px-1 py-2 text-xs text-[var(--ink-muted)]" role="status">
+                  正在同步班名和卷名，当前匹配结果可能不完整。
+                </div>
+              )}
             </div>
           )}
+          <ListSyncError query={assignmentsQuery} label="在线作业" slot="assignments-error-banner" />
+          <ListSyncError query={batchesQuery} label="阅卷批次" slot="batches-error-banner" />
+          <ListSyncError query={classesQuery} label="班级信息" />
+          <ListSyncError query={papersQuery} label="试卷信息" />
         </div>
       </div>
 
@@ -1869,6 +1909,7 @@ export function BatchesPage() {
                 type="submit"
                 form="create-assignment-form"
                 variant="brand"
+                disabled={!classesQuery.isSuccess}
                 loading={createAssignmentMutation.isPending || asgnSubmitLock.locked}
               >
                 发布班级作业
@@ -1895,6 +1936,9 @@ export function BatchesPage() {
             ]}
           />
 
+          <ListSyncError query={providersQuery} label="批改模型" />
+          <ListSyncError query={papersQuery} label="试卷信息" />
+          {createMode === 'upload' && <ListSyncError query={classesQuery} label="班级信息" />}
           {createMode === 'upload' ? (
             <form
               id="create-batch-form"
@@ -2063,7 +2107,9 @@ export function BatchesPage() {
             </form>
           ) : (
             <form id="create-assignment-form" onSubmit={handleSubmitAssignment} className="space-y-4">
-              {classesQuery.isLoading ? (
+              {classesQuery.isError ? (
+                <ListSyncError query={classesQuery} label="班级信息" />
+              ) : classesQuery.isPending ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Skeleton className="h-9 w-full" />
                   <Skeleton className="h-9 w-full" />
@@ -2344,6 +2390,7 @@ export function BatchesPage() {
           }}
           className="space-y-4"
         >
+          <ListSyncError query={providersQuery} label="批改模型" />
           {quickOpen && quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}

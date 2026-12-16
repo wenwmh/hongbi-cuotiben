@@ -1,7 +1,7 @@
 import { newRequestId } from '@/lib/requestId';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Upload,
@@ -37,7 +37,7 @@ import {
 import { allocateUniqueIds, normalizeQuestionNo } from '@hongbi/schema';
 import type { DraftStandardQuestion, ErrorTag, PaperQuestion } from '@hongbi/schema';
 import { api, type BatchQuestionStat, type ExportPdfMode } from '@/lib/api';
-import { assignmentsApi } from '@/lib/assignmentsApi';
+import { useBatchAssignment } from './useBatchAssignment';
 import { batchReviewApi, type EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
 import {
   buildPromptSelectOptions,
@@ -331,43 +331,15 @@ export function BatchDetailPage() {
     queryKey: ['batch', batchId],
     queryFn: () => api.getBatch(batchId!),
     enabled: Boolean(batchId),
-    placeholderData: keepPreviousData,
   });
   const statsQuery = useQuery({
     queryKey: ['batch', batchId, 'stats'],
     queryFn: () => api.getBatchStats(batchId!),
     enabled: Boolean(batchId),
-    placeholderData: keepPreviousData,
   });
-  const assignmentsListQuery = useQuery({
-    queryKey: ['assignments', 'batch', batchId],
-    queryFn: () => assignmentsApi.listAssignments(undefined, batchId),
-    enabled: Boolean(batchId),
-  });
-  const matchedAssignment = useMemo(
-    () =>
-      (Array.isArray(assignmentsListQuery.data) ? assignmentsListQuery.data : []).find(
-        (a) => a.batchId === batchId,
-      ) ?? null,
-    [assignmentsListQuery.data, batchId],
-  );
-  const assignmentDetailQuery = useQuery({
-    queryKey: ['assignment', matchedAssignment?.id],
-    queryFn: () => assignmentsApi.getAssignment(matchedAssignment!.id),
-    enabled: Boolean(matchedAssignment?.id),
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data || !data.counts || !Array.isArray(data.roster)) return false;
-      const activeGrading =
-        data.counts.gradingCount > 0 ||
-        data.roster.some((row) => row.state === 'grading' && row.submissionStatus !== 'failed');
-      return activeGrading ? 3000 : false;
-    },
-  });
-  const assignmentDetail =
-    assignmentDetailQuery.data && Array.isArray(assignmentDetailQuery.data.roster)
-      ? assignmentDetailQuery.data
-      : null;
+  const association = useBatchAssignment(batchId, meQuery.data, batchQuery.data?.classId);
+  const { assignmentDetail, isUploadBatch, errorQuery } = association;
+  const assignmentReady = isUploadBatch || Boolean(assignmentDetail);
   const assignmentActions = useOnlineAssignmentActions({ detail: assignmentDetail });
 
   const papersQuery = useQuery({
@@ -752,7 +724,7 @@ export function BatchDetailPage() {
   // 用 ref 始终持有最新 batch/roster/草稿状态，杜绝冷启动首屏闭包陈旧导致班级批改被误判为自由批改
   const pasteHandlerRef = useRef<(e: ClipboardEvent) => void>(() => {});
   pasteHandlerRef.current = (e: ClipboardEvent) => {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || !assignmentReady) return;
     // 任意弹窗/抽屉/菜单打开或处于上传提交流程中时，直接忽略全局粘贴，防止误触或篡改上传核对清单
     if (
       uploading ||
@@ -895,7 +867,7 @@ export function BatchDetailPage() {
 
   // 一步创建答卷并自动入队开始批改；按每个文件的稳定 sourceId 精确更新失败池，绝不误清或漏清
   const executeUploads = async () => {
-    if (!batchId || uploading || uploadingRef.current || !pendingDrafts.length || hasUnresolvedRow) return;
+    if (!assignmentReady || !batchId || uploading || uploadingRef.current || !pendingDrafts.length || hasUnresolvedRow) return;
     if (!uploadLock.acquire()) return;
     uploadingRef.current = true;
     const queue = [...pendingDrafts];
@@ -1520,7 +1492,7 @@ export function BatchDetailPage() {
   const displayedSubmissions = assignmentDetail
     ? submissions.filter((s) => !rosterSubmissionIdSet.has(s.id))
     : submissions;
-  const showUploadDropzone = !assignmentDetail || manualUploadExpanded || uploading;
+  const showUploadDropzone = isUploadBatch || manualUploadExpanded || uploading;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -1559,10 +1531,7 @@ export function BatchDetailPage() {
                     onClick={() => {
                       void batchQuery.refetch();
                       void statsQuery.refetch();
-                      void assignmentsListQuery.refetch();
-                      if (matchedAssignment?.id) {
-                        void assignmentDetailQuery.refetch();
-                      }
+                      association.refresh();
                     }}
                     className="h-6 px-2 text-[11px]"
                   >
@@ -1573,13 +1542,7 @@ export function BatchDetailPage() {
               )}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--ink-muted)]">
-              <span>
-                {assignmentDetail
-                  ? `${assignmentDetail.className || '班级'} · 在线收卷与阅卷`
-                  : batch.classId
-                    ? '班级传卷批改'
-                    : '教师传卷批改'}
-              </span>
+              <span>{association.description}</span>
               <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
                 ·
               </span>
@@ -1741,7 +1704,7 @@ export function BatchDetailPage() {
             aria-label="删除整个阅卷任务"
             tooltip="删除整个阅卷任务"
             tone="danger"
-            disabled={summary.running > 0}
+            disabled={!assignmentReady || summary.running > 0}
             className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
             onClick={() => setDeleteBatchOpen(true)}
           >
@@ -1754,28 +1717,27 @@ export function BatchDetailPage() {
       {/* 主体 */}
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-5 sm:px-6">
-        {(assignmentsListQuery.isError || assignmentDetailQuery.isError) && (
+        {errorQuery ? (
           <div
+            role="status"
             data-slot="assignment-detail-error-banner"
             className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-2.5 text-xs text-[var(--verdict-review)]"
           >
             <span>
               在线作业收发状态同步失败：
-              {((assignmentDetailQuery.error ?? assignmentsListQuery.error) as Error)?.message ?? '请稍后重试'}
+              {errorQuery.error.message}
             </span>
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => {
-                void assignmentsListQuery.refetch();
-                if (matchedAssignment?.id) {
-                  void assignmentDetailQuery.refetch();
-                }
-              }}
+              disabled={errorQuery.isFetching}
+              onClick={() => void errorQuery.refetch()}
             >
               重试同步
             </Button>
           </div>
+        ) : !assignmentReady && (
+          <p role="status" className="text-xs text-[var(--ink-muted)]">正在同步在线作业收发状态…</p>
         )}
         {!batch.paperId &&
           (() => {
@@ -1846,7 +1808,7 @@ export function BatchDetailPage() {
             batchId={batch.id}
             submissions={submissions}
             stats={statsQuery.data ?? []}
-            hasClassId={Boolean(batch.classId)}
+            hasClassId={Boolean(batch.classId) && isUploadBatch}
             isOnlineAssignment={Boolean(assignmentDetail)}
             published={batch.published}
             showAnswers={batch.showAnswers}
@@ -1859,7 +1821,7 @@ export function BatchDetailPage() {
             }}
           />
         ) : (
-          !assignmentDetail && (
+          isUploadBatch && (
             <div
               data-slot="batch-compact-status-bar"
               className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3 text-xs"
@@ -2012,7 +1974,7 @@ export function BatchDetailPage() {
         )}
 
         {/* 教师传卷 / 补传答卷投递区（在线作业默认折叠为单行，需要代传纸质卷时一键展开） */}
-        {assignmentDetail && !showUploadDropzone ? (
+        {assignmentReady && (assignmentDetail && !showUploadDropzone ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
             <span className="inline-flex items-center gap-2">
               <Upload className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
@@ -2107,7 +2069,7 @@ export function BatchDetailPage() {
               }}
             />
           </div>
-        )}
+        ))}
 
         {((lastReport && lastReport.some((r) => !r.ok) && !reportDismissed) || failedDrafts.length > 0) && (
           <Card className="border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/50 p-3.5 text-xs">
@@ -2168,9 +2130,9 @@ export function BatchDetailPage() {
               options={[
                 {
                   value: 'submissions',
-                  label: assignmentDetail
-                    ? `答卷与成绩（${assignmentDetail.roster.length}）`
-                    : `答卷与成绩（${submissions.length}）`,
+                  label: assignmentReady
+                    ? `答卷与成绩（${assignmentDetail?.roster.length ?? submissions.length}）`
+                    : '答卷与成绩',
                 },
                 {
                   value: 'matrix',
@@ -2211,7 +2173,7 @@ export function BatchDetailPage() {
               />
             )}
 
-            {(!assignmentDetail || displayedSubmissions.length > 0) && (
+            {(isUploadBatch || displayedSubmissions.length > 0) && (
               <Card className="overflow-hidden">
                 {assignmentDetail && displayedSubmissions.length > 0 && (
                   <div className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5 text-xs font-medium text-[var(--ink-secondary)]">
@@ -2353,7 +2315,7 @@ export function BatchDetailPage() {
                                       查看详情
                                     </Button>
                                   )}
-                                  {(sub.status === 'failed' || sub.status === 'done') && (
+                                  {assignmentReady && (sub.status === 'failed' || sub.status === 'done') && (
                                     <Button
                                       size="sm"
                                       variant="ghost"
@@ -2368,7 +2330,7 @@ export function BatchDetailPage() {
                                       {sub.status === 'failed' ? '重试' : ''}
                                     </Button>
                                   )}
-                                  {sub.status !== 'grading' && (
+                                  {assignmentReady && sub.status !== 'grading' && (
                                     <Button
                                       size="sm"
                                       variant="ghost"
@@ -2806,7 +2768,7 @@ export function BatchDetailPage() {
             <Button
               variant="brand"
               loading={uploading || uploadLock.locked}
-              disabled={!pendingDrafts.length || hasUnresolvedRow}
+              disabled={!assignmentReady || !pendingDrafts.length || hasUnresolvedRow}
               onClick={() => void executeUploads()}
             >
               确认上传并自动批改（{pendingDrafts.length} 份）

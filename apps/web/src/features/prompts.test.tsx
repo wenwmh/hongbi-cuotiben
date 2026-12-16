@@ -50,7 +50,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
-    api: { ...actual.api, ...mockApi },
+    api: {
+      ...actual.api,
+      ...mockApi,
+      listBatchSummaries: mockApi.listBatches,
+      listPaperSummaries: mockApi.listPapers,
+    },
   };
 });
 
@@ -1049,7 +1054,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
   }
 
   it('回归 4：快速直批失败重试修改策略后会先调 updateBatch 再上传，关闭后清空 quickInstructions 且说明文案随高清开关切换', async () => {
-    mockApi.listProviders.mockResolvedValueOnce([
+    mockApi.listProviders.mockResolvedValue([
       { id: 'new-model', ownerId: 'u1', name: '备用模型', model: 'alternate' },
     ]);
     mockApi.createBatch.mockResolvedValueOnce({

@@ -9,6 +9,8 @@ import {
   Users,
 } from 'lucide-react';
 import type { StudentAssignmentListItem } from '@hongbi/schema';
+import { ListSyncError } from '@/components/ListSyncError';
+import { api } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { formatDateTime, formatScore } from '@/lib/format';
@@ -34,15 +36,17 @@ export function StudentAssignmentsPage() {
   const [quickClassCode, setQuickClassCode] = useState('');
   const [quickJoinError, setQuickJoinError] = useState<string | null>(null);
 
+  const { data: me } = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 60_000 });
   const assignmentsQuery = useQuery({
-    queryKey: ['student', 'assignments'],
+    queryKey: ['student', 'assignments', me?.id],
+    enabled: Boolean(me),
     queryFn: studentApi.listMyAssignments,
   });
 
   const classesQuery = useQuery({
-    queryKey: ['student', 'classes'],
+    queryKey: ['student', 'classes', me?.id],
     queryFn: studentApi.listMyClasses,
-    enabled: assignmentsQuery.isSuccess && assignmentsQuery.data.length === 0,
+    enabled: Boolean(me) && assignmentsQuery.isSuccess && assignmentsQuery.data.length === 0,
   });
 
   const quickJoinMutation = useMutation({
@@ -100,7 +104,8 @@ export function StudentAssignmentsPage() {
   );
 
   const needsClasses = assignmentsQuery.isSuccess && allItems.length === 0;
-  const isLoading = assignmentsQuery.isLoading || (needsClasses && classesQuery.isLoading);
+  const emptyConfirmed = needsClasses && classesQuery.isSuccess;
+  const hasResults = filteredItems.length > 0 || (assignmentsQuery.isSuccess && allItems.length > 0);
 
   const filterTabs: Array<{ value: FilterTab; label: string; count: number }> = [
     { value: 'todo', label: '待完成', count: counts.todo },
@@ -152,7 +157,7 @@ export function StudentAssignmentsPage() {
                       : 'text-[var(--ink-muted)]',
                   )}
                 >
-                  {t.count}
+                  {assignmentsQuery.isSuccess ? t.count : '—'}
                 </span>
                 {active && (
                   <span
@@ -166,30 +171,12 @@ export function StudentAssignmentsPage() {
         </div>
       </header>
 
-      {isLoading ? (
-        <div className="flex items-center justify-center py-16 text-sm text-[var(--ink-secondary)]">
+      {assignmentsQuery.isPending ? (
+        <div role="status" className="flex items-center justify-center py-16 text-sm text-[var(--ink-secondary)]">
           <Spinner className="mr-2" />
-          正在加载作业目录…
+          正在加载作业列表…
         </div>
-      ) : assignmentsQuery.isError || (needsClasses && classesQuery.isError) ? (
-        <section className="rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-8 text-center">
-          <p className="text-sm text-[var(--verdict-wrong)]">
-            {assignmentsQuery.isError ? '加载作业失败：' : '加载班级失败：'}
-            {((assignmentsQuery.error ?? classesQuery.error) as Error).message}
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="mt-3 min-h-[36px]"
-            onClick={() => {
-              if (assignmentsQuery.isError) void assignmentsQuery.refetch();
-              else void classesQuery.refetch();
-            }}
-          >
-            重新加载
-          </Button>
-        </section>
-      ) : classes.length === 0 && allItems.length === 0 ? (
+      ) : emptyConfirmed && classes.length === 0 ? (
         /* 无班级且无作业：内联 6 位班级码进班扉页 */
         <section
           data-slot="assignments-quick-join-sheet"
@@ -260,7 +247,7 @@ export function StudentAssignmentsPage() {
             </div>
           </div>
         </section>
-      ) : (
+      ) : hasResults || emptyConfirmed ? (
         /* 纯白单张作业册纸面 + 1px 细分割线目录行 */
         <section
           data-slot="assignments-workbook-sheet"
@@ -402,7 +389,13 @@ export function StudentAssignmentsPage() {
             </div>
           )}
         </section>
+      ) : null}
+
+      {needsClasses && classesQuery.isPending && !classesQuery.isError && (
+        <div role="status" className="text-sm text-[var(--ink-muted)]">正在同步班级信息…</div>
       )}
+      <ListSyncError query={assignmentsQuery} label="作业列表" />
+      {needsClasses && <ListSyncError query={classesQuery} label="班级信息" />}
     </div>
   );
 }

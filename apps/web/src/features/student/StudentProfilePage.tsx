@@ -50,8 +50,9 @@ export function StudentProfilePage() {
   });
 
   const classesQuery = useQuery({
-    queryKey: ['student', 'classes'],
+    queryKey: ['student', 'classes', meQuery.data?.id],
     queryFn: studentApi.listMyClasses,
+    enabled: Boolean(meQuery.data),
   });
 
   const clearSessionUi = () => {
@@ -172,7 +173,7 @@ export function StudentProfilePage() {
   };
 
   const user = meQuery.data;
-  const classes = classesQuery.data ?? [];
+  const classes = classesQuery.isSuccess ? classesQuery.data : undefined;
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
@@ -232,31 +233,34 @@ export function StudentProfilePage() {
             <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
               已加入的班级
             </h2>
-            <span className="font-mono-data text-xs text-[var(--ink-muted)]">
-              共 {classes.length} 个
-            </span>
+            {classes && (
+              <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+                共 {classes.length} 个
+              </span>
+            )}
           </div>
 
           <div className="mt-3">
-            {classesQuery.isLoading ? (
-              <div className="flex items-center py-4 text-xs text-[var(--ink-secondary)]">
+            {classesQuery.isPending ? (
+              <div role="status" className="flex items-center py-4 text-xs text-[var(--ink-secondary)]">
                 <Spinner className="mr-2 h-3.5 w-3.5" />
                 正在读取班级名录…
               </div>
             ) : classesQuery.isError ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-[var(--verdict-wrong)]">
+              <div role="status" className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs text-[var(--verdict-wrong)]">
                 <span>加载班级失败：{(classesQuery.error as Error).message}</span>
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   className="min-h-[36px]"
+                  disabled={classesQuery.isFetching}
                   onClick={() => void classesQuery.refetch()}
                 >
                   重新加载
                 </Button>
               </div>
-            ) : classes.length === 0 ? (
+            ) : !classes || classes.length === 0 ? (
               <p className="border-y border-[var(--border-default)] py-5 text-xs text-[var(--ink-muted)]">
                 尚未加入任何班级，在下方填入任课老师提供的 6 位数字班级码即可加入。
               </p>
