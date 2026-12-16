@@ -1,4 +1,4 @@
-import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
+import type { AssignmentSummaryView, Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
 export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
@@ -68,6 +68,7 @@ export interface MistakeSourceRecord {
   studentId?: string | null;
 }
 export interface Repositories {
+  assignmentSummaries?(filter: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>): Promise<AssignmentSummaryView[]>;
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;

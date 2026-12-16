@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { embedding, entities } from '@hongbi/schema';
+import { assignmentCounts, embedding, entities } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
@@ -240,6 +240,42 @@ export class PgRepositories implements Repositories {
       }
     }
     await this.query(`DELETE FROM ${table(k)} WHERE id=$1`, [id]);
+  }
+  async assignmentSummaries({ ownerId, classId, batchId }: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>) {
+    // One membership and one hand-in per student. Count former members only on their own assignment.
+    const { rows } = await this.query(
+      `SELECT a.*, c.name AS class_name, b.show_answers,
+          CASE WHEN p.source_kind='draft' AND jsonb_array_length(p.source_files)=0
+               THEN NULL ELSE b.paper_id END AS paper_id,
+          json_build_object(
+            'studentCount', (SELECT count(*) FROM memberships WHERE class_id=a.class_id)
+                            + count(h.id) FILTER (WHERE m.id IS NULL),
+            'submittedCount', count(h.id),
+            'gradingCount', count(*) FILTER (WHERE h.state='grading' AND s.status IS DISTINCT FROM 'failed'),
+            'gradedCount', count(*) FILTER (WHERE h.state IN ('graded','returned')),
+            'needsReviewCount', count(*) FILTER (WHERE s.needs_review_count>0),
+            'returnedCount', count(*) FILTER (WHERE h.state='returned')
+          ) AS counts
+       FROM assignments a
+       LEFT JOIN classes c ON c.id=a.class_id AND ($1::text IS NULL OR c.owner_id=$1)
+       LEFT JOIN batches b ON b.id=a.batch_id AND ($1::text IS NULL OR b.owner_id=$1)
+       LEFT JOIN papers p ON p.id=b.paper_id
+       LEFT JOIN assignment_submissions h ON h.assignment_id=a.id
+       LEFT JOIN memberships m ON m.class_id=a.class_id AND m.student_id=h.student_id
+       LEFT JOIN submissions s ON s.id=h.submission_id AND s.batch_id=a.batch_id
+       WHERE ($1::text IS NULL OR a.owner_id=$1)
+         AND ($2::text IS NULL OR a.class_id=$2)
+         AND ($3::text IS NULL OR a.batch_id=$3)
+       GROUP BY a.id, c.id, b.id, p.id`,
+      [ownerId, classId, batchId],
+    );
+    return rows.map((row) => ({
+      ...parse('assignments', row),
+      className: row.class_name ?? '',
+      paperId: row.paper_id,
+      showAnswers: row.show_answers ?? false,
+      counts: assignmentCounts.parse(row.counts),
+    }));
   }
   async batchSummaries(ownerId?: string): Promise<Summary[]> {
     const { rows } = await this.query(
