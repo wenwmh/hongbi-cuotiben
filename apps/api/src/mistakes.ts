@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { listIn, listLite } from '@hongbi/db';
-import type { SearchFilter } from '@hongbi/db';
+import type { MistakeOverviewData, SearchFilter } from '@hongbi/db';
 import {
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
@@ -25,6 +25,7 @@ import {
   mistakeImageSearchInput,
   mistakeIndexResult,
   normalizeQuestionNo,
+  mistakeClusterKey,
   teacherCorrectionInput,
   topic,
   z,
@@ -693,6 +694,46 @@ export function mistakeRoutes(ctx: Context) {
     own(a, cls.ownerId);
     return cls.ownerId;
   }
+  async function loadOverview(ownerId: string, classId?: string): Promise<MistakeOverviewData> {
+    if (db.mistakeOverview) return db.mistakeOverview(ownerId, classId);
+    const rows = await listLite(db, 'mistakes', { ownerId });
+    const resultIds = rows.flatMap((row) => row.questionResultId ? [row.questionResultId] : []);
+    const sources = await db.mistakeSourcesByResultIds(resultIds, ownerId);
+    const students = new Map<string, string>();
+    const unbound = rows.map(({ id, paperQuestionId, stemLatex, questionResultId }) => {
+      const source = questionResultId ? sources.get(questionResultId) ?? null : null;
+      if (source?.studentId && (!classId || source.classId === classId) && !students.has(source.studentId)) {
+        students.set(source.studentId, source.submissionLabel || source.studentId);
+      }
+      return { id, paperQuestionId, stemLatex, source };
+    });
+    return {
+      total: 0, highFrequency: 0, unbound,
+      students: [...students].map(([value, label]) => ({ value, label })),
+    };
+  }
+  app.get(
+    prefix + '/mistakes/overview',
+    { schema: { querystring: z.object({ classId: id.optional() }) } },
+    async (req) => {
+      const { classId } = req.query;
+      const ownerId = await resolveTargetOwnerId(await teacher(req), classId);
+      const overview = await loadOverview(ownerId, classId);
+      const groups = new Map<string, { count: number; students: Set<string> }>();
+      for (const row of overview.unbound) {
+        const key = mistakeClusterKey({ ...row, paperQuestionId: row.paperQuestionId ?? null });
+        const group = groups.get(key) ?? { count: 0, students: new Set<string>() };
+        group.count++;
+        if (row.source) group.students.add(row.source.studentId || row.source.submissionId);
+        groups.set(key, group);
+      }
+      let highFrequency = overview.highFrequency;
+      for (const group of groups.values()) {
+        if ((group.students.size || group.count) >= 2) highFrequency++;
+      }
+      return { total: overview.total + groups.size, highFrequency, students: overview.students };
+    },
+  );
   function filterEnrichedByClassAndStudent(
     items: StrippedMistakeView[],
     classId?: string,

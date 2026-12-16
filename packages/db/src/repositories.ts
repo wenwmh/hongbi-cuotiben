@@ -68,6 +68,7 @@ export interface MistakeSourceRecord {
   studentId?: string | null;
 }
 export interface Repositories {
+  mistakeOverview?(ownerId: string, classId?: string): Promise<MistakeOverviewData>;
   studentAssignments?(studentId: string): Promise<StudentAssignmentListItem[]>;
   browseMistakes?(filter: MistakeBrowseFilter): Promise<Entities['mistakes'][]>;
   assignmentSummaries?(filter: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>): Promise<AssignmentSummaryView[]>;
@@ -119,6 +120,17 @@ export interface Repositories {
   insertUserIfAbsent(value: EntityInput<'users'>): Promise<boolean>;
 }
 export class Conflict extends Error {}
+export interface MistakeOverviewData {
+  total: number;
+  highFrequency: number;
+  students: Array<{ value: string; label: string }>;
+  unbound: Array<{
+    id: string;
+    paperQuestionId?: string | null;
+    stemLatex: string;
+    source: Pick<MistakeSourceRecord, 'batchId' | 'questionNo' | 'submissionId' | 'studentId'> | null;
+  }>;
+}
 export interface MistakeBrowseFilter {
   ownerId: string;
   favorite?: boolean;

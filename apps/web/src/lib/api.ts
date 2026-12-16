@@ -1205,6 +1205,10 @@ export const api = {
   deleteTopic: (id: string) =>
     requestJson<void>(`/topics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  mistakeOverview: (classId?: string) =>
+    requestJson<import('@hongbi/schema').MistakeOverview>(
+      classId ? `/mistakes/overview?classId=${encodeURIComponent(classId)}` : '/mistakes/overview',
+    ),
   listMistakes: (
     params: {
       topicId?: string;

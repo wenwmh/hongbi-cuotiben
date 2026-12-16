@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { normalizeQuestionNo } from './questionNo.js';
 export { z, normalizeQuestionNo };
+export * from './mistakeCluster.js';
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export function allocateUniqueIds(
   rawIds: readonly (string | undefined)[],

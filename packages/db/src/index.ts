@@ -7,6 +7,7 @@ import type {
   Entity,
   Filter,
   MistakeBrowseFilter,
+  MistakeOverviewData,
   MistakeSourceRecord,
   PaperPositions,
   QuestionKeywordPage,
@@ -203,6 +204,48 @@ export class PgRepositories implements Repositories {
       params,
     );
     return rows.map((row) => parse(k, row));
+  }
+  async mistakeOverview(ownerId: string, classId?: string): Promise<MistakeOverviewData> {
+    // Group bound questions in PG. Only legacy keys need the shared JS normalization rules.
+    const { rows } = await this.query(
+      `WITH facts AS (
+         SELECT m.id, m.paper_question_id, b.id AS batch_id, b.class_id, qr.question_no,
+                CASE WHEN b.id IS NOT NULL THEN s.id END AS submission_id,
+                CASE WHEN b.id IS NOT NULL THEN s.student_id END AS student_id, s.label,
+                CASE WHEN m.paper_question_id IS NULL THEN m.stem_latex END AS stem
+         FROM mistakes m
+         LEFT JOIN question_results qr ON qr.id=m.question_result_id
+         LEFT JOIN submissions s ON s.id=qr.submission_id
+         LEFT JOIN batches b ON b.id=s.batch_id AND b.owner_id=m.owner_id
+         WHERE m.owner_id=$1
+       ), groups AS (
+         SELECT paper_question_id,
+                CASE WHEN count(submission_id)=0 THEN count(*)
+                     ELSE count(DISTINCT coalesce(student_id, submission_id)) END AS errors
+         FROM facts WHERE paper_question_id IS NOT NULL GROUP BY paper_question_id
+       ), students AS (
+         SELECT DISTINCT ON (student_id) id, student_id, label
+         FROM facts WHERE student_id IS NOT NULL AND ($2::text IS NULL OR class_id=$2)
+         ORDER BY student_id, id
+       )
+       SELECT count(*)::int AS total, (count(*) FILTER (WHERE errors>=2))::int AS high_frequency,
+         (SELECT json_agg(json_build_object('value', student_id, 'label', coalesce(nullif(label,''), student_id))
+                          ORDER BY id) FROM students) AS students,
+         (SELECT json_agg(json_build_object('id', id, 'stemLatex', stem,
+            'source', CASE WHEN batch_id IS NOT NULL THEN json_build_object(
+              'batchId', batch_id, 'questionNo', question_no, 'submissionId', submission_id,
+              'studentId', student_id) END))
+          FROM facts WHERE paper_question_id IS NULL) AS unbound
+       FROM groups`,
+      [ownerId, classId],
+    );
+    const row = rows[0];
+    return {
+      total: row.total,
+      highFrequency: row.high_frequency,
+      students: row.students ?? [],
+      unbound: row.unbound ?? [],
+    };
   }
   async browseMistakes({ ownerId, favorite, mastered, topicId, classId, studentId, corrected }: MistakeBrowseFilter) {
     const params: unknown[] = [];

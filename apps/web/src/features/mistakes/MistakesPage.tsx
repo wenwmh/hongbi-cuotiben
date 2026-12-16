@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReducedMotion } from 'framer-motion';
 import {
-  normalizeQuestionNo,
+  mistakeClusterKey,
   sumPartsMaxScore,
   type MistakeView,
   type PaperQuestion,
@@ -135,28 +135,7 @@ export interface MistakeCluster {
   hasFigure: boolean;
 }
 
-export function normalizeStemFingerprint(stemLatex: string): string {
-  return stemLatex
-    .replace(/\$/g, '')
-    .replace(/\\(?:left|right|displaystyle|textstyle)\b/g, '')
-    .replace(/[\s\u3000，。、；：！？,.;:!?（）()【】[\]{}“”"'`~·\-—_]+/g, '')
-    .toLowerCase();
-}
-
-function computeClusterKey(m: MistakeView): string {
-  if (m.paperQuestionId) {
-    return `pq:${m.paperQuestionId}`;
-  }
-  if (m.source?.batchId && m.source?.questionNo) {
-    const normNo = normalizeQuestionNo(m.source.questionNo);
-    if (normNo) return `bq:${m.source.batchId}:${normNo}`;
-  }
-  const fp = normalizeStemFingerprint(m.stemLatex);
-  if (fp.length >= 8) {
-    return `stem:${fp.slice(0, 120)}`;
-  }
-  return `id:${m.id}`;
-}
+export { normalizeStemFingerprint } from '@hongbi/schema';
 
 function extractStudentName(m: MistakeView): string | null {
   const label = (m.source?.submissionLabel ?? '').trim();
@@ -190,7 +169,7 @@ export function clusterMistakes(
   const firstOrder = new Map<string, number>();
 
   items.forEach((m, index) => {
-    const key = computeClusterKey(m);
+    const key = mistakeClusterKey(m);
     const list = groups.get(key);
     if (list) {
       list.push(m);
@@ -1762,18 +1741,12 @@ export function MistakesPage() {
     enabled: !activeSearchQuery && !imageSearchState,
   });
 
-  // 总览查询（仅在筛选或检索时拉取，避免初始无筛选重复请求 GET /api/mistakes）
   const overviewQuery = useQuery({
-    queryKey: ['mistakes', 'overview'],
-    queryFn: () => api.listMistakes({}),
+    queryKey: ['mistakes', 'overview', selectedClassId],
+    queryFn: () => api.mistakeOverview(selectedClassId ?? undefined),
     staleTime: 30_000,
     enabled: !isUnfilteredBrowse,
   });
-
-  const overviewRows = useMemo(
-    () => (isUnfilteredBrowse ? mistakesQuery.data : overviewQuery.data) ?? [],
-    [isUnfilteredBrowse, mistakesQuery.data, overviewQuery.data],
-  );
 
   const studentOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -1782,16 +1755,18 @@ export function MistakesPage() {
         map.set(s.id, s.username);
       }
     }
-    for (const m of overviewRows) {
-      const sid = m.source?.studentId;
-      if (!sid) continue;
-      if (selectedClassId && m.source?.classId !== selectedClassId) continue;
-      if (!map.has(sid)) {
-        map.set(sid, m.source?.submissionLabel || sid);
+    if (isUnfilteredBrowse) {
+      for (const m of mistakesQuery.data ?? []) {
+        const sid = m.source?.studentId;
+        if (sid && !map.has(sid)) map.set(sid, m.source?.submissionLabel || sid);
+      }
+    } else {
+      for (const { value, label } of overviewQuery.data?.students ?? []) {
+        if (!map.has(value)) map.set(value, label);
       }
     }
     return [...map.entries()].map(([value, label]) => ({ value, label }));
-  }, [selectedClassId, classStudentsQuery.data, overviewRows]);
+  }, [selectedClassId, classStudentsQuery.data, isUnfilteredBrowse, mistakesQuery.data, overviewQuery.data]);
 
   const activeStudentLabel =
     studentOptions.find((s) => s.value === selectedStudentId)?.label ?? selectedStudentId;
@@ -1931,14 +1906,9 @@ export function MistakesPage() {
     return clusterMistakes(rawList, sortBy, isSearchMode);
   }, [isListLoading, isListError, rawList, sortBy, isSearchMode]);
 
-  const overviewClusters = useMemo(() => {
-    return clusterMistakes(overviewRows, 'freq', false);
-  }, [overviewRows]);
-
-  const highFreqCount = useMemo(
-    () => overviewClusters.filter((c) => c.errorCount >= 2).length,
-    [overviewClusters],
-  );
+  const overview = isUnfilteredBrowse
+    ? { total: renderedClusters.length, highFrequency: renderedClusters.filter((c) => c.errorCount >= 2).length }
+    : overviewQuery.data;
 
   const isFilteredOrSearched = Boolean(
     imageSearchState ||
@@ -2212,7 +2182,7 @@ export function MistakesPage() {
       resetNewMistakeDraft();
       setImageSearchState(null);
       patchSearchParams(setSearchParams, { q: null, id: null, mistakeId: null, questionResultId: null });
-      setSelectedClusterKey(computeClusterKey(created));
+      setSelectedClusterKey(mistakeClusterKey(created));
       setNarrowPane('detail');
       push('已录入新错题', 'success');
     },
@@ -2365,9 +2335,15 @@ export function MistakesPage() {
             </div>
           </div>
           <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
-            <span>
-              共 {overviewClusters.length} 道共性错题 · 高频共错 {highFreqCount} 道
-            </span>
+            {overview ? (
+              <span>共 {overview.total} 道共性错题 · 高频共错 {overview.highFrequency} 道</span>
+            ) : overviewQuery.isError ? (
+              <button type="button" onClick={() => void overviewQuery.refetch()} className="underline">
+                总览加载失败，重试
+              </button>
+            ) : (
+              <span>正在统计共性错题…</span>
+            )}
             {isFilteredOrSearched && (
               <span className="font-sans font-medium text-[var(--brand-ink)]">
                 当前命中 {renderedClusters.length} 题
