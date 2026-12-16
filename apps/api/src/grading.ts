@@ -958,8 +958,20 @@ export function gradingRoutes(ctx: Context) {
       }>;
     };
     const rows = new Map<string, BatchStatRow>();
-    for (const s of await db.list('submissions', { batchId: b.id, status: 'done' }))
-      for (const r of await withHistoricalIds(db, await db.list('questionResults', { submissionId: s.id }))) {
+    const submissions = await db.list('submissions', { batchId: b.id, status: 'done' });
+    const submissionIds = submissions.map((submission) => submission.id);
+    const allResults = await withHistoricalIds(
+      db,
+      await listIn(db, 'questionResults', 'submissionId', submissionIds),
+    );
+    const resultsBySubmission = new Map<string, QuestionResult[]>();
+    for (const result of allResults) {
+      const group = resultsBySubmission.get(result.submissionId) ?? [];
+      group.push(result);
+      resultsBySubmission.set(result.submissionId, group);
+    }
+    for (const s of submissions)
+      for (const r of resultsBySubmission.get(s.id) ?? []) {
         const slotId = r.paperQuestionId ?? r.paperItemId ?? null;
         const effectiveQuestionId =
           r.questionId ?? (slotId ? paperQuestionById.get(slotId)?.questionId : undefined) ?? null;
