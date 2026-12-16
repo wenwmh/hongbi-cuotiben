@@ -535,6 +535,8 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText('88')).toBeInTheDocument();
     expect(screen.getByText('/ 100')).toBeInTheDocument();
     expect(screen.getByText(/第 14 题注意定义域讨论/)).toBeInTheDocument();
+    // 有作业时直接展示，不额外拉取班级列表
+    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
     listView.unmount();
 
     // 无任何班级时可在作业页就地输入 6 位班级码直接加入（并拦截不足 6 位的输入）
@@ -547,6 +549,7 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
     const emptyView = renderAt('/student/assignments');
     const quickInput = await emptyView.findByPlaceholderText('输入 6 位数字班级码');
+    expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
     fireEvent.change(quickInput, { target: { value: '12' } });
     fireEvent.click(emptyView.getByRole('button', { name: '加入班级' }));
     expect(await emptyView.findByText('请输入 6 位数字班级码')).toBeInTheDocument();

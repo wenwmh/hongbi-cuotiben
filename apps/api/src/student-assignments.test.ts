@@ -1301,4 +1301,12 @@ it('links teacher proxy uploads on online assignment batches to assignmentSubmis
   expect(q99Stat).toBeDefined();
   expect(q99Stat.count).toBe(60);
   expect(q99Stat.samples).toHaveLength(60);
+
+  // 4. GET /assignments?batchId=... narrows directly to the target batch
+  const byBatch = await teacherReq('GET', `/assignments?batchId=${asgn.batchId}`);
+  expect(byBatch.statusCode).toBe(200);
+  expect((byBatch.json() as Array<{ id: string }>).map((a) => a.id)).toEqual([asgn.id]);
+  const missingBatch = await teacherReq('GET', '/assignments?batchId=nonexistent-batch');
+  expect(missingBatch.statusCode).toBe(200);
+  expect(missingBatch.json()).toEqual([]);
 });
