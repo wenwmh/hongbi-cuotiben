@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,7 +22,6 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
-  FileCode2,
   FolderPlus,
   Image as ImageIcon,
   Lightbulb,
@@ -106,6 +105,16 @@ import {
   type HintImageAttachment,
   type HintTurn,
 } from './MistakeHintChatModal';
+import {
+  MistakeBulkBar,
+  MistakeBulkDeleteDialog,
+  MistakeSelectAllBar,
+} from './MistakeBulkBar';
+import {
+  chunkMistakeIds,
+  useMistakeBulkDelete,
+  type MistakeBulkTarget,
+} from './useMistakeBulkDelete';
 
 function isSilentRequestError(err: unknown): boolean {
   if (err instanceof StaleSessionError) return true;
@@ -409,6 +418,7 @@ function MistakeDetailPane({
   cluster,
   topics,
   inWorksheet,
+  deleting = false,
   onToggleWorksheet,
   onOpenPrintWorksheet,
   onUpdated,
@@ -417,10 +427,11 @@ function MistakeDetailPane({
   cluster: MistakeCluster;
   topics: Topic[];
   inWorksheet: boolean;
+  deleting?: boolean;
   onToggleWorksheet: () => void;
   onOpenPrintWorksheet: () => void;
   onUpdated: (updated: MistakeView | MistakeView[]) => void;
-  onRequestDelete: (cluster: MistakeCluster) => void;
+  onRequestDelete: (cluster: MistakeCluster, trigger?: HTMLButtonElement | null) => void;
 }) {
   const mistake = cluster.primary;
   const queryClient = useQueryClient();
@@ -1047,12 +1058,17 @@ function MistakeDetailPane({
             </Button>
 
             <Button
+              type="button"
               size="sm"
               variant="ghost"
+              disabled={deleting}
               aria-label="删除错题"
               title="删除错题"
               className="max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-wrong)]"
-              onClick={() => onRequestDelete(cluster)}
+              onClick={(event) => {
+                if (deleting) return;
+                onRequestDelete(cluster, event.currentTarget);
+              }}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -1628,12 +1644,10 @@ export function MistakesPage() {
   };
 
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [bulkDeleteError, setBulkDeleteError] = useState<string>();
-  const bulkDeleteLock = useSubmitLock();
   const [printOpen, setPrintOpen] = useState(false);
   const [printWithAnswers, setPrintWithAnswers] = useState(false);
   const [bulkTopicId, setBulkTopicId] = useState('');
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // 弹窗状态
   const [newMistakeOpen, setNewMistakeOpen] = useState(false);
@@ -1829,7 +1843,7 @@ export function MistakesPage() {
       push(
         res.items.length > 0
           ? `拍照识别完成，找到 ${res.items.length} 道相似错题`
-          : '已识别题目，错题池中暂无高度相似的原题',
+          : '已识别题目，高频错题中暂无高度相似的原题',
         res.items.length > 0 ? 'success' : 'info',
       );
     },
@@ -1856,10 +1870,16 @@ export function MistakesPage() {
   };
 
   const bulkMutation = useMutation({
-    mutationFn: (body: Parameters<typeof api.bulkMistakes>[0]) => api.bulkMistakes(body),
+    mutationFn: async (body: Parameters<typeof api.bulkMistakes>[0]) => {
+      const chunks = chunkMistakeIds(body.ids);
+      let updated = 0;
+      for (const ids of chunks) {
+        const res = await api.bulkMistakes({ ...body, ids });
+        updated += res?.updated ?? ids.length;
+      }
+      return { updated };
+    },
     onSuccess: (res, vars) => {
-      setBulkDeleteOpen(false);
-      setBulkDeleteError(undefined);
       setCheckedIds((prev) => {
         const next = new Set(prev);
         for (const id of vars.ids) next.delete(id);
@@ -1867,19 +1887,10 @@ export function MistakesPage() {
       });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
-      if (vars.action === 'delete') {
-        setImageSearchState((prev) =>
-          prev ? { ...prev, items: prev.items.filter((m) => !vars.ids.includes(m.id)) } : prev,
-        );
-      }
       push(`已批量更新 ${res.updated} 条错题记录`, 'success');
     },
-    onError: (err, vars) => {
-      if (vars.action === 'delete') setBulkDeleteError((err as Error).message);
-      else push((err as Error).message, 'error');
-    },
-    onSettled: (_data, _err, vars) => {
-      if (vars.action === 'delete') bulkDeleteLock.release();
+    onError: (err) => {
+      push((err as Error).message, 'error');
     },
   });
 
@@ -1920,13 +1931,97 @@ export function MistakesPage() {
   );
 
   const visibleCheckedClusters = useMemo(
-    () => renderedClusters.filter((c) => c.memberIds.some((id) => checkedIds.has(id))),
+    () =>
+      renderedClusters.filter(
+        (c) => c.memberIds.length > 0 && c.memberIds.every((id) => checkedIds.has(id)),
+      ),
     [renderedClusters, checkedIds],
   );
   const visibleCheckedMemberIds = useMemo(
     () => visibleCheckedClusters.flatMap((c) => c.memberIds),
     [visibleCheckedClusters],
   );
+  const visibleBulkTargets = useMemo<MistakeBulkTarget[]>(
+    () =>
+      renderedClusters.map((c) => ({
+        key: c.key,
+        title: c.primary.title,
+        memberIds: c.memberIds,
+        errorCount: c.errorCount,
+      })),
+    [renderedClusters],
+  );
+  const visibleCheckedTargets = useMemo<MistakeBulkTarget[]>(
+    () =>
+      visibleCheckedClusters.map((c) => ({
+        key: c.key,
+        title: c.primary.title,
+        memberIds: c.memberIds,
+        errorCount: c.errorCount,
+      })),
+    [visibleCheckedClusters],
+  );
+  const handleBulkRemovedIds = useCallback((deletedIds: string[]) => {
+    const deletedSet = new Set(deletedIds);
+    setImageSearchState((prev) =>
+      prev ? { ...prev, items: prev.items.filter((m) => !deletedSet.has(m.id)) } : prev,
+    );
+    setCheckedIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of deletedIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+  const bulkDelete = useMistakeBulkDelete({
+    visibleTargets: visibleBulkTargets,
+    onRemovedIds: handleBulkRemovedIds,
+  });
+
+  // 班级/学生/专题/搜索/拍照搜题变化，或「收藏」放宽回全量时立即清空勾选并关闭批删确认框，防止跨筛选或筛选放宽导致共性簇静默膨胀（仅切排序或由全量收窄至收藏保留可见收敛）
+  const mistakeScopeKey = `${selectedClassId ?? ''}|${selectedStudentId ?? ''}|${selectedTopicId ?? ''}|${activeSearchQuery}|${imageSearchState?.extractedQuery ?? ''}`;
+  const prevFavoriteOnlyRef = useRef(favoriteOnly);
+  useLayoutEffect(() => {
+    setCheckedIds(new Set());
+    bulkDelete.dismissDialog();
+  }, [mistakeScopeKey, bulkDelete.dismissDialog]);
+  useLayoutEffect(() => {
+    const prevFavoriteOnly = prevFavoriteOnlyRef.current;
+    prevFavoriteOnlyRef.current = favoriteOnly;
+    if (prevFavoriteOnly !== favoriteOnly) {
+      bulkDelete.dismissDialog();
+      if (prevFavoriteOnly && !favoriteOnly) {
+        setCheckedIds(new Set());
+      }
+    }
+  }, [favoriteOnly, bulkDelete.dismissDialog]);
+
+  // 列表稳定加载完成后清理已不可见或已膨胀为非全选簇的勾选 ID，杜绝任何跨筛选/后台刷新导致的误删范围扩大
+  useEffect(() => {
+    if (isListLoading || isListError) return;
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set<string>();
+      for (const c of renderedClusters) {
+        if (c.memberIds.length > 0 && c.memberIds.every((id) => prev.has(id))) {
+          for (const id of c.memberIds) validIds.add(id);
+        }
+      }
+      if (validIds.size === prev.size) {
+        let same = true;
+        for (const id of prev) {
+          if (!validIds.has(id)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return validIds;
+    });
+  }, [isListLoading, isListError, renderedClusters]);
   const assembleCandidatesFromChecked = useMemo<AssembleCandidateItem[]>(() => {
     const seen = new Set<string>();
     const out: AssembleCandidateItem[] = [];
@@ -1958,8 +2053,6 @@ export function MistakesPage() {
       ).length,
     [visibleCheckedClusters],
   );
-  const allVisibleChecked =
-    renderedClusters.length > 0 && visibleCheckedClusters.length === renderedClusters.length;
 
   const toggleClusterChecked = (cluster: MistakeCluster, checked: boolean) => {
     setCheckedIds((prev) => {
@@ -1995,8 +2088,10 @@ export function MistakesPage() {
   }, [printOpen]);
 
   useEffect(() => {
-    if (visibleCheckedMemberIds.length === 0 && bulkDeleteOpen) setBulkDeleteOpen(false);
-  }, [visibleCheckedMemberIds.length, bulkDeleteOpen]);
+    if (visibleCheckedMemberIds.length === 0 && bulkDelete.confirmTargets) {
+      bulkDelete.dismissDialog();
+    }
+  }, [visibleCheckedMemberIds.length, bulkDelete]);
 
   // 练习卷去重：每道共性题只印 1 次
   const worksheetItems = useMemo(() => {
@@ -2193,7 +2288,9 @@ export function MistakesPage() {
   const deleteMistakeMutation = useMutation({
     mutationFn: async (cluster: MistakeCluster) => {
       if (cluster.memberIds.length > 1) {
-        await api.bulkMistakes({ ids: cluster.memberIds, action: 'delete' });
+        for (const ids of chunkMistakeIds(cluster.memberIds)) {
+          await api.bulkMistakes({ ids, action: 'delete' });
+        }
         return cluster.memberIds;
       }
       await api.deleteMistake(cluster.primary.id);
@@ -2277,19 +2374,27 @@ export function MistakesPage() {
   };
 
   return (
-    <div className="print-flow flex h-full overflow-hidden" data-narrow-pane={effectiveNarrowPane}>
-      {/* 左栏：班级高频错题池目录与筛选 */}
-      <aside
-        data-slot="mistakes-list-pane"
-        className={cn(
-          'print-flow w-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-92',
-          effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
-        )}
+    <div
+      className="print-flow flex h-full w-full justify-center overflow-hidden bg-[var(--bg-canvas)]"
+      data-narrow-pane={effectiveNarrowPane}
+    >
+      <div
+        data-slot="mistakes-centered-desk"
+        className="print-flow mx-auto flex h-full w-full max-w-[1120px] overflow-hidden lg:px-6"
       >
+        <div className="print-flow flex h-full w-full overflow-hidden lg:border-x lg:border-[var(--border-default)]">
+          {/* 左栏：班级高频错题目录与筛选 */}
+          <aside
+            data-slot="mistakes-list-pane"
+            className={cn(
+              'print-flow w-full shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-surface)] lg:w-[360px]',
+              effectiveNarrowPane === 'detail' ? 'hidden lg:flex' : 'flex',
+            )}
+          >
         <div className="space-y-1 border-b border-[var(--border-default)] px-4 py-3">
           <div className="flex items-center justify-between gap-2">
             <h1 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
-              班级高频错题池
+              班级高频错题
             </h1>
             <div className="no-print flex shrink-0 items-center gap-1">
               <Button
@@ -2377,15 +2482,15 @@ export function MistakesPage() {
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
                 placeholder="搜索题干、公式片段或考点…"
-                aria-label="搜索错题池"
-                className="h-8 max-sm:min-h-[40px] pl-8 pr-7 sm:text-xs max-sm:text-[16px]"
+                aria-label="搜索高频错题"
+                className="h-8 max-sm:min-h-[40px] pl-8 pr-7 max-sm:pr-10 sm:text-xs max-sm:text-[16px]"
               />
               {(queryInput || activeSearchQuery || imageSearchState) && (
                 <button
                   type="button"
                   aria-label="清空错题搜索"
                   onClick={handleClearSearch}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+                  className="absolute right-2 max-sm:right-0 top-1/2 -translate-y-1/2 rounded-[3px] p-0.5 max-sm:flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2574,7 +2679,8 @@ export function MistakesPage() {
                     <button
                       type="button"
                       aria-label={`删除专题 ${selectedTopic.title}`}
-                      onClick={() => {
+                      onClick={(event) => {
+                        deleteTriggerRef.current = event.currentTarget;
                         setDeleteError(undefined);
                         setDeleteTarget({ kind: 'topic', item: selectedTopic });
                       }}
@@ -2603,7 +2709,7 @@ export function MistakesPage() {
             <button
               type="button"
               onClick={() => setSelectedStudentId(null)}
-              className="shrink-0 rounded-[3px] text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+              className="shrink-0 rounded-[3px] max-sm:min-h-[40px] max-sm:px-2 text-[11px] font-medium text-[var(--brand-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
             >
               查看全班
             </button>
@@ -2611,27 +2717,13 @@ export function MistakesPage() {
         )}
 
         {/* 列表全选条 */}
-        {renderedClusters.length > 0 && (
-          <div className="no-print flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
-            <label className="inline-flex max-sm:min-h-[40px] items-center gap-2 cursor-pointer select-none">
-              <Checkbox
-                checked={allVisibleChecked}
-                aria-label="全选当前列表"
-                onCheckedChange={(v) => toggleSelectAllVisible(Boolean(v))}
-              />
-              <span>全选（{renderedClusters.length}）</span>
-            </label>
-            {visibleCheckedClusters.length > 0 && (
-              <button
-                type="button"
-                onClick={() => toggleSelectAllVisible(false)}
-                className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:underline cursor-pointer"
-              >
-                清空已选（{visibleCheckedClusters.length}）
-              </button>
-            )}
-          </div>
-        )}
+        <MistakeSelectAllBar
+          totalVisible={renderedClusters.length}
+          checkedCount={visibleCheckedClusters.length}
+          disabled={bulkDelete.hasRunningJobs}
+          onToggleAll={toggleSelectAllVisible}
+          onClear={() => toggleSelectAllVisible(false)}
+        />
 
         {/* 拍照搜题识别结果横幅 */}
         {imageSearchState && (
@@ -2651,7 +2743,7 @@ export function MistakesPage() {
                 setImageSearchState(null);
                 resetFocusAndScroll();
               }}
-              className="shrink-0 rounded-[4px] p-0.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
+              className="shrink-0 rounded-[4px] p-0.5 max-sm:flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -2684,14 +2776,16 @@ export function MistakesPage() {
             </div>
           ) : renderedClusters.length === 0 ? (
             <p className="p-6 text-center text-xs text-[var(--ink-muted)]">
-              {isFilteredOrSearched ? '暂无符合当前筛选条件的错题。' : '错题池暂无记录，批改错题会自动归集至此。'}
+              {isFilteredOrSearched ? '暂无符合当前筛选条件的错题。' : '暂无高频错题记录，批改错题会自动归集至此。'}
             </p>
           ) : (
             <ul aria-label="错题列表" className="divide-y divide-[var(--border-default)]">
               {renderedClusters.map((cluster) => {
                 const m = cluster.primary;
                 const active = cluster.key === selectedCluster?.key;
-                const checked = cluster.memberIds.some((id) => checkedIds.has(id));
+                const checked =
+                  cluster.memberIds.length > 0 && cluster.memberIds.every((id) => checkedIds.has(id));
+                const isDeleting = bulkDelete.busy(cluster.key);
                 const titleId = `mistake-title-${m.id}`;
                 const sourceLabel = formatDeduplicatedMistakeSource(m.source);
                 const matchedTerms = cluster.bestMatchMeta?.matchedTerms;
@@ -2714,6 +2808,7 @@ export function MistakesPage() {
                       'relative flex items-start gap-2.5 px-3.5 py-3 text-left transition-colors cursor-pointer',
                       active ? 'bg-[var(--brand-tint)]' : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]',
                       deepLinkFlashKey === cluster.key && 'hb-deeplink-pulse',
+                      isDeleting && 'opacity-60',
                     )}
                   >
                     {active && (
@@ -2722,16 +2817,17 @@ export function MistakesPage() {
                         className="absolute inset-y-0 left-0 w-[3px] bg-[var(--brand)]"
                       />
                     )}
-                    <div
-                      className="max-sm:-m-2 max-sm:flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:p-2 sm:pt-0.5"
+                    <label
+                      className="cursor-pointer max-sm:-m-2 max-sm:flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:p-2 sm:pt-0.5"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <Checkbox
                         checked={checked}
+                        disabled={isDeleting}
                         aria-label={`选择错题 ${m.title}`}
                         onCheckedChange={(v) => toggleClusterChecked(cluster, Boolean(v))}
                       />
-                    </div>
+                    </label>
                     <button
                       type="button"
                       aria-current={active ? 'true' : undefined}
@@ -2828,99 +2924,37 @@ export function MistakesPage() {
         </div>
 
         {/* 底部批量操作条（严格只作用于当前可见的已选题） */}
-        {visibleCheckedClusters.length > 0 && (
-          <div className="no-print shrink-0 space-y-2 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-[var(--ink-primary)]">
-                已选 {visibleCheckedClusters.length} 道
-              </span>
-              <button
-                type="button"
-                onClick={() => setCheckedIds(new Set())}
-                className="text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:underline cursor-pointer"
-              >
-                取消选择
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                size="sm"
-                variant="brand"
-                className="max-sm:min-h-[40px]"
-                onClick={() => {
-                  if (assembleCandidatesFromChecked.length === 0) {
-                    push('所选错题还未关联题库原题，可点击「出练习卷」直接打印或先匹配原题', 'info');
-                    return;
-                  }
-                  if (skippedWithoutQuestionIdCount > 0) {
-                    push(
-                      `已跳过 ${skippedWithoutQuestionIdCount} 条未关联题库的历史错题，其余题目已加入组卷清单`,
-                      'info',
-                    );
-                  }
-                  setAssembleOpen(true);
-                }}
-              >
-                <FileCode2 className="h-3 w-3" />
-                一键组卷
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                className="max-sm:min-h-[40px]"
-                onClick={() => setPrintOpen(true)}
-              >
-                <Printer className="h-3 w-3" />
-                出练习卷
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                className="max-sm:min-h-[40px]"
-                disabled={bulkMutation.isPending}
-                onClick={() => {
-                  setBulkDeleteError(undefined);
-                  setBulkDeleteOpen(true);
-                }}
-              >
-                删除
-              </Button>
-            </div>
-            {topics.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <Select
-                  aria-label="批量归入目标专题"
-                  value={bulkTopicId}
-                  onChange={(e) => setBulkTopicId(e.target.value)}
-                  className="sm:h-7 max-sm:min-h-[40px] flex-1 sm:text-[11px] max-sm:text-sm"
-                >
-                  <option value="">归入专题…</option>
-                  {topics.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title}
-                    </option>
-                  ))}
-                </Select>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="max-sm:min-h-[40px]"
-                  disabled={!bulkTopicId || bulkMutation.isPending}
-                  onClick={() =>
-                    bulkTopicId &&
-                    bulkMutation.mutate({
-                      ids: visibleCheckedMemberIds,
-                      action: 'add_topic',
-                      topicId: bulkTopicId,
-                    })
-                  }
-                >
-                  应用
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
+        <MistakeBulkBar
+          visibleCheckedTargets={visibleCheckedTargets}
+          bulkDelete={bulkDelete}
+          topics={topics}
+          bulkTopicId={bulkTopicId}
+          onBulkTopicIdChange={setBulkTopicId}
+          topicPending={bulkMutation.isPending}
+          onApplyTopic={() =>
+            bulkTopicId &&
+            bulkMutation.mutate({
+              ids: visibleCheckedMemberIds,
+              action: 'add_topic',
+              topicId: bulkTopicId,
+            })
+          }
+          onAssemble={() => {
+            if (assembleCandidatesFromChecked.length === 0) {
+              push('所选错题还未关联题库原题，可点击「出练习卷」直接打印或先匹配原题', 'info');
+              return;
+            }
+            if (skippedWithoutQuestionIdCount > 0) {
+              push(
+                `已跳过 ${skippedWithoutQuestionIdCount} 条未关联题库的历史错题，其余题目已加入组卷清单`,
+                'info',
+              );
+            }
+            setAssembleOpen(true);
+          }}
+          onOpenPrint={() => setPrintOpen(true)}
+          onClearSelection={() => setCheckedIds(new Set())}
+        />
       </aside>
 
       {/* 右栏详情：清爽单页纸面排版 */}
@@ -2975,11 +3009,18 @@ export function MistakesPage() {
             key={`${selectedCluster.key}:${selectedCluster.primary.id}`}
             cluster={selectedCluster}
             topics={topics}
-            inWorksheet={selectedCluster.memberIds.some((id) => checkedIds.has(id))}
+            inWorksheet={
+              selectedCluster.memberIds.length > 0 &&
+              selectedCluster.memberIds.every((id) => checkedIds.has(id))
+            }
+            deleting={bulkDelete.busy(selectedCluster.key)}
             onToggleWorksheet={() =>
               toggleClusterChecked(
                 selectedCluster,
-                !selectedCluster.memberIds.some((id) => checkedIds.has(id)),
+                !(
+                  selectedCluster.memberIds.length > 0 &&
+                  selectedCluster.memberIds.every((id) => checkedIds.has(id))
+                ),
               )
             }
             onOpenPrintWorksheet={() => {
@@ -2989,12 +3030,15 @@ export function MistakesPage() {
               setPrintOpen(true);
             }}
             onUpdated={patchLocalMistakeCaches}
-            onRequestDelete={(cluster) => {
+            onRequestDelete={(cluster, trigger) => {
+              deleteTriggerRef.current = trigger ?? null;
               setDeleteError(undefined);
               setDeleteTarget({ kind: 'mistake', cluster });
             }}
           />
         )}
+      </div>
+        </div>
       </div>
 
       {/* 打印练习卷 Portal */}
@@ -3054,7 +3098,7 @@ export function MistakesPage() {
           document.body,
         )}
 
-      {/* 从高频错题池一键零拷贝组班级巩固卷 */}
+      {/* 从班级高频错题一键零拷贝组班级巩固卷 */}
       <AssemblePaperModal
         open={assembleOpen}
         onOpenChange={setAssembleOpen}
@@ -3072,27 +3116,7 @@ export function MistakesPage() {
       />
 
       {/* 批量删除二次确认 */}
-      <ConfirmDialog
-        open={bulkDeleteOpen}
-        onOpenChange={(v) => {
-          if (!v && (bulkMutation.isPending || bulkDeleteLock.locked)) return;
-          setBulkDeleteOpen(v);
-          if (!v) setBulkDeleteError(undefined);
-        }}
-        title={`确认永久删除当前选中的 ${visibleCheckedClusters.length} 道错题？`}
-        description="仅删除当前列表可见且已勾选的错题记录及其批注与变式题；删除后无法恢复。"
-        confirmLabel={`确认永久删除（${visibleCheckedClusters.length} 道）`}
-        loading={bulkMutation.isPending || bulkDeleteLock.locked}
-        error={bulkDeleteError}
-        onConfirm={() => {
-          if (visibleCheckedMemberIds.length > 0) {
-            setBulkDeleteError(undefined);
-            bulkDeleteLock.trigger(() =>
-              bulkMutation.mutate({ ids: visibleCheckedMemberIds, action: 'delete' }),
-            );
-          }
-        }}
-      />
+      <MistakeBulkDeleteDialog bulkDelete={bulkDelete} />
 
       {/* 印刷级错题练习卷打印与导出抽屉 */}
       <Sheet open={printOpen} onOpenChange={setPrintOpen}>
@@ -3359,7 +3383,7 @@ export function MistakesPage() {
               {recognizeNewMistakeMutation.isPending && (
                 <div className="flex items-center gap-2 rounded-[4px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] px-2.5 py-2 text-xs text-[var(--verdict-info)]">
                   <Spinner className="h-3.5 w-3.5" />
-                  <span>正在识别题干、公式、参考解析并检测错题池/题库相似题…</span>
+                  <span>正在识别题干、公式、参考解析并检测高频错题/题库相似题…</span>
                 </div>
               )}
             </div>
@@ -3374,7 +3398,7 @@ export function MistakesPage() {
             >
               <div className="flex items-center gap-1.5 font-semibold text-[var(--verdict-review)]">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>错题池已有 {mRecognized.similarMistakes.length} 道相似错题，可直接查看避免重复录入</span>
+                <span>高频错题已有 {mRecognized.similarMistakes.length} 道相似错题，可直接查看避免重复录入</span>
               </div>
               <ul className="divide-y divide-[var(--verdict-review-border)]">
                 {mRecognized.similarMistakes.map((item) => (
@@ -3696,6 +3720,22 @@ export function MistakesPage() {
           if (!v) {
             setDeleteTarget(null);
             setDeleteError(undefined);
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          const button = deleteTriggerRef.current;
+          deleteTriggerRef.current = null;
+          if (button?.isConnected && !button.disabled) {
+            event.preventDefault();
+            button.focus({ preventScroll: true });
+            return;
+          }
+          const fallback =
+            document.querySelector<HTMLElement>('[aria-label="全选当前列表"]:not([disabled])') ??
+            document.querySelector<HTMLElement>('[aria-label="搜索高频错题"]');
+          if (fallback?.isConnected) {
+            event.preventDefault();
+            fallback.focus({ preventScroll: true });
           }
         }}
         title={
