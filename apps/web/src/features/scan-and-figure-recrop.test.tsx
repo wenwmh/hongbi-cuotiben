@@ -284,9 +284,9 @@ describe('Item #62 PR3: FileThumbStrip 扫描净底/裁边弹窗 & PaperEditorPa
       }),
     );
 
-    // 成功后同步刷新 4 个关联缓存键，且按钮切换为「重框配图」
+    // 成功后同步刷新关联缓存键（含所有试卷详情与题库），且按钮切换为「重框配图」
     await waitFor(() => expect(screen.getByRole('button', { name: /重框配图/ })).toBeInTheDocument());
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['paper', 'paper-recrop-1'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['paper'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['papers'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['mistakes'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['class-student-mistakes'] });

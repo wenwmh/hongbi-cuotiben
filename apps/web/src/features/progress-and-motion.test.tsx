@@ -308,7 +308,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { name: '试卷库' }),
+      await screen.findByRole('heading', { name: '试卷' }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/pgvector/i)).toBeNull();
 

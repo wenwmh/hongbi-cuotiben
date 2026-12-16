@@ -10,6 +10,7 @@ const question = {
   poolStatus: 'verified', usageCount: 0, parts: [], tags: [], knowledgePoints: [], rubric: [],
   figureKind: 'geometry', figureMode: 'svg',
   figureSvg: '<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="7"/></svg>',
+  updatedAt: '2026-12-14T10:00:00.000Z',
 };
 
 function interceptRequests() {
