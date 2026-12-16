@@ -240,6 +240,24 @@ it('uploads once; handles late paper binding, human overrides, independent regra
     ]),
   );
 });
+
+it('provides isolated lightweight paper and batch summaries without changing detail routes', async () => {
+  const { request } = f;
+  const paper = (await request('POST', '/papers', { title: '摘要试卷', subject: '数学', sourceFiles: [file] })).json();
+  await request('POST', '/batches', { title: '摘要批次', paperId: paper.id });
+
+  const papers = await request('GET', '/papers/summary');
+  expect(papers.statusCode).toBe(200);
+  expect(papers.json()[0]).toMatchObject({ id: paper.id, ownerId: paper.ownerId, title: '摘要试卷', sourceFileCount: 1 });
+  expect(papers.json()[0]).not.toHaveProperty('fullLatex');
+  expect((await request('GET', '/papers')).json()[0]).toHaveProperty('fullLatex');
+
+  const batches = await request('GET', '/batches/summary');
+  expect(batches.statusCode).toBe(200);
+  expect(batches.json()[0]).toMatchObject({ title: '摘要批次', paperId: paper.id, paperTitle: '摘要试卷' });
+  expect(batches.json()[0]).not.toHaveProperty('referenceText');
+  expect((await request('GET', '/batches')).json()[0]).toHaveProperty('referenceText');
+});
 it('cannot confirm a review result without a score and a definite verdict', async () => {
   const { request, db, at } = f;
   const b = (await request('POST', '/batches', { title: 'B' })).json();

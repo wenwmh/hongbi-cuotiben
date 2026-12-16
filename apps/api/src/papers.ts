@@ -334,6 +334,14 @@ export function paperRoutes(ctx: Context) {
     return { question: created, reused: false };
   }
   app.get(
+    prefix + '/papers/summary',
+    { schema: { querystring: z.object({ sourceKind: z.enum(['library', 'draft', 'all']).optional() }) } },
+    async (req) => {
+      const a = await teacher(req);
+      return db.paperListSummaries(a.role === 'admin' ? undefined : a.id, req.query.sourceKind);
+    },
+  );
+  app.get(
     prefix + '/papers',
     {
       schema: {

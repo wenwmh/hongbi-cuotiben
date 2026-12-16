@@ -59,7 +59,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
-    api: { ...actual.api, ...mockApi },
+    api: {
+      ...actual.api,
+      ...mockApi,
+      listBatchSummaries: mockApi.listBatches,
+      listPaperSummaries: mockApi.listPapers,
+    },
   };
 });
 
@@ -535,6 +540,8 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText('88')).toBeInTheDocument();
     expect(screen.getByText('/ 100')).toBeInTheDocument();
     expect(screen.getByText(/第 14 题注意定义域讨论/)).toBeInTheDocument();
+    // 有作业时直接展示，不额外拉取班级列表
+    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
     listView.unmount();
 
     // 无任何班级时可在作业页就地输入 6 位班级码直接加入（并拦截不足 6 位的输入）
@@ -547,6 +554,7 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
     const emptyView = renderAt('/student/assignments');
     const quickInput = await emptyView.findByPlaceholderText('输入 6 位数字班级码');
+    expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
     fireEvent.change(quickInput, { target: { value: '12' } });
     fireEvent.click(emptyView.getByRole('button', { name: '加入班级' }));
     expect(await emptyView.findByText('请输入 6 位数字班级码')).toBeInTheDocument();
@@ -557,6 +565,52 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     await waitFor(() => {
       expect(mockStudentApi.joinClass).toHaveBeenCalledWith('123456');
     });
+  });
+
+  it('学生作业有内容时直接保持列表可见可点且跳过班级请求，空目录班级迟到时只展示班级同步态', async () => {
+    mockStudentApi.listMyAssignments.mockResolvedValueOnce([sampleAssignments[0]]);
+
+    const view = renderAt('/student/assignments');
+    const assignment = await screen.findByRole('link', { name: /二次函数专题练习（一）/ });
+    expect(assignment).toHaveAttribute('href', '/student/assignments/asgn-todo');
+    expect(screen.queryByPlaceholderText('输入 6 位数字班级码')).toBeNull();
+    expect(screen.queryByText('正在同步班级信息…')).toBeNull();
+    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
+    view.unmount();
+
+    let resolveClasses!: (classes: StudentClassView[]) => void;
+    mockStudentApi.listMyAssignments.mockResolvedValueOnce([]);
+    mockStudentApi.listMyClasses.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveClasses = resolve; }),
+    );
+    renderAt('/student/assignments');
+    expect(await screen.findByText('正在同步班级信息…')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('输入 6 位数字班级码')).toBeNull();
+    await act(async () => resolveClasses([]));
+    expect(await screen.findByPlaceholderText('输入 6 位数字班级码')).toBeInTheDocument();
+  });
+
+  it('作业请求失败时计数保持未知，重试成功后保留筛选且只请求作业', async () => {
+    mockStudentApi.listMyAssignments.mockRejectedValueOnce(new ApiError(503, '作业暂不可用'));
+    renderAt('/student/assignments');
+    const retry = await screen.findByRole('button', { name: '重试作业列表' });
+    expect(screen.getAllByText('—')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: /已发还/ }));
+    fireEvent.click(retry);
+    expect(await screen.findByText('期中模拟卷（A 卷）')).toBeInTheDocument();
+    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
+  });
+
+  it('作业为空且班级信息缺失时暂缓入班与作业空态，单独重试后再判断', async () => {
+    mockStudentApi.listMyAssignments.mockResolvedValueOnce([]);
+    mockStudentApi.listMyClasses.mockRejectedValueOnce(new ApiError(503, '班级不可用')).mockResolvedValueOnce([]);
+    renderAt('/student/assignments');
+    const retry = await screen.findByRole('button', { name: '重试班级信息' });
+    expect(screen.queryByText('暂无待完成作业')).toBeNull();
+    expect(screen.queryByPlaceholderText('输入 6 位数字班级码')).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByPlaceholderText('输入 6 位数字班级码')).toBeInTheDocument();
+    expect(mockStudentApi.listMyAssignments).toHaveBeenCalledTimes(1);
   });
 
   it('作业详情支持多图调序交卷、真实 XHR 上传进度条与 revision>=1 原地展开改交', async () => {

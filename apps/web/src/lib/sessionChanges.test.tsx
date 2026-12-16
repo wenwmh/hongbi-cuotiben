@@ -188,7 +188,7 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
         activeServerUser = teacherB;
         return jsonResponse(teacherB);
       }
-      if (url.endsWith('/batches')) {
+      if (url.endsWith('/batches/summary')) {
         if (!activeServerUser) {
           return jsonResponse({ error: '请登录' }, 401);
         }
@@ -248,7 +248,7 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       }
       if (
         url.endsWith('/classes') ||
-        url.endsWith('/papers') ||
+        url.endsWith('/papers/summary') ||
         url.endsWith('/providers') ||
         url.endsWith('/student/assignments')
       ) {
@@ -278,14 +278,14 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
         </MemoryRouter>,
       );
 
-      // 等待教师 A 进入工作台且 A 的 /batches 慢请求已在途挂起
+      // 等待教师 A 进入工作台且 A 的 /batches/summary 慢请求已在途挂起
       const accountMenuBtn = await screen.findByRole('button', {
         name: new RegExp(`账号菜单\\s+${teacherA.username}`),
       });
       await waitFor(() => expect(capturedASignal).toBeDefined());
 
       // 再单独验证一条直接通过 requestJson 发起的 A 在途慢请求
-      const directInFlightA = requestJson('/batches');
+      const directInFlightA = requestJson('/batches/summary');
 
       // 退出教师 A：打开账号下拉菜单点击退出登录，立即中止 A 的在途信号并清理旧缓存
       fireEvent.keyDown(accountMenuBtn, { key: 'Enter' });
@@ -296,7 +296,7 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       resolveDelayedA();
       await expect(directInFlightA).rejects.toBeInstanceOf(StaleSessionError);
       expect(qc.getQueryData(['topics'])).toBeUndefined();
-      expect(qc.getQueryData(['batches'])).toBeUndefined();
+      expect(qc.getQueryCache().findAll({ queryKey: ['batches'] }).some((q) => q.state.data !== undefined)).toBe(false);
 
       // 2. 验证学生登录进入学生端，不泄露教师 A 缓存并可干净退出
       fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'student_01' } });
@@ -304,7 +304,7 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       fireEvent.click(screen.getByRole('button', { name: '登录' }));
       expect(await screen.findByRole('heading', { name: '我的作业' })).toBeInTheDocument();
       expect(screen.queryByText('教师A的私有阅卷批次')).toBeNull();
-      expect(qc.getQueryData(['batches'])).toBeUndefined();
+      expect(qc.getQueryCache().findAll({ queryKey: ['batches'] }).some((q) => q.state.data !== undefined)).toBe(false);
       fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
       await screen.findByLabelText('用户名');
 
@@ -322,7 +322,7 @@ describe('跨标签页账号会话同步与切换缓存/在途请求隔离', () 
       await expect(requestJson('/topics')).rejects.toMatchObject({ status: 401 });
       await screen.findByLabelText('用户名');
       expect(qc.getQueryData(['me'])).toBeNull();
-      expect(qc.getQueryData(['batches'])).toBeUndefined();
+      expect(qc.getQueryCache().findAll({ queryKey: ['batches'] }).some((q) => q.state.data !== undefined)).toBe(false);
 
       // 5. 验证既有 12 位新密码最低长度约束保持未降级
       expect(newUser.safeParse({ username: 'teacher_c', password: 'short8ch' }).success).toBe(false);

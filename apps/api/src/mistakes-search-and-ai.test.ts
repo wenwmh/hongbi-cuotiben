@@ -1058,5 +1058,23 @@ it('PR 3 班级学生错题档案聚合、管理员跨教师兼容、来源字�
   expect(adminImgBody.items.map((x) => x.id)).toContain(teacherMistake1.id);
   expect(adminImgBody.items.every((x) => x.source?.classId === cls1.id && x.source?.studentId === env.studentId)).toBe(true);
 
+  // 12. GET /api/mistakes/overview：按目标教师汇总总题数/高频数与班级学生选项，支持管理员跨师查班且拦截越权教师
+  const ownerOverview = await reqTeacher1('GET', `/mistakes/overview?classId=${cls1.id}`);
+  expect(ownerOverview.statusCode).toBe(200);
+  const ownerOverviewBody = ownerOverview.json() as {
+    total: number;
+    highFrequency: number;
+    students: Array<{ value: string; label: string }>;
+  };
+  expect(ownerOverviewBody.total).toBeGreaterThanOrEqual(1);
+  expect(ownerOverviewBody.students.some((s) => s.value === env.studentId)).toBe(true);
+
+  const adminOverview = await reqAdmin('GET', `/mistakes/overview?classId=${cls1.id}`);
+  expect(adminOverview.statusCode).toBe(200);
+  expect(adminOverview.json()).toEqual(ownerOverviewBody);
+
+  const otherTeacherOverview = await reqTeacher2('GET', `/mistakes/overview?classId=${cls1.id}`);
+  expect(otherTeacherOverview.statusCode).toBe(403);
+
   await env.app.close();
 });

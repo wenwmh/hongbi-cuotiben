@@ -59,7 +59,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
-    api: { ...actual.api, ...mockApi },
+    api: {
+      ...actual.api,
+      ...mockApi,
+      listBatchSummaries: mockApi.listBatches,
+      listPaperSummaries: mockApi.listPapers,
+    },
   };
 });
 

@@ -1207,6 +1207,322 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         await db.remove('users', bfStudentUid).catch(() => {});
       }
       await contract(db);
+
+      // Verify pushdown PG queries: assignmentSummaries, browseMistakes, mistakeOverview, studentAssignments
+      const pushTeacher = randomUUID();
+      const pushOtherTeacher = randomUUID();
+      const pushStu1 = randomUUID();
+      const pushStu2 = randomUUID();
+      const pushStuLeft = randomUUID();
+      const pushAt = '2026-05-10T00:00:00.000Z';
+      const pushFile = [{ key: 'push.pdf', mime: 'application/pdf' as const, name: 'push.pdf', bytes: 64 }];
+      try {
+        for (const [id, username, role] of [
+          [pushTeacher, `pt_${pushTeacher.slice(0, 8)}`, 'teacher'],
+          [pushOtherTeacher, `po_${pushOtherTeacher.slice(0, 8)}`, 'teacher'],
+          [pushStu1, `ps1_${pushStu1.slice(0, 8)}`, 'student'],
+          [pushStu2, `ps2_${pushStu2.slice(0, 8)}`, 'student'],
+          [pushStuLeft, `psl_${pushStuLeft.slice(0, 8)}`, 'student'],
+        ] as const) {
+          await db.put('users', { id, username, role, prefs: {}, passwordHash: '', createdAt: pushAt });
+        }
+        const cls = await db.put('classes', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          name: 'Push Class',
+          code: String(Math.floor(300000 + Math.random() * 600000)),
+          createdAt: pushAt,
+        });
+        await db.put('memberships', { id: randomUUID(), classId: cls.id, studentId: pushStu1, joinedAt: pushAt });
+        await db.put('memberships', { id: randomUUID(), classId: cls.id, studentId: pushStu2, joinedAt: pushAt });
+
+        const autoDraftPaper = await db.put('papers', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          title: 'Auto Draft',
+          sourceKind: 'draft',
+          sourceFiles: [],
+          status: 'done',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const realPaper = await db.put('papers', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          title: 'Real Paper',
+          sourceKind: 'library',
+          sourceFiles: pushFile,
+          status: 'done',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const pq1 = await db.put('paperQuestions', {
+          id: randomUUID(),
+          paperId: realPaper.id,
+          ownerId: pushTeacher,
+          orderIndex: 0,
+          no: '1',
+          stemLatex: '求方程 $x^2-4=0$ 的解',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+
+        const batchMain = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          paperId: autoDraftPaper.id,
+          title: 'Main Batch',
+          published: true,
+          showAnswers: true,
+          createdAt: pushAt,
+        });
+        const asgnMain = await db.put('assignments', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          batchId: batchMain.id,
+          title: 'Main Assignment',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const batchZero = await db.put('batches', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          paperId: realPaper.id,
+          title: 'Zero Batch',
+          published: false,
+          showAnswers: false,
+          createdAt: pushAt,
+        });
+        const asgnZero = await db.put('assignments', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          classId: cls.id,
+          batchId: batchZero.id,
+          title: 'Zero Assignment',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+
+        // stu1 returned with totalScore=0; stu2 grading with failed submission; stuLeft retired member with grading & no submission; extra batch submission ignored
+        const subStu1 = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: batchMain.id,
+          studentId: pushStu1,
+          label: 'Student One',
+          sourceFiles: pushFile,
+          status: 'done',
+          totalScore: 0,
+          maxScore: 50,
+          needsReviewCount: 1,
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const subStu2Failed = await db.put('submissions', {
+          id: randomUUID(),
+          batchId: batchMain.id,
+          studentId: pushStu2,
+          label: 'Student Two',
+          sourceFiles: pushFile,
+          status: 'failed',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('submissions', {
+          id: randomUUID(),
+          batchId: batchMain.id,
+          studentId: null,
+          label: 'Extra Direct Upload',
+          sourceFiles: pushFile,
+          status: 'done',
+          needsReviewCount: 3,
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('assignmentSubmissions', {
+          id: randomUUID(),
+          assignmentId: asgnMain.id,
+          studentId: pushStu1,
+          submissionId: subStu1.id,
+          files: pushFile,
+          state: 'returned',
+          teacherNote: '',
+          submittedAt: pushAt,
+          returnedAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('assignmentSubmissions', {
+          id: randomUUID(),
+          assignmentId: asgnMain.id,
+          studentId: pushStu2,
+          submissionId: subStu2Failed.id,
+          files: pushFile,
+          state: 'grading',
+          submittedAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('assignmentSubmissions', {
+          id: randomUUID(),
+          assignmentId: asgnMain.id,
+          studentId: pushStuLeft,
+          submissionId: null,
+          files: pushFile,
+          state: 'grading',
+          submittedAt: pushAt,
+          updatedAt: pushAt,
+        });
+
+        const summaries = await db.assignmentSummaries({ ownerId: pushTeacher, classId: cls.id });
+        const mainSummary = summaries.find((x) => x.id === asgnMain.id)!;
+        const zeroSummary = summaries.find((x) => x.id === asgnZero.id)!;
+        expect(mainSummary.paperId).toBeNull();
+        expect(mainSummary.counts).toEqual({
+          studentCount: 3,
+          submittedCount: 3,
+          gradingCount: 1,
+          gradedCount: 1,
+          needsReviewCount: 1,
+          returnedCount: 1,
+        });
+        expect(zeroSummary.paperId).toBe(realPaper.id);
+        expect(zeroSummary.counts).toEqual({
+          studentCount: 2,
+          submittedCount: 0,
+          gradingCount: 0,
+          gradedCount: 0,
+          needsReviewCount: 0,
+          returnedCount: 0,
+        });
+        expect((await db.assignmentSummaries({ ownerId: pushTeacher, batchId: batchMain.id })).map((x) => x.id)).toEqual([
+          asgnMain.id,
+        ]);
+        expect(await db.assignmentSummaries({ ownerId: pushOtherTeacher, batchId: batchMain.id })).toEqual([]);
+
+        // studentAssignments: preserves 0 score and hides unpublished returns
+        const stu1Asgns = await db.studentAssignments(pushStu1);
+        const stu1Main = stu1Asgns.find((x) => x.id === asgnMain.id)!;
+        expect(stu1Main.totalScore).toBe(0);
+        expect(stu1Main.maxScore).toBe(50);
+        expect(stu1Main.teacherNote).toBe('');
+        expect(stu1Main.returnedAt).toBe(pushAt);
+        expect(await db.studentAssignments(pushStuLeft)).toEqual([]);
+
+        // browseMistakes & mistakeOverview: pushdown filters + bound/unbound overview + cross-owner guard
+        const qr1 = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: subStu1.id,
+          paperQuestionId: pq1.id,
+          orderIndex: 0,
+          questionNo: '1',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: pushAt,
+        });
+        const qr2 = await db.put('questionResults', {
+          id: randomUUID(),
+          submissionId: subStu2Failed.id,
+          paperQuestionId: pq1.id,
+          orderIndex: 0,
+          questionNo: '1',
+          verdict: 'wrong',
+          score: 0,
+          maxScore: 5,
+          status: 'ok',
+          updatedAt: pushAt,
+        });
+        const mBound1 = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          questionResultId: qr1.id,
+          paperQuestionId: pq1.id,
+          title: 'Bound 1',
+          stemLatex: '求方程 $x^2-4=0$ 的解',
+          topicIds: ['topic-push'],
+          favorite: true,
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          questionResultId: qr2.id,
+          paperQuestionId: pq1.id,
+          title: 'Bound 2',
+          stemLatex: '求方程 $x^2-4=0$ 的解',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const mManual = await db.put('mistakes', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          title: 'Manual Only',
+          stemLatex: '手工录入无来源题目',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+
+        expect((await db.browseMistakes({ ownerId: pushTeacher })).map((m) => m.id)).toContain(mManual.id);
+        expect(
+          (
+            await db.browseMistakes({
+              ownerId: pushTeacher,
+              classId: cls.id,
+              studentId: pushStu1,
+              topicId: 'topic-push',
+              favorite: true,
+            })
+          ).map((m) => m.id),
+        ).toEqual([mBound1.id]);
+
+        const overview = await db.mistakeOverview(pushTeacher, cls.id);
+        expect(overview.total).toBe(1);
+        expect(overview.highFrequency).toBe(1);
+        expect(overview.unbound).toHaveLength(1);
+        expect(overview.unbound[0].id).toBe(mManual.id);
+        expect(overview.students.map((s) => s.value).sort()).toEqual([pushStu1, pushStu2].sort());
+
+        // Mismatched paper_questions slot (e.g. historical mistake pointing to old questionId while slot rebound to new questionId)
+        // must move to unbound instead of merging with the new variant in bound groups.
+        const qOrig = await db.put('questions', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          poolStatus: 'verified',
+          subject: '数学',
+          kind: 'written',
+          defaultMaxScore: 5,
+          stemLatex: '历史原题干 $a+b=1$',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        const qNew = await db.put('questions', {
+          id: randomUUID(),
+          ownerId: pushTeacher,
+          poolStatus: 'verified',
+          subject: '数学',
+          kind: 'written',
+          defaultMaxScore: 5,
+          stemLatex: '新变式题干 $c+d=2$',
+          createdAt: pushAt,
+          updatedAt: pushAt,
+        });
+        await db.put('paperQuestions', { ...pq1, questionId: qNew.id });
+        await db.put('questionResults', { ...qr1, questionId: qOrig.id });
+        await db.put('questionResults', { ...qr2, questionId: qNew.id });
+        await db.put('mistakes', { ...mBound1, questionId: qNew.id });
+        const overviewAfterRebind = await db.mistakeOverview(pushTeacher, cls.id);
+        expect(overviewAfterRebind.total).toBe(1);
+        expect(overviewAfterRebind.highFrequency).toBe(0);
+        expect(overviewAfterRebind.unbound.map((u) => u.id).sort()).toEqual([mBound1.id, mManual.id].sort());
+        expect(overviewAfterRebind.unbound.find((u) => u.id === mBound1.id)?.stemLatex).toBe('历史原题干 $a+b=1$');
+      } finally {
+        for (const uid of [pushTeacher, pushOtherTeacher, pushStu1, pushStu2, pushStuLeft]) {
+          await db.remove('users', uid).catch(() => {});
+        }
+      }
     } finally {
       await db.close();
     }

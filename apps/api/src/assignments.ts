@@ -160,27 +160,30 @@ export function assignmentRoutes(ctx: Context) {
 
   app.get(
     prefix + '/assignments',
-    { schema: { querystring: z.object({ classId: id.optional() }) } },
+    { schema: { querystring: z.object({ classId: id.optional(), batchId: id.optional() }) } },
     async (req) => {
       const a = await teacher(req);
-      const { classId } = req.query;
+      const { classId, batchId } = req.query;
       if (classId) {
         const cls = exists(await db.get('classes', classId));
         own(a, cls.ownerId);
       }
+      const scope = a.role === 'admin' ? {} : { ownerId: a.id };
       const filter = {
-        ...(a.role === 'admin' ? {} : { ownerId: a.id }),
+        ...scope,
         ...(classId ? { classId } : {}),
+        ...(batchId ? { batchId } : {}),
       };
-      const [assignments, classes, batches] = await Promise.all([
-        db.list('assignments', filter),
-        db.list('classes', a.role === 'admin' ? {} : { ownerId: a.id }),
-        db.list('batches', a.role === 'admin' ? {} : { ownerId: a.id }),
-      ]);
+      const byDate = (x: Assignment, y: Assignment) =>
+        y.createdAt.localeCompare(x.createdAt) || x.id.localeCompare(y.id);
+      if (db.assignmentSummaries) return (await db.assignmentSummaries(filter)).sort(byDate);
+      const assignments = await db.list('assignments', filter);
       const targetClassIds = [...new Set(assignments.map((x) => x.classId))];
       const targetAssignmentIds = assignments.map((x) => x.id);
       const targetBatchIds = [...new Set(assignments.map((x) => x.batchId))];
-      const [memberships, allAs, allSubs] = await Promise.all([
+      const [classes, batches, memberships, allAs, allSubs] = await Promise.all([
+        listIn(db, 'classes', 'id', targetClassIds, scope),
+        listIn(db, 'batches', 'id', targetBatchIds, scope),
         listIn(db, 'memberships', 'classId', targetClassIds),
         listIn(db, 'assignmentSubmissions', 'assignmentId', targetAssignmentIds),
         listIn(db, 'submissions', 'batchId', targetBatchIds),
@@ -214,7 +217,7 @@ export function assignmentRoutes(ctx: Context) {
       const subById = new Map(allSubs.map((s) => [s.id, s]));
 
       return assignments
-        .sort((x, y) => y.createdAt.localeCompare(x.createdAt) || x.id.localeCompare(y.id))
+        .sort(byDate)
         .map((asgn) => {
           const batch = batchById.get(asgn.batchId);
           const asList = asByAssignment.get(asgn.id) ?? [];

@@ -1,11 +1,13 @@
 import pg from 'pg';
-import { embedding, entities } from '@hongbi/schema';
+import { assignmentCounts, embedding, entities, studentAssignmentListItem } from '@hongbi/schema';
 import type { Entities, EntityInput } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
 import type {
   Entity,
   Filter,
+  MistakeBrowseFilter,
+  MistakeOverviewData,
   MistakeSourceRecord,
   PaperPositions,
   QuestionKeywordPage,
@@ -13,6 +15,8 @@ import type {
   SearchFilter,
   SearchTable,
   Summary,
+  PaperListSummary,
+  BatchFeedSummary,
 } from './repositories.js';
 import { databaseConfig } from './migrate.js';
 export * from './repositories.js';
@@ -42,14 +46,16 @@ function buildWhere<K extends Entity>(k: K, filter: Filter<K> = {}, params: unkn
     return `${col} = $${params.length}`;
   });
 }
-function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K] {
-  const converted = Object.fromEntries(
+function decodeRow(row: Record<string, unknown>) {
+  return Object.fromEntries(
     Object.entries(row).map(([key, v]) => [
       camel(key),
       v instanceof Date ? v.toISOString() : key === 'embedding' && typeof v === 'string' ? JSON.parse(v) : v,
     ]),
   );
-  return entities[k].parse(converted) as Entities[K];
+}
+function parse<K extends Entity>(k: K, row: Record<string, unknown>): Entities[K] {
+  return entities[k].parse(decodeRow(row)) as Entities[K];
 }
 function parseKeywordRow<K extends SearchTable>(k: K, { _score, ...rest }: Record<string, unknown>) {
   const num = Number(_score);
@@ -199,6 +205,105 @@ export class PgRepositories implements Repositories {
     );
     return rows.map((row) => parse(k, row));
   }
+  async mistakeOverview(ownerId: string, classId?: string): Promise<MistakeOverviewData> {
+    // Group bound questions in PG. Only legacy/mismatched keys need the shared JS normalization rules.
+    const { rows } = await this.query(
+      `WITH base AS (
+         SELECT m.id, m.owner_id, m.paper_question_id, m.question_id AS mistake_question_id, m.stem_latex,
+                b.id AS batch_id, b.class_id, qr.question_no,
+                CASE WHEN b.id IS NOT NULL THEN qr.question_id END AS result_question_id,
+                CASE WHEN b.id IS NOT NULL THEN qr.wrong_excerpt_latex END AS wrong_excerpt_latex,
+                CASE WHEN b.id IS NOT NULL THEN s.id END AS submission_id,
+                CASE WHEN b.id IS NOT NULL THEN s.student_id END AS student_id, s.label,
+                pq.id AS slot_id, pq.question_id AS slot_question_id
+         FROM mistakes m
+         LEFT JOIN question_results qr ON qr.id=m.question_result_id
+         LEFT JOIN submissions s ON s.id=qr.submission_id
+         LEFT JOIN batches b ON b.id=s.batch_id AND b.owner_id=m.owner_id
+         LEFT JOIN paper_questions pq ON pq.id=m.paper_question_id AND pq.owner_id=m.owner_id
+         WHERE m.owner_id=$1
+       ), facts AS (
+         SELECT base.id,
+                CASE
+                  WHEN base.slot_id IS NOT NULL
+                       AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                       AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id)
+                  THEN NULL
+                  ELSE base.paper_question_id
+                END AS paper_question_id,
+                base.batch_id, base.class_id, base.question_no, base.submission_id, base.student_id, base.label,
+                CASE
+                  WHEN base.paper_question_id IS NULL
+                       OR (base.slot_id IS NOT NULL
+                           AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                           AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id))
+                  THEN CASE
+                    WHEN (coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                          AND base.mistake_question_id IS NOT NULL
+                          AND coalesce(base.result_question_id, base.mistake_question_id) <> base.mistake_question_id)
+                         OR (base.mistake_question_id IS NULL
+                             AND base.slot_id IS NOT NULL
+                             AND coalesce(base.result_question_id, base.mistake_question_id) IS NOT NULL
+                             AND base.slot_question_id IS DISTINCT FROM coalesce(base.result_question_id, base.mistake_question_id))
+                    THEN coalesce(q.stem_latex, base.wrong_excerpt_latex, '')
+                    ELSE base.stem_latex
+                  END
+                END AS stem
+         FROM base
+         LEFT JOIN questions q
+           ON q.id = coalesce(base.result_question_id, base.mistake_question_id)
+          AND q.owner_id = base.owner_id
+       ), groups AS (
+         SELECT paper_question_id,
+                CASE WHEN count(submission_id)=0 THEN count(*)
+                     ELSE count(DISTINCT coalesce(student_id, submission_id)) END AS errors
+         FROM facts WHERE paper_question_id IS NOT NULL GROUP BY paper_question_id
+       ), students AS (
+         SELECT DISTINCT ON (student_id) id, student_id, label
+         FROM facts WHERE student_id IS NOT NULL AND ($2::text IS NULL OR class_id=$2)
+         ORDER BY student_id, id
+       )
+       SELECT count(*)::int AS total, (count(*) FILTER (WHERE errors>=2))::int AS high_frequency,
+         (SELECT json_agg(json_build_object('value', student_id, 'label', coalesce(nullif(label,''), student_id))
+                          ORDER BY id) FROM students) AS students,
+         (SELECT json_agg(json_build_object('id', id, 'stemLatex', stem,
+            'source', CASE WHEN batch_id IS NOT NULL THEN json_build_object(
+              'batchId', batch_id, 'questionNo', question_no, 'submissionId', submission_id,
+              'studentId', student_id) END))
+          FROM facts WHERE paper_question_id IS NULL) AS unbound
+       FROM groups`,
+      [ownerId, classId],
+    );
+    const row = rows[0];
+    return {
+      total: row.total,
+      highFrequency: row.high_frequency,
+      students: row.students ?? [],
+      unbound: row.unbound ?? [],
+    };
+  }
+  async browseMistakes({ ownerId, favorite, mastered, topicId, classId, studentId, corrected }: MistakeBrowseFilter) {
+    const params: unknown[] = [];
+    const clauses = buildWhere('mistakes', { ownerId, favorite, mastered }, params);
+    if (topicId) clauses.push(`topic_ids @> $${params.push(JSON.stringify([topicId]))}::jsonb`);
+    if (corrected !== undefined) clauses.push(`(jsonb_array_length(corrections)>0) = $${params.push(corrected)}`);
+    if (classId || studentId) {
+      const scope = ['qr.id=m.question_result_id', 'b.owner_id=m.owner_id'];
+      if (classId) scope.push(`b.class_id=$${params.push(classId)}`);
+      if (studentId) scope.push(`s.student_id=$${params.push(studentId)}`);
+      clauses.push(`EXISTS (
+        SELECT 1 FROM question_results qr
+        JOIN submissions s ON s.id=qr.submission_id
+        JOIN batches b ON b.id=s.batch_id
+        WHERE ${scope.join(' AND ')}
+      )`);
+    }
+    const { rows } = await this.query(
+      `SELECT ${liteSelectCols('mistakes')} FROM mistakes m WHERE ${clauses.join(' AND ')} ORDER BY id`,
+      params,
+    );
+    return rows.map((row) => parse('mistakes', row));
+  }
   async countRows<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const params: unknown[] = [];
     const clauses = buildWhere(k, filter, params);
@@ -239,6 +344,62 @@ export class PgRepositories implements Repositories {
     }
     await this.query(`DELETE FROM ${table(k)} WHERE id=$1`, [id]);
   }
+  async studentAssignments(studentId: string) {
+    const { rows } = await this.query(
+      `SELECT a.id, a.class_id, c.name AS class_name, a.title, a.description, a.due_at,
+              a.allow_resubmit, a.status, jsonb_array_length(a.attachments) AS attachment_count,
+              a.created_at, coalesce(h.state, 'not_submitted') AS state, coalesce(h.revision, 0) AS revision,
+              coalesce(jsonb_array_length(h.files), 0) AS file_count, h.submitted_at,
+              s.total_score, s.max_score,
+              CASE WHEN b.published THEN h.returned_at END AS returned_at,
+              CASE WHEN b.published THEN h.teacher_note END AS teacher_note
+       FROM memberships m
+       JOIN classes c ON c.id=m.class_id
+       JOIN assignments a ON a.class_id=c.id
+       LEFT JOIN assignment_submissions h ON h.assignment_id=a.id AND h.student_id=m.student_id
+       LEFT JOIN batches b ON b.id=a.batch_id AND h.state='returned' AND b.published
+       LEFT JOIN submissions s ON s.id=h.submission_id AND s.batch_id=b.id AND s.student_id=m.student_id
+       WHERE m.student_id=$1`,
+      [studentId],
+    );
+    return rows.map((row) => studentAssignmentListItem.parse(decodeRow(row)));
+  }
+  async assignmentSummaries({ ownerId, classId, batchId }: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>) {
+    // One membership and one hand-in per student. Count former members only on their own assignment.
+    const { rows } = await this.query(
+      `SELECT a.*, c.name AS class_name, b.show_answers,
+          CASE WHEN p.source_kind='draft' AND jsonb_array_length(p.source_files)=0
+               THEN NULL ELSE b.paper_id END AS paper_id,
+          json_build_object(
+            'studentCount', (SELECT count(*) FROM memberships WHERE class_id=a.class_id)
+                            + count(h.id) FILTER (WHERE m.id IS NULL),
+            'submittedCount', count(h.id),
+            'gradingCount', count(*) FILTER (WHERE h.state='grading' AND s.status IS DISTINCT FROM 'failed'),
+            'gradedCount', count(*) FILTER (WHERE h.state IN ('graded','returned')),
+            'needsReviewCount', count(*) FILTER (WHERE s.needs_review_count>0),
+            'returnedCount', count(*) FILTER (WHERE h.state='returned')
+          ) AS counts
+       FROM assignments a
+       LEFT JOIN classes c ON c.id=a.class_id AND ($1::text IS NULL OR c.owner_id=$1)
+       LEFT JOIN batches b ON b.id=a.batch_id AND ($1::text IS NULL OR b.owner_id=$1)
+       LEFT JOIN papers p ON p.id=b.paper_id
+       LEFT JOIN assignment_submissions h ON h.assignment_id=a.id
+       LEFT JOIN memberships m ON m.class_id=a.class_id AND m.student_id=h.student_id
+       LEFT JOIN submissions s ON s.id=h.submission_id AND s.batch_id=a.batch_id
+       WHERE ($1::text IS NULL OR a.owner_id=$1)
+         AND ($2::text IS NULL OR a.class_id=$2)
+         AND ($3::text IS NULL OR a.batch_id=$3)
+       GROUP BY a.id, c.id, b.id, p.id`,
+      [ownerId, classId, batchId],
+    );
+    return rows.map((row) => ({
+      ...parse('assignments', row),
+      className: row.class_name ?? '',
+      paperId: row.paper_id,
+      showAnswers: row.show_answers ?? false,
+      counts: assignmentCounts.parse(row.counts),
+    }));
+  }
   async batchSummaries(ownerId?: string): Promise<Summary[]> {
     const { rows } = await this.query(
       `SELECT b.*, json_build_object(
@@ -250,6 +411,40 @@ export class PgRepositories implements Repositories {
       ownerId ? [ownerId] : [],
     );
     return rows.map((r) => ({ ...parse('batches', r), counts: r.counts }));
+  }
+  async paperListSummaries(ownerId?: string, sourceKind?: 'library' | 'draft' | 'all'): Promise<PaperListSummary[]> {
+    const params: unknown[] = [];
+    const where: string[] = [];
+    if (ownerId) where.push(`owner_id=$${params.push(ownerId)}`);
+    if (sourceKind && sourceKind !== 'all') where.push(`source_kind=$${params.push(sourceKind)}`);
+    if (sourceKind !== 'all') where.push(`NOT (source_kind='draft' AND jsonb_array_length(source_files)=0)`);
+    const { rows } = await this.query(
+      `SELECT id,owner_id,title,subject,source_kind,status,page_count,progress_text,error,created_at,updated_at,
+       jsonb_array_length(source_files) AS source_file_count,jsonb_array_length(answer_files) AS answer_file_count,
+       COALESCE((SELECT bool_and(file->>'mime'='application/vnd.openxmlformats-officedocument.wordprocessingml.document') FROM jsonb_array_elements(source_files) file),false) AS all_source_files_word
+       FROM papers ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC`, params);
+    return rows.map((row) => ({ id: row.id, ownerId: row.owner_id, title: row.title, subject: row.subject,
+      sourceKind: row.source_kind, status: row.status, pageCount: row.page_count, progressText: row.progress_text,
+      error: row.error, sourceFileCount: Number(row.source_file_count), answerFileCount: Number(row.answer_file_count),
+      allSourceFilesWord: Boolean(row.all_source_files_word), createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString() })) as PaperListSummary[];
+  }
+  async batchFeedSummaries(ownerId?: string): Promise<BatchFeedSummary[]> {
+    const params: unknown[] = [];
+    const ownerClause = ownerId ? `WHERE b.owner_id=$${params.push(ownerId)}` : '';
+    const { rows } = await this.query(
+      `SELECT b.id,b.owner_id,b.title,b.class_id,
+       CASE WHEN p.id IS NOT NULL AND NOT (p.source_kind='draft' AND jsonb_array_length(p.source_files)=0) THEN b.paper_id ELSE NULL END AS paper_id,
+       CASE WHEN p.id IS NOT NULL AND NOT (p.source_kind='draft' AND jsonb_array_length(p.source_files)=0) THEN p.title ELSE NULL END AS paper_title,
+       b.created_at,b.published,
+       json_build_object('total',count(s.id),'running',count(*) FILTER(WHERE s.status IN ('queued','grading')),
+       'done',count(*) FILTER(WHERE s.status='done'),'failed',count(*) FILTER(WHERE s.status='failed'),
+       'needsReview',count(*) FILTER(WHERE s.needs_review_count>0)) AS counts
+       FROM batches b LEFT JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id LEFT JOIN submissions s ON s.batch_id=b.id
+       ${ownerClause} GROUP BY b.id,p.id ORDER BY b.created_at DESC`, params);
+    return rows.map((row) => ({ id: row.id, ownerId: row.owner_id, title: row.title, classId: row.class_id,
+      paperId: row.paper_id, paperTitle: row.paper_title, status: row.counts.running > 0 ? 'running' : row.counts.failed > 0 && row.counts.done === 0 ? 'failed' : row.counts.total > 0 ? 'done' : 'queued',
+      published: row.published, createdAt: new Date(row.created_at).toISOString(), counts: row.counts }));
   }
   async mistakeSourcesByResultIds(
     resultIds: string[],

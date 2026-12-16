@@ -182,6 +182,36 @@ export interface RedrawFigureInput {
   instructions?: string;
 }
 
+export interface PaperListSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  subject: string;
+  sourceKind: 'library' | 'draft';
+  status: 'queued' | 'extracting' | 'done' | 'failed';
+  pageCount: number;
+  progressText: string;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  sourceFileCount: number;
+  answerFileCount: number;
+  allSourceFilesWord: boolean;
+}
+
+export interface BatchFeedSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  classId: string | null;
+  paperId: string | null;
+  paperTitle: string | null;
+  status: string;
+  published: boolean;
+  createdAt: string;
+  counts: BatchSummary['counts'];
+}
+
 export interface RecropResultSliceInput {
   page: number;
   bbox: FigureBbox;
@@ -819,6 +849,8 @@ export const api = {
 
   // Papers (独立试卷 LaTeX 结构化提取 & 题库)
   listPapers: () => requestJson<Paper[]>('/papers'),
+  listPaperSummaries: (sourceKind?: PaperSourceKind | 'all') =>
+    requestJson<PaperListSummary[]>(`/papers/summary${sourceKind ? `?sourceKind=${encodeURIComponent(sourceKind)}` : ''}`),
   listPapersBySourceKind: (sourceKind?: PaperSourceKind | 'all') =>
     requestJson<Paper[]>(
       sourceKind && sourceKind !== 'all'
@@ -992,6 +1024,7 @@ export const api = {
 
   // Batches, Submissions & QuestionResults
   listBatches: () => requestJson<BatchSummary[]>('/batches'),
+  listBatchSummaries: () => requestJson<BatchFeedSummary[]>('/batches/summary'),
   createBatch: (body: CreateBatch) =>
     requestJson<Batch>('/batches', { method: 'POST', body: JSON.stringify(body) }),
   updateBatch: (id: string, body: BatchPatch) =>
@@ -1172,6 +1205,10 @@ export const api = {
   deleteTopic: (id: string) =>
     requestJson<void>(`/topics/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  mistakeOverview: (classId?: string) =>
+    requestJson<import('@hongbi/schema').MistakeOverview>(
+      classId ? `/mistakes/overview?classId=${encodeURIComponent(classId)}` : '/mistakes/overview',
+    ),
   listMistakes: (
     params: {
       topicId?: string;

@@ -1,4 +1,4 @@
-import type { Entities, EntityInput, batchSummary, z } from '@hongbi/schema';
+import type { AssignmentSummaryView, Entities, EntityInput, StudentAssignmentListItem, batchSummary, z } from '@hongbi/schema';
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
 export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
@@ -26,6 +26,34 @@ export interface PaperPositions {
   items: Pick<Entities['paperItems'], 'id' | 'questionId'>[];
   mirrors: Pick<Entities['paperQuestions'], 'id' | 'questionId' | 'figureImageKey'>[];
 }
+export interface PaperListSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  subject: string;
+  sourceKind: 'library' | 'draft';
+  status: 'queued' | 'extracting' | 'done' | 'failed';
+  pageCount: number;
+  progressText: string;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  sourceFileCount: number;
+  answerFileCount: number;
+  allSourceFilesWord: boolean;
+}
+export interface BatchFeedSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  classId: string | null;
+  paperId: string | null;
+  paperTitle: string | null;
+  status: string;
+  published: boolean;
+  createdAt: string;
+  counts: Summary['counts'];
+}
 export interface MistakeSourceRecord {
   questionResultId: string;
   ownerId: string;
@@ -40,6 +68,10 @@ export interface MistakeSourceRecord {
   studentId?: string | null;
 }
 export interface Repositories {
+  mistakeOverview?(ownerId: string, classId?: string): Promise<MistakeOverviewData>;
+  studentAssignments?(studentId: string): Promise<StudentAssignmentListItem[]>;
+  browseMistakes?(filter: MistakeBrowseFilter): Promise<Entities['mistakes'][]>;
+  assignmentSummaries?(filter: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>): Promise<AssignmentSummaryView[]>;
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;
@@ -53,6 +85,8 @@ export interface Repositories {
   remove(table: Entity, id: string): Promise<void>;
   transaction<T>(fn: (db: Repositories) => Promise<T>): Promise<T>;
   batchSummaries(ownerId?: string): Promise<Summary[]>;
+  paperListSummaries(ownerId?: string, sourceKind?: 'library' | 'draft' | 'all'): Promise<PaperListSummary[]>;
+  batchFeedSummaries(ownerId?: string): Promise<BatchFeedSummary[]>;
   mistakeSourcesByResultIds(resultIds: string[], ownerId?: string): Promise<Map<string, MistakeSourceRecord>>;
   keyword<K extends SearchTable>(
     table: K,
@@ -86,3 +120,23 @@ export interface Repositories {
   insertUserIfAbsent(value: EntityInput<'users'>): Promise<boolean>;
 }
 export class Conflict extends Error {}
+export interface MistakeOverviewData {
+  total: number;
+  highFrequency: number;
+  students: Array<{ value: string; label: string }>;
+  unbound: Array<{
+    id: string;
+    paperQuestionId?: string | null;
+    stemLatex: string;
+    source: Pick<MistakeSourceRecord, 'batchId' | 'questionNo' | 'submissionId' | 'studentId'> | null;
+  }>;
+}
+export interface MistakeBrowseFilter {
+  ownerId: string;
+  favorite?: boolean;
+  mastered?: boolean;
+  topicId?: string;
+  classId?: string;
+  studentId?: string;
+  corrected?: boolean;
+}

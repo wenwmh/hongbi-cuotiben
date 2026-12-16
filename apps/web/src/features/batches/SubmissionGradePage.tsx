@@ -45,6 +45,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
+import { ListSyncError } from '@/components/ListSyncError';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 import { QuickCommentChips, appendQuickCommentPhrase } from './QuickCommentChips';
 import {
@@ -424,7 +425,7 @@ function QuestionResultCard({
   onBeginSave: (write: GradeWrite) => Promise<number>;
   onGradeSaved: GradeSaved;
   onQuickRegrade: (item: ResultItem) => void;
-  onOpenCustomRegrade: (item: ResultItem) => void;
+  onOpenCustomRegrade?: (item: ResultItem) => void;
   onOpenCalibrate?: (item: ResultItem) => void;
   onRequestSplit: (item: ResultItem) => void;
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
@@ -2340,16 +2341,20 @@ function QuestionResultCard({
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={busy}
+                  disabled={busy || !onOpenCustomRegrade}
                   aria-label={`${questionTitle}更多重批选项`}
-                  title="带补充口径或临时切换模板重批"
+                  title={
+                    onOpenCustomRegrade
+                      ? '带补充口径或临时切换模板重批'
+                      : '批次信息同步完成后可选择批改模板重批'
+                  }
                   className="h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-l-none px-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 >
                   <ChevronDown className="h-3 w-3" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onOpenCustomRegrade(item)}>
+                <DropdownMenuItem onSelect={() => onOpenCustomRegrade?.(item)}>
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
                   带补充口径 / 换模板重批…
                 </DropdownMenuItem>
@@ -2631,7 +2636,11 @@ export function SubmissionGradePage() {
 
   const batchQuery = useQuery({
     queryKey: ['batch', batchId],
-    queryFn: () => api.getBatch(batchId!),
+    queryFn: async () => {
+      const batch = await api.getBatch(batchId!);
+      if (batch.id !== batchId) throw new Error('阅卷任务与当前批次不匹配');
+      return batch;
+    },
     enabled: Boolean(batchId),
   });
 
@@ -2647,7 +2656,7 @@ export function SubmissionGradePage() {
     enabled: Boolean(submissionId),
     // 只使用目标卷自己的批次摘要维持外壳，绝不复用上一位学生的题卡、分数或页图。
     placeholderData: () => {
-      const target = batchQuery.data?.submissions.find((s) => s.id === submissionId);
+      const target = batchQuery.data?.submissions.find((s) => s.id === submissionId && s.batchId === batchId);
       return target ? { ...target, results: [] } : undefined;
     },
   });
@@ -2656,7 +2665,7 @@ export function SubmissionGradePage() {
     queryFn: () => api.listPromptTemplates('grade'),
   });
 
-  const batch = batchQuery.data;
+  const batch = batchQuery.isSuccess ? batchQuery.data : undefined;
   const submission = subQuery.data?.id === submissionId ? subQuery.data : undefined;
   const isCurrentSubmission = Boolean(submission && !subQuery.isPlaceholderData);
   const results = (submission?.results ?? []) as ResultItem[];
@@ -2721,7 +2730,8 @@ export function SubmissionGradePage() {
     ];
   }, [usableGradeTemplates, batch?.promptTemplateId, batchTemplateName, gradeTemplatesLoadState]);
 
-  const batchMismatch = Boolean(submission && batchId && submission.batchId !== batchId);
+  const batchMismatch = Boolean(submission && (submission.batchId !== batchId ||
+    results.some((item) => item.submissionId !== undefined && item.submissionId !== submission.id)));
 
   const filteredResults = useMemo(() => {
     if (deepTarget) return results;
@@ -3474,7 +3484,7 @@ export function SubmissionGradePage() {
     return urls;
   }, [isCurrentSubmission, submission?.id, submission?.pageCount, safePage]);
 
-  if (subQuery.isLoading || batchQuery.isLoading) {
+  if (subQuery.isPending) {
     return (
       <div className="flex h-full flex-col overflow-hidden">
         <div className="flex h-14 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5">
@@ -3505,10 +3515,7 @@ export function SubmissionGradePage() {
               {!batchMismatch && (
                 <Button
                   variant="primary"
-                  onClick={() => {
-                    void subQuery.refetch();
-                    void batchQuery.refetch();
-                  }}
+                  onClick={() => void subQuery.refetch()}
                 >
                   <RotateCw className="h-3.5 w-3.5" />
                   重新加载
@@ -3677,7 +3684,7 @@ export function SubmissionGradePage() {
             </div>
           )}
 
-          {submission.status === 'done' && !batch?.paperId && results.length > 0 && (
+          {batch && submission.status === 'done' && !batch.paperId && results.length > 0 && (
             <Button
               size="sm"
               variant="secondary"
@@ -3777,7 +3784,22 @@ export function SubmissionGradePage() {
         </div>
       </header>
 
-      {submission.answerSheetWarning && !batch?.paperId && (
+      {batchQuery.isPending && (
+        <p
+          role="status"
+          data-slot="batch-sync-pending"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-1.5 text-xs text-[var(--ink-muted)] sm:px-5"
+        >
+          正在同步批次信息…
+        </p>
+      )}
+      {batchQuery.error && (
+        <div className="shrink-0 border-b border-[var(--border-default)] px-3 py-2 sm:px-5">
+          <ListSyncError query={batchQuery} label="批次信息" slot="batch-sync-error" />
+        </div>
+      )}
+
+      {batch && submission.answerSheetWarning && !batch.paperId && (
         <div
           role="alert"
           data-slot="answer-sheet-warning-banner"
@@ -4030,7 +4052,7 @@ export function SubmissionGradePage() {
                   </div>
                   <div className="space-y-1">
                     <h2 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
-                      {nextReviewSub
+                      {!batch || nextReviewSub
                         ? '本卷存疑已全部核清'
                         : unfinishedSiblingCount > 0
                           ? `当前已批答卷存疑已核清（仍有 ${unfinishedSiblingCount} 份答卷未完成批改）`
@@ -4155,7 +4177,7 @@ export function SubmissionGradePage() {
                           resultId: target.id,
                         });
                       }}
-                      onOpenCustomRegrade={(target) => {
+                      onOpenCustomRegrade={batch ? (target) => {
                         setRegradeInstructions('');
                         setRegradeTemplateId('');
                         setRegradeFormError(undefined);
@@ -4164,13 +4186,13 @@ export function SubmissionGradePage() {
                           questionNo: target.questionNo,
                           submissionLabel: submission.label,
                         });
-                      }}
-                      onOpenCalibrate={(target) => {
+                      } : undefined}
+                      onOpenCalibrate={batch ? (target) => {
                         setCalibrateItem(target);
                         setCalibrateInstructions('');
                         setCalibrateIncludeOverridden(false);
                         setCalibrateFormError(undefined);
-                      }}
+                      } : undefined}
                       onRequestSplit={(target) => {
                         setSplitTarget(target);
                         setSplitParts(defaultSplitParts(target));

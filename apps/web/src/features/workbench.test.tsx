@@ -60,7 +60,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return {
     ...actual,
-    api: { ...actual.api, ...mockApi },
+    api: {
+      ...actual.api,
+      ...mockApi,
+      listBatchSummaries: mockApi.listBatches,
+      listPaperSummaries: mockApi.listPapers,
+    },
   };
 });
 
@@ -71,6 +76,18 @@ const mockAdminApi = vi.hoisted(() => ({
   syncModelCatalog: vi.fn(),
   syncEnginesPricing: vi.fn(),
 }));
+
+const mockAssignmentsApi = vi.hoisted(() => ({
+  listAssignments: vi.fn(),
+}));
+
+vi.mock('@/lib/assignmentsApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/assignmentsApi')>();
+  return {
+    ...actual,
+    assignmentsApi: { ...actual.assignmentsApi, ...mockAssignmentsApi },
+  };
+});
 
 vi.mock('@/lib/adminApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/adminApi')>();
@@ -204,6 +221,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.getBatch.mockResolvedValue(sampleBatchDetail);
     mockApi.getBatchStats.mockResolvedValue([]);
+    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
     mockApi.getSubmission.mockResolvedValue(sampleSubmissionDetail);
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listTopics.mockResolvedValue([]);

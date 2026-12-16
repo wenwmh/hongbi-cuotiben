@@ -369,17 +369,10 @@ export function studentRoutes(ctx: Context) {
     const a = await student(req);
     const memberships = await db.list('memberships', { studentId: a.id });
     if (memberships.length === 0) return [];
-    const classes = await Promise.all(memberships.map((m) => db.get('classes', m.classId)));
-    const teacherIds = [
-      ...new Set(classes.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => c.ownerId)),
-    ];
-    const teachers = await Promise.all(teacherIds.map((tid) => db.get('users', tid)));
-    const teacherById = new Map(
-      teachers.filter((u): u is NonNullable<typeof u> => Boolean(u)).map((u) => [u.id, u.username]),
-    );
-    const classById = new Map(
-      classes.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => [c.id, c]),
-    );
+    const classes = await listIn(db, 'classes', 'id', memberships.map((m) => m.classId));
+    const teachers = await listIn(db, 'users', 'id', classes.map((c) => c.ownerId));
+    const teacherById = new Map(teachers.map((u) => [u.id, u.username]));
+    const classById = new Map(classes.map((c) => [c.id, c]));
 
     return memberships
       .flatMap((m) => {
@@ -414,15 +407,15 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
-  app.get(prefix + '/student/assignments', async (req) => {
-    const a = await student(req);
-    const memberships = await db.list('memberships', { studentId: a.id });
+  async function loadStudentAssignments(studentId: string) {
+    if (db.studentAssignments) return db.studentAssignments(studentId);
+    const memberships = await db.list('memberships', { studentId });
     if (memberships.length === 0) return [];
     const classIdList = [...new Set(memberships.map((m) => m.classId))];
     const [classes, myAssignments, mySubmissions] = await Promise.all([
       listIn(db, 'classes', 'id', classIdList),
       listIn(db, 'assignments', 'classId', classIdList),
-      db.list('assignmentSubmissions', { studentId: a.id }),
+      db.list('assignmentSubmissions', { studentId }),
     ]);
     const classById = new Map(classes.map((c) => [c.id, c]));
     const myAsByAssignment = new Map<string, AssignmentSubmission>(
@@ -446,12 +439,13 @@ export function studentRoutes(ctx: Context) {
     const subById = new Map(returnedSubs.map((s) => [s.id, s]));
     const batchById = new Map(returnedBatches.map((b) => [b.id, b]));
 
-    const items: StudentAssignmentListItem[] = myAssignments.map((asgn) => {
+    return myAssignments.map((asgn): StudentAssignmentListItem => {
       const as = myAsByAssignment.get(asgn.id);
       const state: AssignmentRosterState = as ? as.state : 'not_submitted';
       const isReturned = state === 'returned';
       const isPublishedReturned = isReturned && Boolean(batchById.get(asgn.batchId)?.published);
-      const sub = isPublishedReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
+      const linked = isPublishedReturned && as?.submissionId ? subById.get(as.submissionId) : undefined;
+      const sub = linked?.studentId === studentId && linked.batchId === asgn.batchId ? linked : undefined;
       return {
         id: asgn.id,
         classId: asgn.classId,
@@ -474,6 +468,11 @@ export function studentRoutes(ctx: Context) {
       };
     });
 
+  }
+
+  app.get(prefix + '/student/assignments', async (req) => {
+    const a = await student(req);
+    const items = await loadStudentAssignments(a.id);
     return items.sort((x, y) => {
       const px = assignmentListPriority(x);
       const py = assignmentListPriority(y);
@@ -877,7 +876,9 @@ export function studentRoutes(ctx: Context) {
         rows = scored.map((x) => x.row);
         matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
       } else {
-        rows = await listLite(db, 'mistakes', { ownerId: a.id, favorite });
+        rows = db.browseMistakes
+          ? await db.browseMistakes({ ownerId: a.id, favorite, corrected })
+          : await listLite(db, 'mistakes', { ownerId: a.id, favorite });
       }
       if (corrected !== undefined) {
         rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));

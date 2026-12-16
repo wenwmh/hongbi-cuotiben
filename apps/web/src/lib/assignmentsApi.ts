@@ -113,10 +113,12 @@ async function requestAssignmentsJson<T>(path: string, init: RequestInit = {}): 
 }
 
 export const assignmentsApi = {
-  listAssignments: (classId?: string) =>
-    requestAssignmentsJson<AssignmentSummaryView[]>(
-      classId ? `/assignments?classId=${encodeURIComponent(classId)}` : '/assignments',
-    ),
+  listAssignments: (classId?: string, batchId?: string) => {
+    const params = new URLSearchParams();
+    if (classId) params.set('classId', classId);
+    if (batchId) params.set('batchId', batchId);
+    return requestAssignmentsJson<AssignmentSummaryView[]>(params.size ? `/assignments?${params}` : '/assignments');
+  },
 
   getAssignment: (id: string) =>
     requestAssignmentsJson<AssignmentDetailView>(`/assignments/${encodeURIComponent(id)}`),

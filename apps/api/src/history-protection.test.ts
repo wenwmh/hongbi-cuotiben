@@ -1027,4 +1027,134 @@ describe('Historical question protection for fork_variant, merge, and legacy/mis
     expect(updatedDrift?.stemLatex).toContain('补充漂移题干乙');
     expect(updatedDrift?.answerLatex).toContain('补充答案乙');
   });
+
+  it('keeps GET /mistakes/overview counts consistent with GET /mistakes when a historical mistake mismatches a rebound slot', async () => {
+    const env = await setupEnv();
+    const qOrig = (
+      await env.t('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '旧原题 $x+1=2$',
+        deduplicate: false,
+      })
+    ).json().question;
+    const qVar = (
+      await env.t('POST', '/questions', {
+        poolStatus: 'verified',
+        stemLatex: '新变式 $x+9=10$',
+        deduplicate: false,
+      })
+    ).json().question;
+    const paper = (
+      await env.t('POST', '/papers/assemble', {
+        title: '错题总览错配测试卷',
+        items: [{ questionId: qVar.id, no: '1' }],
+      })
+    ).json();
+    const slot = paper.questions[0];
+
+    const stu2 = await env.db.put('users', {
+      id: randomUUID(),
+      username: 'stu_overview_2',
+      role: 'student',
+      prefs: { locale: 'zh-CN', embeddingMode: 'local' },
+      passwordHash: await hashPassword('Password123456!'),
+      createdAt: env.at,
+    });
+    const batch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: env.teacher.id,
+      classId: env.cls.id,
+      paperId: paper.paper.id,
+      title: '错题总览批次',
+      createdAt: env.at,
+    });
+    const sub1 = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batch.id,
+      studentId: env.student.id,
+      label: '学生1',
+      sourceFiles: [{ key: 's1.png', name: 's1.png', mime: 'image/png', bytes: 10 }],
+      status: 'done',
+      totalScore: 0,
+      maxScore: 5,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const sub2 = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batch.id,
+      studentId: stu2.id,
+      label: '学生2',
+      sourceFiles: [{ key: 's2.png', name: 's2.png', mime: 'image/png', bytes: 10 }],
+      status: 'done',
+      totalScore: 0,
+      maxScore: 5,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const qrOld = await env.db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: sub1.id,
+      paperQuestionId: slot.id,
+      paperItemId: slot.id,
+      questionId: qOrig.id,
+      orderIndex: 0,
+      questionNo: '1',
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'ok',
+      updatedAt: env.at,
+    });
+    const qrNew = await env.db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: sub2.id,
+      paperQuestionId: slot.id,
+      paperItemId: slot.id,
+      questionId: qVar.id,
+      orderIndex: 0,
+      questionNo: '1',
+      verdict: 'wrong',
+      score: 0,
+      maxScore: 5,
+      status: 'ok',
+      updatedAt: env.at,
+    });
+    // Both rows still carry slot.id, but qrOld belongs to qOrig while slot now points to qVar
+    await env.db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: env.teacher.id,
+      questionResultId: qrOld.id,
+      paperQuestionId: slot.id,
+      questionId: qOrig.id,
+      title: '第 1 题（旧）',
+      stemLatex: qOrig.stemLatex,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    await env.db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: env.teacher.id,
+      questionResultId: qrNew.id,
+      paperQuestionId: slot.id,
+      questionId: qVar.id,
+      title: '第 1 题（新）',
+      stemLatex: qVar.stemLatex,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+
+    const listRes = await env.t('GET', '/mistakes');
+    expect(listRes.statusCode).toBe(200);
+    const items = listRes.json() as Array<{ paperQuestionId: string | null }>;
+    expect(items.filter((m) => m.paperQuestionId === null)).toHaveLength(1);
+    expect(items.filter((m) => m.paperQuestionId === slot.id)).toHaveLength(1);
+
+    const overviewRes = await env.t('GET', `/mistakes/overview?classId=${env.cls.id}`);
+    expect(overviewRes.statusCode).toBe(200);
+    expect(overviewRes.json()).toMatchObject({
+      total: 2,
+      highFrequency: 0,
+    });
+  });
 });

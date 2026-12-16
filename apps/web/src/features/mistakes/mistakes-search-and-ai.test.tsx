@@ -18,6 +18,7 @@ const mockApi = vi.hoisted(() => ({
   listClassStudents: vi.fn(),
   listTopics: vi.fn(),
   listMistakes: vi.fn(),
+  mistakeOverview: vi.fn().mockResolvedValue({ total: 0, highFrequency: 0, students: [] }),
   searchMistakes: vi.fn(),
   updateMistake: vi.fn(),
   bulkMistakes: vi.fn(),
@@ -337,6 +338,8 @@ describe('教师端班级高频错题池：共性归集、单一混合搜索、�
     });
 
     renderPage('/mistakes?classId=cls-1&studentId=stu-lin');
+    await waitFor(() => expect(mockApi.mistakeOverview).toHaveBeenCalledWith('cls-1'));
+    expect(mockApi.listMistakes).not.toHaveBeenCalledWith({});
     expect(await screen.findByRole('heading', { name: mCoordStu1.title })).toBeInTheDocument();
     expect(screen.getByText(/正在查看学生/)).toBeInTheDocument();
     await waitFor(() => {
