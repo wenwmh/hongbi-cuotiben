@@ -68,6 +68,7 @@ export interface MistakeSourceRecord {
   studentId?: string | null;
 }
 export interface Repositories {
+  browseMistakes?(filter: MistakeBrowseFilter): Promise<Entities['mistakes'][]>;
   assignmentSummaries?(filter: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>): Promise<AssignmentSummaryView[]>;
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
@@ -117,3 +118,12 @@ export interface Repositories {
   insertUserIfAbsent(value: EntityInput<'users'>): Promise<boolean>;
 }
 export class Conflict extends Error {}
+export interface MistakeBrowseFilter {
+  ownerId: string;
+  favorite?: boolean;
+  mastered?: boolean;
+  topicId?: string;
+  classId?: string;
+  studentId?: string;
+  corrected?: boolean;
+}

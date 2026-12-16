@@ -870,7 +870,9 @@ export function studentRoutes(ctx: Context) {
         rows = scored.map((x) => x.row);
         matchMetaById = new Map(scored.map((x) => [x.row.id, x.matchMeta]));
       } else {
-        rows = await listLite(db, 'mistakes', { ownerId: a.id, favorite });
+        rows = db.browseMistakes
+          ? await db.browseMistakes({ ownerId: a.id, favorite, corrected })
+          : await listLite(db, 'mistakes', { ownerId: a.id, favorite });
       }
       if (corrected !== undefined) {
         rows = rows.filter((m) => (corrected ? m.corrections.length > 0 : m.corrections.length === 0));

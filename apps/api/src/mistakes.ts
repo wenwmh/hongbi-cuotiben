@@ -738,8 +738,11 @@ export function mistakeRoutes(ctx: Context) {
         );
         return filterEnrichedByClassAndStudent(enriched, classId, studentId);
       }
-      const rows = await listLite(db, 'mistakes', { ownerId: targetOwnerId, favorite, mastered });
-      const enriched = await attachSources(rows.filter((m) => !topicId || m.topicIds.includes(topicId)));
+      const scope = { ownerId: targetOwnerId, favorite, mastered };
+      const rows = db.browseMistakes
+        ? await db.browseMistakes({ ...scope, classId, studentId, topicId })
+        : (await listLite(db, 'mistakes', scope)).filter((m) => !topicId || m.topicIds.includes(topicId));
+      const enriched = await attachSources(rows);
       return filterEnrichedByClassAndStudent(enriched, classId, studentId);
     },
   );

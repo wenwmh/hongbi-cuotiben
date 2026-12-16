@@ -6,6 +6,7 @@ import { keywordSql } from './keyword.js';
 import type {
   Entity,
   Filter,
+  MistakeBrowseFilter,
   MistakeSourceRecord,
   PaperPositions,
   QuestionKeywordPage,
@@ -200,6 +201,28 @@ export class PgRepositories implements Repositories {
       params,
     );
     return rows.map((row) => parse(k, row));
+  }
+  async browseMistakes({ ownerId, favorite, mastered, topicId, classId, studentId, corrected }: MistakeBrowseFilter) {
+    const params: unknown[] = [];
+    const clauses = buildWhere('mistakes', { ownerId, favorite, mastered }, params);
+    if (topicId) clauses.push(`topic_ids @> $${params.push(JSON.stringify([topicId]))}::jsonb`);
+    if (corrected !== undefined) clauses.push(`(jsonb_array_length(corrections)>0) = $${params.push(corrected)}`);
+    if (classId || studentId) {
+      const scope = ['qr.id=m.question_result_id', 'b.owner_id=m.owner_id'];
+      if (classId) scope.push(`b.class_id=$${params.push(classId)}`);
+      if (studentId) scope.push(`s.student_id=$${params.push(studentId)}`);
+      clauses.push(`EXISTS (
+        SELECT 1 FROM question_results qr
+        JOIN submissions s ON s.id=qr.submission_id
+        JOIN batches b ON b.id=s.batch_id
+        WHERE ${scope.join(' AND ')}
+      )`);
+    }
+    const { rows } = await this.query(
+      `SELECT ${liteSelectCols('mistakes')} FROM mistakes m WHERE ${clauses.join(' AND ')} ORDER BY id`,
+      params,
+    );
+    return rows.map((row) => parse('mistakes', row));
   }
   async countRows<K extends Entity>(k: K, filter: Filter<K> = {}) {
     const params: unknown[] = [];
