@@ -55,7 +55,7 @@ it('清晰错选只显示作答，按需加载切片并保留重框；涂改题�
   expect(clear.queryByAltText(/学生原卷/)).toBeNull();
   expect(review.getByText('B 处有涂改')).toBeVisible();
   expect(review.getByAltText(/学生原卷/)).toHaveAttribute('src', '/api/results/r2/slice?v=ink');
-  const toggle = clear.getByRole('button', { name: '原卷笔迹' });
+  const toggle = clear.getByRole('button', { name: '查看原卷切片' });
   toggle.focus();
   await user.keyboard('{Enter}');
   expect(clear.getByAltText(/学生原卷/)).toHaveAttribute('src', '/api/results/r1/slice?v=ink');
