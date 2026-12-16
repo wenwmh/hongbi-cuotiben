@@ -531,4 +531,45 @@ describe('PR1 domain schemas & backward compatibility', () => {
       }).items,
     ).toHaveLength(1);
   });
+
+  it('never collapses options carrying figureBbox / figureImageKey / figureSvg into in_stem_figure', () => {
+    // Pure graphic options (empty contentLatex) with figureBbox must stay independent options
+    const withBbox = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '下列四个图形中，是中心对称图形的是（ ）',
+      optionLayout: 'in_stem_figure',
+      hasFigure: true,
+      structuredOptions: [
+        { key: 'A', contentLatex: '', figureBbox: [50, 200, 220, 380] },
+        { key: 'B', contentLatex: '', figureBbox: [260, 200, 440, 380] },
+        { key: 'C', contentLatex: '', figureBbox: [490, 200, 670, 380] },
+        { key: 'D', contentLatex: '', figureBbox: [720, 200, 910, 380] },
+      ],
+    });
+    expect(withBbox.optionLayout).toBe('grid-2');
+    expect(withBbox.structuredOptions).toHaveLength(4);
+    expect(withBbox.optionsJson).toEqual(['A.', 'B.', 'C.', 'D.']);
+
+    // Short icon labels (DeepSeek / ChatGPT / 文心一言 / 夸克) with figureImageKey keep inline-4
+    const withIconKeys = normalizeChoiceOptions({
+      kind: 'choice',
+      stemLatex: '以下是四款常用的人工智能大模型的图标，其文字上方的图案是中心对称图形的是（ ）',
+      optionLayout: 'inline-4',
+      hasFigure: false,
+      structuredOptions: [
+        { key: 'A', contentLatex: 'DeepSeek', figureImageKey: 'questions/q1/figures/opt-A.jpg' },
+        { key: 'B', contentLatex: 'ChatGPT', figureImageKey: 'questions/q1/figures/opt-B.jpg' },
+        { key: 'C', contentLatex: '文心一言', figureImageKey: 'questions/q1/figures/opt-C.jpg' },
+        { key: 'D', contentLatex: '夸克', figureImageKey: 'questions/q1/figures/opt-D.jpg' },
+      ],
+    });
+    expect(withIconKeys.optionLayout).toBe('inline-4');
+    expect(withIconKeys.structuredOptions.map((o) => o.figureImageKey)).toEqual([
+      'questions/q1/figures/opt-A.jpg',
+      'questions/q1/figures/opt-B.jpg',
+      'questions/q1/figures/opt-C.jpg',
+      'questions/q1/figures/opt-D.jpg',
+    ]);
+    expect(withIconKeys.optionsJson).toEqual(['A. DeepSeek', 'B. ChatGPT', 'C. 文心一言', 'D. 夸克']);
+  });
 });

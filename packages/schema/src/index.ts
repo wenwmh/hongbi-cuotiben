@@ -96,6 +96,15 @@ export const recropPaperQuestionFigureInput = z.strictObject({
   cleanBackground: z.boolean().optional(),
 });
 export type RecropPaperQuestionFigureInput = z.input<typeof recropPaperQuestionFigureInput>;
+export const recropPaperQuestionOptionFigureInput = z.strictObject({
+  page: z.number().int().min(1).max(200),
+  bbox: figureBbox,
+  cleanBackground: z.boolean().optional(),
+  partId: z.string().trim().min(1).max(128).optional(),
+});
+export type RecropPaperQuestionOptionFigureInput = z.input<
+  typeof recropPaperQuestionOptionFigureInput
+>;
 export const redrawQuestionFigureInput = z.strictObject({
   figureKind: z.enum(['geometry', 'function_plot', 'chart', 'circuit']).optional(),
   instructions: z

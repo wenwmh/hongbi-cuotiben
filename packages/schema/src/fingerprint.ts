@@ -229,11 +229,20 @@ function parseRawOptionsList(
   return rawList.map((raw, idx) => parseSingleRawOption(raw, idx));
 }
 
+export interface NormalizeChoiceOptionCandidate {
+  key: string;
+  contentLatex?: string;
+  figureSvg?: string | null;
+  figureImageKey?: string | null;
+  figureBbox?: readonly [number, number, number, number] | null;
+  diagramSpec?: Record<string, unknown> | null;
+}
+
 export interface NormalizeChoiceOptionsInput {
   kind: string;
   stemLatex: string;
   optionsJson?: readonly string[];
-  structuredOptions?: readonly StructuredOption[];
+  structuredOptions?: readonly NormalizeChoiceOptionCandidate[];
   optionLayout?: OptionLayout;
   hasFigure?: boolean;
 }
@@ -249,11 +258,20 @@ export interface NormalizedChoiceOptions {
  * 规整选择题选项：
  * - 仅在选择题且含配图时剥离题干末尾的纯看图旁白；
  * - 图形选择题的纯空壳字母（如 ['A','B','C','D']）规整为 optionLayout='in_stem_figure' 且 optionsJson=[]；
+ * - 若选项自身携带 figureSvg / figureImageKey / figureBbox / diagramSpec，绝不塌缩为 in_stem_figure；
  * - 普通文字/公式选项双向同步 structuredOptions 与 optionsJson；
  * - 非选择题统一清空两类选项字段，防止字段分叉。
  */
 export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): NormalizedChoiceOptions {
-  const shouldStripStage = input.kind === 'choice' && Boolean(input.hasFigure);
+  const rawStructuredInput = input.structuredOptions ?? [];
+  const hasOptionFigure = rawStructuredInput.some(
+    (opt) =>
+      Boolean(opt.figureSvg?.trim()) ||
+      Boolean(opt.figureImageKey?.trim()) ||
+      Boolean(opt.figureBbox) ||
+      Boolean(opt.diagramSpec),
+  );
+  const shouldStripStage = input.kind === 'choice' && (Boolean(input.hasFigure) || hasOptionFigure);
   const stemLatex = shouldStripStage
     ? stripStemStageDirection(input.stemLatex) || input.stemLatex.trim()
     : input.stemLatex.trim();
@@ -268,26 +286,33 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
   }
 
   const rawOptionsJson = (input.optionsJson ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
-  const rawStructured = (input.structuredOptions ?? []).map((opt, idx) => ({
+  const rawStructured = rawStructuredInput.map((opt, idx) => ({
     key: opt.key.trim() || String.fromCharCode(65 + (idx % 26)),
     contentLatex: (opt.contentLatex ?? '').trim(),
     figureSvg: opt.figureSvg ?? null,
     figureImageKey: opt.figureImageKey ?? null,
   }));
 
-  const allowBareShell = Boolean(input.hasFigure) || input.optionLayout === 'in_stem_figure';
+  const allowBareShell =
+    Boolean(input.hasFigure) || hasOptionFigure || input.optionLayout === 'in_stem_figure';
   const parsedFromJson = parseRawOptionsList(rawOptionsJson, { allowBareShell });
   const baseStructured: StructuredOption[] =
     rawStructured.length > 0 ? rawStructured : parsedFromJson;
 
-  const hasRealContent = baseStructured.some(
-    (o) => o.contentLatex.trim().length > 0 || Boolean(o.figureSvg) || Boolean(o.figureImageKey),
-  );
+  const hasRealContent =
+    hasOptionFigure ||
+    baseStructured.some(
+      (o) =>
+        o.contentLatex.trim().length > 0 ||
+        Boolean(o.figureSvg?.trim()) ||
+        Boolean(o.figureImageKey?.trim()),
+    );
   const isShellOnly = baseStructured.length > 0 && !hasRealContent;
 
   const isInStemFigure =
-    (input.optionLayout === 'in_stem_figure' && !hasRealContent) ||
-    (isShellOnly && Boolean(input.hasFigure));
+    !hasOptionFigure &&
+    ((input.optionLayout === 'in_stem_figure' && !hasRealContent) ||
+      (isShellOnly && Boolean(input.hasFigure)));
 
   if (isInStemFigure) {
     const shellStructured = baseStructured.map((o) => ({
@@ -309,7 +334,11 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
   );
 
   const resolvedLayout: OptionLayout =
-    input.optionLayout === 'in_stem_figure' ? 'auto' : (input.optionLayout ?? 'auto');
+    input.optionLayout === 'in_stem_figure'
+      ? hasOptionFigure
+        ? 'grid-2'
+        : 'auto'
+      : (input.optionLayout ?? 'auto');
 
   return {
     stemLatex,

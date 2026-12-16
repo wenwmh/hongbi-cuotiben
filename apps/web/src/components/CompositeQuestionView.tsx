@@ -7,6 +7,7 @@ import type {
   QuestionPart,
   StructuredOption,
 } from '@hongbi/schema';
+import { api } from '@/lib/api';
 import { formatScore } from '@/lib/format';
 import { MathText } from './MathText';
 import { QuestionFigure } from './QuestionFigure';
@@ -17,6 +18,85 @@ export interface NormalizedChoiceOption {
   key: string;
   contentLatex: string;
   figureSvg?: string | null;
+  figureImageKey?: string | null;
+}
+
+export type OptionFigureUrlResolver = (
+  optionKey: string,
+  figureImageKey: string,
+  partId?: string,
+) => string | null;
+
+const PAPER_FIGURE_URL_RE = /\/api\/papers\/([^/?#]+)\/questions\/([^/?#]+)\/figure(?:\?|$)/;
+const POOL_FIGURE_URL_RE = /\/api\/questions\/([^/?#]+)\/figure(?:\?|$)/;
+const POOL_KEY_RE = /^questions\/([^/]+)\/figures\//;
+const PAPER_Q_KEY_RE = /^papers\/([^/]+)\/questions\/([^/]+)\/figures\//;
+
+export function resolveOptionFigureUrl(params: {
+  optionKey: string;
+  figureImageKey?: string | null;
+  partId?: string;
+  questionId?: string | null;
+  paperId?: string | null;
+  paperQuestionId?: string | null;
+  figureImageUrl?: string | null;
+  optionFigureUrlResolver?: OptionFigureUrlResolver;
+}): string | null {
+  const key = params.figureImageKey?.trim();
+  if (!key) return null;
+  const optKey = params.optionKey.trim().toUpperCase();
+  if (!optKey) return null;
+  if (params.optionFigureUrlResolver) {
+    return params.optionFigureUrlResolver(optKey, key, params.partId);
+  }
+  if (params.paperId && params.paperQuestionId) {
+    return api.paperQuestionOptionFigureUrl(
+      params.paperId,
+      params.paperQuestionId,
+      optKey,
+      key,
+      params.partId,
+    );
+  }
+  if (params.questionId) {
+    return api.poolQuestionOptionFigureUrl(params.questionId, optKey, key, params.partId);
+  }
+  if (params.figureImageUrl) {
+    const paperMatch = params.figureImageUrl.match(PAPER_FIGURE_URL_RE);
+    if (paperMatch) {
+      return api.paperQuestionOptionFigureUrl(
+        decodeURIComponent(paperMatch[1]),
+        decodeURIComponent(paperMatch[2]),
+        optKey,
+        key,
+        params.partId,
+      );
+    }
+    const poolMatch = params.figureImageUrl.match(POOL_FIGURE_URL_RE);
+    if (poolMatch) {
+      return api.poolQuestionOptionFigureUrl(
+        decodeURIComponent(poolMatch[1]),
+        optKey,
+        key,
+        params.partId,
+      );
+    }
+  }
+  const poolKeyMatch = key.match(POOL_KEY_RE);
+  if (poolKeyMatch) {
+    return api.poolQuestionOptionFigureUrl(poolKeyMatch[1], optKey, key, params.partId);
+  }
+  const paperKeyMatch = key.match(PAPER_Q_KEY_RE);
+  if (paperKeyMatch) {
+    return api.paperQuestionOptionFigureUrl(
+      paperKeyMatch[1],
+      paperKeyMatch[2],
+      optKey,
+      key,
+      params.partId,
+    );
+  }
+  return null;
 }
 
 const OPTION_PREFIX_PUNCT_RE = /^\s*(?:\(?([A-H])\)?)\s*[.．、:：)\）]\s*(.*)$/s;
@@ -107,6 +187,7 @@ export function normalizeDisplayChoiceOptions(params: {
         key: cleanedKey,
         contentLatex: body,
         figureSvg: opt.figureSvg,
+        figureImageKey: opt.figureImageKey ?? null,
       };
     });
   } else if (optionsJson && optionsJson.length > 0) {
@@ -122,7 +203,10 @@ export function normalizeDisplayChoiceOptions(params: {
 
   // 图内嵌选项防御：若存在配图且所有选项既无正文也无独立选项图（空壳 A/B/C/D），绝不渲染四行空壳
   const hasAnySubstance = normalized.some(
-    (opt) => opt.contentLatex.trim().length > 0 || Boolean(opt.figureSvg?.trim()),
+    (opt) =>
+      opt.contentLatex.trim().length > 0 ||
+      Boolean(opt.figureSvg?.trim()) ||
+      Boolean(opt.figureImageKey?.trim()),
   );
   if (!hasAnySubstance && hasFigure) {
     return { options: [], layout: 'none' };
@@ -132,14 +216,19 @@ export function normalizeDisplayChoiceOptions(params: {
     return { options: normalized, layout: optionLayout };
   }
 
-  const anyHasFigure = normalized.some((o) => Boolean(o.figureSvg?.trim()));
-  if (anyHasFigure) {
-    return { options: normalized, layout: 'grid-2' };
-  }
-
+  const anyHasFigure = normalized.some(
+    (o) => Boolean(o.figureSvg?.trim()) || Boolean(o.figureImageKey?.trim()),
+  );
   const maxLen = Math.max(
     ...normalized.map((o) => o.contentLatex.replace(/\\[a-zA-Z]+/g, 'x').replace(/[$\\{}]/g, '').length),
   );
+  if (anyHasFigure) {
+    return {
+      options: normalized,
+      layout: normalized.length <= 4 && maxLen <= 12 ? 'inline-4' : 'grid-2',
+    };
+  }
+
   if (normalized.length <= 4 && maxLen <= 12) {
     return { options: normalized, layout: 'inline-4' };
   }
@@ -154,6 +243,12 @@ export function ChoiceOptionsView({
   optionsJson,
   optionLayout = 'auto',
   hasFigure = false,
+  questionId,
+  paperId,
+  paperQuestionId,
+  partId,
+  figureImageUrl,
+  optionFigureUrlResolver,
   compact = false,
   contentClassName,
   className,
@@ -162,6 +257,12 @@ export function ChoiceOptionsView({
   optionsJson?: readonly string[] | null;
   optionLayout?: OptionLayout | null;
   hasFigure?: boolean;
+  questionId?: string | null;
+  paperId?: string | null;
+  paperQuestionId?: string | null;
+  partId?: string;
+  figureImageUrl?: string | null;
+  optionFigureUrlResolver?: OptionFigureUrlResolver;
   compact?: boolean;
   contentClassName?: string;
   className?: string;
@@ -181,12 +282,87 @@ export function ChoiceOptionsView({
     return null;
   }
 
-  const gridClass =
-    layout === 'inline-4'
+  const resolvedOptions = options.map((opt) => {
+    const optImageUrl = resolveOptionFigureUrl({
+      optionKey: opt.key,
+      figureImageKey: opt.figureImageKey,
+      partId,
+      questionId,
+      paperId,
+      paperQuestionId,
+      figureImageUrl,
+      optionFigureUrlResolver,
+    });
+    return {
+      ...opt,
+      optImageUrl,
+      hasOptFigure: Boolean(opt.figureSvg?.trim() || optImageUrl),
+    };
+  });
+  const anyHasOptionFigure = resolvedOptions.some((o) => o.hasOptFigure);
+
+  const gridClass = anyHasOptionFigure
+    ? layout === 'inline-4'
+      ? 'grid grid-cols-2 gap-2.5 @[440px]:grid-cols-4'
+      : layout === 'grid-2'
+        ? 'grid grid-cols-2 gap-2.5'
+        : 'space-y-2'
+    : layout === 'inline-4'
       ? 'grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4'
       : layout === 'grid-2'
         ? 'grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2'
         : 'space-y-1.5';
+
+  if (anyHasOptionFigure) {
+    return (
+      <div className="@container w-full min-w-0">
+        <ul
+          data-slot="choice-options-list"
+          data-option-layout={layout}
+          data-has-option-figures="true"
+          className={cn(
+            gridClass,
+            'text-[var(--ink-primary)]',
+            compact ? 'text-[12.5px]' : 'text-[13.5px]',
+            contentClassName,
+            className,
+          )}
+        >
+          {resolvedOptions.map((opt, idx) => (
+            <li
+              key={`${opt.key}-${idx}`}
+              data-slot="choice-option-card"
+              data-option-key={opt.key}
+              className="flex min-w-0 flex-col items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-white p-2.5"
+            >
+              <span className="self-start font-mono-data text-xs font-semibold text-[var(--brand-ink)]">
+                {opt.key}.
+              </span>
+              {opt.hasOptFigure && (
+                <div className="flex w-full flex-1 items-center justify-center">
+                  <QuestionFigure
+                    imageUrl={opt.optImageUrl}
+                    svg={opt.figureSvg}
+                    mode={opt.figureSvg?.trim() ? 'svg' : 'image'}
+                    caption={
+                      opt.contentLatex ? `${opt.key}. ${opt.contentLatex}` : `选项 ${opt.key} 配图`
+                    }
+                    compact
+                    className="w-full border-0 bg-transparent p-0"
+                  />
+                </div>
+              )}
+              {opt.contentLatex && (
+                <div className="w-full break-words text-center leading-snug text-[var(--ink-primary)]">
+                  <MathText text={opt.contentLatex} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
 
   return (
     <ul
@@ -200,7 +376,7 @@ export function ChoiceOptionsView({
         className,
       )}
     >
-      {options.map((opt, idx) => (
+      {resolvedOptions.map((opt, idx) => (
         <li
           key={`${opt.key}-${idx}`}
           className="flex min-w-0 items-baseline gap-1.5 leading-relaxed"
@@ -210,14 +386,6 @@ export function ChoiceOptionsView({
           </span>
           <div className="min-w-0 flex-1 space-y-1.5">
             {opt.contentLatex && <MathText text={opt.contentLatex} />}
-            {opt.figureSvg && (
-              <QuestionFigure
-                svg={opt.figureSvg}
-                mode="svg"
-                compact
-                className="border-0 bg-transparent p-0"
-              />
-            )}
           </div>
         </li>
       ))}
@@ -227,6 +395,11 @@ export function ChoiceOptionsView({
 
 export function QuestionPartsView({
   parts,
+  questionId,
+  paperId,
+  paperQuestionId,
+  figureImageUrl,
+  optionFigureUrlResolver,
   showAnswers = false,
   showRubric = false,
   compact = false,
@@ -234,6 +407,11 @@ export function QuestionPartsView({
   className,
 }: {
   parts?: readonly QuestionPart[] | null;
+  questionId?: string | null;
+  paperId?: string | null;
+  paperQuestionId?: string | null;
+  figureImageUrl?: string | null;
+  optionFigureUrlResolver?: OptionFigureUrlResolver;
   showAnswers?: boolean;
   showRubric?: boolean;
   compact?: boolean;
@@ -293,6 +471,12 @@ export function QuestionPartsView({
                 structuredOptions={part.structuredOptions}
                 optionLayout={part.optionLayout}
                 hasFigure={hasPartFigure}
+                questionId={questionId}
+                paperId={paperId}
+                paperQuestionId={paperQuestionId}
+                partId={part.id}
+                figureImageUrl={figureImageUrl}
+                optionFigureUrlResolver={optionFigureUrlResolver}
                 compact={compact}
                 contentClassName={contentClassName}
               />
@@ -342,6 +526,10 @@ export function QuestionPartsView({
 export interface CompositeQuestionViewProps {
   stemLatex: string;
   emptyStemFallback?: string;
+  questionId?: string | null;
+  paperId?: string | null;
+  paperQuestionId?: string | null;
+  optionFigureUrlResolver?: OptionFigureUrlResolver;
   figureImageUrl?: string | null;
   figureSvg?: string | null;
   figureMode?: MistakeFigureMode;
@@ -365,6 +553,10 @@ export interface CompositeQuestionViewProps {
 export function CompositeQuestionView({
   stemLatex,
   emptyStemFallback,
+  questionId,
+  paperId,
+  paperQuestionId,
+  optionFigureUrlResolver,
   figureImageUrl,
   figureSvg,
   figureMode = 'auto',
@@ -423,12 +615,22 @@ export function CompositeQuestionView({
         optionsJson={optionsJson}
         optionLayout={optionLayout}
         hasFigure={hasFigure}
+        questionId={questionId}
+        paperId={paperId}
+        paperQuestionId={paperQuestionId}
+        figureImageUrl={figureImageUrl}
+        optionFigureUrlResolver={optionFigureUrlResolver}
         compact={compact}
         contentClassName={effectiveContentClass}
       />
 
       <QuestionPartsView
         parts={parts}
+        questionId={questionId}
+        paperId={paperId}
+        paperQuestionId={paperQuestionId}
+        figureImageUrl={figureImageUrl}
+        optionFigureUrlResolver={optionFigureUrlResolver}
         showAnswers={showPartAnswers}
         showRubric={showPartRubric}
         compact={compact}

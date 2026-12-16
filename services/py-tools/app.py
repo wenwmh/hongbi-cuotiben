@@ -2391,6 +2391,13 @@ def diagram_render(body: DiagramRenderInput):
 class CleanIllustrationCropInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+    mode: Literal['default', 'option'] = 'default'
+
+
+class SplitOptionStripInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    data: str = Field(min_length=4, max_length=SCAN_IMAGE_BASE64_MAX)
+    expected_count: int = Field(default=4, ge=2, le=6)
 
 
 def _find_horizontal_runs(mask_1d: np.ndarray, gap_tol: int) -> list[tuple[int, int]]:
@@ -2472,10 +2479,12 @@ def _is_stray_text_line_band(
     *,
     band_chroma: np.ndarray | None = None,
     neighbor_fg: np.ndarray | None = None,
+    edge: Literal['top', 'bottom'] = 'top',
+    mode: Literal['default', 'option'] = 'default',
 ) -> bool:
     """Return True if a thin top/bottom band looks like a stray cross-column stem text line,
     while strictly preserving colored motifs, column-aligned option/subfigure labels,
-    centered chart titles, and X-axis category labels."""
+    single-option centered captions (e.g. 'DeepSeek'), chart titles, and X-axis category labels."""
     bh, bw = band_fg.shape[:2]
     if bh < 4 or bw < 24:
         return False
@@ -2494,6 +2503,64 @@ def _is_stray_text_line_band(
         return False
     x0, x1 = int(active_cols[0]), int(active_cols[-1])
     span_w = x1 - x0 + 1
+    left_margin = x0
+    right_margin = max(0, total_w - 1 - x1)
+    span_ratio = float(span_w) / float(max(1, total_w))
+    active_ratio = float(active_cols.size) / float(max(1, span_w))
+    band_cx = 0.5 * (x0 + x1)
+
+    # Single-option crop protection: protect centered own label underneath icon (e.g. 'DeepSeek'),
+    # while stripping cross-width adjacent-question lines and top-left stem tails (e.g. '的是（ ）').
+    if mode == 'option' and neighbor_fg is not None:
+        n_active = np.flatnonzero(neighbor_fg.sum(axis=0) > 0)
+        if n_active.size > 0:
+            nx0, nx1 = int(n_active[0]), int(n_active[-1])
+            main_w = nx1 - nx0 + 1
+            main_cx = 0.5 * (nx0 + nx1)
+            # Centered short caption directly underneath the option icon -> always preserve!
+            if (
+                edge == 'bottom'
+                and abs(band_cx - main_cx) <= max(18.0, main_w * 0.30)
+                and span_w <= max(int(main_w * 1.15), main_w + 24)
+                and span_ratio < 0.78
+            ):
+                return False
+            # Cross-width sentence running straight across edge of a single-option crop -> strip!
+            if (
+                span_ratio >= 0.72
+                and active_ratio >= 0.25
+                and (
+                    span_w > int(main_w * 1.15)
+                    or (left_margin <= max(12, int(total_w * 0.06)) and right_margin <= max(12, int(total_w * 0.06)))
+                )
+            ):
+                return True
+            # Top-edge left-flush stem residue (e.g. '的是（ ）') off-center from the main icon -> strip!
+            if (
+                edge == 'top'
+                and span_w >= max(20, int(total_w * 0.16))
+                and left_margin <= max(16, int(total_w * 0.10))
+                and abs(band_cx - main_cx) >= max(14.0, total_w * 0.12)
+                and right_margin >= max(24, int(total_w * 0.30))
+            ):
+                return True
+
+    # Default multi-option strip: top-edge short left-flush tail like '的是（ ）' above wide multi-column artwork
+    if mode == 'default' and edge == 'top' and neighbor_fg is not None:
+        n_active = np.flatnonzero(neighbor_fg.sum(axis=0) > 0)
+        if n_active.size > 0:
+            nx0, nx1 = int(n_active[0]), int(n_active[-1])
+            n_span_ratio = float(nx1 - nx0 + 1) / float(max(1, total_w))
+            if (
+                n_span_ratio >= 0.60
+                and left_margin <= max(24, int(total_w * 0.08))
+                and right_margin >= max(80, int(total_w * 0.50))
+                and span_w >= 20
+                and span_ratio <= 0.42
+                and not _is_aligned_with_subfigure_columns(band_fg, neighbor_fg, total_w)
+            ):
+                return True
+
     if span_w < max(48, int(total_w * 0.45)):
         return False
 
@@ -2520,14 +2587,10 @@ def _is_stray_text_line_band(
         if len(clusters) <= 4 and max(gaps) >= max(24, int(total_w * 0.10)):
             return False
 
-    active_ratio = float(active_cols.size) / float(max(1, span_w))
     total_cluster_w = sum(c1 - c0 + 1 for c0, c1 in clusters)
-    span_ratio = float(span_w) / float(max(1, total_w))
 
     # 4. Require clear full-width (>65%) continuous prose OR clearly left-aligned prose line
     # (never strip centered chart titles!)
-    left_margin = x0
-    right_margin = max(0, total_w - 1 - x1)
     is_full_width_prose = (
         span_ratio >= 0.65
         and active_ratio >= 0.34
@@ -2544,10 +2607,14 @@ def _is_stray_text_line_band(
     return is_full_width_prose or is_left_aligned_prose
 
 
-def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
+def _clean_illustration_crop(
+    bgr: np.ndarray,
+    *,
+    mode: Literal['default', 'option'] = 'default',
+) -> tuple[np.ndarray, bool, bool]:
     """Clean pale paper/watermark background, strip stray top/bottom stem text lines
-    without removing A/B/C/D option labels, chart titles/axes, or colored motifs,
-    and auto-trim excess white borders."""
+    without removing A/B/C/D option labels, single-option centered captions, chart titles/axes,
+    or colored motifs, and auto-trim excess white borders."""
     h, w = bgr.shape[:2]
     if w < 16 or h < 16:
         return bgr.copy(), False, False
@@ -2593,9 +2660,12 @@ def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
     trimmed_edges = False
     if len(bands) >= 2:
         content_h = bands[-1][1] - bands[0][0] + 1
-        main_band_h = max(b1 - b0 + 1 for b0, b1 in bands)
-        max_text_h = min(max(42, int(content_h * 0.16)), max(12, int(main_band_h * 0.34)))
-        max_edge_dist = max(40, int(h * 0.15))
+        main_band = max(bands, key=lambda b: b[1] - b[0] + 1)
+        main_band_h = main_band[1] - main_band[0] + 1
+        max_text_h = min(max(42, int(content_h * 0.18)), max(12, int(main_band_h * 0.36)))
+        max_edge_dist = max(40, int(h * 0.16))
+        min_gap_px = 10 if mode == 'option' else 16
+        min_gap_ratio = 0.65 if mode == 'option' else 0.85
 
         # Strip up to 2 stray text lines from top edge
         for strip_idx in range(2):
@@ -2604,15 +2674,17 @@ def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
             b0, b1 = bands[0]
             bh = b1 - b0 + 1
             gap = bands[1][0] - b1 - 1
-            nb0, nb1 = bands[1]
+            nb0, nb1 = main_band if mode == 'option' else bands[1]
             # First stripped line must sit near top crop edge; subsequent line sits immediately after it
             edge_ok = (b0 <= max_edge_dist) if strip_idx == 0 else True
-            if edge_ok and 4 <= bh <= max_text_h and gap >= max(16, int(bh * 0.85)):
+            if edge_ok and 4 <= bh <= max_text_h and gap >= max(min_gap_px, int(bh * min_gap_ratio)):
                 if _is_stray_text_line_band(
                     fg[b0 : b1 + 1, :],
                     w,
                     band_chroma=chroma[b0 : b1 + 1, :],
                     neighbor_fg=fg[nb0 : nb1 + 1, :],
+                    edge='top',
+                    mode=mode,
                 ):
                     bands.pop(0)
                     trimmed_edges = True
@@ -2626,14 +2698,16 @@ def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
             b0, b1 = bands[-1]
             bh = b1 - b0 + 1
             gap = b0 - bands[-2][1] - 1
-            nb0, nb1 = bands[-2]
+            nb0, nb1 = main_band if mode == 'option' else bands[-2]
             edge_ok = ((h - 1 - b1) <= max_edge_dist) if strip_idx == 0 else True
-            if edge_ok and 4 <= bh <= max_text_h and gap >= max(16, int(bh * 0.85)):
+            if edge_ok and 4 <= bh <= max_text_h and gap >= max(min_gap_px, int(bh * min_gap_ratio)):
                 if _is_stray_text_line_band(
                     fg[b0 : b1 + 1, :],
                     w,
                     band_chroma=chroma[b0 : b1 + 1, :],
                     neighbor_fg=fg[nb0 : nb1 + 1, :],
+                    edge='bottom',
+                    mode=mode,
                 ):
                     bands.pop()
                     trimmed_edges = True
@@ -2666,13 +2740,94 @@ def _clean_illustration_crop(bgr: np.ndarray) -> tuple[np.ndarray, bool, bool]:
     return out, trimmed_edges, cleaned_bg
 
 
+def _split_option_strip(
+    bgr: np.ndarray,
+    expected_count: int = 4,
+) -> list[np.ndarray]:
+    """Detect whether a wide horizontal strip cleanly separates into `expected_count`
+    independent option graphics (separated by wide whitespace gutters with no continuous
+    horizontal axis). Returns cleaned individual option crops or [] if not safely splittable."""
+    cleaned, _, _ = _clean_illustration_crop(bgr, mode='default')
+    h, w = cleaned.shape[:2]
+    if w < expected_count * 40 or h < 24:
+        return []
+    if float(w) / float(max(1, h)) < max(1.6, expected_count * 0.5):
+        return []
+
+    img_f = cleaned.astype(np.float32)
+    luma = 0.114 * img_f[:, :, 0] + 0.587 * img_f[:, :, 1] + 0.299 * img_f[:, :, 2]
+    chroma = img_f.max(axis=2) - img_f.min(axis=2)
+    fg = (luma < 240.0) | (chroma > 20.0)
+
+    col_ink = fg.sum(axis=0)
+    active_cols = np.flatnonzero(col_ink > 0)
+    if active_cols.size < expected_count * 16:
+        return []
+    content_x0 = int(active_cols[0])
+    content_x1 = int(active_cols[-1])
+    content_w = content_x1 - content_x0 + 1
+
+    # Find interior whitespace gutters (columns with 0 foreground pixels)
+    gutters: list[tuple[int, int, int]] = []  # (width, start_x, end_x)
+    x = content_x0
+    while x <= content_x1:
+        if col_ink[x] == 0:
+            gx0 = x
+            while x <= content_x1 and col_ink[x] == 0:
+                x += 1
+            gx1 = x - 1
+            gutters.append((gx1 - gx0 + 1, gx0, gx1))
+        else:
+            x += 1
+
+    min_gutter_w = max(10, int(round(content_w * 0.022)))
+    valid_gutters = [g for g in gutters if g[0] >= min_gutter_w]
+    if len(valid_gutters) < expected_count - 1:
+        return []
+
+    # Pick the (expected_count - 1) widest interior gutters and sort left-to-right
+    chosen = sorted(
+        sorted(valid_gutters, key=lambda g: g[0], reverse=True)[: expected_count - 1],
+        key=lambda g: g[1],
+    )
+    cuts = [content_x0] + [int((g[1] + g[2]) // 2) for g in chosen] + [content_x1 + 1]
+
+    raw_slices: list[tuple[int, int, int]] = []  # (sx0, sx1, ink_count)
+    for idx in range(expected_count):
+        sx0, sx1 = cuts[idx], cuts[idx + 1]
+        sub = fg[:, sx0:sx1]
+        sub_cols = np.flatnonzero(sub.sum(axis=0) > 0)
+        if sub_cols.size < 12:
+            return []
+        tight_x0 = sx0 + int(sub_cols[0])
+        tight_x1 = sx0 + int(sub_cols[-1]) + 1
+        ink = int(sub.sum())
+        if ink < 40:
+            return []
+        raw_slices.append((tight_x0, tight_x1, ink))
+
+    widths = [sx1 - sx0 for sx0, sx1, _ in raw_slices]
+    if min(widths) <= 0 or float(max(widths)) / float(min(widths)) > 2.3:
+        return []
+
+    results: list[np.ndarray] = []
+    for sx0, sx1, _ in raw_slices:
+        pad_x = max(6, min(14, int(round((sx1 - sx0) * 0.06))))
+        cx0 = max(0, sx0 - pad_x)
+        cx1 = min(w, sx1 + pad_x)
+        slice_bgr = cleaned[:, cx0:cx1].copy()
+        slice_clean, _, _ = _clean_illustration_crop(slice_bgr, mode='option')
+        results.append(slice_clean)
+    return results
+
+
 @app.post('/image/clean-illustration-crop')
 def clean_illustration_crop(body: CleanIllustrationCropInput):
     if not IMAGE_SEM.acquire(timeout=10):
         raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
-        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(bgr)
+        cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(bgr, mode=body.mode)
         ok, buf = cv2.imencode('.jpg', cleaned, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
         if not ok:
             raise DocumentError('failed to encode cleaned illustration JPEG')
@@ -2688,5 +2843,35 @@ def clean_illustration_crop(body: CleanIllustrationCropInput):
         raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(422, 'cannot clean illustration crop') from e
+    finally:
+        IMAGE_SEM.release()
+
+
+@app.post('/image/split-option-strip')
+def split_option_strip(body: SplitOptionStripInput):
+    if not IMAGE_SEM.acquire(timeout=10):
+        raise HTTPException(503, 'image tools busy; retry later')
+    try:
+        bgr = _decode_bitmap_for_scan(body.data)
+        slices = _split_option_strip(bgr, expected_count=body.expected_count)
+        if not slices:
+            return {'splittable': False, 'items': []}
+        items = []
+        for idx, sl in enumerate(slices):
+            ok, buf = cv2.imencode('.jpg', sl, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+            if not ok:
+                raise DocumentError('failed to encode option crop JPEG')
+            sh, sw = sl.shape[:2]
+            items.append({
+                'index': idx,
+                'data': encode(buf.tobytes()),
+                'width': sw,
+                'height': sh,
+            })
+        return {'splittable': True, 'items': items}
+    except DocumentError as e:
+        raise HTTPException(422, str(e)) from e
+    except Exception as e:
+        raise HTTPException(422, 'cannot split option strip') from e
     finally:
         IMAGE_SEM.release()

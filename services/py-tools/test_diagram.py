@@ -897,3 +897,88 @@ def test_odd_root_negative_branch_empty_curve_422_null_optionals_and_subscript_r
     # Verify right angle has actual TikZ \draw
     assert '--' in out_null['tikz']
     assert root_null is not None
+
+
+def test_clean_illustration_crop_option_mode_strips_edge_stem_but_keeps_centered_label():
+    """Verify option mode strips top-left stem tail ('的是（ ）') and bottom full-width next-question text
+    while strictly preserving the icon AND its centered caption ('DeepSeek') underneath."""
+    w, h = 240, 220
+    img = np.full((h, w, 3), 255, dtype=np.uint8)
+
+    # Top-left stray stem residue ('的是（ ）', y=10..24, x=6..78)
+    for cx in range(8, 76, 14):
+        cv2.rectangle(img, (cx, 10), (cx + 10, 24), (35, 35, 35), -1)
+
+    # Main icon centered in crop (y=56..136, x=76..164)
+    cv2.circle(img, (120, 96), 40, (40, 40, 40), 4)
+    cv2.circle(img, (120, 96), 18, (60, 60, 60), 3)
+
+    # Centered own caption right under icon ('DeepSeek', y=148..162, x=86..154)
+    cv2.rectangle(img, (86, 148), (154, 162), (30, 30, 30), -1)
+
+    # Bottom full-width next-question stem line ('. 如果 2m=3n...', y=192..206, x=6..234)
+    for cx in range(6, 230, 14):
+        cv2.rectangle(img, (cx, 192), (cx + 10, 206), (30, 30, 30), -1)
+
+    res = client.post(
+        '/image/clean-illustration-crop',
+        json={'data': _encode_bgr_png(img), 'mode': 'option'},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body['trimmed_edges'] is True
+    out = _decode_b64_bgr(body['data'])
+    oh, ow = out.shape[:2]
+
+    # Icon (81px) + 12px gap + centered label (15px) + padding (~16px) = ~116..140px;
+    # Both top residue (y=10..24) and bottom full-width next-question line (y=192..206) must be gone!
+    assert 105 <= oh <= 145, f'Unexpected option crop height {oh}'
+    assert ow <= 130, f'Unexpected option crop width {ow}: full-width bottom prose leaked into crop'
+    # Centered label below icon must still be present in bottom 22%
+    bottom_gray = cv2.cvtColor(out[int(oh * 0.78) :, :, :], cv2.COLOR_BGR2GRAY)
+    assert int((bottom_gray < 150).sum()) > 120, 'Centered option label underneath icon must be preserved'
+
+
+def test_split_option_strip_splits_four_icons_and_rejects_continuous_chart():
+    """Verify /image/split-option-strip cleanly splits a 4-icon horizontal strip (even with stray top/bottom
+    question text like Fig 5) into 4 independent crops, and safely returns splittable=False for a chart."""
+    # Case 1: 4 AI icons strip with stray top-left tail + stray bottom full-width line
+    w, h = 760, 250
+    strip = np.full((h, w, 3), 255, dtype=np.uint8)
+    # Stray top-left tail ('的是（ ）', y=12..26, x=18..140)
+    for cx in range(20, 136, 18):
+        cv2.rectangle(strip, (cx, 12), (cx + 12, 26), (35, 35, 35), -1)
+    # 4 icons with wide whitespace gutters between them (y=68..168)
+    for cx in (110, 290, 470, 650):
+        cv2.circle(strip, (cx, 112), 42, (35, 35, 35), 4)
+        # Centered caption under each icon (y=162..176)
+        cv2.rectangle(strip, (cx - 28, 162), (cx + 28, 176), (35, 35, 35), -1)
+    # Stray bottom next-question line (y=212..228, x=18..730)
+    for cx in range(18, 724, 18):
+        cv2.rectangle(strip, (cx, 212), (cx + 12, 228), (30, 30, 30), -1)
+
+    res = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(strip), 'expected_count': 4},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body['splittable'] is True
+    assert len(body['items']) == 4
+    for item in body['items']:
+        assert 80 <= item['width'] <= 170
+        assert 95 <= item['height'] <= 155
+
+    # Case 2: Continuous horizontal number line / chart axis must NOT be split
+    chart = np.full((200, 640, 3), 255, dtype=np.uint8)
+    cv2.line(chart, (40, 140), (600, 140), (20, 20, 20), 3)
+    for cx in (100, 240, 380, 520):
+        cv2.rectangle(chart, (cx - 24, 60), (cx + 24, 140), (50, 90, 140), -1)
+
+    res_chart = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(chart), 'expected_count': 4},
+    )
+    assert res_chart.status_code == 200
+    assert res_chart.json()['splittable'] is False
+    assert res_chart.json()['items'] == []

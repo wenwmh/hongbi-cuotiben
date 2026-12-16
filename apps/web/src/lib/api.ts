@@ -58,6 +58,7 @@ import type {
   PartResult,
   PoolQuestion,
   PoolQuestionEditMode,
+  RecropPaperQuestionOptionFigureInput,
   PoolQuestionReference,
   PoolQuestionView,
   PoolStatus,
@@ -112,8 +113,16 @@ import type {
 
 export type ProviderCreateInput = z.input<typeof providerInput>;
 export type ProviderPatchInput = z.input<typeof providerPatch>;
+export interface InlineOptionFigureImageInput {
+  optionKey: string;
+  partId?: string | null;
+  mime: InlineFigureImageInput['mime'];
+  data: string;
+}
+
 export type QuestionCreateInput = z.input<typeof questionInput> & {
   figureImage?: InlineFigureImageInput | null;
+  optionFigureImages?: InlineOptionFigureImageInput[];
 };
 export type QuestionPatchInput = Partial<z.input<typeof questionFields>>;
 export type MistakePatchInput = Partial<z.input<typeof mistakeFields>>;
@@ -153,6 +162,7 @@ export type {
   PartResult,
   PoolQuestion,
   PoolQuestionEditMode,
+  RecropPaperQuestionOptionFigureInput,
   PoolQuestionView,
   PoolStatus,
   PricingCatalogSource,
@@ -416,6 +426,12 @@ export interface RecognizeQuestionResponse {
     figureMode?: MistakeFigureMode;
   };
   croppedFigure: { mime: 'image/jpeg'; data: string } | null;
+  croppedOptionFigures?: Array<{
+    optionKey: string;
+    partId?: string | null;
+    mime: 'image/jpeg';
+    data: string;
+  }>;
   similarPaperQuestions: SimilarPaperQuestionMatch[];
   similarMistakes: SimilarMistakeMatch[];
 }
@@ -924,6 +940,19 @@ export const api = {
     `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
     }`,
+  paperQuestionOptionFigureUrl: (
+    paperId: string,
+    questionId: string,
+    optionKey: string,
+    cacheBust?: string | null,
+    partId?: string | null,
+  ) => {
+    const sp = new URLSearchParams();
+    if (partId) sp.set('partId', partId);
+    if (cacheBust) sp.set('v', cacheBust);
+    const qs = sp.toString();
+    return `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/figure${qs ? `?${qs}` : ''}`;
+  },
   recropPaperQuestionFigure: (
     paperId: string,
     questionId: string,
@@ -936,6 +965,31 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
+  recropPaperQuestionOptionFigure: (
+    paperId: string,
+    questionId: string,
+    optionKey: string,
+    body: RecropPaperQuestionOptionFigureInput,
+  ) =>
+    requestJson<PaperQuestion>(
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/recrop-figure`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  clearPaperQuestionOptionFigure: (
+    paperId: string,
+    questionId: string,
+    optionKey: string,
+    partId?: string | null,
+  ) => {
+    const qs = partId ? `?${new URLSearchParams({ partId }).toString()}` : '';
+    return requestJson<PaperQuestion>(
+      `/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/figure${qs}`,
+      { method: 'DELETE' },
+    );
+  },
   mistakeFigureUrl: (mistakeId: string, cacheBust?: string | null) =>
     `/api/mistakes/${encodeURIComponent(mistakeId)}/figure${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
@@ -970,6 +1024,18 @@ export const api = {
     `/api/questions/${encodeURIComponent(questionId)}/figure${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
     }`,
+  poolQuestionOptionFigureUrl: (
+    questionId: string,
+    optionKey: string,
+    cacheBust?: string | null,
+    partId?: string | null,
+  ) => {
+    const sp = new URLSearchParams();
+    if (partId) sp.set('partId', partId);
+    if (cacheBust) sp.set('v', cacheBust);
+    const qs = sp.toString();
+    return `/api/questions/${encodeURIComponent(questionId)}/options/${encodeURIComponent(optionKey)}/figure${qs ? `?${qs}` : ''}`;
+  },
   createPoolQuestion: (body: CreatePoolQuestionInput) =>
     requestJson<CreatePoolQuestionResponse>('/questions', {
       method: 'POST',

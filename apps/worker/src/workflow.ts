@@ -72,6 +72,7 @@ import {
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
+  collectQuestionFigureKeys,
   hasFormalPaper,
   isAutoDraftPaper,
   linkPaper,
@@ -2157,32 +2158,133 @@ export class Workflow {
           await this.paperState(id, { progressText }, 'extracting');
         },
       });
-      // 高清原图裁剪默认保底：按提取返回的 figureBbox/figurePage 裁剪每题原图配图（具象插图优先走 py-tools 防越界净底抠图）
-      const croppedByNormNo = new Map<string, string>();
+      // 高清原图裁剪默认保底：
+      // 1) 为每题预规划 slotId / poolQuestionId，使单选项图 key 天然挂在 questions/{qid}/figures/ 下，删卷后题库仍可读；
+      // 2) 按提取返回的 figureBbox 裁切题干图，按 optionFigures 逐选项裁切并走 py-tools mode="option" 净化；
+      // 3) 兼容兜底：若模型仍将 4 个横向独立图标打包为 in_stem_figure，且 py-tools 确认 4 列净空可拆，则自动拆为 4 张独立选项图。
+      const preExistingByNo = questionMap(await db.list('paperQuestions', { paperId: id }));
+      const plannedIdsByNormNo = new Map<string, { slotId: string; poolQuestionId: string }>();
       for (const row of rows) {
-        if (!row.figureBbox) continue;
-        const pageNum = row.figurePage ?? 1;
-        const pageBuf = await readPaperPageBuf(pageNum);
-        if (!pageBuf) continue;
-        const cropped = await cropPageFigure(pageBuf, row.figureBbox);
-        if (!cropped) continue;
-        let finalBuf = cropped;
-        if (row.figureKind === 'illustration') {
+        const key = normalizeQuestionNo(row.no);
+        const prev = preExistingByNo.get(key);
+        const slotId = prev?.id ?? randomUUID();
+        let poolQuestionId: string;
+        if (prev?.questionId) {
+          const prevPool = await db.get('questions', prev.questionId);
+          poolQuestionId = prevPool && prevPool.usageCount <= 1 ? prevPool.id : randomUUID();
+        } else {
+          poolQuestionId = (await db.get('questions', slotId)) ? randomUUID() : slotId;
+        }
+        plannedIdsByNormNo.set(key, { slotId, poolQuestionId });
+      }
+
+      const GRAPHIC_CHOICE_STRIP_STEM_RE =
+        /(?:四[款个幅张组]|下列(?:四[款个幅张组])?).*(?:图标|图形|图案)|(?:中心对称|轴对称).*(?:图形|图案|图标)/u;
+
+      const croppedByNormNo = new Map<string, string>();
+      const optionCroppedByNormNo = new Map<string, Map<string, string>>();
+      const autoSplitLayoutByNormNo = new Map<string, 'inline-4'>();
+
+      for (const row of rows) {
+        const key = normalizeQuestionNo(row.no);
+        const planned = plannedIdsByNormNo.get(key)!;
+        let croppedStemBuf: Buffer | null = null;
+
+        if (row.figureBbox) {
+          const pageNum = row.figurePage ?? 1;
+          const pageBuf = await readPaperPageBuf(pageNum);
+          if (pageBuf) {
+            const cropped = await cropPageFigure(pageBuf, row.figureBbox);
+            if (cropped) {
+              let finalBuf = cropped;
+              if (row.figureKind === 'illustration') {
+                try {
+                  const cleaned = await this.deps.py.cleanIllustrationCrop(cropped);
+                  if (cleaned.data) {
+                    const decoded = Buffer.from(cleaned.data, 'base64');
+                    if (decoded.length > 0) finalBuf = decoded;
+                  }
+                } catch {
+                  // py-tools 不可达时平滑降级使用本地 cropPageFigure 结果，绝不中断提取
+                }
+              }
+              croppedStemBuf = finalBuf;
+              const figKey = `papers/${id}/figures/${safeKeySegment(row.no)}-${randomUUID()}.jpg`;
+              writtenFigureKeys.push(figKey);
+              await storage.put(figKey, finalBuf);
+              croppedByNormNo.set(key, figKey);
+            }
+          }
+        }
+
+        // 逐选项独立裁图（含复合题小问 parts[].structuredOptions）
+        const optMap = new Map<string, string>();
+        for (const optMeta of row.optionFigures ?? []) {
+          if (!optMeta.figureBbox) continue;
+          const pageNum = optMeta.figurePage ?? row.figurePage ?? 1;
+          const pageBuf = await readPaperPageBuf(pageNum);
+          if (!pageBuf) continue;
+          const cropped = await cropPageFigure(pageBuf, optMeta.figureBbox);
+          if (!cropped || cropped.length === 0) continue;
+          let finalBuf = cropped;
           try {
-            const cleaned = await this.deps.py.cleanIllustrationCrop(cropped);
+            const cleaned = await this.deps.py.cleanIllustrationCrop(cropped, { mode: 'option' });
             if (cleaned.data) {
               const decoded = Buffer.from(cleaned.data, 'base64');
               if (decoded.length > 0) finalBuf = decoded;
             }
           } catch {
-            // py-tools 不可达时平滑降级使用本地 cropPageFigure 结果，绝不中断提取
+            // py-tools 不可达时平滑降级使用本地 cropPageFigure 结果
+          }
+          const normOptKey = optMeta.optionKey.trim().toUpperCase();
+          const mapKey = `${optMeta.partId ?? (optMeta.partNo ? normalizeQuestionNo(optMeta.partNo) : '')}::${normOptKey}`;
+          const optFigKey = `questions/${planned.poolQuestionId}/figures/opt-${safeKeySegment(normOptKey)}-${randomUUID()}.jpg`;
+          writtenFigureKeys.push(optFigKey);
+          await storage.put(optFigKey, finalBuf);
+          optMap.set(mapKey, optFigKey);
+        }
+
+        // 兼容兜底：若模型仍把 4 个横向独立图标打包为 in_stem_figure 且无矢量图，尝试净空拆分为 4 张独立选项图
+        if (
+          optMap.size === 0 &&
+          row.kind === 'choice' &&
+          row.optionLayout === 'in_stem_figure' &&
+          !row.figureSvg &&
+          !row.diagramSpec &&
+          croppedStemBuf &&
+          GRAPHIC_CHOICE_STRIP_STEM_RE.test(row.stemLatex)
+        ) {
+          const optionKeys =
+            row.structuredOptions.length >= 2 && row.structuredOptions.length <= 6
+              ? row.structuredOptions.map((o) => o.key.trim().toUpperCase())
+              : ['A', 'B', 'C', 'D'];
+          try {
+            const splitRes = await this.deps.py.splitOptionStrip(croppedStemBuf, {
+              expectedCount: optionKeys.length,
+            });
+            if (splitRes.splittable && splitRes.items.length === optionKeys.length) {
+              for (let idx = 0; idx < optionKeys.length; idx++) {
+                const sliceBuf = Buffer.from(splitRes.items[idx].data, 'base64');
+                if (sliceBuf.length === 0) continue;
+                const optKey = optionKeys[idx];
+                const optFigKey = `questions/${planned.poolQuestionId}/figures/opt-${safeKeySegment(optKey)}-${randomUUID()}.jpg`;
+                writtenFigureKeys.push(optFigKey);
+                await storage.put(optFigKey, sliceBuf);
+                optMap.set(`::${optKey}`, optFigKey);
+              }
+              if (optMap.size === optionKeys.length) {
+                croppedByNormNo.delete(key);
+                autoSplitLayoutByNormNo.set(key, 'inline-4');
+              }
+            }
+          } catch {
+            // 拆分失败或 py-tools 不可达时静默保留原整图，由教师在校题页手动重框
           }
         }
-        const key = normalizeQuestionNo(row.no);
-        const figKey = `papers/${id}/figures/${safeKeySegment(row.no)}-${randomUUID()}.jpg`;
-        writtenFigureKeys.push(figKey);
-        await storage.put(figKey, finalBuf);
-        croppedByNormNo.set(key, figKey);
+
+        if (optMap.size > 0) {
+          optionCroppedByNormNo.set(key, optMap);
+        }
       }
       await this.paperState(id, { progressText: '正在整理题单并生成整卷 LaTeX' }, 'extracting');
       const retiredFigureKeys: string[] = [];
@@ -2214,18 +2316,50 @@ export class Workflow {
         const poolStatus = live.sourceKind === 'draft' ? ('candidate' as const) : ('verified' as const);
 
         for (const [orderIndex, row] of rows.entries()) {
-          const { figureBbox: _fb, figurePage: _fp, ...cleanRow } = row;
+          const { figureBbox: _fb, figurePage: _fp, optionFigures: _of, ...cleanRow } = row;
           void _fb;
           void _fp;
+          void _of;
           const key = normalizeQuestionNo(cleanRow.no),
             prev = old.get(key);
           old.delete(key);
+          const planned = plannedIdsByNormNo.get(key);
           const nextFigureImageKey = croppedByNormNo.get(key) ?? null;
           if (nextFigureImageKey) usedFigureKeys.add(nextFigureImageKey);
-          if (prev?.figureImageKey && prev.figureImageKey !== nextFigureImageKey) {
-            retiredFigureKeys.push(prev.figureImageKey);
+
+          const optCropped = optionCroppedByNormNo.get(key);
+          const nextStructuredOptions = cleanRow.structuredOptions.map((opt) => {
+            const normOptKey = opt.key.trim().toUpperCase();
+            const croppedOptKey = optCropped?.get(`::${normOptKey}`) ?? null;
+            const resolvedOptKey = croppedOptKey ?? opt.figureImageKey ?? null;
+            if (resolvedOptKey) usedFigureKeys.add(resolvedOptKey);
+            return {
+              ...opt,
+              figureImageKey: resolvedOptKey,
+            };
+          });
+          const nextParts = (cleanRow.parts ?? []).map((part) => ({
+            ...part,
+            structuredOptions: part.structuredOptions.map((opt) => {
+              const normOptKey = opt.key.trim().toUpperCase();
+              const croppedOptKey =
+                optCropped?.get(`${part.id}::${normOptKey}`) ??
+                optCropped?.get(`${normalizeQuestionNo(part.partNo)}::${normOptKey}`) ??
+                null;
+              const resolvedOptKey = croppedOptKey ?? opt.figureImageKey ?? null;
+              if (resolvedOptKey) usedFigureKeys.add(resolvedOptKey);
+              return {
+                ...opt,
+                figureImageKey: resolvedOptKey,
+              };
+            }),
+          }));
+          for (const prevKey of collectQuestionFigureKeys(prev)) {
+            if (!usedFigureKeys.has(prevKey)) {
+              retiredFigureKeys.push(prevKey);
+            }
           }
-          const slotId = prev?.id ?? randomUUID();
+          const slotId = prev?.id ?? planned?.slotId ?? randomUUID();
           keptSlotIds.add(slotId);
           const prevItem = oldItems.get(slotId);
           const prevQuestionId = prevItem?.questionId ?? prev?.questionId ?? null;
@@ -2234,8 +2368,8 @@ export class Workflow {
             kind: cleanRow.kind,
             stemLatex: cleanRow.stemLatex,
             optionsJson: cleanRow.optionsJson,
-            structuredOptions: cleanRow.structuredOptions,
-            optionLayout: cleanRow.optionLayout,
+            structuredOptions: nextStructuredOptions,
+            optionLayout: autoSplitLayoutByNormNo.get(key) ?? cleanRow.optionLayout,
             hasFigure,
           });
           const contentFingerprint = computeQuestionFingerprint({
@@ -2243,7 +2377,7 @@ export class Workflow {
             stemLatex: normChoice.stemLatex,
             structuredOptions: normChoice.structuredOptions,
             optionsJson: normChoice.optionsJson,
-            parts: cleanRow.parts,
+            parts: nextParts,
           });
           const nextEmbedding = prev?.normalizedText === cleanRow.normalizedText ? prev.embedding : null;
           const nextEmbeddingSpace =
@@ -2257,6 +2391,11 @@ export class Workflow {
           if (prevQuestionId) {
             const livePoolQ = await tx.lock('questions', prevQuestionId);
             if (livePoolQ && livePoolQ.usageCount <= 1) {
+              for (const prevPoolKey of collectQuestionFigureKeys(livePoolQ)) {
+                if (!usedFigureKeys.has(prevPoolKey)) {
+                  retiredFigureKeys.push(prevPoolKey);
+                }
+              }
               await tx.put('questions', {
                 ...livePoolQ,
                 subject: live.subject,
@@ -2266,7 +2405,7 @@ export class Workflow {
                 optionsJson: normChoice.optionsJson,
                 structuredOptions: normChoice.structuredOptions,
                 optionLayout: normChoice.optionLayout,
-                parts: cleanRow.parts ?? [],
+                parts: nextParts,
                 answerLatex: cleanRow.answerLatex,
                 analysisLatex: cleanRow.analysisLatex,
                 answerSource: cleanRow.answerSource ?? livePoolQ.answerSource,
@@ -2291,8 +2430,12 @@ export class Workflow {
               resolvedQuestionId = livePoolQ.id;
             } else {
               if (livePoolQ) recordUsageDecrement(livePoolQ.id);
+              const freshQid =
+                planned?.poolQuestionId && !(await tx.get('questions', planned.poolQuestionId))
+                  ? planned.poolQuestionId
+                  : randomUUID();
               const createdPoolQ = await tx.put('questions', {
-                id: randomUUID(),
+                id: freshQid,
                 ownerId: p.ownerId,
                 poolStatus,
                 subject: live.subject,
@@ -2302,7 +2445,7 @@ export class Workflow {
                 optionsJson: normChoice.optionsJson,
                 structuredOptions: normChoice.structuredOptions,
                 optionLayout: normChoice.optionLayout,
-                parts: cleanRow.parts ?? [],
+                parts: nextParts,
                 answerLatex: cleanRow.answerLatex,
                 analysisLatex: cleanRow.analysisLatex,
                 answerSource: cleanRow.answerSource ?? 'none',
@@ -2327,7 +2470,12 @@ export class Workflow {
               resolvedQuestionId = createdPoolQ.id;
             }
           } else {
-            const candidateQid = (await tx.get('questions', slotId)) ? randomUUID() : slotId;
+            const candidateQid =
+              planned?.poolQuestionId && !(await tx.get('questions', planned.poolQuestionId))
+                ? planned.poolQuestionId
+                : (await tx.get('questions', slotId))
+                  ? randomUUID()
+                  : slotId;
             const createdPoolQ = await tx.put('questions', {
               id: candidateQid,
               ownerId: p.ownerId,
@@ -2339,7 +2487,7 @@ export class Workflow {
               optionsJson: normChoice.optionsJson,
               structuredOptions: normChoice.structuredOptions,
               optionLayout: normChoice.optionLayout,
-              parts: cleanRow.parts ?? [],
+              parts: nextParts,
               answerLatex: cleanRow.answerLatex,
               analysisLatex: cleanRow.analysisLatex,
               answerSource: cleanRow.answerSource ?? 'none',
@@ -2388,6 +2536,7 @@ export class Workflow {
             optionsJson: normChoice.optionsJson,
             structuredOptions: normChoice.structuredOptions,
             optionLayout: normChoice.optionLayout,
+            parts: nextParts,
             figureImageKey: nextFigureImageKey,
             figureMode: resolvedFigureMode,
             embedding: nextEmbedding,
@@ -2397,7 +2546,7 @@ export class Workflow {
           });
         }
         for (const q of old.values()) {
-          if (q.figureImageKey) retiredFigureKeys.push(q.figureImageKey);
+          retiredFigureKeys.push(...collectQuestionFigureKeys(q));
           const removedItem = oldItems.get(q.id);
           if (removedItem) {
             recordUsageDecrement(removedItem.questionId);

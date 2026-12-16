@@ -176,8 +176,8 @@ export function QuestionFigure({
               aria-label={caption ? `${caption}（配图加载失败）` : '原题配图加载失败'}
               data-slot="question-figure-error"
               className={cn(
-                'flex w-full min-w-[200px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-4 text-center text-xs text-[var(--ink-secondary)]',
-                compact ? 'py-4' : 'py-6',
+                'flex w-full min-w-0 flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 text-center text-xs text-[var(--ink-secondary)]',
+                compact ? 'py-3' : 'min-w-[200px] px-4 py-6',
               )}
             >
               <ImageOff className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />

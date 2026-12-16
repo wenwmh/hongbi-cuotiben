@@ -80,6 +80,7 @@ import { FigureRecropModal } from '@/components/FigureRecropModal';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 import { MathText } from '@/components/MathText';
+import { sanitizeSvgClient } from '@/components/SvgFigure';
 import { TaskProgressPanel, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { ContentSoftSwap } from '@/components/ui/motion';
 import {
@@ -380,6 +381,10 @@ function QuestionEditorPane({
   const [splitFormError, setSplitFormError] = useState<string>();
   const splitLock = useSubmitLock();
   const [recropOpen, setRecropOpen] = useState(false);
+  const [recropOptionTarget, setRecropOptionTarget] = useState<{
+    optionKey: string;
+    partId?: string;
+  } | null>(null);
   const [redrawOpen, setRedrawOpen] = useState(false);
   const redrawTrigger = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
@@ -692,6 +697,31 @@ function QuestionEditorPane({
     [optionsText],
   );
 
+  const applyOptionFigureUpdated = (updated: PaperQuestion) => {
+    setOptionLayout(updated.optionLayout ?? 'auto');
+    setOptionsText((updated.optionsJson ?? []).join('\n'));
+    setPartDrafts(toPartDrafts(updated.parts));
+    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev,
+    );
+    refreshSharedQuestion(queryClient);
+  };
+
+  const clearOptionFigureMutation = useMutation({
+    mutationFn: ({ optionKey, partId }: { optionKey: string; partId?: string }) =>
+      api.clearPaperQuestionOptionFigure(paperId, question.id, optionKey, partId),
+    onSuccess: (updated, vars) => {
+      applyOptionFigureUpdated(updated);
+      push(`已清除选项 ${vars.optionKey} 配图`, 'success');
+    },
+    onError: (err) => push((err as Error).message || '清除选项配图失败', 'error'),
+  });
+
   const previewStructuredOptions = useMemo(() => {
     if (kind !== 'choice' || isGraphicChoiceMode) return [];
     const origStructured = question.structuredOptions ?? [];
@@ -700,6 +730,9 @@ function QuestionEditorPane({
     );
     if (!hasOptionFigure) {
       return undefined;
+    }
+    if (previewOptions.length === 0) {
+      return origStructured;
     }
     const figByKey = new Map(
       origStructured.map((o) => [o.key.trim().toUpperCase(), o]),
@@ -721,6 +754,75 @@ function QuestionEditorPane({
       };
     });
   }, [kind, isGraphicChoiceMode, question.structuredOptions, previewOptions]);
+
+  const editableOptionFigureRows = useMemo(() => {
+    if (kind !== 'choice') return [];
+    const byKey = new Map<
+      string,
+      { key: string; label: string; figureSvg: string | null; figureImageKey: string | null }
+    >();
+    const order: string[] = [];
+    const upsert = (
+      rawKey: string,
+      patch: Partial<{ label: string; figureSvg: string | null; figureImageKey: string | null }>,
+    ) => {
+      const k = rawKey.trim().toUpperCase();
+      if (!k) return;
+      const existing = byKey.get(k);
+      if (!existing) {
+        order.push(k);
+        byKey.set(k, {
+          key: k,
+          label: patch.label ?? '',
+          figureSvg: patch.figureSvg ?? null,
+          figureImageKey: patch.figureImageKey ?? null,
+        });
+      } else {
+        byKey.set(k, {
+          ...existing,
+          ...(patch.label !== undefined ? { label: patch.label } : {}),
+          ...(patch.figureSvg !== undefined ? { figureSvg: patch.figureSvg } : {}),
+          ...(patch.figureImageKey !== undefined ? { figureImageKey: patch.figureImageKey } : {}),
+        });
+      }
+    };
+    for (const o of question.structuredOptions ?? []) {
+      upsert(o.key, {
+        label: o.contentLatex.trim(),
+        figureSvg: o.figureSvg ?? null,
+        figureImageKey: o.figureImageKey ?? null,
+      });
+    }
+    previewOptions.forEach((raw, idx) => {
+      const match = raw.match(/^\s*(?:\(?([A-HＡ-Ｈ])\)?)\s*(?:[.．、:：)\）]\s*|\s+)(.*)$/s);
+      const rawKey = match
+        ? match[1]
+            .replace(/[\uFF21-\uFF28]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+            .toUpperCase()
+        : String.fromCharCode(65 + Math.min(25, idx));
+      const body = match ? match[2].trim() : raw.trim();
+      upsert(rawKey, { label: body });
+    });
+    if (order.length === 0) {
+      for (const k of ['A', 'B', 'C', 'D']) {
+        upsert(k, {});
+      }
+    }
+    return order.map((k) => {
+      const item = byKey.get(k)!;
+      return {
+        ...item,
+        imageUrl: item.figureImageKey
+          ? api.paperQuestionOptionFigureUrl(paperId, question.id, item.key, item.figureImageKey)
+          : null,
+        safeSvg: item.figureSvg?.trim() ? sanitizeSvgClient(item.figureSvg) : '',
+      };
+    });
+  }, [kind, question.structuredOptions, previewOptions, paperId, question.id]);
+
+  const hasAnyEditableOptionFigure = editableOptionFigureRows.some(
+    (row) => Boolean(row.imageUrl || row.safeSvg),
+  );
 
   const parsedMaxScore = hasParts ? partsAnalysis.totalScore : Number(maxScoreText);
   const rubricAnalysis = useMemo(() => analyzeRubricDrafts(rubricDrafts), [rubricDrafts]);
@@ -1155,20 +1257,162 @@ function QuestionEditorPane({
                     );
                   })}
                 </div>
+                {pageCount > 0 && (
+                  <div className="border-t border-[var(--brand-border)]/70 pt-2 space-y-1.5">
+                    <p className="text-[11px] text-[var(--ink-secondary)]">
+                      若是四幅独立图标/图形选项，可直接逐项从原卷框选为独立选项图：
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['A', 'B', 'C', 'D'] as const).map((optKey) => (
+                        <button
+                          key={optKey}
+                          type="button"
+                          onClick={() => setRecropOptionTarget({ optionKey: optKey })}
+                          className={cn(
+                            'inline-flex h-7 max-sm:min-h-[38px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-white px-2 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer',
+                            SOLID_FOCUS_RING,
+                          )}
+                        >
+                          <Crop className="h-3 w-3" />
+                          框选 {optKey}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
-              <div>
-                <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
-                  选项（每行一个，支持 LaTeX）
-                </label>
-                <Textarea
-                  id={`q-${question.id}-options`}
-                  rows={3}
-                  value={optionsText}
-                  onChange={(e) => setOptionsText(e.target.value)}
-                  placeholder={'A. $x = 1$\nB. $x = 2$'}
-                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-                />
+              <div className="space-y-2.5">
+                <div>
+                  <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                    选项（每行一个，支持 LaTeX）
+                  </label>
+                  <Textarea
+                    id={`q-${question.id}-options`}
+                    rows={3}
+                    value={optionsText}
+                    onChange={(e) => setOptionsText(e.target.value)}
+                    placeholder={'A. $x = 1$\nB. $x = 2$'}
+                    className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                  />
+                </div>
+
+                {(pageCount > 0 || hasAnyEditableOptionFigure) && (
+                  <div
+                    data-slot="per-option-figures-editor"
+                    className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-2.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                        分选项独立配图（A/B/C/D 各自框图）
+                      </span>
+                      {hasAnyEditableOptionFigure && (
+                        <div
+                          role="group"
+                          aria-label="图文选项排列方式"
+                          className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 text-[10.5px]"
+                        >
+                          {(
+                            [
+                              ['inline-4', '4列'],
+                              ['grid-2', '2×2'],
+                              ['auto', '自动'],
+                            ] as const
+                          ).map(([val, text]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              aria-pressed={optionLayout === val}
+                              onClick={() => setOptionLayout(val)}
+                              className={cn(
+                                'rounded-[3px] px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
+                                optionLayout === val
+                                  ? 'bg-[var(--brand)] text-white'
+                                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+                              )}
+                            >
+                              {text}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {editableOptionFigureRows.map((row) => {
+                        const hasOptFig = Boolean(row.imageUrl || row.safeSvg);
+                        const isClearing =
+                          clearOptionFigureMutation.isPending &&
+                          clearOptionFigureMutation.variables?.optionKey === row.key;
+                        return (
+                          <div
+                            key={row.key}
+                            data-slot="option-figure-editor-row"
+                            data-option-key={row.key}
+                            className="flex items-center gap-2.5 rounded-[5px] border border-[var(--border-default)] bg-white px-2.5 py-1.5"
+                          >
+                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-[var(--brand-tint)] font-mono-data text-xs font-bold text-[var(--brand-ink)]">
+                              {row.key}
+                            </span>
+                            {row.imageUrl ? (
+                              <img
+                                src={row.imageUrl}
+                                alt={`选项 ${row.key} 缩略图`}
+                                className="h-9 w-9 shrink-0 rounded-[4px] border border-[var(--border-default)] bg-white object-contain p-0.5"
+                              />
+                            ) : row.safeSvg ? (
+                              <div
+                                className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 [&>svg]:max-h-full [&>svg]:max-w-full"
+                                dangerouslySetInnerHTML={{ __html: row.safeSvg }}
+                              />
+                            ) : null}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                                选项 {row.key}
+                              </p>
+                              <p className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                                {row.imageUrl ? '独立原图' : row.safeSvg ? '矢量配图' : '未配图'}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {pageCount > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`${hasOptFig ? '重框' : '框选'}选项 ${row.key} 配图`}
+                                  onClick={() => setRecropOptionTarget({ optionKey: row.key })}
+                                  className={cn(
+                                    'inline-flex h-7 max-sm:min-h-[36px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer',
+                                    SOLID_FOCUS_RING,
+                                  )}
+                                >
+                                  <Crop className="h-3 w-3" />
+                                  {hasOptFig ? '重框' : '框选配图'}
+                                </button>
+                              )}
+                              {hasOptFig && (
+                                <button
+                                  type="button"
+                                  disabled={isClearing}
+                                  aria-label={`清除选项 ${row.key} 配图`}
+                                  onClick={() =>
+                                    clearOptionFigureMutation.mutate({ optionKey: row.key })
+                                  }
+                                  className={cn(
+                                    'inline-flex h-7 max-sm:min-h-[36px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-white px-2 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong-border)] hover:text-[var(--verdict-wrong)] cursor-pointer disabled:opacity-50',
+                                    SOLID_FOCUS_RING,
+                                  )}
+                                >
+                                  <X className="h-3 w-3" />
+                                  <span>清除</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1640,6 +1884,9 @@ function QuestionEditorPane({
             <CompositeQuestionView
               stemLatex={stemLatex}
               emptyStemFallback="在左侧输入题干 LaTeX 即时渲染…"
+              paperId={paperId}
+              paperQuestionId={question.id}
+              questionId={question.questionId}
               figureImageUrl={
                 question.figureImageKey
                   ? api.paperQuestionFigureUrl(paperId, question.id, question.figureImageKey)
@@ -2036,6 +2283,42 @@ function QuestionEditorPane({
             );
             refreshSharedQuestion(queryClient);
             push(`已更新第 ${no.trim() || question.no} 题原图配图`, 'success');
+          }}
+        />
+      )}
+
+      {pageCount > 0 && (
+        <FigureRecropModal
+          open={Boolean(recropOptionTarget)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setRecropOptionTarget(null);
+          }}
+          paperId={paperId}
+          questionId={`${question.id}-opt-${recropOptionTarget?.optionKey ?? ''}`}
+          questionNo={no || question.no}
+          pageCount={pageCount}
+          initialPage={currentPage}
+          title={`框选选项 ${recropOptionTarget?.optionKey ?? ''} 配图 · 第 ${no || question.no} 题`}
+          description={`在原卷页面框选仅属于选项 ${recropOptionTarget?.optionKey ?? ''} 的图案或图标，系统将自动净化边缘并保存为该选项独立配图。`}
+          saveLabel={`保存为选项 ${recropOptionTarget?.optionKey ?? ''} 配图`}
+          customSave={async ({ page, bbox, cleanBackground }) => {
+            if (!recropOptionTarget) return;
+            const updated = await api.recropPaperQuestionOptionFigure(
+              paperId,
+              question.id,
+              recropOptionTarget.optionKey,
+              {
+                page,
+                bbox,
+                cleanBackground,
+                ...(recropOptionTarget.partId ? { partId: recropOptionTarget.partId } : {}),
+              },
+            );
+            applyOptionFigureUpdated(updated);
+            push(
+              `已更新第 ${no.trim() || question.no} 题选项 ${recropOptionTarget.optionKey} 配图`,
+              'success',
+            );
           }}
         />
       )}
@@ -2572,6 +2855,9 @@ function PaperPhotoCaptureDialog({
         knowledgePoints,
         figureImage:
           keepCroppedFigure && recognized?.croppedFigure ? recognized.croppedFigure : undefined,
+        ...(recognized?.croppedOptionFigures?.length
+          ? { optionFigureImages: recognized.croppedOptionFigures }
+          : {}),
       });
     },
     onSuccess: (created) => {

@@ -48,6 +48,7 @@ import {
 import type { Entities, PaperQuestion, PaperSourceAsset, PoolQuestion, QuestionPart } from '@hongbi/schema';
 import {
   byOrder,
+  collectQuestionFigureKeys,
   cropPageFigure,
   isAutoDraftPaper,
   ModelConfigurationError,
@@ -951,6 +952,7 @@ export function paperRoutes(ctx: Context) {
       }
 
       let croppedFigure: { mime: 'image/jpeg'; data: string } | null = null;
+      let croppedFigureBuf: Buffer | null = null;
       if (recognized.figure_bbox) {
         let cropped = await cropPageFigure(origBuf, recognized.figure_bbox).catch(() => null);
         if (cropped && cropped.length > 0 && recognized.figureKind === 'illustration') {
@@ -965,7 +967,82 @@ export function paperRoutes(ctx: Context) {
           }
         }
         if (cropped && cropped.length > 0) {
+          croppedFigureBuf = cropped;
           croppedFigure = { mime: 'image/jpeg', data: cropped.toString('base64') };
+        }
+      }
+
+      const croppedOptionFigures: Array<{
+        optionKey: string;
+        partId?: string | null;
+        mime: 'image/jpeg';
+        data: string;
+      }> = [];
+      let resolvedRecognizedLayout = recognized.optionLayout ?? 'auto';
+      let resolvedRecognizedStructuredOptions = recognized.structuredOptions ?? [];
+
+      for (const optMeta of recognized.optionFigures ?? []) {
+        if (!optMeta.figureBbox) continue;
+        let cropped = await cropPageFigure(origBuf, optMeta.figureBbox).catch(() => null);
+        if (!cropped || cropped.length === 0) continue;
+        try {
+          const cleaned = await workflow.deps.py.cleanIllustrationCrop(cropped, { mode: 'option' });
+          if (cleaned.data) {
+            const decoded = Buffer.from(cleaned.data, 'base64');
+            if (decoded.length > 0) cropped = decoded;
+          }
+        } catch {
+          // py-tools 不可达时平滑降级
+        }
+        croppedOptionFigures.push({
+          optionKey: optMeta.optionKey.trim().toUpperCase(),
+          ...(optMeta.partId ? { partId: optMeta.partId } : {}),
+          mime: 'image/jpeg',
+          data: cropped.toString('base64'),
+        });
+      }
+
+      if (
+        croppedOptionFigures.length === 0 &&
+        recognized.kind === 'choice' &&
+        resolvedRecognizedLayout === 'in_stem_figure' &&
+        !recognized.figureSvg &&
+        !recognized.diagramSpec &&
+        croppedFigureBuf &&
+        /(?:四[款个幅张组]|下列(?:四[款个幅张组])?).*(?:图标|图形|图案)|(?:中心对称|轴对称).*(?:图形|图案|图标)/u.test(
+          recognized.stemLatex,
+        )
+      ) {
+        const keys =
+          resolvedRecognizedStructuredOptions.length >= 2 &&
+          resolvedRecognizedStructuredOptions.length <= 6
+            ? resolvedRecognizedStructuredOptions.map((o) => o.key.trim().toUpperCase())
+            : ['A', 'B', 'C', 'D'];
+        try {
+          const splitRes = await workflow.deps.py.splitOptionStrip(croppedFigureBuf, {
+            expectedCount: keys.length,
+          });
+          if (splitRes.splittable && splitRes.items.length === keys.length) {
+            for (let idx = 0; idx < keys.length; idx++) {
+              croppedOptionFigures.push({
+                optionKey: keys[idx],
+                mime: 'image/jpeg',
+                data: splitRes.items[idx].data,
+              });
+            }
+            resolvedRecognizedLayout = 'inline-4';
+            if (resolvedRecognizedStructuredOptions.length === 0) {
+              resolvedRecognizedStructuredOptions = keys.map((k) => ({
+                key: k,
+                contentLatex: '',
+                figureSvg: null,
+                figureImageKey: null,
+              }));
+            }
+            croppedFigure = null;
+          }
+        } catch {
+          // 静默保留整图
         }
       }
 
@@ -1062,8 +1139,8 @@ export function paperRoutes(ctx: Context) {
           maxScore: recognized.maxScore,
           stemLatex: recognized.stemLatex,
           optionsJson: recognized.optionsJson,
-          structuredOptions: recognized.structuredOptions ?? [],
-          optionLayout: recognized.optionLayout ?? 'auto',
+          structuredOptions: resolvedRecognizedStructuredOptions,
+          optionLayout: resolvedRecognizedLayout,
           parts: recognized.parts ?? [],
           answerLatex: recognized.answerLatex,
           analysisLatex: recognized.analysisLatex,
@@ -1078,6 +1155,7 @@ export function paperRoutes(ctx: Context) {
           diagramSpec: recognized.diagramSpec ?? null,
         },
         croppedFigure,
+        croppedOptionFigures,
         similarPaperQuestions,
         similarMistakes,
       };
@@ -1170,7 +1248,7 @@ export function paperRoutes(ctx: Context) {
           (await tx.lockPaperReferencedQuestions(live.id)).map((q) => [q.id, q]),
         );
         const { items, mirrors } = await guardPaperDeletion(tx, live.id, lockedIds);
-        const retiredFigureKeys = mirrors.map((q) => q.figureImageKey).filter((k): k is string => Boolean(k));
+        const retiredFigureKeys = mirrors.flatMap((q) => collectQuestionFigureKeys(q));
         const referencedQuestionIds = [...items, ...mirrors].map((row) => row.questionId);
         const stamp = nextUpdatedAt(live.updatedAt);
         await tx.remove('papers', live.id);
@@ -1198,6 +1276,7 @@ export function paperRoutes(ctx: Context) {
       reference?: z.infer<typeof poolQuestionReference>;
       uploadedFigureImageKey?: string | null;
       uploadedPoolFigureImageKey?: string | null;
+      uploadedOptionFigureKeys?: Map<string, string>;
       preferredPoolQuestionId?: string;
       uploadedFigureSha256?: string | null;
       explicitMaxScore?: boolean;
@@ -1305,13 +1384,31 @@ export function paperRoutes(ctx: Context) {
               liveOptionLayout: 'auto',
               hasFigure,
             });
+            const uploadedOptMap = opts?.uploadedOptionFigureKeys;
+            const structuredWithUploaded =
+              uploadedOptMap && uploadedOptMap.size > 0
+                ? (resolvedOpts.structuredOptions ?? []).map((o) => {
+                    const uk = uploadedOptMap.get(`::${o.key.trim().toUpperCase()}`);
+                    return uk ? { ...o, figureImageKey: uk } : o;
+                  })
+                : resolvedOpts.structuredOptions;
+            const partsWithUploaded =
+              uploadedOptMap && uploadedOptMap.size > 0
+                ? (mergedInput.parts ?? []).map((part) => ({
+                    ...part,
+                    structuredOptions: part.structuredOptions.map((o) => {
+                      const uk = uploadedOptMap.get(`${part.id}::${o.key.trim().toUpperCase()}`);
+                      return uk ? { ...o, figureImageKey: uk } : o;
+                    }),
+                  }))
+                : mergedInput.parts;
             const norm = normalizeQuestionContent({
               kind: prepared.kind,
               stemLatex: prepared.stemLatex,
               optionsJson: resolvedOpts.optionsJson,
-              structuredOptions: resolvedOpts.structuredOptions,
+              structuredOptions: structuredWithUploaded,
               optionLayout: resolvedOpts.optionLayout,
-              parts: mergedInput.parts,
+              parts: partsWithUploaded,
               figureKind: mergedInput.figureKind,
               figureSvg: prepared.figureSvg,
               figureTikz: prepared.figureTikz,
@@ -1370,6 +1467,12 @@ export function paperRoutes(ctx: Context) {
                 opts.uploadedPoolFigureImageKey !== poolQ.figureImageKey
               ) {
                 retired.add(opts.uploadedPoolFigureImageKey);
+              }
+              if (uploadedOptMap && uploadedOptMap.size > 0) {
+                const keptPoolKeys = new Set(collectQuestionFigureKeys(poolQ));
+                for (const uk of uploadedOptMap.values()) {
+                  if (!keptPoolKeys.has(uk)) retired.add(uk);
+                }
               }
             }
             const slotScores = resolveCompositeSlotScores(
@@ -1573,8 +1676,18 @@ export function paperRoutes(ctx: Context) {
 
             if (livePoolQ && resolvedQuestionId) {
               const previousDefaultMaxScore = livePoolQ.defaultMaxScore;
-              if (livePoolQ.figureImageKey && livePoolQ.figureImageKey !== nextFigureImageKey) {
-                retired.add(livePoolQ.figureImageKey);
+              const nextKeptKeys = new Set([
+                ...(nextFigureImageKey ? [nextFigureImageKey] : []),
+                ...collectQuestionFigureKeys({
+                  structuredOptions: norm.structuredOptions,
+                  parts: norm.parts,
+                }),
+              ]);
+              for (const prevKey of collectQuestionFigureKeys(livePoolQ)) {
+                if (!nextKeptKeys.has(prevKey)) retired.add(prevKey);
+              }
+              for (const prevKey of collectQuestionFigureKeys(old)) {
+                if (!nextKeptKeys.has(prevKey)) retired.add(prevKey);
               }
               const updatedPoolQ = await tx.put('questions', {
                 ...livePoolQ,
@@ -1678,10 +1791,17 @@ export function paperRoutes(ctx: Context) {
     return txRes.saved;
   }
   const params = z.object({ qid: id });
+  const inlineOptionFigureImageInput = z.strictObject({
+    optionKey: z.string().trim().min(1).max(16),
+    partId: id.nullable().optional(),
+    mime: inlineFigureImageInput.shape.mime,
+    data: inlineFigureImageInput.shape.data,
+  });
   const createPaperQuestionBody = questionInput
     .extend({
       maxScore: questionFields.shape.maxScore.optional(),
       figureImage: inlineFigureImageInput.nullable().optional(),
+      optionFigureImages: z.array(inlineOptionFigureImageInput).max(20).optional(),
     })
     .strict()
     .or(poolQuestionReference.extend({ no: questionFields.shape.no, maxScore: questionFields.shape.maxScore }));
@@ -1695,33 +1815,46 @@ export function paperRoutes(ctx: Context) {
         const saved = await editQuestion(a, req.params.id, undefined, { no, maxScore }, { reference });
         return reply.code(201).send(stripEmbedding(exists(saved)));
       }
-      const { figureImage, ...fields } = req.body;
+      const { figureImage, optionFigureImages, ...fields } = req.body;
       const explicitMaxScore = fields.maxScore !== undefined;
       let uploadedFigureKey: string | null = null;
       let uploadedPoolFigureKey: string | null = null;
       let preferredPoolQuestionId: string | undefined;
       let uploadedFigureSha256: string | null = null;
-      if (figureImage) {
+      const uploadedOptionFigureKeys = new Map<string, string>();
+      const uploadedExtraKeys: string[] = [];
+      if (figureImage || (optionFigureImages && optionFigureImages.length > 0)) {
         await read(a, req.params.id);
         limitUpload(a.id);
-        const decoded = decodeImageByMagic(figureImage.data, RECOGNIZE_IMAGE_MAX_BYTES);
-        const ext = IMAGE_MIME_EXT[decoded.mime];
         preferredPoolQuestionId = randomUUID();
-        uploadedFigureKey = `papers/${req.params.id}/figures/photo-${randomUUID()}.${ext}`;
-        uploadedPoolFigureKey = `questions/${preferredPoolQuestionId}/figures/photo-${randomUUID()}.${ext}`;
-        uploadedFigureSha256 = createHash('sha256').update(decoded.buf).digest('hex');
-        await storage.put(uploadedFigureKey, decoded.buf);
-        try {
-          await storage.put(uploadedPoolFigureKey, decoded.buf);
-        } catch (err) {
-          await storage.delete(uploadedFigureKey).catch(() => {});
-          throw err;
-        }
       }
       try {
+        if (figureImage && preferredPoolQuestionId) {
+          const decoded = decodeImageByMagic(figureImage.data, RECOGNIZE_IMAGE_MAX_BYTES);
+          const ext = IMAGE_MIME_EXT[decoded.mime];
+          uploadedFigureKey = `papers/${req.params.id}/figures/photo-${randomUUID()}.${ext}`;
+          uploadedPoolFigureKey = `questions/${preferredPoolQuestionId}/figures/photo-${randomUUID()}.${ext}`;
+          uploadedFigureSha256 = createHash('sha256').update(decoded.buf).digest('hex');
+          await storage.put(uploadedFigureKey, decoded.buf);
+          await storage.put(uploadedPoolFigureKey, decoded.buf);
+        }
+        if (optionFigureImages && optionFigureImages.length > 0 && preferredPoolQuestionId) {
+          for (const item of optionFigureImages) {
+            const decoded = decodeImageByMagic(item.data, RECOGNIZE_IMAGE_MAX_BYTES);
+            const ext = IMAGE_MIME_EXT[decoded.mime];
+            const optKey = item.optionKey.trim().toUpperCase();
+            const safeOpt = optKey.replace(/[^A-Za-z0-9]/g, '') || 'opt';
+            const key = `questions/${preferredPoolQuestionId}/figures/opt-${safeOpt}-${randomUUID()}.${ext}`;
+            await storage.put(key, decoded.buf);
+            uploadedExtraKeys.push(key);
+            uploadedOptionFigureKeys.set(`${item.partId ?? ''}::${optKey}`, key);
+          }
+        }
         const saved = await editQuestion(a, req.params.id, undefined, fields, {
           uploadedFigureImageKey: uploadedFigureKey,
           uploadedPoolFigureImageKey: uploadedPoolFigureKey,
+          uploadedOptionFigureKeys:
+            uploadedOptionFigureKeys.size > 0 ? uploadedOptionFigureKeys : undefined,
           preferredPoolQuestionId,
           uploadedFigureSha256,
           explicitMaxScore,
@@ -1733,6 +1866,9 @@ export function paperRoutes(ctx: Context) {
         }
         if (uploadedPoolFigureKey) {
           await storage.delete(uploadedPoolFigureKey).catch(() => {});
+        }
+        for (const extraKey of uploadedExtraKeys) {
+          await storage.delete(extraKey).catch(() => {});
         }
         throw err;
       }
@@ -2134,8 +2270,9 @@ export function paperRoutes(ctx: Context) {
       const a = await teacher(req),
         q = exists(await db.get('paperQuestions', req.params.qid));
       await editQuestion(a, q.paperId, q.id, null, { expectedUpdatedAt: req.query.expectedUpdatedAt });
-      if (q.figureImageKey) {
-        await cleanupRetiredQuestionFigureKeys(db, storage, [q.figureImageKey]);
+      const retiredKeys = collectQuestionFigureKeys(q);
+      if (retiredKeys.length > 0) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, retiredKeys);
       }
       return reply.code(204).send();
     },
@@ -2580,9 +2717,16 @@ export function paperRoutes(ctx: Context) {
             rubric: mergedRubric,
           }),
         );
+        const keptMergedKeys = new Set([
+          ...(figureHolder?.figureImageKey ? [figureHolder.figureImageKey] : []),
+          ...collectQuestionFigureKeys({
+            structuredOptions: merged.structuredOptions,
+            parts: merged.parts,
+          }),
+        ]);
         const retiredMergeFigureKeys = picked
-          .map((q) => q.figureImageKey)
-          .filter((k): k is string => Boolean(k && k !== figureHolder?.figureImageKey));
+          .flatMap((q) => collectQuestionFigureKeys(q))
+          .filter((k) => !keptMergedKeys.has(k));
         const stamp = nextUpdatedAt(p.updatedAt, ...picked.map((row) => row.updatedAt));
         const normMerged = normalizeQuestionContent({
           kind: merged.kind,

@@ -47,6 +47,7 @@ import {
   isBuiltinPromptId,
   composeGradingPrompt,
   composeExtractPrompt,
+  composeSingleQuestionPrompt,
   composeSolveAnchorPrompt,
   solveBeforeGrade,
   shouldAdversarialRecheck,
@@ -6119,4 +6120,133 @@ it('aligns OptionLayout, StructuredOption/QuestionPart figureImageKey, AnswerSou
   expect(tex).toContain('(1) 判断单调性');
   const md = paperMarkdown('对齐测试卷', extracted);
   expect(md).toContain('A. 递增');
+});
+
+it('per-option figures: preserves per-option figureBbox, compiles option diagramSpec to figureSvg, and enforces prompt contract', async () => {
+  const extractPrompt = composeExtractPrompt();
+  expect(extractPrompt).toContain('分选项独立配图');
+  expect(extractPrompt).toContain('figure_bbox');
+  expect(extractPrompt).toContain('严禁偷懒把四个独立选项打包成题干的一张 in_stem_figure');
+
+  const singlePrompt = composeSingleQuestionPrompt();
+  expect(singlePrompt).toContain('figure_bbox');
+  expect(singlePrompt).toContain('inline-4');
+
+  // normalizeChoiceOptions must not collapse pure-figure options carrying figureBbox or diagramSpec
+  const normPureFig = normalizeChoiceOptions({
+    kind: 'choice',
+    optionsJson: [],
+    optionLayout: 'in_stem_figure',
+    hasFigure: true,
+    structuredOptions: [
+      { key: 'A', contentLatex: '', figureSvg: null, figureBbox: [40, 210, 230, 390] },
+      { key: 'B', contentLatex: '', figureSvg: null, figureBbox: [280, 210, 470, 390] },
+      { key: 'C', contentLatex: '', figureSvg: null, figureBbox: [520, 210, 710, 390] },
+      { key: 'D', contentLatex: '', figureSvg: null, figureBbox: [760, 210, 950, 390] },
+    ],
+  });
+  expect(normPureFig.optionLayout).toBe('inline-4');
+  expect(normPureFig.structuredOptions).toHaveLength(4);
+  expect(normPureFig.optionsJson).toEqual(['A.', 'B.', 'C.', 'D.']);
+
+  // extractPaper extracts per-option figure_bbox (App icons) and compiles per-option diagramSpec (4 parabolas)
+  const renderCalls: Array<Record<string, unknown>> = [];
+  const extracted = await extractPaper({
+    pages: [{ page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '第1页' }],
+    ask: async () => ({
+      questions: [
+        {
+          no: '1',
+          kind: 'choice',
+          maxScore: 3,
+          stemLatex: '以下是四款常用的人工智能大模型的图标，其文字上方的图案是中心对称图形的是（ ）',
+          optionsJson: ['A. DeepSeek', 'B. ChatGPT', 'C. 文心一言', 'D. 夸克'],
+          optionLayout: 'inline-4',
+          figureKind: 'none',
+          figure_bbox: null,
+          structuredOptions: [
+            { key: 'A', contentLatex: 'DeepSeek', figure_bbox: [80, 220, 260, 400], figure_page: 1 },
+            { key: 'B', contentLatex: 'ChatGPT', figure_bbox: [300, 220, 480, 400], figure_page: 1 },
+            { key: 'C', contentLatex: '文心一言', figure_bbox: [520, 220, 700, 400], figure_page: 1 },
+            { key: 'D', contentLatex: '夸克', figure_bbox: [740, 220, 920, 400], figure_page: 1 },
+          ],
+          answerLatex: 'B',
+          analysisLatex: 'B 中的图案绕中心旋转 180° 后与自身重合。',
+          knowledgePoints: ['中心对称图形'],
+        },
+        {
+          no: '2',
+          kind: 'choice',
+          maxScore: 3,
+          stemLatex: '二次函数 $y = x^2 - 1$ 的大致图像是（ ）',
+          optionsJson: [],
+          optionLayout: 'grid-2',
+          figureKind: 'none',
+          structuredOptions: [
+            {
+              key: 'A',
+              contentLatex: '',
+              diagramSpec: { kind: 'function_plot', x_range: [-3, 3], y_range: [-3, 3], curves: [{ expr: 'x**2 - 1' }] },
+            },
+            {
+              key: 'B',
+              contentLatex: '',
+              diagramSpec: { kind: 'function_plot', x_range: [-3, 3], y_range: [-3, 3], curves: [{ expr: 'x**2 + 1' }] },
+            },
+          ],
+          answerLatex: 'A',
+          analysisLatex: '顶点在 $(0, -1)$ 且开口向上。',
+          knowledgePoints: ['二次函数图像'],
+        },
+      ],
+    }),
+    renderDiagram: async (spec) => {
+      renderCalls.push(spec);
+      return {
+        svg: `<svg viewBox="0 0 120 90"><path d="M10 10 L110 80" data-k="${String(spec.kind)}"/></svg>`,
+        tikz: '',
+      };
+    },
+  });
+
+  expect(extracted).toHaveLength(2);
+  expect(extracted[0].optionLayout).toBe('inline-4');
+  expect(extracted[0].optionFigures).toHaveLength(4);
+  expect(extracted[0].optionFigures?.map((f) => f.optionKey)).toEqual(['A', 'B', 'C', 'D']);
+  expect(extracted[0].structuredOptions.map((o) => o.contentLatex)).toEqual([
+    'DeepSeek',
+    'ChatGPT',
+    '文心一言',
+    '夸克',
+  ]);
+  expect(extracted[1].optionLayout).toBe('grid-2');
+  expect(renderCalls).toHaveLength(2);
+  expect(extracted[1].structuredOptions[0].figureSvg).toContain('<svg');
+  expect(extracted[1].structuredOptions[1].figureSvg).toContain('<svg');
+
+  // extractSingleQuestion also preserves optionFigures and compiles option diagramSpec
+  const single = await extractSingleQuestion({
+    page: { page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '单题拍照图片' },
+    ask: async () => ({
+      title: '人工智能图标中心对称判定',
+      no: '1',
+      kind: 'choice',
+      maxScore: 3,
+      stemLatex: '以下图标是中心对称图形的是（ ）',
+      optionsJson: [],
+      optionLayout: 'inline-4',
+      structuredOptions: [
+        { key: 'A', contentLatex: 'DeepSeek', figure_bbox: [60, 300, 240, 520] },
+        { key: 'B', contentLatex: 'ChatGPT', figure_bbox: [290, 300, 470, 520] },
+      ],
+      answerLatex: 'B',
+      analysisLatex: 'ChatGPT 图标是中心对称图形。',
+      knowledgePoints: ['中心对称图形'],
+      figure_bbox: null,
+      figureKind: 'none',
+    }),
+  });
+  expect(single.optionLayout).toBe('inline-4');
+  expect(single.optionFigures).toHaveLength(2);
+  expect(single.optionFigures?.[0].figureBbox).toEqual([60, 300, 240, 520]);
 });

@@ -457,16 +457,58 @@ function formatWorksheetOptionLines(
   return optionsJson.map((o) => o.trim()).filter(Boolean);
 }
 
+interface MistakeWorksheetOption {
+  key: string;
+  contentLatex: string;
+  figure: MistakeWorksheetFigure | null;
+}
+
 interface MistakeWorksheetItem {
   result: QuestionResult;
   stemLatex: string;
+  optionLayout: OptionLayout;
   optionsLines: string[];
+  structuredOptions: MistakeWorksheetOption[];
   parts: QuestionPart[];
+  partOptions: MistakeWorksheetOption[][];
   partFigureMdPaths: Array<string | null>;
   answerLatex: string;
   analysisLatex: string;
   rubricSummary: string[];
   figure: MistakeWorksheetFigure | null;
+}
+
+function renderWorksheetOptionsHtml(
+  questionNo: string,
+  layout: OptionLayout,
+  structured: readonly MistakeWorksheetOption[],
+  fallbackLines: readonly string[],
+): string {
+  if (layout === 'in_stem_figure') return '';
+  if (structured.some((o) => o.figure !== null)) {
+    const gridCls = layout === 'inline-4' ? 'option-grid option-grid-4' : 'option-grid option-grid-2';
+    const cards = structured
+      .map((opt) => {
+        let mediaHtml = '';
+        if (opt.figure) {
+          if (opt.figure.kind === 'image') {
+            mediaHtml = `<div class="option-fig"><img src="data:${opt.figure.mime};base64,${opt.figure.base64}" alt="第 ${escapeHtml(questionNo)} 题选项 ${escapeHtml(opt.key)} 配图" /></div>`;
+          } else {
+            mediaHtml = `<div class="option-fig option-fig-svg">${opt.figure.svg}</div>`;
+          }
+        }
+        const textHtml = opt.contentLatex
+          ? `<div class="option-text">${escapeHtml(opt.contentLatex)}</div>`
+          : '';
+        return `<li class="option-card"><span class="option-key">${escapeHtml(opt.key)}.</span><div class="option-body">${mediaHtml}${textHtml}</div></li>`;
+      })
+      .join('');
+    return `<ul class="${gridCls}">${cards}</ul>`;
+  }
+  if (fallbackLines.length > 0) {
+    return `<ul class="option-list">${fallbackLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
+  }
+  return '';
 }
 
 function buildStudentMistakeHtml(
@@ -504,24 +546,28 @@ function buildStudentMistakeHtml(
       const stemContent = item.stemLatex
         ? `<div class="math-block">${escapeHtml(item.stemLatex)}</div>`
         : `<div class="muted">（未关联结构化题干，请对照原卷第 ${r.page} 页）</div>`;
-      const optionsHtml =
-        item.optionsLines.length > 0
-          ? `<ul class="option-list">${item.optionsLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
-          : '';
+      const optionsHtml = renderWorksheetOptionsHtml(
+        r.questionNo,
+        item.optionLayout,
+        item.structuredOptions,
+        item.optionsLines,
+      );
       const partsHtml =
         item.parts.length > 0
           ? `<div class="part-list">${item.parts
-              .map((part) => {
+              .map((part, pIdx) => {
                 const label = formatPartNoLabel(part.partNo);
                 const partOpts = formatWorksheetOptionLines(
                   part.optionLayout,
                   [],
                   part.structuredOptions,
                 );
-                const partOptsHtml =
-                  partOpts.length > 0
-                    ? `<ul class="option-list">${partOpts.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
-                    : '';
+                const partOptsHtml = renderWorksheetOptionsHtml(
+                  `${r.questionNo}-${part.partNo}`,
+                  part.optionLayout,
+                  item.partOptions[pIdx] ?? [],
+                  partOpts,
+                );
                 const partSvg = part.figureSvg ? sanitizeSvg(part.figureSvg) : null;
                 const partFigHtml = partSvg ? `<figure class="q-figure q-figure-svg">${partSvg}</figure>` : '';
                 return `<div class="part-item"><div class="part-stem"><strong>${escapeHtml(label)}</strong>（${formatNumberCompact(part.maxScore)} 分）${escapeHtml(part.stemLatex)}</div>${partOptsHtml}${partFigHtml}</div>`;
@@ -758,6 +804,24 @@ function buildStudentMistakeHtml(
   .step-list, .rubric-loss, .ans-rubric { margin: 6px 0 0; padding-left: 20px; font-size: 13px; color: var(--ink-2); }
   .option-list { margin: 8px 0 0; padding-left: 18px; list-style: none; font-size: 13px; color: var(--ink); }
   .option-list li { margin-bottom: 3px; }
+  .option-grid { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+  .option-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .option-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .option-card {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: #FFFFFF;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    break-inside: avoid;
+  }
+  .option-key { align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: 12px; color: var(--brand); }
+  .option-body { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .option-fig img, .option-fig-svg svg { display: block; max-width: 100%; max-height: 120px; width: auto; height: auto; margin: 0 auto; object-fit: contain; }
+  .option-text { font-size: 12px; color: var(--ink); text-align: center; word-break: break-word; }
   .part-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
   .part-item { padding: 6px 10px; border-left: 2px solid var(--brand); background: #FAFBFD; border-radius: 0 4px 4px 0; }
   .part-stem { white-space: pre-wrap; word-break: break-word; }
@@ -885,7 +949,16 @@ function buildStudentMistakeMarkdown(
       '',
     );
     lines.push('**原题题干：**', item.stemLatex || `（请对照原卷第 ${r.page} 页）`, '');
-    if (item.optionsLines.length > 0) {
+    if (item.structuredOptions.some((o) => o.figure !== null)) {
+      for (const opt of item.structuredOptions) {
+        const label = opt.contentLatex ? `${opt.key}. ${opt.contentLatex}` : `${opt.key}.`;
+        lines.push(`- ${label}`);
+        if (opt.figure) {
+          lines.push(`  ![第 ${r.questionNo} 题选项 ${opt.key} 配图](${opt.figure.mdPath})`);
+        }
+      }
+      lines.push('');
+    } else if (item.optionsLines.length > 0) {
       for (const optLine of item.optionsLines) {
         lines.push(`- ${optLine}`);
       }
@@ -903,9 +976,20 @@ function buildStudentMistakeMarkdown(
         const part = item.parts[pIdx];
         const label = formatPartNoLabel(part.partNo);
         lines.push(`- **${label}**（${formatNumberCompact(part.maxScore)} 分）${part.stemLatex}`);
-        const partOpts = formatWorksheetOptionLines(part.optionLayout, [], part.structuredOptions);
-        for (const optLine of partOpts) {
-          lines.push(`  - ${optLine}`);
+        const resolvedPartOpts = item.partOptions[pIdx] ?? [];
+        if (resolvedPartOpts.some((o) => o.figure !== null)) {
+          for (const opt of resolvedPartOpts) {
+            const optLabel = opt.contentLatex ? `${opt.key}. ${opt.contentLatex}` : `${opt.key}.`;
+            lines.push(`  - ${optLabel}`);
+            if (opt.figure) {
+              lines.push(`    ![第 ${r.questionNo} 题 ${label} 选项 ${opt.key} 配图](${opt.figure.mdPath})`);
+            }
+          }
+        } else {
+          const partOpts = formatWorksheetOptionLines(part.optionLayout, [], part.structuredOptions);
+          for (const optLine of partOpts) {
+            lines.push(`  - ${optLine}`);
+          }
         }
         const partMdPath = item.partFigureMdPaths[pIdx];
         if (partMdPath) {
@@ -1141,6 +1225,58 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
     return (await toImageFigure()) ?? toSvgFigure();
   };
 
+  const resolveStructuredOptions = async (
+    questionNo: string,
+    layout: OptionLayout,
+    opts: readonly StructuredOption[],
+  ): Promise<MistakeWorksheetOption[]> => {
+    if (layout === 'in_stem_figure' || opts.length === 0) return [];
+    const resolved: MistakeWorksheetOption[] = [];
+    for (const opt of opts) {
+      const optKey = opt.key.trim().toUpperCase();
+      const safeOptNo = `${questionNo}_opt_${optKey.replace(/[^A-Za-z0-9]/g, '') || 'x'}`;
+      let optFigure: MistakeWorksheetFigure | null = null;
+      const cleanOptSvg = opt.figureSvg?.trim() ? sanitizeSvg(opt.figureSvg) : null;
+      if (cleanOptSvg) {
+        const svgHash = createHash('sha256').update(cleanOptSvg, 'utf8').digest('hex');
+        const mdPath = registerFigureAsset(
+          `svg:${svgHash}`,
+          safeOptNo,
+          svgHash.slice(0, 8),
+          'svg',
+          Buffer.from(cleanOptSvg, 'utf8'),
+        );
+        figureInstanceCount += 1;
+        optFigure = { kind: 'svg', svg: cleanOptSvg, caption: '', mdPath };
+      } else if (opt.figureImageKey?.trim()) {
+        const raster = await loadRasterFigure(opt.figureImageKey.trim());
+        if (raster) {
+          const mdPath = registerFigureAsset(
+            `image:${opt.figureImageKey.trim()}`,
+            safeOptNo,
+            raster.sha8,
+            raster.ext,
+            raster.buffer,
+          );
+          figureInstanceCount += 1;
+          optFigure = {
+            kind: 'image',
+            mime: raster.mime,
+            base64: raster.base64,
+            caption: '',
+            mdPath,
+          };
+        }
+      }
+      resolved.push({
+        key: optKey,
+        contentLatex: opt.contentLatex.trim(),
+        figure: optFigure,
+      });
+    }
+    return resolved;
+  };
+
   const studentBundles: Array<{ sub: Submission; items: MistakeWorksheetItem[] }> = [];
   const questionLossTracker = new Map<
     string,
@@ -1188,12 +1324,29 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
           pq?.optionLayout && pq.optionLayout !== 'auto'
             ? pq.optionLayout
             : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto');
+        const rawStructuredOptions = pq?.structuredOptions?.length
+          ? pq.structuredOptions
+          : (poolQ?.structuredOptions ?? []);
         const optionsLines = formatWorksheetOptionLines(
           optionLayout,
           pq?.optionsJson?.length ? pq.optionsJson : (poolQ?.optionsJson ?? []),
-          pq?.structuredOptions?.length ? pq.structuredOptions : (poolQ?.structuredOptions ?? []),
+          rawStructuredOptions,
+        );
+        const structuredOptions = await resolveStructuredOptions(
+          r.questionNo,
+          optionLayout,
+          rawStructuredOptions,
         );
         const parts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
+        const partOptions = await Promise.all(
+          parts.map((part) =>
+            resolveStructuredOptions(
+              `${r.questionNo}_p${part.partNo}`,
+              part.optionLayout,
+              part.structuredOptions,
+            ),
+          ),
+        );
         const partFigureMdPaths = parts.map((part) => {
           if (!part.figureSvg) return null;
           const cleanPartSvg = sanitizeSvg(part.figureSvg);
@@ -1227,8 +1380,11 @@ export async function exportBatchMistakeWorksheets(workflow: Workflow, b: Batch)
         lostItems.push({
           result: r,
           stemLatex,
+          optionLayout,
           optionsLines,
+          structuredOptions,
           parts,
+          partOptions,
           partFigureMdPaths,
           answerLatex,
           analysisLatex,
