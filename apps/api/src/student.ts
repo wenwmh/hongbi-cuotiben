@@ -369,17 +369,10 @@ export function studentRoutes(ctx: Context) {
     const a = await student(req);
     const memberships = await db.list('memberships', { studentId: a.id });
     if (memberships.length === 0) return [];
-    const classes = await Promise.all(memberships.map((m) => db.get('classes', m.classId)));
-    const teacherIds = [
-      ...new Set(classes.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => c.ownerId)),
-    ];
-    const teachers = await Promise.all(teacherIds.map((tid) => db.get('users', tid)));
-    const teacherById = new Map(
-      teachers.filter((u): u is NonNullable<typeof u> => Boolean(u)).map((u) => [u.id, u.username]),
-    );
-    const classById = new Map(
-      classes.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => [c.id, c]),
-    );
+    const classes = await listIn(db, 'classes', 'id', memberships.map((m) => m.classId));
+    const teachers = await listIn(db, 'users', 'id', classes.map((c) => c.ownerId));
+    const teacherById = new Map(teachers.map((u) => [u.id, u.username]));
+    const classById = new Map(classes.map((c) => [c.id, c]));
 
     return memberships
       .flatMap((m) => {

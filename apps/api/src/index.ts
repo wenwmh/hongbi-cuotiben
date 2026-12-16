@@ -780,11 +780,10 @@ export async function buildApi(opts: ApiOptions) {
     const a = await teacher(req),
       c = exists(await db.get('classes', req.params.id));
     own(a, c.ownerId);
-    return Promise.all(
-      (await db.list('memberships', { classId: c.id })).map(async (m) =>
-        user.parse(exists(await db.get('users', m.studentId))),
-      ),
-    );
+    const members = await db.list('memberships', { classId: c.id });
+    const students = await listIn(db, 'users', 'id', members.map((m) => m.studentId));
+    const byId = new Map(students.map((student) => [student.id, student]));
+    return members.map((m) => user.parse(exists(byId.get(m.studentId))));
   });
   const entry = z.union([
     z.strictObject({ studentId: id }),
