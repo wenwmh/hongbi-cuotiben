@@ -79,7 +79,7 @@ export function questionVersion(question: PoolQuestion) {
   return createHash('sha256').update(JSON.stringify(questionContent.parse(question))).digest('hex');
 }
 
-class LockOrderRetryError extends Error {
+export class LockOrderRetryError extends Error {
   constructor() {
     super('LOCK_ORDER_RETRY');
   }
@@ -90,7 +90,7 @@ export async function withLockOrderRetry<T>(fn: () => Promise<T>, maxAttempts = 
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof LockOrderRetryError && attempt < maxAttempts) continue;
+      if (err instanceof LockOrderRetryError) continue;
       throw err;
     }
   }
@@ -1087,15 +1087,26 @@ export function questionRoutes(ctx: Context) {
       };
       if (q) {
         const page = await searchQuestionPage(ctx, filter, { q, mode, limit, offset });
+        const ids = page.items.map(({ row }) => row.id);
+        const liveCounts = ids.length > 0 ? await db.questionUsageCounts(ids) : new Map<string, number>();
         return {
           ...page,
-          items: page.items.map(({ row, matchMeta }) => ({ ...stripEmbedding(row), matchMeta })),
+          items: page.items.map(({ row, matchMeta }) => ({
+            ...stripEmbedding(row),
+            usageCount: liveCounts.get(row.id) ?? 0,
+            matchMeta,
+          })),
         };
       }
 
       const page = await listQuestionsPage(db, { ...filter, limit, offset });
+      const ids = page.items.map((row) => row.id);
+      const liveCounts = ids.length > 0 ? await db.questionUsageCounts(ids) : new Map<string, number>();
       return {
-        items: page.items.map(stripEmbedding),
+        items: page.items.map((row) => ({
+          ...stripEmbedding(row),
+          usageCount: liveCounts.get(row.id) ?? 0,
+        })),
         total: page.total,
       };
     },
@@ -1105,29 +1116,56 @@ export function questionRoutes(ctx: Context) {
     const a = await teacher(req);
     const q = exists((await listLite(db, 'questions', { id: req.params.id }))[0]);
     own(a, q.ownerId);
-    const paperItems = await db.list('paperItems', { questionId: q.id });
+    const [paperItems, paperQuestions, liveCounts] = await Promise.all([
+      db.list('paperItems', { questionId: q.id }),
+      listLite(db, 'paperQuestions', { questionId: q.id }),
+      db.questionUsageCounts([q.id]),
+    ]);
+    const slotById = new Map<string, { paperId: string; no: string; maxScore: number; orderIndex: number; createdAt: string }>();
+    for (const pi of paperItems) {
+      slotById.set(pi.id, {
+        paperId: pi.paperId,
+        no: pi.no,
+        maxScore: pi.maxScore,
+        orderIndex: pi.orderIndex,
+        createdAt: pi.createdAt,
+      });
+    }
+    for (const pq of paperQuestions) {
+      if (!slotById.has(pq.id)) {
+        slotById.set(pq.id, {
+          paperId: pq.paperId,
+          no: pq.no,
+          maxScore: pq.maxScore,
+          orderIndex: pq.orderIndex,
+          createdAt: pq.createdAt,
+        });
+      }
+    }
+    const slots = [...slotById.values()];
     const paperRows = await listIn(
       db,
       'papers',
       'id',
-      paperItems.map((pi) => pi.paperId),
+      slots.map((s) => s.paperId),
     );
     const paperById = new Map(paperRows.map((p) => [p.id, p]));
-    const papers = paperItems
+    const papers = slots
       .sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.orderIndex - y.orderIndex)
-      .map((pi) => {
-        const p = paperById.get(pi.paperId);
+      .map((s) => {
+        const p = paperById.get(s.paperId);
         if (!p) return null;
         return {
           paperId: p.id,
-          title: p.title,
-          no: pi.no,
-          maxScore: pi.maxScore,
+          title: a.role !== 'admin' && p.ownerId !== a.id ? '其他教师的试卷' : p.title,
+          no: s.no,
+          maxScore: s.maxScore,
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
     return {
       ...stripEmbedding(q),
+      usageCount: liveCounts.get(q.id) ?? 0,
       papers,
     };
   });
@@ -1715,37 +1753,554 @@ export function questionRoutes(ctx: Context) {
     return stripEmbedding(updated);
   });
 
+  function collectQuestionFigureKeys(
+    q: Partial<Pick<PoolQuestion, 'figureImageKey' | 'structuredOptions' | 'parts'>>,
+  ): string[] {
+    const keys = new Set<string>();
+    if (q.figureImageKey) keys.add(q.figureImageKey);
+    for (const opt of q.structuredOptions ?? []) {
+      if (opt.figureImageKey) keys.add(opt.figureImageKey);
+    }
+    for (const part of q.parts ?? []) {
+      if (part.figureImageKey) keys.add(part.figureImageKey);
+      for (const opt of part.structuredOptions ?? []) {
+        if (opt.figureImageKey) keys.add(opt.figureImageKey);
+      }
+    }
+    return [...keys];
+  }
+
+  function resolvePaperBlockReason(
+    actor: Actor,
+    paper: Entities['papers'] | undefined,
+    paperBatches: readonly Entities['batches'][],
+    assignmentsByBatch: ReadonlyMap<string, readonly Entities['assignments'][]>,
+    assignmentSubsByAssignment: ReadonlyMap<string, readonly Entities['assignmentSubmissions'][]>,
+    submissionsByBatch: ReadonlyMap<string, readonly Entities['submissions'][]>,
+  ): string | null {
+    if (!paper) return '关联试卷状态异常';
+    if (actor.role !== 'admin' && paper.ownerId !== actor.id) {
+      return '关联其他教师的试卷';
+    }
+    if (paper.status === 'queued' || paper.status === 'extracting') {
+      return `试卷《${paper.title}》正在解析中`;
+    }
+    const publishedBatch = paperBatches.find((b) => b.published);
+    if (publishedBatch) {
+      return `关联已发布批次《${publishedBatch.title}》`;
+    }
+    for (const b of paperBatches) {
+      const asgns = assignmentsByBatch.get(b.id) ?? [];
+      for (const asgn of asgns) {
+        if (asgn.status === 'open') {
+          return `关联开放中作业《${asgn.title}》`;
+        }
+        const aSubs = assignmentSubsByAssignment.get(asgn.id) ?? [];
+        if (aSubs.some((s) => s.state === 'submitted' || s.state === 'grading')) {
+          return `关联待批/批改中作业《${asgn.title}》`;
+        }
+        if (aSubs.length > 0) {
+          return `关联历史作业《${asgn.title}》`;
+        }
+      }
+      const subs = submissionsByBatch.get(b.id) ?? [];
+      if (subs.some((s) => s.status === 'queued' || s.status === 'grading')) {
+        return `关联试卷《${paper.title}》正在批改中`;
+      }
+      if (subs.some((s) => s.status === 'done')) {
+        return `关联试卷《${paper.title}》已有历史答卷`;
+      }
+    }
+    return null;
+  }
+
+  app.post(
+    prefix + '/questions/delete-preview',
+    {
+      schema: {
+        body: z.object({
+          questionIds: z.array(id).min(1).max(200),
+        }),
+      },
+    },
+    async (req) => {
+      const a = await teacher(req);
+      const uniqueIds = [...new Set(req.body.questionIds)];
+      const foundQuestions = await listIn(db, 'questions', 'id', uniqueIds, {}, { lite: true });
+      const qById = new Map(foundQuestions.map((q) => [q.id, q]));
+      for (const q of foundQuestions) {
+        own(a, q.ownerId);
+      }
+
+      const foundIds = uniqueIds.filter((qid) => qById.has(qid));
+      const [allItems, allPqs, directResults, directMistakes] = foundIds.length > 0
+        ? await Promise.all([
+            listIn(db, 'paperItems', 'questionId', foundIds),
+            listIn(db, 'paperQuestions', 'questionId', foundIds, {}, { lite: true }),
+            listIn(db, 'questionResults', 'questionId', foundIds),
+            listIn(db, 'mistakes', 'questionId', foundIds, {}, { lite: true }),
+          ])
+        : [[], [], [], []];
+
+      const allPaperIds = [
+        ...new Set([...allItems.map((i) => i.paperId), ...allPqs.map((p) => p.paperId)]),
+      ];
+      const allItemIds = allItems.map((i) => i.id);
+      const allPqIds = allPqs.map((p) => p.id);
+      const [paperRows, batchRows, itemResults, pqResults, pqMistakes] = await Promise.all([
+        allPaperIds.length > 0 ? listIn(db, 'papers', 'id', allPaperIds) : Promise.resolve([]),
+        allPaperIds.length > 0 ? listIn(db, 'batches', 'paperId', allPaperIds) : Promise.resolve([]),
+        allItemIds.length > 0 ? listIn(db, 'questionResults', 'paperItemId', allItemIds) : Promise.resolve([]),
+        allPqIds.length > 0 ? listIn(db, 'questionResults', 'paperQuestionId', allPqIds) : Promise.resolve([]),
+        allPqIds.length > 0 ? listIn(db, 'mistakes', 'paperQuestionId', allPqIds, {}, { lite: true }) : Promise.resolve([]),
+      ]);
+      const paperById = new Map(paperRows.map((p) => [p.id, p]));
+      const batchesByPaper = new Map<string, Entities['batches'][]>();
+      for (const b of batchRows) {
+        if (!b.paperId) continue;
+        const list = batchesByPaper.get(b.paperId) ?? [];
+        list.push(b);
+        batchesByPaper.set(b.paperId, list);
+      }
+
+      const batchIds = batchRows.map((b) => b.id);
+      const [assignmentRows, submissionRows] = batchIds.length > 0
+        ? await Promise.all([
+            listIn(db, 'assignments', 'batchId', batchIds),
+            listIn(db, 'submissions', 'batchId', batchIds),
+          ])
+        : [[], []];
+      const assignmentsByBatch = new Map<string, Entities['assignments'][]>();
+      for (const asgn of assignmentRows) {
+        const list = assignmentsByBatch.get(asgn.batchId) ?? [];
+        list.push(asgn);
+        assignmentsByBatch.set(asgn.batchId, list);
+      }
+      const submissionsByBatch = new Map<string, Entities['submissions'][]>();
+      for (const sub of submissionRows) {
+        const list = submissionsByBatch.get(sub.batchId) ?? [];
+        list.push(sub);
+        submissionsByBatch.set(sub.batchId, list);
+      }
+
+      const assignmentIds = assignmentRows.map((asgn) => asgn.id);
+      const assignmentSubRows = assignmentIds.length > 0
+        ? await listIn(db, 'assignmentSubmissions', 'assignmentId', assignmentIds)
+        : [];
+      const assignmentSubsByAssignment = new Map<string, Entities['assignmentSubmissions'][]>();
+      for (const aSub of assignmentSubRows) {
+        const list = assignmentSubsByAssignment.get(aSub.assignmentId) ?? [];
+        list.push(aSub);
+        assignmentSubsByAssignment.set(aSub.assignmentId, list);
+      }
+
+      const paperBlockReasonById = new Map<string, string | null>();
+      for (const pid of allPaperIds) {
+        paperBlockReasonById.set(
+          pid,
+          resolvePaperBlockReason(
+            a,
+            paperById.get(pid),
+            batchesByPaper.get(pid) ?? [],
+            assignmentsByBatch,
+            assignmentSubsByAssignment,
+            submissionsByBatch,
+          ),
+        );
+      }
+
+      const itemsByQ = new Map<string, Entities['paperItems'][]>();
+      for (const item of allItems) {
+        const list = itemsByQ.get(item.questionId) ?? [];
+        list.push(item);
+        itemsByQ.set(item.questionId, list);
+      }
+      const pqsByQ = new Map<string, Entities['paperQuestions'][]>();
+      for (const pq of allPqs) {
+        if (!pq.questionId) continue;
+        const list = pqsByQ.get(pq.questionId) ?? [];
+        list.push(pq);
+        pqsByQ.set(pq.questionId, list);
+      }
+
+      const resultQuestionIds = new Set<string>();
+      for (const r of directResults) {
+        if (r.questionId) resultQuestionIds.add(r.questionId);
+      }
+      const mistakeQuestionIds = new Set<string>();
+      for (const m of directMistakes) {
+        if (m.questionId) mistakeQuestionIds.add(m.questionId);
+      }
+      const resultPaperItemIds = new Set<string>();
+      for (const r of itemResults) {
+        if (r.paperItemId) resultPaperItemIds.add(r.paperItemId);
+      }
+      const resultPaperQuestionIds = new Set<string>();
+      for (const r of pqResults) {
+        if (r.paperQuestionId) resultPaperQuestionIds.add(r.paperQuestionId);
+      }
+      const mistakePaperQuestionIds = new Set<string>();
+      for (const m of pqMistakes) {
+        if (m.paperQuestionId) mistakePaperQuestionIds.add(m.paperQuestionId);
+      }
+
+      const previewItems = foundIds.map((qid) => {
+        const qItems = itemsByQ.get(qid) ?? [];
+        const qPqs = pqsByQ.get(qid) ?? [];
+        const hasDirectResult = resultQuestionIds.has(qid);
+        const hasDirectMistake = mistakeQuestionIds.has(qid);
+        const hasPosResult =
+          qItems.some((i) => resultPaperItemIds.has(i.id)) ||
+          qPqs.some((p) => resultPaperQuestionIds.has(p.id));
+        const hasPosMistake = qPqs.some((p) => mistakePaperQuestionIds.has(p.id));
+
+        const slotById = new Map<string, { paperId: string; no: string; createdAt: string; orderIndex: number }>();
+        for (const pi of qItems) {
+          slotById.set(pi.id, { paperId: pi.paperId, no: pi.no, createdAt: pi.createdAt, orderIndex: pi.orderIndex });
+        }
+        for (const pq of qPqs) {
+          if (!slotById.has(pq.id)) {
+            slotById.set(pq.id, { paperId: pq.paperId, no: pq.no, createdAt: pq.createdAt, orderIndex: pq.orderIndex });
+          }
+        }
+
+        const refs = [...slotById.values()]
+          .sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.orderIndex - y.orderIndex)
+          .map((slot) => {
+            const paper = paperById.get(slot.paperId);
+            const blockReason = paperBlockReasonById.has(slot.paperId)
+              ? paperBlockReasonById.get(slot.paperId)!
+              : '关联试卷状态异常';
+            const safeTitle = !paper
+              ? '未知试卷'
+              : a.role !== 'admin' && paper.ownerId !== a.id
+                ? '其他教师的试卷'
+                : paper.title;
+            return {
+              paperId: slot.paperId,
+              title: safeTitle,
+              no: slot.no,
+              idle: blockReason === null,
+              blockReason,
+            };
+          });
+
+        const usageCount = refs.length;
+        if (hasDirectResult || hasPosResult) {
+          return {
+            id: qid,
+            category: 'blocked' as const,
+            usageCount,
+            reason: '已有历史批改记录',
+            papers: refs,
+          };
+        }
+        if (hasDirectMistake || hasPosMistake) {
+          return {
+            id: qid,
+            category: 'blocked' as const,
+            usageCount,
+            reason: '仍关联错题记录',
+            papers: refs,
+          };
+        }
+        const blockedRef = refs.find((r) => !r.idle);
+        if (blockedRef) {
+          return {
+            id: qid,
+            category: 'blocked' as const,
+            usageCount,
+            reason: blockedRef.blockReason,
+            papers: refs,
+          };
+        }
+        if (refs.length > 0) {
+          return {
+            id: qid,
+            category: 'detachable' as const,
+            usageCount,
+            reason: null,
+            papers: refs,
+          };
+        }
+        return {
+          id: qid,
+          category: 'direct' as const,
+          usageCount: 0,
+          reason: null,
+          papers: [],
+        };
+      });
+
+      let direct = 0;
+      let detachable = 0;
+      let blocked = 0;
+      for (const item of previewItems) {
+        if (item.category === 'direct') direct += 1;
+        else if (item.category === 'detachable') detachable += 1;
+        else blocked += 1;
+      }
+
+      return {
+        items: previewItems,
+        summary: {
+          total: previewItems.length,
+          direct,
+          detachable,
+          blocked,
+        },
+      };
+    },
+  );
+
   app.delete(
     prefix + '/questions/:id',
     {
       schema: {
         params: one,
-        querystring: z.object({ expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }),
+        querystring: z.object({
+          expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+          detachUnused: z.stringbool().optional(),
+        }),
       },
     },
     async (req, reply) => {
       const a = await teacher(req);
-      const retiredFigureKey = await db.transaction(async (tx) => {
-        const live = exists(await tx.lock('questions', req.params.id));
-        own(a, live.ownerId);
-        assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '题库题目');
-        if (
-          (await tx.exists('paperItems', { questionId: live.id })) ||
-          (await tx.exists('paperQuestions', { questionId: live.id }))
-        ) {
-          throw new HttpError(409, '该题目已被试卷引用，无法删除');
-        }
-        if (await tx.exists('questionResults', { questionId: live.id })) {
-          throw new HttpError(409, '该题目仍关联批改结果，删除会影响历史答卷');
-        }
-        if (await tx.exists('mistakes', { questionId: live.id })) {
-          throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
-        }
-        await tx.remove('questions', live.id);
-        return live.figureImageKey;
-      });
-      if (retiredFigureKey) {
-        await cleanupRetiredQuestionFigureKeys(db, storage, [retiredFigureKey]).catch(() => {});
+      const detachUnused = req.query.detachUnused === true;
+      const pre = exists((await listLite(db, 'questions', { id: req.params.id }))[0]);
+      own(a, pre.ownerId);
+
+      const retiredFigureKeys = detachUnused
+        ? await withLockOrderRetry(() =>
+            db.transaction(async (tx) => {
+              // 严格遵守全局锁序：batches -> papers -> questions -> assignments -> submissions -> paperItems -> paperQuestions
+              const preItems = await tx.list('paperItems', { questionId: req.params.id });
+              const prePqs = await listLite(tx, 'paperQuestions', { questionId: req.params.id });
+              const candidatePaperIds = [
+                ...new Set([...preItems.map((i) => i.paperId), ...prePqs.map((p) => p.paperId)]),
+              ].sort(compareLockId);
+
+              const preBatches = candidatePaperIds.length > 0
+                ? await listIn(tx, 'batches', 'paperId', candidatePaperIds)
+                : [];
+              const candidateBatchIds = [...new Set(preBatches.map((b) => b.id))].sort(compareLockId);
+
+              const lockedBatchIds = new Set<string>();
+              for (const bid of candidateBatchIds) {
+                const locked = await tx.lock('batches', bid);
+                if (locked) lockedBatchIds.add(locked.id);
+              }
+
+              const lockedPaperIds = new Set<string>();
+              const lockedPapers = new Map<string, Entities['papers']>();
+              for (const pid of candidatePaperIds) {
+                const locked = await tx.lock('papers', pid);
+                if (locked) {
+                  lockedPaperIds.add(locked.id);
+                  lockedPapers.set(locked.id, locked);
+                }
+              }
+
+              const live = exists(await tx.lock('questions', req.params.id));
+              own(a, live.ownerId);
+              assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '题库题目');
+
+              const postItems = await tx.list('paperItems', { questionId: live.id });
+              const postPqs = await listLite(tx, 'paperQuestions', { questionId: live.id });
+              const livePaperIds = [
+                ...new Set([...postItems.map((i) => i.paperId), ...postPqs.map((p) => p.paperId)]),
+              ].sort(compareLockId);
+              if (livePaperIds.some((pid) => !lockedPaperIds.has(pid))) {
+                throw new LockOrderRetryError();
+              }
+
+              const liveBatches = livePaperIds.length > 0
+                ? await listIn(tx, 'batches', 'paperId', livePaperIds)
+                : [];
+              if (liveBatches.some((b) => !lockedBatchIds.has(b.id))) {
+                throw new LockOrderRetryError();
+              }
+
+              for (const pid of livePaperIds) {
+                const paper = lockedPapers.get(pid);
+                if (!paper) throw new HttpError(409, '关联试卷状态异常，请刷新后重试');
+                own(a, paper.ownerId);
+                if (paper.status === 'queued' || paper.status === 'extracting') {
+                  throw new HttpError(409, `试卷《${paper.title}》正在解析中，暂无法移出题目`);
+                }
+              }
+              const publishedBatch = liveBatches.find((b) => b.published);
+              if (publishedBatch) {
+                throw new HttpError(409, `该题目关联已发布批次《${publishedBatch.title}》，无法删除`);
+              }
+
+              const liveBatchIds = liveBatches.map((b) => b.id);
+              const assignments = liveBatchIds.length > 0
+                ? await listIn(tx, 'assignments', 'batchId', liveBatchIds)
+                : [];
+              const lockedAssignments: Entities['assignments'][] = [];
+              for (const aid of [...new Set(assignments.map((x) => x.id))].sort(compareLockId)) {
+                const locked = await tx.lock('assignments', aid);
+                if (locked) lockedAssignments.push(locked);
+              }
+              for (const asgn of lockedAssignments) {
+                if (asgn.status === 'open') {
+                  throw new HttpError(409, `该题目关联开放中作业《${asgn.title}》，无法删除`);
+                }
+              }
+
+              const submissions = liveBatchIds.length > 0
+                ? await listIn(tx, 'submissions', 'batchId', liveBatchIds)
+                : [];
+              const lockedSubmissions: Entities['submissions'][] = [];
+              for (const sid of [...new Set(submissions.map((x) => x.id))].sort(compareLockId)) {
+                const locked = await tx.lock('submissions', sid);
+                if (locked) lockedSubmissions.push(locked);
+              }
+              if (lockedSubmissions.some((s) => s.status === 'queued' || s.status === 'grading')) {
+                throw new HttpError(409, '关联试卷仍有排队或正在批改的答卷，无法删除');
+              }
+              if (lockedSubmissions.some((s) => s.status === 'done')) {
+                throw new HttpError(409, '关联试卷已有历史批改结果，无法删除');
+              }
+
+              for (const asgn of lockedAssignments) {
+                if (
+                  (await tx.exists('assignmentSubmissions', { assignmentId: asgn.id, state: 'submitted' })) ||
+                  (await tx.exists('assignmentSubmissions', { assignmentId: asgn.id, state: 'grading' }))
+                ) {
+                  throw new HttpError(409, `该题目关联待批或批改中作业《${asgn.title}》，无法删除`);
+                }
+                if (await tx.exists('assignmentSubmissions', { assignmentId: asgn.id })) {
+                  throw new HttpError(409, `该题目关联历史作业记录《${asgn.title}》，无法删除`);
+                }
+              }
+
+              const allAffectedPaperItems = livePaperIds.length > 0
+                ? await listIn(tx, 'paperItems', 'paperId', livePaperIds)
+                : [];
+              for (const piId of allAffectedPaperItems.map((i) => i.id).sort(compareLockId)) {
+                await tx.lock('paperItems', piId);
+              }
+              const allAffectedPaperQs = livePaperIds.length > 0
+                ? await listIn(tx, 'paperQuestions', 'paperId', livePaperIds, {}, { lite: true })
+                : [];
+              for (const pqId of allAffectedPaperQs.map((p) => p.id).sort(compareLockId)) {
+                await tx.lock('paperQuestions', pqId);
+              }
+
+              // 持锁后再次核对属于 live.id 的槽位，防止并发改绑漏检
+              const lockedItemsForQ = await tx.list('paperItems', { questionId: live.id });
+              const lockedPqsForQ = await listLite(tx, 'paperQuestions', { questionId: live.id });
+              if (
+                lockedItemsForQ.some((i) => !lockedPaperIds.has(i.paperId)) ||
+                lockedPqsForQ.some((p) => !lockedPaperIds.has(p.paperId))
+              ) {
+                throw new LockOrderRetryError();
+              }
+
+              if (await tx.exists('questionResults', { questionId: live.id })) {
+                throw new HttpError(409, '该题目仍关联批改结果，删除会影响历史答卷');
+              }
+              if (await tx.exists('mistakes', { questionId: live.id })) {
+                throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
+              }
+              if (lockedItemsForQ.length > 0 || lockedPqsForQ.length > 0) {
+                const history = await tx.paperPositionHistory({
+                  items: lockedItemsForQ.map((i) => ({ id: i.id, questionId: i.questionId })),
+                  mirrors: lockedPqsForQ.map((p) => ({
+                    id: p.id,
+                    questionId: p.questionId,
+                    figureImageKey: p.figureImageKey,
+                  })),
+                });
+                if (history.results) {
+                  throw new HttpError(409, '该题目在试卷中已有批改结果，删除会影响历史答卷');
+                }
+                if (history.mistakes) {
+                  throw new HttpError(409, '该题目在试卷中仍关联错题记录，删除会影响历史记录');
+                }
+              }
+
+              const retired = new Set<string>(collectQuestionFigureKeys(live));
+              for (const pq of lockedPqsForQ) {
+                for (const key of collectQuestionFigureKeys(pq)) {
+                  retired.add(key);
+                }
+              }
+
+              for (const itemId of lockedItemsForQ.map((i) => i.id).sort(compareLockId)) {
+                await tx.remove('paperItems', itemId);
+              }
+              for (const pqId of lockedPqsForQ.map((p) => p.id).sort(compareLockId)) {
+                await tx.remove('paperQuestions', pqId);
+              }
+
+              const stamp = nextUpdatedAt(
+                live.updatedAt,
+                ...livePaperIds.map((pid) => lockedPapers.get(pid)?.updatedAt ?? '').filter(Boolean),
+              );
+
+              for (const pid of livePaperIds) {
+                const livePaper = lockedPapers.get(pid);
+                if (!livePaper) continue;
+                // 注意：修改 orderIndex 必须读取完整 paperQuestions 行以保留 embedding，禁止传入 listLite 行！
+                const remainingPqs = (await tx.list('paperQuestions', { paperId: pid })).sort(byOrder);
+                for (const [idx, row] of remainingPqs.entries()) {
+                  if (row.orderIndex !== idx) {
+                    await tx.put('paperQuestions', {
+                      ...row,
+                      orderIndex: idx,
+                      updatedAt: nextUpdatedAt(row.updatedAt, stamp),
+                    });
+                  }
+                }
+                const updatedPqs = (await listLite(tx, 'paperQuestions', { paperId: pid })).sort(byOrder);
+                const remainingItems = await tx.list('paperItems', { paperId: pid });
+                const itemById = new Map(remainingItems.map((pi) => [pi.id, pi]));
+                for (const pq of updatedPqs) {
+                  const pi = itemById.get(pq.id);
+                  if (pi && pi.orderIndex !== pq.orderIndex) {
+                    await tx.put('paperItems', {
+                      ...pi,
+                      orderIndex: pq.orderIndex,
+                      updatedAt: nextUpdatedAt(pi.updatedAt, stamp),
+                    });
+                  }
+                }
+                await tx.put('papers', {
+                  ...livePaper,
+                  fullLatex: renderPaperFullLatex(livePaper.title, updatedPqs),
+                  updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
+                });
+              }
+
+              await tx.remove('questions', live.id);
+              return [...retired];
+            }),
+          )
+        : await db.transaction(async (tx) => {
+            const live = exists(await tx.lock('questions', req.params.id));
+            own(a, live.ownerId);
+            assertExpectedUpdatedAt(req.query.expectedUpdatedAt, live.updatedAt, '题库题目');
+            if (
+              (await tx.exists('paperItems', { questionId: live.id })) ||
+              (await tx.exists('paperQuestions', { questionId: live.id }))
+            ) {
+              throw new HttpError(409, '该题目已被试卷引用，无法删除');
+            }
+            if (await tx.exists('questionResults', { questionId: live.id })) {
+              throw new HttpError(409, '该题目仍关联批改结果，删除会影响历史答卷');
+            }
+            if (await tx.exists('mistakes', { questionId: live.id })) {
+              throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
+            }
+            await tx.remove('questions', live.id);
+            return collectQuestionFigureKeys(live);
+          });
+
+      if (retiredFigureKeys.length > 0) {
+        await cleanupRetiredQuestionFigureKeys(db, storage, retiredFigureKeys).catch(() => {});
       }
       return reply.code(204).send();
     },

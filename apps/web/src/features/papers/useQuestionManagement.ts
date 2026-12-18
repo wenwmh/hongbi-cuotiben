@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { useToast } from '@/app/providers';
-import { formatMathSummaryText } from '@/components/MathText';
 import { api } from '@/lib/api';
+import { questionDeleteApi } from '@/lib/questionDeleteApi';
 import { useLibraryBatch } from './LibraryBatch';
-import { patchPoolLists, refreshReferences } from './libraryCache';
+import { patchPoolLists, refreshReferences, refreshSharedQuestion } from './libraryCache';
+import { cleanQuestionPreviewText, type DeleteConfirmSelection } from './QuestionDeleteDialog';
 import { useRouteConfirmation } from './useRouteConfirmation';
 
 type Action = 'verify' | 'delete';
@@ -43,6 +44,7 @@ export function useQuestionManagement(
 
   function toggle(id: string, range: boolean) {
     const index = items.findIndex((q) => q.id === id);
+    if (index < 0) return;
     const start = range ? items.findIndex((q) => q.id === anchor.current) : -1;
     const rows = start < 0 ? [items[index]] : items.slice(Math.min(start, index), Math.max(start, index) + 1);
     select(rows, !basket.has(id));
@@ -50,7 +52,8 @@ export function useQuestionManagement(
   }
 
   function eligible(q: PoolQuestionView, action: Action) {
-    return !batch.busy(q.id) && (action === 'verify' ? q.poolStatus === 'candidate' : q.usageCount === 0);
+    if (batch.busy(q.id)) return false;
+    return action === 'verify' ? q.poolStatus === 'candidate' : true;
   }
 
   function prepare(action: Action, button: HTMLButtonElement, rows = selected) {
@@ -59,32 +62,61 @@ export function useQuestionManagement(
     if (targets.length) confirmation.open({ action, targets, skipped: rows.filter((q) => !eligible(q, action)) }, button);
   }
 
-  function submit({ action, targets }: Plan) {
+  function submitVerify({ targets }: Plan) {
     confirmation.dismiss();
     if (!targets.every((target) => items.some((q) =>
-      q.id === target.id && q.updatedAt === target.updatedAt && eligible(q, action),
+      q.id === target.id && q.updatedAt === target.updatedAt && eligible(q, 'verify'),
     ))) {
       push('题目状态已变化，请核对后重新选择', 'info');
       return;
     }
-    batch.run(action === 'delete' ? '删除题目' : '入库', targets,
-      (q) => formatMathSummaryText(q.stemLatex) || '题干待补全',
-      async (q) => {
-        if (action === 'verify') return api.verifyPoolQuestion(q.id);
-        await api.deletePoolQuestion(q.id, q.updatedAt);
-        return null;
-      },
+    batch.run(
+      '入库',
+      targets,
+      (q) => cleanQuestionPreviewText(q.stemLatex, 32),
+      (q) => api.verifyPoolQuestion(q.id),
       (q, updated) => {
         patchPoolLists(client, q.id, updated);
         setBasket((prev) => {
           if (!prev.has(q.id)) return prev;
           const next = new Map(prev);
-          if (updated) next.set(q.id, updated);
-          else next.delete(q.id);
+          next.set(q.id, updated);
           return next;
         });
       },
       () => refreshReferences(client),
+    );
+  }
+
+  function submitDelete(selection: DeleteConfirmSelection) {
+    confirmation.dismiss();
+    const { targets, detachIds } = selection;
+    if (targets.length === 0) return;
+    if (!targets.every((target) => items.some((q) =>
+      q.id === target.id && q.updatedAt === target.updatedAt && !batch.busy(q.id),
+    ))) {
+      push('题目状态已变化，请核对后重新选择', 'info');
+      return;
+    }
+    const detachedAny = detachIds.size > 0;
+    batch.run(
+      '删除题目',
+      targets,
+      (q) => cleanQuestionPreviewText(q.stemLatex, 32),
+      async (q) => {
+        await questionDeleteApi.deletePoolQuestion(q.id, q.updatedAt, detachIds.has(q.id));
+        return null;
+      },
+      (q) => {
+        patchPoolLists(client, q.id, null);
+        setBasket((prev) => {
+          if (!prev.has(q.id)) return prev;
+          const next = new Map(prev);
+          next.delete(q.id);
+          return next;
+        });
+      },
+      () => (detachedAny ? refreshSharedQuestion(client) : refreshReferences(client)),
     );
   }
 
@@ -101,8 +133,10 @@ export function useQuestionManagement(
     cancel: confirmation.cancel,
     dismiss: confirmation.dismiss,
     onCloseAutoFocus: confirmation.onCloseAutoFocus,
-    confirm: () => confirmation.confirm(submit),
-    verify: (q: PoolQuestionView) => submit({ action: 'verify', targets: [q], skipped: [] }),
+    confirmVerify: () => confirmation.confirm(submitVerify),
+    confirmDelete: (selection: DeleteConfirmSelection) =>
+      confirmation.confirm(() => submitDelete(selection)),
+    verify: (q: PoolQuestionView) => submitVerify({ action: 'verify', targets: [q], skipped: [] }),
     verifyCount: selected.filter((q) => eligible(q, 'verify')).length,
     deleteCount: selected.filter((q) => eligible(q, 'delete')).length,
   };

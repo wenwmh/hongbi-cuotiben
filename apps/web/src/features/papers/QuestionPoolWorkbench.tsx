@@ -57,8 +57,8 @@ import {
 } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { ContentSoftSwap } from '@/components/ui/motion';
-import { formatMathSummaryText } from '@/components/MathText';
-import { QuestionActions, QuestionReferences } from './QuestionActions';
+import { QuestionActions, QuestionReferencePill, QuestionReferences } from './QuestionActions';
+import { cleanQuestionPreviewText, QuestionDeleteDialog } from './QuestionDeleteDialog';
 import { patchPoolLists, refreshSharedQuestion } from './libraryCache';
 import { useQuestionManagement } from './useQuestionManagement';
 
@@ -887,6 +887,15 @@ export function QuestionPoolView({
   const redrawTrigger = useRef<HTMLButtonElement>(null);
   const poolSearch = useRef<HTMLInputElement>(null);
   const [redrawTarget, setRedrawTarget] = useState<PoolQuestionView | null>(null);
+  const [openRefIds, setOpenRefIds] = useState<Set<string>>(() => new Set());
+  const toggleReferences = (questionId: string) => {
+    setOpenRefIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(questionId)) next.delete(questionId);
+      else next.add(questionId);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setQueryInput(initialQuery);
@@ -939,8 +948,9 @@ export function QuestionPoolView({
   const pageKey = JSON.stringify(poolQueryParams);
   const manage = useQuestionManagement(items, selectedMap, setSelectedMap, pageKey);
   const deleting = manage.plan?.action === 'delete';
+  const verifying = manage.plan?.action === 'verify';
   const targets = manage.plan?.targets ?? [];
-  const inBasket = targets.filter((q) => selectedMap.has(q.id)).length;
+  const selectedIds = useMemo(() => new Set(selectedMap.keys()), [selectedMap]);
   const hasFilter = Boolean(appliedQuery || kindFilter !== 'all' || statusFilter !== 'all');
 
   function goToPage(nextOffset: number) {
@@ -988,7 +998,7 @@ export function QuestionPoolView({
           <Button
             size="sm"
             variant="brand"
-            className="h-8 max-sm:min-h-[38px]"
+            className="h-8 max-sm:min-h-[40px]"
             onClick={() => setPhotoCaptureOpen(true)}
           >
             <Camera className="h-3.5 w-3.5" />
@@ -1024,7 +1034,7 @@ export function QuestionPoolView({
                     setAppliedQuery('');
                     goToPage(0);
                   }}
-                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[36px] max-sm:min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  className="absolute right-1 top-1/2 inline-flex h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1138,20 +1148,21 @@ export function QuestionPoolView({
             const busy = manage.batch.busy(q.id);
             const statusMeta = getPoolStatusMeta(q.poolStatus);
             const hasFigure = Boolean(q.figureImageKey || q.figureSvg);
+            const refsOpen = openRefIds.has(q.id);
             return (
               <li
                 key={q.id}
                 data-pool-question-id={q.id}
                 className={cn(
-                  'px-3 py-3 sm:px-5 sm:py-4 transition-colors motion-reduce:transition-none',
+                  'px-3 py-3 sm:px-5 sm:py-3.5 transition-colors motion-reduce:transition-none',
                   checked ? 'bg-[var(--brand-tint)]/45' : 'hover:bg-[var(--bg-subtle)]/50',
                 )}
               >
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
                     <Checkbox
                       checked={checked}
-                      className="relative scroll-mt-32 after:absolute after:-inset-2 max-sm:h-5 max-sm:w-5"
+                      className="relative scroll-mt-32 after:absolute after:-inset-2 max-sm:after:-inset-2.5 max-sm:h-5 max-sm:w-5"
                       aria-label={`勾选第 ${index + 1} 题`}
                       onKeyDown={(event) => {
                         if (event.shiftKey && event.key === ' ') {
@@ -1170,14 +1181,33 @@ export function QuestionPoolView({
                       </span>
                     )}
                     {q.parts && q.parts.length > 0 && <span>{q.parts.length} 小问</span>}
-                    {busy && <span>{job?.action} · {job?.state}</span>}
                     {q.answerSource === 'ai_generated' && <Badge tone="review">AI 拟答</Badge>}
-                    <span className="ml-auto"><Badge tone={statusMeta.tone}>{statusMeta.label}</Badge></span>
+                    {q.usageCount > 0 && (
+                      <QuestionReferencePill
+                        usageCount={q.usageCount}
+                        open={refsOpen}
+                        onToggle={() => toggleReferences(q.id)}
+                      />
+                    )}
+                    {busy && <span>{job?.action} · {job?.state}</span>}
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        title={q.usageCount > 0 ? '从题库删除（支持联动移出闲置试卷）' : '从题库永久删除'}
+                        aria-label={`删除第 ${index + 1} 题`}
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] p-0 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)]"
+                        onClick={(event) => manage.prepare('delete', event.currentTarget, [q])}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
                   <div className="min-w-0 space-y-2 sm:pl-6">
-                    {q.usageCount > 0 && <QuestionReferences question={q} />}
-                    {q.poolStatus === 'incomplete' && <p className="text-xs">题干待补全，暂时无法入库或组卷。</p>}
-                    {hasFigure && <p className="text-xs text-[var(--ink-secondary)]">重绘会更新题库配图，关联错题和历史答卷中的配图也可能变化。</p>}
+                    {q.usageCount > 0 && <QuestionReferences question={q} open={refsOpen} />}
+                    {q.poolStatus === 'incomplete' && <p className="text-xs text-[var(--ink-muted)]">题干待补全，暂时无法入库或组卷。</p>}
                     <CompositeQuestionView
                       stemLatex={q.stemLatex}
                       figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
@@ -1210,6 +1240,7 @@ export function QuestionPoolView({
                             size="sm"
                             variant="ghost"
                             disabled={busy}
+                            title={q.usageCount > 0 ? '重绘会同步更新题库、引用试卷和关联错题中的配图' : 'AI 矢量重绘配图'}
                             className="h-7 max-sm:min-h-[40px] px-2 text-xs"
                             onClick={(event) => {
                               redrawTrigger.current = event.currentTarget;
@@ -1217,20 +1248,7 @@ export function QuestionPoolView({
                             }}
                           >
                             <Sparkles className="h-3 w-3 text-[var(--brand)]" />
-                            {q.usageCount ? 'AI 矢量重绘并同步引用试卷' : 'AI 矢量重绘'}
-                          </Button>
-                        )}
-                        {q.usageCount === 0 && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            title="从题库永久删除"
-                            aria-label={`删除第 ${index + 1} 题`}
-                            className="h-7 max-sm:min-h-[40px] max-sm:min-w-[40px] px-1.5 hover:text-[var(--verdict-wrong)]"
-                            onClick={(event) => manage.prepare('delete', event.currentTarget, [q])}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            AI 矢量重绘
                           </Button>
                         )}
                       </div>
@@ -1238,11 +1256,11 @@ export function QuestionPoolView({
                     {job?.error && (
                       <div role="alert" className="text-xs text-[var(--verdict-wrong)]">
                         <span>{job.error}</span>
-                        {job.action === '删除题目' && q.usageCount === 0 && (
-                          <Button variant="ghost" size="sm" onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}>重试删除</Button>
+                        {job.action === '删除题目' && (
+                          <Button variant="ghost" size="sm" className="max-sm:min-h-[40px]" onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}>重试删除</Button>
                         )}
                         {job.action === '入库' && q.poolStatus === 'candidate' && (
-                          <Button variant="ghost" size="sm" onClick={() => manage.verify(q)}>重试入库</Button>
+                          <Button variant="ghost" size="sm" className="max-sm:min-h-[40px]" onClick={() => manage.verify(q)}>重试入库</Button>
                         )}
                       </div>
                     )}
@@ -1318,6 +1336,11 @@ export function QuestionPoolView({
 
       <RedrawFigureModal
         targetId={redrawTarget?.id}
+        title={
+          redrawTarget && redrawTarget.usageCount > 0
+            ? 'AI 矢量重绘配图（将同步更新引用试卷与关联错题配图）'
+            : 'AI 矢量重绘配图'
+        }
         returnFocus={() => redrawTrigger.current?.isConnected ? redrawTrigger.current : poolSearch.current}
         open={Boolean(redrawTarget)}
         onOpenChange={(open) => {
@@ -1328,27 +1351,39 @@ export function QuestionPoolView({
         onSuccess={applyRedraw}
       />
 
+      <QuestionDeleteDialog
+        open={deleting}
+        rows={deleting ? targets : []}
+        allPageItems={items}
+        busySkipped={deleting ? (manage.plan?.skipped ?? []) : []}
+        inBasketIds={selectedIds}
+        onCloseAutoFocus={manage.onCloseAutoFocus}
+        onCancel={manage.cancel}
+        onConfirm={manage.confirmDelete}
+      />
+
       <ConfirmDialog
-        open={Boolean(manage.plan)}
+        open={verifying}
         onCloseAutoFocus={manage.onCloseAutoFocus}
         onOpenChange={(open) => { if (!open) manage.cancel(); }}
-        title={deleting ? `从题库永久删除 ${targets.length} 道题？` : `确认将 ${targets.length} 道题入库？`}
-        description={deleting
-          ? '仅删除下列未被试卷、批改结果或错题记录引用的本页原题，删除后无法恢复。'
-          : '以下待确认题目将标记为已入库，已有试卷的内容和分值保持原样。'}
-        tone={deleting ? 'danger' : 'brand'}
-        confirmLabel={deleting ? '确认删除' : '确认入库'}
-        onConfirm={manage.confirm}
+        title={`确认将 ${targets.length} 道题入库？`}
+        description="以下待确认题目将标记为已入库，已有试卷的内容和分值保持原样。"
+        tone="brand"
+        confirmLabel="确认入库"
+        onConfirm={manage.confirmVerify}
       >
-        {manage.plan?.skipped.map((q) => (
-          <p key={q.id} className="break-all">
-            已跳过「{formatMathSummaryText(q.stemLatex) || '题干待补全'}」· {manage.batch.busy(q.id)
-              ? '处理中' : deleting ? `试卷引用 ${q.usageCount} 次` : q.poolStatus === 'verified' ? '已入库' : '待补全'}
+        {verifying && manage.plan?.skipped.map((q) => (
+          <p key={q.id} className="truncate">
+            已跳过「{cleanQuestionPreviewText(q.stemLatex, 32)}」· {manage.batch.busy(q.id)
+              ? '处理中' : q.poolStatus === 'verified' ? '已入库' : '待补全'}
           </p>
         ))}
-        {deleting && inBasket > 0 && <p>其中 {inBasket} 道也会从组卷篮移除。</p>}
-        <ol className="list-inside list-decimal space-y-2">
-          {targets.map((q) => <li key={q.id} className="break-all">本页第 {items.findIndex((item) => item.id === q.id) + 1} 题 · {formatMathSummaryText(q.stemLatex) || '题干待补全'}</li>)}
+        <ol className="list-inside list-decimal space-y-1.5">
+          {verifying && targets.map((q) => (
+            <li key={q.id} className="truncate">
+              本页第 {items.findIndex((item) => item.id === q.id) + 1} 题 · {cleanQuestionPreviewText(q.stemLatex, 36)}
+            </li>
+          ))}
         </ol>
       </ConfirmDialog>
     </div>

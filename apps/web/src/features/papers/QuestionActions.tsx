@@ -1,35 +1,83 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { FileText } from 'lucide-react';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { formatScore } from '@/lib/format';
 import { Button } from '@/components/ui/primitives';
+import { cn } from '@/components/ui/utils';
 import { BatchProgress, SelectVisible } from './LibraryBatch';
 import type { useQuestionManagement } from './useQuestionManagement';
 
-export function QuestionReferences({ question }: { question: PoolQuestionView }) {
-  const [open, setOpen] = useState(false);
+export function QuestionReferencePill({
+  usageCount,
+  open,
+  onToggle,
+}: {
+  usageCount: number;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  if (usageCount <= 0) return null;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      title="查看引用该题的试卷"
+      onClick={onToggle}
+      className={cn(
+        'inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 text-[11px] font-medium transition-colors cursor-pointer',
+        open
+          ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
+          : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/75 text-[var(--ink-secondary)] hover:border-[var(--brand-border)] hover:text-[var(--brand-ink)]',
+      )}
+    >
+      <FileText className="h-3 w-3 shrink-0" />
+      <span>引用 {usageCount} 次</span>
+    </button>
+  );
+}
+
+export function QuestionReferences({
+  question,
+  open,
+}: {
+  question: PoolQuestionView;
+  open: boolean;
+}) {
   const refs = useQuery({
     queryKey: ['question-references', question.id],
     queryFn: () => api.getPoolQuestion(question.id),
     enabled: open,
   });
+  if (!open) return null;
   return (
-    <div className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-      试卷引用 {question.usageCount} 次，须先从相关试卷移除才能删题。
-      <button type="button" className="py-1 underline" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? '收起引用' : '查看引用'}
-      </button>
-      {open && (refs.isLoading ? '正在查询…' : refs.isError ? (
-        <button type="button" onClick={() => void refs.refetch()}>查询失败，重试</button>
+    <div
+      data-slot="question-references-panel"
+      className="rounded-[4px] border border-[var(--border-default)]/80 bg-[var(--bg-subtle)]/50 px-2.5 py-1.5 text-xs text-[var(--ink-secondary)]"
+    >
+      {refs.isLoading ? (
+        <span>正在查询关联试卷…</span>
+      ) : refs.isError ? (
+        <button type="button" className="underline cursor-pointer" onClick={() => void refs.refetch()}>
+          查询失败，点击重试
+        </button>
       ) : refs.data?.papers.length ? (
-        <ul>{refs.data.papers.map((ref) => (
-          <li key={`${ref.paperId}-${ref.no}`}>
-            <Link className="underline" to={`/papers/${ref.paperId}`}>{ref.title} · 第 {ref.no} 题</Link>
-          </li>
-        ))}</ul>
-      ) : '未查到关联试卷，请刷新题库核对。')}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="text-[11px] text-[var(--ink-muted)]">关联试卷：</span>
+          {refs.data.papers.map((ref) => (
+            <Link
+              key={`${ref.paperId}-${ref.no}`}
+              className="text-[var(--brand-ink)] underline-offset-2 hover:underline"
+              to={`/papers/${ref.paperId}`}
+            >
+              《{ref.title}》· 第 {ref.no} 题
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <span>未查到关联试卷，请刷新题库核对。</span>
+      )}
     </div>
   );
 }
@@ -49,12 +97,12 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
     <div data-slot="pool-assemble-bar" className="sticky top-0 z-20 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-3">
-          <label className="flex min-h-8 cursor-pointer items-center gap-2 font-medium">
+          <label className="flex min-h-8 max-sm:min-h-[40px] cursor-pointer items-center gap-2 font-medium">
             <SelectVisible label="全选本页" count={count} total={items.length} toggle={manage.togglePage} />
             全选本页（{items.length} 题）
           </label>
           <span aria-live="polite">已选 {selected.length} 题 · 合计 {formatScore(score)} 分</span>
-          {selected.length > 0 && <button type="button" className="min-h-8 underline" onClick={manage.clear}>清空全部</button>}
+          {selected.length > 0 && <button type="button" className="min-h-8 max-sm:min-h-[40px] max-sm:px-1 underline cursor-pointer" onClick={manage.clear}>清空全部</button>}
         </div>
         <div className="flex flex-wrap gap-1.5">
           <Button size="sm" variant="secondary" className="px-2 max-sm:min-h-[40px]"
