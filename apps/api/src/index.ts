@@ -58,6 +58,7 @@ import { assetRoutes } from './assets.js';
 import { assignmentRoutes } from './assignments.js';
 import { catalogRoutes } from './catalog.js';
 import { paperRoutes } from './papers.js';
+import { optionFigureRoutes } from './option-figures.js';
 import { questionRoutes } from './questions.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
@@ -870,6 +871,7 @@ export async function buildApi(opts: ApiOptions) {
   assetRoutes(ctx);
   promptRoutes(ctx);
   paperRoutes(ctx);
+  optionFigureRoutes(ctx);
   questionRoutes(ctx);
   gradingRoutes(ctx);
   mistakeRoutes(ctx);

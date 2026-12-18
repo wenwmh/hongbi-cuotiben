@@ -10,6 +10,7 @@ import {
   RedisEvents,
   LocalEvents,
   Workflow,
+  cleanupOrphanedAutoDraftPaper,
   cleanupRetiredMistakeFigureKeys,
   indexEmbeddings,
   indexVector,
@@ -3779,4 +3780,348 @@ it('PR-1 P0/P1#7: reclaims stale grading/extracting/regrading jobs, protects pap
   await indexVector(vecDb, 'mistakes', syncedMistake!.id, vectorize, false, 'ext:p2:bge-m3');
   expect(vectorize).toHaveBeenCalledOnce();
   expect((await vecDb.get('mistakes', syncedMistake!.id))?.embeddingSpace).toBe('ext:p2:bge-m3');
+});
+
+it('PR-2 P0-3, P1-5 & P1-6 regressions: atomic splitOptionStrip fallback, empty structuredOptions auto-build, concurrent usageCount rehome, and draft option-figure cleanup', async () => {
+  // Minimal valid 120x120 PNG page buffer
+  const makeTestPng = (w: number, h: number) => {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, d: Buffer) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(d.length, 0);
+      const t = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([t, d])), 0);
+      return Buffer.concat([len, t, d, crcBuf]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    const rowLen = 1 + w * 3;
+    const raw = Buffer.alloc(rowLen * h, 180);
+    for (let y = 0; y < h; y++) raw[y * rowLen] = 0;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const pagePng = makeTestPng(200, 200);
+  const sliceB64 = makeTestPng(40, 40).toString('base64');
+
+  // Case 1 (P0-3 Path A): in_stem_figure with structuredOptions=[] + successful splitOptionStrip -> builds 4 structuredOptions with figures and removes stem figure
+  const fxA = await fixture(async () => ({
+    questions: [
+      {
+        no: '1',
+        kind: 'choice',
+        maxScore: 3,
+        stemLatex: '下列四个图形中，是轴对称图形的是（ ）',
+        optionsJson: [],
+        structuredOptions: [],
+        optionLayout: 'in_stem_figure',
+        figure_bbox: [50, 100, 950, 450],
+        figureKind: 'illustration',
+        answerLatex: 'A',
+        analysisLatex: '',
+      },
+    ],
+  }));
+  vi.spyOn(fxA.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 1,
+    pages: [
+      {
+        page: 1,
+        width: 200,
+        height: 200,
+        rotation: 0,
+        matrix: [1, 0, 0, 1, 0, 0],
+        preview: pagePng.toString('base64'),
+        full: pagePng.toString('base64'),
+      },
+    ],
+  });
+  vi.spyOn(fxA.wf.deps.py, 'cleanIllustrationCrop').mockResolvedValue({
+    data: pagePng.toString('base64'),
+    width: 200,
+    height: 200,
+    trimmedEdges: false,
+    cleanedBackground: true,
+  });
+  vi.spyOn(fxA.wf.deps.py, 'splitOptionStrip').mockResolvedValue({
+    splittable: true,
+    items: [0, 1, 2, 3].map((i) => ({ index: i, data: sliceB64, width: 40, height: 40 })),
+  });
+  await fxA.db.put('papers', {
+    id: 'paper-p03-a',
+    ownerId: 'owner',
+    title: '自动拆图空结构测试卷',
+    subject: '数学',
+    sourceKind: 'library',
+    sourceFiles: [file],
+    answerFiles: [],
+    status: 'queued',
+    pageCount: 1,
+    createdAt: fxA.at,
+    updatedAt: fxA.at,
+  });
+  await fxA.wf.run({ type: 'extract_paper', id: 'paper-p03-a' });
+  const [pqA] = await fxA.db.list('paperQuestions', { paperId: 'paper-p03-a' });
+  expect(pqA.figureImageKey).toBeNull();
+  expect(pqA.optionLayout).toBe('inline-4');
+  expect(pqA.structuredOptions).toHaveLength(4);
+  for (const opt of pqA.structuredOptions ?? []) {
+    expect(opt.figureImageKey).toBeTruthy();
+    expect(fxA.data.has(opt.figureImageKey!)).toBe(true);
+  }
+
+  // Case 2 (P0-3 Path B): splitOptionStrip returns 1 empty slice -> atomic abort, retains original stem figure and writes ZERO option slices
+  const fxB = await fixture(async () => ({
+    questions: [
+      {
+        no: '1',
+        kind: 'choice',
+        maxScore: 3,
+        stemLatex: '下列四个图形中，是中心对称图形的是（ ）',
+        optionsJson: [],
+        structuredOptions: [],
+        optionLayout: 'in_stem_figure',
+        figure_bbox: [50, 100, 950, 450],
+        figureKind: 'illustration',
+        answerLatex: 'B',
+        analysisLatex: '',
+      },
+    ],
+  }));
+  vi.spyOn(fxB.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 1,
+    pages: [
+      {
+        page: 1,
+        width: 200,
+        height: 200,
+        rotation: 0,
+        matrix: [1, 0, 0, 1, 0, 0],
+        preview: pagePng.toString('base64'),
+        full: pagePng.toString('base64'),
+      },
+    ],
+  });
+  vi.spyOn(fxB.wf.deps.py, 'cleanIllustrationCrop').mockResolvedValue({
+    data: pagePng.toString('base64'),
+    width: 200,
+    height: 200,
+    trimmedEdges: false,
+    cleanedBackground: true,
+  });
+  vi.spyOn(fxB.wf.deps.py, 'splitOptionStrip').mockResolvedValue({
+    splittable: true,
+    items: [
+      { index: 0, data: sliceB64, width: 40, height: 40 },
+      { index: 1, data: '', width: 0, height: 0 },
+      { index: 2, data: sliceB64, width: 40, height: 40 },
+      { index: 3, data: sliceB64, width: 40, height: 40 },
+    ],
+  });
+  await fxB.db.put('papers', {
+    id: 'paper-p03-b',
+    ownerId: 'owner',
+    title: '半拆回退测试卷',
+    subject: '数学',
+    sourceKind: 'library',
+    sourceFiles: [file],
+    answerFiles: [],
+    status: 'queued',
+    pageCount: 1,
+    createdAt: fxB.at,
+    updatedAt: fxB.at,
+  });
+  await fxB.wf.run({ type: 'extract_paper', id: 'paper-p03-b' });
+  const [pqB] = await fxB.db.list('paperQuestions', { paperId: 'paper-p03-b' });
+  expect(pqB.figureImageKey).toBeTruthy();
+  expect(fxB.data.has(pqB.figureImageKey!)).toBe(true);
+  expect(pqB.optionLayout).toBe('in_stem_figure');
+  expect([...fxB.data.keys()].some((k) => k.includes('/opt-'))).toBe(false);
+
+  // Case 3 (P1-6): Concurrent prevPool.usageCount 1 -> 2 during cropping rehomes option figure keys under new Q2 namespace and cleans up old Q1 temp keys
+  const fxC = await fixture(async () => ({
+    questions: [
+      {
+        no: '1',
+        kind: 'choice',
+        maxScore: 3,
+        stemLatex: '并发重提图标题',
+        optionsJson: [],
+        optionLayout: 'inline-4',
+        structuredOptions: [
+          { key: 'A', contentLatex: 'DeepSeek', figure_bbox: [40, 40, 200, 200] },
+          { key: 'B', contentLatex: 'ChatGPT', figure_bbox: [240, 40, 400, 200] },
+        ],
+        answerLatex: 'B',
+        analysisLatex: '',
+      },
+    ],
+  }));
+  vi.spyOn(fxC.wf.deps.py, 'render').mockResolvedValue({
+    page_count: 1,
+    pages: [
+      {
+        page: 1,
+        width: 200,
+        height: 200,
+        rotation: 0,
+        matrix: [1, 0, 0, 1, 0, 0],
+        preview: pagePng.toString('base64'),
+        full: pagePng.toString('base64'),
+      },
+    ],
+  });
+  const q1ExistingId = 'pool-q1-concurrent';
+  await fxC.db.put('papers', {
+    id: 'paper-p16',
+    ownerId: 'owner',
+    title: '重提并发共享卷',
+    subject: '数学',
+    sourceKind: 'library',
+    sourceFiles: [file],
+    answerFiles: [],
+    status: 'queued',
+    pageCount: 1,
+    createdAt: fxC.at,
+    updatedAt: fxC.at,
+  });
+  await fxC.db.put('questions', {
+    id: q1ExistingId,
+    ownerId: 'owner',
+    poolStatus: 'verified',
+    subject: '数学',
+    kind: 'choice',
+    defaultMaxScore: 3,
+    stemLatex: '旧题干',
+    optionsJson: [],
+    structuredOptions: [],
+    optionLayout: 'auto',
+    parts: [],
+    answerLatex: 'A',
+    analysisLatex: '',
+    answerSource: 'official',
+    figureKind: 'none',
+    diagramSpec: null,
+    figureSvg: null,
+    figureTikz: null,
+    figureCaption: null,
+    figureImageKey: null,
+    figureMode: 'auto',
+    knowledgePoints: [],
+    rubric: [],
+    contentFingerprint: 'old-fp',
+    variantOfId: null,
+    usageCount: 1,
+    normalizedText: '旧题干',
+    embedding: null,
+    embeddingSpace: '',
+    createdAt: fxC.at,
+    updatedAt: fxC.at,
+  });
+  await fxC.db.put('paperQuestions', {
+    id: 'slot-p16-1',
+    paperId: 'paper-p16',
+    questionId: q1ExistingId,
+    ownerId: 'owner',
+    orderIndex: 0,
+    no: '1',
+    kind: 'choice',
+    maxScore: 3,
+    stemLatex: '旧题干',
+    optionsJson: [],
+    structuredOptions: [],
+    optionLayout: 'auto',
+    parts: [],
+    answerLatex: 'A',
+    analysisLatex: '',
+    answerSource: 'official',
+    figureKind: 'none',
+    diagramSpec: null,
+    figureSvg: null,
+    figureTikz: null,
+    figureCaption: null,
+    figureImageKey: null,
+    figureMode: 'auto',
+    knowledgePoints: [],
+    rubric: [],
+    normalizedText: '旧题干',
+    embedding: null,
+    embeddingSpace: '',
+    createdAt: fxC.at,
+    updatedAt: fxC.at,
+  });
+  // During option crop, bump q1.usageCount from 1 -> 2 to simulate concurrent reuse by another paper
+  let bumpedOnce = false;
+  vi.spyOn(fxC.wf.deps.py, 'cleanIllustrationCrop').mockImplementation(async () => {
+    if (!bumpedOnce) {
+      bumpedOnce = true;
+      const q1Live = (await fxC.db.get('questions', q1ExistingId))!;
+      await fxC.db.put('questions', { ...q1Live, usageCount: 2 });
+    }
+    return {
+      data: sliceB64,
+      width: 40,
+      height: 40,
+      trimmedEdges: false,
+      cleanedBackground: true,
+    };
+  });
+  await fxC.wf.run({ type: 'extract_paper', id: 'paper-p16' });
+  const [pqC] = await fxC.db.list('paperQuestions', { paperId: 'paper-p16' });
+  expect(pqC.questionId).toBeTruthy();
+  expect(pqC.questionId).not.toBe(q1ExistingId);
+  const q2New = (await fxC.db.get('questions', pqC.questionId!))!;
+  for (const opt of q2New.structuredOptions) {
+    expect(opt.figureImageKey).toMatch(new RegExp(`^questions/${q2New.id}/figures/opt-`));
+    expect(fxC.data.has(opt.figureImageKey!)).toBe(true);
+  }
+  // Old temporary keys under Q1 prefix must be cleaned up!
+  expect([...fxC.data.keys()].some((k) => k.startsWith(`questions/${q1ExistingId}/figures/`))).toBe(false);
+
+  // Case 4 (P1-5): cleanupOrphanedAutoDraftPaper collects option figure keys too
+  const retiredDraftKeys: string[] = [];
+  await fxC.db.put('papers', {
+    id: 'draft-paper-opt-clean',
+    ownerId: 'owner',
+    title: '自动草稿卷',
+    subject: '数学',
+    sourceKind: 'draft',
+    sourceFiles: [],
+    answerFiles: [],
+    status: 'done',
+    pageCount: 0,
+    createdAt: fxC.at,
+    updatedAt: fxC.at,
+  });
+  await fxC.db.put('paperQuestions', {
+    ...pqC,
+    id: 'draft-pq-1',
+    paperId: 'draft-paper-opt-clean',
+    questionId: null,
+    structuredOptions: [
+      { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: 'questions/draft/figures/opt-A.jpg' },
+    ],
+  });
+  await fxC.db.transaction(async (tx) => {
+    await cleanupOrphanedAutoDraftPaper(tx, 'draft-paper-opt-clean', 'batch-other', fxC.at, retiredDraftKeys);
+  });
+  expect(retiredDraftKeys).toContain('questions/draft/figures/opt-A.jpg');
 });

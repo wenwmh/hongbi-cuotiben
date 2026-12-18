@@ -229,11 +229,32 @@ function parseRawOptionsList(
   return rawList.map((raw, idx) => parseSingleRawOption(raw, idx));
 }
 
+const SHELL_OPTION_CONTENT_RE =
+  /^(?:|见图|见上图|见下图|如图|如图所示|图中(?:选项)?[A-F]?|选项\s*[A-F]?|图\s*[A-F]?|[（(]?\s*见图\s*[)）]?)$/iu;
+
+function hasValidInlineSvg(raw: string | null | undefined): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.length > 100_000) return false;
+  if (!/^<svg(?:\s[^>]*)?>[\s\S]*<\/svg>$/i.test(trimmed)) return false;
+  if (/<script\b|javascript\s*:|on[a-z]+\s*=/i.test(trimmed)) return false;
+  return true;
+}
+
+export interface NormalizeChoiceOptionCandidate {
+  key: string;
+  contentLatex?: string;
+  figureSvg?: string | null;
+  figureImageKey?: string | null;
+  figureBbox?: readonly [number, number, number, number] | null;
+  figure_bbox?: readonly [number, number, number, number] | null;
+  diagramSpec?: Record<string, unknown> | null;
+}
+
 export interface NormalizeChoiceOptionsInput {
   kind: string;
   stemLatex: string;
   optionsJson?: readonly string[];
-  structuredOptions?: readonly StructuredOption[];
+  structuredOptions?: readonly NormalizeChoiceOptionCandidate[];
   optionLayout?: OptionLayout;
   hasFigure?: boolean;
 }
@@ -249,11 +270,21 @@ export interface NormalizedChoiceOptions {
  * 规整选择题选项：
  * - 仅在选择题且含配图时剥离题干末尾的纯看图旁白；
  * - 图形选择题的纯空壳字母（如 ['A','B','C','D']）规整为 optionLayout='in_stem_figure' 且 optionsJson=[]；
+ * - 若选项自身携带 figureSvg / figureImageKey / figureBbox / diagramSpec，绝不塌缩为 in_stem_figure；
  * - 普通文字/公式选项双向同步 structuredOptions 与 optionsJson；
  * - 非选择题统一清空两类选项字段，防止字段分叉。
  */
 export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): NormalizedChoiceOptions {
-  const shouldStripStage = input.kind === 'choice' && Boolean(input.hasFigure);
+  const rawStructuredInput = input.structuredOptions ?? [];
+  const hasOptionFigure = rawStructuredInput.some(
+    (opt) =>
+      hasValidInlineSvg(opt.figureSvg) ||
+      Boolean(opt.figureImageKey?.trim()) ||
+      Boolean(opt.figureBbox) ||
+      Boolean(opt.figure_bbox) ||
+      Boolean(opt.diagramSpec),
+  );
+  const shouldStripStage = input.kind === 'choice' && (Boolean(input.hasFigure) || hasOptionFigure);
   const stemLatex = shouldStripStage
     ? stripStemStageDirection(input.stemLatex) || input.stemLatex.trim()
     : input.stemLatex.trim();
@@ -268,26 +299,37 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
   }
 
   const rawOptionsJson = (input.optionsJson ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
-  const rawStructured = (input.structuredOptions ?? []).map((opt, idx) => ({
-    key: opt.key.trim() || String.fromCharCode(65 + (idx % 26)),
+  const rawStructured = rawStructuredInput.map((opt, idx) => ({
+    key: (opt.key.trim() || String.fromCharCode(65 + (idx % 26))).toUpperCase(),
     contentLatex: (opt.contentLatex ?? '').trim(),
-    figureSvg: opt.figureSvg ?? null,
-    figureImageKey: opt.figureImageKey ?? null,
+    figureSvg: hasValidInlineSvg(opt.figureSvg) ? opt.figureSvg!.trim() : null,
+    figureImageKey: opt.figureImageKey?.trim() ? opt.figureImageKey : null,
   }));
 
-  const allowBareShell = Boolean(input.hasFigure) || input.optionLayout === 'in_stem_figure';
+  const allowBareShell =
+    Boolean(input.hasFigure) || hasOptionFigure || input.optionLayout === 'in_stem_figure';
   const parsedFromJson = parseRawOptionsList(rawOptionsJson, { allowBareShell });
   const baseStructured: StructuredOption[] =
     rawStructured.length > 0 ? rawStructured : parsedFromJson;
 
-  const hasRealContent = baseStructured.some(
-    (o) => o.contentLatex.trim().length > 0 || Boolean(o.figureSvg) || Boolean(o.figureImageKey),
-  );
+  const hasRealContent =
+    hasOptionFigure ||
+    baseStructured.some(
+      (o) =>
+        (o.contentLatex.trim().length > 0 &&
+          !(
+            (Boolean(input.hasFigure) || input.optionLayout === 'in_stem_figure') &&
+            SHELL_OPTION_CONTENT_RE.test(o.contentLatex.trim())
+          )) ||
+        hasValidInlineSvg(o.figureSvg) ||
+        Boolean(o.figureImageKey?.trim()),
+    );
   const isShellOnly = baseStructured.length > 0 && !hasRealContent;
 
   const isInStemFigure =
-    (input.optionLayout === 'in_stem_figure' && !hasRealContent) ||
-    (isShellOnly && Boolean(input.hasFigure));
+    !hasOptionFigure &&
+    ((input.optionLayout === 'in_stem_figure' && !hasRealContent) ||
+      (isShellOnly && Boolean(input.hasFigure)));
 
   if (isInStemFigure) {
     const shellStructured = baseStructured.map((o) => ({
@@ -308,8 +350,21 @@ export function normalizeChoiceOptions(input: NormalizeChoiceOptionsInput): Norm
     o.contentLatex ? `${o.key}. ${o.contentLatex}` : `${o.key}.`,
   );
 
+  const defaultOptionFigureLayout: OptionLayout =
+    baseStructured.length > 0 &&
+    baseStructured.length <= 4 &&
+    baseStructured.every((o) => o.contentLatex.length <= 12)
+      ? 'inline-4'
+      : 'grid-2';
+
   const resolvedLayout: OptionLayout =
-    input.optionLayout === 'in_stem_figure' ? 'auto' : (input.optionLayout ?? 'auto');
+    input.optionLayout && input.optionLayout !== 'in_stem_figure'
+      ? input.optionLayout
+      : hasOptionFigure
+        ? defaultOptionFigureLayout
+        : input.optionLayout === 'in_stem_figure'
+          ? 'list'
+          : 'auto';
 
   return {
     stemLatex,
@@ -426,7 +481,7 @@ function fingerprintOptionList(options: readonly StructuredOption[]): string[] {
     const key = opt.key.trim().toUpperCase();
     const content = normalizeTextForFingerprint(opt.contentLatex ?? '');
     const svgSig = opt.figureSvg?.trim() ? `#svg:${sha256Hex(opt.figureSvg.trim())}` : '';
-    const imgSig = opt.figureImageKey ? `#img:${opt.figureImageKey}` : '';
+    const imgSig = opt.figureImageKey?.trim() ? '#img' : '';
     return `${key}:${content}${svgSig}${imgSig}`;
   });
 }
@@ -465,7 +520,7 @@ export function computeQuestionFingerprint(input: ComputeQuestionFingerprintInpu
     const stem = normalizeTextForFingerprint(p.stemLatex);
     const partOpts = fingerprintOptionList(p.structuredOptions ?? []);
     const svgSig = p.figureSvg?.trim() ? `#svg:${sha256Hex(p.figureSvg.trim())}` : '';
-    const imgSig = p.figureImageKey ? `#img:${p.figureImageKey}` : '';
+    const imgSig = p.figureImageKey?.trim() ? '#img' : '';
     return {
       no: partNo,
       kind: partKind,

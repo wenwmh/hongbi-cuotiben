@@ -47,6 +47,7 @@ import {
   isBuiltinPromptId,
   composeGradingPrompt,
   composeExtractPrompt,
+  composeSingleQuestionPrompt,
   composeSolveAnchorPrompt,
   solveBeforeGrade,
   shouldAdversarialRecheck,
@@ -6119,4 +6120,336 @@ it('aligns OptionLayout, StructuredOption/QuestionPart figureImageKey, AnswerSou
   expect(tex).toContain('(1) 判断单调性');
   const md = paperMarkdown('对齐测试卷', extracted);
   expect(md).toContain('A. 递增');
+});
+
+it('per-option figures: preserves per-option figureBbox, compiles option diagramSpec to figureSvg, and enforces prompt contract', async () => {
+  const extractPrompt = composeExtractPrompt();
+  expect(extractPrompt).toContain('分选项独立配图');
+  expect(extractPrompt).toContain('figure_bbox');
+  expect(extractPrompt).toContain('严禁偷懒把四个独立选项打包成题干的一张 in_stem_figure');
+
+  const singlePrompt = composeSingleQuestionPrompt();
+  expect(singlePrompt).toContain('figure_bbox');
+  expect(singlePrompt).toContain('inline-4');
+
+  // normalizeChoiceOptions must not collapse pure-figure options carrying figureBbox or diagramSpec
+  const normPureFig = normalizeChoiceOptions({
+    kind: 'choice',
+    optionsJson: [],
+    optionLayout: 'in_stem_figure',
+    hasFigure: true,
+    structuredOptions: [
+      { key: 'A', contentLatex: '', figureSvg: null, figureBbox: [40, 210, 230, 390] },
+      { key: 'B', contentLatex: '', figureSvg: null, figureBbox: [280, 210, 470, 390] },
+      { key: 'C', contentLatex: '', figureSvg: null, figureBbox: [520, 210, 710, 390] },
+      { key: 'D', contentLatex: '', figureSvg: null, figureBbox: [760, 210, 950, 390] },
+    ],
+  });
+  expect(normPureFig.optionLayout).toBe('inline-4');
+  expect(normPureFig.structuredOptions).toHaveLength(4);
+  expect(normPureFig.optionsJson).toEqual(['A.', 'B.', 'C.', 'D.']);
+
+  // extractPaper extracts per-option figure_bbox (App icons) and compiles per-option diagramSpec (4 parabolas)
+  const renderCalls: Array<Record<string, unknown>> = [];
+  const extracted = await extractPaper({
+    pages: [{ page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '第1页' }],
+    ask: async () => ({
+      questions: [
+        {
+          no: '1',
+          kind: 'choice',
+          maxScore: 3,
+          stemLatex: '以下是四款常用的人工智能大模型的图标，其文字上方的图案是中心对称图形的是（ ）',
+          optionsJson: ['A. DeepSeek', 'B. ChatGPT', 'C. 文心一言', 'D. 夸克'],
+          optionLayout: 'inline-4',
+          figureKind: 'none',
+          figure_bbox: null,
+          structuredOptions: [
+            { key: 'A', contentLatex: 'DeepSeek', figure_bbox: [80, 220, 260, 400], figure_page: 1 },
+            { key: 'B', contentLatex: 'ChatGPT', figure_bbox: [300, 220, 480, 400], figure_page: 1 },
+            { key: 'C', contentLatex: '文心一言', figure_bbox: [520, 220, 700, 400], figure_page: 1 },
+            { key: 'D', contentLatex: '夸克', figure_bbox: [740, 220, 920, 400], figure_page: 1 },
+          ],
+          answerLatex: 'B',
+          analysisLatex: 'B 中的图案绕中心旋转 180° 后与自身重合。',
+          knowledgePoints: ['中心对称图形'],
+        },
+        {
+          no: '2',
+          kind: 'choice',
+          maxScore: 3,
+          stemLatex: '二次函数 $y = x^2 - 1$ 的大致图像是（ ）',
+          optionsJson: [],
+          optionLayout: 'grid-2',
+          figureKind: 'none',
+          structuredOptions: [
+            {
+              key: 'A',
+              contentLatex: '',
+              diagramSpec: { kind: 'function_plot', x_range: [-3, 3], y_range: [-3, 3], curves: [{ expr: 'x**2 - 1' }] },
+            },
+            {
+              key: 'B',
+              contentLatex: '',
+              diagramSpec: { kind: 'function_plot', x_range: [-3, 3], y_range: [-3, 3], curves: [{ expr: 'x**2 + 1' }] },
+            },
+          ],
+          answerLatex: 'A',
+          analysisLatex: '顶点在 $(0, -1)$ 且开口向上。',
+          knowledgePoints: ['二次函数图像'],
+        },
+      ],
+    }),
+    renderDiagram: async (spec) => {
+      renderCalls.push(spec);
+      return {
+        svg: `<svg viewBox="0 0 120 90"><path d="M10 10 L110 80" data-k="${String(spec.kind)}"/></svg>`,
+        tikz: '',
+      };
+    },
+  });
+
+  expect(extracted).toHaveLength(2);
+  expect(extracted[0].optionLayout).toBe('inline-4');
+  expect(extracted[0].optionFigures).toHaveLength(4);
+  expect(extracted[0].optionFigures?.map((f) => f.optionKey)).toEqual(['A', 'B', 'C', 'D']);
+  expect(extracted[0].structuredOptions.map((o) => o.contentLatex)).toEqual([
+    'DeepSeek',
+    'ChatGPT',
+    '文心一言',
+    '夸克',
+  ]);
+  expect(extracted[1].optionLayout).toBe('grid-2');
+  expect(renderCalls).toHaveLength(2);
+  expect(extracted[1].structuredOptions[0].figureSvg).toContain('<svg');
+  expect(extracted[1].structuredOptions[1].figureSvg).toContain('<svg');
+
+  // extractSingleQuestion also preserves optionFigures and compiles option diagramSpec
+  const single = await extractSingleQuestion({
+    page: { page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '单题拍照图片' },
+    ask: async () => ({
+      title: '人工智能图标中心对称判定',
+      no: '1',
+      kind: 'choice',
+      maxScore: 3,
+      stemLatex: '以下图标是中心对称图形的是（ ）',
+      optionsJson: [],
+      optionLayout: 'inline-4',
+      structuredOptions: [
+        { key: 'A', contentLatex: 'DeepSeek', figure_bbox: [60, 300, 240, 520] },
+        { key: 'B', contentLatex: 'ChatGPT', figure_bbox: [290, 300, 470, 520] },
+      ],
+      answerLatex: 'B',
+      analysisLatex: 'ChatGPT 图标是中心对称图形。',
+      knowledgePoints: ['中心对称图形'],
+      figure_bbox: null,
+      figureKind: 'none',
+    }),
+  });
+  expect(single.optionLayout).toBe('inline-4');
+  expect(single.optionFigures).toHaveLength(2);
+  expect(single.optionFigures?.[0].figureBbox).toEqual([60, 300, 240, 520]);
+});
+
+it('PR-2 P1-7 & P2-2 regressions: foldFlatSubquestionsIntoComposite preserves & remaps optionFigures, and Stage 2 part option self-heal includes part.stemLatex', async () => {
+  // 1. Case B: two flat subquestions 21(1) (with optionFigures) & 21(2) fold into composite 21
+  const q21_1 = prepareQuestion(
+    {
+      no: '21(1)',
+      kind: 'choice',
+      maxScore: 4,
+      stemLatex: '已知函数 $f(x)$，请选出第一问图像',
+      optionsJson: ['A.', 'B.'],
+      answerLatex: 'A',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: ['函数'],
+      rubric: [],
+    },
+    {
+      structuredOptions: [
+        { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null },
+        { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: null },
+      ],
+      optionLayout: 'grid-2',
+      optionFigures: [
+        { optionKey: 'A', figureBbox: [10, 20, 200, 220], figurePage: 1 },
+        { optionKey: 'B', diagramSpec: { kind: 'function_plot', curves: [{ expr: 'x**2' }] } },
+      ],
+    },
+  );
+  const q21_2 = prepareQuestion({
+    no: '21(2)',
+    kind: 'written',
+    maxScore: 6,
+    stemLatex: '已知函数 $f(x)$，求第二问最大值',
+    optionsJson: [],
+    answerLatex: '3',
+    analysisLatex: '',
+    figureSvg: null,
+    figureTikz: null,
+    figureCaption: null,
+    figureMode: 'auto',
+    knowledgePoints: ['函数'],
+    rubric: [],
+  });
+
+  const foldedB = foldFlatSubquestionsIntoComposite([q21_1, q21_2]);
+  expect(foldedB).toHaveLength(1);
+  expect(foldedB[0].parts).toHaveLength(2);
+  expect(foldedB[0].optionFigures).toHaveLength(2);
+  expect(foldedB[0].optionFigures?.[0]).toMatchObject({
+    optionKey: 'A',
+    partId: foldedB[0].parts[0].id,
+    partNo: '(1)',
+    figureBbox: [10, 20, 200, 220],
+  });
+  expect(foldedB[0].optionFigures?.[1]).toMatchObject({
+    optionKey: 'B',
+    partId: foldedB[0].parts[0].id,
+    partNo: '(1)',
+  });
+
+  // 2. Case A: parent 22 already exists with optionFigures & absorbs flat 22(2) with optionFigures
+  const parent22 = prepareQuestion(
+    {
+      no: '22',
+      kind: 'written',
+      maxScore: 4,
+      stemLatex: '母题 22 公共条件',
+      optionsJson: [],
+      answerLatex: '',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: [],
+      rubric: [],
+    },
+    {
+      parts: [
+        {
+          id: 'p-1',
+          partNo: '(1)',
+          kind: 'choice',
+          maxScore: 4,
+          stemLatex: '第一小问',
+          structuredOptions: [{ key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null }],
+          optionLayout: 'grid-2',
+          answerLatex: 'A',
+          analysisLatex: '',
+          rubric: [],
+          figureSvg: null,
+          figureImageKey: null,
+        },
+      ],
+      optionFigures: [{ optionKey: 'A', partId: 'p-1', partNo: '(1)', figureBbox: [1, 2, 30, 40], figurePage: 1 }],
+    },
+  );
+  const child22_2 = prepareQuestion(
+    {
+      no: '22(2)',
+      kind: 'choice',
+      maxScore: 4,
+      stemLatex: '第二小问选图',
+      optionsJson: ['A.', 'B.'],
+      answerLatex: 'B',
+      analysisLatex: '',
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureMode: 'auto',
+      knowledgePoints: [],
+      rubric: [],
+    },
+    {
+      structuredOptions: [
+        { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: null },
+        { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: null },
+      ],
+      optionLayout: 'grid-2',
+      optionFigures: [{ optionKey: 'B', figureBbox: [50, 60, 150, 160], figurePage: 2 }],
+    },
+  );
+  const foldedA = foldFlatSubquestionsIntoComposite([parent22, child22_2]);
+  expect(foldedA).toHaveLength(1);
+  expect(foldedA[0].parts).toHaveLength(2);
+  expect(foldedA[0].optionFigures).toHaveLength(2);
+  expect(foldedA[0].optionFigures?.some((f) => f.partNo === '(1)' && f.optionKey === 'A')).toBe(true);
+  expect(
+    foldedA[0].optionFigures?.some(
+      (f) => f.partNo === '(2)' && f.partId === foldedA[0].parts[1].id && f.optionKey === 'B',
+    ),
+  ).toBe(true);
+
+  // 3. Stage 2 composite part option diagramSpec self-healing receives part.stemLatex in prompt
+  const seenSelfHealUserPrompts: string[] = [];
+  let renderAttempts = 0;
+  const extractedComp = await extractPaper({
+    pages: [{ page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '第1页' }],
+    ask: async (req) => {
+      if (req.userPrompt) {
+        seenSelfHealUserPrompts.push(`${req.system}\n${req.userPrompt}`);
+        return {
+          spec: {
+            kind: 'function_plot',
+            x_range: [-3, 3],
+            y_range: [-2, 6],
+            curves: [{ expr: 'x**2' }],
+          },
+        };
+      }
+      return {
+        questions: [
+          {
+            no: '23',
+            kind: 'written',
+            maxScore: 6,
+            stemLatex: '公共函数题干',
+            parts: [
+              {
+                partNo: '(1)',
+                kind: 'choice',
+                maxScore: 6,
+                stemLatex: '小问专属条件：开口向上且过点(0,1)的抛物线是',
+                optionLayout: 'grid-2',
+                structuredOptions: [
+                  {
+                    key: 'A',
+                    contentLatex: '',
+                    diagramSpec: { kind: 'function_plot', curves: [{ expr: 'broken(' }] },
+                  },
+                ],
+                answerLatex: 'A',
+                analysisLatex: '',
+              },
+            ],
+            answerLatex: '(1) A',
+            analysisLatex: '',
+          },
+        ],
+      };
+    },
+    renderDiagram: async (spec) => {
+      renderAttempts += 1;
+      if (renderAttempts === 1) {
+        throw new Error('HTTP 422 ExpressionError: invalid syntax');
+      }
+      void spec;
+      return {
+        svg: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" /></svg>',
+        tikz: '',
+        width: 100,
+        height: 100,
+      };
+    },
+  });
+  expect(renderAttempts).toBe(2);
+  expect(seenSelfHealUserPrompts.length).toBeGreaterThan(0);
+  expect(seenSelfHealUserPrompts[0]).toContain('小问专属条件：开口向上且过点(0,1)的抛物线是');
+  expect(extractedComp[0].parts[0].structuredOptions[0].figureSvg).toContain('<svg');
 });

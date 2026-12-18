@@ -32,6 +32,21 @@ import {
 
 export type ExtractedQuestion = z.output<typeof questionInput>;
 
+const lenientFigureBbox = z
+  .array(z.number())
+  .nullish()
+  .catch(null)
+  .transform((val): FigureBbox | null => {
+    if (!Array.isArray(val)) return null;
+    const parsed = figureBbox.safeParse(val);
+    return parsed.success ? parsed.data : null;
+  });
+
+const lenientDiagramSpec = z
+  .record(z.string(), z.unknown())
+  .nullish()
+  .catch(null);
+
 export const structuredOptionSchema = z.object({
   key: z.string().trim().min(1).max(16),
   contentLatex: z
@@ -53,8 +68,68 @@ export const structuredOptionSchema = z.object({
     .nullable()
     .optional()
     .default(null),
+  figure_bbox: lenientFigureBbox,
+  figureBbox: lenientFigureBbox,
+  figure_page: z.number().int().nullish().catch(null),
+  figurePage: z.number().int().nullish().catch(null),
+  diagramSpec: lenientDiagramSpec,
 });
 export type StructuredOption = SchemaStructuredOption;
+
+export interface ExtractedOptionFigureMeta {
+  optionKey: string;
+  partId?: string | null;
+  partNo?: string | null;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+  diagramSpec?: Record<string, unknown> | null;
+}
+
+function stripOptionExtractionFields(
+  opts: readonly z.output<typeof structuredOptionSchema>[],
+): SchemaStructuredOption[] {
+  return opts.map((o) => ({
+    key: o.key.trim().toUpperCase(),
+    contentLatex: o.contentLatex.trim(),
+    figureSvg: sanitizeSvg(o.figureSvg),
+    figureImageKey: o.figureImageKey ?? null,
+  }));
+}
+
+function collectOptionFigureMeta(
+  rawOptions: readonly z.output<typeof structuredOptionSchema>[],
+  opts: {
+    defaultPage: number | null;
+    allowedPages?: ReadonlySet<number>;
+    partId?: string | null;
+    partNo?: string | null;
+  },
+): ExtractedOptionFigureMeta[] {
+  const out: ExtractedOptionFigureMeta[] = [];
+  for (const raw of rawOptions) {
+    const optionKey = raw.key.trim().toUpperCase();
+    if (!optionKey) continue;
+    const rawBbox = raw.figure_bbox ?? raw.figureBbox ?? null;
+    const rawPage = raw.figure_page ?? raw.figurePage ?? opts.defaultPage;
+    const validBbox =
+      rawBbox &&
+      (opts.allowedPages === undefined || (rawPage !== null && opts.allowedPages.has(rawPage)))
+        ? rawBbox
+        : null;
+    const spec = raw.diagramSpec ?? null;
+    if (validBbox || spec) {
+      out.push({
+        optionKey,
+        ...(opts.partId ? { partId: opts.partId } : {}),
+        ...(opts.partNo ? { partNo: opts.partNo } : {}),
+        figureBbox: validBbox,
+        figurePage: validBbox ? rawPage : null,
+        diagramSpec: spec,
+      });
+    }
+  }
+  return out;
+}
 
 export function normalizeOptionLayout(
   raw: SchemaOptionLayout | 'inline' | 'grid_2x2' | undefined,
@@ -138,21 +213,6 @@ export const questionPartSchema = z.object({
 });
 
 export type QuestionPart = SchemaQuestionPart;
-
-const lenientFigureBbox = z
-  .array(z.number())
-  .nullish()
-  .catch(null)
-  .transform((val): FigureBbox | null => {
-    if (!Array.isArray(val)) return null;
-    const parsed = figureBbox.safeParse(val);
-    return parsed.success ? parsed.data : null;
-  });
-
-const lenientDiagramSpec = z
-  .record(z.string(), z.unknown())
-  .nullish()
-  .catch(null);
 
 const extractedQuestionSchema = questionInput.extend({
   // 区分「模型显式填了 maxScore」与「模型省略 maxScore」，避免省略时触发默认 5 误导复合题分值校准
@@ -250,7 +310,11 @@ export function normalizeChoiceOptions(input: {
   optionsJson: readonly string[];
   structuredOptions?: readonly (Omit<StructuredOption, 'figureImageKey'> & {
     figureImageKey?: string | null;
+    figureBbox?: FigureBbox | null;
+    figure_bbox?: FigureBbox | null;
+    diagramSpec?: Record<string, unknown> | null;
   })[];
+  optionFigures?: readonly ExtractedOptionFigureMeta[];
   optionLayout?: OptionLayout | 'inline' | 'grid_2x2';
   hasFigure: boolean;
 }): {
@@ -260,12 +324,38 @@ export function normalizeChoiceOptions(input: {
 } {
   const normalizedLayout = normalizeOptionLayout(input.optionLayout);
   const cleanOptions = input.optionsJson.map((s) => s.trim()).filter(Boolean);
-  const cleanStructured: StructuredOption[] = (input.structuredOptions ?? []).map((o) => ({
-    key: o.key.trim().toUpperCase(),
-    contentLatex: o.contentLatex.trim(),
-    figureSvg: sanitizeSvg(o.figureSvg),
-    figureImageKey: o.figureImageKey ?? null,
-  }));
+  const rawStructured = input.structuredOptions ?? [];
+  const optionMetaKeys = new Set(
+    (input.optionFigures ?? [])
+      .filter((m) => !m.partId && !m.partNo && (m.figureBbox || m.diagramSpec))
+      .map((m) => m.optionKey.trim().toUpperCase()),
+  );
+  const optionHasFigure = (
+    o: (typeof rawStructured)[number],
+    cleanKey: string,
+    cleanSvg: string | null,
+  ) =>
+    Boolean(cleanSvg) ||
+    Boolean(o.figureImageKey?.trim()) ||
+    Boolean(o.figureBbox) ||
+    Boolean(o.figure_bbox) ||
+    Boolean(o.diagramSpec) ||
+    optionMetaKeys.has(cleanKey);
+
+  let anyOptionHasFigure = false;
+  const cleanStructured: StructuredOption[] = rawStructured.map((o) => {
+    const key = o.key.trim().toUpperCase();
+    const figureSvg = sanitizeSvg(o.figureSvg);
+    if (optionHasFigure(o, key, figureSvg)) {
+      anyOptionHasFigure = true;
+    }
+    return {
+      key,
+      contentLatex: o.contentLatex.trim(),
+      figureSvg,
+      figureImageKey: o.figureImageKey ?? null,
+    };
+  });
 
   if (input.kind !== 'choice') {
     return {
@@ -280,23 +370,26 @@ export function normalizeChoiceOptions(input: {
     parsedFromStrings.length >= 2 &&
     parsedFromStrings.every((o) => SHELL_OPTION_CONTENT_RE.test(o.content));
   const structuredAreBareShells =
+    !anyOptionHasFigure &&
     cleanStructured.length >= 2 &&
     cleanStructured.every(
       (o) => SHELL_OPTION_CONTENT_RE.test(o.contentLatex) && !o.figureSvg && !o.figureImageKey,
     );
 
-  // 图形选择题：仅当确实有配图且选项为空或空壳（["A","B","C","D"]/"见图"）时才归为 in_stem_figure，绝不因误标清空真实文字选项
+  // 图形选择题：仅当无单选项独立配图，且确实有题干配图且选项为空或空壳（["A","B","C","D"]/"见图"）时才归为 in_stem_figure
   const explicitInStemValid =
+    !anyOptionHasFigure &&
     normalizedLayout === 'in_stem_figure' &&
     input.hasFigure &&
     (cleanOptions.length === 0 || optionsAreBareShells) &&
     (cleanStructured.length === 0 || structuredAreBareShells);
 
   if (
-    explicitInStemValid ||
-    (input.hasFigure &&
-      ((optionsAreBareShells && (cleanStructured.length === 0 || structuredAreBareShells)) ||
-        (cleanOptions.length === 0 && structuredAreBareShells)))
+    !anyOptionHasFigure &&
+    (explicitInStemValid ||
+      (input.hasFigure &&
+        ((optionsAreBareShells && (cleanStructured.length === 0 || structuredAreBareShells)) ||
+          (cleanOptions.length === 0 && structuredAreBareShells))))
   ) {
     const keys =
       cleanStructured.length >= 2
@@ -316,14 +409,27 @@ export function normalizeChoiceOptions(input: {
     };
   }
 
-  const safeLayout: OptionLayout =
-    normalizedLayout && normalizedLayout !== 'in_stem_figure' ? normalizedLayout : 'list';
+  const defaultOptionFigureLayout: OptionLayout =
+    cleanStructured.length > 0 &&
+    cleanStructured.length <= 4 &&
+    cleanStructured.every((o) => o.contentLatex.length <= 12)
+      ? 'inline-4'
+      : 'grid-2';
 
-  // 普通文字选择题：双向补齐 structuredOptions 与 optionsJson
-  if (cleanStructured.length > 0 && cleanOptions.length === 0) {
+  const safeLayout: OptionLayout =
+    normalizedLayout && normalizedLayout !== 'in_stem_figure'
+      ? normalizedLayout
+      : anyOptionHasFigure
+        ? defaultOptionFigureLayout
+        : normalizedLayout === 'in_stem_figure'
+          ? 'list'
+          : 'auto';
+
+  // 普通文字/图文选项：双向补齐 structuredOptions 与 optionsJson
+  if (cleanStructured.length > 0 && (cleanOptions.length === 0 || anyOptionHasFigure)) {
     return {
       optionsJson: cleanStructured.map((o) =>
-        o.contentLatex ? `${o.key}. ${o.contentLatex}` : o.key,
+        o.contentLatex ? `${o.key}. ${o.contentLatex}` : `${o.key}.`,
       ),
       structuredOptions: cleanStructured,
       optionLayout: safeLayout,
@@ -564,10 +670,50 @@ export interface ExtractedQuestionFigureMeta {
   figurePage?: number | null;
   parts?: readonly QuestionPart[];
   structuredOptions?: readonly StructuredOption[];
+  optionFigures?: readonly ExtractedOptionFigureMeta[];
   optionLayout?: OptionLayout;
   answerSource?: AnswerSource;
   figureKind?: FigureKind;
   diagramSpec?: Record<string, unknown> | null;
+}
+
+function mergeOptionFigureMetas(
+  existing: readonly ExtractedOptionFigureMeta[] | undefined,
+  incoming: readonly ExtractedOptionFigureMeta[] | undefined,
+): ExtractedOptionFigureMeta[] {
+  if (!existing?.length && !incoming?.length) return [];
+  const byKey = new Map<string, ExtractedOptionFigureMeta>();
+  const makeKey = (m: ExtractedOptionFigureMeta) =>
+    `${m.partId ?? (m.partNo ? normalizeQuestionNo(m.partNo) : '')}::${m.optionKey.trim().toUpperCase()}`;
+  for (const item of existing ?? []) {
+    byKey.set(makeKey(item), item);
+  }
+  for (const item of incoming ?? []) {
+    const k = makeKey(item);
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, item);
+    } else {
+      byKey.set(k, {
+        ...prev,
+        ...item,
+        optionKey: item.optionKey.trim().toUpperCase(),
+        figureBbox: item.figureBbox ?? prev.figureBbox ?? null,
+        figurePage: item.figureBbox ? (item.figurePage ?? prev.figurePage ?? null) : (prev.figurePage ?? null),
+        diagramSpec: item.diagramSpec ?? prev.diagramSpec ?? null,
+      });
+    }
+  }
+  return [...byKey.values()];
+}
+
+function inferOptionDiagramKind(spec: Record<string, unknown> | null | undefined): FigureKind {
+  if (spec && typeof spec.kind === 'string') {
+    if (spec.kind === 'geometry') return 'geometry';
+    if (spec.kind === 'function_plot' || spec.kind === 'number_line') return 'function_plot';
+    if (spec.kind === 'chart') return 'chart';
+  }
+  return 'geometry';
 }
 
 function inferFigureKind(
@@ -589,6 +735,12 @@ function inferFigureKind(
 export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQuestionFigureMeta) {
   const cleanSvg = sanitizeSvg(q.figureSvg);
   const parts = figureMeta?.parts ? [...figureMeta.parts] : [...(q.parts ?? [])];
+  const optionFigures = figureMeta?.optionFigures ? [...figureMeta.optionFigures] : [];
+  const hasOptionFigures =
+    optionFigures.some((m) => !m.partId && !m.partNo && (m.figureBbox || m.diagramSpec)) ||
+    (figureMeta?.structuredOptions ?? q.structuredOptions ?? []).some(
+      (o) => Boolean(o.figureSvg?.trim()) || Boolean(o.figureImageKey?.trim()),
+    );
   const hasFigure = Boolean(
     cleanSvg ||
       q.figureTikz?.trim() ||
@@ -598,11 +750,15 @@ export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQues
       (figureMeta?.figureKind && figureMeta.figureKind !== 'none') ||
       (q.figureKind && q.figureKind !== 'none'),
   );
-  const cleanedStem = stripFigureOptionNarration(q.stemLatex, { kind: q.kind, hasFigure });
+  const cleanedStem = stripFigureOptionNarration(q.stemLatex, {
+    kind: q.kind,
+    hasFigure: hasFigure || hasOptionFigures,
+  });
   const normOpts = normalizeChoiceOptions({
     kind: q.kind,
     optionsJson: q.optionsJson,
     structuredOptions: figureMeta?.structuredOptions ?? q.structuredOptions,
+    optionFigures,
     optionLayout: figureMeta?.optionLayout ?? q.optionLayout,
     hasFigure,
   });
@@ -654,6 +810,7 @@ export function prepareQuestion(q: ExtractedQuestion, figureMeta?: ExtractedQues
           figurePage: figureMeta.figurePage ?? null,
         }
       : {}),
+    ...(optionFigures.length > 0 ? { optionFigures } : {}),
   };
 }
 
@@ -827,11 +984,16 @@ function mergeQuestionParts(
 function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQuestion): PreparedQuestion {
   const stemLatex = pickRicherText(existing.stemLatex, incoming.stemLatex);
   // optionsJson 与 structuredOptions 按同一完整度指标同步择优，避免二者跨窗失步
-  const existingOptScore = optionsRichness(existing.optionsJson, existing.structuredOptions);
-  const incomingOptScore = optionsRichness(incoming.optionsJson, incoming.structuredOptions);
+  const existingOptFigBonus = (existing.optionFigures?.length ?? 0) * 80;
+  const incomingOptFigBonus = (incoming.optionFigures?.length ?? 0) * 80;
+  const existingOptScore =
+    optionsRichness(existing.optionsJson, existing.structuredOptions) + existingOptFigBonus;
+  const incomingOptScore =
+    optionsRichness(incoming.optionsJson, incoming.structuredOptions) + incomingOptFigBonus;
   const useIncomingOpts = incomingOptScore > existingOptScore;
   const optionsJson = useIncomingOpts ? incoming.optionsJson : existing.optionsJson;
   const structuredOptions = useIncomingOpts ? incoming.structuredOptions : existing.structuredOptions;
+  const optionFigures = mergeOptionFigureMetas(existing.optionFigures, incoming.optionFigures);
 
   const answerLatex = pickRicherText(existing.answerLatex, incoming.answerLatex);
   const analysisLatex = pickRicherText(existing.analysisLatex, incoming.analysisLatex);
@@ -944,6 +1106,7 @@ function mergePreparedQuestions(existing: PreparedQuestion, incoming: PreparedQu
       ...(figureBboxVal ? { figureBbox: figureBboxVal, figurePage: figurePageVal ?? null } : {}),
       parts,
       structuredOptions,
+      ...(optionFigures.length > 0 ? { optionFigures } : {}),
       optionLayout,
       answerSource,
       figureKind,
@@ -1164,6 +1327,24 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
         FIGURE_KIND_PRIORITY[cur] > FIGURE_KIND_PRIORITY[best] ? cur : best,
       );
 
+      const mergedOptionFigures: ExtractedOptionFigureMeta[] = [
+        ...(parent.optionFigures ?? []),
+      ];
+      for (let ci = 0; ci < childQs.length; ci++) {
+        const child = childQs[ci];
+        const partNo = incomingParts[ci].partNo;
+        const resolvedPart =
+          mergedParts.find((p) => normalizeQuestionNo(p.partNo) === normalizeQuestionNo(partNo)) ??
+          incomingParts[ci];
+        for (const optFig of child.q.optionFigures ?? []) {
+          mergedOptionFigures.push({
+            ...optFig,
+            partId: resolvedPart.id,
+            partNo: resolvedPart.partNo,
+          });
+        }
+      }
+
       const mergedParent = prepareQuestion(
         {
           ...parent,
@@ -1179,6 +1360,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
           ...(figBbox ? { figureBbox: figBbox, figurePage: figPage ?? null } : {}),
           parts: mergedParts,
           structuredOptions: parent.structuredOptions,
+          ...(mergedOptionFigures.length > 0 ? { optionFigures: mergedOptionFigures } : {}),
           optionLayout: parent.optionLayout,
           answerSource,
           figureKind: bestKind,
@@ -1356,6 +1538,19 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
     const parentStemLatex =
       sharedStem || (cleanedPartStems[0] === first.stemLatex.trim() ? `第 ${parentNo} 题` : first.stemLatex);
 
+    const foldedOptionFigures: ExtractedOptionFigureMeta[] = [];
+    for (let si = 0; si < siblings.length; si++) {
+      const sibling = siblings[si];
+      const part = parts[si];
+      for (const optFig of sibling.q.optionFigures ?? []) {
+        foldedOptionFigures.push({
+          ...optFig,
+          partId: part.id,
+          partNo: part.partNo,
+        });
+      }
+    }
+
     const folded = prepareQuestion(
       {
         ...first,
@@ -1378,6 +1573,7 @@ export function foldFlatSubquestionsIntoComposite<T extends PreparedQuestion>(
           : {}),
         parts,
         structuredOptions: [],
+        ...(foldedOptionFigures.length > 0 ? { optionFigures: foldedOptionFigures } : {}),
         optionLayout: 'list',
         answerSource,
         figureKind: bestFigureKind,
@@ -1443,6 +1639,11 @@ export async function extractPaper(input: EngineInput) {
     for (const rawQ of extractedSchema.parse(raw).questions) {
       const resolvedPage = rawQ.figure_page ?? (pages.length === 1 ? pages[0].page : null);
       const resolvedBbox = resolvedPage !== null && allowedPages.has(resolvedPage) ? rawQ.figure_bbox : null;
+      const defaultOptPage = resolvedPage ?? (pages.length === 1 ? pages[0].page : null);
+      const topOptionFigures = collectOptionFigureMeta(rawQ.structuredOptions, {
+        defaultPage: defaultOptPage,
+        allowedPages,
+      });
       const hasFigure = Boolean(
         rawQ.figureSvg ||
           rawQ.figureTikz ||
@@ -1456,11 +1657,22 @@ export async function extractPaper(input: EngineInput) {
         hasFigure,
         { parentStem: rawQ.stemLatex, deferSinglePartZeroFill: queue.length > 0 || rows.size > 0 },
       );
+      const partOptionFigures = rawQ.parts.flatMap((rawPart, pIdx) => {
+        const normalizedPart = parts[pIdx];
+        return collectOptionFigureMeta(rawPart.structuredOptions, {
+          defaultPage: defaultOptPage,
+          allowedPages,
+          partId: normalizedPart?.id ?? rawPart.id ?? null,
+          partNo: normalizedPart?.partNo ?? rawPart.partNo ?? null,
+        });
+      });
+      const allOptionFigures = [...topOptionFigures, ...partOptionFigures];
+      const cleanStructured = stripOptionExtractionFields(rawQ.structuredOptions);
       const q = questionInput.parse({
         ...rawQ,
         maxScore: calibratedParentMaxScore,
         parts,
-        structuredOptions: rawQ.structuredOptions,
+        structuredOptions: cleanStructured,
         rubric: normalizeRubric(rawQ.rubric),
       });
       const key = normalizeQuestionNo(q.no);
@@ -1475,7 +1687,8 @@ export async function extractPaper(input: EngineInput) {
       const prepared = prepareQuestion(q, {
         ...(resolvedBbox ? { figureBbox: resolvedBbox, figurePage: resolvedPage } : {}),
         parts,
-        structuredOptions: rawQ.structuredOptions,
+        structuredOptions: cleanStructured,
+        ...(allOptionFigures.length > 0 ? { optionFigures: allOptionFigures } : {}),
         optionLayout: rawQ.optionLayout,
         answerSource: defaultAnswerSource,
         figureKind: rawQ.figureKind,
@@ -1491,15 +1704,16 @@ export async function extractPaper(input: EngineInput) {
 
   let finalQuestions = sortQuestionsNaturally(foldFlatSubquestionsIntoComposite([...rows.values()]));
 
-  // 第二阶段：程序化矢量数理图编译与自愈（有界并发度 3、惰性按需裁图、逐题进度心跳、单题超时/失败平滑回退原图）
+  // 第二阶段：程序化矢量数理图编译与自愈（含题干大图与单选项独立 diagramSpec；有界并发度 3、惰性按需裁图、单题失败平滑回退原图）
   if (input.renderDiagram) {
     const diagramIndices: number[] = [];
     for (let i = 0; i < finalQuestions.length; i++) {
       const q = finalQuestions[i];
-      const needsDiagram =
+      const needsStemDiagram =
         isProgrammaticDiagramKind(q.figureKind) ||
         (q.diagramSpec !== null && q.figureKind !== 'illustration' && q.figureKind !== 'none');
-      if (needsDiagram) diagramIndices.push(i);
+      const needsOptionDiagram = Boolean(q.optionFigures?.some((m) => Boolean(m.diagramSpec)));
+      if (needsStemDiagram || needsOptionDiagram) diagramIndices.push(i);
     }
 
     if (diagramIndices.length > 0) {
@@ -1516,45 +1730,121 @@ export async function extractPaper(input: EngineInput) {
           if (pos >= diagramIndices.length) return;
           cursor += 1;
           const qIdx = diagramIndices[pos];
-          const q = updated[qIdx];
+          let q = updated[qIdx];
 
-          let synthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
-          try {
-            synthesized = await synthesizeQuestionDiagram({
-              ask: input.ask,
-              renderDiagram: input.renderDiagram!,
-              stemLatex: q.stemLatex,
-              parts: q.parts.map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
-              figureKind: q.figureKind === 'none' ? 'geometry' : q.figureKind,
-              existingSpec: q.diagramSpec,
-              loadReferenceImage:
-                input.cropReferenceImage && q.figureBbox && q.figurePage != null
-                  ? (sig) => input.cropReferenceImage!(q.figurePage!, q.figureBbox!, sig)
-                  : undefined,
-              signal: input.signal,
-              onMeta: input.onMeta,
-            });
-          } catch (err) {
-            if (input.signal?.aborted) throw err;
-            synthesized = null;
+          const needsStemDiagram =
+            isProgrammaticDiagramKind(q.figureKind) ||
+            (q.diagramSpec !== null && q.figureKind !== 'illustration' && q.figureKind !== 'none');
+          if (needsStemDiagram) {
+            let synthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+            try {
+              synthesized = await synthesizeQuestionDiagram({
+                ask: input.ask,
+                renderDiagram: input.renderDiagram!,
+                stemLatex: q.stemLatex,
+                parts: q.parts.map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
+                figureKind: q.figureKind === 'none' ? 'geometry' : q.figureKind,
+                existingSpec: q.diagramSpec,
+                loadReferenceImage:
+                  input.cropReferenceImage && q.figureBbox && q.figurePage != null
+                    ? (sig) => input.cropReferenceImage!(q.figurePage!, q.figureBbox!, sig)
+                    : undefined,
+                signal: input.signal,
+                onMeta: input.onMeta,
+              });
+            } catch (err) {
+              if (input.signal?.aborted) throw err;
+              synthesized = null;
+            }
+
+            if (synthesized) {
+              q = {
+                ...q,
+                figureSvg: synthesized.figureSvg,
+                figureTikz: synthesized.figureTikz,
+                diagramSpec: synthesized.diagramSpec,
+                figureMode: synthesized.figureMode,
+              };
+            } else if (q.figureBbox && q.figureMode === 'svg') {
+              // Stage 2 失败且存在原图 figureBbox，回退 figureMode='auto' 避免锁死在 Stage 1 劣质手写 SVG
+              q = {
+                ...q,
+                figureMode: 'auto',
+              };
+            }
           }
 
-          if (synthesized) {
-            updated[qIdx] = {
+          // 编译各选项自带的声明式 diagramSpec（含复合题小问下的选项）
+          const optionSpecs = (q.optionFigures ?? []).filter((m) => Boolean(m.diagramSpec));
+          if (optionSpecs.length > 0) {
+            let nextStructuredOptions = q.structuredOptions.map((o) => ({ ...o }));
+            let nextParts = q.parts.map((p) => ({
+              ...p,
+              structuredOptions: p.structuredOptions.map((o) => ({ ...o })),
+            }));
+            for (const optMeta of optionSpecs) {
+              if (!optMeta.diagramSpec) continue;
+              const matchedPartForContext =
+                optMeta.partId || optMeta.partNo
+                  ? nextParts.find(
+                      (p) =>
+                        (optMeta.partId && p.id === optMeta.partId) ||
+                        (optMeta.partNo &&
+                          normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                    )
+                  : undefined;
+              const optionStemContext = matchedPartForContext
+                ? `${q.stemLatex}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
+                : `${q.stemLatex}\n选项 ${optMeta.optionKey}`;
+              let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+              try {
+                optSynthesized = await synthesizeQuestionDiagram({
+                  ask: input.ask,
+                  renderDiagram: input.renderDiagram!,
+                  stemLatex: optionStemContext,
+                  figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
+                  existingSpec: optMeta.diagramSpec,
+                  loadReferenceImage:
+                    input.cropReferenceImage && optMeta.figureBbox && optMeta.figurePage != null
+                      ? (sig) => input.cropReferenceImage!(optMeta.figurePage!, optMeta.figureBbox!, sig)
+                      : undefined,
+                  signal: input.signal,
+                  onMeta: input.onMeta,
+                });
+              } catch (err) {
+                if (input.signal?.aborted) throw err;
+                optSynthesized = null;
+              }
+              if (!optSynthesized?.figureSvg) continue;
+              const optKey = optMeta.optionKey.trim().toUpperCase();
+              if (optMeta.partId || optMeta.partNo) {
+                const targetPart = nextParts.find(
+                  (p) =>
+                    (optMeta.partId && p.id === optMeta.partId) ||
+                    (optMeta.partNo &&
+                      normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                );
+                if (targetPart) {
+                  const targetOpt = targetPart.structuredOptions.find(
+                    (o) => o.key.trim().toUpperCase() === optKey,
+                  );
+                  if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+                }
+              } else {
+                const targetOpt = nextStructuredOptions.find(
+                  (o) => o.key.trim().toUpperCase() === optKey,
+                );
+                if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+              }
+            }
+            q = {
               ...q,
-              figureSvg: synthesized.figureSvg,
-              figureTikz: synthesized.figureTikz,
-              diagramSpec: synthesized.diagramSpec,
-              figureMode: synthesized.figureMode,
-            };
-          } else if (q.figureBbox && q.figureMode === 'svg') {
-            // Stage 2 失败且存在原图 figureBbox，回退 figureMode='auto' 避免锁死在 Stage 1 劣质手写 SVG
-            updated[qIdx] = {
-              ...q,
-              figureMode: 'auto',
+              structuredOptions: nextStructuredOptions,
+              parts: nextParts,
             };
           }
 
+          updated[qIdx] = q;
           done += 1;
           await input.progress?.(`正在绘制矢量配图（${done}/${total}）`);
         }
@@ -2169,10 +2459,12 @@ export async function extractPaperFromDocxText(
         { parentStem: cleanedStem, deferSinglePartZeroFill: chunks.length > 1 },
       );
 
-      const cleanedStructuredOptions = rawQ.structuredOptions.map((o) => ({
-        ...o,
-        contentLatex: stripImgTags(o.contentLatex),
-      }));
+      const cleanedStructuredOptions = stripOptionExtractionFields(
+        rawQ.structuredOptions.map((o) => ({
+          ...o,
+          contentLatex: stripImgTags(o.contentLatex),
+        })),
+      );
 
       const q = questionInput.parse({
         ...rawQ,
@@ -2304,6 +2596,7 @@ export interface ExtractedSingleQuestion {
   stemLatex: string;
   optionsJson: string[];
   structuredOptions?: StructuredOption[];
+  optionFigures?: ExtractedOptionFigureMeta[];
   optionLayout?: OptionLayout;
   parts?: QuestionPart[];
   answerLatex: string;
@@ -2340,26 +2633,44 @@ export async function extractSingleQuestion(
     onMeta: input.onMeta,
   });
   const parsed = singleQuestionModelSchema.parse(raw);
+  const topOptionFigures = collectOptionFigureMeta(parsed.structuredOptions, {
+    defaultPage: input.page.page,
+  });
   const hasFigure = Boolean(
     parsed.figure_bbox || parsed.diagramSpec || (parsed.figureKind && parsed.figureKind !== 'none'),
   );
   const stem = stripFigureOptionNarration(parsed.stemLatex.trim(), {
     kind: parsed.kind,
-    hasFigure,
+    hasFigure: hasFigure || topOptionFigures.length > 0,
   });
-  const { parts, calibratedParentMaxScore } = normalizeQuestionParts(
+  const { parts: normalizedParts, calibratedParentMaxScore } = normalizeQuestionParts(
     parsed.parts,
     parsed.maxScore,
     hasFigure,
     { parentStem: stem },
   );
+  const partOptionFigures = parsed.parts.flatMap((rawPart, pIdx) => {
+    const np = normalizedParts[pIdx];
+    return collectOptionFigureMeta(rawPart.structuredOptions, {
+      defaultPage: input.page.page,
+      partId: np?.id ?? rawPart.id ?? null,
+      partNo: np?.partNo ?? rawPart.partNo ?? null,
+    });
+  });
+  const allOptionFigures = [...topOptionFigures, ...partOptionFigures];
   const normOpts = normalizeChoiceOptions({
     kind: parsed.kind,
     optionsJson: parsed.optionsJson,
     structuredOptions: parsed.structuredOptions,
+    optionFigures: topOptionFigures,
     optionLayout: parsed.optionLayout,
     hasFigure,
   });
+  let structuredOptions = normOpts.structuredOptions.map((o) => ({ ...o }));
+  let parts = normalizedParts.map((p) => ({
+    ...p,
+    structuredOptions: p.structuredOptions.map((o) => ({ ...o })),
+  }));
   const figureKind = inferFigureKind(parsed.figureKind, hasFigure, parsed.diagramSpec);
   let figureSvg: string | null = null;
   let figureTikz: string | null = null;
@@ -2400,6 +2711,62 @@ export async function extractSingleQuestion(
     }
   }
 
+  if (input.renderDiagram) {
+    for (const optMeta of allOptionFigures) {
+      if (!optMeta.diagramSpec) continue;
+      const matchedPartForContext =
+        optMeta.partId || optMeta.partNo
+          ? parts.find(
+              (p) =>
+                (optMeta.partId && p.id === optMeta.partId) ||
+                (optMeta.partNo &&
+                  normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+            )
+          : undefined;
+      const optionStemContext = matchedPartForContext
+        ? `${stem}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
+        : `${stem}\n选项 ${optMeta.optionKey}`;
+      let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+      try {
+        optSynthesized = await synthesizeQuestionDiagram({
+          ask: input.ask,
+          renderDiagram: input.renderDiagram,
+          stemLatex: optionStemContext,
+          figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
+          existingSpec: optMeta.diagramSpec,
+          loadReferenceImage:
+            input.cropReferenceImage && optMeta.figureBbox
+              ? (sig) => input.cropReferenceImage!(input.page.page, optMeta.figureBbox!, sig)
+              : undefined,
+          signal: input.signal,
+          onMeta: input.onMeta,
+        });
+      } catch (err) {
+        if (input.signal?.aborted) throw err;
+        optSynthesized = null;
+      }
+      if (!optSynthesized?.figureSvg) continue;
+      const optKey = optMeta.optionKey.trim().toUpperCase();
+      if (optMeta.partId || optMeta.partNo) {
+        const targetPart = parts.find(
+          (p) =>
+            (optMeta.partId && p.id === optMeta.partId) ||
+            (optMeta.partNo &&
+              normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+        );
+        if (targetPart) {
+          const targetOpt = targetPart.structuredOptions.find(
+            (o) => o.key.trim().toUpperCase() === optKey,
+          );
+          if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+        }
+      } else {
+        const targetOpt = structuredOptions.find((o) => o.key.trim().toUpperCase() === optKey);
+        if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+      }
+    }
+  }
+
   const derivedTitle =
     parsed.title ||
     (parsed.knowledgePoints[0] ? `${parsed.knowledgePoints[0]}（第 ${parsed.no} 题）` : '') ||
@@ -2422,7 +2789,8 @@ export async function extractSingleQuestion(
     maxScore: calibratedParentMaxScore,
     stemLatex: stem,
     optionsJson: normOpts.optionsJson,
-    structuredOptions: normOpts.structuredOptions,
+    structuredOptions,
+    ...(allOptionFigures.length > 0 ? { optionFigures: allOptionFigures } : {}),
     optionLayout: normOpts.optionLayout,
     parts,
     answerLatex,

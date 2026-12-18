@@ -56,6 +56,34 @@ export async function cleanupRetiredMistakeFigureKeys(
 
 export const cleanupRetiredQuestionFigureKeys = cleanupRetiredMistakeFigureKeys;
 
+export function collectQuestionFigureKeys(
+  q:
+    | {
+        figureImageKey?: string | null;
+        structuredOptions?: ReadonlyArray<{ figureImageKey?: string | null }> | null;
+        parts?: ReadonlyArray<{
+          figureImageKey?: string | null;
+          structuredOptions?: ReadonlyArray<{ figureImageKey?: string | null }> | null;
+        }> | null;
+      }
+    | null
+    | undefined,
+): string[] {
+  if (!q) return [];
+  const keys: string[] = [];
+  if (q.figureImageKey) keys.push(q.figureImageKey);
+  for (const opt of q.structuredOptions ?? []) {
+    if (opt.figureImageKey) keys.push(opt.figureImageKey);
+  }
+  for (const part of q.parts ?? []) {
+    if (part.figureImageKey) keys.push(part.figureImageKey);
+    for (const opt of part.structuredOptions ?? []) {
+      if (opt.figureImageKey) keys.push(opt.figureImageKey);
+    }
+  }
+  return keys;
+}
+
 export function collectMistakeCorrectionImageKeys(
   m: Pick<Mistake, 'corrections'> | null | undefined,
 ): string[] {
@@ -179,7 +207,7 @@ export async function cleanupOrphanedAutoDraftPaper(
     tx.list('paperQuestions', { paperId: oldPaperId }),
   ]);
   for (const pq of oldPqs) {
-    if (pq.figureImageKey) retiredFigureKeys?.push(pq.figureImageKey);
+    retiredFigureKeys?.push(...collectQuestionFigureKeys(pq));
   }
   const usageDec = new Map<string, number>();
   const refQids = oldItems.length > 0 ? oldItems.map((i) => i.questionId) : oldPqs.map((p) => p.questionId);
@@ -200,7 +228,7 @@ export async function cleanupOrphanedAutoDraftPaper(
       (await countRows(tx, 'questionResults', { questionId: qid })) === 0 &&
       (await countRows(tx, 'mistakes', { questionId: qid })) === 0
     ) {
-      if (liveQ.figureImageKey) retiredFigureKeys?.push(liveQ.figureImageKey);
+      retiredFigureKeys?.push(...collectQuestionFigureKeys(liveQ));
       await tx.remove('questions', qid);
       continue;
     }

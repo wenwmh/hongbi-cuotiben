@@ -38,8 +38,8 @@ import {
   buildWorksheetMarkdown,
   buildWorksheetTex,
 } from '@/features/mistakes/MistakesPage';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import {
@@ -914,16 +914,19 @@ export function ClassesPage() {
                         （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                       </span>
                     </div>
-                    <div className="text-sm leading-relaxed">
-                      <MathText text={item.stemLatex} />
-                    </div>
-                    {(item.figureImageUrl || item.figureSvg) && (
-                      <QuestionFigure
-                        imageUrl={item.figureImageUrl}
-                        svg={item.figureSvg}
-                        mode={item.figureMode}
-                      />
-                    )}
+                    <CompositeQuestionView
+                      questionId={item.questionId}
+                      stemLatex={item.stemLatex}
+                      stemClassName="text-sm leading-relaxed"
+                      figureImageUrl={item.figureImageUrl}
+                      figureSvg={item.figureSvg}
+                      figureMode={item.figureMode}
+                      figureKind={item.figureKind}
+                      structuredOptions={item.structuredOptions}
+                      optionsJson={item.optionsJson}
+                      optionLayout={item.optionLayout}
+                      parts={item.parts}
+                    />
                     {printWithAnswers ? (
                       <div className="mt-2 space-y-1.5 border-l-2 border-[var(--verdict-correct-border)] pl-3 text-xs">
                         {item.studentWrongLatex && (
@@ -1062,17 +1065,21 @@ export function ClassesPage() {
                           </div>
                         </div>
 
-                        {/* 原题题干与配图 */}
-                        <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
-                          <MathText text={item.stemLatex} emptyFallback="（原题题干暂缺，请点击所属测评查看原答卷）" />
-                        </div>
-                        {(item.figureImageUrl || item.figureSvg) && (
-                          <QuestionFigure
-                            imageUrl={item.figureImageUrl}
-                            svg={item.figureSvg}
-                            mode={item.figureMode}
-                          />
-                        )}
+                        {/* 原题题干、配图、选项与复合小问 */}
+                        <CompositeQuestionView
+                          questionId={item.questionId}
+                          stemLatex={item.stemLatex}
+                          emptyStemFallback="（原题题干暂缺，请点击所属测评查看原答卷）"
+                          stemClassName="text-sm leading-relaxed text-[var(--ink-primary)]"
+                          figureImageUrl={item.figureImageUrl}
+                          figureSvg={item.figureSvg}
+                          figureMode={item.figureMode}
+                          figureKind={item.figureKind}
+                          structuredOptions={item.structuredOptions}
+                          optionsJson={item.optionsJson}
+                          optionLayout={item.optionLayout}
+                          parts={item.parts}
+                        />
 
                         {/* 学生当时错误作答 */}
                         {item.studentWrongLatex && (
@@ -1155,16 +1162,19 @@ export function ClassesPage() {
                       （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
                     </span>
                   </div>
-                  <div className="text-sm leading-relaxed">
-                    <MathText text={item.stemLatex} />
-                  </div>
-                  {(item.figureImageUrl || item.figureSvg) && (
-                    <QuestionFigure
-                      imageUrl={item.figureImageUrl}
-                      svg={item.figureSvg}
-                      mode={item.figureMode}
-                    />
-                  )}
+                  <CompositeQuestionView
+                    questionId={item.questionId}
+                    stemLatex={item.stemLatex}
+                    stemClassName="text-sm leading-relaxed"
+                    figureImageUrl={item.figureImageUrl}
+                    figureSvg={item.figureSvg}
+                    figureMode={item.figureMode}
+                    figureKind={item.figureKind}
+                    structuredOptions={item.structuredOptions}
+                    optionsJson={item.optionsJson}
+                    optionLayout={item.optionLayout}
+                    parts={item.parts}
+                  />
                   {printWithAnswers ? (
                     <div className="mt-2 space-y-1.5 border-l-2 border-[#1E6B4B] pl-3 text-xs">
                       {item.studentWrongLatex && (

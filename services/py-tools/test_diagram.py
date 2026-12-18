@@ -897,3 +897,193 @@ def test_odd_root_negative_branch_empty_curve_422_null_optionals_and_subscript_r
     # Verify right angle has actual TikZ \draw
     assert '--' in out_null['tikz']
     assert root_null is not None
+
+
+def test_clean_illustration_crop_option_mode_strips_edge_stem_but_keeps_centered_label():
+    """Verify option mode strips top-left stem tail ('的是（ ）') and bottom full-width next-question text
+    while strictly preserving the icon AND its centered caption ('DeepSeek') underneath."""
+    w, h = 240, 220
+    img = np.full((h, w, 3), 255, dtype=np.uint8)
+
+    # Top-left stray stem residue ('的是（ ）', y=10..24, x=6..78)
+    for cx in range(8, 76, 14):
+        cv2.rectangle(img, (cx, 10), (cx + 10, 24), (35, 35, 35), -1)
+
+    # Main icon centered in crop (y=56..136, x=76..164)
+    cv2.circle(img, (120, 96), 40, (40, 40, 40), 4)
+    cv2.circle(img, (120, 96), 18, (60, 60, 60), 3)
+
+    # Centered own caption right under icon ('DeepSeek', y=148..162, x=86..154)
+    cv2.rectangle(img, (86, 148), (154, 162), (30, 30, 30), -1)
+
+    # Bottom full-width next-question stem line ('. 如果 2m=3n...', y=192..206, x=6..234)
+    for cx in range(6, 230, 14):
+        cv2.rectangle(img, (cx, 192), (cx + 10, 206), (30, 30, 30), -1)
+
+    res = client.post(
+        '/image/clean-illustration-crop',
+        json={'data': _encode_bgr_png(img), 'mode': 'option'},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body['trimmed_edges'] is True
+    out = _decode_b64_bgr(body['data'])
+    oh, ow = out.shape[:2]
+
+    # Icon (81px) + 12px gap + centered label (15px) + padding (~16px) = ~116..140px;
+    # Both top residue (y=10..24) and bottom full-width next-question line (y=192..206) must be gone!
+    assert 105 <= oh <= 145, f'Unexpected option crop height {oh}'
+    assert ow <= 130, f'Unexpected option crop width {ow}: full-width bottom prose leaked into crop'
+    # Centered label below icon must still be present in bottom 22%
+    bottom_gray = cv2.cvtColor(out[int(oh * 0.78) :, :, :], cv2.COLOR_BGR2GRAY)
+    assert int((bottom_gray < 150).sum()) > 120, 'Centered option label underneath icon must be preserved'
+
+
+def test_split_option_strip_splits_four_icons_and_rejects_continuous_chart():
+    """Verify /image/split-option-strip cleanly splits a 4-icon horizontal strip (even with stray top/bottom
+    question text like Fig 5) into 4 independent crops, and safely returns splittable=False for a chart."""
+    # Case 1: 4 AI icons strip with stray top-left tail + stray bottom full-width line
+    w, h = 760, 250
+    strip = np.full((h, w, 3), 255, dtype=np.uint8)
+    # Stray top-left tail ('的是（ ）', y=12..26, x=18..140)
+    for cx in range(20, 136, 18):
+        cv2.rectangle(strip, (cx, 12), (cx + 12, 26), (35, 35, 35), -1)
+    # 4 icons with wide whitespace gutters between them (y=68..168)
+    for cx in (110, 290, 470, 650):
+        cv2.circle(strip, (cx, 112), 42, (35, 35, 35), 4)
+        # Centered caption under each icon (y=162..176)
+        cv2.rectangle(strip, (cx - 28, 162), (cx + 28, 176), (35, 35, 35), -1)
+    # Stray bottom next-question line (y=212..228, x=18..730)
+    for cx in range(18, 724, 18):
+        cv2.rectangle(strip, (cx, 212), (cx + 12, 228), (30, 30, 30), -1)
+
+    res = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(strip), 'expected_count': 4},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body['splittable'] is True
+    assert len(body['items']) == 4
+    for item in body['items']:
+        assert 80 <= item['width'] <= 170
+        assert 95 <= item['height'] <= 155
+
+    # Case 2: Continuous horizontal number line / chart axis must NOT be split
+    chart = np.full((200, 640, 3), 255, dtype=np.uint8)
+    cv2.line(chart, (40, 140), (600, 140), (20, 20, 20), 3)
+    for cx in (100, 240, 380, 520):
+        cv2.rectangle(chart, (cx - 24, 60), (cx + 24, 140), (50, 90, 140), -1)
+
+    res_chart = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(chart), 'expected_count': 4},
+    )
+    assert res_chart.status_code == 200
+    assert res_chart.json()['splittable'] is False
+    assert res_chart.json()['items'] == []
+
+
+def test_clean_illustration_crop_option_mode_preserves_tight_caption_top_formula_and_wysiwyg():
+    """[Backend P1-3] Tight option crops with wider centered caption (68px icon + 80px caption in 92px),
+    top centered formula labels, and strip_stray_edges=False WYSIWYG recrops must preserve labels."""
+    # 1. Tight crop (92px wide): 68px icon + 80px centered bottom caption ('DeepSeek' / '文心一言')
+    w, h = 92, 130
+    tight = np.full((h, w, 3), 255, dtype=np.uint8)
+    # 68px icon (x=12..79, y=14..81)
+    cv2.rectangle(tight, (12, 14), (79, 81), (35, 35, 35), 3)
+    cv2.circle(tight, (46, 48), 18, (40, 40, 40), -1)
+    # 80px centered caption (x=6..85, y=94..110) -> span_ratio = 80/92 = 0.87 >= 0.78, left_margin=6, right_margin=6
+    cv2.rectangle(tight, (6, 94), (85, 110), (30, 30, 30), -1)
+
+    res1 = client.post(
+        '/image/clean-illustration-crop',
+        json={'data': _encode_bgr_png(tight), 'mode': 'option'},
+    )
+    assert res1.status_code == 200
+    out1 = _decode_b64_bgr(res1.json()['data'])
+    oh1, ow1 = out1.shape[:2]
+    assert oh1 >= 100, f'Bottom centered caption was stripped from tight option crop! height={oh1}'
+    bottom_ink1 = int((cv2.cvtColor(out1[int(oh1 * 0.78) :, :, :], cv2.COLOR_BGR2GRAY) < 150).sum())
+    assert bottom_ink1 > 200
+
+    # 2. Top centered formula label above graphic in tight option crop -> preserved!
+    top_formula = np.full((130, 96, 3), 255, dtype=np.uint8)
+    # Top centered formula band (x=8..87, y=10..24, 80px wide)
+    cv2.rectangle(top_formula, (8, 10), (87, 24), (30, 30, 30), -1)
+    # Main plot below (x=12..83, y=38..112, 72px wide)
+    cv2.rectangle(top_formula, (12, 38), (83, 112), (35, 35, 35), 3)
+
+    res2 = client.post(
+        '/image/clean-illustration-crop',
+        json={'data': _encode_bgr_png(top_formula), 'mode': 'option'},
+    )
+    assert res2.status_code == 200
+    out2 = _decode_b64_bgr(res2.json()['data'])
+    oh2 = out2.shape[0]
+    assert oh2 >= 100, f'Top centered formula was stripped! height={oh2}'
+    top_ink2 = int((cv2.cvtColor(out2[: int(oh2 * 0.25), :, :], cv2.COLOR_BGR2GRAY) < 150).sum())
+    assert top_ink2 > 200
+
+    # 3. strip_stray_edges=False (teacher WYSIWYG recrop) keeps even edge-to-edge top/bottom text
+    wysiwyg = np.full((180, 200, 3), 240, dtype=np.uint8)
+    for cx in range(4, 192, 14):
+        cv2.rectangle(wysiwyg, (cx, 8), (cx + 10, 22), (25, 25, 25), -1)
+    cv2.circle(wysiwyg, (100, 95), 42, (30, 30, 30), 4)
+    for cx in range(4, 192, 14):
+        cv2.rectangle(wysiwyg, (cx, 154), (cx + 10, 168), (25, 25, 25), -1)
+
+    res3 = client.post(
+        '/image/clean-illustration-crop',
+        json={'data': _encode_bgr_png(wysiwyg), 'mode': 'option', 'strip_stray_edges': False},
+    )
+    assert res3.status_code == 200
+    out3 = _decode_b64_bgr(res3.json()['data'])
+    assert out3.shape[0] >= 155, f'WYSIWYG strip_stray_edges=False unexpectedly trimmed edges: h={out3.shape[0]}'
+
+
+def test_split_option_strip_preserves_equal_width_captions_and_handles_left_letter_layout():
+    """[Backend P1-3 & P2-3] Splitting 4 icons with captions wider than icons preserves captions in all 4 crops;
+    'A. [fig1]  B. [fig2]  C. [fig3]  D. [fig4]' splits at the 3 true inter-option gutters."""
+    # Case 1: 4 icons (68px) with centered captions (80px) underneath
+    strip = np.full((170, 620, 3), 255, dtype=np.uint8)
+    for cx in (80, 230, 380, 530):
+        cv2.rectangle(strip, (cx - 34, 24), (cx + 34, 92), (35, 35, 35), 3)
+        cv2.rectangle(strip, (cx - 40, 108), (cx + 40, 124), (30, 30, 30), -1)
+
+    res = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(strip), 'expected_count': 4},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body['splittable'] is True
+    assert len(body['items']) == 4
+    for item in body['items']:
+        sl = _decode_b64_bgr(item['data'])
+        sh = sl.shape[0]
+        assert sh >= 100, f'Split slice lost bottom caption! height={sh}'
+        bot_ink = int((cv2.cvtColor(sl[int(sh * 0.75) :, :, :], cv2.COLOR_BGR2GRAY) < 150).sum())
+        assert bot_ink > 180
+
+    # Case 2: 'A. [fig1]  B. [fig2]  C. [fig3]  D. [fig4]' where intra-option gap (26px) > inter-option gutter (22px)
+    strip2 = np.full((140, 760, 3), 255, dtype=np.uint8)
+    slot_starts = [20, 205, 390, 575]
+    for sx in slot_starts:
+        # Option letter block on left (18px wide)
+        cv2.rectangle(strip2, (sx, 50), (sx + 18, 76), (25, 25, 25), -1)
+        # Intra-option gap = 26px (sx+19 .. sx+44), then figure (115px wide: sx+45 .. sx+160)
+        # Inter-option gap between slots = 205 - (20+160) = 25px (slightly narrower than 26px!)
+        cv2.circle(strip2, (sx + 102, 70), 42, (35, 35, 35), 4)
+        cv2.rectangle(strip2, (sx + 46, 30), (sx + 158, 110), (40, 40, 40), 2)
+
+    res2 = client.post(
+        '/image/split-option-strip',
+        json={'data': _encode_bgr_png(strip2), 'expected_count': 4},
+    )
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2['splittable'] is True
+    assert len(body2['items']) == 4
+    for item in body2['items']:
+        assert 130 <= item['width'] <= 210, f'Mis-split left-letter strip! width={item["width"]}'

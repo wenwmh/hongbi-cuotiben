@@ -63,7 +63,6 @@ import {
 import { StaleSessionError } from '@/lib/sessionChanges';
 import { formatDateTime } from '@/lib/format';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { QuestionFigure } from '@/components/QuestionFigure';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { AssemblePaperModal, type AssembleCandidateItem } from '@/components/AssemblePaperModal';
 import {
@@ -1154,6 +1153,7 @@ function MistakeDetailPane({
         ) : (
           <div className="space-y-3 text-sm leading-relaxed text-[var(--ink-primary)]">
             <CompositeQuestionView
+              questionId={mistake.questionId}
               stemLatex={mistake.stemLatex}
               figureImageUrl={
                 figureHolder?.figureImageKey
@@ -3065,13 +3065,18 @@ export function MistakesPage() {
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{m.title}</span>
                   </div>
-                  <div className="text-sm leading-relaxed">
-                    <MathText text={m.stemLatex} />
-                  </div>
-                  <QuestionFigure
-                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
-                    svg={m.figureSvg}
-                    mode={m.figureMode}
+                  <CompositeQuestionView
+                    questionId={m.questionId}
+                    stemLatex={m.stemLatex}
+                    stemClassName="text-sm leading-relaxed"
+                    figureImageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
+                    figureSvg={m.figureSvg}
+                    figureMode={m.figureMode}
+                    figureKind={m.figureKind}
+                    structuredOptions={m.structuredOptions}
+                    optionsJson={m.optionsJson}
+                    optionLayout={m.optionLayout}
+                    parts={m.parts}
                   />
                   {printWithAnswers ? (
                     <div className="mt-2 space-y-1.5 border-l-2 border-[#1E6B4B] pl-3 text-xs">
@@ -3195,13 +3200,18 @@ export function MistakesPage() {
                     <span className="font-mono-data">{idx + 1}.</span>
                     <span>{m.title}</span>
                   </div>
-                  <div className="text-sm leading-relaxed">
-                    <MathText text={m.stemLatex} />
-                  </div>
-                  <QuestionFigure
-                    imageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
-                    svg={m.figureSvg}
-                    mode={m.figureMode}
+                  <CompositeQuestionView
+                    questionId={m.questionId}
+                    stemLatex={m.stemLatex}
+                    stemClassName="text-sm leading-relaxed"
+                    figureImageUrl={m.figureImageKey ? api.mistakeFigureUrl(m.id, m.figureImageKey) : null}
+                    figureSvg={m.figureSvg}
+                    figureMode={m.figureMode}
+                    figureKind={m.figureKind}
+                    structuredOptions={m.structuredOptions}
+                    optionsJson={m.optionsJson}
+                    optionLayout={m.optionLayout}
+                    parts={m.parts}
                   />
                   {printWithAnswers ? (
                     <div className="mt-2 space-y-1.5 border-l-2 border-[var(--verdict-correct-border)] pl-3 text-xs">

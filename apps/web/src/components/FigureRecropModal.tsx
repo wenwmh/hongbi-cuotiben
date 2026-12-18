@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Crop, RotateCcw, SquareDashed } from 'lucide-react';
 import type { FigureBbox, PaperQuestion } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { Switch } from '@/components/ui/controls';
 import { Button, DialogActionBar, ModalDialog } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
@@ -287,6 +288,7 @@ export function FigureRecropModal({
       }
       onOpenChange(false);
     } catch (err) {
+      if (err instanceof StaleSessionError) return;
       setErrorMsg((err as Error).message || '重裁区域失败，请重试');
     } finally {
       setSaving(false);

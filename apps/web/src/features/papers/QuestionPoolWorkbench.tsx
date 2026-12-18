@@ -1209,6 +1209,7 @@ export function QuestionPoolView({
                     {q.usageCount > 0 && <QuestionReferences question={q} open={refsOpen} />}
                     {q.poolStatus === 'incomplete' && <p className="text-xs text-[var(--ink-muted)]">题干待补全，暂时无法入库或组卷。</p>}
                     <CompositeQuestionView
+                      questionId={q.id}
                       stemLatex={q.stemLatex}
                       figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
                       figureSvg={q.figureSvg}

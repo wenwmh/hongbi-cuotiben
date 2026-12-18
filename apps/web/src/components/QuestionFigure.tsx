@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { ImageOff, Maximize2, RotateCw } from 'lucide-react';
 import type { FigureKind, MistakeFigureMode } from '@hongbi/schema';
 import { isMathVectorFigureKind } from '@/lib/format';
@@ -32,7 +32,13 @@ export function QuestionFigure({
   const [imgFailed, setImgFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
   const [localMode, setLocalMode] = useState<'image' | 'svg' | null>(null);
-  const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg) : ''), [svg]);
+  const reactId = useId();
+  const svgIdPrefix = useMemo(() => `qf-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [reactId]);
+  const safeSvg = useMemo(() => (svg ? sanitizeSvgClient(svg, svgIdPrefix) : ''), [svg, svgIdPrefix]);
+  const modalSafeSvg = useMemo(
+    () => (svg && expanded ? sanitizeSvgClient(svg, `${svgIdPrefix}-modal`) : ''),
+    [svg, expanded, svgIdPrefix],
+  );
 
   useEffect(() => {
     setImgFailed(false);
@@ -172,16 +178,18 @@ export function QuestionFigure({
         {activeKind === 'image' && resolvedImageUrl ? (
           isImageErrorOnly ? (
             <div
-              role="img"
-              aria-label={caption ? `${caption}（配图加载失败）` : '原题配图加载失败'}
+              role="group"
+              aria-label={caption ? `${caption}（配图加载失败）` : compact ? '配图加载失败' : '原题配图加载失败'}
               data-slot="question-figure-error"
               className={cn(
-                'flex w-full min-w-[200px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-4 text-center text-xs text-[var(--ink-secondary)]',
-                compact ? 'py-4' : 'py-6',
+                'flex w-full min-w-0 flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 text-center text-xs text-[var(--ink-secondary)]',
+                compact ? 'py-3' : 'min-w-[200px] px-4 py-6',
               )}
             >
               <ImageOff className="h-5 w-5 text-[var(--ink-muted)]" aria-hidden="true" />
-              <p className="font-medium text-[var(--ink-primary)]">原题配图加载失败</p>
+              <p className="font-medium text-[var(--ink-primary)]">
+                {compact ? '配图加载失败' : '原题配图加载失败'}
+              </p>
               <p className="text-[11px] text-[var(--ink-muted)]">
                 可能是网络波动或登录态刷新导致，请点击重新加载
               </p>
@@ -191,7 +199,7 @@ export function QuestionFigure({
                   setImgFailed(false);
                   setRetrySeq((n) => n + 1);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
+                className="inline-flex max-sm:min-h-[40px] items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:text-[var(--brand)] cursor-pointer"
               >
                 <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                 重新加载
@@ -232,13 +240,14 @@ export function QuestionFigure({
           </button>
         )}
 
-        {!isImageErrorOnly && (
+        {!isImageErrorOnly && !compact && (
           <button
             type="button"
+            tabIndex={-1}
+            aria-hidden="true"
             onClick={() => setExpanded(true)}
-            aria-label={activeKind === 'image' ? '放大原题配图' : '放大矢量配图'}
             className={cn(
-              'no-print absolute inline-flex items-center justify-center rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[36px] max-sm:min-w-[36px]',
+              'no-print absolute inline-flex items-center justify-center rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[40px] max-sm:min-w-[40px]',
               canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
             )}
           >
@@ -265,7 +274,7 @@ export function QuestionFigure({
         ) : (
           <div
             className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65dvh] [&>svg]:max-w-full [&>svg]:h-auto"
-            dangerouslySetInnerHTML={{ __html: safeSvg }}
+            dangerouslySetInnerHTML={{ __html: modalSafeSvg || safeSvg }}
           />
         )}
       </ModalDialog>

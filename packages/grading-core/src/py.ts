@@ -80,6 +80,28 @@ export interface CleanIllustrationCropOutput {
   trimmedEdges: boolean;
   cleanedBackground: boolean;
 }
+const splitOptionStripRawSchema = z.object({
+  splittable: z.boolean(),
+  items: z
+    .array(
+      z.object({
+        index: z.number().int().nonnegative(),
+        data: bytes,
+        width: z.number().int().positive(),
+        height: z.number().int().positive(),
+      }),
+    )
+    .default([]),
+});
+export interface SplitOptionStripOutput {
+  splittable: boolean;
+  items: Array<{
+    index: number;
+    data: string;
+    width: number;
+    height: number;
+  }>;
+}
 export const PY_RETRY_503_DELAYS_MS = [400, 1000, 2200] as const;
 const PY_RENDER_BATCH_PAGES = 15;
 const PDF_PRECHECK_BYTES = 4_000_000;
@@ -113,7 +135,7 @@ function isRenderBudgetOverflowError(err: unknown): boolean {
 export function pyToolsTimeoutMs(path: string): number {
   if (path.startsWith('/math')) return 6000;
   if (path.startsWith('/diagram')) return 8000;
-  if (path === '/image/clean-illustration-crop') return 20000;
+  if (path === '/image/clean-illustration-crop' || path === '/image/split-option-strip') return 20000;
   return 90000;
 }
 
@@ -402,14 +424,24 @@ export class PyToolsClient {
   }
   async cleanIllustrationCrop(
     input: Buffer,
-    signal?: AbortSignal,
+    signalOrOptions?:
+      | AbortSignal
+      | { mode?: 'default' | 'option'; stripStrayEdges?: boolean; signal?: AbortSignal },
   ): Promise<CleanIllustrationCropOutput> {
     if (input.length === 0 || input.length > 15_000_000) {
       throw new Error('插图裁剪图片不能为空且不能超过 15 MB');
     }
+    const isSignal = signalOrOptions instanceof AbortSignal;
+    const signal = isSignal ? signalOrOptions : signalOrOptions?.signal;
+    const mode = isSignal ? undefined : signalOrOptions?.mode;
+    const stripStrayEdges = isSignal ? undefined : signalOrOptions?.stripStrayEdges;
     const raw = await this.call(
       '/image/clean-illustration-crop',
-      { data: input.toString('base64') },
+      {
+        data: input.toString('base64'),
+        ...(mode ? { mode } : {}),
+        ...(stripStrayEdges !== undefined ? { strip_stray_edges: stripStrayEdges } : {}),
+      },
       cleanIllustrationCropRawSchema,
       signal,
     );
@@ -419,6 +451,27 @@ export class PyToolsClient {
       height: raw.height,
       trimmedEdges: raw.trimmed_edges,
       cleanedBackground: raw.cleaned_background,
+    };
+  }
+  async splitOptionStrip(
+    input: Buffer,
+    options?: { expectedCount?: number; signal?: AbortSignal },
+  ): Promise<SplitOptionStripOutput> {
+    if (input.length === 0 || input.length > 15_000_000) {
+      throw new Error('选项拼图不能为空且不能超过 15 MB');
+    }
+    const raw = await this.call(
+      '/image/split-option-strip',
+      {
+        data: input.toString('base64'),
+        expected_count: options?.expectedCount ?? 4,
+      },
+      splitOptionStripRawSchema,
+      options?.signal,
+    );
+    return {
+      splittable: raw.splittable,
+      items: raw.items,
     };
   }
 }
