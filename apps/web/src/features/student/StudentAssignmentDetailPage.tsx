@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -27,12 +27,17 @@ import {
 } from '@/lib/studentApi';
 import { api } from '@/lib/api';
 import {
-  MAX_SINGLE_FILE_BYTES,
-  prepareUploadPayloads,
+  formatLimitMb,
+  getSingleFileLimitBytes,
+  MAX_SUBMISSION_BYTES,
   resolveAllowedMime,
   resolveAllowedMimeAsync,
   SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
+  UPLOAD_LIMIT_HINT,
 } from '@/lib/files';
+import type { AllowedMime } from '@/lib/files';
+import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import {
   formatDateTime,
   formatScore,
@@ -45,6 +50,8 @@ import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
 import { SafeImage } from '@/components/SafeImage';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { useToast } from '@/app/providers';
 import {
   formatDueBadge,
@@ -74,16 +81,18 @@ export function StudentAssignmentDetailPage() {
   const albumInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const paperViewerTriggerRef = useRef<HTMLButtonElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+  }, []);
 
   const [draftFiles, setDraftFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [resubmitExpanded, setResubmitExpanded] = useState(false);
-  const [uploadStage, setUploadStage] = useState<
-    | { phase: 'compressing'; done: number; total: number }
-    | { phase: 'uploading'; percent: number }
-    | null
-  >(null);
+  const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
 
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
   const [paperViewerOpen, setPaperViewerOpen] = useState(false);
@@ -112,11 +121,18 @@ export function StudentAssignmentDetailPage() {
       if (draftFiles.length > MAX_STUDENT_FILES) {
         throw new Error(`单次提交最多包含 ${MAX_STUDENT_FILES} 个文件`);
       }
-      setUploadStage({ phase: 'compressing', done: 0, total: draftFiles.length });
-      const payloads = await prepareUploadPayloads(draftFiles, {
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      setUploadStage({ phase: 'preparing', done: 0, total: draftFiles.length });
+      const payloads = await prepareMultipartFiles(draftFiles, {
         maxFiles: MAX_STUDENT_FILES,
-        onProgress: (done, total) => setUploadStage({ phase: 'compressing', done, total }),
+        signal: controller.signal,
+        onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
       });
+      if (controller.signal.aborted) {
+        throw new Error('上传已取消');
+      }
       setUploadStage({ phase: 'uploading', percent: 0 });
       return studentApi.submitMyAssignment(
         assignmentId,
@@ -125,6 +141,7 @@ export function StudentAssignmentDetailPage() {
           note: note.trim(),
         },
         {
+          signal: controller.signal,
           onUploadProgress: (percent) => setUploadStage({ phase: 'uploading', percent }),
         },
       );
@@ -142,9 +159,11 @@ export function StudentAssignmentDetailPage() {
       );
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || '提交失败，请重试');
     },
     onSettled: () => {
+      uploadAbortRef.current = null;
       setUploadStage(null);
       submitLock.release();
     },
@@ -156,8 +175,9 @@ export function StudentAssignmentDetailPage() {
     setLightboxOpen(true);
   };
 
-  const commitValidatedFiles = (validated: Array<{ file: File; mime: string }>) => {
+  const commitValidatedFiles = (validated: Array<{ file: File; mime: AllowedMime }>) => {
     const accepted: File[] = [];
+    let totalBytes = draftFiles.reduce((sum, f) => sum + f.size, 0);
     for (const { file, mime } of validated) {
       if (file.size === 0) {
         setFormError(`文件「${file.name || '未命名文件'}」为空`);
@@ -167,13 +187,20 @@ export function StudentAssignmentDetailPage() {
         mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
       const maxRawBytes = isCompressible
         ? SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES
-        : MAX_SINGLE_FILE_BYTES;
+        : getSingleFileLimitBytes(mime);
       if (file.size > maxRawBytes) {
         setFormError(
-          `文件「${file.name || '未命名文件'}」超过 ${Math.round(maxRawBytes / (1024 * 1024))} MB 单文件限制`,
+          `文件「${file.name || '未命名文件'}」超过 ${formatLimitMb(maxRawBytes)} MB 单文件限制`,
         );
         return;
       }
+      if (!isCompressible && totalBytes + file.size > MAX_SUBMISSION_BYTES) {
+        setFormError(
+          `所选文件总大小超过 ${formatLimitMb(MAX_SUBMISSION_BYTES)} MB 限制，请压缩或拆分后上传`,
+        );
+        return;
+      }
+      totalBytes += file.size;
       accepted.push(file);
     }
 
@@ -192,11 +219,11 @@ export function StudentAssignmentDetailPage() {
     const selected = Array.from(incoming);
     const syncResolved = selected.map((file) => ({ file, mime: resolveAllowedMime(file) }));
     if (syncResolved.every((item) => item.mime !== null)) {
-      commitValidatedFiles(syncResolved as Array<{ file: File; mime: string }>);
+      commitValidatedFiles(syncResolved as Array<{ file: File; mime: AllowedMime }>);
       return;
     }
     void (async () => {
-      const resolved: Array<{ file: File; mime: string }> = [];
+      const resolved: Array<{ file: File; mime: AllowedMime }> = [];
       for (const item of syncResolved) {
         const mime = item.mime ?? (await resolveAllowedMimeAsync(item.file));
         if (!mime) {
@@ -674,9 +701,10 @@ export function StudentAssignmentDetailPage() {
                     >
                       <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
                       <span className="text-sm font-semibold">上传 PDF</span>
-                      <span className="text-[11px] text-[var(--ink-muted)]">单文件 ≤ 20 MB</span>
+                      <span className="text-[11px] text-[var(--ink-muted)]">单文件 ≤ 50 MB</span>
                     </button>
                   </div>
+                  <p className="text-[11px] text-[var(--ink-muted)]">{UPLOAD_LIMIT_HINT}</p>
 
                   <StudentUploadThumbList
                     files={draftFiles}
@@ -707,53 +735,12 @@ export function StudentAssignmentDetailPage() {
 
                   <FormError>{formError}</FormError>
 
-                  {uploadStage && (
-                    <div
-                      data-slot="student-upload-progress"
-                      className="space-y-1.5 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/65 px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--brand-ink)]">
-                        <span>
-                          {uploadStage.phase === 'compressing'
-                            ? `正在处理图片（${uploadStage.done}/${uploadStage.total}）…`
-                            : `正在上传 ${uploadStage.percent}%`}
-                        </span>
-                        <span className="font-mono-data text-[11px]">
-                          {uploadStage.phase === 'compressing'
-                            ? `${Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)}%`
-                            : `${uploadStage.percent}%`}
-                        </span>
-                      </div>
-                      <div
-                        role="progressbar"
-                        aria-label="作业上传进度"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={
-                          uploadStage.phase === 'compressing'
-                            ? Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)
-                            : uploadStage.percent
-                        }
-                        className="h-1.5 w-full overflow-hidden rounded-[2px] bg-white ring-1 ring-inset ring-[var(--brand-border)]"
-                      >
-                        <div
-                          className="h-full bg-[var(--brand)] transition-[width] duration-150"
-                          style={{
-                            width: `${
-                              uploadStage.phase === 'compressing'
-                                ? Math.max(
-                                    8,
-                                    Math.round(
-                                      (uploadStage.done / Math.max(1, uploadStage.total)) * 100,
-                                    ),
-                                  )
-                                : Math.max(4, uploadStage.percent)
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <UploadProgressBanner
+                    stage={uploadStage}
+                    slot="student-upload-progress"
+                    ariaLabel="作业上传进度"
+                    onCancel={() => uploadAbortRef.current?.abort()}
+                  />
 
                   <Button
                     type="submit"
@@ -765,9 +752,11 @@ export function StudentAssignmentDetailPage() {
                   >
                     <Upload className="h-4 w-4" />
                     {uploadStage
-                      ? uploadStage.phase === 'compressing'
-                        ? '正在处理图片…'
-                        : `正在上传 ${uploadStage.percent}%`
+                      ? uploadStage.phase === 'preparing'
+                        ? '正在预处理文件…'
+                        : uploadStage.percent >= 100
+                          ? '文件已发送，正在保存…'
+                          : `正在上传 ${uploadStage.percent}%`
                       : isResubmitMode
                         ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
                         : '提交作业'}

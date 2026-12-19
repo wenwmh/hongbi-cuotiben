@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { countRows, listIn, listLite } from '@hongbi/db';
 import {
+  DOCUMENT_BYTES,
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
   pageKey,
@@ -46,7 +47,7 @@ import {
   sumPartsMaxScore,
   z,
 } from '@hongbi/schema';
-import type { Entities, PaperQuestion, PaperSourceAsset, PoolQuestion, QuestionPart } from '@hongbi/schema';
+import type { Entities, PaperQuestion, PaperSourceAsset, PoolQuestion, QuestionPart, Submission } from '@hongbi/schema';
 import {
   byOrder,
   collectQuestionFigureKeys,
@@ -63,6 +64,8 @@ import {
   deny,
   exists,
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   parseOptionalBody,
   prefix,
@@ -70,6 +73,7 @@ import {
   stripEmbedding,
 } from './context.js';
 import { removeFiles, saveUploads, streamEvents } from './assets.js';
+import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
 import { lockLinkedMistakes } from './linked-mistakes.js';
 import {
   assertPaperIdleForMerge,
@@ -124,7 +128,7 @@ const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> 
 };
 
 export function paperRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
+  const { app, teacher, own, workflow, enqueue, checkAiLimit, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, storage, events } = workflow.deps;
   const limitExport = createExportRateLimiter();
   async function read(a: Actor, id: string) {
@@ -375,64 +379,99 @@ export function paperRoutes(ctx: Context) {
       return papers.filter((p) => !isAutoDraftPaper(p));
     },
   );
-  app.post(prefix + '/papers', { schema: { body: createPaper } }, async (req, reply) => {
+  const createPaperMetaSchema = createPaper.omit({ sourceFiles: true, answerFiles: true });
+  app.post(prefix + '/papers', { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT }, async (req, reply) => {
     const a = await teacher(req);
-    const { title, subject, promptTemplateId } = req.body;
-    if (promptTemplateId !== undefined && promptTemplateId !== null) {
-      await validatePromptTemplateId(db, a.id, 'extract_paper', promptTemplateId);
+    let title: string;
+    let subject: string;
+    let promptTemplateId: string | null | undefined;
+    let sourceCount: number;
+    let cleanupStaged: (() => Promise<void>) | undefined;
+    let persistUploadedFiles: (pid: string) => Promise<Submission['sourceFiles']>;
+
+    if (req.isMultipart()) {
+      checkAiLimit(a.id);
+      limitUpload(a.id);
+      const staged = await parseMultipartUpload(req, {
+        metaSchema: createPaperMetaSchema,
+        fileFields: {
+          sourceFiles: { min: 1, max: 40 },
+          answerFiles: { min: 0, max: 40 },
+        },
+        maxTotalFiles: 40,
+      });
+      cleanupStaged = staged.cleanup;
+      ({ title, subject, promptTemplateId } = staged.meta);
+      const stagedSources = staged.filesByField.sourceFiles;
+      const stagedAnswers = staged.filesByField.answerFiles;
+      sourceCount = stagedSources.length;
+      persistUploadedFiles = (pid) =>
+        persistStagedUploads(storage, [...stagedSources, ...stagedAnswers], 'originals/paper/' + pid);
+    } else {
+      const body = createPaper.parse(req.body);
+      limitUpload(a.id);
+      ({ title, subject, promptTemplateId } = body);
+      sourceCount = body.sourceFiles.length;
+      persistUploadedFiles = (pid) =>
+        saveUploads(storage, [...body.sourceFiles, ...body.answerFiles], 'originals/paper/' + pid);
     }
-    limitAi(a.id);
-    const pid = randomUUID(),
-      at = now();
-    const files = await saveUploads(
-      storage,
-      [...req.body.sourceFiles, ...req.body.answerFiles],
-      'originals/paper/' + pid,
-    );
-    const n = req.body.sourceFiles.length;
-    const persistPaper =
-      promptTemplateId !== undefined
-        ? db.transaction(async (tx) => {
-            if (promptTemplateId !== null) {
-              await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', promptTemplateId);
-            }
-            return tx.put('papers', {
-              id: pid,
-              ownerId: a.id,
-              title,
-              subject,
-              promptTemplateId,
-              sourceFiles: files.slice(0, n),
-              answerFiles: files.slice(n),
-              createdAt: at,
-              updatedAt: at,
-            });
-          })
-        : withLockedDefaultPrompt(
-            db,
-            a.id,
-            'extract_paper',
-            a.prefs.defaultExtractPromptId,
-            async (tx, resolvedPromptTemplateId) =>
-              tx.put('papers', {
+
+    try {
+      if (promptTemplateId !== undefined && promptTemplateId !== null) {
+        await validatePromptTemplateId(db, a.id, 'extract_paper', promptTemplateId);
+      }
+      limitAi(a.id);
+      const pid = randomUUID(),
+        at = now();
+      const files = await persistUploadedFiles(pid);
+      await cleanupStaged?.();
+      const n = sourceCount;
+      const persistPaper =
+        promptTemplateId !== undefined
+          ? db.transaction(async (tx) => {
+              if (promptTemplateId !== null) {
+                await lockAndValidatePromptTemplateId(tx, a.id, 'extract_paper', promptTemplateId);
+              }
+              return tx.put('papers', {
                 id: pid,
                 ownerId: a.id,
                 title,
                 subject,
-                promptTemplateId: resolvedPromptTemplateId,
+                promptTemplateId,
                 sourceFiles: files.slice(0, n),
                 answerFiles: files.slice(n),
                 createdAt: at,
                 updatedAt: at,
-              }),
-          );
-    const p = await persistPaper.catch(async (e) => {
-      await removeFiles(storage, files);
-      throw e;
-    });
-    await workflow.paperEvent(p);
-    await enqueue({ type: 'extract_paper', id: pid });
-    return reply.code(201).send(p);
+              });
+            })
+          : withLockedDefaultPrompt(
+              db,
+              a.id,
+              'extract_paper',
+              a.prefs.defaultExtractPromptId,
+              async (tx, resolvedPromptTemplateId) =>
+                tx.put('papers', {
+                  id: pid,
+                  ownerId: a.id,
+                  title,
+                  subject,
+                  promptTemplateId: resolvedPromptTemplateId,
+                  sourceFiles: files.slice(0, n),
+                  answerFiles: files.slice(n),
+                  createdAt: at,
+                  updatedAt: at,
+                }),
+            );
+      const p = await persistPaper.catch(async (e) => {
+        await removeFiles(storage, files);
+        throw e;
+      });
+      await workflow.paperEvent(p);
+      await enqueue({ type: 'extract_paper', id: pid });
+      return reply.code(201).send(p);
+    } finally {
+      await cleanupStaged?.();
+    }
   });
   app.post(
     prefix + '/papers/assemble',
@@ -535,7 +574,7 @@ export function paperRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/papers/import-docx',
-    { schema: { body: importDocxPaperInput } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { body: importDocxPaperInput } },
     async (req, reply) => {
       const a = await teacher(req);
       limitUpload(a.id);
@@ -905,7 +944,7 @@ export function paperRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/tools/recognize-question',
-    { schema: { body: recognizeQuestionInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: recognizeQuestionInput } },
     async (req, reply) => {
       const a = await teacher(req);
       limitUpload(a.id);
@@ -1863,7 +1902,7 @@ export function paperRoutes(ctx: Context) {
     .or(poolQuestionReference.extend({ no: questionFields.shape.no, maxScore: questionFields.shape.maxScore }));
   app.post(
     prefix + '/papers/:id/questions',
-    { schema: { params: one, body: createPaperQuestionBody } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one, body: createPaperQuestionBody } },
     async (req, reply) => {
       const a = await teacher(req);
       if ('questionId' in req.body) {
@@ -2042,7 +2081,7 @@ export function paperRoutes(ctx: Context) {
       signal?.throwIfAborted();
       if (file.mime === DOCX_MIME) continue;
       const raw = await storage
-        .get(file.key, 21_000_000, signal)
+        .get(file.key, DOCUMENT_BYTES, signal)
         .catch(catchUnlessAborted(undefined));
       if (!raw) continue;
       signal?.throwIfAborted();

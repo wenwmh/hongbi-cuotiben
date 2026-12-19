@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { z } from '@hongbi/schema';
 import { expect, it } from 'vitest';
-import { PY_RETRY_503_DELAYS_MS, PyToolsClient, pyToolsTimeoutMs } from './py.js';
+import { DOCUMENT_BYTES, PDF_BYTES, PY_RETRY_503_DELAYS_MS, PyToolsClient, pyToolsTimeoutMs } from './py.js';
 
 async function withMockServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -161,21 +161,64 @@ it('retries HTTP 503 up to 3 times with exponential backoff, respects AbortSigna
   );
 });
 
+async function readMultipartFields(req: IncomingMessage): Promise<{
+  fields: Record<string, string>;
+  files: Array<{ field: string; bytes: Buffer }>;
+}> {
+  const ct = String(req.headers['content-type'] ?? '');
+  const match = ct.match(/boundary=([^;\s]+)/i);
+  if (!match) throw new Error(`Expected multipart boundary, got: ${ct}`);
+  const boundary = match[1].replace(/^"|"$/g, '');
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  const raw = Buffer.concat(chunks);
+  const sep = Buffer.from(`--${boundary}`);
+  const fields: Record<string, string> = {};
+  const files: Array<{ field: string; bytes: Buffer }> = [];
+  let pos = raw.indexOf(sep);
+  while (pos >= 0) {
+    pos += sep.length;
+    if (raw.subarray(pos, pos + 2).toString('latin1') === '--') break;
+    if (raw.subarray(pos, pos + 2).toString('latin1') === '\r\n') pos += 2;
+    const next = raw.indexOf(sep, pos);
+    if (next < 0) break;
+    const part = raw.subarray(pos, next - 2); // strip trailing \r\n
+    const headerEnd = part.indexOf(Buffer.from('\r\n\r\n'));
+    if (headerEnd >= 0) {
+      const headers = part.subarray(0, headerEnd).toString('utf8');
+      const body = part.subarray(headerEnd + 4);
+      const nameMatch = headers.match(/name="([^"]+)"/i);
+      const hasFilename = /filename="/i.test(headers);
+      if (nameMatch) {
+        if (hasFilename) {
+          files.push({ field: nameMatch[1], bytes: Buffer.from(body) });
+        } else {
+          fields[nameMatch[1]] = body.toString('utf8');
+        }
+      }
+    }
+    pos = next;
+  }
+  return { fields, files };
+}
+
 it('automatically renders large PDFs in 15-page chunks when full render hits 422 render output exceeds limit', async () => {
   const ranges: Array<{ start?: unknown; end?: unknown }> = [];
   const fakeJpg = Buffer.from('fake-jpeg-data').toString('base64');
 
   await withMockServer(
     async (req, res) => {
-      const body = await readJsonBody(req);
+      const { fields, files } = await readMultipartFields(req);
+      expect(files).toHaveLength(1);
+      expect(files[0].bytes.toString('latin1')).toContain('%PDF-1.7');
       if (req.url === '/pdf/info') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ page_count: 35 }));
         return;
       }
       if (req.url === '/pdf/render') {
-        const start = body.start_page as number | undefined;
-        const end = body.end_page as number | undefined;
+        const start = fields.start_page ? Number(fields.start_page) : undefined;
+        const end = fields.end_page ? Number(fields.end_page) : undefined;
         ranges.push({ start, end });
         if (start === undefined && end === undefined) {
           res.writeHead(422, { 'Content-Type': 'application/json' });
@@ -213,6 +256,56 @@ it('automatically renders large PDFs in 15-page chunks when full render hits 422
         { start: 16, end: 30 },
         { start: 31, end: 35 },
       ]);
+    },
+  );
+});
+
+it('sends multipart binary payloads for annotate and merge and accepts raw application/pdf responses', async () => {
+  expect(DOCUMENT_BYTES).toBe(50 * 1024 * 1024);
+  expect(PDF_BYTES).toBe(80 * 1024 * 1024);
+
+  const syntheticPdf = Buffer.from('%PDF-1.4\n%synthetic-binary\n%%EOF\n');
+  let sawAnnotateAccept = '';
+  let sawMergeFileCount = 0;
+
+  await withMockServer(
+    async (req, res) => {
+      const { fields, files } = await readMultipartFields(req);
+      if (req.url === '/pdf/annotate') {
+        sawAnnotateAccept = String(req.headers.accept ?? '');
+        expect(fields.mime).toBe('application/pdf');
+        expect(JSON.parse(fields.annotations)).toEqual([{ page: 1, text: '✓ 10/10' }]);
+        expect(fields.header).toBe('总分 10/10');
+        expect(files[0].bytes.equals(syntheticPdf)).toBe(true);
+        res.writeHead(200, { 'Content-Type': 'application/pdf' });
+        res.end(Buffer.from('%PDF-1.4\n%annotated\n%%EOF\n'));
+        return;
+      }
+      if (req.url === '/pdf/merge') {
+        sawMergeFileCount = files.length;
+        res.writeHead(200, { 'Content-Type': 'application/pdf' });
+        res.end(Buffer.from('%PDF-1.4\n%merged\n%%EOF\n'));
+        return;
+      }
+      res.writeHead(404).end();
+    },
+    async (client) => {
+      const annotated = await client.annotate(
+        syntheticPdf,
+        'application/pdf',
+        [{ page: 1, text: '✓ 10/10' }],
+        '总分 10/10',
+      );
+      expect(sawAnnotateAccept).toContain('application/pdf');
+      expect(annotated.toString('latin1')).toContain('%annotated');
+
+      const merged = await client.merge([syntheticPdf, syntheticPdf]);
+      expect(sawMergeFileCount).toBe(2);
+      expect(merged.toString('latin1')).toContain('%merged');
+
+      await expect(client.pageCount(Buffer.alloc(DOCUMENT_BYTES + 1), 'application/pdf')).rejects.toThrow(
+        'Source too large',
+      );
     },
   );
 });

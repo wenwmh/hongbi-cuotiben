@@ -49,7 +49,17 @@ import {
   withHistoricalIds,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
-import { bad, deny, exists, HttpError, one, parseOptionalBody, prefix, stripEmbedding } from './context.js';
+import {
+  bad,
+  deny,
+  exists,
+  HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  one,
+  parseOptionalBody,
+  prefix,
+  stripEmbedding,
+} from './context.js';
 import { searchBody, searchScored, type ScoredSearchItem } from './search.js';
 
 const HINT_TIMEOUT_MS = 90_000;
@@ -1263,7 +1273,7 @@ export function mistakeRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/mistakes/search-by-image',
-    { schema: { body: mistakeImageSearchInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: mistakeImageSearchInput } },
     async (req, reply) => {
       const a = await teacher(req);
       const { classId, studentId, topicId, favorite } = req.body;
@@ -1429,6 +1439,7 @@ export function mistakeRoutes(ctx: Context) {
   app.post(
     prefix + '/mistakes',
     {
+      bodyLimit: IMAGE_JSON_BODY_LIMIT,
       schema: {
         body: createMistakeBody,
       },
@@ -1515,7 +1526,7 @@ export function mistakeRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/mistakes/:id/corrections',
-    { schema: { params: one, body: teacherCorrectionInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: teacherCorrectionInput } },
     async (req) => {
       const a = await teacher(req);
       const pre = await read(a, req.params.id);
@@ -1569,7 +1580,7 @@ export function mistakeRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/mistakes/:id/corrections/check',
-    { schema: { params: one, body: correctionCheckInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: correctionCheckInput } },
     async (req, reply) => {
       const a = await teacher(req);
       const m = await read(a, req.params.id);
@@ -1602,6 +1613,7 @@ export function mistakeRoutes(ctx: Context) {
   app.post(
     prefix + '/mistakes/:id/hint',
     {
+      bodyLimit: IMAGE_JSON_BODY_LIMIT,
       schema: {
         params: one,
         response: { 200: mistakeHintResult },

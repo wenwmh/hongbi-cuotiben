@@ -10,13 +10,14 @@
     }
   },
   "dependencies": {
-    "@hongbi/schema": "workspace:*",
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/multipart": "^10.1.10",
     "@hongbi/db": "workspace:*",
     "@hongbi/grading-core": "workspace:*",
-    "@hongbi/worker": "workspace:*",
     "@hongbi/pi-grader": "workspace:*",
+    "@hongbi/schema": "workspace:*",
+    "@hongbi/worker": "workspace:*",
     "fastify": "^5.0.0",
-    "@fastify/cookie": "^11.0.0",
     "fastify-type-provider-zod": "^6.0.0"
   }
 }

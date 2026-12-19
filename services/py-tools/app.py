@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 from threading import Lock, Semaphore
-from tempfile import TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 import unicodedata
 import xml.parsers.expat as expat
@@ -21,6 +21,8 @@ import zipfile
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
 from starlette.responses import JSONResponse, StreamingResponse
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -193,12 +195,40 @@ class MathBodyBudget:
 app.add_middleware(MathBodyBudget)
 
 
-DOCUMENT_BYTES = 21_000_000
-PDF_BYTES = 64_000_000
+DOCUMENT_BYTES = 50 * 1024 * 1024
+IMAGE_DOCUMENT_BYTES = 20 * 1024 * 1024
+PDF_BYTES = 80 * 1024 * 1024
 RENDER_BYTES = 86_000_000
 
 
-def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False):
+class _BodyTooLargeError(Exception):
+    pass
+
+
+class _BodyTimeoutError(Exception):
+    pass
+
+
+@app.exception_handler(_BodyTooLargeError)
+async def _handle_body_too_large(_request: Request, _exc: _BodyTooLargeError):
+    return JSONResponse({'detail': 'PDF request exceeds byte budget'}, status_code=413)
+
+
+@app.exception_handler(_BodyTimeoutError)
+async def _handle_body_timeout(_request: Request, _exc: _BodyTimeoutError):
+    return JSONResponse({'detail': 'PDF request body timed out'}, status_code=408)
+
+
+def _safe_unlink(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False, media_type='application/json'):
     from starlette.background import BackgroundTask
     length = output.tell()
     output.seek(0)
@@ -211,7 +241,7 @@ def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False):
         finally:
             output.close()
     size = (4*((length+2)//3) if encode_chunks else length) + len(prefix) + len(suffix)
-    return StreamingResponse(chunks(), media_type='application/json', headers={'Content-Length': str(size)}, background=BackgroundTask(output.close))
+    return StreamingResponse(chunks(), media_type=media_type, headers={'Content-Length': str(size)}, background=BackgroundTask(output.close))
 
 
 PDF_QUEUE_MAX = 24
@@ -247,7 +277,10 @@ class PdfBodyBudget:
             return await self.app(scope, receive, send)
         self._ensure_loop_slots()
         is_docx = scope['path'] == '/docx/extract'
-        length = dict(scope['headers']).get(b'content-length', b'0')
+        headers = dict(scope['headers'])
+        content_type = headers.get(b'content-type', b'').lower()
+        is_multipart = content_type.startswith(b'multipart/form-data')
+        length = headers.get(b'content-length')
         budget = (
             PDF_BYTES
             if scope['path'] == '/pdf/merge'
@@ -255,10 +288,13 @@ class PdfBodyBudget:
             if is_docx
             else DOCUMENT_BYTES
         )
-        limit = ((budget + 2)//3)*4 + 1_000_000
+        if is_multipart:
+            limit = budget + (4_000_000 if scope['path'] == '/pdf/merge' else 2_000_000)
+        else:
+            limit = ((budget + 2) // 3) * 4 + 1_000_000
         async def reject(code, message):
             await JSONResponse({'detail': message}, code)(scope, receive, send)
-        if not length.isdigit() or int(length) > limit:
+        if length is not None and (not length.isdigit() or int(length) > limit):
             return await reject(413, 'PDF request exceeds byte budget')
         if is_docx:
             if self.docx_admitted >= DOCX_QUEUE_MAX:
@@ -273,6 +309,7 @@ class PdfBodyBudget:
             slots = self.slots
             wait_timeout = PDF_QUEUE_WAIT_SECONDS
         acquired = False
+        deferred_release = False
         try:
             try:
                 await asyncio.wait_for(slots.acquire(), timeout=wait_timeout)
@@ -280,33 +317,75 @@ class PdfBodyBudget:
             except TimeoutError:
                 msg = 'DOCX tools queue timed out; retry later' if is_docx else 'PDF tools queue timed out; retry later'
                 return await reject(503, msg)
-            return await self.read_body(scope, receive, send, reject, limit)
+            scope['_pdf_pending_tasks'] = []
+            return await self.stream_guarded(scope, receive, send, reject, limit, is_multipart)
         finally:
-            if acquired: slots.release()
-            if is_docx:
-                self.docx_admitted -= 1
-            else:
-                self.admitted -= 1
+            pending_tasks = [t for t in scope.pop('_pdf_pending_tasks', []) if not t.done()]
+            if acquired and pending_tasks:
+                deferred_release = True
+                remaining = len(pending_tasks)
+                def _on_thread_done(_fut):
+                    nonlocal remaining
+                    remaining -= 1
+                    if remaining <= 0:
+                        slots.release()
+                        if is_docx:
+                            self.docx_admitted -= 1
+                        else:
+                            self.admitted -= 1
+                for task in pending_tasks:
+                    task.add_done_callback(_on_thread_done)
+            if not deferred_release:
+                if acquired:
+                    slots.release()
+                if is_docx:
+                    self.docx_admitted -= 1
+                else:
+                    self.admitted -= 1
 
-    async def read_body(self, scope, receive, send, reject, limit):
-        data = bytearray()
+    async def stream_guarded(self, scope, receive, send, reject, limit, is_multipart):
+        received = 0
+        body_complete = False
+        response_started = False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (120.0 if is_multipart else 30.0)
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if message['type'] == 'http.response.start':
+                response_started = True
+            await send(message)
+
+        async def guarded_receive():
+            nonlocal received, body_complete
+            if body_complete:
+                return await receive()
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise _BodyTimeoutError()
+            try:
+                event = await asyncio.wait_for(receive(), timeout=remaining)
+            except TimeoutError as exc:
+                raise _BodyTimeoutError() from exc
+            if event['type'] == 'http.request':
+                body = event.get('body', b'')
+                received += len(body)
+                if received > limit:
+                    raise _BodyTooLargeError()
+                if not event.get('more_body'):
+                    body_complete = True
+            elif event['type'] == 'http.disconnect':
+                body_complete = True
+            return event
+
         try:
-            async with asyncio.timeout(30):
-                while True:
-                    event = await receive()
-                    if event['type'] == 'http.disconnect': return
-                    body = event.get('body', b'')
-                    if len(data)+len(body) > limit: return await reject(413, 'PDF request exceeds byte budget')
-                    data.extend(body)
-                    if not event.get('more_body'): break
-        except TimeoutError:
-            return await reject(408, 'PDF request body timed out')
-        async def replay():
-            nonlocal data
-            if data is None: return await receive()
-            payload, data = bytes(data), None
-            return {'type':'http.request', 'body':payload}
-        await self.app(scope, replay, send)
+            await self.app(scope, guarded_receive, guarded_send)
+        except _BodyTooLargeError:
+            if not response_started:
+                await reject(413, 'PDF request exceeds byte budget')
+        except _BodyTimeoutError:
+            if not response_started:
+                await reject(408, 'PDF request body timed out')
 
 
 app.add_middleware(PdfBodyBudget)
@@ -482,30 +561,32 @@ def _prepare_rgb_image(src: Image.Image) -> Image.Image:
     return rgb
 
 
-def open_document(body, limit=DOCUMENT_BYTES, *, for_annotate=False):
-    raw = decode(body.data)
-    if len(raw) > limit:
-        raise DocumentError('source exceeds byte budget')
-    if body.mime == 'application/pdf':
-        pdf_idx = raw.find(b'%PDF-', 0, PDF_HEADER_SCAN_BYTES)
-        if pdf_idx < 0:
-            raise DocumentError('invalid PDF header')
-        if pdf_idx > 0:
-            raw = raw[pdf_idx:]
-        doc = pdf.open(stream=raw, filetype='pdf')
-        if doc.needs_pass or not 1 <= len(doc) <= 200:
-            doc.close()
-            raise DocumentError('encrypted PDF or invalid page count')
-        return doc
-    try:
-        with Image.open(BytesIO(raw)) as src:
-            if src.format not in ALLOWED_IMAGE_FORMATS[body.mime]:
-                raise DocumentError('mismatched or unsupported image format')
-            if src.width * src.height > Image.MAX_IMAGE_PIXELS:
-                raise DocumentError('image resolution exceeds 65MP limit')
-            img = _prepare_rgb_image(src)
-    except Image.DecompressionBombError as e:
-        raise DocumentError('image resolution exceeds 65MP limit') from e
+ALLOWED_DOC_MIMES = {'application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic'}
+
+
+class _ManagedDocument:
+    """Context-managed PyMuPDF Document that cleans up any auxiliary temp file on exit."""
+
+    def __init__(self, doc: pdf.Document, cleanup_path: str | None = None):
+        self._doc = doc
+        self._cleanup_path = cleanup_path
+
+    def __enter__(self) -> pdf.Document:
+        return self._doc
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            self._doc.close()
+        finally:
+            _safe_unlink(self._cleanup_path)
+
+
+def _open_image_to_pdf(src: Image.Image, mime: str, *, for_annotate: bool = False) -> pdf.Document:
+    if src.format not in ALLOWED_IMAGE_FORMATS[mime]:
+        raise DocumentError('mismatched or unsupported image format')
+    if src.width * src.height > Image.MAX_IMAGE_PIXELS:
+        raise DocumentError('image resolution exceeds 65MP limit')
+    img = _prepare_rgb_image(src)
     if for_annotate:
         try:
             if max(img.width, img.height) > ANNOTATE_BITMAP_LONG_EDGE:
@@ -533,8 +614,365 @@ def open_document(body, limit=DOCUMENT_BYTES, *, for_annotate=False):
         img.save(rgb, 'PNG', dpi=(72, 72))
     finally:
         img.close()
-    with pdf.open(stream=rgb.getvalue(), filetype='png') as src:
-        return pdf.open(stream=src.convert_to_pdf(), filetype='pdf')
+    with pdf.open(stream=rgb.getvalue(), filetype='png') as png_doc:
+        return pdf.open(stream=png_doc.convert_to_pdf(), filetype='pdf')
+
+
+def open_document_path(
+    tmp_path: str,
+    mime: str,
+    limit: int | None = None,
+    *,
+    for_annotate: bool = False,
+) -> _ManagedDocument:
+    if mime not in ALLOWED_DOC_MIMES:
+        raise DocumentError('unsupported mime type')
+    effective_limit = DOCUMENT_BYTES if limit is None else limit
+    if mime != 'application/pdf':
+        effective_limit = min(effective_limit, IMAGE_DOCUMENT_BYTES)
+    try:
+        size = os.path.getsize(tmp_path)
+    except OSError as e:
+        raise DocumentError('cannot read source file') from e
+    if size <= 0:
+        raise DocumentError('empty source')
+    if size > effective_limit:
+        raise DocumentError('source exceeds byte budget')
+    if mime == 'application/pdf':
+        with open(tmp_path, 'rb') as fh:
+            header = fh.read(PDF_HEADER_SCAN_BYTES)
+        pdf_idx = header.find(b'%PDF-')
+        if pdf_idx < 0:
+            raise DocumentError('invalid PDF header')
+        open_path = tmp_path
+        extra_cleanup: str | None = None
+        if pdf_idx > 0:
+            stripped = NamedTemporaryFile(prefix='hb-pdf-', suffix='.pdf', dir='/tmp', delete=False)
+            extra_cleanup = stripped.name
+            try:
+                with open(tmp_path, 'rb') as src_fh:
+                    src_fh.seek(pdf_idx)
+                    while chunk := src_fh.read(65536):
+                        stripped.write(chunk)
+                stripped.close()
+            except BaseException:
+                stripped.close()
+                _safe_unlink(extra_cleanup)
+                raise
+            open_path = extra_cleanup
+        try:
+            doc = pdf.open(open_path, filetype='pdf')
+        except BaseException:
+            _safe_unlink(extra_cleanup)
+            raise
+        if doc.needs_pass or not 1 <= len(doc) <= 200:
+            doc.close()
+            _safe_unlink(extra_cleanup)
+            raise DocumentError('encrypted PDF or invalid page count')
+        return _ManagedDocument(doc, extra_cleanup)
+    try:
+        with Image.open(tmp_path) as src:
+            doc = _open_image_to_pdf(src, mime, for_annotate=for_annotate)
+            return _ManagedDocument(doc)
+    except Image.DecompressionBombError as e:
+        raise DocumentError('image resolution exceeds 65MP limit') from e
+
+
+def open_document(body, limit: int | None = None, *, for_annotate=False):
+    effective_limit = DOCUMENT_BYTES if limit is None else limit
+    if body.mime != 'application/pdf':
+        effective_limit = min(effective_limit, IMAGE_DOCUMENT_BYTES)
+    raw = decode(body.data)
+    if len(raw) > effective_limit:
+        raise DocumentError('source exceeds byte budget')
+    if body.mime == 'application/pdf':
+        pdf_idx = raw.find(b'%PDF-', 0, PDF_HEADER_SCAN_BYTES)
+        if pdf_idx < 0:
+            raise DocumentError('invalid PDF header')
+        if pdf_idx > 0:
+            raw = raw[pdf_idx:]
+        doc = pdf.open(stream=raw, filetype='pdf')
+        if doc.needs_pass or not 1 <= len(doc) <= 200:
+            doc.close()
+            raise DocumentError('encrypted PDF or invalid page count')
+        return doc
+    try:
+        with Image.open(BytesIO(raw)) as src:
+            return _open_image_to_pdf(src, body.mime, for_annotate=for_annotate)
+    except Image.DecompressionBombError as e:
+        raise DocumentError('image resolution exceeds 65MP limit') from e
+
+
+def _is_multipart_request(request: Request) -> bool:
+    return request.headers.get('content-type', '').lower().startswith('multipart/form-data')
+
+
+def _accepts_binary_pdf(request: Request) -> bool:
+    return 'application/pdf' in request.headers.get('accept', '').lower()
+
+
+MULTIPART_MAX_PARTS = 250
+MULTIPART_MAX_TEXT_FIELDS = 32
+MULTIPART_MAX_PART_HEADERS = 32
+MULTIPART_MAX_PART_HEADER_BYTES = 16 * 1024
+
+
+async def _run_pdf_thread(
+    request: Request,
+    fn,
+    cleanup_paths: list[str] | None = None,
+):
+    paths = list(cleanup_paths or [])
+    def _runner():
+        try:
+            return fn()
+        finally:
+            for p in paths:
+                _safe_unlink(p)
+    task = asyncio.create_task(asyncio.to_thread(_runner))
+    pending = request.scope.get('_pdf_pending_tasks')
+    if isinstance(pending, list):
+        pending.append(task)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        def _close_unused_result(fut: asyncio.Future):
+            try:
+                res = fut.result()
+            except BaseException:
+                return
+            bg = getattr(res, 'background', None)
+            if bg is not None and callable(getattr(bg, 'func', None)):
+                try:
+                    bg.func(*getattr(bg, 'args', ()), **getattr(bg, 'kwargs', {}))
+                except BaseException:
+                    pass
+        task.add_done_callback(_close_unused_result)
+        raise
+
+
+async def _parse_multipart_to_tempfiles(
+    request: Request,
+    *,
+    allowed_file_fields: set[str],
+    max_files: int,
+    max_file_bytes: int,
+    max_total_file_bytes: int,
+    max_field_bytes: int = 512_000,
+    max_parts: int = MULTIPART_MAX_PARTS,
+    max_text_fields: int = MULTIPART_MAX_TEXT_FIELDS,
+) -> tuple[dict[str, str], list[tuple[str, str, int]]]:
+    ct = request.headers.get('content-type', '').encode('latin-1', errors='ignore')
+    _, params = parse_options_header(ct)
+    boundary = params.get(b'boundary')
+    if not boundary:
+        raise HTTPException(400, 'invalid multipart boundary')
+
+    fields: dict[str, str] = {}
+    files_out: list[tuple[str, str, int]] = []
+    temp_paths: list[str] = []
+
+    cur_headers: dict[bytes, bytes] = {}
+    cur_header_count = 0
+    cur_header_bytes = 0
+    cur_header_name = bytearray()
+    cur_header_value = bytearray()
+    cur_field_name = ''
+    cur_is_file = False
+    cur_file: Any = None
+    cur_file_path: str | None = None
+    cur_file_bytes = 0
+    cur_field_buf = bytearray()
+    total_parts = 0
+    total_text_fields = 0
+    total_file_bytes = 0
+    total_field_bytes = 0
+
+    def on_part_begin():
+        nonlocal cur_headers, cur_header_count, cur_header_bytes
+        nonlocal cur_header_name, cur_header_value, cur_field_name
+        nonlocal cur_is_file, cur_file, cur_file_path, cur_file_bytes, cur_field_buf
+        nonlocal total_parts
+        total_parts += 1
+        if total_parts > max_parts:
+            raise HTTPException(400, 'too many multipart parts')
+        cur_headers = {}
+        cur_header_count = 0
+        cur_header_bytes = 0
+        cur_header_name = bytearray()
+        cur_header_value = bytearray()
+        cur_field_name = ''
+        cur_is_file = False
+        cur_file = None
+        cur_file_path = None
+        cur_file_bytes = 0
+        cur_field_buf = bytearray()
+
+    def on_header_field(data: bytes, start: int, end: int):
+        nonlocal cur_header_bytes
+        cur_header_bytes += end - start
+        if cur_header_bytes > MULTIPART_MAX_PART_HEADER_BYTES:
+            raise HTTPException(400, 'multipart part headers too large')
+        cur_header_name.extend(data[start:end])
+
+    def on_header_value(data: bytes, start: int, end: int):
+        nonlocal cur_header_bytes
+        cur_header_bytes += end - start
+        if cur_header_bytes > MULTIPART_MAX_PART_HEADER_BYTES:
+            raise HTTPException(400, 'multipart part headers too large')
+        cur_header_value.extend(data[start:end])
+
+    def on_header_end():
+        nonlocal cur_header_name, cur_header_value, cur_header_count
+        cur_header_count += 1
+        if cur_header_count > MULTIPART_MAX_PART_HEADERS:
+            raise HTTPException(400, 'too many multipart part headers')
+        cur_headers[bytes(cur_header_name).lower()] = bytes(cur_header_value)
+        cur_header_name = bytearray()
+        cur_header_value = bytearray()
+
+    def on_headers_finished():
+        nonlocal cur_field_name, cur_is_file, cur_file, cur_file_path, cur_file_bytes
+        nonlocal total_text_fields
+        disp = cur_headers.get(b'content-disposition', b'')
+        _, disp_params = parse_options_header(disp)
+        raw_name = disp_params.get(b'name', b'')
+        cur_field_name = raw_name.decode('utf-8', errors='replace')
+        has_filename = b'filename' in disp_params
+        if cur_field_name in allowed_file_fields or has_filename:
+            if cur_field_name not in allowed_file_fields:
+                raise HTTPException(400, 'unexpected multipart file field')
+            if len(files_out) >= max_files:
+                raise HTTPException(400, 'too many uploaded files')
+            cur_is_file = True
+            cur_file = NamedTemporaryFile(prefix='hb-py-', dir='/tmp', delete=False)
+            cur_file_path = cur_file.name
+            temp_paths.append(cur_file_path)
+            cur_file_bytes = 0
+        else:
+            total_text_fields += 1
+            if total_text_fields > max_text_fields:
+                raise HTTPException(400, 'too many multipart text fields')
+            cur_is_file = False
+
+    def on_part_data(data: bytes, start: int, end: int):
+        nonlocal cur_file_bytes, total_file_bytes, total_field_bytes
+        view = memoryview(data)[start:end]
+        chunk_len = len(view)
+        if not chunk_len:
+            return
+        if cur_is_file:
+            cur_file_bytes += chunk_len
+            total_file_bytes += chunk_len
+            if cur_file_bytes > max_file_bytes or total_file_bytes > max_total_file_bytes:
+                raise HTTPException(413, 'PDF request exceeds byte budget')
+            cur_file.write(view)
+        else:
+            total_field_bytes += chunk_len
+            if total_field_bytes > max_field_bytes:
+                raise HTTPException(413, 'multipart metadata exceeds byte budget')
+            cur_field_buf.extend(view)
+
+    def on_part_end():
+        nonlocal cur_file, cur_file_path
+        if cur_is_file:
+            if cur_file is not None:
+                cur_file.close()
+                cur_file = None
+            if cur_file_path is not None:
+                files_out.append((cur_field_name, cur_file_path, cur_file_bytes))
+                cur_file_path = None
+        else:
+            fields[cur_field_name] = cur_field_buf.decode('utf-8', errors='strict')
+
+    parser = MultipartParser(
+        boundary,
+        {
+            'on_part_begin': on_part_begin,
+            'on_header_field': on_header_field,
+            'on_header_value': on_header_value,
+            'on_header_end': on_header_end,
+            'on_headers_finished': on_headers_finished,
+            'on_part_data': on_part_data,
+            'on_part_end': on_part_end,
+        },
+        max_header_count=MULTIPART_MAX_PART_HEADERS,
+        max_header_size=MULTIPART_MAX_PART_HEADER_BYTES,
+    )
+    try:
+        async for chunk in request.stream():
+            if chunk:
+                parser.write(chunk)
+        parser.finalize()
+        if parser.state != MultipartState.END or cur_file is not None or cur_file_path is not None:
+            raise HTTPException(400, 'truncated or malformed multipart body')
+        return fields, files_out
+    except (MultipartParseError, UnicodeDecodeError) as exc:
+        if cur_file is not None:
+            try:
+                cur_file.close()
+            except OSError:
+                pass
+        for path in temp_paths:
+            _safe_unlink(path)
+        raise HTTPException(400, 'invalid multipart payload') from exc
+    except BaseException:
+        if cur_file is not None:
+            try:
+                cur_file.close()
+            except OSError:
+                pass
+        for path in temp_paths:
+            _safe_unlink(path)
+        raise
+
+
+def _parse_optional_page(raw: str | None) -> int | None:
+    if raw is None or raw == '':
+        return None
+    try:
+        val = int(raw)
+    except ValueError as e:
+        raise HTTPException(422, 'invalid page number') from e
+    if not 1 <= val <= 200:
+        raise HTTPException(422, 'page number out of range')
+    return val
+
+
+def _render_doc(doc: pdf.Document, mime: str, start_page: int | None, end_page: int | None):
+    output = TemporaryFile()
+    try:
+        total_pages = len(doc)
+        start = start_page if start_page is not None else 1
+        end = end_page if end_page is not None else total_pages
+        if start > total_pages or start > end:
+            raise DocumentError('invalid page range')
+        end = min(end, total_pages)
+        output.write(f'{{"page_count":{total_pages},"pages":['.encode())
+        for idx, i in enumerate(range(start, end + 1)):
+            p = doc[i - 1]
+            longest = max(p.rect.width, p.rect.height)
+            if longest <= 0:
+                raise ValueError('invalid rectangle')
+            if mime == 'application/pdf':
+                full_factor = 2400 / longest
+                prev_factor = 1600 / longest
+            else:
+                full_factor = min(1.0, 2400 / longest)
+                prev_factor = min(1.0, 1600 / longest)
+            full = p.get_pixmap(matrix=pdf.Matrix(full_factor, full_factor), colorspace=pdf.csRGB, alpha=False)
+            prev = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
+            f, v = full.tobytes('jpeg', jpg_quality=87), prev.tobytes('jpeg', jpg_quality=78)
+            if output.tell()+4*((len(f)+2)//3+(len(v)+2)//3)+1024 > RENDER_BYTES:
+                raise DocumentError('render output exceeds limit')
+            if idx != 0: output.write(b',')
+            output.write(json.dumps(dict(page=i, width=full.width, height=full.height, rotation=p.rotation,
+                              matrix=list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
+        output.write(b']}')
+        return stream_file(output)
+    except BaseException:
+        output.close()
+        raise
 
 
 @app.get('/health')
@@ -543,10 +981,49 @@ def health():
 
 
 @app.post('/pdf/info')
-def document_info(body: Document):
+async def document_info(request: Request):
+    if _is_multipart_request(request):
+        fields, files = await _parse_multipart_to_tempfiles(
+            request,
+            allowed_file_fields={'file'},
+            max_files=1,
+            max_file_bytes=DOCUMENT_BYTES,
+            max_total_file_bytes=DOCUMENT_BYTES,
+        )
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
+        try:
+            mime = fields.get('mime', '')
+            if not tmp_path or mime not in ALLOWED_DOC_MIMES:
+                raise HTTPException(422, 'invalid document upload')
+            def _run_info() -> dict[str, int]:
+                with pdf_lock, open_document_path(tmp_path, mime) as doc:
+                    return {'page_count': len(doc)}
+            handed_off = True
+            return await _run_pdf_thread(request, _run_info, cleanup_paths=paths)
+        except HTTPException:
+            raise
+        except DocumentError as e:
+            raise HTTPException(422, str(e)) from e
+        except Image.DecompressionBombError as e:
+            raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
+        except Exception as e:
+            raise HTTPException(422, 'cannot open source') from e
+        finally:
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
+    raw_body = await request.body()
     try:
+        body = Document.model_validate_json(raw_body)
+    except Exception as e:
+        raise HTTPException(422, 'invalid request payload') from e
+    def _run_json_info() -> dict[str, int]:
         with pdf_lock, open_document(body) as doc:
             return {'page_count': len(doc)}
+    try:
+        return await _run_pdf_thread(request, _run_json_info)
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
@@ -556,46 +1033,56 @@ def document_info(body: Document):
 
 
 @app.post('/pdf/render')
-def render(body: RenderDocument):
-    output = TemporaryFile()
+async def render(request: Request):
+    if _is_multipart_request(request):
+        fields, files = await _parse_multipart_to_tempfiles(
+            request,
+            allowed_file_fields={'file'},
+            max_files=1,
+            max_file_bytes=DOCUMENT_BYTES,
+            max_total_file_bytes=DOCUMENT_BYTES,
+        )
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
+        try:
+            mime = fields.get('mime', '')
+            if not tmp_path or mime not in ALLOWED_DOC_MIMES:
+                raise HTTPException(422, 'invalid document upload')
+            start_page = _parse_optional_page(fields.get('start_page'))
+            end_page = _parse_optional_page(fields.get('end_page'))
+            def _run_render():
+                with pdf_lock, open_document_path(tmp_path, mime) as doc:
+                    return _render_doc(doc, mime, start_page, end_page)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_render, cleanup_paths=paths)
+        except HTTPException:
+            raise
+        except DocumentError as e:
+            raise HTTPException(422, str(e)) from e
+        except Image.DecompressionBombError as e:
+            raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
+        except Exception as e:
+            raise HTTPException(422, 'cannot render source') from e
+        finally:
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
+    raw_body = await request.body()
     try:
+        body = RenderDocument.model_validate_json(raw_body)
+    except Exception as e:
+        raise HTTPException(422, 'invalid request payload') from e
+    def _run_json_render():
         with pdf_lock, open_document(body) as doc:
-            total_pages = len(doc)
-            start = body.start_page if body.start_page is not None else 1
-            end = body.end_page if body.end_page is not None else total_pages
-            if start > total_pages or start > end:
-                raise DocumentError('invalid page range')
-            end = min(end, total_pages)
-            output.write(f'{{"page_count":{total_pages},"pages":['.encode())
-            for idx, i in enumerate(range(start, end + 1)):
-                p = doc[i - 1]
-                longest = max(p.rect.width, p.rect.height)
-                if longest <= 0:
-                    raise ValueError('invalid rectangle')
-                if body.mime == 'application/pdf':
-                    full_factor = 2400 / longest
-                    prev_factor = 1600 / longest
-                else:
-                    full_factor = min(1.0, 2400 / longest)
-                    prev_factor = min(1.0, 1600 / longest)
-                full = p.get_pixmap(matrix=pdf.Matrix(full_factor, full_factor), colorspace=pdf.csRGB, alpha=False)
-                prev = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
-                f, v = full.tobytes('jpeg', jpg_quality=87), prev.tobytes('jpeg', jpg_quality=78)
-                if output.tell()+4*((len(f)+2)//3+(len(v)+2)//3)+1024 > RENDER_BYTES:
-                    raise DocumentError('render output exceeds limit')
-                if idx != 0: output.write(b',')
-                output.write(json.dumps(dict(page=i, width=full.width, height=full.height, rotation=p.rotation,
-                                  matrix=list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)), full=encode(f), preview=encode(v)), separators=(',', ':')).encode())
-            output.write(b']}')
-        return stream_file(output)
+            return _render_doc(doc, body.mime, body.start_page, body.end_page)
+    try:
+        return await _run_pdf_thread(request, _run_json_render)
     except DocumentError as e:
-        output.close()
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
-        output.close()
         raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
     except Exception as e:
-        output.close()
         raise HTTPException(422, 'cannot render source') from e
 
 
@@ -633,7 +1120,7 @@ def clean_pages(src, out):
         if p.get_contents(): dest.show_pdf_page(dest.rect, src, p.number, rotate=-rotation)
 
 
-def encode_pdf(doc):
+def encode_pdf(doc, *, binary: bool = False):
     # Defense in depth for unusual references within imported resource dictionaries.
     # A broken/unsupported destination fails closed instead of returning the source.
     denied = ('OpenAction', 'A', 'AA', 'Dest', 'PA', 'JS', 'JavaScript', 'EmbeddedFiles', 'AF', 'EF', 'AcroForm', 'RichMedia', 'XFA', 'URI', 'Annots')
@@ -658,6 +1145,8 @@ def encode_pdf(doc):
                 return output.write(data)
 
         doc.save(BoundedWriter(), garbage=4, deflate=True)
+        if binary:
+            return stream_file(output, media_type='application/pdf')
         return stream_file(output, b'{"pdf":"', b'"}', encode_chunks=True)
     except BaseException:
         output.close()
@@ -749,96 +1238,161 @@ def _layout_annotation(
     return fallback_size, wrapped, block_w, block_h
 
 
+def _annotate_doc(
+    src: pdf.Document,
+    annotations: list[Mark],
+    header: str | None,
+    *,
+    binary: bool = False,
+):
+    with pdf.open() as doc:
+        clean_pages(src, doc)
+        font = pdf.Font('cjk')
+        red = (0.85, 0.04, 0.10)
+        glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
+        marks = ([Mark(page=1, text=header)] if header else []) + annotations
+        margin_next_y: dict[int, float] = {}
+        for i, mark in enumerate(marks):
+            p = doc[mark.page-1]
+            cleaned_text = re.sub(r'[\r\n\t]+', ' ', mark.text).strip()
+            if not cleaned_text:
+                continue
+            lines = glyphs.get(cleaned_text[0], [])
+            text = cleaned_text[1:] if lines else cleaned_text
+            is_header = bool(header and i == 0)
+            margin = min(8.0, p.rect.width / 12.0, p.rect.height / 12.0)
+            avail_w = max(1.0, p.rect.width - 2 * margin)
+            avail_h = max(1.0, p.rect.height - 2 * margin)
+            preferred_max_w = avail_w if is_header else min(avail_w, max(180.0, p.rect.width * 0.44))
+            size, wrapped, block_w, block_h = _layout_annotation(
+                font,
+                text,
+                bool(lines),
+                avail_w,
+                avail_h,
+                preferred_max_w,
+            )
+            font_height = font.ascender - font.descender
+            line_step = size * (font_height + 0.25)
+            is_multiline = len(wrapped) > 1
+            pad_x = 4.0 if is_multiline else 0.0
+            pad_y = 2.5 if is_multiline else 0.0
+            if is_multiline and (block_w + 2 * pad_x > avail_w or block_h + 2 * pad_y > avail_h):
+                pad_x, pad_y = 0.0, 0.0
+
+            x, y = 12.0, 24.0
+            if mark.anchorY is not None:
+                x, y = p.rect.width - margin - block_w - pad_x, mark.anchorY * p.rect.height / 1000
+            elif not is_header:
+                next_y = margin_next_y.get(mark.page, 42.0)
+                x, y = p.rect.width - margin - block_w - pad_x, next_y
+                margin_next_y[mark.page] = next_y + max(18.0, block_h + 2 * pad_y + 6.0)
+            if mark.bbox is not None:
+                x1, y1, x2, y2 = mark.bbox
+                if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
+                    raise ValueError('invalid bbox')
+                x, y = x2*p.rect.width/1000, y1*p.rect.height/1000
+
+            min_x = margin + pad_x
+            max_x = max(min_x, p.rect.width - margin - pad_x - block_w)
+            x = max(min_x, min(x, max_x))
+
+            tail_height = max(0, len(wrapped) - 1) * line_step - font.descender * size
+            min_y = margin + pad_y + font.ascender * size
+            max_y = max(min_y, p.rect.height - margin - pad_y - tail_height)
+            y = max(min_y, min(y, max_y))
+
+            if is_multiline:
+                box_rect = pdf.Rect(
+                    max(margin, x - pad_x),
+                    max(margin, y - font.ascender * size - pad_y),
+                    min(p.rect.width - margin, x + block_w + pad_x),
+                    min(p.rect.height - margin, y + tail_height + pad_y),
+                )
+                p.draw_rect(
+                    box_rect,
+                    color=(0.94, 0.72, 0.72),
+                    fill=(1.0, 0.97, 0.97),
+                    fill_opacity=0.86,
+                    stroke_opacity=0.75,
+                    width=0.6,
+                    overlay=True,
+                )
+
+            symbol_space = 13.0 if lines else 0.0
+            for a,b,c,d in lines:
+                p.draw_line((x+a*size/12,y+b*size/12),(x+c*size/12,y+d*size/12),color=red,width=size/9,overlay=True)
+            if wrapped:
+                writer = pdf.TextWriter(p.rect)
+                for line_idx, line_text in enumerate(wrapped):
+                    lx = x + (symbol_space * size / 12.0 if line_idx == 0 else 0.0)
+                    ly = y + line_idx * line_step
+                    writer.append((lx, ly), line_text, font=font, fontsize=size)
+                writer.write_text(p, color=red, overlay=True)
+        doc.subset_fonts()
+        return encode_pdf(doc, binary=binary)
+
+
+class AnnotateMeta(BaseModel):
+    header: str | None = Field(default=None, max_length=150)
+    annotations: list[Mark] = Field(default_factory=list, max_length=1000)
+
+
 @app.post('/annotate')
 @app.post('/pdf/annotate')
-def annotate(body: Annotated):
+async def annotate(request: Request):
+    binary = _accepts_binary_pdf(request)
+    if _is_multipart_request(request):
+        fields, files = await _parse_multipart_to_tempfiles(
+            request,
+            allowed_file_fields={'file'},
+            max_files=1,
+            max_file_bytes=DOCUMENT_BYTES,
+            max_total_file_bytes=DOCUMENT_BYTES,
+        )
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
+        try:
+            mime = fields.get('mime', '')
+            if not tmp_path or mime not in ALLOWED_DOC_MIMES:
+                raise HTTPException(422, 'invalid document upload')
+            raw_annotations = fields.get('annotations', '[]')
+            try:
+                parsed_annotations = json.loads(raw_annotations) if raw_annotations else []
+                meta = AnnotateMeta.model_validate({
+                    'header': fields.get('header') if 'header' in fields else None,
+                    'annotations': parsed_annotations,
+                })
+            except Exception as e:
+                raise HTTPException(422, 'invalid annotation metadata') from e
+            def _run_annotate():
+                with pdf_lock, open_document_path(tmp_path, mime, for_annotate=True) as src:
+                    return _annotate_doc(src, meta.annotations, meta.header, binary=binary)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_annotate, cleanup_paths=paths)
+        except HTTPException:
+            raise
+        except DocumentError as e:
+            raise HTTPException(422, str(e)) from e
+        except Image.DecompressionBombError as e:
+            raise HTTPException(422, 'image resolution exceeds 65MP limit') from e
+        except Exception as e:
+            raise HTTPException(422, 'cannot annotate source') from e
+        finally:
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
+    raw_body = await request.body()
     try:
-        with pdf_lock, open_document(body, for_annotate=True) as src, pdf.open() as doc:
-            clean_pages(src, doc)
-            font = pdf.Font('cjk')
-            red = (0.85, 0.04, 0.10)
-            glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
-            marks = ([Mark(page=1, text=body.header)] if body.header else []) + body.annotations
-            margin_next_y: dict[int, float] = {}
-            for i, mark in enumerate(marks):
-                p = doc[mark.page-1]
-                cleaned_text = re.sub(r'[\r\n\t]+', ' ', mark.text).strip()
-                if not cleaned_text:
-                    continue
-                lines = glyphs.get(cleaned_text[0], [])
-                text = cleaned_text[1:] if lines else cleaned_text
-                is_header = bool(body.header and i == 0)
-                margin = min(8.0, p.rect.width / 12.0, p.rect.height / 12.0)
-                avail_w = max(1.0, p.rect.width - 2 * margin)
-                avail_h = max(1.0, p.rect.height - 2 * margin)
-                preferred_max_w = avail_w if is_header else min(avail_w, max(180.0, p.rect.width * 0.44))
-                size, wrapped, block_w, block_h = _layout_annotation(
-                    font,
-                    text,
-                    bool(lines),
-                    avail_w,
-                    avail_h,
-                    preferred_max_w,
-                )
-                font_height = font.ascender - font.descender
-                line_step = size * (font_height + 0.25)
-                is_multiline = len(wrapped) > 1
-                pad_x = 4.0 if is_multiline else 0.0
-                pad_y = 2.5 if is_multiline else 0.0
-                if is_multiline and (block_w + 2 * pad_x > avail_w or block_h + 2 * pad_y > avail_h):
-                    pad_x, pad_y = 0.0, 0.0
-
-                x, y = 12.0, 24.0
-                if mark.anchorY is not None:
-                    x, y = p.rect.width - margin - block_w - pad_x, mark.anchorY * p.rect.height / 1000
-                elif not is_header:
-                    next_y = margin_next_y.get(mark.page, 42.0)
-                    x, y = p.rect.width - margin - block_w - pad_x, next_y
-                    margin_next_y[mark.page] = next_y + max(18.0, block_h + 2 * pad_y + 6.0)
-                if mark.bbox is not None:
-                    x1, y1, x2, y2 = mark.bbox
-                    if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
-                        raise ValueError('invalid bbox')
-                    x, y = x2*p.rect.width/1000, y1*p.rect.height/1000
-
-                min_x = margin + pad_x
-                max_x = max(min_x, p.rect.width - margin - pad_x - block_w)
-                x = max(min_x, min(x, max_x))
-
-                tail_height = max(0, len(wrapped) - 1) * line_step - font.descender * size
-                min_y = margin + pad_y + font.ascender * size
-                max_y = max(min_y, p.rect.height - margin - pad_y - tail_height)
-                y = max(min_y, min(y, max_y))
-
-                if is_multiline:
-                    box_rect = pdf.Rect(
-                        max(margin, x - pad_x),
-                        max(margin, y - font.ascender * size - pad_y),
-                        min(p.rect.width - margin, x + block_w + pad_x),
-                        min(p.rect.height - margin, y + tail_height + pad_y),
-                    )
-                    p.draw_rect(
-                        box_rect,
-                        color=(0.94, 0.72, 0.72),
-                        fill=(1.0, 0.97, 0.97),
-                        fill_opacity=0.86,
-                        stroke_opacity=0.75,
-                        width=0.6,
-                        overlay=True,
-                    )
-
-                symbol_space = 13.0 if lines else 0.0
-                for a,b,c,d in lines:
-                    p.draw_line((x+a*size/12,y+b*size/12),(x+c*size/12,y+d*size/12),color=red,width=size/9,overlay=True)
-                if wrapped:
-                    writer = pdf.TextWriter(p.rect)
-                    for line_idx, line_text in enumerate(wrapped):
-                        lx = x + (symbol_space * size / 12.0 if line_idx == 0 else 0.0)
-                        ly = y + line_idx * line_step
-                        writer.append((lx, ly), line_text, font=font, fontsize=size)
-                    writer.write_text(p, color=red, overlay=True)
-            doc.subset_fonts()
-            return encode_pdf(doc)
+        body = Annotated.model_validate_json(raw_body)
+    except Exception as e:
+        raise HTTPException(422, 'invalid request payload') from e
+    def _run_json_annotate():
+        with pdf_lock, open_document(body, for_annotate=True) as src:
+            return _annotate_doc(src, body.annotations, body.header, binary=binary)
+    try:
+        return await _run_pdf_thread(request, _run_json_annotate)
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
@@ -857,15 +1411,52 @@ class MergeDocument(BaseModel):
 
 
 @app.post('/pdf/merge')
-def merge(body: Merge):
+async def merge(request: Request):
+    binary = _accepts_binary_pdf(request)
+    if _is_multipart_request(request):
+        _, files = await _parse_multipart_to_tempfiles(
+            request,
+            allowed_file_fields={'files', 'file'},
+            max_files=200,
+            max_file_bytes=PDF_BYTES,
+            max_total_file_bytes=PDF_BYTES,
+        )
+        paths = [p for _, p, _ in files]
+        if not paths:
+            raise HTTPException(422, 'no documents to merge')
+        handed_off = False
+        try:
+            def _run_merge():
+                with pdf_lock, pdf.open() as out:
+                    for tmp_path in paths:
+                        with open_document_path(tmp_path, 'application/pdf', PDF_BYTES) as src:
+                            clean_pages(src, out)
+                    return encode_pdf(out, binary=binary)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_merge, cleanup_paths=paths)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(422, 'cannot merge sources') from e
+        finally:
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
+    raw_body = await request.body()
+    try:
+        body = Merge.model_validate_json(raw_body)
+    except Exception as e:
+        raise HTTPException(422, 'invalid request payload') from e
     total = sum(len(raw)//4*3 - (2 if raw.endswith('==') else 1 if raw.endswith('=') else 0) for raw in body.documents)
     if total>PDF_BYTES: raise HTTPException(413, 'PDF merge exceeds byte budget')
-    try:
+    def _run_json_merge():
         with pdf_lock, pdf.open() as out:
             for raw in body.documents:
                 with open_document(MergeDocument(data=raw), PDF_BYTES) as src:
                     clean_pages(src, out)
-            return encode_pdf(out)
+            return encode_pdf(out, binary=binary)
+    try:
+        return await _run_pdf_thread(request, _run_json_merge)
     except Exception as e:
         raise HTTPException(422, 'cannot merge sources') from e
 

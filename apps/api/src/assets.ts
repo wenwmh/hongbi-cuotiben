@@ -6,13 +6,13 @@ import type { StorageAdapter } from '@hongbi/grading-core';
 import { detectCornersInput, scanImageInput, uploadFile, z } from '@hongbi/schema';
 import type { ProgressEvent, Submission } from '@hongbi/schema';
 import type { Context } from './context.js';
-import { bad, HttpError, prefix } from './context.js';
+import { bad, HttpError, IMAGE_JSON_BODY_LIMIT, prefix } from './context.js';
 
-type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
+export type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
 
 const PDF_MAGIC = Buffer.from('%PDF-');
 const PNG_MAGIC = Buffer.from('89504e470d0a1a0a', 'hex');
-const PDF_HEADER_SCAN_BYTES = 1024;
+export const PDF_HEADER_SCAN_BYTES = 1024;
 const HEIF_BRANDS = new Set([
   'heic',
   'heix',
@@ -43,7 +43,7 @@ function isHeif(data: Buffer): boolean {
   return false;
 }
 
-function sniffAllowedUpload(data: Buffer): { mime: AllowedUploadMime; data: Buffer } | null {
+export function sniffAllowedUpload(data: Buffer): { mime: AllowedUploadMime; data: Buffer } | null {
   if (data.length >= 8 && data.subarray(0, 8).equals(PNG_MAGIC)) {
     return { mime: 'image/png', data };
   }
@@ -129,7 +129,10 @@ export function assetRoutes(ctx: Context) {
     }
   };
 
-  app.post(prefix + '/assets/detect-corners', { schema: { body: detectCornersInput } }, async (req) => {
+  app.post(
+    prefix + '/assets/detect-corners',
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: detectCornersInput } },
+    async (req) => {
     const actor = await requireActor(req);
     limitScan(actor.id);
     const buf = decodeScanBitmap(req.body.data);
@@ -143,7 +146,10 @@ export function assetRoutes(ctx: Context) {
     }
   });
 
-  app.post(prefix + '/assets/scan-image', { schema: { body: scanImageInput } }, async (req) => {
+  app.post(
+    prefix + '/assets/scan-image',
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: scanImageInput } },
+    async (req) => {
     const actor = await requireActor(req);
     limitScan(actor.id);
     const buf = decodeScanBitmap(req.body.data);

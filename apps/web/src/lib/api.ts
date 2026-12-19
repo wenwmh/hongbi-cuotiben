@@ -5,6 +5,11 @@ import {
   getSessionEpoch,
   StaleSessionError,
 } from './sessionChanges';
+import {
+  buildMultipartFormData,
+  uploadMultipartJson,
+} from './multipartUpload';
+import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import type {
   AnswerRegion,
   AnswerSource,
@@ -132,7 +137,22 @@ export type SplitResultInput = z.input<typeof splitResultInput>;
 export type MergeResultsInput = z.input<typeof mergeResultsInput>;
 export type SplitPaperQuestionInput = z.input<typeof splitPaperQuestionInput>;
 export type MergePaperQuestionsInput = z.input<typeof mergePaperQuestionsInput>;
-export type PromotePaperInput = z.input<typeof promotePaperInput>;
+export type PromotePaperInput = Omit<z.input<typeof promotePaperInput>, 'overrideSourceFiles'> & {
+  overrideSourceFiles?: readonly MultipartUploadItem[];
+};
+export type CreatePaperUploadInput = Omit<CreatePaper, 'sourceFiles' | 'answerFiles'> & {
+  sourceFiles: readonly MultipartUploadItem[];
+  answerFiles?: readonly MultipartUploadItem[];
+};
+export type CreateBatchUploadInput = Omit<CreateBatch, 'referenceFiles'> & {
+  referenceFiles?: readonly MultipartUploadItem[];
+};
+export type CreateSubmissionUploadInput = Omit<CreateSubmission, 'files'> & {
+  files: readonly MultipartUploadItem[];
+};
+export type RetrySubmissionUploadInput = Omit<RetrySubmissionInput, 'files'> & {
+  files?: readonly MultipartUploadItem[];
+};
 export type MistakeBulkInput = z.input<typeof mistakeBulkPatch>;
 export type {
   AnswerRegion,
@@ -476,6 +496,9 @@ export class ApiError extends Error {
 let unauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
+}
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
 }
 
 export async function requestJson<T>(
@@ -875,8 +898,11 @@ export const api = {
         ? `/papers?sourceKind=${encodeURIComponent(sourceKind)}`
         : '/papers',
     ),
-  createPaper: (body: CreatePaper) =>
-    requestJson<Paper>('/papers', { method: 'POST', body: JSON.stringify(body) }),
+  createPaper: (body: CreatePaperUploadInput, options?: MultipartUploadOptions) => {
+    const { sourceFiles, answerFiles = [], ...metadata } = body;
+    const form = buildMultipartFormData(metadata, { sourceFiles, answerFiles });
+    return uploadMultipartJson<Paper>('/papers', form, options);
+  },
   importDocxPaper: (
     body: ImportDocxPaperInput & { signal?: AbortSignal },
     options?: { signal?: AbortSignal },
@@ -1119,8 +1145,11 @@ export const api = {
   // Batches, Submissions & QuestionResults
   listBatches: () => requestJson<BatchSummary[]>('/batches'),
   listBatchSummaries: () => requestJson<BatchFeedSummary[]>('/batches/summary'),
-  createBatch: (body: CreateBatch) =>
-    requestJson<Batch>('/batches', { method: 'POST', body: JSON.stringify(body) }),
+  createBatch: (body: CreateBatchUploadInput, options?: MultipartUploadOptions) => {
+    const { referenceFiles = [], ...metadata } = body;
+    const form = buildMultipartFormData(metadata, { referenceFiles });
+    return uploadMultipartJson<Batch>('/batches', form, options);
+  },
   updateBatch: (id: string, body: BatchPatch) =>
     requestJson<Batch>(`/batches/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -1139,11 +1168,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ paperId }),
     }),
-  promoteBatchPaper: (batchId: string, body: PromotePaperInput) =>
-    requestJson<{ paper: Paper; questionCount: number; batch: Batch; matched: number }>(
+  promoteBatchPaper: (batchId: string, body: PromotePaperInput, options?: MultipartUploadOptions) => {
+    const { overrideSourceFiles, ...metadata } = body;
+    const form = buildMultipartFormData(metadata, { overrideSourceFiles });
+    return uploadMultipartJson<{ paper: Paper; questionCount: number; batch: Batch; matched: number }>(
       `/batches/${encodeURIComponent(batchId)}/promote-paper`,
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
+      form,
+      options,
+    );
+  },
   solveBatchAnchor: (batchId: string, body?: SolveAnchorInput) =>
     requestJson<Batch>(`/batches/${encodeURIComponent(batchId)}/solve-anchor`, {
       method: 'POST',
@@ -1165,11 +1198,15 @@ export const api = {
     ),
   generateBatchSummary: (batchId: string) =>
     requestJson<BatchAiSummary>(`/batches/${encodeURIComponent(batchId)}/summary`, { method: 'POST' }),
-  createSubmission: (batchId: string, body: CreateSubmission) =>
-    requestJson<Submission>(`/batches/${encodeURIComponent(batchId)}/submissions`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  createSubmission: (batchId: string, body: CreateSubmissionUploadInput, options?: MultipartUploadOptions) => {
+    const { files, ...metadata } = body;
+    const form = buildMultipartFormData(metadata, { files });
+    return uploadMultipartJson<Submission>(
+      `/batches/${encodeURIComponent(batchId)}/submissions`,
+      form,
+      options,
+    );
+  },
   runBatchFailed: (batchId: string) =>
     requestJson<{ queued: number }>(`/batches/${encodeURIComponent(batchId)}/run`, { method: 'POST' }),
   getBatchStats: (batchId: string) =>
@@ -1193,11 +1230,18 @@ export const api = {
   },
 
   getSubmission: (id: string) => requestJson<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`),
-  runSubmission: (id: string, body?: RetrySubmissionInput) =>
-    requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {
+  runSubmission: (id: string, body?: RetrySubmissionUploadInput, options?: MultipartUploadOptions) => {
+    if (body?.files && body.files.length > 0) {
+      const { files, ...metadata } = body;
+      const form = buildMultipartFormData(metadata, { files });
+      return uploadMultipartJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, form, options);
+    }
+    return requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {
       method: 'POST',
       ...(body ? { body: JSON.stringify(body) } : {}),
-    }),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+  },
   deleteSubmission: (id: string) =>
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   submissionPageUrl: (submissionId: string, pageNum: number, resolution: 'preview' | 'full' = 'full') =>

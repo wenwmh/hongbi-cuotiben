@@ -33,6 +33,7 @@ import {
   syncMistake,
 } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
+import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
 import type { Actor, Context } from './context.js';
 import {
   bad,
@@ -40,6 +41,7 @@ import {
   deny,
   exists,
   HttpError,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   parseOptionalBody,
   prefix,
@@ -236,129 +238,164 @@ export function assignmentRoutes(ctx: Context) {
     },
   );
 
+  const createAssignmentMetaSchema = createAssignmentInput.omit({ attachments: true });
   app.post(
     prefix + '/assignments',
-    { schema: { body: createAssignmentInput } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT },
     async (req, reply) => {
       const a = await teacher(req);
-      const {
-        classId,
-        paperId,
-        providerId,
-        promptTemplateId,
-        highRes,
-        solveBeforeGrade,
-        recheckMode,
-        attachments: rawAttachments,
-      } = req.body;
-      const cls = exists(await db.get('classes', classId));
-      own(a, cls.ownerId);
-      const ownerId = cls.ownerId;
-      if (paperId) {
-        const p = exists(await db.get('papers', paperId));
-        if (p.ownerId !== ownerId) deny();
-      }
-      if (providerId && !(await workflow.deps.resolveModel(ownerId, providerId))) {
-        bad('不可用的模型接口');
-      }
-      if (promptTemplateId !== undefined && promptTemplateId !== null) {
-        await validatePromptTemplateId(db, ownerId, 'grade', promptTemplateId);
-      }
-      if (rawAttachments.length > 0) limitUpload(a.id);
+      let meta: z.output<typeof createAssignmentMetaSchema>;
+      let attachmentCount: number;
+      let uploadLimitConsumed = false;
+      let cleanupStaged: (() => Promise<void>) | undefined;
+      let persistAttachments: (assignmentId: string) => Promise<Assignment['attachments']>;
 
-      const assignmentId = randomUUID();
-      const batchId = randomUUID();
-      const savedAttachments =
-        rawAttachments.length > 0
-          ? await saveUploads(storage, rawAttachments, `assignments/${assignmentId}/attachments`)
-          : [];
+      if (req.isMultipart()) {
+        limitUpload(a.id);
+        uploadLimitConsumed = true;
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: createAssignmentMetaSchema,
+          fileFields: { attachments: { min: 0, max: 20 } },
+          maxTotalFiles: 20,
+        });
+        cleanupStaged = staged.cleanup;
+        meta = staged.meta;
+        const stagedAttachments = staged.filesByField.attachments;
+        attachmentCount = stagedAttachments.length;
+        persistAttachments = (assignmentId) =>
+          stagedAttachments.length > 0
+            ? persistStagedUploads(storage, stagedAttachments, `assignments/${assignmentId}/attachments`)
+            : Promise.resolve([]);
+      } else {
+        const body = createAssignmentInput.parse(req.body);
+        const { attachments: rawAttachments, ...rest } = body;
+        meta = rest;
+        attachmentCount = rawAttachments.length;
+        persistAttachments = (assignmentId) =>
+          rawAttachments.length > 0
+            ? saveUploads(storage, rawAttachments, `assignments/${assignmentId}/attachments`)
+            : Promise.resolve([]);
+      }
 
-      const lockRefs = async (tx: Repositories) => {
+      try {
+        const {
+          classId,
+          paperId,
+          providerId,
+          promptTemplateId,
+          highRes,
+          solveBeforeGrade,
+          recheckMode,
+        } = meta;
+        const cls = exists(await db.get('classes', classId));
+        own(a, cls.ownerId);
+        const ownerId = cls.ownerId;
         if (paperId) {
-          const livePaper = exists(await tx.lock('papers', paperId));
-          if (livePaper.ownerId !== ownerId) deny();
+          const p = exists(await db.get('papers', paperId));
+          if (p.ownerId !== ownerId) deny();
         }
-        const liveClass = exists(await tx.lock('classes', classId));
-        if (liveClass.ownerId !== ownerId) deny();
-      };
+        if (providerId && !(await workflow.deps.resolveModel(ownerId, providerId))) {
+          bad('不可用的模型接口');
+        }
+        if (promptTemplateId !== undefined && promptTemplateId !== null) {
+          await validatePromptTemplateId(db, ownerId, 'grade', promptTemplateId);
+        }
+        if (attachmentCount > 0 && !uploadLimitConsumed) limitUpload(a.id);
 
-      const createInTx = async (
-        tx: Repositories,
-        resolvedPromptTemplateId: string | null,
-        liveUser: Actor | undefined,
-      ) => {
-        const ts = now();
-        const resolvedHighRes =
-          highRes !== undefined ? highRes : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
-        const resolvedSolveBeforeGrade =
-          solveBeforeGrade !== undefined
-            ? solveBeforeGrade
-            : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
-        const resolvedRecheckMode =
-          recheckMode !== undefined
-            ? recheckMode
-            : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
+        const assignmentId = randomUUID();
+        const batchId = randomUUID();
+        const savedAttachments = await persistAttachments(assignmentId);
+        await cleanupStaged?.();
 
-        const createdBatch = await tx.put('batches', {
-          id: batchId,
-          ownerId,
-          title: req.body.title,
-          classId,
-          paperId: paperId ?? null,
-          providerId: providerId ?? null,
-          promptTemplateId: resolvedPromptTemplateId,
-          highRes: resolvedHighRes,
-          solveBeforeGrade: resolvedSolveBeforeGrade,
-          recheckMode: resolvedRecheckMode,
-          referenceText: req.body.referenceText,
-          referenceFiles: [],
-          instructions: req.body.instructions,
-          published: false,
-          showAnswers: req.body.showAnswers,
-          createdAt: ts,
+        const lockRefs = async (tx: Repositories) => {
+          if (paperId) {
+            const livePaper = exists(await tx.lock('papers', paperId));
+            if (livePaper.ownerId !== ownerId) deny();
+          }
+          const liveClass = exists(await tx.lock('classes', classId));
+          if (liveClass.ownerId !== ownerId) deny();
+        };
+
+        const createInTx = async (
+          tx: Repositories,
+          resolvedPromptTemplateId: string | null,
+          liveUser: Actor | undefined,
+        ) => {
+          const ts = now();
+          const resolvedHighRes =
+            highRes !== undefined ? highRes : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+          const resolvedSolveBeforeGrade =
+            solveBeforeGrade !== undefined
+              ? solveBeforeGrade
+              : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
+          const resolvedRecheckMode =
+            recheckMode !== undefined
+              ? recheckMode
+              : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
+
+          const createdBatch = await tx.put('batches', {
+            id: batchId,
+            ownerId,
+            title: meta.title,
+            classId,
+            paperId: paperId ?? null,
+            providerId: providerId ?? null,
+            promptTemplateId: resolvedPromptTemplateId,
+            highRes: resolvedHighRes,
+            solveBeforeGrade: resolvedSolveBeforeGrade,
+            recheckMode: resolvedRecheckMode,
+            referenceText: meta.referenceText,
+            referenceFiles: [],
+            instructions: meta.instructions,
+            published: false,
+            showAnswers: meta.showAnswers,
+            createdAt: ts,
+          });
+          const createdAssignment = await tx.put('assignments', {
+            id: assignmentId,
+            ownerId,
+            classId,
+            batchId: createdBatch.id,
+            title: meta.title,
+            description: meta.description,
+            attachments: savedAttachments,
+            dueAt: meta.dueAt ?? null,
+            allowResubmit: meta.allowResubmit,
+            status: 'open',
+            createdAt: ts,
+            updatedAt: ts,
+          });
+          return createdAssignment;
+        };
+
+        const persist =
+          promptTemplateId !== undefined
+            ? db.transaction(async (tx) => {
+                if (promptTemplateId !== null) {
+                  await lockAndValidatePromptTemplateId(tx, ownerId, 'grade', promptTemplateId);
+                }
+                await lockRefs(tx);
+                const liveUser = await tx.lock('users', ownerId);
+                return createInTx(tx, promptTemplateId, liveUser);
+              })
+            : withLockedDefaultPrompt(
+                db,
+                ownerId,
+                'grade',
+                a.prefs.defaultGradePromptId,
+                async (tx, resolvedPromptTemplateId, liveUser) =>
+                  createInTx(tx, resolvedPromptTemplateId, liveUser),
+                lockRefs,
+              );
+
+        const created = await persist.catch(async (e) => {
+          if (savedAttachments.length > 0) await removeFiles(storage, savedAttachments);
+          throw e;
         });
-        const createdAssignment = await tx.put('assignments', {
-          id: assignmentId,
-          ownerId,
-          classId,
-          batchId: createdBatch.id,
-          title: req.body.title,
-          description: req.body.description,
-          attachments: savedAttachments,
-          dueAt: req.body.dueAt ?? null,
-          allowResubmit: req.body.allowResubmit,
-          status: 'open',
-          createdAt: ts,
-          updatedAt: ts,
-        });
-        return createdAssignment;
-      };
-
-      const persist =
-        promptTemplateId !== undefined
-          ? db.transaction(async (tx) => {
-              if (promptTemplateId !== null) {
-                await lockAndValidatePromptTemplateId(tx, ownerId, 'grade', promptTemplateId);
-              }
-              await lockRefs(tx);
-              const liveUser = await tx.lock('users', ownerId);
-              return createInTx(tx, promptTemplateId, liveUser);
-            })
-          : withLockedDefaultPrompt(
-              db,
-              ownerId,
-              'grade',
-              a.prefs.defaultGradePromptId,
-              async (tx, resolvedPromptTemplateId, liveUser) =>
-                createInTx(tx, resolvedPromptTemplateId, liveUser),
-              lockRefs,
-            );
-
-      const created = await persist.catch(async (e) => {
-        if (savedAttachments.length > 0) await removeFiles(storage, savedAttachments);
-        throw e;
-      });
-      return reply.code(201).send(await buildAssignmentDetail(created));
+        return reply.code(201).send(await buildAssignmentDetail(created));
+      } finally {
+        await cleanupStaged?.();
+      }
     },
   );
 

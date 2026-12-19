@@ -9,8 +9,18 @@ export const ALLOWED_MIMES = [
 export type AllowedMime = (typeof ALLOWED_MIMES)[number];
 
 export const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024;
-export const MAX_SUBMISSION_BYTES = 32 * 1024 * 1024;
+export const MAX_PDF_SINGLE_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_SUBMISSION_BYTES = 64 * 1024 * 1024;
 export const MAX_SUBMISSION_FILES = 40;
+export const UPLOAD_LIMIT_HINT = 'PDF ≤ 50 MB，图片 ≤ 20 MB，单次总计 ≤ 64 MB';
+
+export function getSingleFileLimitBytes(mime: AllowedMime | null | undefined): number {
+  return mime === 'application/pdf' ? MAX_PDF_SINGLE_FILE_BYTES : MAX_SINGLE_FILE_BYTES;
+}
+
+export function formatLimitMb(bytes: number): number {
+  return Math.round(bytes / (1024 * 1024));
+}
 export const MAX_UPLOAD_FILENAME_LENGTH = 200;
 export const UPLOAD_COMPRESS_THRESHOLD_BYTES = Math.round(1.5 * 1024 * 1024);
 export const UPLOAD_COMPRESS_MAX_EDGE = 2400;
@@ -213,18 +223,25 @@ export function validateUploadFile(
   if (file.size === 0) {
     return { ok: false, error: `文件「${file.name || '未命名文件'}」为空` };
   }
-  if (file.size > MAX_SINGLE_FILE_BYTES) {
-    return { ok: false, error: `文件「${file.name || '未命名文件'}」超过 20 MB 单文件限制` };
+  const limitBytes = getSingleFileLimitBytes(mime);
+  if (file.size > limitBytes) {
+    return {
+      ok: false,
+      error: `文件「${file.name || '未命名文件'}」超过 ${formatLimitMb(limitBytes)} MB 单文件限制`,
+    };
   }
   return { ok: true, mime };
 }
 
 export function validateFileGroup(
   files: File[],
+  options?: { maxTotalBytes?: number; maxFiles?: number },
 ): { ok: true; items: Array<{ file: File; mime: AllowedMime }> } | { ok: false; error: string } {
+  const maxFiles = options?.maxFiles ?? MAX_SUBMISSION_FILES;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_SUBMISSION_BYTES;
   if (!files.length) return { ok: false, error: '请至少选择一个文件' };
-  if (files.length > MAX_SUBMISSION_FILES) {
-    return { ok: false, error: `单次上传最多包含 ${MAX_SUBMISSION_FILES} 个文件` };
+  if (files.length > maxFiles) {
+    return { ok: false, error: `单次上传最多包含 ${maxFiles} 个文件` };
   }
   const items: Array<{ file: File; mime: AllowedMime }> = [];
   let totalBytes = 0;
@@ -234,10 +251,51 @@ export function validateFileGroup(
     totalBytes += f.size;
     items.push({ file: f, mime: check.mime });
   }
-  if (totalBytes > MAX_SUBMISSION_BYTES) {
-    return { ok: false, error: '所选文件总大小超过 32 MB 限制，请压缩或拆分后上传' };
+  if (totalBytes > maxTotalBytes) {
+    return {
+      ok: false,
+      error: `所选文件总大小超过 ${formatLimitMb(maxTotalBytes)} MB 限制，请压缩或拆分后上传`,
+    };
   }
   return { ok: true, items };
+}
+
+/**
+ * 增量预检新选/拖入/粘贴的文件：即时校验单文件上限（PDF ≤ 50 MB / 图片 ≤ 20 MB）、
+ * 累计文件数量上限（默认 40）与累计总大小上限（默认 64 MB）。
+ */
+export function validateIncomingFiles(
+  incoming: readonly File[],
+  existing: readonly File[] = [],
+  options?: { maxTotalBytes?: number; maxFiles?: number },
+): { valid: File[]; error?: string } {
+  const maxFiles = options?.maxFiles ?? MAX_SUBMISSION_FILES;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_SUBMISSION_BYTES;
+  const valid: File[] = [];
+  let firstError: string | undefined;
+  let totalBytes = existing.reduce((sum, f) => sum + f.size, 0);
+  let totalCount = existing.length;
+
+  for (const file of incoming) {
+    const check = validateUploadFile(file);
+    if (!check.ok) {
+      firstError ??= check.error;
+      continue;
+    }
+    if (totalCount + 1 > maxFiles) {
+      firstError ??= `单次上传最多包含 ${maxFiles} 个文件`;
+      break;
+    }
+    if (totalBytes + file.size > maxTotalBytes) {
+      firstError ??= `所选文件总大小超过 ${formatLimitMb(maxTotalBytes)} MB 限制，请压缩或拆分后上传`;
+      continue;
+    }
+    totalBytes += file.size;
+    totalCount += 1;
+    valid.push(file);
+  }
+
+  return { valid, error: firstError };
 }
 
 export function stripExtension(filename: string): string {
@@ -402,6 +460,99 @@ async function compressUploadImageIfNeeded(
   }
 }
 
+async function encodeImageToBlobWithCanvas(
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  quality: number,
+): Promise<Blob | null> {
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    if (typeof canvas.toBlob === 'function') {
+      return await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
+      });
+    }
+    return null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function compressImageFileToBinary(
+  file: File,
+  mime: 'image/jpeg' | 'image/png' | 'image/webp',
+  sanitizedName: string,
+): Promise<{ file: File; mime: 'image/jpeg' | 'image/png' | 'image/webp'; name: string; bytes: number }> {
+  const fallbackOriginal = () => ({
+    file,
+    mime,
+    name: sanitizedName,
+    bytes: file.size,
+  });
+
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return fallbackOriginal();
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode failed'));
+      el.src = url;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return fallbackOriginal();
+
+    const needCompress =
+      file.size > UPLOAD_COMPRESS_THRESHOLD_BYTES || Math.max(w, h) > UPLOAD_COMPRESS_MAX_EDGE;
+    if (!needCompress) {
+      return fallbackOriginal();
+    }
+
+    const target = computeSafePhotoTargetSize(
+      w,
+      h,
+      UPLOAD_COMPRESS_MAX_EDGE,
+      IOS_SAFARI_CANVAS_MAX_PIXELS,
+    );
+    const blob = await encodeImageToBlobWithCanvas(img, target.width, target.height, UPLOAD_COMPRESS_QUALITY);
+    if (!blob || blob.size === 0) return fallbackOriginal();
+    if (blob.size < file.size || Math.max(w, h) > UPLOAD_COMPRESS_MAX_EDGE) {
+      const jpegName = sanitizeUploadFilename(
+        sanitizedName.replace(/\.[^.]+$/, '.jpg'),
+        'image/jpeg',
+      );
+      const compressedFile = new File([blob], jpegName, {
+        type: 'image/jpeg',
+        lastModified: file.lastModified || Date.now(),
+      });
+      return {
+        file: compressedFile,
+        mime: 'image/jpeg',
+        name: jpegName,
+        bytes: compressedFile.size,
+      };
+    }
+    return fallbackOriginal();
+  } catch {
+    return fallbackOriginal();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function prepareUploadPayloads(
   files: File[],
   options?: {
@@ -432,11 +583,10 @@ export async function prepareUploadPayloads(
     }
 
     const isCompressibleImage = mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
-    const rawLimit = isCompressibleImage ? SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES : MAX_SINGLE_FILE_BYTES;
+    const singleLimit = getSingleFileLimitBytes(mime);
+    const rawLimit = isCompressibleImage ? SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES : singleLimit;
     if (file.size > rawLimit) {
-      throw new Error(
-        `文件「${displayName}」超过 ${Math.round(rawLimit / (1024 * 1024))} MB 单文件限制`,
-      );
+      throw new Error(`文件「${displayName}」超过 ${formatLimitMb(rawLimit)} MB 单文件限制`);
     }
 
     let finalMime: AllowedMime = mime;
@@ -453,12 +603,15 @@ export async function prepareUploadPayloads(
       finalBytes = file.size;
     }
 
-    if (finalBytes > MAX_SINGLE_FILE_BYTES) {
-      throw new Error(`文件「${displayName}」超过 20 MB 单文件限制`);
+    const finalSingleLimit = getSingleFileLimitBytes(finalMime);
+    if (finalBytes > finalSingleLimit) {
+      throw new Error(`文件「${displayName}」超过 ${formatLimitMb(finalSingleLimit)} MB 单文件限制`);
     }
     totalBytes += finalBytes;
     if (totalBytes > maxTotalBytes) {
-      throw new Error('所选文件总大小超过 32 MB 限制，请压缩或拆分后上传');
+      throw new Error(
+        `所选文件总大小超过 ${formatLimitMb(maxTotalBytes)} MB 限制，请压缩或拆分后上传`,
+      );
     }
 
     out.push({

@@ -24,9 +24,11 @@ import type {
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentMistakeView,
+  Submission,
 } from '@hongbi/schema';
 import { buildAnswerSliceUrl, byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, now, withHistoricalIds } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
+import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
 import type { Context } from './context.js';
 import {
   bad,
@@ -35,6 +37,8 @@ import {
   deny,
   exists,
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   prefix,
   requireState,
@@ -724,9 +728,10 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
+  const studentSubmitMetaSchema = studentSubmitAssignmentInput.omit({ files: true });
   app.post(
     prefix + '/student/assignments/:id/submit',
-    { schema: { params: one, body: studentSubmitAssignmentInput } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one } },
     async (req, reply) => {
       const a = await student(req);
       const asgn = await requireEnrollment(a.id, req.params.id);
@@ -744,11 +749,31 @@ export function studentRoutes(ctx: Context) {
 
       limitUpload(a.id);
       const nextRevHint = (existingPre?.revision ?? 0) + 1;
-      const uploaded = await saveUploads(
-        storage,
-        req.body.files,
-        `assignments/${asgn.id}/students/${a.id}/rev-${nextRevHint}`,
-      );
+      const uploadDir = `assignments/${asgn.id}/students/${a.id}/rev-${nextRevHint}`;
+
+      let note: string;
+      let cleanupStaged: (() => Promise<void>) | undefined;
+      let uploaded: Submission['sourceFiles'];
+
+      if (req.isMultipart()) {
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: studentSubmitMetaSchema,
+          fileFields: { files: { min: 1, max: 20 } },
+          maxTotalFiles: 20,
+        });
+        cleanupStaged = staged.cleanup;
+        note = staged.meta.note;
+        try {
+          uploaded = await persistStagedUploads(storage, staged.filesByField.files, uploadDir);
+        } finally {
+          await cleanupStaged();
+          cleanupStaged = undefined;
+        }
+      } else {
+        const body = studentSubmitAssignmentInput.parse(req.body);
+        note = body.note;
+        uploaded = await saveUploads(storage, body.files, uploadDir);
+      }
 
       const saved = await db
         .transaction(async (tx) => {
@@ -778,7 +803,7 @@ export function studentRoutes(ctx: Context) {
             studentId: a.id,
             submissionId: liveAs?.submissionId ?? null,
             files: uploaded,
-            note: req.body.note,
+            note,
             revision: liveAs ? liveAs.revision + 1 : 1,
             state: 'submitted',
             teacherNote: liveAs?.teacherNote ?? '',
@@ -979,7 +1004,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/search-by-image',
-    { schema: { body: mistakeImageSearchInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: mistakeImageSearchInput } },
     async (req, reply) => {
       const a = await student(req);
       const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(req, reply, 60_000);
@@ -1075,7 +1100,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/:id/corrections',
-    { schema: { params: one, body: studentCorrectionInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: studentCorrectionInput } },
     async (req, reply) => {
       const a = await student(req);
       const pre = exists(await db.get('mistakes', req.params.id));
@@ -1146,7 +1171,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/:id/corrections/check',
-    { schema: { params: one, body: correctionCheckInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: correctionCheckInput } },
     async (req, reply) => {
       const a = await student(req);
       const m = await readStudentMistake(a.id, req.params.id);

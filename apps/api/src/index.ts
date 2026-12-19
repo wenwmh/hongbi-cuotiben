@@ -1,5 +1,6 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import cookie from '@fastify/cookie';
+import multipart from '@fastify/multipart';
 import type { FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { Conflict, listIn, listLite } from '@hongbi/db';
@@ -44,6 +45,8 @@ import type { BrandConfig, Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import {
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   createApp,
   deny,
   bad,
@@ -63,6 +66,7 @@ import { optionFigureRoutes } from './option-figures.js';
 import { questionRoutes } from './questions.js';
 import { gradingRoutes } from './grading.js';
 import { mistakeRoutes } from './mistakes.js';
+import { MULTIPART_PLUGIN_OPTIONS } from './multipart-upload.js';
 import { studentRoutes } from './student.js';
 import {
   lockAndValidatePromptTemplateId,
@@ -113,8 +117,9 @@ export async function buildApi(opts: ApiOptions) {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   await app.register(cookie);
+  await app.register(multipart, MULTIPART_PLUGIN_OPTIONS);
   app.setErrorHandler((e, req, reply) => {
-    const err = e as Error & { validation?: unknown; statusCode?: number; status?: number };
+    const err = e as Error & { validation?: unknown; statusCode?: number; status?: number; code?: string };
     if (e instanceof HttpError) return reply.code(e.statusCode).send({ error: e.message });
     if (e instanceof EmbeddingConfigurationError || e instanceof ModelConfigurationError)
       return reply.code(409).send({ error: e.message });
@@ -122,6 +127,14 @@ export async function buildApi(opts: ApiOptions) {
       return reply.code(e.status === 429 ? 429 : e.localConfiguration ? 400 : 502).send({ error: e.message });
     if (e instanceof Conflict) return reply.code(409).send({ error: e.message });
     if (e instanceof z.ZodError || err.validation) return reply.code(400).send({ error: '数据校验失败' });
+    if (err.statusCode === 413 || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.code === 'FST_REQ_FILE_TOO_LARGE') {
+      return reply
+        .code(413)
+        .send({ error: '上传文件超出大小限制（单个 PDF ≤ 50 MB，图片 ≤ 20 MB，单次总计 ≤ 64 MB）' });
+    }
+    if (err.statusCode === 408) {
+      return reply.code(408).send({ error: '上传超时，请检查网络后重试' });
+    }
     if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: '请求无效' });
     if (err.status === 429) {
       const ms = (e as { retryAfterMs?: number }).retryAfterMs;
@@ -186,10 +199,16 @@ export async function buildApi(opts: ApiOptions) {
     if (!limiter.take(key)) throw new HttpError(429, msg);
   };
   const uploadLimiter = new LoginLimiter(120, 60000);
+  const checkUploadLimit = (uid: string) => {
+    if (uploadLimiter.isBlocked(uid)) throw new HttpError(429, '上传过于频繁，请稍后重试');
+  };
   const limitUpload = (uid: string) => {
     if (!uploadLimiter.take(uid)) throw new HttpError(429, '上传过于频繁，请稍后重试');
   };
   const aiLimiter = new LoginLimiter(12, 60000);
+  const checkAiLimit = (uid: string) => {
+    if (aiLimiter.isBlocked(uid)) throw new HttpError(429, 'AI 请求过于频繁');
+  };
   const limitAi = (uid: string) => {
     if (!aiLimiter.take(uid)) throw new HttpError(429, 'AI 请求过于频繁');
   };
@@ -238,7 +257,7 @@ export async function buildApi(opts: ApiOptions) {
   app.get(prefix + '/brand', { schema: { response: { 200: brandConfig } } }, async () =>
     resolveBrandConfig(),
   );
-  app.post(prefix + '/auth/login', { schema: { body: login } }, async (req, reply) => {
+  app.post(prefix + '/auth/login', { bodyLimit: 65_536, schema: { body: login } }, async (req, reply) => {
     const ipKey = 'ip:' + req.ip;
     const pairKey = `${ipKey}:user:${req.body.username}`;
     if (
@@ -279,7 +298,7 @@ export async function buildApi(opts: ApiOptions) {
       })
       .send(user.parse(a));
   });
-  app.post(prefix + '/auth/register', { schema: { body: registerStudentInput } }, async (req, reply) => {
+  app.post(prefix + '/auth/register', { bodyLimit: 65_536, schema: { body: registerStudentInput } }, async (req, reply) => {
     const ipKey = 'ip:' + req.ip;
     if (
       registerIpFailLimiter.isBlocked(ipKey) ||
@@ -357,7 +376,7 @@ export async function buildApi(opts: ApiOptions) {
           : null,
       });
   });
-  app.post(prefix + '/auth/logout', async (req, reply) => {
+  app.post(prefix + '/auth/logout', { bodyLimit: 65_536 }, async (req, reply) => {
     if (req.cookies[sessionCookie]) await db.remove('sessions', sessionId(req.cookies[sessionCookie]!));
     return reply.clearCookie(sessionCookie, sessionCookieOptions).code(204).send();
   });
@@ -496,7 +515,10 @@ export async function buildApi(opts: ApiOptions) {
       };
     });
   });
-  app.post(prefix + '/tools/sort-pages', { schema: { body: sortPagesInput } }, async (req) => {
+  app.post(
+    prefix + '/tools/sort-pages',
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { body: sortPagesInput } },
+    async (req) => {
     const a = await teacher(req);
     const normalizedPages: Array<{ index: number; name: string; data: string }> = [];
     for (const p of req.body.pages) {
@@ -531,7 +553,10 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.post(
     prefix + '/tools/parse-docx',
-    { schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) } },
+    {
+      bodyLimit: IMAGE_JSON_BODY_LIMIT,
+      schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) },
+    },
     async (req) => {
       await teacher(req);
       const buf = Buffer.from(req.body.data, 'base64');
@@ -707,7 +732,9 @@ export async function buildApi(opts: ApiOptions) {
     admin,
     own,
     limitAuth,
+    checkAiLimit,
     limitAi,
+    checkUploadLimit,
     limitUpload,
     recordAiUsage,
     enqueue: async (job) => {
