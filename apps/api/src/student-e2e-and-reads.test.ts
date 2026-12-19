@@ -1060,6 +1060,14 @@ describe.runIf(Boolean(pgUrl))('PG16 学生读量 SQL 瘦身与语义完全等�
         expect(orphanPqItem.figureMode).toBe('image');
         expect(orphanPqItem.analysisLatex).toBe('');
 
+        // 显式断言 answerSliceUrl 缓存版本号语义：有 answerSliceKey 优先取 key，无 key 时兜底 qr.updatedAt
+        expect(byId.get(mShow)?.answerSliceUrl).toBe(
+          `/api/results/${encodeURIComponent(qrShow)}/slice?v=${encodeURIComponent('slice/1.webp')}`,
+        );
+        expect(byId.get(mHide)?.answerSliceUrl).toBe(
+          `/api/results/${encodeURIComponent(qrHide)}/slice?v=${encodeURIComponent(at1)}`,
+        );
+
         // P1-2 组合过滤严格命中空集
         expect((await pgCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?mistakeId=${encodeURIComponent(mHide)}&favorite=true`, headers: { cookie: pgCtx.cookie } })).json()).toEqual([]);
         expect((await memCtx.app.inject({ method: 'GET', url: `/api/student/mistakes?mistakeId=${encodeURIComponent(mHide)}&favorite=true`, headers: { cookie: memCtx.cookie } })).json()).toEqual([]);

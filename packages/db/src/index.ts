@@ -406,7 +406,7 @@ export class PgRepositories implements Repositories {
            m.figure_svg AS m_fig_svg, m.figure_image_key AS m_fig_key, m.figure_mode AS m_fig_mode,
            m.favorite, m.mastered, m.corrections, m.created_at, m.updated_at,
            qr.id AS qr_id, qr.question_no, qr.page AS qr_page, qr.wrong_excerpt_latex, qr.comment AS qr_comment,
-           qr.answer_slice_key,
+           qr.answer_slice_key, qr.updated_at AS qr_updated_at,
            COALESCE(
              qr.id IS NOT NULL
              AND (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL),
@@ -630,6 +630,7 @@ export class PgRepositories implements Repositories {
          c.can_view_batch_result,
          c.has_slice_evidence,
          c.answer_slice_key,
+         c.qr_updated_at,
          c.favorite,
          c.mastered,
          c.corrections,
@@ -685,12 +686,19 @@ export class PgRepositories implements Repositories {
       }>;
       const qrId = typeof row.qr_id === 'string' ? row.qr_id : null;
       const answerSliceKey = typeof row.answer_slice_key === 'string' && row.answer_slice_key ? row.answer_slice_key : null;
+      const qrUpdatedAt =
+        row.qr_updated_at instanceof Date
+          ? row.qr_updated_at.toISOString()
+          : typeof row.qr_updated_at === 'string' && row.qr_updated_at
+            ? row.qr_updated_at
+            : null;
+      const sliceVersion = answerSliceKey || qrUpdatedAt;
       const answerSliceUrl =
         Boolean(row.can_view_batch_result) && Boolean(row.has_slice_evidence) && qrId
           ? '/api/results/' +
             encodeURIComponent(qrId) +
             '/slice' +
-            (answerSliceKey ? '?v=' + encodeURIComponent(answerSliceKey) : '')
+            (sliceVersion ? '?v=' + encodeURIComponent(sliceVersion) : '')
           : null;
       const pageNum = typeof row.qr_page === 'number' ? row.qr_page : Number(row.qr_page);
       const source =
