@@ -13,7 +13,13 @@ import type {
   UpdateAssignmentInput,
 } from '@hongbi/schema';
 import { ApiError } from './api';
+import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
+import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
+
+export type CreateAssignmentUploadInput = Omit<CreateAssignmentInput, 'attachments'> & {
+  attachments?: readonly MultipartUploadItem[];
+};
 
 export type {
   AssignmentCounts,
@@ -123,11 +129,11 @@ export const assignmentsApi = {
   getAssignment: (id: string) =>
     requestAssignmentsJson<AssignmentDetailView>(`/assignments/${encodeURIComponent(id)}`),
 
-  createAssignment: (body: CreateAssignmentInput) =>
-    requestAssignmentsJson<AssignmentDetailView>('/assignments', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  createAssignment: (body: CreateAssignmentUploadInput, options?: MultipartUploadOptions) => {
+    const { attachments = [], ...metadata } = body;
+    const form = buildMultipartFormData(metadata, { attachments });
+    return uploadMultipartJson<AssignmentDetailView>('/assignments', form, options);
+  },
 
   updateAssignment: (id: string, body: UpdateAssignmentInput) =>
     requestAssignmentsJson<AssignmentDetailView>(`/assignments/${encodeURIComponent(id)}`, {
@@ -168,7 +174,8 @@ export const assignmentsApi = {
 
 export const listAssignments = (classId?: string) => assignmentsApi.listAssignments(classId);
 export const getAssignment = (id: string) => assignmentsApi.getAssignment(id);
-export const createAssignment = (body: CreateAssignmentInput) => assignmentsApi.createAssignment(body);
+export const createAssignment = (body: CreateAssignmentUploadInput, options?: MultipartUploadOptions) =>
+  assignmentsApi.createAssignment(body, options);
 export const updateAssignment = (id: string, body: UpdateAssignmentInput) =>
   assignmentsApi.updateAssignment(id, body);
 export const deleteAssignment = (id: string) => assignmentsApi.deleteAssignment(id);

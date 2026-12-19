@@ -5,8 +5,9 @@ import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
 import { BatchesPage } from '@/features/batches/BatchesPage';
 import { PapersPage } from '@/features/papers/PapersPage';
+import { fileToBase64 } from '@/lib/files';
 
-// 排序和扫描可忽略 abort 后继续回包。上传保留真实 API 封装，检查 fetch 的 JSON/base64 字节。
+// 排序和扫描可忽略 abort 后继续回包。上传保留真实 API 封装，检查 multipart FormData 里的原始二进制文件。
 const tools = vi.hoisted(() => ({ scanImage: vi.fn(), sortPages: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
@@ -22,6 +23,12 @@ const sorted = { order: [1, 0], pages: [], note: '' };
 const photo = (name: string) => new File([name], `${name}.png`, { type: 'image/png' });
 const original = (name: string) => ({ name: `${name}.png`, mime: 'image/png', data: btoa(name) });
 const scanned = (name: string) => ({ name: `${name}_scan.jpg`, mime: 'image/jpeg', data: btoa(`scan:${name}`) });
+
+async function readFormDataEntry(entry: FormDataEntryValue) {
+  if (!(entry instanceof File)) throw new Error('Expected File in FormData');
+  const data = await fileToBase64(entry);
+  return { name: entry.name, mime: entry.type, data };
+}
 
 for (const paper of [false, true]) {
   describe(paper ? '试卷提取' : '整卷直批', () => {
@@ -47,13 +54,57 @@ for (const paper of [false, true]) {
       uploads.length = 0;
       tools.scanImage.mockReset();
       tools.sortPages.mockReset();
+      class MockMultipartXhr {
+        method = '';
+        url = '';
+        withCredentials = false;
+        status = 200;
+        responseText = '';
+        upload: { onprogress: ((ev: ProgressEvent) => void) | null } = { onprogress: null };
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        ontimeout: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        open(method: string, url: string) {
+          this.method = method;
+          this.url = url;
+        }
+        getResponseHeader(name: string) {
+          return name.toLowerCase() === 'content-type' ? 'application/json' : null;
+        }
+        abort() {
+          this.onabort?.();
+        }
+        send(body: unknown) {
+          void (async () => {
+            if (this.url === '/api/batches') {
+              this.status = 201;
+              this.responseText = JSON.stringify({ id: 'batch' });
+              this.onload?.();
+              return;
+            }
+            if (this.url === (paper ? '/api/papers' : '/api/batches/batch/submissions') && body instanceof FormData) {
+              const meta = JSON.parse(String(body.get('metadata') ?? '{}')) as Record<string, unknown>;
+              const record: Record<string, unknown> = { ...meta };
+              for (const field of ['sourceFiles', 'answerFiles', 'files']) {
+                const entries = body.getAll(field);
+                if (entries.length > 0) {
+                  record[field] = await Promise.all(entries.map(readFormDataEntry));
+                }
+              }
+              uploads.push(record);
+            }
+            this.status = 503;
+            this.responseText = JSON.stringify({ error: '上传测试结束' });
+            this.onload?.();
+          })();
+        }
+      }
+      vi.stubGlobal('XMLHttpRequest', MockMultipartXhr);
       vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
         if (url === '/api/me') return Response.json({ id: 'teacher', role: 'teacher', prefs: {} });
         if (init.method !== 'POST') return Response.json([]);
         if (url === '/api/batches') return Response.json({ id: 'batch' });
-        if (url === (paper ? '/api/papers' : '/api/batches/batch/submissions')) {
-          uploads.push(JSON.parse(String(init.body)));
-        }
         return Response.json({ error: '上传测试结束' }, { status: 503 });
       }));
       render(

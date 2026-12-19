@@ -50,11 +50,12 @@ import {
   isScannableRasterImage,
   matchStudentFromFilename,
   mergeReorderedItems,
-  prepareUploadPayloads,
   resolveAllowedMime,
   stripExtension,
+  UPLOAD_LIMIT_HINT,
   validateUploadFile,
 } from '@/lib/files';
+import { prepareMultipartFiles } from '@/lib/multipartUpload';
 import {
   ERROR_TAG_META,
   formatDateTime,
@@ -885,7 +886,8 @@ export function BatchDetailPage() {
         const rowFiles = row.entries.map((e) => e.file);
         setUploadStatusText(`正在上传并自动启动批改（${i + 1}/${queue.length}）：${row.label}`);
         try {
-          const payloads = await prepareUploadPayloads(rowFiles);
+          setUploadStatusText(`正在预处理答卷（${i + 1}/${queue.length}）：${row.label}`);
+          const payloads = await prepareMultipartFiles(rowFiles);
           // A changed retry payload must not silently become a new upload while the
           // previous request may already have succeeded. The API returns 409 in that case.
           let requestId = uploadRequests.current.get(row.localId);
@@ -893,12 +895,21 @@ export function BatchDetailPage() {
             requestId = newRequestId();
             uploadRequests.current.set(row.localId, requestId);
           }
-          const created = await api.createSubmission(batchId, {
-            requestId,
-            label: row.label.trim() || stripExtension(rowFiles[0].name),
-            studentId: row.studentId || null,
-            files: payloads,
-          });
+          setUploadStatusText(`正在上传答卷（${i + 1}/${queue.length} · 0%）：${row.label}`);
+          const created = await api.createSubmission(
+            batchId,
+            {
+              requestId,
+              label: row.label.trim() || stripExtension(rowFiles[0].name),
+              studentId: row.studentId || null,
+              files: payloads,
+            },
+            {
+              onProgress: (percent) => {
+                setUploadStatusText(`正在上传答卷（${i + 1}/${queue.length} · ${percent}%）：${row.label}`);
+              },
+            },
+          );
           if (created.status === 'failed') {
             await api.runSubmission(created.id);
           }
@@ -2012,7 +2023,7 @@ export function BatchDetailPage() {
                   {uploadStatusText ?? '拖入答卷照片或 PDF 补传批改'}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                  多张照片可合为 1 份多页整卷并预览调序；多份 PDF 自动拆为独立答卷
+                  多张照片可合为 1 份多页整卷并预览调序；多份 PDF 自动拆为独立答卷（{UPLOAD_LIMIT_HINT}）
                 </p>
               </div>
             </div>

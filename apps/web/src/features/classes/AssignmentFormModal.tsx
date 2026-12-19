@@ -11,7 +11,10 @@ import {
   type CreateAssignmentInput,
   type UpdateAssignmentInput,
 } from '@/lib/assignmentsApi';
-import { mergeReorderedItems, prepareUploadPayloads, validateUploadFile } from '@/lib/files';
+import { mergeReorderedItems, UPLOAD_LIMIT_HINT, validateUploadFile } from '@/lib/files';
+import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import {
   buildPromptSelectOptions,
   filterTemplatesForOwner,
@@ -77,6 +80,13 @@ export function AssignmentFormModal({
   const { push } = useToast();
   const submitLock = useSubmitLock();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
+
+  useEffect(() => () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+  }, []);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -195,10 +205,31 @@ export function AssignmentFormModal({
       base: Omit<CreateAssignmentInput, 'attachments'>;
       files: File[];
     }) => {
-      const attachments = payload.files.length > 0 ? await prepareUploadPayloads(payload.files) : [];
+      if (payload.files.length > 0) {
+        uploadAbortRef.current?.abort();
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        setUploadStage({ phase: 'preparing', done: 0, total: payload.files.length });
+        const attachments = await prepareMultipartFiles(payload.files, {
+          maxFiles: MAX_ASSIGNMENT_ATTACHMENTS,
+          onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
+        });
+        if (controller.signal.aborted) throw new Error('上传已取消');
+        setUploadStage({ phase: 'uploading', percent: 0 });
+        return assignmentsApi.createAssignment(
+          {
+            ...payload.base,
+            attachments,
+          },
+          {
+            signal: controller.signal,
+            onProgress: (percent) => setUploadStage({ phase: 'uploading', percent }),
+          },
+        );
+      }
       return assignmentsApi.createAssignment({
         ...payload.base,
-        attachments,
+        attachments: [],
       });
     },
     onSuccess: (created) => {
@@ -211,7 +242,11 @@ export function AssignmentFormModal({
       push(`已发布班级作业「${created.title}」`, 'success');
     },
     onError: (err) => setFormError((err as Error).message),
-    onSettled: () => submitLock.release(),
+    onSettled: () => {
+      uploadAbortRef.current = null;
+      setUploadStage(null);
+      submitLock.release();
+    },
   });
 
   const updateMutation = useMutation({
@@ -515,7 +550,7 @@ export function AssignmentFormModal({
               onChange={(e) => handlePickAttachments(e.target.files)}
             />
             <p className="text-[11px] text-[var(--ink-muted)]">
-              支持 JPG / PNG / WebP / HEIC / PDF，学生打开作业详情即可直接查看或下载题面。
+              支持 JPG / PNG / WebP / HEIC / PDF（{UPLOAD_LIMIT_HINT}），学生打开作业详情即可直接查看或下载题面。
             </p>
             {attachmentError && (
               <p role="alert" className="text-xs text-[var(--verdict-wrong)]">
@@ -534,6 +569,12 @@ export function AssignmentFormModal({
                 enableAiSort={false}
               />
             )}
+            <UploadProgressBanner
+              stage={uploadStage}
+              ariaLabel="作业附件上传进度"
+              slot="assignment-upload-progress"
+              onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
+            />
           </div>
         )}
 

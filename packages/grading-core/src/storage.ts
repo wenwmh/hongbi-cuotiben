@@ -1,12 +1,43 @@
 import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { S3ClientConfig } from '@aws-sdk/client-s3';
-import { mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+export const DEFAULT_STORAGE_MAX_BYTES = 80 * 1024 * 1024;
+
 export interface StorageAdapter {
   put(key: string, data: Uint8Array): Promise<void>;
+  putFile?(key: string, filePath: string, size?: number): Promise<void>;
+  putStream?(key: string, stream: Readable, contentLength?: number): Promise<void>;
   get(key: string, maxBytes?: number, signal?: AbortSignal): Promise<Buffer>;
   delete(key: string): Promise<void>;
+}
+
+export async function writeTempFileToStorage(
+  storage: StorageAdapter,
+  key: string,
+  filePath: string,
+  size?: number,
+): Promise<void> {
+  if (typeof storage.putFile === 'function') {
+    await storage.putFile(key, filePath, size);
+    return;
+  }
+  if (typeof storage.putStream === 'function') {
+    const contentLength = size ?? (await stat(filePath)).size;
+    const rs = createReadStream(filePath);
+    try {
+      await storage.putStream(key, rs, contentLength);
+    } finally {
+      rs.destroy();
+    }
+    return;
+  }
+  await storage.put(key, await readFile(filePath));
 }
 function assetKey(key: string) {
   if (key.length > 480 || !key.split('/').every((s) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(s)))
@@ -29,11 +60,32 @@ export class S3StorageAdapter implements StorageAdapter {
   }
   async put(key: string, data: Uint8Array) {
     await this.client.send(new PutObjectCommand({ ...this.object(key), Body: data }), {
-      abortSignal: AbortSignal.timeout(60000),
+      abortSignal: AbortSignal.timeout(180000),
     });
   }
-  async get(key: string, maxBytes = 64_000_000, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(60000);
+  async putStream(key: string, stream: Readable, contentLength?: number) {
+    await this.client.send(
+      new PutObjectCommand({
+        ...this.object(key),
+        Body: stream,
+        ...(contentLength !== undefined ? { ContentLength: contentLength } : {}),
+      }),
+      {
+        abortSignal: AbortSignal.timeout(180000),
+      },
+    );
+  }
+  async putFile(key: string, filePath: string, size?: number) {
+    const contentLength = size ?? (await stat(filePath)).size;
+    const rs = createReadStream(filePath);
+    try {
+      await this.putStream(key, rs, contentLength);
+    } finally {
+      rs.destroy();
+    }
+  }
+  async get(key: string, maxBytes = DEFAULT_STORAGE_MAX_BYTES, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(120000);
     const data = await this.client.send(new GetObjectCommand(this.object(key)), {
       abortSignal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
@@ -105,7 +157,26 @@ export class LocalFsStorageAdapter implements StorageAdapter {
       await rm(tmp, { force: true });
     }
   }
-  async get(key: string, maxBytes = 64_000_000, signal?: AbortSignal) {
+  async putStream(key: string, stream: Readable) {
+    const file = await this.path(key, true),
+      tmp = resolve(dirname(file), randomUUID() + '.tmp');
+    try {
+      const ws = createWriteStream(tmp, { flags: 'wx', mode: 0o600 });
+      await pipeline(stream, ws);
+      await rename(tmp, file);
+    } finally {
+      await rm(tmp, { force: true });
+    }
+  }
+  async putFile(key: string, filePath: string) {
+    const rs = createReadStream(filePath);
+    try {
+      await this.putStream(key, rs);
+    } finally {
+      rs.destroy();
+    }
+  }
+  async get(key: string, maxBytes = DEFAULT_STORAGE_MAX_BYTES, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const file = await this.path(key);
     if ((await realpath(file)) !== file) throw new Error('Invalid asset link');

@@ -740,6 +740,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
           title: '高一物理期末卷',
           promptTemplateId: 'custom-extract-1',
         }),
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          onProgress: expect.any(Function),
+        }),
       );
     });
     papersView.unmount();
@@ -1154,6 +1158,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       expect.objectContaining({
         label: '更正卷名',
       }),
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        onProgress: expect.any(Function),
+      }),
     );
     expect(mockApi.createBatch).toHaveBeenCalledTimes(1);
     expect(mockApi.updateBatch.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1211,10 +1219,24 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(await screen.findByText('grade-page')).toBeInTheDocument();
     expect(mockApi.runSubmission).toHaveBeenCalledTimes(1);
     expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
-    expect(mockApi.runSubmission).toHaveBeenCalledWith(original.id, {
-      sourceRevision: expect.any(String),
-      files: [{ name: 'first.png', mime: 'image/png', data: 'Zmlyc3Q=' }],
-    });
+    expect(mockApi.runSubmission).toHaveBeenCalledWith(
+      original.id,
+      {
+        sourceRevision: expect.any(String),
+        files: [
+          expect.objectContaining({
+            name: 'first.png',
+            mime: 'image/png',
+            bytes: 5,
+            file: expect.any(File),
+          }),
+        ],
+      },
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        onProgress: expect.any(Function),
+      }),
+    );
   });
 
   it('整卷粘贴仅追加通过校验的文件并报告实际数量', async () => {

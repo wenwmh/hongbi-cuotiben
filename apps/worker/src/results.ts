@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
+  DOCUMENT_BYTES,
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
   naturalQuestionCompare,
   normalizeLatexForSearch,
   pageKey,
+  writeTempFileToStorage,
 } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
 import { paperTex } from '@hongbi/pi-grader';
@@ -870,11 +872,18 @@ export async function linkPaper(
   return res;
 }
 
-export interface PromoteOverrideFile {
-  data: Buffer;
-  mime: Submission['sourceFiles'][number]['mime'];
-  name: string;
-}
+export type PromoteOverrideFile =
+  | {
+      data: Buffer;
+      mime: Submission['sourceFiles'][number]['mime'];
+      name: string;
+    }
+  | {
+      filePath: string;
+      bytes: number;
+      mime: Submission['sourceFiles'][number]['mime'];
+      name: string;
+    };
 
 export interface PromoteBatchPaperOptions {
   extractWithAi?: boolean;
@@ -983,8 +992,13 @@ export async function promoteBatchPaper(
         const ext = MIME_EXT[f.mime] ?? '';
         const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
         writtenKeys.push(destKey);
-        await storage.put(destKey, f.data);
-        copiedSources.push({ key: destKey, mime: f.mime, name: f.name, bytes: f.data.length });
+        if ('filePath' in f) {
+          await writeTempFileToStorage(storage, destKey, f.filePath, f.bytes);
+          copiedSources.push({ key: destKey, mime: f.mime, name: f.name, bytes: f.bytes });
+        } else {
+          await storage.put(destKey, f.data);
+          copiedSources.push({ key: destKey, mime: f.mime, name: f.name, bytes: f.data.length });
+        }
       }
     } else if (preSub) {
       // 1. 独立复制全部原文件至 originals/paper/{paperId}/...（写入前即登记目标键，防止 put 落盘后回执丢失遗留孤儿对象）
@@ -992,7 +1006,7 @@ export async function promoteBatchPaper(
         const f = preSub.sourceFiles[i];
         const ext = f.key.includes('.') ? f.key.slice(f.key.lastIndexOf('.')) : '';
         const destKey = `originals/paper/${paperId}/${i}-${randomUUID()}${ext}`;
-        const data = await storage.get(f.key, 21_000_000);
+        const data = await storage.get(f.key, DOCUMENT_BYTES);
         writtenKeys.push(destKey);
         await storage.put(destKey, data);
         copiedSources.push({ ...f, key: destKey });

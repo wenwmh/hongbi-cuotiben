@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { listIn, listLite } from '@hongbi/db';
-import { pageKey } from '@hongbi/grading-core';
+import { DOCUMENT_BYTES, pageKey } from '@hongbi/grading-core';
 import {
   computeQuestionFingerprint,
   id,
@@ -346,7 +346,7 @@ export function optionFigureRoutes(ctx: Context) {
     let cursor = 0;
     for (const file of p.sourceFiles) {
       if (file.mime === DOCX_MIME) continue;
-      const raw = await storage.get(file.key, 21_000_000).catch(() => undefined);
+      const raw = await storage.get(file.key, DOCUMENT_BYTES).catch(() => undefined);
       if (!raw) continue;
       const filePages =
         file.mime === 'application/pdf'

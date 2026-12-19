@@ -29,11 +29,18 @@ import {
 import {
   extractClipboardImageFiles,
   fileToBase64,
+  formatLimitMb,
   isDocxFile,
+  MAX_SUBMISSION_BYTES,
+  MAX_SUBMISSION_FILES,
   prepareSingleQuestionPhoto,
-  prepareUploadPayloads,
   stripExtension,
+  UPLOAD_LIMIT_HINT,
+  validateUploadFile,
 } from '@/lib/files';
+import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import {
   formatDateTime,
   formatScore,
@@ -90,6 +97,8 @@ export function PapersPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const photoSearchInputRef = useRef<HTMLInputElement>(null);
   const createPaperPendingRef = useRef(false);
+  const paperUploadAbortRef = useRef<AbortController | null>(null);
+  const [paperUploadStage, setPaperUploadStage] = useState<UploadProgressStage | null>(null);
   const prevPaperStatusesRef = useRef<Map<string, Paper['status']> | null>(null);
   const searchRequestSeqRef = useRef(0);
   const autoTriggeredInitialSearchRef = useRef(false);
@@ -101,6 +110,8 @@ export function PapersPage() {
     wordImportJobSeqRef.current += 1;
     wordImportAbortRef.current?.abort();
     wordImportAbortRef.current = null;
+    paperUploadAbortRef.current?.abort();
+    paperUploadAbortRef.current = null;
   }, []);
 
   const tab = parseEnumParam(searchParams.get('tab'), PAPERS_TABS, 'pool');
@@ -159,6 +170,37 @@ export function PapersPage() {
     }
   };
 
+  const validateIncomingPaperFiles = (
+    list: File[],
+    currentFiles: File[],
+    otherFiles: File[],
+  ): { valid: File[]; error?: string } => {
+    const valid: File[] = [];
+    let firstError: string | undefined;
+    let totalBytes =
+      currentFiles.reduce((s, f) => s + f.size, 0) + otherFiles.reduce((s, f) => s + f.size, 0);
+    let totalCount = currentFiles.length + otherFiles.length;
+    for (const file of list) {
+      const check = validateUploadFile(file);
+      if (!check.ok) {
+        firstError ??= check.error;
+        continue;
+      }
+      if (totalCount + 1 > MAX_SUBMISSION_FILES) {
+        firstError ??= `单次上传最多包含 ${MAX_SUBMISSION_FILES} 个文件`;
+        break;
+      }
+      if (totalBytes + file.size > MAX_SUBMISSION_BYTES) {
+        firstError ??= `所选文件总大小超过 ${formatLimitMb(MAX_SUBMISSION_BYTES)} MB 限制，请压缩或拆分后上传`;
+        continue;
+      }
+      totalBytes += file.size;
+      totalCount += 1;
+      valid.push(file);
+    }
+    return { valid, error: firstError };
+  };
+
   const handleIncomingVisualFiles = (list: File[]) => {
     if (createPaperPendingRef.current) return;
     const docxHit = list.find((f) => isDocxFile(f));
@@ -169,9 +211,29 @@ export function PapersPage() {
       push(`已检测到 Word 试卷「${docxHit.name}」，自动切换至 Word (.docx) 原生直导模式`, 'info');
       return;
     }
-    if (list.length) {
-      setSourceFiles((prev) => [...prev, ...list]);
+    if (!list.length) return;
+    const { valid, error } = validateIncomingPaperFiles(list, sourceFiles, answerFiles);
+    if (error) {
+      setCreateSourceError(error);
+    } else {
       setCreateSourceError(undefined);
+    }
+    if (valid.length) {
+      setSourceFiles((prev) => [...prev, ...valid]);
+      setCreateFormError(undefined);
+    }
+  };
+
+  const handleIncomingAnswerFiles = (list: File[]) => {
+    if (createPaperPendingRef.current || !list.length) return;
+    const { valid, error } = validateIncomingPaperFiles(list, answerFiles, sourceFiles);
+    if (error) {
+      setCreateFormError(error);
+    } else {
+      setCreateFormError(undefined);
+    }
+    if (valid.length) {
+      setAnswerFiles((prev) => [...prev, ...valid]);
     }
   };
 
@@ -231,18 +293,34 @@ export function PapersPage() {
   const createMutation = useMutation({
     mutationFn: async (sourceFiles: File[]) => {
       if (!sourceFiles.length) throw new Error('请上传至少 1 份空白试卷 PDF 或图片');
+      paperUploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      paperUploadAbortRef.current = controller;
       const combinedFiles = [...sourceFiles, ...answerFiles];
-      const combinedPayloads = await prepareUploadPayloads(combinedFiles);
+      setPaperUploadStage({ phase: 'preparing', done: 0, total: combinedFiles.length });
+      const combinedPayloads = await prepareMultipartFiles(combinedFiles, {
+        onProgress: (done, total) => setPaperUploadStage({ phase: 'preparing', done, total }),
+      });
+      if (controller.signal.aborted) {
+        throw new Error('上传已取消');
+      }
       const sources = combinedPayloads.slice(0, sourceFiles.length);
       const answers = combinedPayloads.slice(sourceFiles.length);
       const omitPromptTemplate = extractTemplatesQuery.isError && promptTemplateOverride === null;
-      return api.createPaper({
-        title: title.trim(),
-        subject: subject.trim(),
-        ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
-        sourceFiles: sources,
-        answerFiles: answers,
-      });
+      setPaperUploadStage({ phase: 'uploading', percent: 0 });
+      return api.createPaper(
+        {
+          title: title.trim(),
+          subject: subject.trim(),
+          ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
+          sourceFiles: sources,
+          answerFiles: answers,
+        },
+        {
+          signal: controller.signal,
+          onProgress: (percent) => setPaperUploadStage({ phase: 'uploading', percent }),
+        },
+      );
     },
     onSuccess: (created) => {
       queryClient.setQueryData<Paper[]>(['papers'], (prev) => {
@@ -272,6 +350,8 @@ export function PapersPage() {
     onError: (err) => setCreateFormError((err as Error).message),
     onSettled: () => {
       createPaperPendingRef.current = false;
+      paperUploadAbortRef.current = null;
+      setPaperUploadStage(null);
     },
   });
 
@@ -1158,20 +1238,34 @@ export function PapersPage() {
         }
         widthClass="max-w-3xl"
         footer={
-          <DialogActionBar error={createFormError}>
-            <Button variant="secondary" disabled={isCreatePending} onClick={closeCreateDialog}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="create-paper-form"
-              variant="primary"
-              loading={isCreatePending || (waitingForOrder && !orderFailed)}
-              disabled={waitingForOrder}
-            >
-              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
-            </Button>
-          </DialogActionBar>
+          <div className="w-full space-y-2.5">
+            <UploadProgressBanner
+              stage={paperUploadStage}
+              ariaLabel="试卷上传进度"
+              slot="paper-upload-progress"
+              onCancel={
+                paperUploadStage
+                  ? () => {
+                      paperUploadAbortRef.current?.abort();
+                    }
+                  : undefined
+              }
+            />
+            <DialogActionBar error={createFormError}>
+              <Button variant="secondary" disabled={isCreatePending} onClick={closeCreateDialog}>
+                取消
+              </Button>
+              <Button
+                type="submit"
+                form="create-paper-form"
+                variant="primary"
+                loading={isCreatePending || (waitingForOrder && !orderFailed)}
+                disabled={waitingForOrder}
+              >
+                {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
+              </Button>
+            </DialogActionBar>
+          </div>
         }
       >
         <form
@@ -1471,10 +1565,15 @@ export function PapersPage() {
                     : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]',
                 )}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--ink-primary)]">
-                    原试卷 PDF / 图片 *（支持拖放、Ctrl/⌘+V 贴图，或直接拖入 .docx）
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-xs font-medium text-[var(--ink-primary)]">
+                      原试卷 PDF / 图片 *（支持拖放、Ctrl/⌘+V 贴图，或直接拖入 .docx）
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]">
+                      {UPLOAD_LIMIT_HINT}
+                    </span>
+                  </div>
                   <Button
                     id="paper-source-picker"
                     className="shrink-0 max-sm:min-h-[40px]"
@@ -1536,9 +1635,9 @@ export function PapersPage() {
 
               {/* 可选参考答案文件 */}
               <div className="rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选）</span>
-                  <Button size="sm" variant="ghost" disabled={isCreatePending} onClick={() => answerInputRef.current?.click()}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[var(--ink-secondary)]">配套参考答案 / 解析文件（可选，与原卷合计 ≤ 64 MB）</span>
+                  <Button size="sm" variant="ghost" className="shrink-0 max-sm:min-h-[40px]" disabled={isCreatePending} onClick={() => answerInputRef.current?.click()}>
                     <Upload className="h-3.5 w-3.5" />
                     选择答案
                   </Button>
@@ -1550,7 +1649,7 @@ export function PapersPage() {
                     className="hidden"
                     onChange={(e) => {
                       const list = Array.from(e.target.files ?? []);
-                      if (list.length && !createPaperPendingRef.current) setAnswerFiles((prev) => [...prev, ...list]);
+                      handleIncomingAnswerFiles(list);
                       e.target.value = '';
                     }}
                   />

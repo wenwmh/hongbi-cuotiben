@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { listIn, listLite } from '@hongbi/db';
 import type { Repositories, SearchTable } from '@hongbi/db';
 import {
+  DOCUMENT_BYTES,
   LOCAL_EMBEDDING_SPACE,
   localTextEmbedding1536,
   normalizeLatexForSearch,
@@ -434,7 +435,7 @@ export class Workflow {
     let previewBytes = 0;
     const collected: Array<{ page: number; preview: string; full?: string }> = [];
     for (const file of files) {
-      const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+      const rendered = await py.render(await storage.get(file.key, DOCUMENT_BYTES), file.mime);
       for (const img of rendered.pages) {
         const page = collected.length + 1;
         previewBytes += img.preview.length;
@@ -470,7 +471,7 @@ export class Workflow {
     let bytes = 0;
     try {
       for (const file of files) {
-        const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+        const rendered = await py.render(await storage.get(file.key, DOCUMENT_BYTES), file.mime);
         for (const img of rendered.pages) {
           const page = pages.length + 1;
           const chosen = resolution === 'full' ? img.full || img.preview : img.preview;
@@ -501,7 +502,7 @@ export class Workflow {
     let totalBytes = 0;
     for (const file of files) {
       if (pages.length >= PAPER_ANSWER_MAX_PAGES) break;
-      const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+      const rendered = await py.render(await storage.get(file.key, DOCUMENT_BYTES), file.mime);
       for (const img of rendered.pages) {
         if (pages.length >= PAPER_ANSWER_MAX_PAGES) break;
         const data = img.preview;
@@ -724,7 +725,7 @@ export class Workflow {
         let fullBytes = 0;
         let fullBudgetExceeded = false;
         for (const file of sub.sourceFiles) {
-          const rendered = await py.render(await storage.get(file.key, 21_000_000), file.mime);
+          const rendered = await py.render(await storage.get(file.key, DOCUMENT_BYTES), file.mime);
           for (const img of rendered.pages) {
             const page = previewPages.length + 1;
             const prevData = img.preview;

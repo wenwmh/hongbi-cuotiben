@@ -12,6 +12,7 @@ import {
   validateFileGroup,
   resolveAllowedMime,
   IOS_SAFARI_CANVAS_MAX_PIXELS,
+  MAX_PDF_SINGLE_FILE_BYTES,
   MAX_SINGLE_FILE_BYTES,
   MAX_SUBMISSION_BYTES,
 } from './files';
@@ -26,20 +27,45 @@ describe('files 上传校验与完整边界学生匹配', () => {
     expect(resolveAllowedMime({ name: 'photo.jpg', type: '' })).toBe('image/jpeg');
     expect(resolveAllowedMime({ name: 'scan.pdf', type: 'application/octet-stream' })).toBe('application/pdf');
     expect(validateUploadFile(new File(['<html></html>'], 'a.png', { type: 'text/html' })).ok).toBe(false);
+    // 图片仍维持 20 MiB 上限
+    const overImg = validateUploadFile(
+      new File([new Uint8Array(MAX_SINGLE_FILE_BYTES + 1)], 'big.jpg', { type: 'image/jpeg' }),
+    );
+    expect(overImg.ok).toBe(false);
+    if (!overImg.ok) expect(overImg.error).toContain('20 MB');
+
+    // PDF 放开至 50 MiB，50 MiB + 1 B 拒绝并动态提示 50 MB
     expect(
-      validateUploadFile(new File([new Uint8Array(MAX_SINGLE_FILE_BYTES + 1)], 'big.pdf', { type: 'application/pdf' }))
+      validateUploadFile(new File([new Uint8Array(MAX_SINGLE_FILE_BYTES + 1)], 'ok-21m.pdf', { type: 'application/pdf' }))
         .ok,
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      validateUploadFile(new File([new Uint8Array(MAX_PDF_SINGLE_FILE_BYTES)], 'exact-50m.pdf', { type: 'application/pdf' }))
+        .ok,
+    ).toBe(true);
+    const overPdf = validateUploadFile(
+      new File([new Uint8Array(MAX_PDF_SINGLE_FILE_BYTES + 1)], 'big.pdf', { type: 'application/pdf' }),
+    );
+    expect(overPdf.ok).toBe(false);
+    if (!overPdf.ok) expect(overPdf.error).toContain('50 MB');
   });
 
-  it('预检单卷最多 40 文件与 32 MiB 累计字节', () => {
+  it('预检单卷最多 40 文件与 64 MiB 累计字节（动态显示上限）', () => {
     const fortyOne = Array.from({ length: 41 }, (_, i) => new File(['a'], `${i}.jpg`, { type: 'image/jpeg' }));
     expect(validateFileGroup(fortyOne).ok).toBe(false);
 
-    const halfPlus = new File([new Uint8Array(Math.floor(MAX_SUBMISSION_BYTES / 2) + 100)], 'p1.jpg', {
-      type: 'image/jpeg',
+    // 50 MiB PDF + 14 MiB PDF = 恰好 64 MiB 通过
+    const pdf50 = new File([new Uint8Array(MAX_PDF_SINGLE_FILE_BYTES)], 'paper.pdf', { type: 'application/pdf' });
+    const pdf14 = new File([new Uint8Array(14 * 1024 * 1024)], 'answer.pdf', { type: 'application/pdf' });
+    expect(validateFileGroup([pdf50, pdf14]).ok).toBe(true);
+
+    // 50 MiB + (14 MiB + 1 B) = 64 MiB + 1 B 拒绝并动态提示 64 MB
+    const pdf14Plus = new File([new Uint8Array(14 * 1024 * 1024 + 1)], 'answer-over.pdf', {
+      type: 'application/pdf',
     });
-    expect(validateFileGroup([halfPlus, halfPlus]).ok).toBe(false);
+    const overTotal = validateFileGroup([pdf50, pdf14Plus]);
+    expect(overTotal.ok).toBe(false);
+    if (!overTotal.ok) expect(overTotal.error).toContain('64 MB');
   });
 
   it('保留 _/./- 字符边界匹配：期中_zhang_san.pdf 命中 zhang_san 而非短账号 zhang；多候选返回 ambiguous', () => {

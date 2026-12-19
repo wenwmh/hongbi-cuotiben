@@ -143,6 +143,12 @@ function normalizeResultPages(
   return { page: unique[0], pages: unique, anchorY: null };
 }
 import { decodeValidatedUploads, removeFiles, saveUploads, streamEvents } from './assets.js';
+import {
+  parseMultipartUpload,
+  persistStagedUploads,
+  stagedFilesFingerprint,
+} from './multipart-upload.js';
+import type { StagedUploadFile } from './multipart-upload.js';
 import { exportBatch, exportBatchMistakeWorksheets, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
   const { app, auth, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
@@ -352,88 +358,92 @@ export function gradingRoutes(ctx: Context) {
       s.paperId && autoDraftPaperIds.has(s.paperId) ? { ...s, paperId: null } : s,
     );
   });
-  app.post(prefix + '/batches', { schema: { body: createBatch } }, async (req, reply) => {
+  const createBatchMetaSchema = createBatch.omit({ referenceFiles: true });
+  app.post(prefix + '/batches', async (req, reply) => {
     const a = await teacher(req),
-      bid = randomUUID(),
-      { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode } = req.body;
-    const { requestId } = req.body;
-    const requestFingerprint = requestId ? sha256Json(req.body) : null;
-    const findPrevious = async (tx: Repositories) => {
-      const previous = requestId ? (await tx.list('batches', { ownerId: a.id, requestId }))[0] : undefined;
-      if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起任务');
-      return previous;
-    };
-    const previous = await findPrevious(db);
-    if (previous) return reply.code(200).send(previous);
-    limitUpload(a.id);
-    const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
-      await tx.lock('users', a.id);
-      return (
-        (await findPrevious(tx)) ??
-        tx.put('batches', {
-          ...value,
-          requestId: requestId ?? null,
-          requestFingerprint,
-        })
-      );
-    };
-    if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
-    if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
-    if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
-    if (promptTemplateId !== undefined && promptTemplateId !== null) {
-      await validatePromptTemplateId(db, a.id, 'grade', promptTemplateId);
+      bid = randomUUID();
+    let meta: z.output<typeof createBatchMetaSchema>;
+    let requestFingerprint: string | null;
+    let cleanupStaged: (() => Promise<void>) | undefined;
+    let persistRefFiles: () => Promise<Batch['referenceFiles']>;
+
+    if (req.isMultipart()) {
+      const staged = await parseMultipartUpload(req, {
+        metaSchema: createBatchMetaSchema,
+        fileFields: { referenceFiles: { min: 0, max: 40 } },
+        maxTotalFiles: 40,
+      });
+      cleanupStaged = staged.cleanup;
+      meta = staged.meta;
+      const stagedRefs = staged.filesByField.referenceFiles;
+      requestFingerprint = meta.requestId
+        ? sha256Json({ ...meta, referenceFiles: stagedFilesFingerprint(stagedRefs) })
+        : null;
+      persistRefFiles = () =>
+        stagedRefs.length > 0
+          ? persistStagedUploads(storage, stagedRefs, 'originals/batch/' + bid)
+          : Promise.resolve([]);
+    } else {
+      const body = createBatch.parse(req.body);
+      const { referenceFiles, ...rest } = body;
+      meta = rest;
+      requestFingerprint = body.requestId ? sha256Json(body) : null;
+      persistRefFiles = () => saveUploads(storage, referenceFiles, 'originals/batch/' + bid);
     }
-    const files = await saveUploads(storage, req.body.referenceFiles, 'originals/batch/' + bid);
-    // 严格遵守全局拓扑锁序：promptTemplates → batches → papers → classes → users
-    // 在锁 users 或执行带 paper_id 外键的 INSERT batches 之前，先锁被引用试卷并复核归属，杜绝与 DELETE 提取模板产生 AB-BA 死锁
-    const lockBatchRefs = async (tx: typeof db) => {
-      if (paperId) {
-        const livePaper = exists(await tx.lock('papers', paperId));
-        if (livePaper.ownerId !== a.id) deny();
+
+    try {
+      const { classId, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode, requestId } =
+        meta;
+      const findPrevious = async (tx: Repositories) => {
+        const previous = requestId ? (await tx.list('batches', { ownerId: a.id, requestId }))[0] : undefined;
+        if (previous) requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起任务');
+        return previous;
+      };
+      const previous = await findPrevious(db);
+      if (previous) {
+        await cleanupStaged?.();
+        return reply.code(200).send(previous);
       }
-      if (classId) {
-        const liveClass = exists(await tx.lock('classes', classId));
-        if (liveClass.ownerId !== a.id) deny();
-      }
-    };
-    const persistBatch =
-      promptTemplateId !== undefined
-        ? db.transaction(async (tx) => {
-            if (promptTemplateId !== null) {
-              await lockAndValidatePromptTemplateId(tx, a.id, 'grade', promptTemplateId);
-            }
-            await lockBatchRefs(tx);
-            const liveUser = await tx.get('users', a.id);
-            const resolvedHighRes =
-              highRes !== undefined
-                ? highRes
-                : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
-            const resolvedSolveBeforeGrade =
-              solveBeforeGrade !== undefined
-                ? solveBeforeGrade
-                : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
-            const resolvedRecheckMode =
-              recheckMode !== undefined
-                ? recheckMode
-                : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
-            return persistCreatedBatch(tx, {
-              ...req.body,
-              id: bid,
-              ownerId: a.id,
-              promptTemplateId,
-              highRes: resolvedHighRes,
-              solveBeforeGrade: resolvedSolveBeforeGrade,
-              recheckMode: resolvedRecheckMode,
-              referenceFiles: files,
-              createdAt: now(),
-            });
+      limitUpload(a.id);
+      const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
+        await tx.lock('users', a.id);
+        return (
+          (await findPrevious(tx)) ??
+          tx.put('batches', {
+            ...value,
+            requestId: requestId ?? null,
+            requestFingerprint,
           })
-        : withLockedDefaultPrompt(
-            db,
-            a.id,
-            'grade',
-            a.prefs.defaultGradePromptId,
-            async (tx, resolvedPromptTemplateId, liveUser) => {
+        );
+      };
+      if (classId && exists(await db.get('classes', classId)).ownerId !== a.id) deny();
+      if (paperId && exists(await db.get('papers', paperId)).ownerId !== a.id) deny();
+      if (providerId && !(await workflow.deps.resolveModel(a.id, providerId))) bad('不可用的模型接口');
+      if (promptTemplateId !== undefined && promptTemplateId !== null) {
+        await validatePromptTemplateId(db, a.id, 'grade', promptTemplateId);
+      }
+      const files = await persistRefFiles();
+      await cleanupStaged?.();
+      // 严格遵守全局拓扑锁序：promptTemplates → batches → papers → classes → users
+      // 在锁 users 或执行带 paper_id 外键的 INSERT batches 之前，先锁被引用试卷并复核归属，杜绝与 DELETE 提取模板产生 AB-BA 死锁
+      const lockBatchRefs = async (tx: typeof db) => {
+        if (paperId) {
+          const livePaper = exists(await tx.lock('papers', paperId));
+          if (livePaper.ownerId !== a.id) deny();
+        }
+        if (classId) {
+          const liveClass = exists(await tx.lock('classes', classId));
+          if (liveClass.ownerId !== a.id) deny();
+        }
+      };
+      const persistBatch =
+        promptTemplateId !== undefined
+          ? db.transaction(async (tx) => {
+              if (promptTemplateId !== null) {
+                await lockAndValidatePromptTemplateId(tx, a.id, 'grade', promptTemplateId);
+              }
+              await lockBatchRefs(tx);
+              const liveUser = await tx.get('users', a.id);
               const resolvedHighRes =
                 highRes !== undefined
                   ? highRes
@@ -447,25 +457,58 @@ export function gradingRoutes(ctx: Context) {
                   ? recheckMode
                   : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
               return persistCreatedBatch(tx, {
-                ...req.body,
+                ...meta,
                 id: bid,
                 ownerId: a.id,
-                promptTemplateId: resolvedPromptTemplateId,
+                promptTemplateId,
                 highRes: resolvedHighRes,
                 solveBeforeGrade: resolvedSolveBeforeGrade,
                 recheckMode: resolvedRecheckMode,
                 referenceFiles: files,
                 createdAt: now(),
               });
-            },
-            lockBatchRefs,
-          );
-    const b = await persistBatch.catch(async (e) => {
-      await removeFiles(storage, files);
-      throw e;
-    });
-    if (b.id !== bid) await removeFiles(storage, files);
-    return reply.code(b.id === bid ? 201 : 200).send(b);
+            })
+          : withLockedDefaultPrompt(
+              db,
+              a.id,
+              'grade',
+              a.prefs.defaultGradePromptId,
+              async (tx, resolvedPromptTemplateId, liveUser) => {
+                const resolvedHighRes =
+                  highRes !== undefined
+                    ? highRes
+                    : (liveUser?.prefs.defaultHighRes ?? a.prefs.defaultHighRes ?? false);
+                const resolvedSolveBeforeGrade =
+                  solveBeforeGrade !== undefined
+                    ? solveBeforeGrade
+                    : (liveUser?.prefs.defaultSolveBeforeGrade ?? a.prefs.defaultSolveBeforeGrade ?? false);
+                const resolvedRecheckMode =
+                  recheckMode !== undefined
+                    ? recheckMode
+                    : (liveUser?.prefs.defaultRecheckMode ?? a.prefs.defaultRecheckMode ?? 'off');
+                return persistCreatedBatch(tx, {
+                  ...meta,
+                  id: bid,
+                  ownerId: a.id,
+                  promptTemplateId: resolvedPromptTemplateId,
+                  highRes: resolvedHighRes,
+                  solveBeforeGrade: resolvedSolveBeforeGrade,
+                  recheckMode: resolvedRecheckMode,
+                  referenceFiles: files,
+                  createdAt: now(),
+                });
+              },
+              lockBatchRefs,
+            );
+      const b = await persistBatch.catch(async (e) => {
+        await removeFiles(storage, files);
+        throw e;
+      });
+      if (b.id !== bid) await removeFiles(storage, files);
+      return reply.code(b.id === bid ? 201 : 200).send(b);
+    } finally {
+      await cleanupStaged?.();
+    }
   });
   app.patch(prefix + '/batches/:id', { schema: { params: one, body: batchPatch } }, async (req) => {
     const a = await teacher(req);
@@ -751,126 +794,171 @@ export function gradingRoutes(ctx: Context) {
       return linkPaper(db, b, p.id, storage);
     },
   );
+  const createSubmissionMetaSchema = createSubmission.omit({ files: true });
   app.post(
     prefix + '/batches/:id/submissions',
-    { schema: { params: one, body: createSubmission } },
+    { schema: { params: one } },
     async (req, reply) => {
       const a = await teacher(req),
         b = await readBatch(a, req.params.id),
-        sid = randomUUID(),
-        { label, studentId, requestId } = req.body;
-      const requestFingerprint = requestId ? sha256Json(req.body) : null;
-      const findPrevious = async (tx: Repositories) => {
-        const previous = requestId ? (await tx.list('submissions', { batchId: b.id, requestId }))[0] : undefined;
-        if (previous)
-          requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起上传');
-        return previous;
-      };
-      const replayExisting = async (existing: Submission) => {
-        if (existing.status === 'queued') {
-          await enqueue(gradeSubmissionJob(existing));
-          return exists(await db.get('submissions', existing.id));
-        }
-        if (
-          existing.status === 'failed' &&
-          existing.pageCount === 0 &&
-          !(await db.list('questionResults', { submissionId: existing.id })).length
-        ) {
-          const requeued = await queueSub(existing.id, true);
-          return requeued ?? exists(await db.get('submissions', existing.id));
-        }
-        return existing;
-      };
-      const previous = await findPrevious(db);
-      if (previous) return reply.code(200).send(await replayExisting(previous));
-      limitUpload(a.id);
-      if (
-        studentId &&
-        (!b.classId ||
-          !(await db.list('memberships', { classId: b.classId, studentId })).length ||
-          exists(await db.get('users', studentId)).role !== 'student')
-      )
-        deny();
-      const preLinkedAsgn = studentId ? (await db.list('assignments', { batchId: b.id }))[0] : undefined;
-      if (preLinkedAsgn && studentId) {
-        requireState(req.body.files.length <= 20, '在线作业单份答卷最多上传 20 个文件');
-        const preExistingAs = (
-          await db.list('assignmentSubmissions', { assignmentId: preLinkedAsgn.id, studentId })
-        )[0];
-        if (
-          preExistingAs &&
-          (Boolean(preExistingAs.submissionId) || (preExistingAs.state as string) !== 'not_submitted')
-        ) {
-          requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
-        }
+        sid = randomUUID();
+      let label: string;
+      let studentId: string | null;
+      let requestId: string | undefined;
+      let requestFingerprint: string | null;
+      let fileCount: number;
+      let cleanupStaged: (() => Promise<void>) | undefined;
+      let persistSubFiles: () => Promise<Submission['sourceFiles']>;
+
+      if (req.isMultipart()) {
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: createSubmissionMetaSchema,
+          fileFields: { files: { min: 1, max: 40 } },
+          maxTotalFiles: 40,
+        });
+        cleanupStaged = staged.cleanup;
+        ({ label, studentId, requestId } = staged.meta);
+        const stagedFiles = staged.filesByField.files;
+        fileCount = stagedFiles.length;
+        requestFingerprint = requestId
+          ? sha256Json({ ...staged.meta, files: stagedFilesFingerprint(stagedFiles) })
+          : null;
+        persistSubFiles = () => persistStagedUploads(storage, stagedFiles, 'originals/submission/' + sid);
+      } else {
+        const body = createSubmission.parse(req.body);
+        ({ label, studentId, requestId } = body);
+        fileCount = body.files.length;
+        requestFingerprint = requestId ? sha256Json(body) : null;
+        persistSubFiles = () => saveUploads(storage, body.files, 'originals/submission/' + sid);
       }
-      const files = await saveUploads(storage, req.body.files, 'originals/submission/' + sid),
-        at = now();
-      const s = await db
-        .transaction(async (tx) => {
-          exists(await tx.lock('batches', b.id));
-          const prev = await findPrevious(tx);
-          if (prev) return prev;
-          const linkedAsgn = (await tx.list('assignments', { batchId: b.id }))[0];
-          if (linkedAsgn && studentId) {
-            await tx.lock('assignments', linkedAsgn.id);
-            requireState(files.length <= 20, '在线作业单份答卷最多上传 20 个文件');
-            const existingAs = (
-              await tx.list('assignmentSubmissions', { assignmentId: linkedAsgn.id, studentId })
-            )[0];
-            if (
-              existingAs &&
-              (Boolean(existingAs.submissionId) || (existingAs.state as string) !== 'not_submitted')
-            ) {
-              requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
-            }
+
+      try {
+        const findPrevious = async (tx: Repositories) => {
+          const previous = requestId ? (await tx.list('submissions', { batchId: b.id, requestId }))[0] : undefined;
+          if (previous)
+            requireState(previous.requestFingerprint === requestFingerprint, '此次提交内容已变更，请重新发起上传');
+          return previous;
+        };
+        const replayExisting = async (existing: Submission) => {
+          if (existing.status === 'queued') {
+            await enqueue(gradeSubmissionJob(existing));
+            return exists(await db.get('submissions', existing.id));
           }
-          const createdSub = await tx.put('submissions', {
-            id: sid,
-            batchId: b.id,
-            label,
-            studentId,
-            requestId: requestId ?? null,
-            requestFingerprint,
-            sourceFiles: files,
-            createdAt: at,
-            updatedAt: at,
-          });
-          if (linkedAsgn && studentId) {
-            await tx.put('assignmentSubmissions', {
-              id: randomUUID(),
-              assignmentId: linkedAsgn.id,
+          if (
+            existing.status === 'failed' &&
+            existing.pageCount === 0 &&
+            !(await db.list('questionResults', { submissionId: existing.id })).length
+          ) {
+            const requeued = await queueSub(existing.id, true);
+            return requeued ?? exists(await db.get('submissions', existing.id));
+          }
+          return existing;
+        };
+        const previous = await findPrevious(db);
+        if (previous) {
+          await cleanupStaged?.();
+          return reply.code(200).send(await replayExisting(previous));
+        }
+        limitUpload(a.id);
+        if (
+          studentId &&
+          (!b.classId ||
+            !(await db.list('memberships', { classId: b.classId, studentId })).length ||
+            exists(await db.get('users', studentId)).role !== 'student')
+        )
+          deny();
+        const preLinkedAsgn = studentId ? (await db.list('assignments', { batchId: b.id }))[0] : undefined;
+        if (preLinkedAsgn && studentId) {
+          requireState(fileCount <= 20, '在线作业单份答卷最多上传 20 个文件');
+          const preExistingAs = (
+            await db.list('assignmentSubmissions', { assignmentId: preLinkedAsgn.id, studentId })
+          )[0];
+          if (
+            preExistingAs &&
+            (Boolean(preExistingAs.submissionId) || (preExistingAs.state as string) !== 'not_submitted')
+          ) {
+            requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
+          }
+        }
+        const files = await persistSubFiles(),
+          at = now();
+        await cleanupStaged?.();
+        const s = await db
+          .transaction(async (tx) => {
+            exists(await tx.lock('batches', b.id));
+            const prev = await findPrevious(tx);
+            if (prev) return prev;
+            const linkedAsgn = (await tx.list('assignments', { batchId: b.id }))[0];
+            if (linkedAsgn && studentId) {
+              await tx.lock('assignments', linkedAsgn.id);
+              requireState(files.length <= 20, '在线作业单份答卷最多上传 20 个文件');
+              const existingAs = (
+                await tx.list('assignmentSubmissions', { assignmentId: linkedAsgn.id, studentId })
+              )[0];
+              if (
+                existingAs &&
+                (Boolean(existingAs.submissionId) || (existingAs.state as string) !== 'not_submitted')
+              ) {
+                requireState(false, '该学生已提交在线作业，请直接在作业名册中送批或查看');
+              }
+            }
+            const createdSub = await tx.put('submissions', {
+              id: sid,
+              batchId: b.id,
+              label,
               studentId,
-              submissionId: sid,
-              files,
-              note: '教师代传纸质答卷',
-              state: 'grading',
-              revision: 1,
-              teacherNote: '',
-              submittedAt: at,
-              returnedAt: null,
+              requestId: requestId ?? null,
+              requestFingerprint,
+              sourceFiles: files,
+              createdAt: at,
               updatedAt: at,
             });
-          }
-          return createdSub;
-        })
-        .catch(async (e) => {
+            if (linkedAsgn && studentId) {
+              await tx.put('assignmentSubmissions', {
+                id: randomUUID(),
+                assignmentId: linkedAsgn.id,
+                studentId,
+                submissionId: sid,
+                files,
+                note: '教师代传纸质答卷',
+                state: 'grading',
+                revision: 1,
+                teacherNote: '',
+                submittedAt: at,
+                returnedAt: null,
+                updatedAt: at,
+              });
+            }
+            return createdSub;
+          })
+          .catch(async (e) => {
+            await removeFiles(storage, files);
+            throw e;
+          });
+        if (s.id !== sid) {
           await removeFiles(storage, files);
-          throw e;
-        });
-      if (s.id !== sid) {
-        await removeFiles(storage, files);
-        return reply.code(200).send(await replayExisting(s));
+          return reply.code(200).send(await replayExisting(s));
+        }
+        await workflow.subEvent(s);
+        if (s.status === 'queued') await enqueue(gradeSubmissionJob(s));
+        return reply.code(201).send(s);
+      } finally {
+        await cleanupStaged?.();
       }
-      await workflow.subEvent(s);
-      if (s.status === 'queued') await enqueue(gradeSubmissionJob(s));
-      return reply.code(201).send(s);
     },
   );
-  async function queueSub(id: string, failedOnly: boolean, changes?: RetrySubmissionInput) {
-    const sourceFiles = changes?.files
-      ? await saveUploads(storage, changes.files, 'originals/submission/' + id)
-      : undefined;
+  async function queueSub(
+    id: string,
+    failedOnly: boolean,
+    changes?: RetrySubmissionInput,
+    stagedFiles?: readonly StagedUploadFile[],
+  ) {
+    const sourceFiles =
+      stagedFiles && stagedFiles.length > 0
+        ? await persistStagedUploads(storage, stagedFiles, 'originals/submission/' + id)
+        : changes?.files
+          ? await saveUploads(storage, changes.files, 'originals/submission/' + id)
+          : undefined;
     const next = await db
       .transaction(async (tx) => {
         const s = exists(await tx.lock('submissions', id));
@@ -1436,35 +1524,72 @@ export function gradingRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/batches/:id/promote-paper',
-    { schema: { params: one, body: promotePaperInput } },
+    { schema: { params: one } },
     async (req, reply) => {
       const a = await teacher(req);
       const b = await readBatch(a, req.params.id);
-      const extractWithAi = Boolean(req.body.extractWithAi);
-      const rawOverrides = req.body.overrideSourceFiles;
-      if (extractWithAi) limitAi(a.id);
-      if (rawOverrides && rawOverrides.length > 0) limitUpload(a.id);
-      const overrideSourceFiles =
-        rawOverrides && rawOverrides.length > 0 ? decodeValidatedUploads(rawOverrides) : undefined;
-      const promoted = await promoteBatchPaper(
-        db,
-        storage,
-        b,
-        req.body.submissionId,
-        req.body.title,
-        req.body.subject ?? '',
-        Boolean(req.body.fromDraft),
-        {
-          extractWithAi,
-          sourceKind: req.body.sourceKind ?? 'library',
-          overrideSourceFiles,
-        },
-      );
-      if (extractWithAi) {
-        await workflow.paperEvent(promoted.paper);
-        await enqueue({ type: 'extract_paper', id: promoted.paper.id });
+      let cleanupStaged: (() => Promise<void>) | undefined;
+      let parsedBody: z.output<typeof promotePaperInput>;
+      let stagedOverrides: StagedUploadFile[] | undefined;
+
+      if (req.isMultipart()) {
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: promotePaperInput,
+          fileFields: { overrideSourceFiles: { min: 0, max: 40 } },
+          maxTotalFiles: 40,
+        });
+        cleanupStaged = staged.cleanup;
+        parsedBody = staged.meta;
+        if (parsedBody.overrideSourceFiles !== undefined) {
+          await staged.cleanup();
+          bad('请通过文件字段上传空白原卷');
+        }
+        stagedOverrides = staged.filesByField.overrideSourceFiles;
+      } else {
+        parsedBody = promotePaperInput.parse(req.body);
       }
-      return reply.code(201).send(promoted);
+
+      try {
+        const extractWithAi = Boolean(parsedBody.extractWithAi);
+        const rawOverrides = parsedBody.overrideSourceFiles;
+        if (extractWithAi) limitAi(a.id);
+        if ((stagedOverrides && stagedOverrides.length > 0) || (rawOverrides && rawOverrides.length > 0)) {
+          limitUpload(a.id);
+        }
+        const overrideSourceFiles =
+          stagedOverrides && stagedOverrides.length > 0
+            ? stagedOverrides.map((f) => ({
+                filePath: f.tempPath,
+                bytes: f.bytes,
+                mime: f.mime,
+                name: f.name,
+              }))
+            : rawOverrides && rawOverrides.length > 0
+              ? decodeValidatedUploads(rawOverrides)
+              : undefined;
+        const promoted = await promoteBatchPaper(
+          db,
+          storage,
+          b,
+          parsedBody.submissionId,
+          parsedBody.title,
+          parsedBody.subject ?? '',
+          Boolean(parsedBody.fromDraft),
+          {
+            extractWithAi,
+            sourceKind: parsedBody.sourceKind ?? 'library',
+            overrideSourceFiles,
+          },
+        );
+        await cleanupStaged?.();
+        if (extractWithAi) {
+          await workflow.paperEvent(promoted.paper);
+          await enqueue({ type: 'extract_paper', id: promoted.paper.id });
+        }
+        return reply.code(201).send(promoted);
+      } finally {
+        await cleanupStaged?.();
+      }
     },
   );
   app.post(prefix + '/batches/:id/summary', { schema: { params: one } }, async (req) => {
@@ -1654,9 +1779,26 @@ export function gradingRoutes(ctx: Context) {
       }),
     };
   });
+  const retrySubmissionMetaSchema = retrySubmissionInput.omit({ files: true });
   app.post(prefix + '/submissions/:id/run', { schema: { params: one } }, async (req) => {
     const a = await teacher(req),
       { sub } = await readSub(a, req.params.id);
+    if (req.isMultipart()) {
+      const staged = await parseMultipartUpload(req, {
+        metaSchema: retrySubmissionMetaSchema,
+        fileFields: { files: { min: 0, max: 40 } },
+        maxTotalFiles: 40,
+      });
+      try {
+        limitAi(a.id);
+        if (staged.filesByField.files.length > 0) limitUpload(a.id);
+        const res = await queueSub(sub.id, false, staged.meta, staged.filesByField.files);
+        await staged.cleanup();
+        return res;
+      } finally {
+        await staged.cleanup();
+      }
+    }
     limitAi(a.id);
     return queueSub(sub.id, false, parseOptionalBody(req, retrySubmissionInput));
   });

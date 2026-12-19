@@ -24,9 +24,11 @@ import type {
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentMistakeView,
+  Submission,
 } from '@hongbi/schema';
 import { buildAnswerSliceUrl, byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, now, withHistoricalIds } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
+import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
 import type { Context } from './context.js';
 import {
   bad,
@@ -724,9 +726,10 @@ export function studentRoutes(ctx: Context) {
     },
   );
 
+  const studentSubmitMetaSchema = studentSubmitAssignmentInput.omit({ files: true });
   app.post(
     prefix + '/student/assignments/:id/submit',
-    { schema: { params: one, body: studentSubmitAssignmentInput } },
+    { schema: { params: one } },
     async (req, reply) => {
       const a = await student(req);
       const asgn = await requireEnrollment(a.id, req.params.id);
@@ -744,11 +747,31 @@ export function studentRoutes(ctx: Context) {
 
       limitUpload(a.id);
       const nextRevHint = (existingPre?.revision ?? 0) + 1;
-      const uploaded = await saveUploads(
-        storage,
-        req.body.files,
-        `assignments/${asgn.id}/students/${a.id}/rev-${nextRevHint}`,
-      );
+      const uploadDir = `assignments/${asgn.id}/students/${a.id}/rev-${nextRevHint}`;
+
+      let note: string;
+      let cleanupStaged: (() => Promise<void>) | undefined;
+      let uploaded: Submission['sourceFiles'];
+
+      if (req.isMultipart()) {
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: studentSubmitMetaSchema,
+          fileFields: { files: { min: 1, max: 20 } },
+          maxTotalFiles: 20,
+        });
+        cleanupStaged = staged.cleanup;
+        note = staged.meta.note;
+        try {
+          uploaded = await persistStagedUploads(storage, staged.filesByField.files, uploadDir);
+        } finally {
+          await cleanupStaged();
+          cleanupStaged = undefined;
+        }
+      } else {
+        const body = studentSubmitAssignmentInput.parse(req.body);
+        note = body.note;
+        uploaded = await saveUploads(storage, body.files, uploadDir);
+      }
 
       const saved = await db
         .transaction(async (tx) => {
@@ -778,7 +801,7 @@ export function studentRoutes(ctx: Context) {
             studentId: a.id,
             submissionId: liveAs?.submissionId ?? null,
             files: uploaded,
-            note: req.body.note,
+            note,
             revision: liveAs ? liveAs.revision + 1 : 1,
             state: 'submitted',
             teacherNote: liveAs?.teacherNote ?? '',

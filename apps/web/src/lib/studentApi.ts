@@ -40,6 +40,8 @@ export type EnrichedStudentAssignmentFeedbackResult =
     selectedOption?: string | null;
   };
 import { ApiError, clearUndoTokens, downloadEndpoint } from './api';
+import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
+import type { MultipartUploadItem } from './multipartUpload';
 import {
   announceSessionChange,
   bumpSessionEpoch,
@@ -235,125 +237,21 @@ export interface SubmitAssignmentRequestOptions {
   signal?: AbortSignal;
 }
 
-function submitJsonWithProgress<T>(
-  path: string,
-  body: string,
-  options: SubmitAssignmentRequestOptions,
-): Promise<T> {
-  const startedEpoch = getSessionEpoch();
-  const sessionSignal = getSessionAbortSignal();
-
-  return new Promise<T>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    let settled = false;
-
-    const cleanup = () => {
-      options.signal?.removeEventListener('abort', onAbort);
-      sessionSignal?.removeEventListener('abort', onAbort);
-    };
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    const onAbort = () => {
-      xhr.abort();
-      if (getSessionEpoch() !== startedEpoch) {
-        fail(new StaleSessionError());
-      } else {
-        fail(new ApiError(0, '上传已取消'));
-      }
-    };
-
-    if (options.signal?.aborted || sessionSignal?.aborted) {
-      onAbort();
-      return;
-    }
-
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    sessionSignal?.addEventListener('abort', onAbort, { once: true });
-
-    xhr.open('POST', '/api' + path, true);
-    xhr.withCredentials = true;
-    xhr.setRequestHeader('Content-Type', 'application/json');
-
-    xhr.upload.onprogress = (ev) => {
-      if (settled) return;
-      if (ev.lengthComputable && ev.total > 0) {
-        const pct = Math.min(100, Math.max(0, Math.round((ev.loaded / ev.total) * 100)));
-        options.onUploadProgress?.(pct);
-      }
-    };
-
-    xhr.onload = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (getSessionEpoch() !== startedEpoch) {
-        reject(new StaleSessionError());
-        return;
-      }
-      let payload: unknown = null;
-      const ct = xhr.getResponseHeader('content-type') || '';
-      if (ct.includes('application/json') && xhr.responseText) {
-        try {
-          payload = JSON.parse(xhr.responseText);
-        } catch {
-          payload = null;
-        }
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        options.onUploadProgress?.(100);
-        resolve(payload as T);
-        return;
-      }
-      const message =
-        (payload &&
-        typeof payload === 'object' &&
-        'error' in payload &&
-        typeof payload.error === 'string'
-          ? payload.error
-          : null) || `请求失败（HTTP ${xhr.status}）`;
-      reject(new ApiError(xhr.status, message));
-    };
-
-    xhr.onerror = () => {
-      if (getSessionEpoch() !== startedEpoch) {
-        fail(new StaleSessionError());
-      } else {
-        fail(new ApiError(0, '无法连接到服务器，请检查网络连接'));
-      }
-    };
-
-    xhr.onabort = () => {
-      if (getSessionEpoch() !== startedEpoch) {
-        fail(new StaleSessionError());
-      } else {
-        fail(new ApiError(0, '上传已取消'));
-      }
-    };
-
-    xhr.send(body);
-  });
-}
+export type StudentSubmitUploadInput = Omit<StudentSubmitAssignmentInput, 'files'> & {
+  files: readonly MultipartUploadItem[];
+};
 
 export function submitMyAssignment(
   id: string,
-  body: StudentSubmitAssignmentInput,
+  body: StudentSubmitUploadInput,
   options?: SubmitAssignmentRequestOptions,
 ): Promise<StudentSubmitAssignmentResponse> {
   const path = `/student/assignments/${encodeURIComponent(id)}/submit`;
-  const serialized = JSON.stringify(body);
-  if (options?.onUploadProgress && typeof XMLHttpRequest !== 'undefined') {
-    return submitJsonWithProgress<StudentSubmitAssignmentResponse>(path, serialized, options);
-  }
-  return studentRequestJson<StudentSubmitAssignmentResponse>(path, {
-    method: 'POST',
-    body: serialized,
-    ...(options?.signal ? { signal: options.signal } : {}),
+  const { files, ...metadata } = body;
+  const form = buildMultipartFormData(metadata, { files });
+  return uploadMultipartJson<StudentSubmitAssignmentResponse>(path, form, {
+    onUploadProgress: options?.onUploadProgress,
+    signal: options?.signal,
   });
 }
 

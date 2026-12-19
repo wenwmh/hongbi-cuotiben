@@ -8,11 +8,11 @@ import type { ProgressEvent, Submission } from '@hongbi/schema';
 import type { Context } from './context.js';
 import { bad, HttpError, prefix } from './context.js';
 
-type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
+export type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
 
 const PDF_MAGIC = Buffer.from('%PDF-');
 const PNG_MAGIC = Buffer.from('89504e470d0a1a0a', 'hex');
-const PDF_HEADER_SCAN_BYTES = 1024;
+export const PDF_HEADER_SCAN_BYTES = 1024;
 const HEIF_BRANDS = new Set([
   'heic',
   'heix',
@@ -43,7 +43,7 @@ function isHeif(data: Buffer): boolean {
   return false;
 }
 
-function sniffAllowedUpload(data: Buffer): { mime: AllowedUploadMime; data: Buffer } | null {
+export function sniffAllowedUpload(data: Buffer): { mime: AllowedUploadMime; data: Buffer } | null {
   if (data.length >= 8 && data.subarray(0, 8).equals(PNG_MAGIC)) {
     return { mime: 'image/png', data };
   }

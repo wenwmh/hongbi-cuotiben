@@ -3,8 +3,17 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FileText, Sparkles, Upload, X } from 'lucide-react';
 import type { Batch, Paper, PaperSourceKind } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { prepareUploadPayloads } from '@/lib/files';
+import {
+  formatLimitMb,
+  MAX_SUBMISSION_BYTES,
+  MAX_SUBMISSION_FILES,
+  UPLOAD_LIMIT_HINT,
+  validateUploadFile,
+} from '@/lib/files';
+import { prepareMultipartFiles } from '@/lib/multipartUpload';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { Badge, Button, DialogActionBar, Field, Input, ModalDialog, cn } from '@/components/ui/primitives';
 
 export type PromoteMode = 'extract' | 'draft';
@@ -39,6 +48,7 @@ export function PromotePaperModal({
 }: PromotePaperModalProps) {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const submitLock = useSubmitLock();
 
   const [mode, setMode] = useState<PromoteMode>('extract');
@@ -48,6 +58,12 @@ export function PromotePaperModal({
   const [dragOver, setDragOver] = useState(false);
   const [titleError, setTitleError] = useState<string>();
   const [formError, setFormError] = useState<string>();
+  const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
+
+  useEffect(() => () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -67,14 +83,38 @@ export function PromotePaperModal({
       files: File[];
     }) => {
       if (vars.chosenMode === 'extract') {
-        const overridePayloads = vars.files.length > 0 ? await prepareUploadPayloads(vars.files) : undefined;
+        if (vars.files.length > 0) {
+          uploadAbortRef.current?.abort();
+          const controller = new AbortController();
+          uploadAbortRef.current = controller;
+          setUploadStage({ phase: 'preparing', done: 0, total: vars.files.length });
+          const overridePayloads = await prepareMultipartFiles(vars.files, {
+            onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
+          });
+          if (controller.signal.aborted) throw new Error('上传已取消');
+          setUploadStage({ phase: 'uploading', percent: 0 });
+          const res = await api.promoteBatchPaper(
+            batchId,
+            {
+              title: vars.paperTitle,
+              subject: vars.paperSubject,
+              extractWithAi: true,
+              sourceKind: 'library',
+              overrideSourceFiles: overridePayloads,
+            },
+            {
+              signal: controller.signal,
+              onProgress: (percent) => setUploadStage({ phase: 'uploading', percent }),
+            },
+          );
+          return { ...res, mode: 'extract' as const, sourceKind: 'library' as const };
+        }
         const res = await api.promoteBatchPaper(batchId, {
-          ...(submissionId && !overridePayloads ? { submissionId } : {}),
+          ...(submissionId ? { submissionId } : {}),
           title: vars.paperTitle,
           subject: vars.paperSubject,
           extractWithAi: true,
           sourceKind: 'library',
-          ...(overridePayloads ? { overrideSourceFiles: overridePayloads } : {}),
         });
         return { ...res, mode: 'extract' as const, sourceKind: 'library' as const };
       }
@@ -103,7 +143,11 @@ export function PromotePaperModal({
       onPromoted?.(res);
     },
     onError: (err) => setFormError((err as Error).message),
-    onSettled: () => submitLock.release(),
+    onSettled: () => {
+      uploadAbortRef.current = null;
+      setUploadStage(null);
+      submitLock.release();
+    },
   });
 
   const handleClose = () => {
@@ -116,7 +160,30 @@ export function PromotePaperModal({
   const addFiles = (incoming: FileList | File[]) => {
     const arr = Array.from(incoming);
     if (!arr.length) return;
-    setOverrideFiles((prev) => [...prev, ...arr].slice(0, 40));
+    const valid: File[] = [];
+    let firstError: string | undefined;
+    let totalBytes = overrideFiles.reduce((s, f) => s + f.size, 0);
+    for (const file of arr) {
+      const check = validateUploadFile(file);
+      if (!check.ok) {
+        firstError ??= check.error;
+        continue;
+      }
+      if (overrideFiles.length + valid.length >= MAX_SUBMISSION_FILES) {
+        firstError ??= `单次上传最多包含 ${MAX_SUBMISSION_FILES} 个文件`;
+        break;
+      }
+      if (totalBytes + file.size > MAX_SUBMISSION_BYTES) {
+        firstError ??= `所选文件总大小超过 ${formatLimitMb(MAX_SUBMISSION_BYTES)} MB 限制，请压缩或拆分后上传`;
+        continue;
+      }
+      totalBytes += file.size;
+      valid.push(file);
+    }
+    setFormError(firstError);
+    if (valid.length > 0) {
+      setOverrideFiles((prev) => [...prev, ...valid].slice(0, MAX_SUBMISSION_FILES));
+    }
   };
 
   return (
@@ -286,6 +353,7 @@ export function PromotePaperModal({
               <p className="text-xs text-[var(--ink-secondary)]">
                 点击或拖入空白试卷 PDF / 图片；不上传则自动复用本批次最清晰答卷作为底图
               </p>
+              <p className="text-[11px] text-[var(--ink-muted)]">{UPLOAD_LIMIT_HINT}</p>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -320,6 +388,13 @@ export function PromotePaperModal({
                 ))}
               </ul>
             )}
+
+            <UploadProgressBanner
+              stage={uploadStage}
+              ariaLabel="原卷上传进度"
+              slot="promote-upload-progress"
+              onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
+            />
           </div>
         )}
       </form>

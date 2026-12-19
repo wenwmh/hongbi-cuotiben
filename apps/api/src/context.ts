@@ -171,7 +171,7 @@ export function createApp(opts: ApiOptions) {
     logger: opts.logger ?? false,
     trustProxy: opts.trustProxy ? parseTrustProxy(opts.trustProxy.join(',')) : false,
     bodyLimit: 46_000_000,
-    requestTimeout: 60000,
+    requestTimeout: 180_000,
   }).withTypeProvider<ZodTypeProvider>();
 }
 export interface Context {

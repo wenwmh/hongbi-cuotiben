@@ -119,6 +119,8 @@ your-domain.example {
 - `PUBLIC_ORIGIN=https://your-domain.example`
 - `COOKIE_SECURE=true`
 
+> **提示**：若宿主机 Caddy 配置了 `request_body { max_size ... }`，请确保其上限不低于 `72MB`，以覆盖单文件 50 MiB PDF 及单次总计 64 MiB 的 `multipart/form-data` 流式上传。
+
 ---
 
 ## 5. 本地开发启动
