@@ -1,11 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import type { WriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import type { FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryRepositories, migrate, pgFromEnv } from '@hongbi/db';
 import type { PgRepositories, Repositories } from '@hongbi/db';
 import { hashPassword, LocalFsStorageAdapter, PyToolsClient, SecretBox } from '@hongbi/grading-core';
+import type { StorageAdapter } from '@hongbi/grading-core';
+import { z } from '@hongbi/schema';
 import { LocalEvents, Workflow, now } from '@hongbi/worker';
 import type { Job } from '@hongbi/worker';
 import { buildApi } from './index.js';
@@ -13,6 +19,9 @@ import {
   MAX_IMAGE_SINGLE_FILE_BYTES,
   MAX_PDF_SINGLE_FILE_BYTES,
   MAX_TOTAL_UPLOAD_BYTES,
+  UploadConcurrencyLimiter,
+  parseMultipartUpload,
+  persistStagedUploads,
 } from './multipart-upload.js';
 
 const MIB = 1024 * 1024;
@@ -518,4 +527,294 @@ describe('multipart/form-data streaming upload & 50 MiB PDF / 64 MiB total limit
 
     expect(await listUploadTempDirs()).toEqual(beforeTmp);
   }, 60_000);
+
+  it('rejects oversized JSON on /api/auth/logout (>64 KiB) and /api/classes (>2 MiB) with 413', async () => {
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ pad: 'a'.repeat(80_000) }),
+    });
+    expect(logoutRes.status).toBe(413);
+
+    const classesRes = await fetch(`${baseUrl}/api/classes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Cookie: teacherCookie,
+      },
+      body: JSON.stringify({ name: 'x'.repeat(2_200_000) }),
+    });
+    expect(classesRes.status).toBe(413);
+  });
+
+  it('rejects truncated metadata field (>2 MiB) with 413 and accepts application/json metadata part', async () => {
+    const beforeTmp = await listUploadTempDirs();
+
+    // 1. Metadata > 2 MiB triggers valueTruncated -> 413
+    const hugeMetaForm = new FormData();
+    hugeMetaForm.append('metadata', JSON.stringify({ title: 'a'.repeat(2_200_000), subject: '数学' }));
+    hugeMetaForm.append('sourceFiles', toBlob(makeExactPdf(4096, 'trunc'), 'application/pdf'), 't.pdf');
+    const truncRes = await postMultipart('/papers', hugeMetaForm, teacherCookie);
+    expect(truncRes.status).toBe(413);
+
+    // 2. Explicit Content-Type: application/json on metadata text part (no filename)
+    const boundary = '----HongbiJsonMetaBoundary71';
+    const pdfBytes = makeExactPdf(2048, 'json-meta');
+    const body = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="metadata"\r\n` +
+          `Content-Type: application/json\r\n\r\n` +
+          `${JSON.stringify({ title: 'JSON元数据段试卷', subject: '数学' })}\r\n` +
+          `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="sourceFiles"; filename="doc.pdf"\r\n` +
+          `Content-Type: application/pdf\r\n\r\n`,
+      ),
+      pdfBytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const jsonMetaRes = await fetch(`${baseUrl}/api/papers`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        Cookie: teacherCookie,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body,
+    });
+    expect(jsonMetaRes.status).toBe(201);
+    expect(await listUploadTempDirs()).toEqual(beforeTmp);
+  });
+
+  it('keeps requestFingerprint identical across JSON and multipart for batches and submissions', async () => {
+    const refPdf = makeExactPdf(4096, 'cross-proto-ref');
+    const batchReqId = randomUUID();
+
+    // 1. Create batch via JSON, then replay exact same requestId + file via multipart -> 200
+    const jsonBatchRes = await fetch(`${baseUrl}/api/batches`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Cookie: teacherCookie,
+      },
+      body: JSON.stringify({
+        requestId: batchReqId,
+        title: '跨协议幂等批次',
+        classId,
+        referenceText: '同一份说明',
+        referenceFiles: [{ name: 'ref.pdf', mime: 'application/pdf', data: refPdf.toString('base64') }],
+      }),
+    });
+    expect(jsonBatchRes.status).toBe(201);
+    const createdBatch = (await jsonBatchRes.json()) as { id: string };
+
+    const mpBatchForm = new FormData();
+    mpBatchForm.append(
+      'metadata',
+      JSON.stringify({
+        requestId: batchReqId,
+        title: '跨协议幂等批次',
+        classId,
+        referenceText: '同一份说明',
+      }),
+    );
+    mpBatchForm.append('referenceFiles', toBlob(refPdf, 'application/pdf'), 'ref.pdf');
+    const mpReplay = await postMultipart('/batches', mpBatchForm, teacherCookie);
+    expect(mpReplay.status).toBe(200);
+    expect(mpReplay.body.id).toBe(createdBatch.id);
+
+    // 2. Create submission via multipart, then replay exact same requestId + file via JSON -> 200
+    const subPdf = makeExactPdf(4096, 'cross-proto-sub');
+    const subReqId = randomUUID();
+    const mpSubForm = new FormData();
+    mpSubForm.append('metadata', JSON.stringify({ requestId: subReqId, label: '李四', studentId: null }));
+    mpSubForm.append('files', toBlob(subPdf, 'application/pdf'), 'ls.pdf');
+    const mpSubRes = await postMultipart(`/batches/${createdBatch.id}/submissions`, mpSubForm, teacherCookie);
+    expect(mpSubRes.status).toBe(201);
+    const createdSubId = String(mpSubRes.body.id);
+
+    const jsonSubReplay = await fetch(`${baseUrl}/api/batches/${createdBatch.id}/submissions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Cookie: teacherCookie,
+      },
+      body: JSON.stringify({
+        requestId: subReqId,
+        label: '李四',
+        studentId: null,
+        files: [{ name: 'ls.pdf', mime: 'application/pdf', data: subPdf.toString('base64') }],
+      }),
+    });
+    expect(jsonSubReplay.status).toBe(200);
+    const replayedSub = (await jsonSubReplay.json()) as { id: string };
+    expect(replayedSub.id).toBe(createdSubId);
+
+    // 3. Pre-stream state guard on POST /api/submissions/:id/run rejects done/queued submissions with 409 before writing temp files
+    const beforeTmp = await listUploadTempDirs();
+    const beforeStorage = await listStorageFiles(storageDir);
+    const badRetryForm = new FormData();
+    badRetryForm.append('metadata', JSON.stringify({ label: '不允许覆盖' }));
+    badRetryForm.append('files', toBlob(makeExactPdf(4096, 'blocked-retry'), 'application/pdf'), 'x.pdf');
+    const badRetryRes = await postMultipart(`/submissions/${createdSubId}/run`, badRetryForm, teacherCookie);
+    expect(badRetryRes.status).toBe(409);
+    expect(await listUploadTempDirs()).toEqual(beforeTmp);
+    expect(await listStorageFiles(storageDir)).toEqual(beforeStorage);
+  });
+
+  it('enforces UploadConcurrencyLimiter slot handoff, disconnect eviction, mkdtemp failure release, and ENOSPC stream cleanup', async () => {
+    // 1. Direct slot handoff: concurrent active count must never exceed maxConcurrent
+    const limiter = new UploadConcurrencyLimiter(1, 4, 5_000);
+    const rel1 = await limiter.acquire();
+    expect(limiter.activeCount).toBe(1);
+    const p2 = limiter.acquire();
+    const p3 = limiter.acquire();
+    expect(limiter.queuedCount).toBe(2);
+
+    rel1();
+    // Immediately after handoff, activeCount stays 1 (not 0), so a racing acquire() must queue instead of jumping ahead
+    expect(limiter.activeCount).toBe(1);
+    const p4 = limiter.acquire();
+    expect(limiter.activeCount).toBe(1);
+
+    const rel2 = await p2;
+    expect(limiter.activeCount).toBe(1);
+    rel2();
+    const rel3 = await p3;
+    rel3();
+    const rel4 = await p4;
+    rel4();
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.queuedCount).toBe(0);
+
+    // 2. Client disconnect evicts queued waiter immediately
+    const hold = await limiter.acquire();
+    const disconnectEmitter = new EventEmitter();
+    const queuedPromise = limiter.acquire(disconnectEmitter);
+    expect(limiter.queuedCount).toBe(1);
+    disconnectEmitter.emit('close');
+    await expect(queuedPromise).rejects.toMatchObject({ statusCode: 408 });
+    expect(limiter.queuedCount).toBe(0);
+    hold();
+    expect(limiter.activeCount).toBe(0);
+
+    // 3. mkdtemp failure releases acquired concurrency slot (no leak/deadlock)
+    const fakeReqBase = {
+      raw: new EventEmitter(),
+      parts: () => (async function* () {})(),
+    } as unknown as FastifyRequest;
+    await expect(
+      parseMultipartUpload(fakeReqBase, {
+        metaSchema: z.object({}),
+        fileFields: { files: { min: 0, max: 1 } },
+        fsHooks: {
+          limiter,
+          makeTempDir: async () => {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+          },
+        },
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+    expect(limiter.activeCount).toBe(0);
+
+    // 4. WriteStream error (e.g. ENOSPC) is caught without unhandled 'error' event and cleans up temp dir
+    const beforeTmp = await listUploadTempDirs();
+    const fakePdf = makeExactPdf(8192, 'enospc');
+    const failingReq = {
+      raw: new EventEmitter(),
+      parts: () =>
+        (async function* () {
+          yield {
+            type: 'file',
+            fieldname: 'files',
+            filename: 'enospc.pdf',
+            mimetype: 'application/pdf',
+            file: Readable.from([fakePdf.subarray(0, 4096), fakePdf.subarray(4096)]),
+          };
+        })(),
+    } as unknown as FastifyRequest;
+
+    await expect(
+      parseMultipartUpload(failingReq, {
+        metaSchema: z.object({}),
+        fileFields: { files: { min: 1, max: 1 } },
+        fsHooks: {
+          limiter,
+          createFileStream: () => {
+            const ws = new Writable({
+              write(_chunk, _enc, cb) {
+                cb(Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' }));
+              },
+            });
+            return ws as unknown as WriteStream;
+          },
+        },
+      }),
+    ).rejects.toThrow(/ENOSPC/);
+    expect(limiter.activeCount).toBe(0);
+    expect(await listUploadTempDirs()).toEqual(beforeTmp);
+
+    // 5. persistStagedUploads deletes attemptedKeys even if putFile rejects mid-flight
+    const deletedKeys: string[] = [];
+    const flakyStorage: StorageAdapter = {
+      put: async () => {},
+      putFile: async () => {
+        throw new Error('simulated S3 timeout after partial write');
+      },
+      get: async () => Buffer.alloc(0),
+      delete: async (k) => {
+        deletedKeys.push(k);
+      },
+    };
+    await expect(
+      persistStagedUploads(
+        flakyStorage,
+        [{ field: 'files', name: 'a.pdf', mime: 'application/pdf', bytes: 100, sha256: 'abc', tempPath: '/nonexistent' }],
+        'originals/test',
+      ),
+    ).rejects.toThrow(/simulated S3 timeout/);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys[0]).toMatch(/^originals\/test\//);
+  });
+
+  it('rejects rate-limited multipart upload before writing temp files or storage objects', async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const spamTeacherName = `mp_spam_${suffix}`;
+    const spamTeacherId = randomUUID();
+    const password = 'ValidPassword123456!';
+    await db.put('users', {
+      id: spamTeacherId,
+      username: spamTeacherName,
+      role: 'teacher',
+      passwordHash: await hashPassword(password),
+      prefs: { locale: 'zh-CN' },
+      disabled: false,
+      createdAt: now(),
+    });
+    const spamCookie = await loginAs(spamTeacherName, password);
+
+    // Exhaust upload limiter (120/min) via lightweight multipart requests with empty invalid metadata
+    for (let i = 0; i < 120; i++) {
+      const f = new FormData();
+      f.append('metadata', JSON.stringify({ title: '', subject: '' }));
+      const r = await postMultipart('/assignments', f, spamCookie);
+      expect(r.status).not.toBe(429);
+    }
+
+    const beforeTmp = await listUploadTempDirs();
+    const beforeStorage = await listStorageFiles(storageDir);
+    const blockedForm = new FormData();
+    blockedForm.append('metadata', JSON.stringify({ title: '限流后测试', subject: '数学' }));
+    blockedForm.append('sourceFiles', toBlob(makeExactPdf(4096, 'rate-limited'), 'application/pdf'), 'rl.pdf');
+    const blockedRes = await postMultipart('/papers', blockedForm, spamCookie);
+    expect(blockedRes.status).toBe(429);
+    expect(await listUploadTempDirs()).toEqual(beforeTmp);
+    expect(await listStorageFiles(storageDir)).toEqual(beforeStorage);
+  });
 });

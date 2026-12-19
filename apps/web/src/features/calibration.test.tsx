@@ -527,6 +527,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
         expect.objectContaining({
           solveBeforeGrade: false,
         }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
     await screen.findByText('grade-page');

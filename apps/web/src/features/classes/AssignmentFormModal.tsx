@@ -11,8 +11,9 @@ import {
   type CreateAssignmentInput,
   type UpdateAssignmentInput,
 } from '@/lib/assignmentsApi';
-import { mergeReorderedItems, UPLOAD_LIMIT_HINT, validateUploadFile } from '@/lib/files';
+import { mergeReorderedItems, UPLOAD_LIMIT_HINT, validateIncomingFiles } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import {
@@ -212,6 +213,7 @@ export function AssignmentFormModal({
         setUploadStage({ phase: 'preparing', done: 0, total: payload.files.length });
         const attachments = await prepareMultipartFiles(payload.files, {
           maxFiles: MAX_ASSIGNMENT_ATTACHMENTS,
+          signal: controller.signal,
           onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
         });
         if (controller.signal.aborted) throw new Error('上传已取消');
@@ -241,7 +243,10 @@ export function AssignmentFormModal({
       onSaved?.(created);
       push(`已发布班级作业「${created.title}」`, 'success');
     },
-    onError: (err) => setFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setFormError((err as Error).message);
+    },
     onSettled: () => {
       uploadAbortRef.current = null;
       setUploadStage(null);
@@ -261,7 +266,10 @@ export function AssignmentFormModal({
       onSaved?.(updated);
       push(`已更新作业「${updated.title}」`, 'success');
     },
-    onError: (err) => setFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setFormError((err as Error).message);
+    },
     onSettled: () => submitLock.release(),
   });
 
@@ -269,27 +277,12 @@ export function AssignmentFormModal({
 
   const handlePickAttachments = (rawList: FileList | null) => {
     if (!rawList || rawList.length === 0) return;
-    const nextValid: File[] = [];
-    const errors: string[] = [];
-    for (const file of Array.from(rawList)) {
-      const check = validateUploadFile(file);
-      if (check.ok) nextValid.push(file);
-      else errors.push(check.error);
-    }
-    if (errors.length > 0) {
-      setAttachmentError(errors[0]);
-    } else {
-      setAttachmentError(undefined);
-    }
-    if (nextValid.length > 0) {
-      setAttachmentFiles((prev) => {
-        const merged = [...prev, ...nextValid];
-        if (merged.length > MAX_ASSIGNMENT_ATTACHMENTS) {
-          setAttachmentError(`最多上传 ${MAX_ASSIGNMENT_ATTACHMENTS} 个作业附件，已自动截断多余文件`);
-          return merged.slice(0, MAX_ASSIGNMENT_ATTACHMENTS);
-        }
-        return merged;
-      });
+    const { valid, error } = validateIncomingFiles(Array.from(rawList), attachmentFiles, {
+      maxFiles: MAX_ASSIGNMENT_ATTACHMENTS,
+    });
+    setAttachmentError(error);
+    if (valid.length > 0) {
+      setAttachmentFiles((prev) => [...prev, ...valid]);
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -386,24 +379,34 @@ export function AssignmentFormModal({
       }
       widthClass="max-w-2xl"
       footer={
-        <DialogActionBar error={formError}>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={isPending}
-            onClick={() => onOpenChange(false)}
-          >
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form={formId}
-            variant={mode === 'edit' ? 'primary' : 'brand'}
-            loading={isPending}
-          >
-            {mode === 'edit' ? '保存修改' : '发布班级作业'}
-          </Button>
-        </DialogActionBar>
+        <div className="w-full space-y-2.5">
+          <UploadProgressBanner
+            stage={uploadStage}
+            ariaLabel="作业附件上传进度"
+            slot="assignment-upload-progress"
+            onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
+          />
+          <DialogActionBar error={formError}>
+            {!uploadStage && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={isPending}
+                onClick={() => onOpenChange(false)}
+              >
+                取消
+              </Button>
+            )}
+            <Button
+              type="submit"
+              form={formId}
+              variant={mode === 'edit' ? 'primary' : 'brand'}
+              loading={isPending}
+            >
+              {mode === 'edit' ? '保存修改' : '发布班级作业'}
+            </Button>
+          </DialogActionBar>
+        </div>
       }
     >
       <form id={formId} onSubmit={handleSubmit} className="space-y-4">
@@ -560,6 +563,7 @@ export function AssignmentFormModal({
             {attachmentFiles.length > 0 && (
               <FileThumbStrip
                 files={attachmentFiles}
+                disabled={isPending}
                 onMove={handleMoveAttachment}
                 onReorderFiles={(ordered) =>
                   setAttachmentFiles((curr) => mergeReorderedItems(curr, ordered))
@@ -569,12 +573,6 @@ export function AssignmentFormModal({
                 enableAiSort={false}
               />
             )}
-            <UploadProgressBanner
-              stage={uploadStage}
-              ariaLabel="作业附件上传进度"
-              slot="assignment-upload-progress"
-              onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
-            />
           </div>
         )}
 

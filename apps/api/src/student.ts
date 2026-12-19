@@ -37,6 +37,8 @@ import {
   deny,
   exists,
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   prefix,
   requireState,
@@ -729,7 +731,7 @@ export function studentRoutes(ctx: Context) {
   const studentSubmitMetaSchema = studentSubmitAssignmentInput.omit({ files: true });
   app.post(
     prefix + '/student/assignments/:id/submit',
-    { schema: { params: one } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one } },
     async (req, reply) => {
       const a = await student(req);
       const asgn = await requireEnrollment(a.id, req.params.id);
@@ -1002,7 +1004,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/search-by-image',
-    { schema: { body: mistakeImageSearchInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: mistakeImageSearchInput } },
     async (req, reply) => {
       const a = await student(req);
       const { signal, clientSignal, timeoutSignal, cleanup } = createInteractiveAbortSignal(req, reply, 60_000);
@@ -1098,7 +1100,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/:id/corrections',
-    { schema: { params: one, body: studentCorrectionInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: studentCorrectionInput } },
     async (req, reply) => {
       const a = await student(req);
       const pre = exists(await db.get('mistakes', req.params.id));
@@ -1169,7 +1171,7 @@ export function studentRoutes(ctx: Context) {
 
   app.post(
     prefix + '/student/mistakes/:id/corrections/check',
-    { schema: { params: one, body: correctionCheckInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { params: one, body: correctionCheckInput } },
     async (req, reply) => {
       const a = await student(req);
       const m = await readStudentMistake(a.id, req.params.id);

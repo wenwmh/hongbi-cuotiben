@@ -41,6 +41,7 @@ import {
   deny,
   exists,
   HttpError,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   parseOptionalBody,
   prefix,
@@ -240,14 +241,18 @@ export function assignmentRoutes(ctx: Context) {
   const createAssignmentMetaSchema = createAssignmentInput.omit({ attachments: true });
   app.post(
     prefix + '/assignments',
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT },
     async (req, reply) => {
       const a = await teacher(req);
       let meta: z.output<typeof createAssignmentMetaSchema>;
       let attachmentCount: number;
+      let uploadLimitConsumed = false;
       let cleanupStaged: (() => Promise<void>) | undefined;
       let persistAttachments: (assignmentId: string) => Promise<Assignment['attachments']>;
 
       if (req.isMultipart()) {
+        limitUpload(a.id);
+        uploadLimitConsumed = true;
         const staged = await parseMultipartUpload(req, {
           metaSchema: createAssignmentMetaSchema,
           fileFields: { attachments: { min: 0, max: 20 } },
@@ -295,7 +300,7 @@ export function assignmentRoutes(ctx: Context) {
         if (promptTemplateId !== undefined && promptTemplateId !== null) {
           await validatePromptTemplateId(db, ownerId, 'grade', promptTemplateId);
         }
-        if (attachmentCount > 0) limitUpload(a.id);
+        if (attachmentCount > 0 && !uploadLimitConsumed) limitUpload(a.id);
 
         const assignmentId = randomUUID();
         const batchId = randomUUID();

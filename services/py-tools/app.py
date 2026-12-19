@@ -21,7 +21,8 @@ import zipfile
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from python_multipart.multipart import MultipartParser, parse_options_header
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
 from starlette.responses import JSONResponse, StreamingResponse
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -308,6 +309,7 @@ class PdfBodyBudget:
             slots = self.slots
             wait_timeout = PDF_QUEUE_WAIT_SECONDS
         acquired = False
+        deferred_release = False
         try:
             try:
                 await asyncio.wait_for(slots.acquire(), timeout=wait_timeout)
@@ -315,16 +317,35 @@ class PdfBodyBudget:
             except TimeoutError:
                 msg = 'DOCX tools queue timed out; retry later' if is_docx else 'PDF tools queue timed out; retry later'
                 return await reject(503, msg)
+            scope['_pdf_pending_tasks'] = []
             return await self.stream_guarded(scope, receive, send, reject, limit, is_multipart)
         finally:
-            if acquired: slots.release()
-            if is_docx:
-                self.docx_admitted -= 1
-            else:
-                self.admitted -= 1
+            pending_tasks = [t for t in scope.pop('_pdf_pending_tasks', []) if not t.done()]
+            if acquired and pending_tasks:
+                deferred_release = True
+                remaining = len(pending_tasks)
+                def _on_thread_done(_fut):
+                    nonlocal remaining
+                    remaining -= 1
+                    if remaining <= 0:
+                        slots.release()
+                        if is_docx:
+                            self.docx_admitted -= 1
+                        else:
+                            self.admitted -= 1
+                for task in pending_tasks:
+                    task.add_done_callback(_on_thread_done)
+            if not deferred_release:
+                if acquired:
+                    slots.release()
+                if is_docx:
+                    self.docx_admitted -= 1
+                else:
+                    self.admitted -= 1
 
     async def stream_guarded(self, scope, receive, send, reject, limit, is_multipart):
         received = 0
+        body_complete = False
         response_started = False
         loop = asyncio.get_running_loop()
         deadline = loop.time() + (120.0 if is_multipart else 30.0)
@@ -336,7 +357,9 @@ class PdfBodyBudget:
             await send(message)
 
         async def guarded_receive():
-            nonlocal received
+            nonlocal received, body_complete
+            if body_complete:
+                return await receive()
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise _BodyTimeoutError()
@@ -349,6 +372,10 @@ class PdfBodyBudget:
                 received += len(body)
                 if received > limit:
                     raise _BodyTooLargeError()
+                if not event.get('more_body'):
+                    body_complete = True
+            elif event['type'] == 'http.disconnect':
+                body_complete = True
             return event
 
         try:
@@ -684,6 +711,46 @@ def _accepts_binary_pdf(request: Request) -> bool:
     return 'application/pdf' in request.headers.get('accept', '').lower()
 
 
+MULTIPART_MAX_PARTS = 250
+MULTIPART_MAX_TEXT_FIELDS = 32
+MULTIPART_MAX_PART_HEADERS = 32
+MULTIPART_MAX_PART_HEADER_BYTES = 16 * 1024
+
+
+async def _run_pdf_thread(
+    request: Request,
+    fn,
+    cleanup_paths: list[str] | None = None,
+):
+    paths = list(cleanup_paths or [])
+    def _runner():
+        try:
+            return fn()
+        finally:
+            for p in paths:
+                _safe_unlink(p)
+    task = asyncio.create_task(asyncio.to_thread(_runner))
+    pending = request.scope.get('_pdf_pending_tasks')
+    if isinstance(pending, list):
+        pending.append(task)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        def _close_unused_result(fut: asyncio.Future):
+            try:
+                res = fut.result()
+            except BaseException:
+                return
+            bg = getattr(res, 'background', None)
+            if bg is not None and callable(getattr(bg, 'func', None)):
+                try:
+                    bg.func(*getattr(bg, 'args', ()), **getattr(bg, 'kwargs', {}))
+                except BaseException:
+                    pass
+        task.add_done_callback(_close_unused_result)
+        raise
+
+
 async def _parse_multipart_to_tempfiles(
     request: Request,
     *,
@@ -692,6 +759,8 @@ async def _parse_multipart_to_tempfiles(
     max_file_bytes: int,
     max_total_file_bytes: int,
     max_field_bytes: int = 512_000,
+    max_parts: int = MULTIPART_MAX_PARTS,
+    max_text_fields: int = MULTIPART_MAX_TEXT_FIELDS,
 ) -> tuple[dict[str, str], list[tuple[str, str, int]]]:
     ct = request.headers.get('content-type', '').encode('latin-1', errors='ignore')
     _, params = parse_options_header(ct)
@@ -704,6 +773,8 @@ async def _parse_multipart_to_tempfiles(
     temp_paths: list[str] = []
 
     cur_headers: dict[bytes, bytes] = {}
+    cur_header_count = 0
+    cur_header_bytes = 0
     cur_header_name = bytearray()
     cur_header_value = bytearray()
     cur_field_name = ''
@@ -712,13 +783,22 @@ async def _parse_multipart_to_tempfiles(
     cur_file_path: str | None = None
     cur_file_bytes = 0
     cur_field_buf = bytearray()
+    total_parts = 0
+    total_text_fields = 0
     total_file_bytes = 0
     total_field_bytes = 0
 
     def on_part_begin():
-        nonlocal cur_headers, cur_header_name, cur_header_value, cur_field_name
+        nonlocal cur_headers, cur_header_count, cur_header_bytes
+        nonlocal cur_header_name, cur_header_value, cur_field_name
         nonlocal cur_is_file, cur_file, cur_file_path, cur_file_bytes, cur_field_buf
+        nonlocal total_parts
+        total_parts += 1
+        if total_parts > max_parts:
+            raise HTTPException(400, 'too many multipart parts')
         cur_headers = {}
+        cur_header_count = 0
+        cur_header_bytes = 0
         cur_header_name = bytearray()
         cur_header_value = bytearray()
         cur_field_name = ''
@@ -729,19 +809,31 @@ async def _parse_multipart_to_tempfiles(
         cur_field_buf = bytearray()
 
     def on_header_field(data: bytes, start: int, end: int):
+        nonlocal cur_header_bytes
+        cur_header_bytes += end - start
+        if cur_header_bytes > MULTIPART_MAX_PART_HEADER_BYTES:
+            raise HTTPException(400, 'multipart part headers too large')
         cur_header_name.extend(data[start:end])
 
     def on_header_value(data: bytes, start: int, end: int):
+        nonlocal cur_header_bytes
+        cur_header_bytes += end - start
+        if cur_header_bytes > MULTIPART_MAX_PART_HEADER_BYTES:
+            raise HTTPException(400, 'multipart part headers too large')
         cur_header_value.extend(data[start:end])
 
     def on_header_end():
-        nonlocal cur_header_name, cur_header_value
+        nonlocal cur_header_name, cur_header_value, cur_header_count
+        cur_header_count += 1
+        if cur_header_count > MULTIPART_MAX_PART_HEADERS:
+            raise HTTPException(400, 'too many multipart part headers')
         cur_headers[bytes(cur_header_name).lower()] = bytes(cur_header_value)
         cur_header_name = bytearray()
         cur_header_value = bytearray()
 
     def on_headers_finished():
         nonlocal cur_field_name, cur_is_file, cur_file, cur_file_path, cur_file_bytes
+        nonlocal total_text_fields
         disp = cur_headers.get(b'content-disposition', b'')
         _, disp_params = parse_options_header(disp)
         raw_name = disp_params.get(b'name', b'')
@@ -758,6 +850,9 @@ async def _parse_multipart_to_tempfiles(
             temp_paths.append(cur_file_path)
             cur_file_bytes = 0
         else:
+            total_text_fields += 1
+            if total_text_fields > max_text_fields:
+                raise HTTPException(400, 'too many multipart text fields')
             cur_is_file = False
 
     def on_part_data(data: bytes, start: int, end: int):
@@ -801,13 +896,26 @@ async def _parse_multipart_to_tempfiles(
             'on_part_data': on_part_data,
             'on_part_end': on_part_end,
         },
+        max_header_count=MULTIPART_MAX_PART_HEADERS,
+        max_header_size=MULTIPART_MAX_PART_HEADER_BYTES,
     )
     try:
         async for chunk in request.stream():
             if chunk:
                 parser.write(chunk)
         parser.finalize()
+        if parser.state != MultipartState.END or cur_file is not None or cur_file_path is not None:
+            raise HTTPException(400, 'truncated or malformed multipart body')
         return fields, files_out
+    except (MultipartParseError, UnicodeDecodeError) as exc:
+        if cur_file is not None:
+            try:
+                cur_file.close()
+            except OSError:
+                pass
+        for path in temp_paths:
+            _safe_unlink(path)
+        raise HTTPException(400, 'invalid multipart payload') from exc
     except BaseException:
         if cur_file is not None:
             try:
@@ -882,7 +990,9 @@ async def document_info(request: Request):
             max_file_bytes=DOCUMENT_BYTES,
             max_total_file_bytes=DOCUMENT_BYTES,
         )
-        tmp_path = files[0][1] if files else None
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
         try:
             mime = fields.get('mime', '')
             if not tmp_path or mime not in ALLOWED_DOC_MIMES:
@@ -890,7 +1000,8 @@ async def document_info(request: Request):
             def _run_info() -> dict[str, int]:
                 with pdf_lock, open_document_path(tmp_path, mime) as doc:
                     return {'page_count': len(doc)}
-            return await asyncio.to_thread(_run_info)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_info, cleanup_paths=paths)
         except HTTPException:
             raise
         except DocumentError as e:
@@ -900,8 +1011,9 @@ async def document_info(request: Request):
         except Exception as e:
             raise HTTPException(422, 'cannot open source') from e
         finally:
-            for _, p, _ in files:
-                _safe_unlink(p)
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
     raw_body = await request.body()
     try:
         body = Document.model_validate_json(raw_body)
@@ -911,7 +1023,7 @@ async def document_info(request: Request):
         with pdf_lock, open_document(body) as doc:
             return {'page_count': len(doc)}
     try:
-        return await asyncio.to_thread(_run_json_info)
+        return await _run_pdf_thread(request, _run_json_info)
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
@@ -930,7 +1042,9 @@ async def render(request: Request):
             max_file_bytes=DOCUMENT_BYTES,
             max_total_file_bytes=DOCUMENT_BYTES,
         )
-        tmp_path = files[0][1] if files else None
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
         try:
             mime = fields.get('mime', '')
             if not tmp_path or mime not in ALLOWED_DOC_MIMES:
@@ -940,7 +1054,8 @@ async def render(request: Request):
             def _run_render():
                 with pdf_lock, open_document_path(tmp_path, mime) as doc:
                     return _render_doc(doc, mime, start_page, end_page)
-            return await asyncio.to_thread(_run_render)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_render, cleanup_paths=paths)
         except HTTPException:
             raise
         except DocumentError as e:
@@ -950,8 +1065,9 @@ async def render(request: Request):
         except Exception as e:
             raise HTTPException(422, 'cannot render source') from e
         finally:
-            for _, p, _ in files:
-                _safe_unlink(p)
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
     raw_body = await request.body()
     try:
         body = RenderDocument.model_validate_json(raw_body)
@@ -961,7 +1077,7 @@ async def render(request: Request):
         with pdf_lock, open_document(body) as doc:
             return _render_doc(doc, body.mime, body.start_page, body.end_page)
     try:
-        return await asyncio.to_thread(_run_json_render)
+        return await _run_pdf_thread(request, _run_json_render)
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
@@ -1234,7 +1350,9 @@ async def annotate(request: Request):
             max_file_bytes=DOCUMENT_BYTES,
             max_total_file_bytes=DOCUMENT_BYTES,
         )
-        tmp_path = files[0][1] if files else None
+        paths = [p for _, p, _ in files]
+        tmp_path = paths[0] if paths else None
+        handed_off = False
         try:
             mime = fields.get('mime', '')
             if not tmp_path or mime not in ALLOWED_DOC_MIMES:
@@ -1251,7 +1369,8 @@ async def annotate(request: Request):
             def _run_annotate():
                 with pdf_lock, open_document_path(tmp_path, mime, for_annotate=True) as src:
                     return _annotate_doc(src, meta.annotations, meta.header, binary=binary)
-            return await asyncio.to_thread(_run_annotate)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_annotate, cleanup_paths=paths)
         except HTTPException:
             raise
         except DocumentError as e:
@@ -1261,8 +1380,9 @@ async def annotate(request: Request):
         except Exception as e:
             raise HTTPException(422, 'cannot annotate source') from e
         finally:
-            for _, p, _ in files:
-                _safe_unlink(p)
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
     raw_body = await request.body()
     try:
         body = Annotated.model_validate_json(raw_body)
@@ -1272,7 +1392,7 @@ async def annotate(request: Request):
         with pdf_lock, open_document(body, for_annotate=True) as src:
             return _annotate_doc(src, body.annotations, body.header, binary=binary)
     try:
-        return await asyncio.to_thread(_run_json_annotate)
+        return await _run_pdf_thread(request, _run_json_annotate)
     except DocumentError as e:
         raise HTTPException(422, str(e)) from e
     except Image.DecompressionBombError as e:
@@ -1301,23 +1421,27 @@ async def merge(request: Request):
             max_file_bytes=PDF_BYTES,
             max_total_file_bytes=PDF_BYTES,
         )
-        if not files:
+        paths = [p for _, p, _ in files]
+        if not paths:
             raise HTTPException(422, 'no documents to merge')
+        handed_off = False
         try:
             def _run_merge():
                 with pdf_lock, pdf.open() as out:
-                    for _, tmp_path, _ in files:
+                    for tmp_path in paths:
                         with open_document_path(tmp_path, 'application/pdf', PDF_BYTES) as src:
                             clean_pages(src, out)
                     return encode_pdf(out, binary=binary)
-            return await asyncio.to_thread(_run_merge)
+            handed_off = True
+            return await _run_pdf_thread(request, _run_merge, cleanup_paths=paths)
         except HTTPException:
             raise
         except Exception as e:
             raise HTTPException(422, 'cannot merge sources') from e
         finally:
-            for _, p, _ in files:
-                _safe_unlink(p)
+            if not handed_off:
+                for p in paths:
+                    _safe_unlink(p)
     raw_body = await request.body()
     try:
         body = Merge.model_validate_json(raw_body)
@@ -1332,7 +1456,7 @@ async def merge(request: Request):
                     clean_pages(src, out)
             return encode_pdf(out, binary=binary)
     try:
-        return await asyncio.to_thread(_run_json_merge)
+        return await _run_pdf_thread(request, _run_json_merge)
     except Exception as e:
         raise HTTPException(422, 'cannot merge sources') from e
 

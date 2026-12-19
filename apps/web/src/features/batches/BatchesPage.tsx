@@ -38,9 +38,10 @@ import {
   isDocxFile,
   mergeReorderedItems,
   UPLOAD_LIMIT_HINT,
-  validateUploadFile,
+  validateIncomingFiles,
 } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { localDateTimeInputToIso } from '@/features/classes/AssignmentFormModal';
@@ -612,14 +613,8 @@ export function BatchesPage() {
 
   const openQuickFiles = (raw: FileList | File[], append = quickOpen) => {
     if (quickGradePendingRef.current) return 0;
-    const valid: File[] = [];
-    const bad: string[] = [];
-    for (const f of Array.from(raw)) {
-      const check = validateUploadFile(f);
-      if (check.ok) valid.push(f);
-      else bad.push(check.error);
-    }
-    if (bad.length) push(`已忽略 ${bad.length} 个文件：${bad[0]}`, 'error');
+    const { valid, error } = validateIncomingFiles(Array.from(raw), append ? quickFiles : []);
+    if (error) push(error, 'error');
     if (!valid.length) return 0;
     if (append) {
       setQuickFiles((prev) => [...prev, ...valid]);
@@ -668,6 +663,7 @@ export function BatchesPage() {
       quickUploadAbortRef.current = controller;
       setQuickUploadStage({ phase: 'preparing', done: 0, total: quickFiles.length });
       const payloads = await prepareMultipartFiles(quickFiles, {
+        signal: controller.signal,
         onProgress: (done, total) => setQuickUploadStage({ phase: 'preparing', done, total }),
       });
       if (controller.signal.aborted) throw new Error('上传已取消');
@@ -802,7 +798,9 @@ export function BatchesPage() {
         };
         let createdBatch: Awaited<ReturnType<typeof api.createBatch>>;
         try {
-          createdBatch = await api.createBatch(quickCreatePayload.current);
+          createdBatch = await api.createBatch(quickCreatePayload.current, {
+            signal: controller.signal,
+          });
         } catch (err) {
           if (err instanceof ApiError && [400, 403, 404, 422].includes(err.status)) {
             quickCreatePayload.current = null;
@@ -852,6 +850,7 @@ export function BatchesPage() {
         },
       );
       if (sub.status === 'failed') {
+        if (controller.signal.aborted) throw new ApiError(0, '上传已取消');
         await api.runSubmission(sub.id);
       }
       return { batchId, submissionId: sub.id };
@@ -875,7 +874,10 @@ export function BatchesPage() {
       push('整卷已提交，AI 正在后台一次性整卷批改', 'success');
       navigate(`/batches/${batchId}/submissions/${submissionId}`);
     },
-    onError: (err) => setQuickFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setQuickFormError((err as Error).message);
+    },
     onSettled: () => {
       quickUploadAbortRef.current = null;
       setQuickUploadStage(null);
@@ -896,6 +898,7 @@ export function BatchesPage() {
         createUploadAbortRef.current = controller;
         setCreateUploadStage({ phase: 'preparing', done: 0, total: refFiles.length });
         uploadedRefs = await prepareMultipartFiles(refFiles, {
+          signal: controller.signal,
           onProgress: (done, total) => setCreateUploadStage({ phase: 'preparing', done, total }),
         });
         if (controller.signal.aborted) throw new Error('上传已取消');
@@ -941,7 +944,10 @@ export function BatchesPage() {
       push(`已创建阅卷任务「${created.title}」`, 'success');
       navigate(`/batches/${created.id}`);
     },
-    onError: (err) => setCreateFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setCreateFormError((err as Error).message);
+    },
     onSettled: () => {
       createUploadAbortRef.current = null;
       setCreateUploadStage(null);
@@ -961,6 +967,7 @@ export function BatchesPage() {
         setCreateUploadStage({ phase: 'preparing', done: 0, total: payload.files.length });
         const attachments = await prepareMultipartFiles(payload.files, {
           maxFiles: MAX_ASSIGNMENT_ATTACHMENTS,
+          signal: controller.signal,
           onProgress: (done, total) => setCreateUploadStage({ phase: 'preparing', done, total }),
         });
         if (controller.signal.aborted) throw new Error('上传已取消');
@@ -1004,7 +1011,10 @@ export function BatchesPage() {
       push(`已发布班级作业「${created.title}」`, 'success');
       navigate(`/batches/${created.batchId}`);
     },
-    onError: (err) => setAsgnFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setAsgnFormError((err as Error).message);
+    },
     onSettled: () => {
       createUploadAbortRef.current = null;
       setCreateUploadStage(null);
@@ -1060,23 +1070,12 @@ export function BatchesPage() {
 
   const handlePickAsgnAttachments = (rawList: FileList | null) => {
     if (!rawList || rawList.length === 0) return;
-    const nextValid: File[] = [];
-    const errors: string[] = [];
-    for (const file of Array.from(rawList)) {
-      const check = validateUploadFile(file);
-      if (check.ok) nextValid.push(file);
-      else errors.push(check.error);
-    }
-    setAsgnAttachmentError(errors.length > 0 ? errors[0] : undefined);
-    if (nextValid.length > 0) {
-      setAsgnAttachments((prev) => {
-        const merged = [...prev, ...nextValid];
-        if (merged.length > MAX_ASSIGNMENT_ATTACHMENTS) {
-          setAsgnAttachmentError(`最多上传 ${MAX_ASSIGNMENT_ATTACHMENTS} 个作业附件，已自动截断多余文件`);
-          return merged.slice(0, MAX_ASSIGNMENT_ATTACHMENTS);
-        }
-        return merged;
-      });
+    const { valid, error } = validateIncomingFiles(Array.from(rawList), asgnAttachments, {
+      maxFiles: MAX_ASSIGNMENT_ATTACHMENTS,
+    });
+    setAsgnAttachmentError(error);
+    if (valid.length > 0) {
+      setAsgnAttachments((prev) => [...prev, ...valid]);
     }
     if (asgnFileInputRef.current) asgnFileInputRef.current.value = '';
   };
@@ -2057,31 +2056,45 @@ export function BatchesPage() {
         }
         widthClass="max-w-2xl"
         footer={
-          <DialogActionBar error={createMode === 'upload' ? createFormError : asgnFormError}>
-            <Button variant="secondary" disabled={isCreateSubmitting} onClick={closeCreateDialog}>
-              取消
-            </Button>
-            {createMode === 'upload' ? (
-              <Button
-                type="submit"
-                form="create-batch-form"
-                variant="primary"
-                loading={createBatchMutation.isPending}
-              >
-                创建并进入阅卷
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                form="create-assignment-form"
-                variant="brand"
-                disabled={!classesQuery.isSuccess}
-                loading={createAssignmentMutation.isPending || asgnSubmitLock.locked}
-              >
-                发布班级作业
-              </Button>
-            )}
-          </DialogActionBar>
+          <div className="w-full space-y-2.5">
+            <UploadProgressBanner
+              stage={createUploadStage}
+              ariaLabel={createMode === 'upload' ? '参考卷上传进度' : '作业附件上传进度'}
+              slot={
+                createMode === 'upload'
+                  ? 'batch-create-upload-progress'
+                  : 'batch-assignment-upload-progress'
+              }
+              onCancel={createUploadStage ? () => createUploadAbortRef.current?.abort() : undefined}
+            />
+            <DialogActionBar error={createMode === 'upload' ? createFormError : asgnFormError}>
+              {!createUploadStage && (
+                <Button variant="secondary" disabled={isCreateSubmitting} onClick={closeCreateDialog}>
+                  取消
+                </Button>
+              )}
+              {createMode === 'upload' ? (
+                <Button
+                  type="submit"
+                  form="create-batch-form"
+                  variant="primary"
+                  loading={createBatchMutation.isPending}
+                >
+                  创建并进入阅卷
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  form="create-assignment-form"
+                  variant="brand"
+                  disabled={!classesQuery.isSuccess}
+                  loading={createAssignmentMutation.isPending || asgnSubmitLock.locked}
+                >
+                  发布班级作业
+                </Button>
+              )}
+            </DialogActionBar>
+          </div>
         }
       >
         <div className="space-y-4">
@@ -2191,7 +2204,7 @@ export function BatchesPage() {
                     onChange={async (e) => {
                       const picked = Array.from(e.target.files ?? []);
                       e.target.value = '';
-                      const mediaFiles: File[] = [];
+                      const rawMediaFiles: File[] = [];
                       for (const f of picked) {
                         if (isDocxFile(f)) {
                           if (f.size === 0 || f.size > 15_000_000) {
@@ -2224,12 +2237,14 @@ export function BatchesPage() {
                             push((err as Error).message, 'error');
                           }
                         } else {
-                          const check = validateUploadFile(f);
-                          if (check.ok) mediaFiles.push(f);
-                          else push(check.error, 'error');
+                          rawMediaFiles.push(f);
                         }
                       }
-                      if (mediaFiles.length) setRefFiles((prev) => [...prev, ...mediaFiles]);
+                      if (rawMediaFiles.length) {
+                        const { valid, error } = validateIncomingFiles(rawMediaFiles, refFiles);
+                        if (error) push(error, 'error');
+                        if (valid.length) setRefFiles((prev) => [...prev, ...valid]);
+                      }
                     }}
                   />
                 </div>
@@ -2273,13 +2288,6 @@ export function BatchesPage() {
               </Field>
 
               {renderAdvancedGradingSection('create-batch')}
-
-              <UploadProgressBanner
-                stage={createUploadStage}
-                ariaLabel="参考卷上传进度"
-                slot="batch-create-upload-progress"
-                onCancel={createUploadStage ? () => createUploadAbortRef.current?.abort() : undefined}
-              />
             </form>
           ) : (
             <form id="create-assignment-form" onSubmit={handleSubmitAssignment} className="space-y-4">
@@ -2479,12 +2487,6 @@ export function BatchesPage() {
                     enableAiSort={false}
                   />
                 )}
-                <UploadProgressBanner
-                  stage={createUploadStage}
-                  ariaLabel="作业附件上传进度"
-                  slot="batch-assignment-upload-progress"
-                  onCancel={createUploadStage ? () => createUploadAbortRef.current?.abort() : undefined}
-                />
               </div>
 
               {/* 核心业务开关 */}
@@ -2547,20 +2549,30 @@ export function BatchesPage() {
         description="确认或调整页面顺序后提交，默认沿用教学偏好，可单独调整本次要求。"
         widthClass="max-w-3xl"
         footer={
-          <DialogActionBar error={quickFormError}>
-            <Button variant="secondary" disabled={quickGradeMutation.isPending} onClick={closeQuickDialog}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="quick-grade-form"
-              variant="brand"
-              loading={quickGradeMutation.isPending || (waitingForOrder && !orderFailed)}
-              disabled={quickFiles.length === 0 || waitingForOrder}
-            >
-              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : `立即整卷批改（${quickFiles.length} 个文件）`}
-            </Button>
-          </DialogActionBar>
+          <div className="w-full space-y-2.5">
+            <UploadProgressBanner
+              stage={quickUploadStage}
+              ariaLabel="整卷上传进度"
+              slot="quick-grade-upload-progress"
+              onCancel={quickUploadStage ? () => quickUploadAbortRef.current?.abort() : undefined}
+            />
+            <DialogActionBar error={quickFormError}>
+              {!quickUploadStage && (
+                <Button variant="secondary" disabled={quickGradeMutation.isPending} onClick={closeQuickDialog}>
+                  取消
+                </Button>
+              )}
+              <Button
+                type="submit"
+                form="quick-grade-form"
+                variant="brand"
+                loading={quickGradeMutation.isPending || (waitingForOrder && !orderFailed)}
+                disabled={quickFiles.length === 0 || waitingForOrder}
+              >
+                {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : `立即整卷批改（${quickFiles.length} 个文件）`}
+              </Button>
+            </DialogActionBar>
+          </div>
         }
       >
         <form
@@ -2751,13 +2763,7 @@ export function BatchesPage() {
               </div>
             )}
           </div>
-              <UploadProgressBanner
-                stage={quickUploadStage}
-                ariaLabel="整卷上传进度"
-                slot="quick-grade-upload-progress"
-                onCancel={quickUploadStage ? () => quickUploadAbortRef.current?.abort() : undefined}
-              />
-            </form>
+        </form>
       </ModalDialog>
 
       <BatchDeleteDialog management={batchManagement} />

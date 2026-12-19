@@ -31,10 +31,22 @@ export function UploadProgressBanner({
     stage.phase === 'preparing'
       ? `正在预处理文件（${stage.done}/${stage.total}）…`
       : stage.label
-        ? `${stage.label} · ${percent}%`
+        ? percent >= 100
+          ? `${stage.label} · 正在保存…`
+          : `${stage.label} · ${percent}%`
         : percent >= 100
           ? '文件已发送，正在保存…'
           : `正在上传 ${percent}%`;
+
+  // 仅在阶段切换时变更播报文本，避免每 1% 进度刷新刷屏屏幕阅读器
+  const livePhaseAnnouncement =
+    stage.phase === 'preparing'
+      ? '正在预处理文件'
+      : percent >= 100
+        ? '文件已发送，正在保存'
+        : stage.label
+          ? `正在上传：${stage.label}`
+          : '正在上传文件';
 
   return (
     <div
@@ -44,6 +56,9 @@ export function UploadProgressBanner({
         className,
       )}
     >
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {livePhaseAnnouncement}
+      </span>
       <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--brand-ink)]">
         <span className="min-w-0 truncate">{statusText}</span>
         <div className="flex shrink-0 items-center gap-2">

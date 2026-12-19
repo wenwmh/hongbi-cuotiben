@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
+import type { WriteStream } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,14 +19,17 @@ export const MAX_IMAGE_SINGLE_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_TOTAL_UPLOAD_BYTES = 64 * 1024 * 1024;
 export const MAX_UPLOAD_FILES = 40;
 const MAX_METADATA_FIELD_BYTES = 2 * 1024 * 1024;
+const MAX_MULTIPART_FIELDS = 64;
+const MAX_MULTIPART_FILES_LIMIT = MAX_UPLOAD_FILES + 5;
 
 export const MULTIPART_PLUGIN_OPTIONS = {
   limits: {
     fieldNameSize: 100,
     fieldSize: MAX_METADATA_FIELD_BYTES,
-    fields: 64,
+    fields: MAX_MULTIPART_FIELDS,
     fileSize: MAX_PDF_SINGLE_FILE_BYTES + PDF_HEADER_SCAN_BYTES + 1024,
-    files: MAX_UPLOAD_FILES + 5,
+    files: MAX_MULTIPART_FILES_LIMIT,
+    parts: MAX_MULTIPART_FIELDS + MAX_MULTIPART_FILES_LIMIT,
     headerPairs: 200,
   },
 } as const;
@@ -38,12 +42,21 @@ const MIME_DEFAULT_EXT: Record<AllowedUploadMime, string> = {
   'image/heic': 'heic',
 };
 
-class UploadConcurrencyLimiter {
+export interface WaitDisconnectTarget {
+  destroyed?: boolean;
+  closed?: boolean;
+  once(event: 'close', listener: () => void): unknown;
+  off?(event: 'close', listener: () => void): unknown;
+  removeListener?(event: 'close', listener: () => void): unknown;
+}
+
+export class UploadConcurrencyLimiter {
   private active = 0;
   private readonly waiters: Array<{
     resolve: () => void;
     reject: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
+    cleanupDisconnect?: () => void;
   }> = [];
 
   constructor(
@@ -52,34 +65,69 @@ class UploadConcurrencyLimiter {
     private readonly waitTimeoutMs: number,
   ) {}
 
-  async acquire(): Promise<() => void> {
+  get activeCount(): number {
+    return this.active;
+  }
+
+  get queuedCount(): number {
+    return this.waiters.length;
+  }
+
+  async acquire(disconnectTarget?: WaitDisconnectTarget): Promise<() => void> {
     if (this.active < this.maxConcurrent) {
       this.active += 1;
       return this.createReleaser();
+    }
+    if (disconnectTarget?.destroyed || disconnectTarget?.closed) {
+      throw new HttpError(408, '上传连接已断开');
     }
     if (this.waiters.length >= this.maxQueued) {
       throw new HttpError(503, '当前上传任务较多，请稍后重试');
     }
     await new Promise<void>((resolve, reject) => {
-      const entry = {
+      let settled = false;
+      const entry: (typeof this.waiters)[number] = {
         resolve: () => {
+          if (settled) return;
+          settled = true;
           clearTimeout(entry.timer);
+          entry.cleanupDisconnect?.();
           resolve();
         },
         reject: (err: Error) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(entry.timer);
+          entry.cleanupDisconnect?.();
           reject(err);
         },
         timer: setTimeout(() => {
           const idx = this.waiters.indexOf(entry);
           if (idx >= 0) this.waiters.splice(idx, 1);
-          reject(new HttpError(503, '当前上传队列繁忙，请稍后重试'));
+          entry.reject(new HttpError(503, '当前上传队列繁忙，请稍后重试'));
         }, this.waitTimeoutMs),
       };
       entry.timer.unref();
+      if (disconnectTarget) {
+        const onClose = () => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx >= 0) {
+            this.waiters.splice(idx, 1);
+            entry.reject(new HttpError(408, '上传连接已断开'));
+          }
+        };
+        disconnectTarget.once('close', onClose);
+        entry.cleanupDisconnect = () => {
+          if (typeof disconnectTarget.off === 'function') {
+            disconnectTarget.off('close', onClose);
+          } else if (typeof disconnectTarget.removeListener === 'function') {
+            disconnectTarget.removeListener('close', onClose);
+          }
+        };
+      }
       this.waiters.push(entry);
     });
-    this.active += 1;
+    // Ownership of the slot was handed off directly by createReleaser() without decrementing active.
     return this.createReleaser();
   }
 
@@ -88,14 +136,28 @@ class UploadConcurrencyLimiter {
     return () => {
       if (released) return;
       released = true;
-      this.active = Math.max(0, this.active - 1);
       const next = this.waiters.shift();
-      if (next) next.resolve();
+      if (next) {
+        next.resolve();
+        return;
+      }
+      this.active = Math.max(0, this.active - 1);
     };
   }
 }
 
-const uploadConcurrency = new UploadConcurrencyLimiter(6, 18, 15_000);
+const uploadConcurrency = new UploadConcurrencyLimiter(10, 24, 15_000);
+
+export interface MultipartFsHooks {
+  makeTempDir?: (prefix: string) => Promise<string>;
+  createFileStream?: (path: string) => WriteStream;
+  limiter?: UploadConcurrencyLimiter;
+}
+
+const defaultFsHooks: Required<Pick<MultipartFsHooks, 'makeTempDir' | 'createFileStream'>> = {
+  makeTempDir: (prefix) => mkdtemp(prefix),
+  createFileStream: (path) => createWriteStream(path, { flags: 'wx', mode: 0o600 }),
+};
 
 export interface StagedUploadFile {
   field: string;
@@ -117,6 +179,7 @@ export interface ParseMultipartOptions<TMeta> {
   maxTotalFiles?: number;
   maxTotalBytes?: number;
   parseFlatFields?: (fields: Record<string, string>) => Record<string, unknown>;
+  fsHooks?: MultipartFsHooks;
 }
 
 export interface StagedMultipartResult<TMeta> {
@@ -164,11 +227,49 @@ function mapMultipartPluginError(err: unknown): never {
   throw err;
 }
 
-async function closeWriteStream(ws: ReturnType<typeof createWriteStream>): Promise<void> {
-  if (ws.destroyed) return;
+export async function closeWriteStream(
+  ws: WriteStream,
+  getWriteErr: () => Error | null,
+): Promise<void> {
+  const existingErr = getWriteErr() ?? ws.errored ?? null;
+  if (existingErr) throw existingErr;
+  if (ws.writableFinished) return;
+  if (ws.destroyed) {
+    throw getWriteErr() ?? ws.errored ?? new Error('Upload temp write stream closed prematurely');
+  }
   await new Promise<void>((resolve, reject) => {
-    ws.once('error', reject);
-    ws.once('finish', () => resolve());
+    let settled = false;
+    const cleanupListeners = () => {
+      ws.off('finish', onFinish);
+      ws.off('error', onError);
+      ws.off('close', onClose);
+    };
+    const onFinish = () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      const err = getWriteErr() ?? ws.errored;
+      if (err) reject(err);
+      else resolve();
+    };
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      reject(err);
+    };
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      const err = getWriteErr() ?? ws.errored;
+      if (err) reject(err);
+      else if (ws.writableFinished) resolve();
+      else reject(new Error('Upload temp write stream closed before finish'));
+    };
+    ws.once('finish', onFinish);
+    ws.once('error', onError);
+    ws.once('close', onClose);
     ws.end();
   });
 }
@@ -177,14 +278,20 @@ export async function parseMultipartUpload<TMeta>(
   req: FastifyRequest,
   options: ParseMultipartOptions<TMeta>,
 ): Promise<StagedMultipartResult<TMeta>> {
-  const releaseSlot = await uploadConcurrency.acquire();
-  const workDir = await mkdtemp(join(tmpdir(), 'hongbi-upload-'));
+  const limiter = options.fsHooks?.limiter ?? uploadConcurrency;
+  const makeTempDir = options.fsHooks?.makeTempDir ?? defaultFsHooks.makeTempDir;
+  const createFileStream = options.fsHooks?.createFileStream ?? defaultFsHooks.createFileStream;
+
+  const releaseSlot = await limiter.acquire(req.raw);
+  let workDir: string | null = null;
   let cleaned = false;
   const cleanup = async () => {
     if (cleaned) return;
     cleaned = true;
     try {
-      await rm(workDir, { recursive: true, force: true });
+      if (workDir) {
+        await rm(workDir, { recursive: true, force: true });
+      }
     } finally {
       releaseSlot();
     }
@@ -199,19 +306,45 @@ export async function parseMultipartUpload<TMeta>(
   }
   const allFiles: StagedUploadFile[] = [];
   const rawFields: Record<string, string> = {};
+  let parsedJsonMetadata: unknown;
+  let hasParsedJsonMetadata = false;
   let totalBytes = 0;
   let totalFieldBytes = 0;
   let fileSeq = 0;
 
   try {
+    workDir = await makeTempDir(join(tmpdir(), 'hongbi-upload-'));
+
     for await (const part of req.parts()) {
       if (part.type === 'field') {
+        if (part.fieldnameTruncated || part.valueTruncated) {
+          throw new HttpError(413, '表单元数据超出大小限制');
+        }
+        const partMime = (part.mimetype ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+        if (
+          part.fieldname === 'metadata' &&
+          partMime === 'application/json' &&
+          typeof part.value === 'object' &&
+          part.value !== null
+        ) {
+          const serialized = JSON.stringify(part.value);
+          totalFieldBytes += Buffer.byteLength(serialized, 'utf8');
+          if (totalFieldBytes > MAX_METADATA_FIELD_BYTES) {
+            throw new HttpError(413, '表单元数据超出大小限制');
+          }
+          parsedJsonMetadata = part.value;
+          hasParsedJsonMetadata = true;
+          continue;
+        }
         const val = typeof part.value === 'string' ? part.value : String(part.value ?? '');
         totalFieldBytes += Buffer.byteLength(val, 'utf8');
         if (totalFieldBytes > MAX_METADATA_FIELD_BYTES) {
           throw new HttpError(413, '表单元数据超出大小限制');
         }
         rawFields[part.fieldname] = val;
+        if (part.fieldname === 'metadata') {
+          hasParsedJsonMetadata = false;
+        }
         continue;
       }
 
@@ -239,15 +372,26 @@ export async function parseMultipartUpload<TMeta>(
         detectedMime: AllowedUploadMime | null;
         singleLimit: number;
         fileBytes: number;
-        ws: ReturnType<typeof createWriteStream> | null;
+        ws: WriteStream | null;
+        writeErr: Error | null;
       } = {
         detectedMime: null,
         singleLimit: MAX_IMAGE_SINGLE_FILE_BYTES,
         fileBytes: 0,
         ws: null,
+        writeErr: null,
       };
 
       const declaredMime = isExplicitNonGenericMime(part.mimetype);
+
+      const writeChunk = async (stream: WriteStream, buf: Buffer): Promise<void> => {
+        if (state.writeErr) throw state.writeErr;
+        if (stream.errored) throw stream.errored;
+        if (!stream.write(buf)) {
+          await once(stream, 'drain');
+          if (state.writeErr) throw state.writeErr;
+        }
+      };
 
       const commitHeader = async (): Promise<void> => {
         if (state.detectedMime !== null) return;
@@ -275,14 +419,15 @@ export async function parseMultipartUpload<TMeta>(
         if (totalBytes + detected.data.length > maxTotalBytes) {
           throw new HttpError(413, `单次上传文件总大小不能超过 ${maxTotalMb} MB`);
         }
-        const stream = createWriteStream(tempPath, { flags: 'wx', mode: 0o600 });
+        const stream = createFileStream(tempPath);
+        stream.on('error', (err) => {
+          state.writeErr ??= err;
+        });
         state.ws = stream;
         fileHash.update(detected.data);
         state.fileBytes += detected.data.length;
         totalBytes += detected.data.length;
-        if (!stream.write(detected.data)) {
-          await once(stream, 'drain');
-        }
+        await writeChunk(stream, detected.data);
       };
 
       try {
@@ -309,9 +454,7 @@ export async function parseMultipartUpload<TMeta>(
           fileHash.update(chunk);
           state.fileBytes += chunk.length;
           totalBytes += chunk.length;
-          if (!state.ws!.write(chunk)) {
-            await once(state.ws!, 'drain');
-          }
+          await writeChunk(state.ws!, chunk);
         }
 
         if (part.file.truncated) {
@@ -332,7 +475,7 @@ export async function parseMultipartUpload<TMeta>(
         if (state.fileBytes === 0 || !state.detectedMime || !state.ws) {
           return bad('上传的文件不能为空');
         }
-        await closeWriteStream(state.ws);
+        await closeWriteStream(state.ws, () => state.writeErr);
       } catch (streamErr) {
         if (state.ws && !state.ws.destroyed) state.ws.destroy();
         part.file.resume();
@@ -359,7 +502,12 @@ export async function parseMultipartUpload<TMeta>(
     }
 
     let rawMeta: unknown;
-    if ('metadata' in rawFields) {
+    if (hasParsedJsonMetadata) {
+      rawMeta = parsedJsonMetadata;
+      if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+        bad('表单元数据必须是对象');
+      }
+    } else if ('metadata' in rawFields) {
       try {
         rawMeta = JSON.parse(rawFields.metadata);
       } catch {
@@ -387,10 +535,12 @@ export async function persistStagedUploads(
   files: readonly StagedUploadFile[],
   dir: string,
 ): Promise<Submission['sourceFiles']> {
+  const attemptedKeys: Array<{ key: string }> = [];
   const saved: Submission['sourceFiles'] = [];
   try {
     for (const f of files) {
       const key = `${dir}/${randomUUID()}`;
+      attemptedKeys.push({ key });
       await writeTempFileToStorage(storage, key, f.tempPath, f.bytes);
       saved.push({
         key,
@@ -401,7 +551,7 @@ export async function persistStagedUploads(
     }
     return saved;
   } catch (err) {
-    await removeFiles(storage, saved);
+    await removeFiles(storage, attemptedKeys);
     throw err;
   }
 }
@@ -413,4 +563,22 @@ export function stagedFilesFingerprint(files: readonly StagedUploadFile[]) {
     bytes: f.bytes,
     sha256: f.sha256,
   }));
+}
+
+export function jsonUploadFilesFingerprint(
+  files: ReadonlyArray<{ name: string; mime: string; data: string }>,
+) {
+  return files.map((f) => {
+    const raw = Buffer.from(f.data, 'base64');
+    const detected = sniffAllowedUpload(raw);
+    const effectiveBuf = detected ? detected.data : raw;
+    const effectiveMime = detected ? detected.mime : f.mime;
+    const sha256 = createHash('sha256').update(effectiveBuf).digest('hex');
+    return {
+      name: f.name,
+      mime: effectiveMime,
+      bytes: effectiveBuf.length,
+      sha256,
+    };
+  });
 }

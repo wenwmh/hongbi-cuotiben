@@ -166,11 +166,15 @@ export interface ApiOptions {
   modelDiscoverer?: typeof discoverUpstreamModels;
   disableCatalogBackgroundSync?: boolean;
 }
+export const DEFAULT_JSON_BODY_LIMIT = 2_097_152;
+export const IMAGE_JSON_BODY_LIMIT = 24_000_000;
+export const LEGACY_UPLOAD_JSON_BODY_LIMIT = 46_000_000;
+
 export function createApp(opts: ApiOptions) {
   return Fastify({
     logger: opts.logger ?? false,
     trustProxy: opts.trustProxy ? parseTrustProxy(opts.trustProxy.join(',')) : false,
-    bodyLimit: 46_000_000,
+    bodyLimit: DEFAULT_JSON_BODY_LIMIT,
     requestTimeout: 180_000,
   }).withTypeProvider<ZodTypeProvider>();
 }
@@ -185,7 +189,9 @@ export interface Context {
   admin: (req: FastifyRequest) => Promise<Actor>;
   own: (a: Actor, owner: string) => void;
   limitAuth: (key: string, msg?: string) => void;
+  checkAiLimit: (uid: string) => void;
   limitAi: (uid: string) => void;
+  checkUploadLimit: (uid: string) => void;
   limitUpload: (uid: string) => void;
   recordAiUsage: (ownerId: string, meta: z.output<typeof aiMeta>) => void;
   enqueue: (job: Job) => Promise<void>;

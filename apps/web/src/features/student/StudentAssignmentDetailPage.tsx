@@ -37,6 +37,7 @@ import {
 } from '@/lib/files';
 import type { AllowedMime } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import {
   formatDateTime,
   formatScore,
@@ -49,6 +50,8 @@ import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
 import { SafeImage } from '@/components/SafeImage';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { useToast } from '@/app/providers';
 import {
   formatDueBadge,
@@ -89,11 +92,7 @@ export function StudentAssignmentDetailPage() {
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [resubmitExpanded, setResubmitExpanded] = useState(false);
-  const [uploadStage, setUploadStage] = useState<
-    | { phase: 'compressing'; done: number; total: number }
-    | { phase: 'uploading'; percent: number }
-    | null
-  >(null);
+  const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
 
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
   const [paperViewerOpen, setPaperViewerOpen] = useState(false);
@@ -125,10 +124,11 @@ export function StudentAssignmentDetailPage() {
       uploadAbortRef.current?.abort();
       const controller = new AbortController();
       uploadAbortRef.current = controller;
-      setUploadStage({ phase: 'compressing', done: 0, total: draftFiles.length });
+      setUploadStage({ phase: 'preparing', done: 0, total: draftFiles.length });
       const payloads = await prepareMultipartFiles(draftFiles, {
         maxFiles: MAX_STUDENT_FILES,
-        onProgress: (done, total) => setUploadStage({ phase: 'compressing', done, total }),
+        signal: controller.signal,
+        onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
       });
       if (controller.signal.aborted) {
         throw new Error('上传已取消');
@@ -159,6 +159,7 @@ export function StudentAssignmentDetailPage() {
       );
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || '提交失败，请重试');
     },
     onSettled: () => {
@@ -734,63 +735,12 @@ export function StudentAssignmentDetailPage() {
 
                   <FormError>{formError}</FormError>
 
-                  {uploadStage && (
-                    <div
-                      data-slot="student-upload-progress"
-                      className="space-y-1.5 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/65 px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--brand-ink)]">
-                        <span>
-                          {uploadStage.phase === 'compressing'
-                            ? `正在处理图片（${uploadStage.done}/${uploadStage.total}）…`
-                            : `正在上传 ${uploadStage.percent}%`}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="font-mono-data text-[11px] tabular-nums">
-                            {uploadStage.phase === 'compressing'
-                              ? `${Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)}%`
-                              : `${uploadStage.percent}%`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => uploadAbortRef.current?.abort()}
-                            aria-label="取消上传"
-                            className="rounded-[3px] border border-[var(--brand-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)] max-sm:min-h-[40px] max-sm:px-3 cursor-pointer"
-                          >
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                      <div
-                        role="progressbar"
-                        aria-label="作业上传进度"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={
-                          uploadStage.phase === 'compressing'
-                            ? Math.round((uploadStage.done / Math.max(1, uploadStage.total)) * 100)
-                            : uploadStage.percent
-                        }
-                        className="h-1.5 w-full overflow-hidden rounded-[2px] bg-white ring-1 ring-inset ring-[var(--brand-border)]"
-                      >
-                        <div
-                          className="h-full bg-[var(--brand)] transition-[width] duration-150"
-                          style={{
-                            width: `${
-                              uploadStage.phase === 'compressing'
-                                ? Math.max(
-                                    8,
-                                    Math.round(
-                                      (uploadStage.done / Math.max(1, uploadStage.total)) * 100,
-                                    ),
-                                  )
-                                : Math.max(4, uploadStage.percent)
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <UploadProgressBanner
+                    stage={uploadStage}
+                    slot="student-upload-progress"
+                    ariaLabel="作业上传进度"
+                    onCancel={() => uploadAbortRef.current?.abort()}
+                  />
 
                   <Button
                     type="submit"
@@ -802,9 +752,11 @@ export function StudentAssignmentDetailPage() {
                   >
                     <Upload className="h-4 w-4" />
                     {uploadStage
-                      ? uploadStage.phase === 'compressing'
-                        ? '正在处理图片…'
-                        : `正在上传 ${uploadStage.percent}%`
+                      ? uploadStage.phase === 'preparing'
+                        ? '正在预处理文件…'
+                        : uploadStage.percent >= 100
+                          ? '文件已发送，正在保存…'
+                          : `正在上传 ${uploadStage.percent}%`
                       : isResubmitMode
                         ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
                         : '提交作业'}

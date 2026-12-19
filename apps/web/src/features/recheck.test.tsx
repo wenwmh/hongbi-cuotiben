@@ -432,6 +432,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     await waitFor(() => {
       expect(mockApi.createBatch).toHaveBeenCalledWith(
         expect.objectContaining({ recheckMode: 'off' }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
     await screen.findByText('grade-page');

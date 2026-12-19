@@ -68,6 +68,7 @@ import {
 import type { Actor, Context } from './context.js';
 import {
   HttpError,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   bad,
   contentDispositionAttachment,
   deny,
@@ -144,6 +145,7 @@ function normalizeResultPages(
 }
 import { decodeValidatedUploads, removeFiles, saveUploads, streamEvents } from './assets.js';
 import {
+  jsonUploadFilesFingerprint,
   parseMultipartUpload,
   persistStagedUploads,
   stagedFilesFingerprint,
@@ -151,7 +153,7 @@ import {
 import type { StagedUploadFile } from './multipart-upload.js';
 import { exportBatch, exportBatchMistakeWorksheets, exportPdf } from './exports.js';
 export function gradingRoutes(ctx: Context) {
-  const { app, auth, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
+  const { app, auth, teacher, own, workflow, enqueue, checkAiLimit, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, events, storage } = workflow.deps;
   const undoSnapshots = new Map<string, UndoSnapshot>();
   let undoTotalBytes = 0;
@@ -359,15 +361,18 @@ export function gradingRoutes(ctx: Context) {
     );
   });
   const createBatchMetaSchema = createBatch.omit({ referenceFiles: true });
-  app.post(prefix + '/batches', async (req, reply) => {
+  app.post(prefix + '/batches', { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT }, async (req, reply) => {
     const a = await teacher(req),
       bid = randomUUID();
     let meta: z.output<typeof createBatchMetaSchema>;
     let requestFingerprint: string | null;
+    let uploadLimitConsumed = false;
     let cleanupStaged: (() => Promise<void>) | undefined;
     let persistRefFiles: () => Promise<Batch['referenceFiles']>;
 
     if (req.isMultipart()) {
+      limitUpload(a.id);
+      uploadLimitConsumed = true;
       const staged = await parseMultipartUpload(req, {
         metaSchema: createBatchMetaSchema,
         fileFields: { referenceFiles: { min: 0, max: 40 } },
@@ -387,7 +392,9 @@ export function gradingRoutes(ctx: Context) {
       const body = createBatch.parse(req.body);
       const { referenceFiles, ...rest } = body;
       meta = rest;
-      requestFingerprint = body.requestId ? sha256Json(body) : null;
+      requestFingerprint = body.requestId
+        ? sha256Json({ ...meta, referenceFiles: jsonUploadFilesFingerprint(referenceFiles) })
+        : null;
       persistRefFiles = () => saveUploads(storage, referenceFiles, 'originals/batch/' + bid);
     }
 
@@ -404,7 +411,7 @@ export function gradingRoutes(ctx: Context) {
         await cleanupStaged?.();
         return reply.code(200).send(previous);
       }
-      limitUpload(a.id);
+      if (!uploadLimitConsumed) limitUpload(a.id);
       const persistCreatedBatch = async (tx: Repositories, value: EntityInput<'batches'>): Promise<Batch> => {
         await tx.lock('users', a.id);
         return (
@@ -797,7 +804,7 @@ export function gradingRoutes(ctx: Context) {
   const createSubmissionMetaSchema = createSubmission.omit({ files: true });
   app.post(
     prefix + '/batches/:id/submissions',
-    { schema: { params: one } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one } },
     async (req, reply) => {
       const a = await teacher(req),
         b = await readBatch(a, req.params.id),
@@ -807,10 +814,13 @@ export function gradingRoutes(ctx: Context) {
       let requestId: string | undefined;
       let requestFingerprint: string | null;
       let fileCount: number;
+      let uploadLimitConsumed = false;
       let cleanupStaged: (() => Promise<void>) | undefined;
       let persistSubFiles: () => Promise<Submission['sourceFiles']>;
 
       if (req.isMultipart()) {
+        limitUpload(a.id);
+        uploadLimitConsumed = true;
         const staged = await parseMultipartUpload(req, {
           metaSchema: createSubmissionMetaSchema,
           fileFields: { files: { min: 1, max: 40 } },
@@ -826,10 +836,13 @@ export function gradingRoutes(ctx: Context) {
         persistSubFiles = () => persistStagedUploads(storage, stagedFiles, 'originals/submission/' + sid);
       } else {
         const body = createSubmission.parse(req.body);
+        const { files: rawFiles, ...metaRest } = body;
         ({ label, studentId, requestId } = body);
-        fileCount = body.files.length;
-        requestFingerprint = requestId ? sha256Json(body) : null;
-        persistSubFiles = () => saveUploads(storage, body.files, 'originals/submission/' + sid);
+        fileCount = rawFiles.length;
+        requestFingerprint = requestId
+          ? sha256Json({ ...metaRest, files: jsonUploadFilesFingerprint(rawFiles) })
+          : null;
+        persistSubFiles = () => saveUploads(storage, rawFiles, 'originals/submission/' + sid);
       }
 
       try {
@@ -859,7 +872,7 @@ export function gradingRoutes(ctx: Context) {
           await cleanupStaged?.();
           return reply.code(200).send(await replayExisting(previous));
         }
-        limitUpload(a.id);
+        if (!uploadLimitConsumed) limitUpload(a.id);
         if (
           studentId &&
           (!b.classId ||
@@ -1524,15 +1537,18 @@ export function gradingRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/batches/:id/promote-paper',
-    { schema: { params: one } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one } },
     async (req, reply) => {
       const a = await teacher(req);
       const b = await readBatch(a, req.params.id);
       let cleanupStaged: (() => Promise<void>) | undefined;
       let parsedBody: z.output<typeof promotePaperInput>;
       let stagedOverrides: StagedUploadFile[] | undefined;
+      let uploadLimitConsumed = false;
 
       if (req.isMultipart()) {
+        limitUpload(a.id);
+        uploadLimitConsumed = true;
         const staged = await parseMultipartUpload(req, {
           metaSchema: promotePaperInput,
           fileFields: { overrideSourceFiles: { min: 0, max: 40 } },
@@ -1553,7 +1569,7 @@ export function gradingRoutes(ctx: Context) {
         const extractWithAi = Boolean(parsedBody.extractWithAi);
         const rawOverrides = parsedBody.overrideSourceFiles;
         if (extractWithAi) limitAi(a.id);
-        if ((stagedOverrides && stagedOverrides.length > 0) || (rawOverrides && rawOverrides.length > 0)) {
+        if (!uploadLimitConsumed && rawOverrides && rawOverrides.length > 0) {
           limitUpload(a.id);
         }
         const overrideSourceFiles =
@@ -1780,28 +1796,39 @@ export function gradingRoutes(ctx: Context) {
     };
   });
   const retrySubmissionMetaSchema = retrySubmissionInput.omit({ files: true });
-  app.post(prefix + '/submissions/:id/run', { schema: { params: one } }, async (req) => {
-    const a = await teacher(req),
-      { sub } = await readSub(a, req.params.id);
-    if (req.isMultipart()) {
-      const staged = await parseMultipartUpload(req, {
-        metaSchema: retrySubmissionMetaSchema,
-        fileFields: { files: { min: 0, max: 40 } },
-        maxTotalFiles: 40,
-      });
-      try {
-        limitAi(a.id);
-        if (staged.filesByField.files.length > 0) limitUpload(a.id);
-        const res = await queueSub(sub.id, false, staged.meta, staged.filesByField.files);
-        await staged.cleanup();
-        return res;
-      } finally {
-        await staged.cleanup();
+  app.post(
+    prefix + '/submissions/:id/run',
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one } },
+    async (req) => {
+      const a = await teacher(req),
+        { sub } = await readSub(a, req.params.id);
+      requireState(['done', 'failed'].includes(sub.status), '答卷正在处理中');
+      if (req.isMultipart()) {
+        requireState(sub.status === 'failed', '只能修改提交失败的答卷');
+        requireState(
+          sub.pageCount === 0 && !(await db.list('questionResults', { submissionId: sub.id })).length,
+          '原答卷已生成批改数据，请另建任务以使用调整后的文件',
+        );
+        checkAiLimit(a.id);
+        limitUpload(a.id);
+        const staged = await parseMultipartUpload(req, {
+          metaSchema: retrySubmissionMetaSchema,
+          fileFields: { files: { min: 0, max: 40 } },
+          maxTotalFiles: 40,
+        });
+        try {
+          limitAi(a.id);
+          const res = await queueSub(sub.id, false, staged.meta, staged.filesByField.files);
+          await staged.cleanup();
+          return res;
+        } finally {
+          await staged.cleanup();
+        }
       }
-    }
-    limitAi(a.id);
-    return queueSub(sub.id, false, parseOptionalBody(req, retrySubmissionInput));
-  });
+      limitAi(a.id);
+      return queueSub(sub.id, false, parseOptionalBody(req, retrySubmissionInput));
+    },
+  );
   app.delete(prefix + '/submissions/:id', { schema: { params: one } }, async (req, reply) => {
     const a = await teacher(req);
     const { sub } = await readSub(a, req.params.id);

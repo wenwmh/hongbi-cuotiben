@@ -53,9 +53,13 @@ import {
   resolveAllowedMime,
   stripExtension,
   UPLOAD_LIMIT_HINT,
+  validateIncomingFiles,
   validateUploadFile,
 } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
+import { UploadProgressBanner } from '@/components/UploadProgressBanner';
+import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import {
   ERROR_TAG_META,
   formatDateTime,
@@ -219,10 +223,22 @@ export function BatchDetailPage() {
   const [pendingDrafts, setPendingDrafts] = useState<PendingSubmissionDraft[]>([]);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const uploadRequests = useRef(new Map<string, string>());
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
   const [lastReport, setLastReport] = useState<UploadReportItem[] | null>(null);
   const [failedDrafts, setFailedDrafts] = useState<PendingSubmissionDraft[]>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, []);
 
   // 事后回绑结构化试卷弹窗
   const [expandedStatKey, setExpandedStatKey] = useState<string | null>(null);
@@ -590,20 +606,48 @@ export function BatchDetailPage() {
     if (!files.length) return 0;
 
     const validEntries: DraftFileEntry[] = [];
-    const rejected: string[] = [];
-    for (const f of files) {
-      const check = validateUploadFile(f);
-      if (check.ok) validEntries.push({ sourceId: `f_${draftSeq++}`, file: f });
-      else rejected.push(check.error);
-    }
-    if (rejected.length) {
-      push(`已忽略 ${rejected.length} 个不支持的文件：${rejected[0]}`, 'error');
+    if (mode === 'single') {
+      const { valid, error } = validateIncomingFiles(files, []);
+      if (error) push(error, 'error');
+      for (const f of valid) validEntries.push({ sourceId: `f_${draftSeq++}`, file: f });
+    } else {
+      const rejected: string[] = [];
+      for (const f of files) {
+        const check = validateUploadFile(f);
+        if (check.ok) validEntries.push({ sourceId: `f_${draftSeq++}`, file: f });
+        else rejected.push(check.error);
+      }
+      if (rejected.length) {
+        push(`已忽略 ${rejected.length} 个不支持的文件：${rejected[0]}`, 'error');
+      }
     }
     if (!validEntries.length) return 0;
 
-    setPendingDrafts(buildDraftsFromEntries(validEntries, mode));
+    const drafts = buildDraftsFromEntries(validEntries, mode);
+    const checkedDrafts: PendingSubmissionDraft[] = [];
+    let groupError: string | undefined;
+    for (const draft of drafts) {
+      if (draft.entries.length > 1) {
+        const { valid, error } = validateIncomingFiles(
+          draft.entries.map((e) => e.file),
+          [],
+        );
+        if (error) groupError ??= error;
+        const allowedSet = new Set(valid);
+        const keptEntries = draft.entries.filter((e) => allowedSet.has(e.file));
+        if (keptEntries.length > 0) {
+          checkedDrafts.push({ ...draft, entries: keptEntries });
+        }
+      } else {
+        checkedDrafts.push(draft);
+      }
+    }
+    if (groupError) push(groupError, 'error');
+    if (!checkedDrafts.length) return 0;
+
+    setPendingDrafts(checkedDrafts);
     setConfirmOpen(true);
-    return validEntries.length;
+    return checkedDrafts.reduce((sum, d) => sum + d.entries.length, 0);
   };
 
   // 在合并后的整卷草稿内调整页序或剔除错选页（sourceId 随文件一起移动/删除）
@@ -788,6 +832,11 @@ export function BatchDetailPage() {
     if (pendingDrafts.length <= 1) return;
     const allEntries = pendingDrafts.flatMap((d) => d.entries);
     const allFiles = allEntries.map((e) => e.file);
+    const { valid, error } = validateIncomingFiles(allFiles, []);
+    if (error || valid.length !== allFiles.length) {
+      push(error ?? '合并后超出单份答卷大小或文件数量上限', 'error');
+      return;
+    }
     const first = pendingDrafts[0];
     const distinctIds = new Set(pendingDrafts.map((d) => d.studentId).filter(Boolean));
     const allMatchedSameStudent =
@@ -871,23 +920,56 @@ export function BatchDetailPage() {
     if (!assignmentReady || !batchId || uploading || uploadingRef.current || !pendingDrafts.length || hasUnresolvedRow) return;
     if (!uploadLock.acquire()) return;
     uploadingRef.current = true;
+    const startedEpoch = getSessionEpoch();
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     const queue = [...pendingDrafts];
     const submittedSourceIds = new Set(queue.flatMap((d) => d.entries.map((e) => e.sourceId)));
     setConfirmOpen(false);
     setUploading(true);
+    setUploadStage({ phase: 'preparing', done: 0, total: queue[0]?.entries.length ?? 1 });
     setLastReport(null);
     setReportDismissed(false);
     const report: UploadReportItem[] = [];
     const failedThisRun: PendingSubmissionDraft[] = [];
+    let terminatedByCancel = false;
+    let terminatedBySessionOrUnmount = false;
 
     try {
       for (let i = 0; i < queue.length; i++) {
+        if (!mountedRef.current || getSessionEpoch() !== startedEpoch) {
+          terminatedBySessionOrUnmount = true;
+          break;
+        }
+        if (controller.signal.aborted) {
+          terminatedByCancel = true;
+          failedThisRun.push(...queue.slice(i));
+          break;
+        }
         const row = queue[i];
         const rowFiles = row.entries.map((e) => e.file);
+        const rowLabel = `第 ${i + 1}/${queue.length} 份 · ${row.label}`;
         setUploadStatusText(`正在上传并自动启动批改（${i + 1}/${queue.length}）：${row.label}`);
         try {
+          setUploadStage({ phase: 'preparing', done: 0, total: rowFiles.length });
           setUploadStatusText(`正在预处理答卷（${i + 1}/${queue.length}）：${row.label}`);
-          const payloads = await prepareMultipartFiles(rowFiles);
+          const payloads = await prepareMultipartFiles(rowFiles, {
+            signal: controller.signal,
+            onProgress: (done, total) => {
+              if (!mountedRef.current || getSessionEpoch() !== startedEpoch) return;
+              setUploadStage({ phase: 'preparing', done, total });
+            },
+          });
+          if (!mountedRef.current || getSessionEpoch() !== startedEpoch) {
+            terminatedBySessionOrUnmount = true;
+            break;
+          }
+          if (controller.signal.aborted) {
+            terminatedByCancel = true;
+            failedThisRun.push(...queue.slice(i));
+            break;
+          }
           // A changed retry payload must not silently become a new upload while the
           // previous request may already have succeeded. The API returns 409 in that case.
           let requestId = uploadRequests.current.get(row.localId);
@@ -895,6 +977,7 @@ export function BatchDetailPage() {
             requestId = newRequestId();
             uploadRequests.current.set(row.localId, requestId);
           }
+          setUploadStage({ phase: 'uploading', percent: 0, label: rowLabel });
           setUploadStatusText(`正在上传答卷（${i + 1}/${queue.length} · 0%）：${row.label}`);
           const created = await api.createSubmission(
             batchId,
@@ -905,16 +988,38 @@ export function BatchDetailPage() {
               files: payloads,
             },
             {
+              signal: controller.signal,
               onProgress: (percent) => {
+                if (!mountedRef.current || getSessionEpoch() !== startedEpoch) return;
+                setUploadStage({ phase: 'uploading', percent, label: rowLabel });
                 setUploadStatusText(`正在上传答卷（${i + 1}/${queue.length} · ${percent}%）：${row.label}`);
               },
             },
           );
+          if (!mountedRef.current || getSessionEpoch() !== startedEpoch) {
+            terminatedBySessionOrUnmount = true;
+            break;
+          }
           if (created.status === 'failed') {
-            await api.runSubmission(created.id);
+            if (controller.signal.aborted) {
+              terminatedByCancel = true;
+              failedThisRun.push(...queue.slice(i));
+              break;
+            }
+            await api.runSubmission(created.id, undefined, { signal: controller.signal });
           }
           report.push({ label: row.label, ok: true, message: '已入队自动批改' });
         } catch (err) {
+          if (!mountedRef.current || err instanceof StaleSessionError || getSessionEpoch() !== startedEpoch) {
+            terminatedBySessionOrUnmount = true;
+            break;
+          }
+          if (controller.signal.aborted) {
+            terminatedByCancel = true;
+            failedThisRun.push(...queue.slice(i));
+            report.push({ label: row.label, ok: false, message: '上传已取消' });
+            break;
+          }
           failedThisRun.push(row);
           report.push({ label: row.label, ok: false, message: (err as Error).message });
         }
@@ -922,7 +1027,14 @@ export function BatchDetailPage() {
     } finally {
       uploadingRef.current = false;
       uploadLock.release();
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
+      if (terminatedBySessionOrUnmount || !mountedRef.current || getSessionEpoch() !== startedEpoch) {
+        return;
+      }
       setUploading(false);
+      setUploadStage(null);
       setUploadStatusText(null);
       setPendingDrafts([]);
       // 按文件级 sourceId 精确从旧失败池剔除本轮已提交的文件，剩余未提交的旧文件完整保留 + 本轮新失败项
@@ -951,8 +1063,18 @@ export function BatchDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       const okCount = report.filter((r) => r.ok).length;
       const failCount = report.length - okCount;
-      if (failCount === 0) push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
-      else push(`上传完成：成功 ${okCount} 份，失败 ${failCount} 份（已保留失败清单供重试）`, 'error');
+      if (terminatedByCancel) {
+        push(
+          okCount > 0
+            ? `已取消剩余上传：已成功 ${okCount} 份，未完成答卷已保留在失败清单`
+            : '已取消上传，答卷已保留在失败清单供重试',
+          'info',
+        );
+      } else if (failCount === 0) {
+        push(`已上传 ${okCount} 份答卷，后台已自动开始整卷批改`, 'success');
+      } else {
+        push(`上传完成：成功 ${okCount} 份，失败 ${failCount} 份（已保留失败清单供重试）`, 'error');
+      }
     }
   };
 
@@ -2058,6 +2180,15 @@ export function BatchDetailPage() {
                 </Button>
               )}
             </div>
+            {uploadStage && (
+              <UploadProgressBanner
+                stage={uploadStage}
+                ariaLabel="答卷上传进度"
+                slot="batch-detail-upload-progress"
+                onCancel={() => uploadAbortRef.current?.abort()}
+                className="w-full"
+              />
+            )}
             <input
               ref={singleFileInputRef}
               type="file"

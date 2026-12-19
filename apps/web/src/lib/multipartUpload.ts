@@ -31,6 +31,7 @@ export interface PrepareMultipartOptions {
   onProgress?: (processed: number, total: number) => void;
   maxTotalBytes?: number;
   maxFiles?: number;
+  signal?: AbortSignal;
 }
 
 export interface MultipartUploadOptions {
@@ -71,13 +72,23 @@ export async function prepareMultipartFiles(
     throw new Error(`单次上传最多包含 ${maxFiles} 个文件`);
   }
 
+  const signal = options?.signal;
+  const assertNotAborted = () => {
+    if (signal?.aborted) {
+      throw new ApiError(0, '上传已取消');
+    }
+  };
+
+  assertNotAborted();
   const out: PreparedMultipartFile[] = [];
   let totalBytes = 0;
 
   for (let i = 0; i < files.length; i++) {
+    assertNotAborted();
     const file = files[i];
     const displayName = file.name || `文件 ${i + 1}`;
     const mime = await resolveAllowedMimeAsync(file);
+    assertNotAborted();
     if (!mime) {
       throw new Error(`不支持的文件格式「${displayName}」，仅支持 PDF、JPG、PNG、WebP、HEIC`);
     }
@@ -97,6 +108,7 @@ export async function prepareMultipartFiles(
 
     if (isCompressibleImage) {
       prepared = await compressImageFileToBinary(file, mime, sanitizedName);
+      assertNotAborted();
     } else {
       prepared = {
         file,
@@ -118,7 +130,9 @@ export async function prepareMultipartFiles(
     }
 
     out.push(prepared);
-    options?.onProgress?.(i + 1, files.length);
+    if (!signal?.aborted) {
+      options?.onProgress?.(i + 1, files.length);
+    }
   }
 
   return out;
@@ -143,7 +157,7 @@ export function buildMultipartFormData(
   return form;
 }
 
-function resolveUploadErrorMessage(status: number, payload: unknown): string {
+export function resolveUploadErrorMessage(status: number, payload: unknown): string {
   if (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string') {
     return payload.error;
   }
@@ -158,6 +172,15 @@ function resolveUploadErrorMessage(status: number, payload: unknown): string {
   }
   if (status === 403) {
     return '没有权限执行该操作';
+  }
+  if (status === 429) {
+    return '上传过于频繁，请稍后重试';
+  }
+  if (status === 503) {
+    return '当前上传任务较多，请稍后重试';
+  }
+  if (status === 504) {
+    return '服务器处理超时，请稍后重试';
   }
   return `请求失败（HTTP ${status}）`;
 }

@@ -260,6 +260,44 @@ export function validateFileGroup(
   return { ok: true, items };
 }
 
+/**
+ * 增量预检新选/拖入/粘贴的文件：即时校验单文件上限（PDF ≤ 50 MB / 图片 ≤ 20 MB）、
+ * 累计文件数量上限（默认 40）与累计总大小上限（默认 64 MB）。
+ */
+export function validateIncomingFiles(
+  incoming: readonly File[],
+  existing: readonly File[] = [],
+  options?: { maxTotalBytes?: number; maxFiles?: number },
+): { valid: File[]; error?: string } {
+  const maxFiles = options?.maxFiles ?? MAX_SUBMISSION_FILES;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_SUBMISSION_BYTES;
+  const valid: File[] = [];
+  let firstError: string | undefined;
+  let totalBytes = existing.reduce((sum, f) => sum + f.size, 0);
+  let totalCount = existing.length;
+
+  for (const file of incoming) {
+    const check = validateUploadFile(file);
+    if (!check.ok) {
+      firstError ??= check.error;
+      continue;
+    }
+    if (totalCount + 1 > maxFiles) {
+      firstError ??= `单次上传最多包含 ${maxFiles} 个文件`;
+      break;
+    }
+    if (totalBytes + file.size > maxTotalBytes) {
+      firstError ??= `所选文件总大小超过 ${formatLimitMb(maxTotalBytes)} MB 限制，请压缩或拆分后上传`;
+      continue;
+    }
+    totalBytes += file.size;
+    totalCount += 1;
+    valid.push(file);
+  }
+
+  return { valid, error: firstError };
+}
+
 export function stripExtension(filename: string): string {
   return filename.replace(/\.[^.]+$/, '').trim() || filename;
 }

@@ -662,7 +662,7 @@ export function FileThumbStrip({
                       className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:scale-[1.02]"
                     />
                   ) : (
-                    <div className="flex flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
+                    <div className="flex w-full min-w-0 flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
                       <FileText className="h-6 w-6 text-[var(--brand)]" />
                       <span className="font-medium text-[var(--ink-secondary)]">
                         {mime === 'application/pdf'
@@ -671,7 +671,9 @@ export function FileThumbStrip({
                             ? 'HEIC 照片'
                             : '图片文件'}
                       </span>
-                      <span className="line-clamp-2 break-all">{file.name}</span>
+                      <span className="w-full truncate px-1" title={file.name}>
+                        {file.name}
+                      </span>
                     </div>
                   )}
                   <div className="absolute left-1.5 top-1.5 flex items-center gap-1">

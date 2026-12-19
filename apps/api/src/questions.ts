@@ -50,6 +50,7 @@ import {
   deny,
   exists,
   HttpError,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   parseOptionalBody,
   prefix,
@@ -1290,7 +1291,10 @@ export function questionRoutes(ctx: Context) {
       .send(buf);
   });
 
-  app.post(prefix + '/questions', { schema: { body: createPoolQuestionInput } }, async (req, reply) => {
+  app.post(
+    prefix + '/questions',
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { body: createPoolQuestionInput } },
+    async (req, reply) => {
     const a = await teacher(req);
     const { inlineFigure, deduplicate, ...fields } = req.body;
 
@@ -1444,7 +1448,7 @@ export function questionRoutes(ctx: Context) {
 
   app.patch(
     prefix + '/questions/:id',
-    { schema: { params: one, body: updatePoolQuestionInput } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one, body: updatePoolQuestionInput } },
     async (req) => {
       const a = await teacher(req);
       const pre = exists((await listLite(db, 'questions', { id: req.params.id }))[0]);

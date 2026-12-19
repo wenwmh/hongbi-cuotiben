@@ -45,6 +45,8 @@ import type { BrandConfig, Entities } from '@hongbi/schema';
 import { now, ModelConfigurationError } from '@hongbi/worker';
 import {
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   createApp,
   deny,
   bad,
@@ -196,10 +198,16 @@ export async function buildApi(opts: ApiOptions) {
     if (!limiter.take(key)) throw new HttpError(429, msg);
   };
   const uploadLimiter = new LoginLimiter(120, 60000);
+  const checkUploadLimit = (uid: string) => {
+    if (uploadLimiter.isBlocked(uid)) throw new HttpError(429, '上传过于频繁，请稍后重试');
+  };
   const limitUpload = (uid: string) => {
     if (!uploadLimiter.take(uid)) throw new HttpError(429, '上传过于频繁，请稍后重试');
   };
   const aiLimiter = new LoginLimiter(12, 60000);
+  const checkAiLimit = (uid: string) => {
+    if (aiLimiter.isBlocked(uid)) throw new HttpError(429, 'AI 请求过于频繁');
+  };
   const limitAi = (uid: string) => {
     if (!aiLimiter.take(uid)) throw new HttpError(429, 'AI 请求过于频繁');
   };
@@ -367,7 +375,7 @@ export async function buildApi(opts: ApiOptions) {
           : null,
       });
   });
-  app.post(prefix + '/auth/logout', async (req, reply) => {
+  app.post(prefix + '/auth/logout', { bodyLimit: 65_536 }, async (req, reply) => {
     if (req.cookies[sessionCookie]) await db.remove('sessions', sessionId(req.cookies[sessionCookie]!));
     return reply.clearCookie(sessionCookie, sessionCookieOptions).code(204).send();
   });
@@ -506,7 +514,10 @@ export async function buildApi(opts: ApiOptions) {
       };
     });
   });
-  app.post(prefix + '/tools/sort-pages', { schema: { body: sortPagesInput } }, async (req) => {
+  app.post(
+    prefix + '/tools/sort-pages',
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { body: sortPagesInput } },
+    async (req) => {
     const a = await teacher(req);
     const normalizedPages: Array<{ index: number; name: string; data: string }> = [];
     for (const p of req.body.pages) {
@@ -541,7 +552,10 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.post(
     prefix + '/tools/parse-docx',
-    { schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) } },
+    {
+      bodyLimit: IMAGE_JSON_BODY_LIMIT,
+      schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) },
+    },
     async (req) => {
       await teacher(req);
       const buf = Buffer.from(req.body.data, 'base64');
@@ -717,7 +731,9 @@ export async function buildApi(opts: ApiOptions) {
     admin,
     own,
     limitAuth,
+    checkAiLimit,
     limitAi,
+    checkUploadLimit,
     limitUpload,
     recordAiUsage,
     enqueue: async (job) => {

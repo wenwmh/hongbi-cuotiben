@@ -4,13 +4,11 @@ import { FileText, Sparkles, Upload, X } from 'lucide-react';
 import type { Batch, Paper, PaperSourceKind } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import {
-  formatLimitMb,
-  MAX_SUBMISSION_BYTES,
-  MAX_SUBMISSION_FILES,
   UPLOAD_LIMIT_HINT,
-  validateUploadFile,
+  validateIncomingFiles,
 } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
@@ -89,6 +87,7 @@ export function PromotePaperModal({
           uploadAbortRef.current = controller;
           setUploadStage({ phase: 'preparing', done: 0, total: vars.files.length });
           const overridePayloads = await prepareMultipartFiles(vars.files, {
+            signal: controller.signal,
             onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
           });
           if (controller.signal.aborted) throw new Error('上传已取消');
@@ -142,7 +141,10 @@ export function PromotePaperModal({
       void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
       onPromoted?.(res);
     },
-    onError: (err) => setFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setFormError((err as Error).message);
+    },
     onSettled: () => {
       uploadAbortRef.current = null;
       setUploadStage(null);
@@ -150,46 +152,30 @@ export function PromotePaperModal({
     },
   });
 
+  const isPending = promoteMutation.isPending || submitLock.locked;
+
   const handleClose = () => {
-    if (promoteMutation.isPending || submitLock.locked) return;
+    if (isPending) return;
     onOpenChange(false);
     setTitleError(undefined);
     setFormError(undefined);
   };
 
   const addFiles = (incoming: FileList | File[]) => {
+    if (isPending) return;
     const arr = Array.from(incoming);
     if (!arr.length) return;
-    const valid: File[] = [];
-    let firstError: string | undefined;
-    let totalBytes = overrideFiles.reduce((s, f) => s + f.size, 0);
-    for (const file of arr) {
-      const check = validateUploadFile(file);
-      if (!check.ok) {
-        firstError ??= check.error;
-        continue;
-      }
-      if (overrideFiles.length + valid.length >= MAX_SUBMISSION_FILES) {
-        firstError ??= `单次上传最多包含 ${MAX_SUBMISSION_FILES} 个文件`;
-        break;
-      }
-      if (totalBytes + file.size > MAX_SUBMISSION_BYTES) {
-        firstError ??= `所选文件总大小超过 ${formatLimitMb(MAX_SUBMISSION_BYTES)} MB 限制，请压缩或拆分后上传`;
-        continue;
-      }
-      totalBytes += file.size;
-      valid.push(file);
-    }
-    setFormError(firstError);
+    const { valid, error } = validateIncomingFiles(arr, overrideFiles);
+    setFormError(error);
     if (valid.length > 0) {
-      setOverrideFiles((prev) => [...prev, ...valid].slice(0, MAX_SUBMISSION_FILES));
+      setOverrideFiles((prev) => [...prev, ...valid]);
     }
   };
 
   return (
     <ModalDialog
       open={open}
-      preventClose={promoteMutation.isPending || submitLock.locked}
+      preventClose={isPending}
       onOpenChange={(next) => {
         if (!next) handleClose();
       }}
@@ -197,23 +183,29 @@ export function PromotePaperModal({
       description="将当前批改任务的原卷沉淀到试卷库并绑定本批次，后续复批与错题自动复用题库原题与高清配图。"
       widthClass="max-w-xl"
       footer={
-        <DialogActionBar error={formError}>
-          <Button
-            variant="secondary"
-            disabled={promoteMutation.isPending || submitLock.locked}
-            onClick={handleClose}
-          >
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form="promote-paper-modal-form"
-            variant="brand"
-            loading={promoteMutation.isPending || submitLock.locked}
-          >
-            {mode === 'extract' ? '开始高保真提取入库' : '存为待入库草稿卷'}
-          </Button>
-        </DialogActionBar>
+        <div className="w-full space-y-2.5">
+          <UploadProgressBanner
+            stage={uploadStage}
+            ariaLabel="原卷上传进度"
+            slot="promote-upload-progress"
+            onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
+          />
+          <DialogActionBar error={formError}>
+            {!uploadStage && (
+              <Button variant="secondary" disabled={isPending} onClick={handleClose}>
+                取消
+              </Button>
+            )}
+            <Button
+              type="submit"
+              form="promote-paper-modal-form"
+              variant="brand"
+              loading={isPending}
+            >
+              {mode === 'extract' ? '开始高保真提取入库' : '存为待入库草稿卷'}
+            </Button>
+          </DialogActionBar>
+        </div>
       }
     >
       <form
@@ -246,9 +238,12 @@ export function PromotePaperModal({
             type="button"
             role="radio"
             aria-checked={mode === 'extract'}
-            onClick={() => setMode('extract')}
+            disabled={isPending}
+            onClick={() => {
+              if (!isPending) setMode('extract');
+            }}
             className={cn(
-              'w-full rounded-[6px] border p-3.5 text-left transition-colors cursor-pointer',
+              'w-full rounded-[6px] border p-3.5 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60',
               mode === 'extract'
                 ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
@@ -270,9 +265,12 @@ export function PromotePaperModal({
             type="button"
             role="radio"
             aria-checked={mode === 'draft'}
-            onClick={() => setMode('draft')}
+            disabled={isPending}
+            onClick={() => {
+              if (!isPending) setMode('draft');
+            }}
             className={cn(
-              'w-full rounded-[6px] border p-3.5 text-left transition-colors cursor-pointer',
+              'w-full rounded-[6px] border p-3.5 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60',
               mode === 'draft'
                 ? 'border-[var(--brand)] bg-[var(--brand-tint)]/45'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]',
@@ -297,6 +295,7 @@ export function PromotePaperModal({
             <Field id="promote-paper-title" label="试卷名称" required error={titleError}>
               <Input
                 value={title}
+                disabled={isPending}
                 onChange={(e) => {
                   setTitle(e.target.value);
                   if (titleError) setTitleError(undefined);
@@ -308,6 +307,7 @@ export function PromotePaperModal({
           <Field label="学科">
             <Input
               value={subject}
+              disabled={isPending}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="如：数学"
             />
@@ -323,8 +323,9 @@ export function PromotePaperModal({
               {overrideFiles.length > 0 && (
                 <button
                   type="button"
+                  disabled={isPending}
                   onClick={() => setOverrideFiles([])}
-                  className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                  className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                 >
                   清空已选
                 </button>
@@ -332,6 +333,7 @@ export function PromotePaperModal({
             </div>
             <div
               onDragOver={(e) => {
+                if (isPending) return;
                 e.preventDefault();
                 setDragOver(true);
               }}
@@ -339,11 +341,14 @@ export function PromotePaperModal({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                addFiles(e.dataTransfer.files);
+                if (!isPending) addFiles(e.dataTransfer.files);
               }}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (!isPending) fileInputRef.current?.click();
+              }}
               className={cn(
-                'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-[6px] border border-dashed px-4 py-4 text-center transition-colors',
+                'flex flex-col items-center justify-center gap-1 rounded-[6px] border border-dashed px-4 py-4 text-center transition-colors',
+                isPending ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
                 dragOver
                   ? 'border-[var(--brand)] bg-[var(--brand-tint)]/35'
                   : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]/60 hover:border-[var(--brand)]',
@@ -358,6 +363,7 @@ export function PromotePaperModal({
                 ref={fileInputRef}
                 type="file"
                 multiple
+                disabled={isPending}
                 accept="application/pdf,image/png,image/jpeg,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
                 className="hidden"
                 aria-label="补传空白原卷文件"
@@ -378,9 +384,10 @@ export function PromotePaperModal({
                     <span className="truncate text-[var(--ink-primary)]">{file.name}</span>
                     <button
                       type="button"
+                      disabled={isPending}
                       aria-label={`移除 ${file.name}`}
                       onClick={() => setOverrideFiles((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                      className="rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -388,13 +395,6 @@ export function PromotePaperModal({
                 ))}
               </ul>
             )}
-
-            <UploadProgressBanner
-              stage={uploadStage}
-              ariaLabel="原卷上传进度"
-              slot="promote-upload-progress"
-              onCancel={uploadStage ? () => uploadAbortRef.current?.abort() : undefined}
-            />
           </div>
         )}
       </form>

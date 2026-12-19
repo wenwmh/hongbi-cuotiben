@@ -75,13 +75,47 @@ export class S3StorageAdapter implements StorageAdapter {
       },
     );
   }
+  private isRetryableS3Error(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as {
+      name?: string;
+      code?: string;
+      $metadata?: { httpStatusCode?: number };
+    };
+    const status = e.$metadata?.httpStatusCode;
+    if (status !== undefined && (status === 408 || status === 429 || status >= 500)) {
+      return true;
+    }
+    const retryableCodes = new Set([
+      'ECONNRESET',
+      'ETIMEDOUT',
+      'EPIPE',
+      'ECONNREFUSED',
+      'EAI_AGAIN',
+      'NetworkingError',
+      'TimeoutError',
+      'RequestTimeout',
+      'SlowDown',
+      'ServiceUnavailable',
+      'InternalError',
+    ]);
+    return Boolean((e.code && retryableCodes.has(e.code)) || (e.name && retryableCodes.has(e.name)));
+  }
   async putFile(key: string, filePath: string, size?: number) {
     const contentLength = size ?? (await stat(filePath)).size;
-    const rs = createReadStream(filePath);
-    try {
-      await this.putStream(key, rs, contentLength);
-    } finally {
-      rs.destroy();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const rs = createReadStream(filePath);
+      try {
+        await this.putStream(key, rs, contentLength);
+        return;
+      } catch (err) {
+        if (attempt === 0 && this.isRetryableS3Error(err)) {
+          continue;
+        }
+        throw err;
+      } finally {
+        rs.destroy();
+      }
     }
   }
   async get(key: string, maxBytes = DEFAULT_STORAGE_MAX_BYTES, signal?: AbortSignal) {

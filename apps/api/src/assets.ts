@@ -6,7 +6,7 @@ import type { StorageAdapter } from '@hongbi/grading-core';
 import { detectCornersInput, scanImageInput, uploadFile, z } from '@hongbi/schema';
 import type { ProgressEvent, Submission } from '@hongbi/schema';
 import type { Context } from './context.js';
-import { bad, HttpError, prefix } from './context.js';
+import { bad, HttpError, IMAGE_JSON_BODY_LIMIT, prefix } from './context.js';
 
 export type AllowedUploadMime = z.infer<typeof uploadFile>['mime'];
 
@@ -129,7 +129,10 @@ export function assetRoutes(ctx: Context) {
     }
   };
 
-  app.post(prefix + '/assets/detect-corners', { schema: { body: detectCornersInput } }, async (req) => {
+  app.post(
+    prefix + '/assets/detect-corners',
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: detectCornersInput } },
+    async (req) => {
     const actor = await requireActor(req);
     limitScan(actor.id);
     const buf = decodeScanBitmap(req.body.data);
@@ -143,7 +146,10 @@ export function assetRoutes(ctx: Context) {
     }
   });
 
-  app.post(prefix + '/assets/scan-image', { schema: { body: scanImageInput } }, async (req) => {
+  app.post(
+    prefix + '/assets/scan-image',
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: scanImageInput } },
+    async (req) => {
     const actor = await requireActor(req);
     limitScan(actor.id);
     const buf = decodeScanBitmap(req.body.data);

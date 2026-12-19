@@ -64,6 +64,8 @@ import {
   deny,
   exists,
   HttpError,
+  IMAGE_JSON_BODY_LIMIT,
+  LEGACY_UPLOAD_JSON_BODY_LIMIT,
   one,
   parseOptionalBody,
   prefix,
@@ -120,7 +122,7 @@ const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> 
 };
 
 export function paperRoutes(ctx: Context) {
-  const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
+  const { app, teacher, own, workflow, enqueue, checkAiLimit, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, storage, events } = workflow.deps;
   async function read(a: Actor, id: string) {
     const p = exists(await db.get('papers', id));
@@ -371,7 +373,7 @@ export function paperRoutes(ctx: Context) {
     },
   );
   const createPaperMetaSchema = createPaper.omit({ sourceFiles: true, answerFiles: true });
-  app.post(prefix + '/papers', async (req, reply) => {
+  app.post(prefix + '/papers', { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT }, async (req, reply) => {
     const a = await teacher(req);
     let title: string;
     let subject: string;
@@ -381,6 +383,8 @@ export function paperRoutes(ctx: Context) {
     let persistUploadedFiles: (pid: string) => Promise<Submission['sourceFiles']>;
 
     if (req.isMultipart()) {
+      checkAiLimit(a.id);
+      limitUpload(a.id);
       const staged = await parseMultipartUpload(req, {
         metaSchema: createPaperMetaSchema,
         fileFields: {
@@ -398,6 +402,7 @@ export function paperRoutes(ctx: Context) {
         persistStagedUploads(storage, [...stagedSources, ...stagedAnswers], 'originals/paper/' + pid);
     } else {
       const body = createPaper.parse(req.body);
+      limitUpload(a.id);
       ({ title, subject, promptTemplateId } = body);
       sourceCount = body.sourceFiles.length;
       persistUploadedFiles = (pid) =>
@@ -562,7 +567,7 @@ export function paperRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/papers/import-docx',
-    { schema: { body: importDocxPaperInput } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { body: importDocxPaperInput } },
     async (req, reply) => {
       const a = await teacher(req);
       limitUpload(a.id);
@@ -932,7 +937,7 @@ export function paperRoutes(ctx: Context) {
   );
   app.post(
     prefix + '/tools/recognize-question',
-    { schema: { body: recognizeQuestionInput } },
+    { bodyLimit: IMAGE_JSON_BODY_LIMIT, schema: { body: recognizeQuestionInput } },
     async (req, reply) => {
       const a = await teacher(req);
       limitUpload(a.id);
@@ -1890,7 +1895,7 @@ export function paperRoutes(ctx: Context) {
     .or(poolQuestionReference.extend({ no: questionFields.shape.no, maxScore: questionFields.shape.maxScore }));
   app.post(
     prefix + '/papers/:id/questions',
-    { schema: { params: one, body: createPaperQuestionBody } },
+    { bodyLimit: LEGACY_UPLOAD_JSON_BODY_LIMIT, schema: { params: one, body: createPaperQuestionBody } },
     async (req, reply) => {
       const a = await teacher(req);
       if ('questionId' in req.body) {

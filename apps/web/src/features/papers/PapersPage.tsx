@@ -29,14 +29,11 @@ import {
 import {
   extractClipboardImageFiles,
   fileToBase64,
-  formatLimitMb,
   isDocxFile,
-  MAX_SUBMISSION_BYTES,
-  MAX_SUBMISSION_FILES,
   prepareSingleQuestionPhoto,
   stripExtension,
   UPLOAD_LIMIT_HINT,
-  validateUploadFile,
+  validateIncomingFiles,
 } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
@@ -170,38 +167,7 @@ export function PapersPage() {
     }
   };
 
-  const validateIncomingPaperFiles = (
-    list: File[],
-    currentFiles: File[],
-    otherFiles: File[],
-  ): { valid: File[]; error?: string } => {
-    const valid: File[] = [];
-    let firstError: string | undefined;
-    let totalBytes =
-      currentFiles.reduce((s, f) => s + f.size, 0) + otherFiles.reduce((s, f) => s + f.size, 0);
-    let totalCount = currentFiles.length + otherFiles.length;
-    for (const file of list) {
-      const check = validateUploadFile(file);
-      if (!check.ok) {
-        firstError ??= check.error;
-        continue;
-      }
-      if (totalCount + 1 > MAX_SUBMISSION_FILES) {
-        firstError ??= `单次上传最多包含 ${MAX_SUBMISSION_FILES} 个文件`;
-        break;
-      }
-      if (totalBytes + file.size > MAX_SUBMISSION_BYTES) {
-        firstError ??= `所选文件总大小超过 ${formatLimitMb(MAX_SUBMISSION_BYTES)} MB 限制，请压缩或拆分后上传`;
-        continue;
-      }
-      totalBytes += file.size;
-      totalCount += 1;
-      valid.push(file);
-    }
-    return { valid, error: firstError };
-  };
-
-  const handleIncomingVisualFiles = (list: File[]) => {
+  const handleIncomingVisualFiles = (list: File[], fromClipboard = false) => {
     if (createPaperPendingRef.current) return;
     const docxHit = list.find((f) => isDocxFile(f));
     if (docxHit) {
@@ -212,7 +178,7 @@ export function PapersPage() {
       return;
     }
     if (!list.length) return;
-    const { valid, error } = validateIncomingPaperFiles(list, sourceFiles, answerFiles);
+    const { valid, error } = validateIncomingFiles(list, [...sourceFiles, ...answerFiles]);
     if (error) {
       setCreateSourceError(error);
     } else {
@@ -221,12 +187,15 @@ export function PapersPage() {
     if (valid.length) {
       setSourceFiles((prev) => [...prev, ...valid]);
       setCreateFormError(undefined);
+      if (fromClipboard) {
+        push(`已从剪贴板追加 ${valid.length} 页试卷图`, 'success');
+      }
     }
   };
 
   const handleIncomingAnswerFiles = (list: File[]) => {
     if (createPaperPendingRef.current || !list.length) return;
-    const { valid, error } = validateIncomingPaperFiles(list, answerFiles, sourceFiles);
+    const { valid, error } = validateIncomingFiles(list, [...answerFiles, ...sourceFiles]);
     if (error) {
       setCreateFormError(error);
     } else {
@@ -237,7 +206,9 @@ export function PapersPage() {
     }
   };
 
-  // 上传弹窗内支持 Ctrl/⌘+V 粘贴试卷截图
+  // 上传弹窗内支持 Ctrl/⌘+V 粘贴试卷截图（统一走单文件/总量 64 MB 增量预检）
+  const handleIncomingVisualFilesRef = useRef(handleIncomingVisualFiles);
+  handleIncomingVisualFilesRef.current = handleIncomingVisualFiles;
   useEffect(() => {
     if (!createOpen || createMode !== 'visual') return;
     const onPaste = (e: ClipboardEvent) => {
@@ -245,13 +216,11 @@ export function PapersPage() {
       const imgs = extractClipboardImageFiles(e.clipboardData);
       if (!imgs.length) return;
       e.preventDefault();
-      setSourceFiles((prev) => [...prev, ...imgs]);
-      setCreateSourceError(undefined);
-      push(`已从剪贴板追加 ${imgs.length} 页试卷图`, 'success');
+      handleIncomingVisualFilesRef.current(imgs, true);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [createOpen, createMode, push]);
+  }, [createOpen, createMode]);
 
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const papersQuery = useQuery({
@@ -299,6 +268,7 @@ export function PapersPage() {
       const combinedFiles = [...sourceFiles, ...answerFiles];
       setPaperUploadStage({ phase: 'preparing', done: 0, total: combinedFiles.length });
       const combinedPayloads = await prepareMultipartFiles(combinedFiles, {
+        signal: controller.signal,
         onProgress: (done, total) => setPaperUploadStage({ phase: 'preparing', done, total }),
       });
       if (controller.signal.aborted) {
@@ -347,7 +317,10 @@ export function PapersPage() {
         },
       });
     },
-    onError: (err) => setCreateFormError((err as Error).message),
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      setCreateFormError((err as Error).message);
+    },
     onSettled: () => {
       createPaperPendingRef.current = false;
       paperUploadAbortRef.current = null;
@@ -1252,9 +1225,11 @@ export function PapersPage() {
               }
             />
             <DialogActionBar error={createFormError}>
-              <Button variant="secondary" disabled={isCreatePending} onClick={closeCreateDialog}>
-                取消
-              </Button>
+              {!paperUploadStage && (
+                <Button variant="secondary" disabled={isCreatePending} onClick={closeCreateDialog}>
+                  取消
+                </Button>
+              )}
               <Button
                 type="submit"
                 form="create-paper-form"

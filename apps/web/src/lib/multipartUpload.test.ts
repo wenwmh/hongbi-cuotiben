@@ -3,10 +3,12 @@ import {
   MAX_PDF_SINGLE_FILE_BYTES,
   MAX_SINGLE_FILE_BYTES,
   MAX_SUBMISSION_BYTES,
+  validateIncomingFiles,
 } from './files';
 import {
   buildMultipartFormData,
   prepareMultipartFiles,
+  resolveUploadErrorMessage,
   uploadMultipartJson,
 } from './multipartUpload';
 import { ApiError, setUnauthorizedHandler } from './api';
@@ -60,6 +62,57 @@ describe('prepareMultipartFiles & buildMultipartFormData', () => {
     const pdf50 = makeSyntheticFile(MAX_PDF_SINGLE_FILE_BYTES, 'exam.pdf', 'application/pdf');
     const pdf14Plus = makeSyntheticFile(MAX_SUBMISSION_BYTES - MAX_PDF_SINGLE_FILE_BYTES + 1, 'ans.pdf', 'application/pdf');
     await expect(prepareMultipartFiles([pdf50, pdf14Plus])).rejects.toThrow('64 MB');
+  });
+
+  it('prepareMultipartFiles 支持 AbortSignal 预检中止与中途取消，停止继续回调进度', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const pdf1 = makeSyntheticFile(1024, 'a.pdf', 'application/pdf');
+    await expect(
+      prepareMultipartFiles([pdf1], { signal: preAborted.signal }),
+    ).rejects.toMatchObject({ status: 0, message: '上传已取消' });
+
+    const midController = new AbortController();
+    const progressCalls: Array<[number, number]> = [];
+    const pdf2 = makeSyntheticFile(2048, 'b.pdf', 'application/pdf');
+    await expect(
+      prepareMultipartFiles([pdf1, pdf2], {
+        signal: midController.signal,
+        onProgress: (done, total) => {
+          progressCalls.push([done, total]);
+          if (done === 1) midController.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ status: 0, message: '上传已取消' });
+    expect(progressCalls).toEqual([[1, 2]]);
+  });
+
+  it('validateIncomingFiles 统一增量预检 50 MB PDF、20 MB 图片、文件数与 64 MB 累计总量', () => {
+    const existing40 = makeSyntheticFile(40 * 1024 * 1024, 'part1.pdf', 'application/pdf');
+    const ok24 = makeSyntheticFile(24 * 1024 * 1024, 'part2.pdf', 'application/pdf');
+    const over1 = makeSyntheticFile(1, 'extra.pdf', 'application/pdf');
+
+    const resExact = validateIncomingFiles([ok24], [existing40]);
+    expect(resExact.error).toBeUndefined();
+    expect(resExact.valid).toEqual([ok24]);
+
+    const resOverTotal = validateIncomingFiles([ok24, over1], [existing40]);
+    expect(resOverTotal.valid).toEqual([ok24]);
+    expect(resOverTotal.error).toContain('64 MB');
+
+    const resMaxFiles = validateIncomingFiles(
+      [makeSyntheticFile(100, 'f1.pdf', 'application/pdf'), makeSyntheticFile(100, 'f2.pdf', 'application/pdf')],
+      [existing40],
+      { maxFiles: 2 },
+    );
+    expect(resMaxFiles.valid).toHaveLength(1);
+    expect(resMaxFiles.error).toContain('最多包含 2 个文件');
+  });
+
+  it('resolveUploadErrorMessage 为非 JSON 429 / 503 / 504 提供清晰中文提示', () => {
+    expect(resolveUploadErrorMessage(429, null)).toContain('过于频繁');
+    expect(resolveUploadErrorMessage(503, null)).toContain('上传任务较多');
+    expect(resolveUploadErrorMessage(504, null)).toContain('处理超时');
   });
 });
 
