@@ -12,6 +12,7 @@ import {
   createQuestionResult,
   createSubmission,
   draftStandardPatch,
+  extractResultPositionWarning,
   id,
   linkPaperResult,
   mergeResultsInput,
@@ -1798,12 +1799,17 @@ export function gradingRoutes(ctx: Context) {
         own(a, batch.ownerId);
       }
 
+      const hasVersion = Boolean(req.query.v?.trim());
+      const sliceCacheControl = hasVersion ? 'private, max-age=300' : 'private, no-cache';
+      const sliceEtag = `"slice-${qr.updatedAt}"`;
+
       if (req.query.region === undefined && qr.answerSliceKey) {
         const stored = await storage.get(qr.answerSliceKey).catch(() => undefined);
         if (stored && stored.length > 0) {
           return reply
             .header('X-Content-Type-Options', 'nosniff')
-            .header('Cache-Control', 'private, max-age=300')
+            .header('Cache-Control', sliceCacheControl)
+            .header('ETag', sliceEtag)
             .type('image/webp')
             .send(stored);
         }
@@ -1823,7 +1829,8 @@ export function gradingRoutes(ctx: Context) {
       }
       return reply
         .header('X-Content-Type-Options', 'nosniff')
-        .header('Cache-Control', 'private, max-age=300')
+        .header('Cache-Control', sliceCacheControl)
+        .header('ETag', sliceEtag)
         .type('image/webp')
         .send(dynamicBuf);
     },
@@ -1842,16 +1849,30 @@ export function gradingRoutes(ctx: Context) {
     return rest;
   };
   const cleanupRetiredSubmissionSlice = async (
-    submissionId: string,
     oldSliceKey: string | null | undefined,
     resultId: string,
+    extraSlices: readonly ReleasedSliceEntry[] = [],
   ) => {
-    if (!oldSliceKey) return;
-    const siblings = await db.list('questionResults', { submissionId });
-    if (siblings.some((s) => s.id !== resultId && s.answerSliceKey === oldSliceKey)) {
-      return;
+    const rawCandidates: ReleasedSliceEntry[] = [
+      ...extraSlices,
+      ...(oldSliceKey ? [{ key: oldSliceKey, resultId }] : []),
+    ];
+    const safeCandidates: ReleasedSliceEntry[] = [];
+    const checkedKeys = new Map<string, boolean>();
+    for (const entry of rawCandidates) {
+      if (!entry.key) continue;
+      let stillReferenced = checkedKeys.get(entry.key);
+      if (stillReferenced === undefined) {
+        stillReferenced = await db.exists('questionResults', { answerSliceKey: entry.key });
+        checkedKeys.set(entry.key, stillReferenced);
+      }
+      if (!stillReferenced) {
+        safeCandidates.push(entry);
+      }
     }
-    await cleanupRetiredSlices([{ key: oldSliceKey, resultId }]);
+    if (safeCandidates.length > 0) {
+      await cleanupRetiredSlices(safeCandidates);
+    }
   };
   app.post(
     prefix + '/results/:resultId/recrop-slice',
@@ -1859,8 +1880,11 @@ export function gradingRoutes(ctx: Context) {
     async (req) => {
       const a = await teacher(req);
       const qr = exists(await db.get('questionResults', req.params.resultId));
-      const { sub } = await readSub(a, qr.submissionId);
+      const { sub, b } = await readSub(a, qr.submissionId);
       requireState(sub.status === 'done' && qr.status !== 'regrading', '本题正在处理中');
+      if (req.body.expectedUpdatedAt !== undefined && qr.updatedAt !== req.body.expectedUpdatedAt) {
+        throw new HttpError(409, '该题作答区域已被其他操作修改，请刷新核对后再试');
+      }
       if (sub.pageCount <= 0 || req.body.page < 1 || req.body.page > sub.pageCount) {
         bad('目标页码超出答卷总页数');
       }
@@ -1876,22 +1900,22 @@ export function gradingRoutes(ctx: Context) {
       const buildNextRegions = (currentRegions: QuestionResult['answerRegions']) => {
         const regs = currentRegions ?? [];
         if (req.body.regionIndex === undefined) {
-          return [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
+          return [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const, source: 'teacher' as const }];
         }
         if (req.body.regionIndex < regs.length) {
           return regs.map((reg, idx) =>
             idx === req.body.regionIndex
-              ? { page: req.body.page, bbox: req.body.bbox, kind: reg.kind }
+              ? { page: req.body.page, bbox: req.body.bbox, kind: reg.kind, source: 'teacher' as const }
               : stripRegionWarning(reg),
           );
         }
         if (req.body.regionIndex === regs.length && regs.length < 20) {
           return [
             ...regs.map(stripRegionWarning),
-            { page: req.body.page, bbox: req.body.bbox, kind: 'work' as const },
+            { page: req.body.page, bbox: req.body.bbox, kind: 'work' as const, source: 'teacher' as const },
           ];
         }
-        return [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
+        return [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const, source: 'teacher' as const }];
       };
 
       const existingRegionsSig = JSON.stringify(existingRegions);
@@ -1909,12 +1933,23 @@ export function gradingRoutes(ctx: Context) {
       const nextSliceKey = buildAnswerSliceKey(sub.id, qr.questionNo);
       await storage.put(nextSliceKey, cropped);
 
-      let outcome: { row: QuestionResult; oldSliceKey: string | null };
+      let outcome: {
+        row: QuestionResult;
+        oldSliceKey: string | null;
+        oldExportKey: string | null;
+        oldExportDetailedKey: string | null;
+      };
       try {
         outcome = await db.transaction(async (tx) => {
           const liveSub = exists(await tx.lock('submissions', sub.id));
           const live = exists(await tx.lock('questionResults', qr.id));
           requireState(liveSub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+          if ((liveSub.renderedPageSetId ?? null) !== (sub.renderedPageSetId ?? null)) {
+            throw new HttpError(409, '答卷页图已刷新，请重新加载后再框选');
+          }
+          if (req.body.expectedUpdatedAt !== undefined && live.updatedAt !== req.body.expectedUpdatedAt) {
+            throw new HttpError(409, '该题作答区域已被其他操作修改，请刷新核对后再试');
+          }
           if (liveSub.pageCount <= 0 || req.body.page > liveSub.pageCount) {
             bad('目标页码超出答卷总页数');
           }
@@ -1925,7 +1960,7 @@ export function gradingRoutes(ctx: Context) {
           ) {
             bad('目标切片区域索引不存在');
           }
-          if (req.body.regionIndex !== undefined && JSON.stringify(liveRegions) !== existingRegionsSig) {
+          if (live.updatedAt !== qr.updatedAt || JSON.stringify(liveRegions) !== existingRegionsSig) {
             throw new HttpError(409, '作答区域已被其他操作更新，请刷新后重试');
           }
           const nextRegions = buildNextRegions(liveRegions);
@@ -1942,30 +1977,57 @@ export function gradingRoutes(ctx: Context) {
             aiMeta: clearAiMetaPositionWarning(live.aiMeta),
             updatedAt: nextUpdatedAt(live.updatedAt),
           });
-          return { row, oldSliceKey: live.answerSliceKey ?? null };
+          await tx.put('submissions', {
+            ...liveSub,
+            exportKey: null,
+            exportDetailedKey: null,
+            updatedAt: nextUpdatedAt(liveSub.updatedAt),
+          });
+          return {
+            row,
+            oldSliceKey: live.answerSliceKey ?? null,
+            oldExportKey: liveSub.exportKey ?? null,
+            oldExportDetailedKey: liveSub.exportDetailedKey ?? null,
+          };
         });
       } catch (err) {
         await storage.delete(nextSliceKey).catch(() => {});
         throw err;
       }
 
-      if (outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey) {
-        await cleanupRetiredSubmissionSlice(sub.id, outcome.oldSliceKey, qr.id);
-      }
+      const releasedUndo = invalidateUndoForResult(qr.id);
+      await deleteExportKeys(outcome.oldExportKey, outcome.oldExportDetailedKey);
+      await cleanupRetiredSubmissionSlice(
+        outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey ? outcome.oldSliceKey : null,
+        qr.id,
+        releasedUndo.slices,
+      );
+      await cleanupMistakeFigures(releasedUndo.figures);
+      await cleanupMistakeCorrections(releasedUndo.corrections, [b.ownerId]);
       return outcome.row;
     },
   );
   const deleteRegionParams = params.extend({
-    regionIndex: z.coerce.number().int(),
+    regionIndex: z
+      .string()
+      .regex(/^\d+$/)
+      .transform((val) => Number(val))
+      .pipe(z.number().int().min(0).max(19)),
+  });
+  const deleteRegionQuery = z.object({
+    expectedUpdatedAt: z.string().min(1).max(64).optional(),
   });
   app.delete(
     prefix + '/results/:resultId/answer-regions/:regionIndex',
-    { schema: { params: deleteRegionParams } },
+    { schema: { params: deleteRegionParams, querystring: deleteRegionQuery } },
     async (req) => {
       const a = await teacher(req);
       const qr = exists(await db.get('questionResults', req.params.resultId));
-      const { sub } = await readSub(a, qr.submissionId);
+      const { sub, b } = await readSub(a, qr.submissionId);
       requireState(sub.status === 'done' && qr.status !== 'regrading', '本题正在处理中');
+      if (req.query.expectedUpdatedAt !== undefined && qr.updatedAt !== req.query.expectedUpdatedAt) {
+        throw new HttpError(409, '该题作答区域已被其他操作修改，请刷新核对后再试');
+      }
       const existingRegions = qr.answerRegions ?? [];
       const targetIndex = req.params.regionIndex;
       if (targetIndex < 0 || targetIndex >= existingRegions.length) {
@@ -1985,34 +2047,47 @@ export function gradingRoutes(ctx: Context) {
           candidateRegions,
           { paddingRatio: 0, minPadPx: 0 },
         );
-        if (cropped && cropped.length > 0) {
-          nextSliceKey = buildAnswerSliceKey(sub.id, qr.questionNo);
-          await storage.put(nextSliceKey, cropped);
+        if (!cropped || cropped.length === 0) {
+          return bad('剩余作答区域无法生成有效切片，请核对原卷页图后重试');
         }
+        nextSliceKey = buildAnswerSliceKey(sub.id, qr.questionNo);
+        await storage.put(nextSliceKey, cropped);
       }
 
-      let outcome: { row: QuestionResult; oldSliceKey: string | null };
+      let outcome: {
+        row: QuestionResult;
+        oldSliceKey: string | null;
+        oldExportKey: string | null;
+        oldExportDetailedKey: string | null;
+      };
       try {
         outcome = await db.transaction(async (tx) => {
           const liveSub = exists(await tx.lock('submissions', sub.id));
           const live = exists(await tx.lock('questionResults', qr.id));
           requireState(liveSub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+          if ((liveSub.renderedPageSetId ?? null) !== (sub.renderedPageSetId ?? null)) {
+            throw new HttpError(409, '答卷页图已刷新，请重新加载后再操作');
+          }
+          if (req.query.expectedUpdatedAt !== undefined && live.updatedAt !== req.query.expectedUpdatedAt) {
+            throw new HttpError(409, '该题作答区域已被其他操作修改，请刷新核对后再试');
+          }
           const liveRegions = live.answerRegions ?? [];
           if (targetIndex < 0 || targetIndex >= liveRegions.length) {
             bad('目标切片区域索引不存在');
           }
-          if (JSON.stringify(liveRegions) !== existingRegionsSig) {
+          if (live.updatedAt !== qr.updatedAt || JSON.stringify(liveRegions) !== existingRegionsSig) {
             throw new HttpError(409, '作答区域已被其他操作更新，请刷新后重试');
           }
           const nextRegions = liveRegions
             .filter((_, idx) => idx !== targetIndex)
             .map(stripRegionWarning);
 
+          let row: QuestionResult;
           if (nextRegions.length >= 1) {
             const primaryRegion = nextRegions[0];
             const nextPages = [...new Set(nextRegions.map((reg) => reg.page))].sort((x, y) => x - y);
             const nextAnchorY = Math.round((primaryRegion.bbox[1] + primaryRegion.bbox[3]) / 2);
-            const row = await tx.put('questionResults', {
+            row = await tx.put('questionResults', {
               ...live,
               page: primaryRegion.page,
               pages: nextPages,
@@ -2022,27 +2097,43 @@ export function gradingRoutes(ctx: Context) {
               aiMeta: clearAiMetaPositionWarning(live.aiMeta),
               updatedAt: nextUpdatedAt(live.updatedAt),
             });
-            return { row, oldSliceKey: live.answerSliceKey ?? null };
+          } else {
+            row = await tx.put('questionResults', {
+              ...live,
+              anchorY: null,
+              answerRegions: [],
+              answerSliceKey: null,
+              aiMeta: clearAiMetaPositionWarning(live.aiMeta),
+              updatedAt: nextUpdatedAt(live.updatedAt),
+            });
           }
-
-          const row = await tx.put('questionResults', {
-            ...live,
-            anchorY: null,
-            answerRegions: [],
-            answerSliceKey: null,
-            aiMeta: clearAiMetaPositionWarning(live.aiMeta),
-            updatedAt: nextUpdatedAt(live.updatedAt),
+          await tx.put('submissions', {
+            ...liveSub,
+            exportKey: null,
+            exportDetailedKey: null,
+            updatedAt: nextUpdatedAt(liveSub.updatedAt),
           });
-          return { row, oldSliceKey: live.answerSliceKey ?? null };
+          return {
+            row,
+            oldSliceKey: live.answerSliceKey ?? null,
+            oldExportKey: liveSub.exportKey ?? null,
+            oldExportDetailedKey: liveSub.exportDetailedKey ?? null,
+          };
         });
       } catch (err) {
         if (nextSliceKey) await storage.delete(nextSliceKey).catch(() => {});
         throw err;
       }
 
-      if (outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey) {
-        await cleanupRetiredSubmissionSlice(sub.id, outcome.oldSliceKey, qr.id);
-      }
+      const releasedUndo = invalidateUndoForResult(qr.id);
+      await deleteExportKeys(outcome.oldExportKey, outcome.oldExportDetailedKey);
+      await cleanupRetiredSubmissionSlice(
+        outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey ? outcome.oldSliceKey : null,
+        qr.id,
+        releasedUndo.slices,
+      );
+      await cleanupMistakeFigures(releasedUndo.figures);
+      await cleanupMistakeCorrections(releasedUndo.corrections, [b.ownerId]);
       return outcome.row;
     },
   );
@@ -2209,7 +2300,20 @@ export function gradingRoutes(ctx: Context) {
           ? null
           : live.recheck;
 
-      const nextSliceKey = shouldPersistAnswerSlice(verdict, status) ? live.answerSliceKey : null;
+      const hasTeacherRegion = (live.answerRegions ?? []).some((reg) => reg.source === 'teacher');
+      const preserveTeacherCorrectSlice =
+        hasTeacherRegion &&
+        live.verdict === 'correct' &&
+        live.status === 'ok' &&
+        verdict === 'correct' &&
+        status === 'ok';
+      const hasPositionWarning = Boolean(extractResultPositionWarning(live));
+      const nextSliceKey = shouldPersistAnswerSlice(verdict, status, {
+        hasPositionWarning,
+        hasTeacherRegion: preserveTeacherCorrectSlice,
+      })
+        ? live.answerSliceKey
+        : null;
       const retiredSliceKey =
         live.answerSliceKey && live.answerSliceKey !== nextSliceKey ? live.answerSliceKey : null;
       const row = await tx.put('questionResults', {
@@ -2600,7 +2704,12 @@ export function gradingRoutes(ctx: Context) {
 
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
-        const nextSliceKey = shouldPersistAnswerSlice(nextRowInput.verdict, nextRowInput.status)
+        const hasTeacherRegion = (live.answerRegions ?? []).some((reg) => reg.source === 'teacher');
+        const hasPositionWarning = Boolean(extractResultPositionWarning(live));
+        const nextSliceKey = shouldPersistAnswerSlice(nextRowInput.verdict, nextRowInput.status, {
+          hasPositionWarning,
+          hasTeacherRegion,
+        })
           ? live.answerSliceKey
           : null;
         const retiredSliceKey =

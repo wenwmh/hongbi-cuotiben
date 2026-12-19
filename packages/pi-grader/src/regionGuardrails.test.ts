@@ -296,4 +296,170 @@ describe('auditSubmissionAnswerRegions & applyAnswerRegionGuardrails', () => {
     expect(findings.has('20')).toBe(false);
     expect(findings.has('21')).toBe(false);
   });
+
+  it('prevents dual-column false positives with anchor_fallback boxes, wide cross-midline boxes, and cross-column multi-box continuations (P1-5 & P2-5a)', async () => {
+    // 1. 左栏微越中缝宽框 vs 右栏窄框：判定异栏
+    expect(areRegionsInSameColumn([40, 700, 620, 840], [530, 100, 720, 180])).toBe(false);
+
+    // 2. 双栏卷左栏底端 Q4 走回退框、右栏顶端 Q5 为窄框：零误报倒序
+    const fallbackTwoCol = [
+      {
+        questionNo: '4',
+        page: 1,
+        pages: [1],
+        answerRegions: [
+          {
+            page: 1,
+            bbox: [40, 714, 960, 786] as [number, number, number, number],
+            kind: 'work' as const,
+            source: 'anchor_fallback' as const,
+          },
+        ],
+      },
+      {
+        questionNo: '5',
+        page: 1,
+        pages: [1],
+        answerRegions: [
+          {
+            page: 1,
+            bbox: [530, 100, 960, 220] as [number, number, number, number],
+            kind: 'work' as const,
+          },
+        ],
+      },
+    ];
+    expect(auditSubmissionAnswerRegions(fallbackTwoCol).size).toBe(0);
+
+    // 3. 双栏页中 Q2 回退框不被右栏 Q6 跨栏夹扁
+    const gradedTwoCol = await gradeSubmission({
+      pages: [{ page: 1, data: 'aW1n' }],
+      ask: async () => ({
+        results: [
+          {
+            question_no: '1',
+            page: 1,
+            answer_regions: [{ page: 1, bbox: [40, 80, 470, 200], kind: 'work' }],
+            verdict: 'correct',
+            score: 3,
+            max_score: 3,
+          },
+          {
+            question_no: '2',
+            page: 1,
+            anchor_y: 300,
+            verdict: 'correct',
+            score: 3,
+            max_score: 3,
+          },
+          {
+            question_no: '5',
+            page: 1,
+            answer_regions: [{ page: 1, bbox: [530, 180, 960, 285], kind: 'work' }],
+            verdict: 'correct',
+            score: 3,
+            max_score: 3,
+          },
+          {
+            question_no: '6',
+            page: 1,
+            answer_regions: [{ page: 1, bbox: [530, 315, 960, 430], kind: 'work' }],
+            verdict: 'correct',
+            score: 3,
+            max_score: 3,
+          },
+        ],
+      }),
+    });
+    const q2 = gradedTwoCol.find((r) => r.questionNo === '2')!;
+    expect(q2.answerRegions![0].bbox).toEqual([40, 264, 960, 336]);
+    expect(q2.positionWarning).toBeUndefined();
+
+    // 4. 同页跨栏多框续写（Q4 从左栏底延续到右栏顶）不因盲目 union 误报倒序
+    const crossColContinuation = [
+      { questionNo: '3', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [40, 480, 470, 620] as [number, number, number, number], kind: 'work' as const }] },
+      {
+        questionNo: '4',
+        page: 1,
+        pages: [1],
+        answerRegions: [
+          { page: 1, bbox: [40, 700, 470, 880] as [number, number, number, number], kind: 'work' as const },
+          { page: 1, bbox: [530, 80, 960, 200] as [number, number, number, number], kind: 'work' as const },
+        ],
+      },
+      { questionNo: '5', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [530, 260, 960, 400] as [number, number, number, number], kind: 'work' as const }] },
+    ];
+    expect(auditSubmissionAnswerRegions(crossColContinuation).size).toBe(0);
+  });
+
+  it('produces identical order-independent non-overlapping fallback bboxes regardless of model output order (P1-6)', async () => {
+    const q12Raw = {
+      question_no: '12',
+      page: 2,
+      anchor_y: 260,
+      verdict: 'correct' as const,
+      score: 3,
+      max_score: 3,
+    };
+    const q13Raw = {
+      question_no: '13',
+      page: 2,
+      anchor_y: 300,
+      verdict: 'correct' as const,
+      score: 3,
+      max_score: 3,
+    };
+
+    const forward = await gradeSubmission({
+      pages: [{ page: 2, data: 'aW1n' }],
+      ask: async () => ({ results: [q12Raw, q13Raw] }),
+    });
+    const reverse = await gradeSubmission({
+      pages: [{ page: 2, data: 'aW1n' }],
+      ask: async () => ({ results: [q13Raw, q12Raw] }),
+    });
+
+    const f12 = forward.find((r) => r.questionNo === '12')!.answerRegions![0].bbox;
+    const f13 = forward.find((r) => r.questionNo === '13')!.answerRegions![0].bbox;
+    const r12 = reverse.find((r) => r.questionNo === '12')!.answerRegions![0].bbox;
+    const r13 = reverse.find((r) => r.questionNo === '13')!.answerRegions![0].bbox;
+
+    expect(r12).toEqual(f12);
+    expect(r13).toEqual(f13);
+    expect(f12[3]).toBeLessThan(f13[1]);
+  });
+
+  it('handles trailing punctuation & pure Chinese question numbers, non-finite anchorY, and tight fill-in clamping (P2-1 & P2-4)', () => {
+    // 1. 尾随标点题号 "12." / "13." 倒序检出
+    const punctuated = [
+      { questionNo: '12.', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [60, 460, 920, 540] as [number, number, number, number], kind: 'work' as const }] },
+      { questionNo: '13.', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [60, 300, 920, 380] as [number, number, number, number], kind: 'work' as const }] },
+    ];
+    expect(auditSubmissionAnswerRegions(punctuated).get('12.')?.some((f) => f.code === 'order_inversion_same_column')).toBe(true);
+
+    // 2. 纯中文大题号 "一" / "二" 倒序检出
+    const chinese = [
+      { questionNo: '一', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [60, 500, 920, 600] as [number, number, number, number], kind: 'work' as const }] },
+      { questionNo: '二', page: 1, pages: [1], answerRegions: [{ page: 1, bbox: [60, 200, 920, 300] as [number, number, number, number], kind: 'work' as const }] },
+    ];
+    expect(auditSubmissionAnswerRegions(chinese).get('一')?.some((f) => f.code === 'order_inversion_same_column')).toBe(true);
+
+    // 3. NaN anchorY 防御 + 紧邻填空行（topY = anchorY + 8）夹紧
+    const safeNan = synthesizeClampedAnchorRegion({
+      page: 1,
+      anchorY: Number.NaN,
+      isCompactObjective: true,
+    });
+    expect(safeNan.bbox.every((n) => Number.isFinite(n))).toBe(true);
+    expect(safeNan.bbox[3] - safeNan.bbox[1]).toBeGreaterThan(10);
+
+    const tightClamped = synthesizeClampedAnchorRegion({
+      page: 1,
+      anchorY: 260,
+      isCompactObjective: true,
+      neighbors: [{ topY: 268, bottomY: 320 }],
+    });
+    expect(tightClamped.bbox[3]).toBeLessThan(268);
+    expect(tightClamped.bbox[3] - tightClamped.bbox[1]).toBeGreaterThanOrEqual(16);
+  });
 });

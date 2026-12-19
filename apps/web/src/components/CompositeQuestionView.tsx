@@ -651,6 +651,7 @@ export function AnswerSlicePreview({
   compact = false,
   silentOnError = true,
   onRecrop,
+  recropDisabled = false,
   className,
 }: {
   src: string | null | undefined;
@@ -658,6 +659,7 @@ export function AnswerSlicePreview({
   compact?: boolean;
   silentOnError?: boolean;
   onRecrop?: () => void;
+  recropDisabled?: boolean;
   className?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -677,11 +679,12 @@ export function AnswerSlicePreview({
         <span>暂未切出原卷手写切片</span>
         <button
           type="button"
+          disabled={recropDisabled}
           onClick={(e) => {
             e.stopPropagation();
             onRecrop();
           }}
-          className="inline-flex min-h-[32px] max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--brand)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer"
+          className="inline-flex min-h-[32px] max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--brand)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
         >
           <Crop className="h-3.5 w-3.5" />
           框选作答切片
@@ -705,11 +708,12 @@ export function AnswerSlicePreview({
             {onRecrop && (
               <button
                 type="button"
+                disabled={recropDisabled}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRecrop();
                 }}
-                className="inline-flex min-h-[28px] max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2 text-[11px] font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-tint)] cursor-pointer"
+                className="inline-flex min-h-[28px] max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2 text-[11px] font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-tint)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer"
               >
                 <Crop className="h-3 w-3" />
                 重框切片

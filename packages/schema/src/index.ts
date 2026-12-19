@@ -120,6 +120,7 @@ export const recropAnswerSliceInput = z.strictObject({
   page,
   bbox: figureBbox,
   regionIndex: z.number().int().min(0).max(19).optional(),
+  expectedUpdatedAt: z.string().min(1).max(64).optional(),
 });
 export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
 const date = z.iso.datetime();

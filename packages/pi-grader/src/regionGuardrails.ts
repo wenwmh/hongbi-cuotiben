@@ -30,17 +30,18 @@ export interface AuditableQuestionRegions {
 }
 
 export interface FallbackNeighborBounds {
-  /** 同页其他题目的上界（显式 work 框的 y1，或锚点估算上界） */
+  /** 同页其他题目的上界（显式 work 框的 y1，或与回退题的中点分界） */
   topY: number;
-  /** 同页其他显式 work 框的下界 y2（可选） */
+  /** 同页其他题目的下界（显式 work 框的 y2，或与回退题的中点分界） */
   bottomY?: number;
 }
 
 /**
  * 为省略或非法 answer_regions 的题目按 anchor_y 合成均衡紧凑的回退框：
+ * - 入口防御非有限 anchorY；
  * - 以 anchor_y 为中心上下对称展开（消除旧实现 -35/+85 向下偏置）；
- * - 若已知同页下方邻题上界，则下界严格夹紧于下一题上界之上，绝不吞入下一题题干；
- * - 若已知同页上方显式题下界，则上界适当避让；
+ * - 若已知同页下方邻题上界（含紧邻紧凑填空行），下界严格夹紧于下一题上界之上，绝不吞入下一题题干；
+ * - 若已知同页上方邻题下界，上界适当避让；
  * - 标记 source: 'anchor_fallback' 供护栏与前端识别低置信度估算框。
  */
 export function synthesizeClampedAnchorRegion(params: {
@@ -50,9 +51,10 @@ export function synthesizeClampedAnchorRegion(params: {
   neighbors?: readonly FallbackNeighborBounds[];
 }): AnswerRegion {
   const { page, anchorY, isCompactObjective, neighbors = [] } = params;
-  const safeAnchor = Math.max(0, Math.min(1000, anchorY));
+  const safeAnchor = Number.isFinite(anchorY) ? Math.max(0, Math.min(1000, anchorY)) : 500;
   const halfSpan = isCompactObjective ? 36 : 52;
   const minHeight = 24;
+  const hardMinHeight = 16;
 
   let y1 = Math.max(0, Math.round(safeAnchor - halfSpan));
   let y2 = Math.min(1000, Math.round(safeAnchor + halfSpan));
@@ -66,15 +68,17 @@ export function synthesizeClampedAnchorRegion(params: {
     }
   }
 
-  // 夹紧下界：绝不越过同页下方最近邻题的上界
+  // 夹紧下界：绝不越过同页下方最近邻题的上界（收紧阈值至 +2 覆盖紧凑填空行）
   let nearestLowerTop = Number.POSITIVE_INFINITY;
   for (const nb of neighbors) {
-    if (nb.topY > safeAnchor + 12 && nb.topY < nearestLowerTop) {
+    if (!Number.isFinite(nb.topY)) continue;
+    if (nb.topY > safeAnchor + 2 && nb.topY < nearestLowerTop) {
       nearestLowerTop = nb.topY;
     }
   }
   if (Number.isFinite(nearestLowerTop)) {
-    const maxAllowedY2 = Math.max(16, Math.round(nearestLowerTop - 4));
+    const gap = nearestLowerTop - safeAnchor >= 10 ? 4 : 2;
+    const maxAllowedY2 = Math.max(hardMinHeight, Math.round(nearestLowerTop - gap));
     if (y2 > maxAllowedY2) {
       y2 = maxAllowedY2;
       if (y2 - y1 < minHeight) {
@@ -83,26 +87,28 @@ export function synthesizeClampedAnchorRegion(params: {
     }
   }
 
-  // 适度避让同页上方最近显式框的下界
+  // 适度避让同页上方最近邻题的下界
   let nearestUpperBottom = Number.NEGATIVE_INFINITY;
   for (const nb of neighbors) {
-    if (nb.bottomY !== undefined && nb.bottomY < safeAnchor - 12 && nb.bottomY > nearestUpperBottom) {
+    if (nb.bottomY === undefined || !Number.isFinite(nb.bottomY)) continue;
+    if (nb.bottomY < safeAnchor - 2 && nb.bottomY > nearestUpperBottom) {
       nearestUpperBottom = nb.bottomY;
     }
   }
   if (Number.isFinite(nearestUpperBottom)) {
-    const minSuggestedY1 = Math.round(nearestUpperBottom + 4);
-    if (minSuggestedY1 > y1 && y2 - minSuggestedY1 >= minHeight) {
+    const gap = safeAnchor - nearestUpperBottom >= 10 ? 4 : 2;
+    const minSuggestedY1 = Math.round(nearestUpperBottom + gap);
+    if (minSuggestedY1 > y1 && y2 - minSuggestedY1 >= hardMinHeight) {
       y1 = minSuggestedY1;
     }
   }
 
   // 最终保障合法 figureBbox（y2 > y1 + 10）
-  y1 = Math.max(0, Math.min(984, Math.round(y1)));
-  y2 = Math.min(1000, Math.max(y1 + 16, Math.round(y2)));
+  y1 = Math.max(0, Math.min(1000 - hardMinHeight, Math.round(y1)));
+  y2 = Math.min(1000, Math.max(y1 + hardMinHeight, Math.round(y2)));
   if (y2 > 1000) {
     y2 = 1000;
-    y1 = Math.max(0, y2 - 16);
+    y1 = Math.max(0, y2 - hardMinHeight);
   }
 
   return {
@@ -111,6 +117,20 @@ export function synthesizeClampedAnchorRegion(params: {
     kind: 'work',
     source: 'anchor_fallback',
   };
+}
+
+/** 检测同页显式 work 框是否呈明显左右双栏分布 */
+export function isTwoColumnPageLayout(boxes: readonly FigureBbox[]): boolean {
+  let hasLeft = false;
+  let hasRight = false;
+  for (const b of boxes) {
+    const w = bboxWidth(b);
+    const cx = bboxCenterX(b);
+    if (w < 550 && cx < 450) hasLeft = true;
+    if (w < 550 && cx > 550) hasRight = true;
+    if (hasLeft && hasRight) return true;
+  }
+  return false;
 }
 
 function bboxWidth(b: FigureBbox): number {
@@ -156,19 +176,28 @@ export function computeBboxOverlapMetrics(a: FigureBbox, b: FigureBbox): {
 }
 
 /**
- * 水平同栏判定：仅当两个主 work 框在 X 轴显著重叠或均为通栏宽条时视为同一栏。
- * 用于防止左右双栏数学卷（如左栏下方第 4 题与右栏上方第 8 题）被误判为纵向逆序。
+ * 水平同栏判定：
+ * - 两个通栏宽框（w >= 550）视为同栏；
+ * - 明确分属左右半页的窄框（cx < 450 vs cx > 550 且各自 w < 550）强制判定为异栏；
+ * - 其余结合 X 轴 IoU >= 0.3 或（较小框覆盖率 >= 0.5 且中心距 <= 220），防止双栏数学卷误报。
  */
 export function areRegionsInSameColumn(a: FigureBbox, b: FigureBbox): boolean {
   const wA = bboxWidth(a);
   const wB = bboxWidth(b);
   if (wA >= 550 && wB >= 550) return true;
+  const cxA = bboxCenterX(a);
+  const cxB = bboxCenterX(b);
+  if (wA < 550 && wB < 550 && ((cxA < 450 && cxB > 550) || (cxB < 450 && cxA > 550))) {
+    return false;
+  }
   const xOverlap = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  if (xOverlap <= 0) return false;
+  const xUnion = Math.max(a[2], b[2]) - Math.min(a[0], b[0]);
+  const xIoU = xUnion > 0 ? xOverlap / xUnion : 0;
+  if (xIoU >= 0.3) return true;
   const minW = Math.min(wA, wB);
   const xRatio = minW > 0 ? xOverlap / minW : 0;
-  if (xRatio >= 0.35) return true;
-  if (xRatio >= 0.2 && Math.abs(bboxCenterX(a) - bboxCenterX(b)) <= 220) return true;
-  return false;
+  return xRatio >= 0.5 && Math.abs(cxA - cxB) <= 220;
 }
 
 function isTinyFragmentBbox(b: FigureBbox): boolean {
@@ -192,24 +221,104 @@ function unionBboxes(boxes: readonly FigureBbox[]): FigureBbox {
   return [x1, y1, x2, y2];
 }
 
+interface ColumnCluster {
+  bbox: FigureBbox;
+  allFallback: boolean;
+}
+
+/**
+ * 将同一道题在同页的多个 work 框按水平栏位聚类：
+ * 仅合并同栏框，严禁把跨左/右两栏续写的两块框盲目 union 成通栏大框导致假阳性倒序告警。
+ */
+function buildColumnClusters(regs: readonly AnswerRegion[]): ColumnCluster[] {
+  const clusters: Array<{ boxes: FigureBbox[]; allFallback: boolean }> = [];
+  for (const reg of regs) {
+    const isFallback = reg.source === 'anchor_fallback';
+    const match = clusters.find((c) => {
+      const rep = unionBboxes(c.boxes);
+      if (isFallback !== c.allFallback && (bboxWidth(rep) < 550 || bboxWidth(reg.bbox) < 550)) {
+        return false;
+      }
+      return areRegionsInSameColumn(rep, reg.bbox);
+    });
+    if (match) {
+      match.boxes.push(reg.bbox);
+      match.allFallback = match.allFallback && isFallback;
+    } else {
+      clusters.push({ boxes: [reg.bbox], allFallback: isFallback });
+    }
+  }
+  return clusters.map((c) => ({
+    bbox: unionBboxes(c.boxes),
+    allFallback: c.allFallback,
+  }));
+}
+
 interface ParsedSectionQuestionNum {
   section: string;
   mainNum: number;
   parentKey: string;
 }
 
+const SIMPLE_CN_DIGITS: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+function parseSimpleChineseNumber(raw: string): number | null {
+  if (!raw || !/^[零〇一二三四五六七八九十百]+$/u.test(raw)) return null;
+  if (raw === '十') return 10;
+  let total = 0;
+  let current = 0;
+  for (const ch of raw) {
+    if (ch === '百') {
+      total += (current || 1) * 100;
+      current = 0;
+    } else if (ch === '十') {
+      total += (current || 1) * 10;
+      current = 0;
+    } else if (ch in SIMPLE_CN_DIGITS) {
+      current = SIMPLE_CN_DIGITS[ch];
+    } else {
+      return null;
+    }
+  }
+  const result = total + current;
+  return result >= 1 ? result : null;
+}
+
 function parseNumericSequenceInfo(questionNo: string): ParsedSectionQuestionNum | null {
   const parsed = parseHierarchicalQuestionNo(questionNo);
-  const parent = parsed.parentNo.trim();
+  const parent = parsed.parentNo.trim().replace(/[.．、:：]+$/u, '').trim();
+  if (!parent) return null;
   const secMatch = parent.match(/^([零〇一二三四五六七八九十百]+、)?(\d+)$/u);
-  if (!secMatch) return null;
-  const mainNum = Number(secMatch[2]);
-  if (!Number.isInteger(mainNum) || mainNum <= 0) return null;
-  return {
-    section: secMatch[1] ?? '',
-    mainNum,
-    parentKey: parsed.normalizedParentNo,
-  };
+  if (secMatch) {
+    const mainNum = Number(secMatch[2]);
+    if (!Number.isInteger(mainNum) || mainNum <= 0) return null;
+    return {
+      section: secMatch[1] ?? '',
+      mainNum,
+      parentKey: normalizeQuestionNo(parent),
+    };
+  }
+  const cnNum = parseSimpleChineseNumber(parent);
+  if (cnNum !== null) {
+    return {
+      section: '__cn__',
+      mainNum: cnNum,
+      parentKey: normalizeQuestionNo(parent),
+    };
+  }
+  return null;
 }
 
 function addFinding(
@@ -227,7 +336,7 @@ function addFinding(
 /**
  * 纯函数同页/跨页作答坐标异常检测护栏：
  * - 只检出高置信度定位异常，绝不修改评分、对错判定或评语结论；
- * - 严格按水平分栏隔离，确保左右双栏试卷零误报；
+ * - 严格按水平分栏隔离（含跳过 anchor_fallback 与单栏窄框间误报、多框分栏聚类），确保左右双栏试卷零误报；
  * - 同大题拆分小问（如 19(1) 与 19(2)）豁免公共框重叠告警，避免误报。
  */
 export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>(
@@ -247,23 +356,24 @@ export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>
   const indexed: IndexedRow[] = rows.map((row) => {
     const key = normalizeQuestionNo(row.questionNo);
     const parsed = parseHierarchicalQuestionNo(row.questionNo);
+    const seq = parseNumericSequenceInfo(row.questionNo);
     const workRegions = (row.answerRegions ?? []).filter((r) => r.kind !== 'annotated_figure');
     return {
       row,
       key,
-      parentKey: parsed.normalizedParentNo,
-      seq: parseNumericSequenceInfo(row.questionNo),
+      parentKey: seq?.parentKey ?? parsed.normalizedParentNo,
+      seq,
       workRegions,
     };
   });
 
-  // 按页聚合主 work 区域
+  // 按页聚合主 work 区域（分栏聚类，避免跨栏续写被 union 成通栏框）
   const byPage = new Map<
     number,
     Array<{
       item: IndexedRow;
       boxes: FigureBbox[];
-      primaryBox: FigureBbox;
+      clusters: ColumnCluster[];
       allFallback: boolean;
     }>
   >();
@@ -281,7 +391,7 @@ export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>
       list.push({
         item,
         boxes,
-        primaryBox: unionBboxes(boxes),
+        clusters: buildColumnClusters(regs),
         allFallback: regs.every((r) => r.source === 'anchor_fallback'),
       });
       byPage.set(pageNum, list);
@@ -324,7 +434,7 @@ export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>
       }
     }
 
-    // 规则 2：同页同栏连续题号明显纵向逆序（先分栏，防双栏试卷误报）
+    // 规则 2：同页同栏连续题号明显纵向逆序（按栏位聚类对比，并跳过 anchor_fallback 与窄单栏框间校验）
     const orderedEntries = entries
       .filter((e) => e.item.seq !== null)
       .sort((a, b) => comparePaperQuestionNos(a.item.row.questionNo, b.item.row.questionNo));
@@ -335,15 +445,32 @@ export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>
         const later = orderedEntries[j];
         if (earlier.item.seq!.section !== later.item.seq!.section) continue;
         if (earlier.item.parentKey === later.item.parentKey) continue;
-        // 仅校验水平同栏题目
-        if (!areRegionsInSameColumn(earlier.primaryBox, later.primaryBox)) continue;
 
-        const cyEarlier = bboxCenterY(earlier.primaryBox);
-        const cyLater = bboxCenterY(later.primaryBox);
-        const topEarlier = earlier.primaryBox[1];
-        const topLater = later.primaryBox[1];
+        let inverted = false;
+        for (const cA of earlier.clusters) {
+          for (const cB of later.clusters) {
+            // 回退框不含真实 X 栏位信息：跳过回退框与单栏窄框（w < 550）之间的倒序校验，防双栏误报
+            if (
+              (cA.allFallback && bboxWidth(cB.bbox) < 550) ||
+              (cB.allFallback && bboxWidth(cA.bbox) < 550)
+            ) {
+              continue;
+            }
+            if (!areRegionsInSameColumn(cA.bbox, cB.bbox)) continue;
 
-        if (cyEarlier > cyLater + 25 && topEarlier > topLater + 20) {
+            const cyEarlier = bboxCenterY(cA.bbox);
+            const cyLater = bboxCenterY(cB.bbox);
+            const topEarlier = cA.bbox[1];
+            const topLater = cB.bbox[1];
+            if (cyEarlier > cyLater + 25 && topEarlier > topLater + 20) {
+              inverted = true;
+              break;
+            }
+          }
+          if (inverted) break;
+        }
+
+        if (inverted) {
           addFinding(findings, earlier.item.key, {
             code: 'order_inversion_same_column',
             message: `第 ${pageNum} 页同栏题位位于第 ${later.item.row.questionNo} 题下方（纵向倒序），疑似串题或错框`,
@@ -359,15 +486,16 @@ export function auditSubmissionAnswerRegions<T extends AuditableQuestionRegions>
     }
 
     // 规则 3b：同页多个回退估算框相互挤占
-    const fallbackEntries = entries.filter((e) => e.allFallback);
+    const fallbackEntries = entries.filter((e) => e.allFallback && e.clusters.length > 0);
     if (fallbackEntries.length >= 2) {
       for (let i = 0; i < fallbackEntries.length; i++) {
         for (let j = i + 1; j < fallbackEntries.length; j++) {
           const a = fallbackEntries[i];
           const b = fallbackEntries[j];
           if (a.item.parentKey === b.item.parentKey) continue;
-          const verticalGap =
-            Math.max(a.primaryBox[1], b.primaryBox[1]) - Math.min(a.primaryBox[3], b.primaryBox[3]);
+          const boxA = a.clusters[0].bbox;
+          const boxB = b.clusters[0].bbox;
+          const verticalGap = Math.max(boxA[1], boxB[1]) - Math.min(boxA[3], boxB[3]);
           if (verticalGap <= 8) {
             addFinding(findings, a.item.key, {
               code: 'fallback_crowded',

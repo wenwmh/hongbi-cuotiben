@@ -1085,14 +1085,18 @@ function QuestionResultCard({
   const positionWarning = useMemo(() => extractResultPositionWarning(item), [item]);
   const hasInk = Boolean(item.answerSliceKey || item.answerRegions?.length);
   const deferInk = useMemo(() => shouldDeferAnswerSlice(item, objectiveCls), [item, objectiveCls]);
+  const regionActionsDisabled = busy || !submissionDone || item.status === 'regrading';
+  const recropDisabled = regionActionsDisabled || deletingRegionIndex !== null;
   const recrop = submissionPageCount > 0 && onRequestRecropSlice
     ? () => {
+        if (recropDisabled) return;
         setInkOpen(true);
         onRequestRecropSlice(item);
       }
     : undefined;
   const recropReplaceAll = submissionPageCount > 0 && onRequestRecropReplaceAll
     ? () => {
+        if (recropDisabled) return;
         setInkOpen(true);
         onRequestRecropReplaceAll(item);
       }
@@ -1103,7 +1107,6 @@ function QuestionResultCard({
         onDeleteRegion(item, idx);
       }
     : undefined;
-  const regionActionsDisabled = busy || !submissionDone || item.status === 'regrading';
   const rawRecognizedStem = !item.paperQuestion
     ? item.wrongExcerptLatex?.trim() || item.draftQuestion?.stemLatex?.trim() || ''
     : '';
@@ -2067,7 +2070,7 @@ function QuestionResultCard({
         <CompactPartResultsBar partResults={item.partResults} />
       )}
 
-      {/* 4b. 定位异常告警条（保留原评分，提示定位待确认并提供核对原卷/手动重框入口） */}
+      {/* 4b. 定位异常轻提示条（左竖线无套框，保留原评分；下方已有重框切片按钮时不重复摆手动重框） */}
       {positionWarning && (
         <PositionWarningBanner
           warning={positionWarning}
@@ -2075,7 +2078,8 @@ function QuestionResultCard({
             const targetPage = distinctPages[0] ?? item.page ?? 1;
             onJumpPage(targetPage);
           }}
-          onRecrop={recrop}
+          onRecrop={hasInk && !deferInk ? undefined : recrop}
+          recropDisabled={recropDisabled}
         />
       )}
 
@@ -2088,6 +2092,7 @@ function QuestionResultCard({
             compact
             className="[&_img]:max-h-28"
             onRecrop={recrop}
+            recropDisabled={recropDisabled}
           />
           {item.answerRegions && item.answerRegions.length > 0 && (
             <AnswerRegionManagerBar
@@ -2104,7 +2109,8 @@ function QuestionResultCard({
       ) : !hasInk && selected && recrop ? (
         <button
           type="button"
-          className="inline-flex min-h-7 items-center gap-1 text-xs text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10 cursor-pointer"
+          disabled={recropDisabled}
+          className="inline-flex min-h-7 items-center gap-1 text-xs text-[var(--brand-ink)] hover:text-[var(--brand)] disabled:pointer-events-none disabled:opacity-45 max-sm:min-h-10 cursor-pointer"
           onClick={(event) => {
             event.stopPropagation();
             recrop();
@@ -2169,6 +2175,7 @@ function QuestionResultCard({
                   compact
                   className="[&_img]:max-h-28"
                   onRecrop={recrop}
+                  recropDisabled={recropDisabled}
                 />
                 {item.answerRegions && item.answerRegions.length > 0 && (
                   <AnswerRegionManagerBar
@@ -2177,7 +2184,7 @@ function QuestionResultCard({
                     deletingIndex={deletingRegionIndex}
                     disabled={regionActionsDisabled}
                     onSelectRegion={onSelectRegion ? (idx, page) => onSelectRegion(item, idx, page) : undefined}
-                    onDeleteRegion={onDeleteRegion ? (idx) => onDeleteRegion(item, idx) : undefined}
+                    onDeleteRegion={handleCardDeleteRegion}
                     onRecropReplaceAll={recropReplaceAll}
                   />
                 )}
@@ -2519,7 +2526,8 @@ export function SubmissionGradePage() {
     mode: RecropSaveMode;
   } | null>(null);
   const [deletingRegionByResult, setDeletingRegionByResult] = useState<Record<string, number>>({});
-  const inFlightRegionOpsRef = useRef<Set<string>>(new Set());
+  const inFlightRegionOpsRef = useRef<Map<string, number>>(new Map());
+  const regionOpTokenRef = useRef(0);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
@@ -3659,19 +3667,33 @@ export function SubmissionGradePage() {
   const imageUrl =
     isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
-  function openRecropSlice(item: ResultItem, initialMode: RecropSaveMode = 'single') {
+  function openRecropSlice(item: ResultItem, initialMode?: RecropSaveMode) {
+    if (!submission || !isCurrentSubmission || submission.status !== 'done' || item.status === 'regrading') {
+      return;
+    }
+    if (inFlightRegionOpsRef.current.has(item.id)) {
+      push('本题作答区域正在更新，请稍后再试', 'error');
+      return;
+    }
     const location = positions.get(item.id);
     const page = item.id === selectedResultId || location?.pages.includes(safePage)
       ? safePage
       : location?.defaultPage ?? 1;
     const region = item.id === selectedResultId ? activeRegion : location?.regions.find((r) => r.page === page);
+    const existingCount = item.answerRegions?.length ?? 0;
     // 本页没有框时追加新区域，不能把别页的第一个框作为本次重框目标。
-    const regionIndex = region?.regionIndex ?? item.answerRegions?.length ?? 0;
-    if (initialMode === 'single' && regionIndex >= 20) {
+    const regionIndex = region?.regionIndex ?? existingCount;
+    const resolvedMode: RecropSaveMode =
+      initialMode ??
+      (regionIndex >= 20 ||
+      (existingCount >= 1 && regionIndex >= existingCount && Boolean(extractResultPositionWarning(item)))
+        ? 'replace_all'
+        : 'single');
+    if (resolvedMode === 'single' && regionIndex >= 20) {
       push('每题最多保存 20 个作答区，请先删除多余框或切换整组替换', 'error');
       return;
     }
-    setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null, mode: initialMode });
+    setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null, mode: resolvedMode });
   }
 
   async function handleDeleteAnswerRegion(item: ResultItem, regionIndex: number) {
@@ -3679,24 +3701,59 @@ export function SubmissionGradePage() {
       return;
     }
     if (inFlightRegionOpsRef.current.has(item.id)) return;
-    inFlightRegionOpsRef.current.add(item.id);
+    const opToken = ++regionOpTokenRef.current;
+    inFlightRegionOpsRef.current.set(item.id, opToken);
     setDeletingRegionByResult((prev) => ({ ...prev, [item.id]: regionIndex }));
     const startedEpoch = getSessionEpoch();
     const targetSubId = submission.id;
     try {
-      const updated = await gradingRegionApi.deleteAnswerRegion(item.id, regionIndex);
-      if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) return;
-      mergeResultIntoSubmissionCache(queryClient, targetSubId, updated, batchId);
-      if (selection?.id === updated.id) {
-        const nextCount = updated.answerRegions?.length ?? 0;
-        const nextIdx = nextCount > 0 ? Math.min(regionIndex, nextCount - 1) : undefined;
-        const nextPage = nextIdx !== undefined ? updated.answerRegions?.[nextIdx]?.page : undefined;
-        setSelection((latest) =>
-          latest === selection ? { ...latest, page: nextPage, regionIndex: nextIdx } : latest,
-        );
+      const updated = await gradingRegionApi.deleteAnswerRegion(
+        item.id,
+        regionIndex,
+        item.updatedAt ? { expectedUpdatedAt: item.updatedAt } : undefined,
+      );
+      if (
+        startedEpoch !== getSessionEpoch() ||
+        activeSubmissionIdRef.current !== targetSubId ||
+        inFlightRegionOpsRef.current.get(item.id) !== opToken
+      ) {
+        return;
       }
+      mergeResultIntoSubmissionCache(queryClient, targetSubId, updated, batchId);
+      setRecropSliceTarget((prev) => (prev?.item.id === updated.id ? null : prev));
+      setSelection((latest) => {
+        if (!latest || latest.id !== updated.id) return latest;
+        const nextRegions = updated.answerRegions ?? [];
+        const nextCount = nextRegions.length;
+        if (nextCount === 0) {
+          return { ...latest, page: undefined, regionIndex: undefined };
+        }
+        const curIdx = latest.regionIndex;
+        if (curIdx === undefined) {
+          const pageStillValid =
+            latest.page !== undefined && nextRegions.some((r) => r.page === latest.page);
+          return {
+            ...latest,
+            page: pageStillValid ? latest.page : nextRegions[0].page,
+            regionIndex: undefined,
+          };
+        }
+        const nextIdx =
+          curIdx < regionIndex
+            ? curIdx
+            : curIdx > regionIndex
+              ? curIdx - 1
+              : Math.min(regionIndex, nextCount - 1);
+        const clampedIdx = Math.max(0, Math.min(nextCount - 1, nextIdx));
+        return {
+          ...latest,
+          page: nextRegions[clampedIdx]?.page,
+          regionIndex: clampedIdx,
+        };
+      });
       void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      invalidateBatchAndAssignmentCaches(queryClient, batchId);
       push(
         (updated.answerRegions?.length ?? 0) === 0
           ? `已清空${formatQuestionHeading(item.questionNo)}的作答区域`
@@ -3705,17 +3762,26 @@ export function SubmissionGradePage() {
       );
     } catch (err) {
       if (err instanceof StaleSessionError) return;
-      if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) return;
+      if (
+        startedEpoch !== getSessionEpoch() ||
+        activeSubmissionIdRef.current !== targetSubId ||
+        inFlightRegionOpsRef.current.get(item.id) !== opToken
+      ) {
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
       push(err instanceof Error ? err.message : '删除作答区域失败', 'error');
     } finally {
-      inFlightRegionOpsRef.current.delete(item.id);
-      if (startedEpoch === getSessionEpoch() && activeSubmissionIdRef.current === targetSubId) {
-        setDeletingRegionByResult((prev) => {
-          if (!(item.id in prev)) return prev;
-          const next = { ...prev };
-          delete next[item.id];
-          return next;
-        });
+      if (inFlightRegionOpsRef.current.get(item.id) === opToken) {
+        inFlightRegionOpsRef.current.delete(item.id);
+        if (startedEpoch === getSessionEpoch() && activeSubmissionIdRef.current === targetSubId) {
+          setDeletingRegionByResult((prev) => {
+            if (!(item.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+          });
+        }
       }
     }
   }
@@ -4336,7 +4402,7 @@ export function SubmissionGradePage() {
                       submissionPageCount={submission.pageCount}
                       activeRegionIndex={isSelected ? (activeRegion?.regionIndex ?? null) : null}
                       deletingRegionIndex={deletingRegionByResult[item.id] ?? null}
-                      onRequestRecropSlice={(target) => openRecropSlice(target, 'single')}
+                      onRequestRecropSlice={(target) => openRecropSlice(target)}
                       onRequestRecropReplaceAll={(target) => openRecropSlice(target, 'replace_all')}
                       onSelectRegion={(target, regionIdx, targetPage) => {
                         selectionOriginRef.current = 'mouse';
@@ -5248,9 +5314,16 @@ export function SubmissionGradePage() {
           initialBbox={recropSliceTarget.bbox}
           title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.item.questionNo)}`}
           description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新班级高频错题与学生个人错题本。"
-          saveLabel={recropSliceTarget.mode === 'replace_all' ? '整组替换并保存切片' : '保存作答切片'}
+          saveLabel={
+            recropSliceTarget.mode === 'replace_all'
+              ? (recropSliceTarget.item.answerRegions?.length ?? 0) >= 2
+                ? '整组替换并保存切片'
+                : '替换并保存切片'
+              : '保存作答切片'
+          }
+          selectionSubjectLabel="作答"
           showCleanBackground={false}
-          modeSelector={
+          modeSelector={({ saving }) => (
             <RecropModeToggle
               mode={recropSliceTarget.mode}
               onModeChange={(nextMode) =>
@@ -5258,44 +5331,75 @@ export function SubmissionGradePage() {
               }
               regionIndex={recropSliceTarget.regionIndex}
               existingRegionCount={recropSliceTarget.item.answerRegions?.length ?? 0}
+              disabled={saving}
             />
-          }
+          )}
           customPageUrl={(pageNum) => api.submissionPageUrl(submission.id, pageNum, 'full')}
           customSave={async ({ page: cropPage, bbox }) => {
             const { item, regionIndex, mode } = recropSliceTarget;
-            if (inFlightRegionOpsRef.current.has(item.id)) return;
-            inFlightRegionOpsRef.current.add(item.id);
+            const effectiveMode: RecropSaveMode =
+              mode === 'single' && regionIndex >= 20 ? 'replace_all' : mode;
+            if (inFlightRegionOpsRef.current.has(item.id)) {
+              throw new Error('本题作答区域正在更新，请稍后再试');
+            }
+            const opToken = ++regionOpTokenRef.current;
+            inFlightRegionOpsRef.current.set(item.id, opToken);
             const startedEpoch = getSessionEpoch();
             const targetSubId = submission.id;
             try {
+              const singlePayload = {
+                page: cropPage,
+                bbox,
+                regionIndex,
+                ...(item.updatedAt ? { expectedUpdatedAt: item.updatedAt } : {}),
+              };
               const updated =
-                mode === 'replace_all'
-                  ? await gradingRegionApi.recropReplaceAll(item.id, { page: cropPage, bbox })
-                  : await api.recropResultSlice(item.id, {
+                effectiveMode === 'replace_all'
+                  ? await gradingRegionApi.recropReplaceAll(item.id, {
                       page: cropPage,
                       bbox,
-                      regionIndex,
-                    });
-              if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) {
-                return;
+                      ...(item.updatedAt ? { expectedUpdatedAt: item.updatedAt } : {}),
+                    })
+                  : await api.recropResultSlice(
+                      item.id,
+                      singlePayload as Parameters<typeof api.recropResultSlice>[1],
+                    );
+              if (
+                startedEpoch !== getSessionEpoch() ||
+                activeSubmissionIdRef.current !== targetSubId ||
+                inFlightRegionOpsRef.current.get(item.id) !== opToken
+              ) {
+                throw new StaleSessionError();
               }
               mergeResultIntoSubmissionCache(queryClient, targetSubId, updated, batchId);
-              const nextRegionIdx = mode === 'replace_all' ? 0 : regionIndex;
-              if (selection?.id === updated.id) {
-                setSelection((latest) =>
-                  latest === selection ? { ...latest, page: cropPage, regionIndex: nextRegionIdx } : latest,
-                );
-              }
+              const nextRegionIdx = effectiveMode === 'replace_all' ? 0 : regionIndex;
+              setSelection((latest) =>
+                latest && latest.id === updated.id
+                  ? { ...latest, page: cropPage, regionIndex: nextRegionIdx }
+                  : latest,
+              );
               void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
               void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+              invalidateBatchAndAssignmentCaches(queryClient, batchId);
               push(
-                mode === 'replace_all'
+                effectiveMode === 'replace_all'
                   ? `已整组替换${formatQuestionHeading(item.questionNo)}的原卷作答切片`
                   : `已更新${formatQuestionHeading(item.questionNo)}原卷作答切片`,
                 'success',
               );
+            } catch (err) {
+              if (
+                !(err instanceof StaleSessionError) &&
+                startedEpoch === getSessionEpoch() &&
+                activeSubmissionIdRef.current === targetSubId
+              ) {
+                void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
+              }
+              throw err;
             } finally {
-              inFlightRegionOpsRef.current.delete(item.id);
+              if (inFlightRegionOpsRef.current.get(item.id) === opToken) {
+                inFlightRegionOpsRef.current.delete(item.id);
+              }
             }
           }}
         />

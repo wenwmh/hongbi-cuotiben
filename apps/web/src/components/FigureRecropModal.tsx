@@ -38,8 +38,9 @@ export interface FigureRecropModalProps {
   title?: string;
   description?: string;
   saveLabel?: string;
+  selectionSubjectLabel?: string;
   showCleanBackground?: boolean;
-  modeSelector?: ReactNode;
+  modeSelector?: ReactNode | ((state: { saving: boolean }) => ReactNode);
   customPageUrl?: (pageNum: number) => string;
   customSave?: (payload: { page: number; bbox: FigureBbox; cleanBackground: boolean }) => Promise<void>;
   onSaved?: (updated: PaperQuestion) => void;
@@ -80,6 +81,7 @@ export function FigureRecropModal({
   title,
   description,
   saveLabel,
+  selectionSubjectLabel = '配图',
   showCleanBackground = true,
   modeSelector,
   customPageUrl,
@@ -102,6 +104,14 @@ export function FigureRecropModal({
   const defaultBoxBtnRef = useRef<HTMLButtonElement>(null);
   const dragRef = useRef<DragKind | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -289,12 +299,16 @@ export function FigureRecropModal({
         });
         onSaved?.(updated);
       }
-      onOpenChange(false);
+      if (mountedRef.current) {
+        onOpenChange(false);
+      }
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (err instanceof StaleSessionError || !mountedRef.current) return;
       setErrorMsg((err as Error).message || '重裁区域失败，请重试');
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -403,7 +417,7 @@ export function FigureRecropModal({
               <>
                 <span className="inline-flex items-center gap-1 font-medium text-[var(--brand)]">
                   <Crop className="h-3.5 w-3.5" />
-                  已框选配图区域（支持拖拽或方向键微调）
+                  已框选{selectionSubjectLabel}区域（支持拖拽或方向键微调）
                 </span>
                 <Button
                   size="sm"
@@ -421,7 +435,7 @@ export function FigureRecropModal({
               </>
             ) : (
               <>
-                <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选配图</span>
+                <span className="text-[var(--ink-muted)]">在下方原卷上按下拖拽框选{selectionSubjectLabel}</span>
                 <Button
                   ref={defaultBoxBtnRef}
                   size="sm"
@@ -443,7 +457,7 @@ export function FigureRecropModal({
         </div>
 
         {/* 可选保存模式切换条（如多区域仅替换当前 vs 整组替换） */}
-        {modeSelector}
+        {typeof modeSelector === 'function' ? modeSelector({ saving }) : modeSelector}
 
         {/* 原卷大图 + 拖框选区覆盖层（p-6 防止边界 44px 手柄被外框裁切） */}
         <div className="flex min-h-[300px] items-center justify-center overflow-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-6">
