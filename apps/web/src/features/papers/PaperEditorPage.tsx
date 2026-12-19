@@ -65,6 +65,13 @@ import {
 } from '@/lib/files';
 import { resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import {
+  paperExportApi,
+  type PaperExportFormat,
+  type PaperExportPreflightIssue,
+  type PaperExportPreflightResponse,
+} from '@/lib/paperExportApi';
+import { PaperExportPreflightDialog } from './PaperExportPreflightDialog';
+import {
   buildPromptSelectOptions,
   DEFAULT_EXTRACT_PROMPT_ID,
   filterTemplatesForOwner,
@@ -379,6 +386,7 @@ function QuestionEditorPane({
   question,
   nextQuestion,
   focusPartRequest,
+  recropRequest,
   onDeleted,
   onStaleReload,
   onSelectQuestion,
@@ -391,6 +399,14 @@ function QuestionEditorPane({
   question: PaperQuestion;
   nextQuestion: PaperQuestion | null;
   focusPartRequest?: { partId: string; seq: number } | null;
+  recropRequest?: {
+    paperQuestionId: string;
+    target: 'stem' | 'option' | 'part' | 'part_option';
+    optionKey?: string;
+    partId?: string;
+    partNo?: string;
+    seq: number;
+  } | null;
   onDeleted: (questionId: string) => void;
   onStaleReload: () => Promise<void> | void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
@@ -484,6 +500,36 @@ function QuestionEditorPane({
     const timer = window.setTimeout(() => setHighlightedPartId(null), 1200);
     return () => window.clearTimeout(timer);
   }, [focusPartRequest]);
+
+  const consumedRecropSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!recropRequest || recropRequest.paperQuestionId !== question.id) return;
+    if (consumedRecropSeqRef.current === recropRequest.seq) return;
+    consumedRecropSeqRef.current = recropRequest.seq;
+
+    if (recropRequest.partId) {
+      const partEl = document.getElementById(`part-editor-${recropRequest.partId}`);
+      if (partEl && typeof partEl.scrollIntoView === 'function') {
+        partEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      setHighlightedPartId(recropRequest.partId);
+    }
+
+    if (pageCount > 0) {
+      if (
+        (recropRequest.target === 'option' || recropRequest.target === 'part_option') &&
+        recropRequest.optionKey
+      ) {
+        setRecropOptionTarget({
+          optionKey: recropRequest.optionKey,
+          partId: recropRequest.partId,
+          partNo: recropRequest.partNo,
+        });
+      } else if (recropRequest.target === 'stem') {
+        setRecropOpen(true);
+      }
+    }
+  }, [recropRequest, question.id, pageCount]);
 
   const buildSavePayload = () => {
     const rawMaxScore = Number(maxScoreText);
@@ -3608,6 +3654,30 @@ export function PaperEditorPage() {
   const [extractNarrowPane, setExtractNarrowPane] = useState<'progress' | 'viewer'>('progress');
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
   const [focusPartRequest, setFocusPartRequest] = useState<{ partId: string; seq: number } | null>(null);
+  const [recropRequest, setRecropRequest] = useState<{
+    paperQuestionId: string;
+    target: 'stem' | 'option' | 'part' | 'part_option';
+    optionKey?: string;
+    partId?: string;
+    partNo?: string;
+    seq: number;
+  } | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [preflightDialog, setPreflightDialog] = useState<{
+    open: boolean;
+    format: PaperExportFormat;
+    formatLabel: string;
+    showAnswers: boolean;
+    preflight: PaperExportPreflightResponse | null;
+    error?: string;
+  }>({
+    open: false,
+    format: 'tex_zip',
+    formatLabel: 'LaTeX',
+    showAnswers: true,
+    preflight: null,
+  });
+  const preflightAbortRef = useRef<AbortController | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
   const [copiedTex, setCopiedTex] = useState(false);
@@ -3637,6 +3707,11 @@ export function PaperEditorPage() {
     setMergeTargets([]);
     setEditingMeta(false);
     setFocusPartRequest(null);
+    setRecropRequest(null);
+    preflightAbortRef.current?.abort();
+    preflightAbortRef.current = null;
+    setExportingFormat(null);
+    setPreflightDialog((prev) => ({ ...prev, open: false, preflight: null, error: undefined }));
     lastAutoSortSigRef.current = '';
     if (prevPaperIdRef.current !== paperId) {
       prevPaperIdRef.current = paperId;
@@ -3658,6 +3733,115 @@ export function PaperEditorPage() {
   });
 
   const paper = paperQuery.data;
+
+  useEffect(() => {
+    return () => {
+      preflightAbortRef.current?.abort();
+      preflightAbortRef.current = null;
+    };
+  }, []);
+
+  const executePaperExport = async (
+    targetPaper: { id: string; title: string },
+    format: PaperExportFormat,
+    showAnswers: boolean,
+  ) => {
+    setExportingFormat(format);
+    try {
+      await paperExportApi.downloadPaperExport(targetPaper.id, format, targetPaper.title, {
+        showAnswers,
+      });
+      if (format === 'tex_zip') {
+        push('已打包导出 LaTeX 含图压缩包（含 figures/ 目录，解压可直接 XeLaTeX 编译）', 'success');
+      } else if (format === 'md_zip') {
+        push('已打包导出 Markdown 含图压缩包（含 figures/ 目录）', 'success');
+      }
+      setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
+    } catch (e) {
+      if (e instanceof StaleSessionError || (e as { name?: string })?.name === 'AbortError') return;
+      const msg = (e as Error).message || '导出失败';
+      setPreflightDialog((prev) => (prev.open ? { ...prev, error: msg } : prev));
+      push(msg, 'error');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleRequestPaperExport = async (
+    kind: 'tex' | 'md',
+    options?: { showAnswers?: boolean },
+  ) => {
+    if (!paper) return;
+    const showAnswers = options?.showAnswers !== false;
+    preflightAbortRef.current?.abort();
+    const controller = new AbortController();
+    preflightAbortRef.current = controller;
+    setExportingFormat(kind);
+    try {
+      const preflight = await paperExportApi.preflightPaperExport(paper.id, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const resolvedFormat: PaperExportFormat =
+        kind === 'tex' ? preflight.recommendedTexFormat : preflight.recommendedMdFormat;
+      const formatLabel =
+        resolvedFormat === 'tex_zip'
+          ? 'LaTeX 含图压缩包 (.zip)'
+          : resolvedFormat === 'md_zip'
+            ? 'Markdown 含图压缩包 (.zip)'
+            : resolvedFormat === 'tex'
+              ? 'LaTeX 源码 (.tex)'
+              : 'Markdown (.md)';
+
+      if (preflight.missingCount > 0) {
+        setExportingFormat(null);
+        setPreflightDialog({
+          open: true,
+          format: resolvedFormat,
+          formatLabel: showAnswers ? formatLabel : `${formatLabel}（不含答案）`,
+          showAnswers,
+          preflight,
+          error: undefined,
+        });
+        return;
+      }
+
+      await executePaperExport(paper, resolvedFormat, showAnswers);
+    } catch (e) {
+      if (controller.signal.aborted || e instanceof StaleSessionError || (e as { name?: string })?.name === 'AbortError') {
+        return;
+      }
+      setExportingFormat(null);
+      push((e as Error).message || '导出预检失败', 'error');
+    }
+  };
+
+  const handleJumpToPreflightIssue = (issue: PaperExportPreflightIssue) => {
+    setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
+    setSelectedQid(issue.paperQuestionId);
+    setSelectionAnchorQid(issue.paperQuestionId);
+    setNarrowPane('editor');
+    setMobileOutlineOpen(false);
+    if (issue.partId) {
+      setFocusPartRequest({ partId: issue.partId, seq: Date.now() });
+    }
+    setRecropRequest({
+      paperQuestionId: issue.paperQuestionId,
+      target: issue.target,
+      optionKey: issue.optionKey,
+      partId: issue.partId,
+      partNo: issue.partNo,
+      seq: Date.now(),
+    });
+    requestAnimationFrame(() => {
+      const targetBtn = document.querySelector<HTMLElement>(
+        `#paper-outline-tree-list button[aria-current="true"]`,
+      );
+      if (targetBtn && typeof targetBtn.scrollIntoView === 'function') {
+        targetBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  };
   const questions = paper?.questions ?? [];
   const extractTemplates = extractTemplatesQuery.data ?? [];
   const extractTemplatesLoadState = extractTemplatesQuery.isLoading
@@ -4175,24 +4359,25 @@ export function PaperEditorPage() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64">
                   <DropdownMenuItem
-                    onSelect={() =>
-                      void api
-                        .downloadPaperExport(paper.id, 'tex', paper.title)
-                        .catch((e) => push((e as Error).message, 'error'))
-                    }
+                    disabled={Boolean(exportingFormat)}
+                    onSelect={() => void handleRequestPaperExport('tex', { showAnswers: true })}
                   >
-                    导出 LaTeX 源码 (.tex)
+                    导出 LaTeX（含图打包 / 卷末答案）
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onSelect={() =>
-                      void api
-                        .downloadPaperExport(paper.id, 'md', paper.title)
-                        .catch((e) => push((e as Error).message, 'error'))
-                    }
+                    disabled={Boolean(exportingFormat)}
+                    onSelect={() => void handleRequestPaperExport('md', { showAnswers: true })}
                   >
-                    导出 Markdown (.md)
+                    导出 Markdown（含图打包 / 卷末答案）
                   </DropdownMenuItem>
                   <DropdownMenuItem
+                    disabled={Boolean(exportingFormat)}
+                    onSelect={() => void handleRequestPaperExport('tex', { showAnswers: false })}
+                  >
+                    导出纯试题 LaTeX（不含答案）
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={Boolean(exportingFormat)}
                     onSelect={() =>
                       void api
                         .downloadPaperExport(paper.id, 'json', paper.title)
@@ -4976,6 +5161,7 @@ export function PaperEditorPage() {
                   question={activeQ}
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                   focusPartRequest={focusPartRequest}
+                  recropRequest={recropRequest}
                   editorHandleRef={activeEditorHandleRef}
                   onDeleted={(deletedId) => {
                     const index = questions.findIndex((item) => item.id === deletedId);
@@ -5088,12 +5274,11 @@ export function PaperEditorPage() {
               size="sm"
               variant="primary"
               className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-              onClick={() =>
-                void api.downloadPaperExport(paper.id, 'tex', paper.title).catch((e) => push((e as Error).message, 'error'))
-              }
+              loading={Boolean(exportingFormat)}
+              onClick={() => void handleRequestPaperExport('tex', { showAnswers: true })}
             >
               <Download className="h-3.5 w-3.5" />
-              下载 .tex 文件
+              导出 LaTeX
             </Button>
           </>
         }
@@ -5102,6 +5287,23 @@ export function PaperEditorPage() {
           {paper.fullLatex || '（暂无整卷源码）'}
         </pre>
       </ModalDialog>
+
+      <PaperExportPreflightDialog
+        open={preflightDialog.open}
+        onOpenChange={(open) =>
+          setPreflightDialog((prev) => ({ ...prev, open, error: open ? prev.error : undefined }))
+        }
+        formatLabel={preflightDialog.formatLabel}
+        preflight={preflightDialog.preflight}
+        exporting={Boolean(exportingFormat)}
+        canRecrop={paper.pageCount > 0}
+        error={preflightDialog.error}
+        onJumpToQuestion={handleJumpToPreflightIssue}
+        onConfirmExport={() => {
+          if (!paper) return;
+          void executePaperExport(paper, preflightDialog.format, preflightDialog.showAnswers);
+        }}
+      />
     </div>
   );
 }

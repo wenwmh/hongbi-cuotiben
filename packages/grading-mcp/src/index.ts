@@ -74,6 +74,51 @@ export async function normalizeVisionImage(
   };
 }
 
+export interface TranscodedLatexRaster {
+  buffer: Buffer;
+  ext: 'png' | 'jpg';
+  mime: 'image/png' | 'image/jpeg';
+}
+
+/**
+ * 将栅格图规范化为 XeLaTeX \includegraphics 原生支持的 PNG / JPEG：
+ * - 已是 PNG 或 JPEG 时零损耗直通；
+ * - WebP 等其他格式通过 sharp 扶正铺白底转为标准 PNG。
+ */
+export async function transcodeRasterForLatex(buffer: Buffer): Promise<TranscodedLatexRaster> {
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return { buffer, ext: 'png', mime: 'image/png' };
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { buffer, ext: 'jpg', mime: 'image/jpeg' };
+  }
+  const pngBuffer = await sharp(buffer, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+    .rotate()
+    .flatten({ background: '#ffffff' })
+    .png()
+    .toBuffer();
+  return { buffer: pngBuffer, ext: 'png', mime: 'image/png' };
+}
+
+/**
+ * 将净化后的 SVG 矢量图按高分辨率栅格化为白底 PNG，供 XeLaTeX \includegraphics 直接编译。
+ */
+export async function rasterizeSvgToPng(svg: string): Promise<Buffer> {
+  return sharp(Buffer.from(svg, 'utf8'), {
+    density: 200,
+    limitInputPixels: MAX_SHARP_INPUT_PIXELS,
+  })
+    .flatten({ background: '#ffffff' })
+    .png()
+    .toBuffer();
+}
+
 export interface CropRect {
   left: number;
   top: number;

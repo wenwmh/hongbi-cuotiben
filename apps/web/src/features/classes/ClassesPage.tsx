@@ -23,21 +23,18 @@ import {
   Users,
 } from 'lucide-react';
 import type { ClassStudentMistakeItem, User } from '@hongbi/schema';
-import {
-  api,
-  isWeChatBrowser,
-  triggerBlobDownload,
-  WECHAT_DOWNLOAD_GUIDE,
-} from '@/lib/api';
+import { api } from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
 import { formatDateTime, formatQuestionHeading, formatScore } from '@/lib/format';
 import { reviewVerdictMeta } from '@/lib/mistakesApi';
+import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import {
-  buildWorksheetMarkdown,
-  buildWorksheetTex,
-} from '@/features/mistakes/MistakesPage';
+  WorksheetPrintBody,
+  type PrintableWorksheetItem,
+} from '@/features/mistakes/WorksheetPrintBody';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { MathText } from '@/components/MathText';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
@@ -80,22 +77,6 @@ function buildStudentSubmissionHref(item: ClassStudentMistakeItem): string {
     params.set('page', String(item.page));
   }
   return `/batches/${encodeURIComponent(item.batchId)}/submissions/${encodeURIComponent(item.submissionId)}?${params.toString()}`;
-}
-
-function downloadStudentWorksheet(
-  filename: string,
-  content: string,
-): { ok: true } | { ok: false; error: string } {
-  if (isWeChatBrowser()) {
-    return { ok: false, error: WECHAT_DOWNLOAD_GUIDE };
-  }
-  try {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    triggerBlobDownload(blob, filename);
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: (err as Error).message || '导出失败，请稍后重试' };
-  }
 }
 
 export function ClassesPage() {
@@ -141,6 +122,15 @@ export function ClassesPage() {
   const [profileStudent, setProfileStudent] = useState<User | null>(null);
   const [printMode, setPrintMode] = useState(false);
   const [printWithAnswers, setPrintWithAnswers] = useState(false);
+  const [exportingWorksheet, setExportingWorksheet] = useState(false);
+  const worksheetExportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      worksheetExportAbortRef.current?.abort();
+      worksheetExportAbortRef.current = null;
+    };
+  }, []);
 
   const parsedBatchStudents = useMemo(() => {
     const rawTokens = studentsText
@@ -797,11 +787,17 @@ export function ClassesPage() {
                     </Button>
                     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
                       <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
-                      <span>含错解与解析</span>
+                      <span>含答案与解析（卷末换页）</span>
                     </label>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button size="sm" variant="secondary" className="max-sm:min-h-[40px]">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={exportingWorksheet}
+                          disabled={exportingWorksheet || profileItems.length === 0}
+                          className="max-sm:min-h-[40px]"
+                        >
                           <Download className="h-3.5 w-3.5" />
                           导出
                           <ChevronDown className="h-3 w-3 opacity-70" />
@@ -809,26 +805,82 @@ export function ClassesPage() {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
+                          disabled={exportingWorksheet || profileItems.length === 0}
                           onSelect={() => {
-                            const res = downloadStudentWorksheet(
-                              `${studentWorksheetHeading}.tex`,
-                              buildWorksheetTex(profileItems, printWithAnswers, studentWorksheetHeading),
-                            );
-                            if (!res.ok) push(res.error, 'error');
+                            worksheetExportAbortRef.current?.abort();
+                            const controller = new AbortController();
+                            worksheetExportAbortRef.current = controller;
+                            setExportingWorksheet(true);
+                            void paperExportApi
+                              .downloadWorksheetExport(
+                                {
+                                  title: studentWorksheetHeading,
+                                  format: 'tex_zip' satisfies WorksheetExportFormat,
+                                  includeAnswers: printWithAnswers,
+                                  questionResultIds: profileItems.map((item) => item.questionResultId),
+                                },
+                                { signal: controller.signal },
+                              )
+                              .then(() => {
+                                push('已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                              })
+                              .catch((err) => {
+                                if (
+                                  controller.signal.aborted ||
+                                  err instanceof StaleSessionError ||
+                                  (err as { name?: string })?.name === 'AbortError'
+                                ) {
+                                  return;
+                                }
+                                push((err as Error).message || '导出失败', 'error');
+                              })
+                              .finally(() => {
+                                if (worksheetExportAbortRef.current === controller) {
+                                  setExportingWorksheet(false);
+                                }
+                              });
                           }}
                         >
-                          导出 LaTeX (.tex)
+                          导出 LaTeX 含图包 (.zip)
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={exportingWorksheet || profileItems.length === 0}
                           onSelect={() => {
-                            const res = downloadStudentWorksheet(
-                              `${studentWorksheetHeading}.md`,
-                              buildWorksheetMarkdown(profileItems, printWithAnswers, studentWorksheetHeading),
-                            );
-                            if (!res.ok) push(res.error, 'error');
+                            worksheetExportAbortRef.current?.abort();
+                            const controller = new AbortController();
+                            worksheetExportAbortRef.current = controller;
+                            setExportingWorksheet(true);
+                            void paperExportApi
+                              .downloadWorksheetExport(
+                                {
+                                  title: studentWorksheetHeading,
+                                  format: 'md_zip' satisfies WorksheetExportFormat,
+                                  includeAnswers: printWithAnswers,
+                                  questionResultIds: profileItems.map((item) => item.questionResultId),
+                                },
+                                { signal: controller.signal },
+                              )
+                              .then(() => {
+                                push('已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                              })
+                              .catch((err) => {
+                                if (
+                                  controller.signal.aborted ||
+                                  err instanceof StaleSessionError ||
+                                  (err as { name?: string })?.name === 'AbortError'
+                                ) {
+                                  return;
+                                }
+                                push((err as Error).message || '导出失败', 'error');
+                              })
+                              .finally(() => {
+                                if (worksheetExportAbortRef.current === controller) {
+                                  setExportingWorksheet(false);
+                                }
+                              });
                           }}
                         >
-                          导出 Markdown (.md)
+                          导出 Markdown 含图包 (.zip)
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -891,64 +943,31 @@ export function ClassesPage() {
               </Button>
             </div>
           ) : !profileData ? null : printMode ? (
-            <div className="print-sheet mx-auto max-w-3xl bg-white p-6 sm:p-8 space-y-6 text-[#18181B]">
-              <div className="border-b-2 border-[#18181B] pb-3">
-                <h2 className="font-serif text-xl font-bold">
-                  {studentWorksheetHeading}
-                  {printWithAnswers ? '（含错解与解析版）' : '（重做巩固版）'}
-                </h2>
-                <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                  共 {profileItems.length} 题 · 学生：{profileData.studentUsername} · 日期：____________
-                </p>
-              </div>
-              <ol className="space-y-6">
-                {profileItems.map((item, idx) => (
-                  <li
-                    key={item.questionResultId}
-                    className="print-item space-y-2 border-b border-[var(--border-default)] pb-5 last:border-b-0"
-                  >
-                    <div className="flex items-center gap-2 text-sm font-semibold">
-                      <span className="font-mono-data">{idx + 1}.</span>
-                      <span>{item.title}</span>
-                      <span className="font-normal text-xs text-[var(--ink-muted)]">
-                        （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
-                      </span>
-                    </div>
-                    <CompositeQuestionView
-                      questionId={item.questionId}
-                      stemLatex={item.stemLatex}
-                      stemClassName="text-sm leading-relaxed"
-                      figureImageUrl={item.figureImageUrl}
-                      figureSvg={item.figureSvg}
-                      figureMode={item.figureMode}
-                      figureKind={item.figureKind}
-                      structuredOptions={item.structuredOptions}
-                      optionsJson={item.optionsJson}
-                      optionLayout={item.optionLayout}
-                      parts={item.parts}
-                    />
-                    {printWithAnswers ? (
-                      <div className="mt-2 space-y-1.5 border-l-2 border-[var(--verdict-correct-border)] pl-3 text-xs">
-                        {item.studentWrongLatex && (
-                          <div>
-                            <span className="font-semibold text-[var(--verdict-wrong)]">原错解：</span>
-                            <MathText text={item.studentWrongLatex} />
-                          </div>
-                        )}
-                        {item.analysisLatex && (
-                          <div>
-                            <span className="font-semibold text-[var(--verdict-correct)]">解析：</span>
-                            <MathText text={item.analysisLatex} />
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="h-28 rounded-[4px] border border-dashed border-[var(--border-strong)]" />
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </div>
+            <WorksheetPrintBody
+              heading={studentWorksheetHeading}
+              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.studentUsername} · 日期：____________`}
+              items={profileItems.map(
+                (item): PrintableWorksheetItem => ({
+                  key: item.questionResultId,
+                  title: item.title,
+                  metaLabel: `（${item.batchTitle} · ${formatQuestionHeading(item.questionNo)}）`,
+                  questionId: item.questionId,
+                  stemLatex: item.stemLatex,
+                  figureImageUrl: item.figureImageUrl,
+                  figureSvg: item.figureSvg,
+                  figureMode: item.figureMode,
+                  figureKind: item.figureKind,
+                  structuredOptions: item.structuredOptions,
+                  optionsJson: item.optionsJson,
+                  optionLayout: item.optionLayout,
+                  parts: item.parts,
+                  studentWrongLatex: item.studentWrongLatex,
+                  studentWrongLabel: '原错解',
+                  analysisLatex: item.analysisLatex,
+                }),
+              )}
+              includeAnswers={printWithAnswers}
+            />
           ) : (
             <div data-slot="student-mistake-profile" className="divide-y divide-[var(--border-default)]">
               {/* 顶部汇总统计条（1px 细线分隔，零框套框） */}
@@ -1140,62 +1159,32 @@ export function ClassesPage() {
         profileData &&
         createPortal(
           <div className="print-only-worksheet">
-            <div className="mb-6 border-b-2 border-[#18181B] pb-3">
-              <h2 className="font-serif text-xl font-bold">
-                {studentWorksheetHeading}
-                {printWithAnswers ? '（含错解与解析版）' : '（重做巩固版）'}
-              </h2>
-              <p className="mt-1 text-xs text-[#52525B]">
-                共 {profileItems.length} 题 · 学生：{profileData.studentUsername} · 日期：____________
-              </p>
-            </div>
-            <ol className="space-y-6">
-              {profileItems.map((item, idx) => (
-                <li
-                  key={`print-stu-${item.questionResultId}`}
-                  className="print-item space-y-2 border-b border-[#DCE2EC] pb-5 last:border-b-0"
-                >
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                    <span className="font-mono-data">{idx + 1}.</span>
-                    <span>{item.title}</span>
-                    <span className="font-normal text-xs text-[#52525B]">
-                      （{item.batchTitle} · {formatQuestionHeading(item.questionNo)}）
-                    </span>
-                  </div>
-                  <CompositeQuestionView
-                    questionId={item.questionId}
-                    stemLatex={item.stemLatex}
-                    stemClassName="text-sm leading-relaxed"
-                    figureImageUrl={item.figureImageUrl}
-                    figureSvg={item.figureSvg}
-                    figureMode={item.figureMode}
-                    figureKind={item.figureKind}
-                    structuredOptions={item.structuredOptions}
-                    optionsJson={item.optionsJson}
-                    optionLayout={item.optionLayout}
-                    parts={item.parts}
-                  />
-                  {printWithAnswers ? (
-                    <div className="mt-2 space-y-1.5 border-l-2 border-[#1E6B4B] pl-3 text-xs">
-                      {item.studentWrongLatex && (
-                        <div>
-                          <span className="font-semibold text-[#A83A2A]">原错解：</span>
-                          <MathText text={item.studentWrongLatex} />
-                        </div>
-                      )}
-                      {item.analysisLatex && (
-                        <div>
-                          <span className="font-semibold text-[#1E6B4B]">解析：</span>
-                          <MathText text={item.analysisLatex} />
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="h-28 rounded-[4px] border border-dashed border-[#BFC9D9]" />
-                  )}
-                </li>
-              ))}
-            </ol>
+            <WorksheetPrintBody
+              heading={studentWorksheetHeading}
+              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.studentUsername} · 日期：____________`}
+              items={profileItems.map(
+                (item): PrintableWorksheetItem => ({
+                  key: `print-stu-${item.questionResultId}`,
+                  title: item.title,
+                  metaLabel: `（${item.batchTitle} · ${formatQuestionHeading(item.questionNo)}）`,
+                  questionId: item.questionId,
+                  stemLatex: item.stemLatex,
+                  figureImageUrl: item.figureImageUrl,
+                  figureSvg: item.figureSvg,
+                  figureMode: item.figureMode,
+                  figureKind: item.figureKind,
+                  structuredOptions: item.structuredOptions,
+                  optionsJson: item.optionsJson,
+                  optionLayout: item.optionLayout,
+                  parts: item.parts,
+                  studentWrongLatex: item.studentWrongLatex,
+                  studentWrongLabel: '原错解',
+                  analysisLatex: item.analysisLatex,
+                }),
+              )}
+              includeAnswers={printWithAnswers}
+              isPrintPortal
+            />
           </div>,
           document.body,
         )}

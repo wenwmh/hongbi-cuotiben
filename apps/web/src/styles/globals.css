@@ -544,6 +544,11 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .worksheet-answer-section {
+    break-before: page;
+    page-break-before: always;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

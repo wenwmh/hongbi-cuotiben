@@ -5,12 +5,15 @@ export {
   cropPageFigure,
   mergeOverlappingAnswerRegions,
   normalizeVisionImage,
+  rasterizeSvgToPng,
+  transcodeRasterForLatex,
 } from '@hongbi/grading-mcp';
 export type {
   CropAnswerSliceOptions,
   CropRect,
   NormalizedVisionImage,
   NormalizeVisionImageOptions,
+  TranscodedLatexRaster,
 } from '@hongbi/grading-mcp';
 export * from './catalog.js';
 export * from './client.js';

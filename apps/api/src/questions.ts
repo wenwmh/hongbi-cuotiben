@@ -9,12 +9,14 @@ import {
 } from '@hongbi/grading-core';
 import type { StorageAdapter } from '@hongbi/grading-core';
 import {
+  formatExportPartNo,
   isProgrammaticDiagramKind,
   normalizeVisionImage,
+  paperMarkdown,
   paperTex,
   synthesizeQuestionDiagram,
 } from '@hongbi/pi-grader';
-import type { PageImage } from '@hongbi/pi-grader';
+import type { PageImage, PaperRenderOptions } from '@hongbi/pi-grader';
 import {
   alignCompositeMaxScore,
   computeQuestionFingerprint,
@@ -522,87 +524,30 @@ export async function isQuestionFigureMatching(
 }
 
 export function formatPartNoLabel(partNo: string): string {
-  const trimmed = partNo.trim();
-  if (!trimmed) return '(1)';
-  if (/^[（(].+[）)]$/u.test(trimmed)) return trimmed;
-  if (/^[\u2460-\u2473]$/u.test(trimmed)) return trimmed;
-  return `(${trimmed})`;
+  return formatExportPartNo(partNo);
 }
 
 /**
- * 兼容复合题 parts[] 的整卷 XeLaTeX 渲染：无小问时 100% 透传 paperTex，有小问时完整输出母题与各小问。
+ * 整卷 XeLaTeX 渲染：直接复用 paperTex 原生复合题 parts[] 与卷末换页参考答案排版，
+ * 杜绝历史展平导致的重复小问，并支持 showAnswers=false 纯净试题输出。
  */
 export function renderPaperFullLatex(
   title: string,
   questions: readonly Omit<PaperQuestion, 'embedding'>[],
+  options?: PaperRenderOptions,
 ): string {
-  const expanded = questions.map((q) => {
-    if (!q.parts || q.parts.length === 0) return q;
-    const partStemBlocks = q.parts.map((part) => {
-      const label = formatPartNoLabel(part.partNo);
-      const optLines =
-        part.optionLayout === 'in_stem_figure'
-          ? []
-          : part.structuredOptions
-              .filter((o) => o.contentLatex.trim().length > 0)
-              .map((o) => `\\par ${o.key}. ${o.contentLatex}`);
-      return [`${label} [${part.maxScore}分] ${part.stemLatex}`, ...optLines].join('\n');
-    });
-    const partAnswerBlocks = q.parts
-      .filter((part) => part.answerLatex.trim().length > 0)
-      .map((part) => `${formatPartNoLabel(part.partNo)} ${part.answerLatex}`);
-    const partAnalysisBlocks = q.parts
-      .filter((part) => part.analysisLatex.trim().length > 0)
-      .map((part) => `${formatPartNoLabel(part.partNo)} ${part.analysisLatex}`);
-    return {
-      ...q,
-      stemLatex: [q.stemLatex, ...partStemBlocks].filter(Boolean).join('\n\n'),
-      answerLatex: [q.answerLatex, ...partAnswerBlocks].filter(Boolean).join('\n'),
-      analysisLatex: [q.analysisLatex, ...partAnalysisBlocks].filter(Boolean).join('\n\n'),
-    };
-  });
-  return paperTex(title, expanded);
+  return paperTex(title, questions, { includePartScores: true, ...options });
 }
 
 /**
- * 兼容复合题 parts[] 与 in_stem_figure 的整卷 Markdown 导出。
+ * 整卷 Markdown 导出：复用 paperMarkdown 原生复合题 parts[]、选项与卷末换页参考答案排版。
  */
 export function renderPaperMarkdown(
   title: string,
   questions: readonly Omit<PaperQuestion, 'embedding'>[],
+  options?: PaperRenderOptions,
 ): string {
-  const blocks: string[] = [`# ${title}`];
-  for (const q of questions) {
-    const lines: string[] = [`## ${q.no}`];
-    if (q.stemLatex) lines.push(q.stemLatex);
-    if (q.optionLayout !== 'in_stem_figure' && q.optionsJson.length > 0) {
-      lines.push(...q.optionsJson);
-    }
-    if (q.figureSvg) lines.push(q.figureSvg);
-    if (q.figureCaption) lines.push(q.figureCaption);
-    if (q.parts && q.parts.length > 0) {
-      for (const part of q.parts) {
-        const label = formatPartNoLabel(part.partNo);
-        lines.push(`### ${label} [${part.maxScore}分]`);
-        if (part.stemLatex) lines.push(part.stemLatex);
-        if (part.optionLayout !== 'in_stem_figure') {
-          for (const opt of part.structuredOptions) {
-            if (opt.contentLatex.trim()) {
-              lines.push(`${opt.key}. ${opt.contentLatex}`);
-            }
-          }
-        }
-        if (part.figureSvg) lines.push(part.figureSvg);
-        if (part.answerLatex.trim()) lines.push(`答案：${part.answerLatex}`);
-        if (part.analysisLatex.trim()) lines.push(`解析：${part.analysisLatex}`);
-      }
-    }
-    if (q.answerLatex.trim()) lines.push(`答案：${q.answerLatex}`);
-    if (q.analysisLatex.trim()) lines.push(`解析：${q.analysisLatex}`);
-    blocks.push(lines.filter(Boolean).join('\n\n'));
-  }
-  blocks.push('');
-  return blocks.join('\n\n');
+  return paperMarkdown(title, questions, { includePartScores: true, ...options });
 }
 
 export interface NormalizeQuestionContentInput {
