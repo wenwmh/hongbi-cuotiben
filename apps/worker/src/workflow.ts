@@ -163,6 +163,9 @@ function sanitizeWorkflowAiMeta(
           })),
         }
       : {}),
+    ...(raw.positionWarning !== undefined
+      ? { positionWarning: sanitizeStoredError(raw.positionWarning).slice(0, 400) }
+      : {}),
   };
 }
 
@@ -1672,6 +1675,10 @@ export class Workflow {
           if (old?.answerSliceKey && old.answerSliceKey !== nextSliceKey) {
             retiredSliceKeys.push(old.answerSliceKey);
           }
+          const finalAiMeta =
+            row.positionWarning && combinedMeta && !combinedMeta.positionWarning
+              ? { ...combinedMeta, positionWarning: row.positionWarning.slice(0, 400) }
+              : combinedMeta;
           const result = await tx.put('questionResults', {
             ...row,
             selectedOption: row.selectedOption ?? null,
@@ -1679,7 +1686,7 @@ export class Workflow {
             answerSliceKey: nextSliceKey,
             partResults: row.partResults ?? [],
             status: nextStatus,
-            aiMeta: combinedMeta,
+            aiMeta: finalAiMeta,
             recheck: validRecheck,
             id: old?.id ?? randomUUID(),
             submissionId: id,

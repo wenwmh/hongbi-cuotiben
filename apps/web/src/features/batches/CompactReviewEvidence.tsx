@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
+import { extractResultPositionWarning } from '@hongbi/schema';
 import type { PaperQuestion, PartResult, QuestionResult } from '@hongbi/schema';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
@@ -16,6 +17,8 @@ export interface CompactReviewItemInput {
   studentSteps?: readonly string[];
   partResults?: readonly PartResult[];
   answerRegions?: QuestionResult['answerRegions'];
+  aiMeta?: QuestionResult['aiMeta'];
+  positionWarning?: string | null;
   comment: string;
   wrongExcerptLatex?: string | null;
   recheck?: QuestionResult['recheck'];
@@ -126,6 +129,9 @@ export function shouldDeferAnswerSlice(
     item.verdict === 'review' ||
     item.recheck?.status === 'pending';
   if (needsReview || !cls.isObjective) return false;
+
+  // 定位异常/待确认（重叠、同栏逆序、页码跳变或仅由纵坐标估算）绝不静默折叠隐藏切片
+  if (extractResultPositionWarning(item)) return false;
 
   const studentAnswer = cleanAnswerText(item);
   if (!studentAnswer && item.verdict !== 'blank') return false;

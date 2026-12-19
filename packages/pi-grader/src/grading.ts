@@ -1,4 +1,5 @@
 import {
+  answerRegionSource,
   errorTag,
   figureBbox,
   id,
@@ -25,6 +26,11 @@ import type { CropReferenceImageFn, RenderDiagramFn } from './diagram.js';
 import { comparePaperQuestionNos, parseHierarchicalQuestionNo } from './paper.js';
 import { composeGradingPrompt } from './prompts.js';
 import type { GradingStandardPartItem } from './prompts.js';
+import {
+  applyAnswerRegionGuardrails,
+  synthesizeClampedAnchorRegion,
+} from './regionGuardrails.js';
+import type { FallbackNeighborBounds } from './regionGuardrails.js';
 
 export interface EngineInput {
   ask: AskModel;
@@ -115,6 +121,8 @@ export const answerRegionSchema = z.object({
   page: z.number().int().min(1).max(200),
   bbox: figureBbox,
   kind: answerRegionKindSchema.default('work'),
+  source: answerRegionSource.optional(),
+  warning: z.string().max(400).optional(),
 });
 export type AnswerRegion = z.output<typeof answerRegionSchema>;
 
@@ -704,11 +712,7 @@ async function gradeWindow(
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
 
     let resolvedAnchorY: number | null = canLocate ? (r.anchor_y ?? null) : null;
-    if (parsedRegions.length === 0 && resolvedAnchorY !== null) {
-      const y1 = Math.max(0, Math.min(940, Math.round(resolvedAnchorY - 35)));
-      const y2 = Math.min(1000, Math.max(y1 + 40, Math.round(resolvedAnchorY + 85)));
-      parsedRegions.push({ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' });
-    } else if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
+    if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
       const primary = parsedRegions.find((rg) => rg.page === safePage);
       if (primary) {
         const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
@@ -798,6 +802,41 @@ async function gradeWindow(
       ...(hasIncompletePages ? { hasIncompletePages: true, droppedPages } : {}),
     };
   });
+
+  // 第二遍：对省略/非法 answer_regions 但存在合法 anchorY 的题目，结合同页邻题边界合成对称紧凑回退框（消除向下偏置）
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.answerRegions.length > 0 || row.anchorY === null) continue;
+    const neighbors: FallbackNeighborBounds[] = [];
+    for (let j = 0; j < rows.length; j++) {
+      if (i === j) continue;
+      const other = rows[j];
+      const samePageWork = other.answerRegions.filter(
+        (rg) => rg.page === row.page && rg.kind !== 'annotated_figure',
+      );
+      if (samePageWork.length > 0) {
+        for (const rg of samePageWork) {
+          neighbors.push({ topY: rg.bbox[1], bottomY: rg.bbox[3] });
+        }
+      } else if (other.page === row.page && other.anchorY !== null) {
+        neighbors.push({ topY: Math.max(0, other.anchorY - 20) });
+      }
+    }
+    const isCompactObjective =
+      Boolean(row.selectedOption) ||
+      ((row.studentSteps?.length ?? 0) === 0 &&
+        (row.partResults?.length ?? 0) === 0 &&
+        row.maxScore <= 5);
+    row.answerRegions.push(
+      synthesizeClampedAnchorRegion({
+        page: row.page,
+        anchorY: row.anchorY,
+        isCompactObjective,
+        neighbors,
+      }),
+    );
+  }
+
   return { rows, meta };
 }
 
@@ -828,6 +867,8 @@ export interface GradedQuestion {
   hasIncompletePages?: boolean;
   pageOverflowed?: boolean;
   droppedPages?: number[];
+  /** 同页/跨页坐标异常护栏告警（只作定位待确认提示，绝不改变得分） */
+  positionWarning?: string;
 }
 
 function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {
@@ -859,9 +900,14 @@ function mergeAnswerRegions(
 ): AnswerRegion[] | undefined {
   const combined = [...(a ?? []), ...(b ?? [])];
   if (!combined.length) return undefined;
+  const explicitPages = new Set(
+    combined.filter((reg) => reg.source !== 'anchor_fallback').map((reg) => reg.page),
+  );
   const seen = new Set<string>();
   const out: AnswerRegion[] = [];
   for (const reg of combined) {
+    // 若同页已存在模型显式作答框，丢弃低置信度 anchor_fallback 避免叠框污染
+    if (reg.source === 'anchor_fallback' && explicitPages.has(reg.page)) continue;
     const key = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1551,7 +1597,7 @@ export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: 
       aiMeta: null,
     });
   }
-  return rows;
+  return applyAnswerRegionGuardrails(rows);
 }
 
 export async function gradeSubmission(input: GradingInput) {

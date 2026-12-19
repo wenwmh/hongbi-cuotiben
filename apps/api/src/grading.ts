@@ -1828,6 +1828,31 @@ export function gradingRoutes(ctx: Context) {
         .send(dynamicBuf);
     },
   );
+  const stripRegionWarning = (
+    reg: NonNullable<QuestionResult['answerRegions']>[number],
+  ): NonNullable<QuestionResult['answerRegions']>[number] => {
+    const { warning: _w, ...rest } = reg;
+    return rest;
+  };
+  const clearAiMetaPositionWarning = (
+    meta: QuestionResult['aiMeta'],
+  ): QuestionResult['aiMeta'] => {
+    if (!meta || meta.positionWarning === undefined) return meta;
+    const { positionWarning: _pw, ...rest } = meta;
+    return rest;
+  };
+  const cleanupRetiredSubmissionSlice = async (
+    submissionId: string,
+    oldSliceKey: string | null | undefined,
+    resultId: string,
+  ) => {
+    if (!oldSliceKey) return;
+    const siblings = await db.list('questionResults', { submissionId });
+    if (siblings.some((s) => s.id !== resultId && s.answerSliceKey === oldSliceKey)) {
+      return;
+    }
+    await cleanupRetiredSlices([{ key: oldSliceKey, resultId }]);
+  };
   app.post(
     prefix + '/results/:resultId/recrop-slice',
     { schema: { params, body: recropAnswerSliceInput } },
@@ -1857,15 +1882,19 @@ export function gradingRoutes(ctx: Context) {
           return regs.map((reg, idx) =>
             idx === req.body.regionIndex
               ? { page: req.body.page, bbox: req.body.bbox, kind: reg.kind }
-              : reg,
+              : stripRegionWarning(reg),
           );
         }
         if (req.body.regionIndex === regs.length && regs.length < 20) {
-          return [...regs, { page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
+          return [
+            ...regs.map(stripRegionWarning),
+            { page: req.body.page, bbox: req.body.bbox, kind: 'work' as const },
+          ];
         }
         return [{ page: req.body.page, bbox: req.body.bbox, kind: 'work' as const }];
       };
 
+      const existingRegionsSig = JSON.stringify(existingRegions);
       const candidateRegions = buildNextRegions(existingRegions);
 
       const cropped = await cropAnswerRegionsSlice(
@@ -1896,6 +1925,9 @@ export function gradingRoutes(ctx: Context) {
           ) {
             bad('目标切片区域索引不存在');
           }
+          if (req.body.regionIndex !== undefined && JSON.stringify(liveRegions) !== existingRegionsSig) {
+            throw new HttpError(409, '作答区域已被其他操作更新，请刷新后重试');
+          }
           const nextRegions = buildNextRegions(liveRegions);
           const primaryRegion = nextRegions[0];
           const nextPages = [...new Set(nextRegions.map((reg) => reg.page))].sort((x, y) => x - y);
@@ -1907,6 +1939,7 @@ export function gradingRoutes(ctx: Context) {
             anchorY: nextAnchorY,
             answerRegions: nextRegions,
             answerSliceKey: nextSliceKey,
+            aiMeta: clearAiMetaPositionWarning(live.aiMeta),
             updatedAt: nextUpdatedAt(live.updatedAt),
           });
           return { row, oldSliceKey: live.answerSliceKey ?? null };
@@ -1917,7 +1950,98 @@ export function gradingRoutes(ctx: Context) {
       }
 
       if (outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey) {
-        await cleanupRetiredSlices([{ key: outcome.oldSliceKey, resultId: qr.id }]);
+        await cleanupRetiredSubmissionSlice(sub.id, outcome.oldSliceKey, qr.id);
+      }
+      return outcome.row;
+    },
+  );
+  const deleteRegionParams = params.extend({
+    regionIndex: z.coerce.number().int(),
+  });
+  app.delete(
+    prefix + '/results/:resultId/answer-regions/:regionIndex',
+    { schema: { params: deleteRegionParams } },
+    async (req) => {
+      const a = await teacher(req);
+      const qr = exists(await db.get('questionResults', req.params.resultId));
+      const { sub } = await readSub(a, qr.submissionId);
+      requireState(sub.status === 'done' && qr.status !== 'regrading', '本题正在处理中');
+      const existingRegions = qr.answerRegions ?? [];
+      const targetIndex = req.params.regionIndex;
+      if (targetIndex < 0 || targetIndex >= existingRegions.length) {
+        bad('目标切片区域索引不存在');
+      }
+      limitUpload(a.id);
+
+      const existingRegionsSig = JSON.stringify(existingRegions);
+      const candidateRegions = existingRegions
+        .filter((_, idx) => idx !== targetIndex)
+        .map(stripRegionWarning);
+
+      let nextSliceKey: string | null = null;
+      if (candidateRegions.length >= 1) {
+        const cropped = await cropAnswerRegionsSlice(
+          (pageNum) => readSubmissionPageForSlice(sub, pageNum),
+          candidateRegions,
+          { paddingRatio: 0, minPadPx: 0 },
+        );
+        if (cropped && cropped.length > 0) {
+          nextSliceKey = buildAnswerSliceKey(sub.id, qr.questionNo);
+          await storage.put(nextSliceKey, cropped);
+        }
+      }
+
+      let outcome: { row: QuestionResult; oldSliceKey: string | null };
+      try {
+        outcome = await db.transaction(async (tx) => {
+          const liveSub = exists(await tx.lock('submissions', sub.id));
+          const live = exists(await tx.lock('questionResults', qr.id));
+          requireState(liveSub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+          const liveRegions = live.answerRegions ?? [];
+          if (targetIndex < 0 || targetIndex >= liveRegions.length) {
+            bad('目标切片区域索引不存在');
+          }
+          if (JSON.stringify(liveRegions) !== existingRegionsSig) {
+            throw new HttpError(409, '作答区域已被其他操作更新，请刷新后重试');
+          }
+          const nextRegions = liveRegions
+            .filter((_, idx) => idx !== targetIndex)
+            .map(stripRegionWarning);
+
+          if (nextRegions.length >= 1) {
+            const primaryRegion = nextRegions[0];
+            const nextPages = [...new Set(nextRegions.map((reg) => reg.page))].sort((x, y) => x - y);
+            const nextAnchorY = Math.round((primaryRegion.bbox[1] + primaryRegion.bbox[3]) / 2);
+            const row = await tx.put('questionResults', {
+              ...live,
+              page: primaryRegion.page,
+              pages: nextPages,
+              anchorY: nextAnchorY,
+              answerRegions: nextRegions,
+              answerSliceKey: nextSliceKey,
+              aiMeta: clearAiMetaPositionWarning(live.aiMeta),
+              updatedAt: nextUpdatedAt(live.updatedAt),
+            });
+            return { row, oldSliceKey: live.answerSliceKey ?? null };
+          }
+
+          const row = await tx.put('questionResults', {
+            ...live,
+            anchorY: null,
+            answerRegions: [],
+            answerSliceKey: null,
+            aiMeta: clearAiMetaPositionWarning(live.aiMeta),
+            updatedAt: nextUpdatedAt(live.updatedAt),
+          });
+          return { row, oldSliceKey: live.answerSliceKey ?? null };
+        });
+      } catch (err) {
+        if (nextSliceKey) await storage.delete(nextSliceKey).catch(() => {});
+        throw err;
+      }
+
+      if (outcome.oldSliceKey && outcome.oldSliceKey !== nextSliceKey) {
+        await cleanupRetiredSubmissionSlice(sub.id, outcome.oldSliceKey, qr.id);
       }
       return outcome.row;
     },

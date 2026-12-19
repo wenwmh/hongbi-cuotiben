@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { extractResultPositionWarning, normalizeQuestionNo } from '@hongbi/schema';
 import type {
   BatchDetail,
   ErrorTag,
@@ -45,6 +45,14 @@ import {
   Pencil,
 } from 'lucide-react';
 import { api, type ExportPdfMode, type RegradeInput } from '@/lib/api';
+import { gradingRegionApi } from '@/lib/gradingRegionApi';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
+import {
+  AnswerRegionManagerBar,
+  PositionWarningBanner,
+  RecropModeToggle,
+  type RecropSaveMode,
+} from './AnswerRegionManagerBar';
 import { ListSyncError } from '@/components/ListSyncError';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 import { QuickCommentChips, appendQuickCommentPhrase } from './QuickCommentChips';
@@ -396,6 +404,11 @@ function QuestionResultCard({
   onRequestMergeWithNext,
   onRequestDelete,
   onRequestRecropSlice,
+  onRequestRecropReplaceAll,
+  onSelectRegion,
+  onDeleteRegion,
+  activeRegionIndex = null,
+  deletingRegionIndex = null,
   onDirtyChange,
   submissionPageCount = 0,
 }: {
@@ -411,6 +424,8 @@ function QuestionResultCard({
   savePending: boolean;
   submissionDone: boolean;
   submissionPageCount?: number;
+  activeRegionIndex?: number | null;
+  deletingRegionIndex?: number | null;
   onSelect: () => void;
   onJumpPage: (page: number) => void;
   onAfterReview: (itemId: string, targetSubmissionId?: string) => void;
@@ -424,6 +439,9 @@ function QuestionResultCard({
   onRequestMergeWithNext: (first: ResultItem, second: ResultItem) => void;
   onRequestDelete: (item: ResultItem) => void;
   onRequestRecropSlice?: (item: ResultItem) => void;
+  onRequestRecropReplaceAll?: (item: ResultItem) => void;
+  onSelectRegion?: (item: ResultItem, regionIndex: number, page: number) => void;
+  onDeleteRegion?: (item: ResultItem, regionIndex: number) => void;
   onDirtyChange?: (resultId: string, dirty: boolean) => void;
 }) {
   const queryClient = useQueryClient();
@@ -1064,11 +1082,28 @@ function QuestionResultCard({
   const isChoice = objectiveCls.isChoice;
   const isObjective = objectiveCls.isObjective;
   const needsReview = item.status === 'needs_review' || item.verdict === 'review' || item.recheck?.status === 'pending';
+  const positionWarning = useMemo(() => extractResultPositionWarning(item), [item]);
   const hasInk = Boolean(item.answerSliceKey || item.answerRegions?.length);
   const deferInk = useMemo(() => shouldDeferAnswerSlice(item, objectiveCls), [item, objectiveCls]);
   const recrop = submissionPageCount > 0 && onRequestRecropSlice
-    ? () => onRequestRecropSlice(item)
+    ? () => {
+        setInkOpen(true);
+        onRequestRecropSlice(item);
+      }
     : undefined;
+  const recropReplaceAll = submissionPageCount > 0 && onRequestRecropReplaceAll
+    ? () => {
+        setInkOpen(true);
+        onRequestRecropReplaceAll(item);
+      }
+    : undefined;
+  const handleCardDeleteRegion = onDeleteRegion
+    ? (idx: number) => {
+        setInkOpen(true);
+        onDeleteRegion(item, idx);
+      }
+    : undefined;
+  const regionActionsDisabled = busy || !submissionDone || item.status === 'regrading';
   const rawRecognizedStem = !item.paperQuestion
     ? item.wrongExcerptLatex?.trim() || item.draftQuestion?.stemLatex?.trim() || ''
     : '';
@@ -1171,6 +1206,11 @@ function QuestionResultCard({
           >
             {vMeta.symbol} {vMeta.label}
           </span>
+          {positionWarning && (
+            <span className="shrink-0 rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--verdict-review)]">
+              定位待确认
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
           <span className="whitespace-nowrap font-mono-data text-[13.5px] font-semibold text-[var(--ink-primary)]">
@@ -2027,9 +2067,21 @@ function QuestionResultCard({
         <CompactPartResultsBar partResults={item.partResults} />
       )}
 
-      {/* 5. 学生原卷作答切片（大题/存疑题紧凑展示；清晰选择/填空题默认收起至下方轻按钮） */}
+      {/* 4b. 定位异常告警条（保留原评分，提示定位待确认并提供核对原卷/手动重框入口） */}
+      {positionWarning && (
+        <PositionWarningBanner
+          warning={positionWarning}
+          onLocateOriginal={() => {
+            const targetPage = distinctPages[0] ?? item.page ?? 1;
+            onJumpPage(targetPage);
+          }}
+          onRecrop={recrop}
+        />
+      )}
+
+      {/* 5. 学生原卷作答切片（大题/存疑题/定位待确认题紧凑展示；清晰选择/填空题默认收起至下方轻按钮） */}
       {hasInk && !deferInk ? (
-        <div onClick={(e) => e.stopPropagation()} className="border-t border-[var(--border-default)]/55 pt-1.5">
+        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/55 pt-1.5">
           <AnswerSlicePreview
             src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
             label="学生原卷作答与辅助线切片"
@@ -2037,8 +2089,19 @@ function QuestionResultCard({
             className="[&_img]:max-h-28"
             onRecrop={recrop}
           />
+          {item.answerRegions && item.answerRegions.length > 0 && (
+            <AnswerRegionManagerBar
+              regions={item.answerRegions}
+              activeRegionIndex={selected ? activeRegionIndex : null}
+              deletingIndex={deletingRegionIndex}
+              disabled={regionActionsDisabled}
+              onSelectRegion={onSelectRegion ? (idx, page) => onSelectRegion(item, idx, page) : undefined}
+              onDeleteRegion={handleCardDeleteRegion}
+              onRecropReplaceAll={recropReplaceAll}
+            />
+          )}
         </div>
-      ) : !hasInk && selected && recrop && (needsReview || item.verdict === 'wrong' || item.verdict === 'partial' || item.paperQuestion?.figureKind === 'geometry') ? (
+      ) : !hasInk && selected && recrop ? (
         <button
           type="button"
           className="inline-flex min-h-7 items-center gap-1 text-xs text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10 cursor-pointer"
@@ -2099,13 +2162,26 @@ function QuestionResultCard({
           )}
           {hasInk && deferInk && (
             <CollapseMotion open={inkOpen} triggerRef={inkTrigger}>
-              <AnswerSlicePreview
-                src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
-                label="学生原卷作答与辅助线切片"
-                compact
-                className="[&_img]:max-h-28"
-                onRecrop={recrop}
-              />
+              <div className="space-y-1.5">
+                <AnswerSlicePreview
+                  src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
+                  label="学生原卷作答与辅助线切片"
+                  compact
+                  className="[&_img]:max-h-28"
+                  onRecrop={recrop}
+                />
+                {item.answerRegions && item.answerRegions.length > 0 && (
+                  <AnswerRegionManagerBar
+                    regions={item.answerRegions}
+                    activeRegionIndex={selected ? activeRegionIndex : null}
+                    deletingIndex={deletingRegionIndex}
+                    disabled={regionActionsDisabled}
+                    onSelectRegion={onSelectRegion ? (idx, page) => onSelectRegion(item, idx, page) : undefined}
+                    onDeleteRegion={onDeleteRegion ? (idx) => onDeleteRegion(item, idx) : undefined}
+                    onRecropReplaceAll={recropReplaceAll}
+                  />
+                )}
+              </div>
             </CollapseMotion>
           )}
         </div>
@@ -2440,7 +2516,10 @@ export function SubmissionGradePage() {
     regionIndex: number;
     page: number;
     bbox: PageAnswerRegionItem['bbox'] | null;
+    mode: RecropSaveMode;
   } | null>(null);
+  const [deletingRegionByResult, setDeletingRegionByResult] = useState<Record<string, number>>({});
+  const inFlightRegionOpsRef = useRef<Set<string>>(new Set());
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [linkPaperOpen, setLinkPaperOpen] = useState(false);
   const [linkPaperId, setLinkPaperId] = useState('');
@@ -2459,6 +2538,8 @@ export function SubmissionGradePage() {
 
   useLayoutEffect(() => {
     setRecropSliceTarget(null);
+    setDeletingRegionByResult({});
+    inFlightRegionOpsRef.current.clear();
     if (cardsScrollRef.current) {
       cardsScrollRef.current.scrollTop = 0;
     }
@@ -3578,7 +3659,7 @@ export function SubmissionGradePage() {
   const imageUrl =
     isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
-  function openRecropSlice(item: ResultItem) {
+  function openRecropSlice(item: ResultItem, initialMode: RecropSaveMode = 'single') {
     const location = positions.get(item.id);
     const page = item.id === selectedResultId || location?.pages.includes(safePage)
       ? safePage
@@ -3586,11 +3667,57 @@ export function SubmissionGradePage() {
     const region = item.id === selectedResultId ? activeRegion : location?.regions.find((r) => r.page === page);
     // 本页没有框时追加新区域，不能把别页的第一个框作为本次重框目标。
     const regionIndex = region?.regionIndex ?? item.answerRegions?.length ?? 0;
-    if (regionIndex >= 20) {
-      push('每题最多保存 20 个作答区，请先选中已有框再重框', 'error');
+    if (initialMode === 'single' && regionIndex >= 20) {
+      push('每题最多保存 20 个作答区，请先删除多余框或切换整组替换', 'error');
       return;
     }
-    setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null });
+    setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null, mode: initialMode });
+  }
+
+  async function handleDeleteAnswerRegion(item: ResultItem, regionIndex: number) {
+    if (!submission || !isCurrentSubmission || submission.status !== 'done' || item.status === 'regrading') {
+      return;
+    }
+    if (inFlightRegionOpsRef.current.has(item.id)) return;
+    inFlightRegionOpsRef.current.add(item.id);
+    setDeletingRegionByResult((prev) => ({ ...prev, [item.id]: regionIndex }));
+    const startedEpoch = getSessionEpoch();
+    const targetSubId = submission.id;
+    try {
+      const updated = await gradingRegionApi.deleteAnswerRegion(item.id, regionIndex);
+      if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) return;
+      mergeResultIntoSubmissionCache(queryClient, targetSubId, updated, batchId);
+      if (selection?.id === updated.id) {
+        const nextCount = updated.answerRegions?.length ?? 0;
+        const nextIdx = nextCount > 0 ? Math.min(regionIndex, nextCount - 1) : undefined;
+        const nextPage = nextIdx !== undefined ? updated.answerRegions?.[nextIdx]?.page : undefined;
+        setSelection((latest) =>
+          latest === selection ? { ...latest, page: nextPage, regionIndex: nextIdx } : latest,
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
+      void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+      push(
+        (updated.answerRegions?.length ?? 0) === 0
+          ? `已清空${formatQuestionHeading(item.questionNo)}的作答区域`
+          : `已删除${formatQuestionHeading(item.questionNo)}的区域 ${regionIndex + 1}`,
+        'success',
+      );
+    } catch (err) {
+      if (err instanceof StaleSessionError) return;
+      if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) return;
+      push(err instanceof Error ? err.message : '删除作答区域失败', 'error');
+    } finally {
+      inFlightRegionOpsRef.current.delete(item.id);
+      if (startedEpoch === getSessionEpoch() && activeSubmissionIdRef.current === targetSubId) {
+        setDeletingRegionByResult((prev) => {
+          if (!(item.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+      }
+    }
   }
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
@@ -4171,7 +4298,8 @@ export function SubmissionGradePage() {
                     !isRegradingPending &&
                     item.score !== null &&
                     item.verdict !== 'review' &&
-                    item.recheck?.status !== 'pending';
+                    item.recheck?.status !== 'pending' &&
+                    !extractResultPositionWarning(item);
                   const aiCallScope: 'whole_paper' | 'single_regrade' = (() => {
                     if (!item.aiMeta) return 'whole_paper';
                     if (item.regradeOptions?.requestId) return 'single_regrade';
@@ -4206,7 +4334,19 @@ export function SubmissionGradePage() {
                       savePending={savingIds.includes(item.id)}
                       submissionDone={submission.status === 'done' && isCurrentSubmission}
                       submissionPageCount={submission.pageCount}
-                      onRequestRecropSlice={openRecropSlice}
+                      activeRegionIndex={isSelected ? (activeRegion?.regionIndex ?? null) : null}
+                      deletingRegionIndex={deletingRegionByResult[item.id] ?? null}
+                      onRequestRecropSlice={(target) => openRecropSlice(target, 'single')}
+                      onRequestRecropReplaceAll={(target) => openRecropSlice(target, 'replace_all')}
+                      onSelectRegion={(target, regionIdx, targetPage) => {
+                        selectionOriginRef.current = 'mouse';
+                        selectResult(target.id, targetPage, regionIdx);
+                        setSelectionScrollSeq((n) => n + 1);
+                        setFocusAnchorSeq((n) => n + 1);
+                      }}
+                      onDeleteRegion={(target, regionIdx) => {
+                        void handleDeleteAnswerRegion(target, regionIdx);
+                      }}
                       onDirtyChange={handleResultDirtyChange}
                       onSelect={() => {
                         selectionOriginRef.current = 'mouse';
@@ -5108,23 +5248,55 @@ export function SubmissionGradePage() {
           initialBbox={recropSliceTarget.bbox}
           title={`重框原卷作答与辅助线切片 · ${formatQuestionHeading(recropSliceTarget.item.questionNo)}`}
           description="拖拽框选学生在该页的手写过程与几何辅助线区域，保存后同步更新班级高频错题与学生个人错题本。"
-          saveLabel="保存作答切片"
+          saveLabel={recropSliceTarget.mode === 'replace_all' ? '整组替换并保存切片' : '保存作答切片'}
           showCleanBackground={false}
+          modeSelector={
+            <RecropModeToggle
+              mode={recropSliceTarget.mode}
+              onModeChange={(nextMode) =>
+                setRecropSliceTarget((prev) => (prev ? { ...prev, mode: nextMode } : prev))
+              }
+              regionIndex={recropSliceTarget.regionIndex}
+              existingRegionCount={recropSliceTarget.item.answerRegions?.length ?? 0}
+            />
+          }
           customPageUrl={(pageNum) => api.submissionPageUrl(submission.id, pageNum, 'full')}
           customSave={async ({ page: cropPage, bbox }) => {
-            const { item, regionIndex } = recropSliceTarget;
-            const updated = await api.recropResultSlice(item.id, {
-              page: cropPage,
-              bbox,
-              regionIndex,
-            });
-            mergeResultIntoSubmissionCache(queryClient, submission.id, updated, batchId);
-            if (selection?.id === updated.id) {
-              setSelection((latest) => latest === selection ? { ...latest, page: cropPage, regionIndex } : latest);
+            const { item, regionIndex, mode } = recropSliceTarget;
+            if (inFlightRegionOpsRef.current.has(item.id)) return;
+            inFlightRegionOpsRef.current.add(item.id);
+            const startedEpoch = getSessionEpoch();
+            const targetSubId = submission.id;
+            try {
+              const updated =
+                mode === 'replace_all'
+                  ? await gradingRegionApi.recropReplaceAll(item.id, { page: cropPage, bbox })
+                  : await api.recropResultSlice(item.id, {
+                      page: cropPage,
+                      bbox,
+                      regionIndex,
+                    });
+              if (startedEpoch !== getSessionEpoch() || activeSubmissionIdRef.current !== targetSubId) {
+                return;
+              }
+              mergeResultIntoSubmissionCache(queryClient, targetSubId, updated, batchId);
+              const nextRegionIdx = mode === 'replace_all' ? 0 : regionIndex;
+              if (selection?.id === updated.id) {
+                setSelection((latest) =>
+                  latest === selection ? { ...latest, page: cropPage, regionIndex: nextRegionIdx } : latest,
+                );
+              }
+              void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
+              void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+              push(
+                mode === 'replace_all'
+                  ? `已整组替换${formatQuestionHeading(item.questionNo)}的原卷作答切片`
+                  : `已更新${formatQuestionHeading(item.questionNo)}原卷作答切片`,
+                'success',
+              );
+            } finally {
+              inFlightRegionOpsRef.current.delete(item.id);
             }
-            void queryClient.invalidateQueries({ queryKey: ['submission', submission.id] });
-            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
-            push(`已更新${formatQuestionHeading(item.questionNo)}原卷作答切片`, 'success');
           }}
         />
       )}

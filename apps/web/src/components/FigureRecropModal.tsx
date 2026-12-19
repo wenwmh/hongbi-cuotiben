@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Check, ChevronLeft, ChevronRight, Crop, RotateCcw, SquareDashed } from 'lucide-react';
 import type { FigureBbox, PaperQuestion } from '@hongbi/schema';
 import { api } from '@/lib/api';
@@ -38,6 +39,7 @@ export interface FigureRecropModalProps {
   description?: string;
   saveLabel?: string;
   showCleanBackground?: boolean;
+  modeSelector?: ReactNode;
   customPageUrl?: (pageNum: number) => string;
   customSave?: (payload: { page: number; bbox: FigureBbox; cleanBackground: boolean }) => Promise<void>;
   onSaved?: (updated: PaperQuestion) => void;
@@ -79,6 +81,7 @@ export function FigureRecropModal({
   description,
   saveLabel,
   showCleanBackground = true,
+  modeSelector,
   customPageUrl,
   customSave,
   onSaved,
@@ -438,6 +441,9 @@ export function FigureRecropModal({
             )}
           </div>
         </div>
+
+        {/* 可选保存模式切换条（如多区域仅替换当前 vs 整组替换） */}
+        {modeSelector}
 
         {/* 原卷大图 + 拖框选区覆盖层（p-6 防止边界 44px 手柄被外框裁切） */}
         <div className="flex min-h-[300px] items-center justify-center overflow-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-stage)] p-6">
