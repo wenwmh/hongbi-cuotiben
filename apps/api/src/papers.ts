@@ -107,6 +107,12 @@ import {
   lockPaperForDeletion,
   nextUpdatedAt,
 } from './deletion-guards.js';
+import {
+  buildExportBundle,
+  createExportRateLimiter,
+  inspectPaperExportPreflight,
+  stripPaperAnswersForJson,
+} from './paper-export.js';
 
 const RECOGNIZE_QUESTION_TIMEOUT_MS = 60_000;
 const RECOGNIZE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
@@ -120,6 +126,7 @@ const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> 
 export function paperRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, storage, events } = workflow.deps;
+  const limitExport = createExportRateLimiter();
   async function read(a: Actor, id: string) {
     const p = exists(await db.get('papers', id));
     own(a, p.ownerId);
@@ -3105,23 +3112,67 @@ export function paperRoutes(ctx: Context) {
     },
   );
   app.get(
+    prefix + '/papers/:id/export-preflight',
+    { schema: { params: one } },
+    async (req) => {
+      const a = await teacher(req);
+      limitExport(a.id);
+      const p = await read(a, req.params.id);
+      const qs = await questions(p.id);
+      return inspectPaperExportPreflight(storage, p, qs);
+    },
+  );
+  app.get(
     prefix + '/papers/:id/export',
     {
       schema: {
         params: one,
-        querystring: z.object({ format: z.enum(['tex', 'md', 'json']).default('tex') }),
+        querystring: z.object({
+          format: z.enum(['tex', 'md', 'json', 'tex_zip', 'md_zip']).default('tex'),
+          showAnswers: z.enum(['true', 'false']).optional(),
+        }),
       },
     },
     async (req, reply) => {
-      const p = await read(await teacher(req), req.params.id),
+      const a = await teacher(req);
+      limitExport(a.id);
+      const p = await read(a, req.params.id),
         qs = await questions(p.id),
-        f = req.query.format;
+        f = req.query.format,
+        showAnswers = req.query.showAnswers !== 'false';
+      if (f === 'tex_zip' || f === 'md_zip') {
+        const isTex = f === 'tex_zip';
+        const { zipBuffer } = await buildExportBundle({
+          storage,
+          title: p.title,
+          questions: qs,
+          format: f,
+          entryFilename: isTex ? 'paper.tex' : 'paper.md',
+          showAnswers,
+          includeAnswerSpace: true,
+        });
+        const suffix = isTex ? 'latex' : 'markdown';
+        reply.header(
+          'Content-Disposition',
+          contentDispositionAttachment(`${p.title}-${suffix}.zip`, `paper-${suffix}.zip`),
+        );
+        return reply.type('application/zip').send(zipBuffer);
+      }
       reply.header('Content-Disposition', contentDispositionAttachment(`${p.title}.${f}`, `paper.${f}`));
-      return f === 'json'
-        ? { ...p, questions: qs }
-        : reply
-            .type('text/plain; charset=utf-8')
-            .send(f === 'tex' ? renderPaperFullLatex(p.title, qs) : renderPaperMarkdown(p.title, qs));
+      if (f === 'json') {
+        const safeQs = showAnswers ? qs : stripPaperAnswersForJson(qs);
+        const safePaper = showAnswers
+          ? p
+          : { ...p, fullLatex: renderPaperFullLatex(p.title, safeQs, { showAnswers: false }) };
+        return { ...safePaper, questions: safeQs };
+      }
+      return reply
+        .type('text/plain; charset=utf-8')
+        .send(
+          f === 'tex'
+            ? renderPaperFullLatex(p.title, qs, { showAnswers })
+            : renderPaperMarkdown(p.title, qs, { showAnswers }),
+        );
     },
   );
   app.get(prefix + '/papers/:id/events', { schema: { params: one } }, async (req, reply) => {

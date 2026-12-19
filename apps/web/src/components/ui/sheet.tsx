@@ -13,9 +13,10 @@ export const SheetContent = React.forwardRef<
     widthClass?: string;
     title: string;
     description?: string;
+    descriptionClassName?: string;
     headerRight?: React.ReactNode;
   }
->(({ className, children, widthClass = 'max-w-3xl', title, description, headerRight, ...props }, ref) => (
+>(({ className, children, widthClass = 'max-w-3xl', title, description, descriptionClassName, headerRight, ...props }, ref) => (
   <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay className="no-print hb-overlay-in fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px]" />
     <DialogPrimitive.Content
@@ -33,7 +34,7 @@ export const SheetContent = React.forwardRef<
             {title}
           </DialogPrimitive.Title>
           {description ? (
-            <DialogPrimitive.Description className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
+            <DialogPrimitive.Description className={cn('mt-0.5 truncate text-xs text-[var(--ink-muted)]', descriptionClassName)}>
               {description}
             </DialogPrimitive.Description>
           ) : (

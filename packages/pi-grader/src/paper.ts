@@ -1874,116 +1874,681 @@ export type ExportableQuestion = Omit<
   ExtractedQuestion,
   'parts' | 'optionLayout' | 'structuredOptions'
 > & {
+  id?: string;
   parts?: readonly QuestionPart[];
   optionLayout?: OptionLayout;
   structuredOptions?: readonly StructuredOption[];
 };
 
-export function paperTex(title: string, questions: readonly ExportableQuestion[]) {
-  const body = questions.flatMap((q) => {
-    const showParentOptions = q.optionLayout !== 'in_stem_figure';
-    const hasParts = Boolean(q.parts && q.parts.length > 0);
-    const partsHaveOwnAnswers = Boolean(
-      q.parts?.some((p) => p.answerLatex.trim().length > 0),
+export interface ExportResolvedOption {
+  key: string;
+  contentLatex: string;
+  figurePath?: string | null;
+  figureSvg?: string | null;
+}
+
+export interface ExportResolvedPartFigures {
+  figurePath?: string | null;
+  figureSvg?: string | null;
+  options?: readonly ExportResolvedOption[];
+}
+
+export interface ExportResolvedQuestionFigures {
+  figurePath?: string | null;
+  figureSvg?: string | null;
+  figureTikz?: string | null;
+  options?: readonly ExportResolvedOption[];
+  partsById?: ReadonlyMap<string, ExportResolvedPartFigures>;
+}
+
+export interface PaperRenderOptions {
+  /** 是否在卷末换页后附「参考答案与解析」（默认 true；为 false 时正文与卷末均零答案零解析） */
+  showAnswers?: boolean;
+  /** 是否强制在导言区引入 \usepackage{graphicx}（正文中出现 \includegraphics 时亦会自动引入） */
+  includeGraphicx?: boolean;
+  /** 是否在非选择题或大题后附加适当作答留白 */
+  includeAnswerSpace?: boolean;
+  /** 是否在复合题小问标题处附带分值标注（如 `(1) [6分]`） */
+  includePartScores?: boolean;
+  /** 副标题（例如题量 / 姓名日期栏） */
+  subtitle?: string;
+  /** 由服务端打包器解析好的相对路径配图映射，key 为 q.id 或 `index:${idx}` */
+  resolvedFigures?: ReadonlyMap<string, ExportResolvedQuestionFigures>;
+  /** 错题卷可选的原错解映射（仅在 showAnswers !== false 时集中输出在卷末答案区） */
+  studentWrongByKey?: ReadonlyMap<string, string>;
+}
+
+export function formatExportPartNo(partNo: string): string {
+  const trimmed = partNo.trim();
+  if (!trimmed) return '(1)';
+  if (/^[（(]/u.test(trimmed) || /^[\u2460-\u2473]/u.test(trimmed)) return trimmed;
+  return `(${trimmed})`;
+}
+
+export function formatExportQuestionHeading(no: string): string {
+  const trimmed = no.trim();
+  if (!trimmed) return '题目';
+  if (/^第.+题$/u.test(trimmed)) return trimmed;
+  return `第 ${trimmed} 题`;
+}
+
+function normalizeForDedupe(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/\[\s*\d+(?:\.\d+)?\s*分\s*\]/gu, '')
+    .replace(/\\par\b/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+/**
+ * 兼容历史旧数据：若母题 stemLatex 末尾已经展平混入了与 parts[] 重复的小问正文，
+ * 剥离重复后缀并保留母题公共题干，确保每个小问仅出现 1 次。
+ */
+export function stripDuplicatePartsFromStem(
+  stemLatex: string,
+  parts: readonly QuestionPart[],
+): string {
+  const trimmedStem = stemLatex.trim();
+  if (!trimmedStem || parts.length === 0) return trimmedStem;
+
+  const firstPart = parts[0];
+  const firstLabel = formatExportPartNo(firstPart.partNo);
+  const firstPartNorm = normalizeForDedupe(firstPart.stemLatex);
+  if (!firstPartNorm) return trimmedStem;
+
+  const fullPartsNormWithLabel = parts
+    .map((p) => normalizeForDedupe(`${formatExportPartNo(p.partNo)}${p.stemLatex}`))
+    .join('');
+  const fullPartsNormNoLabel = parts
+    .map((p) => normalizeForDedupe(p.stemLatex))
+    .join('');
+  const stemNorm = normalizeForDedupe(trimmedStem);
+
+  if (
+    stemNorm === fullPartsNormWithLabel ||
+    stemNorm === fullPartsNormNoLabel ||
+    (parts.length === 1 &&
+      (stemNorm === normalizeForDedupe(`${firstLabel}${firstPart.stemLatex}`) ||
+        stemNorm === firstPartNorm))
+  ) {
+    return '';
+  }
+
+  // 1) 按行检查尾部是否完整匹配所有小问（兼容旧 renderPaperFullLatex 或按行拼接的历史数据）
+  const lines = trimmedStem.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const tailNorm = normalizeForDedupe(lines.slice(i).join('\n'));
+    if (!tailNorm) continue;
+    const matchesAllParts =
+      tailNorm === fullPartsNormWithLabel ||
+      tailNorm === fullPartsNormNoLabel ||
+      (fullPartsNormWithLabel.length >= 4 &&
+        tailNorm.startsWith(normalizeForDedupe(`${firstLabel}${firstPart.stemLatex}`)) &&
+        parts.every((p) => {
+          const pn = normalizeForDedupe(p.stemLatex);
+          return pn.length === 0 || tailNorm.includes(pn);
+        }));
+    if (matchesAllParts) {
+      return lines.slice(0, i).join('\n').trim();
+    }
+  }
+
+  // 2) 单行内联拼接检测：母题末尾（含中文标点后无空格）紧接 "(1) ..." 且后续包含全部小问正文
+  const escapedLabel = firstLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const labelPattern = escapedLabel
+    .replace(/\\\(/g, '[（(]')
+    .replace(/\\\)/g, '[）)]');
+  const inlineRe = new RegExp(`(?:^|[\\s。；：，,.;:?!？！])(${labelPattern})`, 'gu');
+  for (const match of trimmedStem.matchAll(inlineRe)) {
+    const startIdx = (match.index ?? 0) + (match[0].length - match[1].length);
+    const tail = trimmedStem.slice(startIdx);
+    const tailNorm = normalizeForDedupe(tail);
+    if (
+      tailNorm === fullPartsNormWithLabel ||
+      (tailNorm.startsWith(normalizeForDedupe(`${firstLabel}${firstPart.stemLatex}`)) &&
+        parts.every((p) => {
+          const pn = normalizeForDedupe(p.stemLatex);
+          return pn.length === 0 || tailNorm.includes(pn);
+        }))
+    ) {
+      return trimmedStem.slice(0, startIdx).trim();
+    }
+  }
+
+  return trimmedStem;
+}
+
+function orderOptionsCanonical<T extends { key: string }>(opts: readonly T[]): T[] {
+  if (opts.length <= 1) return [...opts];
+  const allSingleAscii = opts.every((o) => /^[A-H]$/i.test(o.key.trim()));
+  if (!allSingleAscii) return [...opts];
+  return [...opts].sort((a, b) =>
+    a.key.trim().toUpperCase().localeCompare(b.key.trim().toUpperCase()),
+  );
+}
+
+function resolveQuestionOptionsForRender(
+  optionLayout: OptionLayout | undefined,
+  optionsJson: readonly string[],
+  structuredOptions: readonly StructuredOption[] | undefined,
+  resolvedOptions: readonly ExportResolvedOption[] | undefined,
+  hasFigure: boolean,
+): { options: ExportResolvedOption[]; fallbackLines: string[] } {
+  if (optionLayout === 'in_stem_figure') {
+    return { options: [], fallbackLines: [] };
+  }
+  if (resolvedOptions && resolvedOptions.length > 0) {
+    return { options: orderOptionsCanonical(resolvedOptions), fallbackLines: [] };
+  }
+  if (structuredOptions && structuredOptions.length > 0) {
+    const ordered = orderOptionsCanonical(structuredOptions).map((o) => ({
+      key: o.key.trim().toUpperCase(),
+      contentLatex: o.contentLatex.trim(),
+      figurePath: null,
+      figureSvg: sanitizeSvg(o.figureSvg),
+    }));
+    const hasSubstance = ordered.some(
+      (o) => o.contentLatex.length > 0 || Boolean(o.figureSvg),
     );
-    const partsHaveOwnAnalysis = Boolean(
-      q.parts?.some((p) => p.analysisLatex.trim().length > 0),
+    if (hasSubstance) {
+      return { options: ordered, fallbackLines: [] };
+    }
+    if (hasFigure) {
+      return { options: [], fallbackLines: [] };
+    }
+  }
+  const cleanLines = optionsJson.map((o) => o.trim()).filter(Boolean);
+  return { options: [], fallbackLines: cleanLines };
+}
+
+function pickOptionFigureColumns(
+  layout: OptionLayout | undefined,
+  options: readonly ExportResolvedOption[],
+): 4 | 2 | 1 {
+  if (layout === 'inline-4') return 4;
+  if (layout === 'grid-2') return 2;
+  if (layout === 'list') return 1;
+  if (options.length <= 4 && options.every((o) => o.contentLatex.trim().length <= 12)) {
+    return 4;
+  }
+  return 2;
+}
+
+function renderLatexOptionsBlock(
+  layout: OptionLayout | undefined,
+  options: readonly ExportResolvedOption[],
+  fallbackLines: readonly string[],
+): string[] {
+  if (layout === 'in_stem_figure') return [];
+  const hasFigurePath = options.some((o) => Boolean(o.figurePath));
+  if (hasFigurePath) {
+    const cols = pickOptionFigureColumns(layout, options);
+    if (cols === 1) {
+      return options.map((opt) => {
+        const parts: string[] = [`\\par \\textbf{${texText(opt.key)}.}`];
+        if (opt.contentLatex) parts.push(` ${opt.contentLatex}`);
+        if (opt.figurePath) {
+          parts.push(
+            `\n\\par\\noindent\\includegraphics[width=0.55\\textwidth,height=4.5cm,keepaspectratio]{${opt.figurePath}}`,
+          );
+        } else if (!opt.contentLatex) {
+          parts.push(' （配图缺失）');
+        }
+        return parts.join('');
+      });
+    }
+    const boxWidth = cols === 4 ? '0.22\\textwidth' : '0.45\\textwidth';
+    const imgWidth = '0.95\\linewidth';
+    const imgHeight = cols === 4 ? '2.8cm' : '3.8cm';
+    const rows: string[] = [];
+    for (let i = 0; i < options.length; i += cols) {
+      const slice = options.slice(i, i + cols);
+      const cells = slice.map((opt) => {
+        const inner: string[] = [`\\textbf{${texText(opt.key)}.}`];
+        if (opt.figurePath) {
+          inner.push(
+            `\\\\[2pt]\n\\includegraphics[width=${imgWidth},height=${imgHeight},keepaspectratio]{${opt.figurePath}}`,
+          );
+        } else if (!opt.contentLatex) {
+          inner.push('\\\\[2pt]\n（配图缺失）');
+        }
+        if (opt.contentLatex) {
+          inner.push(`\\\\[2pt]\n${opt.contentLatex}`);
+        }
+        return `\\begin{minipage}[t]{${boxWidth}}\n\\centering\n${inner.join('')}\n\\end{minipage}`;
+      });
+      rows.push(`\\par\\noindent\n${cells.join('\\hfill\n')}`);
+    }
+    return rows;
+  }
+
+  if (options.length > 0) {
+    return options
+      .filter((o) => o.contentLatex.length > 0)
+      .map((o) => `\\par ${texText(o.key)}. ${o.contentLatex}`);
+  }
+  return fallbackLines.map((line) => `\\par ${line}`);
+}
+
+function renderMarkdownOptionsBlock(
+  questionLabel: string,
+  layout: OptionLayout | undefined,
+  options: readonly ExportResolvedOption[],
+  fallbackLines: readonly string[],
+): string[] {
+  if (layout === 'in_stem_figure') return [];
+  const hasOptionMedia = options.some((o) => Boolean(o.figurePath || o.figureSvg));
+  if (hasOptionMedia) {
+    const out: string[] = [];
+    for (const opt of options) {
+      const textSuffix = opt.contentLatex ? ` ${opt.contentLatex}` : '';
+      out.push(`- **${opt.key}.**${textSuffix}`);
+      if (opt.figurePath) {
+        out.push(`  ![${questionLabel} 选项 ${opt.key} 配图](${opt.figurePath})`);
+      } else if (opt.figureSvg) {
+        out.push(`  ${opt.figureSvg}`);
+      } else if (!opt.contentLatex) {
+        out.push('  （配图缺失）');
+      }
+    }
+    return [out.join('\n')];
+  }
+  if (options.length > 0) {
+    return options
+      .filter((o) => o.contentLatex.length > 0)
+      .map((o) => `${o.key}. ${o.contentLatex}`);
+  }
+  return [...fallbackLines];
+}
+
+interface CollectedAnswerEntry {
+  heading: string;
+  studentWrongLatex?: string;
+  answerLatex: string;
+  analysisLatex: string;
+}
+
+/**
+ * 在执行 NFKC 前剥离小问编号（如 (1)①、（1）、①–⑳）及常见“答：/解：”前缀，
+ * 避免 NFKC 将带圈数字转为 ASCII 数字或短数字答案误替换括号内编号。
+ */
+function stripSolutionMarkersBeforeNfkc(raw: string): string {
+  return raw
+    .replace(/^\s*(?:参考答案|标准答案|答案|解析|答|解)\s*[:：]\s*/u, '')
+    .replace(/(?<![A-Za-z0-9\\])(?:[（(]\s*\d+\s*[）)]\s*[\u2460-\u2473]?|[\u2460-\u2473])(?:\s*(?:答|解)\s*[:：])?/gu, ' ')
+    .replace(/\[\s*\d+(?:\.\d+)?\s*分\s*\]/gu, ' ');
+}
+
+function normalizeAnswerPayloadForDedupe(raw: string): string {
+  return stripSolutionMarkersBeforeNfkc(raw)
+    .normalize('NFKC')
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/\\par\b/g, '')
+    .replace(/[\s;；,，。:：、]+/gu, '')
+    .trim();
+}
+
+function isParentTextDuplicatedByParts(
+  parentText: string,
+  partTexts: readonly string[],
+): boolean {
+  const normParentRaw = normalizeForDedupe(parentText);
+  if (!normParentRaw) return true;
+  const nonEmptyPartsRaw = partTexts.map((t) => normalizeForDedupe(t)).filter(Boolean);
+  if (nonEmptyPartsRaw.length === 0) return false;
+  if (nonEmptyPartsRaw.some((p) => p === normParentRaw)) return true;
+
+  const parentPayload = normalizeAnswerPayloadForDedupe(parentText);
+  if (!parentPayload) return true;
+
+  const partPayloads = partTexts
+    .map((t) => normalizeAnswerPayloadForDedupe(t))
+    .filter(Boolean);
+  if (partPayloads.length === 0) return false;
+
+  if (partPayloads.some((p) => p === parentPayload)) return true;
+  if (partPayloads.join('') === parentPayload) return true;
+
+  // 按小问答案长度降序逐个剥离（已先去除全部小问编号），防止短数字误伤较长项
+  let stripped = parentPayload;
+  for (const p of [...partPayloads].sort((a, b) => b.length - a.length)) {
+    const idx = stripped.indexOf(p);
+    if (idx !== -1) {
+      stripped = stripped.slice(0, idx) + stripped.slice(idx + p.length);
+    }
+  }
+  return stripped.length === 0;
+}
+
+function collectPaperAnswerEntries(
+  questions: readonly ExportableQuestion[],
+  studentWrongByKey?: ReadonlyMap<string, string>,
+): CollectedAnswerEntry[] {
+  const entries: CollectedAnswerEntry[] = [];
+  questions.forEach((q, idx) => {
+    const qKey = q.id ?? `index:${idx}`;
+    const baseHeading = formatExportQuestionHeading(q.no);
+    const studentWrong = studentWrongByKey?.get(qKey)?.trim() ?? '';
+    const parts = q.parts ?? [];
+    const partsWithSol = parts.filter(
+      (p) => p.answerLatex.trim().length > 0 || p.analysisLatex.trim().length > 0,
     );
+    const parentAns = q.answerLatex.trim();
+    const parentAna = q.analysisLatex.trim();
+
+    if (partsWithSol.length > 0) {
+      const nonDupParentAns = isParentTextDuplicatedByParts(
+        parentAns,
+        partsWithSol.map((p) => p.answerLatex),
+      )
+        ? ''
+        : parentAns;
+      const nonDupParentAna = isParentTextDuplicatedByParts(
+        parentAna,
+        partsWithSol.map((p) => p.analysisLatex),
+      )
+        ? ''
+        : parentAna;
+      if (studentWrong || nonDupParentAns || nonDupParentAna) {
+        entries.push({
+          heading: baseHeading,
+          studentWrongLatex: studentWrong || undefined,
+          answerLatex: nonDupParentAns,
+          analysisLatex: nonDupParentAna,
+        });
+      }
+      for (const p of partsWithSol) {
+        const partLabel = formatExportPartNo(p.partNo);
+        entries.push({
+          heading: `${baseHeading} ${partLabel}`,
+          answerLatex: p.answerLatex.trim(),
+          analysisLatex: p.analysisLatex.trim(),
+        });
+      }
+    } else if (studentWrong || parentAns || parentAna) {
+      entries.push({
+        heading: baseHeading,
+        studentWrongLatex: studentWrong || undefined,
+        answerLatex: parentAns,
+        analysisLatex: parentAna,
+      });
+    }
+  });
+  return entries;
+}
+
+export function paperTex(
+  title: string,
+  questions: readonly ExportableQuestion[],
+  options?: PaperRenderOptions,
+) {
+  const showAnswers = options?.showAnswers !== false;
+  const includeAnswerSpace = options?.includeAnswerSpace ?? false;
+  const includePartScores = options?.includePartScores ?? false;
+  let usesIncludeGraphics = Boolean(options?.includeGraphicx);
+
+  const body = questions.flatMap((q, idx) => {
+    const qKey = q.id ?? `index:${idx}`;
+    const resolved = options?.resolvedFigures?.get(qKey);
+    const parts = q.parts ?? [];
+    const cleanedStem = parts.length > 0 ? stripDuplicatePartsFromStem(q.stemLatex, parts) : q.stemLatex.trim();
+    const hasMainFigure = Boolean(
+      resolved?.figurePath ||
+        resolved?.figureTikz ||
+        q.figureTikz?.trim() ||
+        q.figureSvg?.trim(),
+    );
+
+    const { options: resolvedOpts, fallbackLines } = resolveQuestionOptionsForRender(
+      q.optionLayout,
+      q.optionsJson,
+      q.structuredOptions,
+      resolved?.options,
+      hasMainFigure,
+    );
+    const optBlocks = renderLatexOptionsBlock(q.optionLayout, resolvedOpts, fallbackLines);
+    if (optBlocks.some((b) => b.includes('\\includegraphics'))) {
+      usesIncludeGraphics = true;
+    }
+
+    let mainFigureBlock: string | null = null;
+    if (resolved?.figurePath) {
+      usesIncludeGraphics = true;
+      const figWidth = q.optionLayout === 'in_stem_figure' ? '0.85\\textwidth' : '0.65\\textwidth';
+      mainFigureBlock = `\\par\\begin{center}\n\\includegraphics[width=${figWidth},height=6.5cm,keepaspectratio]{${resolved.figurePath}}\n\\end{center}`;
+    } else if (resolved?.figureTikz?.trim()) {
+      mainFigureBlock = resolved.figureTikz.trim();
+    } else if (!resolved && q.figureTikz?.trim()) {
+      mainFigureBlock = q.figureTikz.trim();
+    }
 
     const items: Array<string | null | undefined | false> = [
-      `\\paragraph{${texText(q.no)}} ${q.stemLatex}`,
-      ...(showParentOptions ? q.optionsJson.map((o) => '\\par ' + o) : []),
-      q.figureTikz,
+      `\\paragraph{${texText(q.no)}} ${cleanedStem}`.trimEnd(),
+      mainFigureBlock,
       q.figureCaption && '\\par ' + texText(q.figureCaption),
+      ...optBlocks,
     ];
 
-    if (hasParts && q.parts) {
-      for (const p of q.parts) {
-        items.push(`\\par ${texText(p.partNo)} ${p.stemLatex}`);
-        if (p.optionLayout !== 'in_stem_figure' && p.structuredOptions.length > 0) {
-          for (const opt of p.structuredOptions) {
-            if (opt.contentLatex.trim()) {
-              items.push(`\\par ${texText(opt.key)}. ${opt.contentLatex}`);
-            }
-          }
+    if (parts.length > 0) {
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const p = parts[pIdx];
+        const partLabel = formatExportPartNo(p.partNo);
+        const resolvedPart =
+          resolved?.partsById?.get(p.id) ?? resolved?.partsById?.get(`part:${pIdx}`);
+        const scoreTag = includePartScores && p.maxScore > 0 ? ` [${p.maxScore}分]` : '';
+        items.push(`\\par ${texText(partLabel)}${scoreTag} ${p.stemLatex}`);
+
+        const partHasFig = Boolean(resolvedPart?.figurePath || p.figureSvg?.trim());
+        const partOptResolved = resolveQuestionOptionsForRender(
+          p.optionLayout,
+          [],
+          p.structuredOptions,
+          resolvedPart?.options,
+          partHasFig,
+        );
+        const partOptBlocks = renderLatexOptionsBlock(
+          p.optionLayout,
+          partOptResolved.options,
+          partOptResolved.fallbackLines,
+        );
+        if (partOptBlocks.some((b) => b.includes('\\includegraphics'))) {
+          usesIncludeGraphics = true;
         }
-        if (p.answerLatex.trim()) {
-          items.push(`\\par ${texText(p.partNo)} 答案：${p.answerLatex}`);
+        items.push(...partOptBlocks);
+
+        if (resolvedPart?.figurePath) {
+          usesIncludeGraphics = true;
+          items.push(
+            `\\par\\begin{center}\n\\includegraphics[width=0.6\\textwidth,height=5.5cm,keepaspectratio]{${resolvedPart.figurePath}}\n\\end{center}`,
+          );
         }
-        if (p.analysisLatex.trim()) {
-          items.push(`\\par ${texText(p.partNo)} 解析：${p.analysisLatex}`);
+        if (includeAnswerSpace && p.kind === 'written') {
+          items.push('\\par\\vspace{1.8cm}');
         }
+      }
+    } else if (includeAnswerSpace) {
+      if (q.kind === 'written') {
+        items.push('\\par\\vspace{3.2cm}');
+      } else if (q.kind === 'fill') {
+        items.push('\\par\\vspace{0.8cm}');
       }
     }
 
-    if (!partsHaveOwnAnswers && q.answerLatex) {
-      items.push('\\par 答案：' + q.answerLatex);
-    }
-    if (!partsHaveOwnAnalysis && q.analysisLatex) {
-      items.push('\\par 解析：' + q.analysisLatex);
-    }
     return items.filter(Boolean) as string[];
   });
-  return [
+
+  const answerSection: string[] = [];
+  if (showAnswers) {
+    const entries = collectPaperAnswerEntries(questions, options?.studentWrongByKey);
+    if (entries.length > 0) {
+      answerSection.push('\\clearpage', '\\section*{参考答案与解析}');
+      for (const entry of entries) {
+        const lines: string[] = [`\\paragraph{${texText(entry.heading)}}`];
+        if (entry.studentWrongLatex) {
+          lines.push(`\\par \\textbf{原错解：} ${entry.studentWrongLatex}`);
+        }
+        if (entry.answerLatex) {
+          lines.push(`\\par \\textbf{参考答案：} ${entry.answerLatex}`);
+        }
+        if (entry.analysisLatex) {
+          lines.push(`\\par \\textbf{解析：} ${entry.analysisLatex}`);
+        }
+        answerSection.push(lines.join('\n'));
+      }
+    }
+  }
+
+  const preamble = [
     '% Compile with XeLaTeX',
     '\\documentclass{article}',
     '\\usepackage[UTF8]{ctex}',
+    '\\xeCJKDeclareCharClass{CJK}{"2460 -> "2473}',
     '\\usepackage{amsmath,amssymb,tikz}',
+    ...(usesIncludeGraphics ? ['\\usepackage{graphicx}'] : []),
+  ];
+
+  const header: string[] = [`\\section*{${texText(title)}}`];
+  if (options?.subtitle?.trim()) {
+    header.push(`\\noindent{\\small ${texText(options.subtitle.trim())}}\\par\\medskip`);
+  }
+
+  return [
+    ...preamble,
     '\\begin{document}',
-    `\\section*{${texText(title)}}`,
+    ...header,
     ...body,
+    ...answerSection,
     '\\end{document}',
     '',
   ].join('\n\n');
 }
 
-export function paperMarkdown(title: string, questions: readonly ExportableQuestion[]) {
-  return [
-    '# ' + title,
-    ...questions.flatMap((q) => {
-      const showParentOptions = q.optionLayout !== 'in_stem_figure';
-      const hasParts = Boolean(q.parts && q.parts.length > 0);
-      const partsHaveOwnAnswers = Boolean(
-        q.parts?.some((p) => p.answerLatex.trim().length > 0),
-      );
-      const partsHaveOwnAnalysis = Boolean(
-        q.parts?.some((p) => p.analysisLatex.trim().length > 0),
-      );
+export function paperMarkdown(
+  title: string,
+  questions: readonly ExportableQuestion[],
+  options?: PaperRenderOptions,
+) {
+  const showAnswers = options?.showAnswers !== false;
+  const includeAnswerSpace = options?.includeAnswerSpace ?? false;
+  const includePartScores = options?.includePartScores ?? false;
 
-      const items: Array<string | null | undefined | false> = [
-        '## ' + q.no,
-        q.stemLatex,
-        ...(showParentOptions ? q.optionsJson : []),
-        q.figureSvg,
-        q.figureCaption,
-      ];
+  const headerLines: string[] = ['# ' + title];
+  if (options?.subtitle?.trim()) {
+    headerLines.push(options.subtitle.trim());
+  }
 
-      if (hasParts && q.parts) {
-        for (const p of q.parts) {
-          items.push(`${p.partNo} ${p.stemLatex}`.trim());
-          if (p.optionLayout !== 'in_stem_figure' && p.structuredOptions.length > 0) {
-            for (const opt of p.structuredOptions) {
-              if (opt.contentLatex.trim()) {
-                items.push(`${opt.key}. ${opt.contentLatex}`);
-              }
-            }
-          }
-          if (p.figureSvg) items.push(p.figureSvg);
-          if (p.answerLatex.trim()) items.push(`${p.partNo} 答案：${p.answerLatex}`);
-          if (p.analysisLatex.trim()) items.push(`${p.partNo} 解析：${p.analysisLatex}`);
+  const bodyBlocks = questions.flatMap((q, idx) => {
+    const qKey = q.id ?? `index:${idx}`;
+    const qLabel = formatExportQuestionHeading(q.no);
+    const resolved = options?.resolvedFigures?.get(qKey);
+    const parts = q.parts ?? [];
+    const cleanedStem = parts.length > 0 ? stripDuplicatePartsFromStem(q.stemLatex, parts) : q.stemLatex.trim();
+    const hasMainFigure = Boolean(resolved?.figurePath || resolved?.figureSvg || q.figureSvg?.trim());
+
+    const { options: resolvedOpts, fallbackLines } = resolveQuestionOptionsForRender(
+      q.optionLayout,
+      q.optionsJson,
+      q.structuredOptions,
+      resolved?.options,
+      hasMainFigure,
+    );
+    const optBlocks = renderMarkdownOptionsBlock(qLabel, q.optionLayout, resolvedOpts, fallbackLines);
+
+    let mainFigureMd: string | null = null;
+    if (resolved?.figurePath) {
+      mainFigureMd = `![${qLabel}配图](${resolved.figurePath})`;
+    } else if (resolved?.figureSvg) {
+      mainFigureMd = resolved.figureSvg;
+    } else if (!resolved && q.figureSvg?.trim()) {
+      mainFigureMd = q.figureSvg.trim();
+    }
+
+    const items: Array<string | null | undefined | false> = [
+      '## ' + q.no,
+      cleanedStem,
+      mainFigureMd,
+      q.figureCaption,
+      ...optBlocks,
+    ];
+
+    if (parts.length > 0) {
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const p = parts[pIdx];
+        const partLabel = formatExportPartNo(p.partNo);
+        const resolvedPart =
+          resolved?.partsById?.get(p.id) ?? resolved?.partsById?.get(`part:${pIdx}`);
+        if (includePartScores && p.maxScore > 0) {
+          items.push(`### ${partLabel} [${p.maxScore}分]`);
+          if (p.stemLatex) items.push(p.stemLatex);
+        } else {
+          items.push(`${partLabel} ${p.stemLatex}`.trim());
+        }
+
+        const partHasFig = Boolean(resolvedPart?.figurePath || resolvedPart?.figureSvg || p.figureSvg?.trim());
+        const partOptResolved = resolveQuestionOptionsForRender(
+          p.optionLayout,
+          [],
+          p.structuredOptions,
+          resolvedPart?.options,
+          partHasFig,
+        );
+        items.push(
+          ...renderMarkdownOptionsBlock(
+            `${qLabel} ${partLabel}`,
+            p.optionLayout,
+            partOptResolved.options,
+            partOptResolved.fallbackLines,
+          ),
+        );
+
+        if (resolvedPart?.figurePath) {
+          items.push(`![${qLabel} ${partLabel} 配图](${resolvedPart.figurePath})`);
+        } else if (resolvedPart?.figureSvg) {
+          items.push(resolvedPart.figureSvg);
+        } else if (!resolved && p.figureSvg?.trim()) {
+          items.push(p.figureSvg.trim());
+        }
+        if (includeAnswerSpace && p.kind === 'written') {
+          items.push('> （作答区）');
         }
       }
+    } else if (includeAnswerSpace && (q.kind === 'written' || q.kind === 'fill')) {
+      items.push('> （作答区）');
+    }
 
-      if (!partsHaveOwnAnswers && q.answerLatex) {
-        items.push('答案：' + q.answerLatex);
+    return items.filter(Boolean) as string[];
+  });
+
+  const answerBlocks: string[] = [];
+  if (showAnswers) {
+    const entries = collectPaperAnswerEntries(questions, options?.studentWrongByKey);
+    if (entries.length > 0) {
+      answerBlocks.push(
+        '---',
+        '<div style="page-break-before: always;"></div>',
+        '## 参考答案与解析',
+      );
+      for (const entry of entries) {
+        const lines: string[] = [`### ${entry.heading}`];
+        if (entry.studentWrongLatex) {
+          lines.push(`- **原错解：** ${entry.studentWrongLatex}`);
+        }
+        if (entry.answerLatex) {
+          lines.push(`- **参考答案：** ${entry.answerLatex}`);
+        }
+        if (entry.analysisLatex) {
+          lines.push(`- **解析：** ${entry.analysisLatex}`);
+        }
+        answerBlocks.push(lines.join('\n\n'));
       }
-      if (!partsHaveOwnAnalysis && q.analysisLatex) {
-        items.push('解析：' + q.analysisLatex);
-      }
-      return items.filter(Boolean) as string[];
-    }),
-    '',
-  ].join('\n\n');
+    }
+  }
+
+  return [...headerLines, ...bodyBlocks, ...answerBlocks, ''].join('\n\n');
 }
 
 const IMG_TAG_RE = /\[IMG:([a-zA-Z0-9_-]+)\]/g;

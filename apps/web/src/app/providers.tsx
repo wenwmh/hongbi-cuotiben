@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
 import { ApiError, clearUndoTokens, setUnauthorizedHandler } from '@/lib/api';
+import { setPaperExportUnauthorizedHandler } from '@/lib/paperExportApi';
 import { resetQueryClientForSession, StaleSessionError, watchSessionChanges } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { ToastProvider, useToast } from '@/components/ui/primitives';
@@ -73,8 +74,13 @@ function AuthBridge({ queryClient, children }: { queryClient: QueryClient; child
   globalToastPush = push;
   useEffect(() => watchSessionChanges(), []);
   useEffect(() => {
-    setUnauthorizedHandler(() => handleUnauthorized(queryClient, false));
-    return () => setUnauthorizedHandler(null);
+    const onUnauthorized = () => handleUnauthorized(queryClient, false);
+    setUnauthorizedHandler(onUnauthorized);
+    setPaperExportUnauthorizedHandler(onUnauthorized);
+    return () => {
+      setUnauthorizedHandler(null);
+      setPaperExportUnauthorizedHandler(null);
+    };
   }, [queryClient]);
   return <>{children}</>;
 }
