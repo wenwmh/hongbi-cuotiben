@@ -192,6 +192,16 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
           reason: '缺少题干原图',
           target: 'stem',
         },
+        {
+          paperQuestionId: 'pq-20',
+          questionId: 'pool-q20',
+          no: '20',
+          orderIndex: 19,
+          reason: '(2) 缺少配图',
+          target: 'part',
+          partId: 'part-20-2',
+          partNo: '(2)',
+        },
       ],
     };
     const onJump = vi.fn();
@@ -212,15 +222,21 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
     );
 
     expect(screen.getByText('导出前缺图检查')).toBeInTheDocument();
-    expect(screen.getByText('检测到 2 处配图缺失')).toBeInTheDocument();
+    expect(screen.getByText('检测到 3 处配图缺失')).toBeInTheDocument();
     expect(screen.getByText('第 1 题')).toBeInTheDocument();
     expect(screen.getByText('缺少选项 C 配图')).toBeInTheDocument();
     expect(screen.getByText('第 18 题')).toBeInTheDocument();
     expect(screen.getByText('缺少题干原图')).toBeInTheDocument();
+    expect(screen.getByText('小问 (2)')).toBeInTheDocument();
 
     const jumpButtons = screen.getAllByRole('button', { name: /去重框该题/ });
     expect(jumpButtons).toHaveLength(2);
     expect(jumpButtons[0].className).toContain('min-h-[40px]');
+
+    const locatePartBtn = screen.getByRole('button', { name: /去定位该问/ });
+    expect(locatePartBtn.className).toContain('min-h-[40px]');
+    fireEvent.click(locatePartBtn);
+    expect(onJump).toHaveBeenCalledWith(preflight.issues[2]);
 
     fireEvent.click(jumpButtons[0]);
     expect(onJump).toHaveBeenCalledWith(preflight.issues[0]);
@@ -305,8 +321,9 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
     });
     expect(mockPaperExportApi.downloadPaperExport).not.toHaveBeenCalled();
 
-    // 预检弹窗出现并展示第 2 题缺少选项 C 配图
+    // 预检弹窗出现且自动关闭底层「整卷 LaTeX 源码」弹窗（杜绝双层模态叠压）
     expect(await screen.findByText('导出前缺图检查')).toBeInTheDocument();
+    expect(screen.queryByText(/整卷 LaTeX 源码/)).toBeNull();
     expect(screen.getByText('缺少选项 C 配图')).toBeInTheDocument();
 
     // 点击「去重框该题」：关闭预检弹窗、自动切换到第 2 题并打开选项 C 重框弹窗
@@ -316,6 +333,24 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
       expect(screen.queryByText('导出前缺图检查')).toBeNull();
     });
     expect(await screen.findByText(/框选选项 C 配图 · 第 2 题/)).toBeInTheDocument();
+
+    // P1-2: 关闭重框弹窗后切到第 1 题再切回第 2 题，绝不再反复自弹重框弹窗
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/框选选项 C 配图 · 第 2 题/)).toBeNull();
+    });
+
+    const outlineTree = document.getElementById('paper-outline-tree-list')!;
+    const outlineBtns = within(outlineTree).getAllByRole('button');
+    fireEvent.click(outlineBtns[0]);
+    await waitFor(() => {
+      expect(outlineBtns[0]).toHaveAttribute('aria-current', 'true');
+    });
+    fireEvent.click(outlineBtns[1]);
+    await waitFor(() => {
+      expect(outlineBtns[1]).toHaveAttribute('aria-current', 'true');
+    });
+    expect(screen.queryByText(/框选选项 C 配图 · 第 2 题/)).toBeNull();
   });
 
   it('MistakesPage 打印预览开启含答案时：试题区零答案解析，卷末强制换页集中展示含细级小问编号的参考答案与解析，且导出走服务端接口', async () => {

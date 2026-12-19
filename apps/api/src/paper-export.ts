@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { listIn } from '@hongbi/db';
 import {
+  LoginLimiter,
   sanitizeSvg,
   zip,
   type StorageAdapter,
@@ -34,7 +35,23 @@ import {
 } from '@hongbi/schema';
 import { historicalMistake, isAutoDraftPaper, matchingSlot, withHistoricalIds } from '@hongbi/worker';
 import type { Context } from './context.js';
-import { bad, contentDispositionAttachment, exists, prefix, requireState } from './context.js';
+import {
+  bad,
+  contentDispositionAttachment,
+  exists,
+  HttpError,
+  prefix,
+  requireState,
+} from './context.js';
+
+export function createExportRateLimiter(maxPerMinute = 40) {
+  const limiter = new LoginLimiter(maxPerMinute, 60_000);
+  return (userId: string) => {
+    if (!limiter.take(`export:${userId}`)) {
+      throw new HttpError(429, '导出请求过于频繁，请稍后重试');
+    }
+  };
+}
 
 const MAX_FIGURE_BYTES = 5_000_000;
 const MAX_BUNDLE_BYTES = 128_000_000;
@@ -55,11 +72,13 @@ const MATH_VECTOR_KINDS = new Set<FigureKind>([
   'circuit',
 ]);
 
-const STEM_FIGURE_CUE_RE =
-  /(?:如图|下图|上图|如图所示|见图|右图|左图|图中|四个图形|下列图形|以下图形|四个图案|下列图案|图标|示意图|函数图[象像]|统计图|折线图|条形图|扇形图|柱状图|电路图|几何图)/u;
+// 强指代图词：明确指向卷面中存在的具体图形（即使文字选项完整，无图仍算缺图）
+const STRONG_STEM_FIGURE_CUE_RE =
+  /(?:如图|如图所示|下图|上图|右图|左图|见图|见上图|见下图|图中)/u;
 
+// 弱选项指代词：仅当选择题缺少实质文字选项且未关联配图时提示缺图，不对含完整文字选项的纯文字概念题误报
 const CHOICE_GRAPHIC_CUE_RE =
-  /(?:四个图形|下列图形|以下图形|四个图案|下列图案|图标|如图|如图所示|下图|下列图)/u;
+  /(?:四个图形|下列图形|以下图形|四个图案|下列图案|四个图标|下列图标|以下图标|图标)/u;
 
 interface LoadedRaster {
   mime: RasterMime;
@@ -192,14 +211,17 @@ function createRasterLoader(storage: StorageAdapter) {
 
 /**
  * 判断选项组是否应统一优先回退使用原卷裁剪图：
- * - 教师明确选择原图（figureMode === 'image'）；或
+ * - 教师明确选择原图（figureMode === 'image'）；
+ * - figureMode === 'auto' 且 figureKind === 'illustration'（与主图策略保持一致）；或
  * - 图形选项未重绘 / 重绘不完整（例如 4 个图形选项仅有部分有有效 SVG）。
  */
 function shouldPreferOriginalForOptions(
   opts: readonly StructuredOption[],
   figureMode: MistakeFigureMode,
+  figureKind: FigureKind = 'none',
 ): boolean {
   if (figureMode === 'image') return true;
+  if (figureMode === 'auto' && figureKind === 'illustration') return true;
   const figBearing = opts.filter(
     (o) => Boolean(o.figureImageKey?.trim()) || Boolean(sanitizeSvg(o.figureSvg)),
   );
@@ -298,6 +320,7 @@ export async function buildExportBundle(opts: {
     layout: OptionLayout | undefined,
     rawOpts: readonly StructuredOption[] | undefined,
     figureMode: MistakeFigureMode,
+    figureKind: FigureKind = 'none',
   ): Promise<ExportResolvedOption[] | undefined> => {
     if (layout === 'in_stem_figure' || !rawOpts || rawOpts.length === 0) return undefined;
     const ordered = orderStructuredOptions(rawOpts);
@@ -306,7 +329,7 @@ export async function buildExportBundle(opts: {
     );
     if (!anyOptionHasFig) return undefined;
 
-    const preferOriginal = shouldPreferOriginalForOptions(ordered, figureMode);
+    const preferOriginal = shouldPreferOriginalForOptions(ordered, figureMode, figureKind);
     const resolved: ExportResolvedOption[] = [];
     for (const opt of ordered) {
       const optKey = opt.key.trim().toUpperCase();
@@ -384,6 +407,7 @@ export async function buildExportBundle(opts: {
       q.optionLayout,
       q.structuredOptions,
       figureMode,
+      figureKind,
     );
 
     const partsById = new Map<string, ExportResolvedPartFigures>();
@@ -410,6 +434,7 @@ export async function buildExportBundle(opts: {
         part.optionLayout,
         part.structuredOptions,
         figureMode,
+        figureKind,
       );
       if (partFigurePath || partOpts) {
         partsById.set(part.id || `part:${pIdx}`, {
@@ -505,6 +530,9 @@ export async function inspectPaperExportPreflight(
     const allOptsHaveFigure =
       optPresence.length >= 2 && optPresence.every((x) => x.hasRaster || x.hasSvg);
     const anyOptDeclaredImageKey = orderedOpts.some((o) => Boolean(o.figureImageKey?.trim()));
+    const hasSubstantiveTextOptions =
+      orderedOpts.some((o) => o.contentLatex.trim().length > 0) ||
+      q.optionsJson.some((o) => o.trim().replace(/^[A-Ha-h][.、．:：\s)]*$/, '').length > 0);
     const isGraphicChoiceWithoutStem =
       q.kind === 'choice' &&
       q.optionLayout !== 'in_stem_figure' &&
@@ -561,15 +589,19 @@ export async function inspectPaperExportPreflight(
         target: 'stem',
       });
     } else {
+      const hasStrongStemCue = STRONG_STEM_FIGURE_CUE_RE.test(q.stemLatex);
+      // 强指代图词（如图/下图/右图等）或母题显式带 diagramSpec 时，即使选项已有配图仍要求题干主图；
+      // 弱概念词不对含完整文字选项的纯文字题误报
       const expectsStemFigure =
+        hasStrongStemCue ||
+        Boolean(q.diagramSpec) ||
         (q.figureKind !== 'none' && !isGraphicChoiceWithoutStem) ||
-        (STEM_FIGURE_CUE_RE.test(q.stemLatex) && !allOptsHaveFigure && !isGraphicChoiceWithoutStem) ||
         (q.kind === 'choice' &&
           CHOICE_GRAPHIC_CUE_RE.test(q.stemLatex) &&
+          !hasSubstantiveTextOptions &&
           !allOptsHaveFigure &&
           !anyOptHasFigure &&
-          orderedOpts.length === 0 &&
-          q.optionsJson.length === 0);
+          !isGraphicChoiceWithoutStem);
       if (expectsStemFigure && !hasAnyMainFigure) {
         issues.push({
           paperQuestionId: q.id,
@@ -638,7 +670,20 @@ export async function inspectPaperExportPreflight(
         }
       }
 
-      if (part.figureImageKey?.trim() && !hasPartFig) {
+      if (part.optionLayout === 'in_stem_figure') {
+        if (!hasPartFig) {
+          issues.push({
+            paperQuestionId: q.id,
+            questionId: q.questionId ?? null,
+            no: q.no,
+            orderIndex: q.orderIndex,
+            reason: `${partLabel} 缺少配图（该小问选项内嵌于小问配图）`,
+            target: 'part',
+            partId: part.id,
+            partNo: part.partNo,
+          });
+        }
+      } else if (part.figureImageKey?.trim() && !hasPartFig) {
         issues.push({
           paperQuestionId: q.id,
           questionId: q.questionId ?? null,
@@ -650,8 +695,8 @@ export async function inspectPaperExportPreflight(
           partNo: part.partNo,
         });
       } else if (
-        (part.optionLayout === 'in_stem_figure' ||
-          (STEM_FIGURE_CUE_RE.test(part.stemLatex) && !partAllOptFig)) &&
+        STRONG_STEM_FIGURE_CUE_RE.test(part.stemLatex) &&
+        !partAllOptFig &&
         !hasPartFig &&
         !hasAnyMainFigure
       ) {
@@ -694,11 +739,27 @@ export function stripPaperAnswersForJson(
     ...q,
     answerLatex: '',
     analysisLatex: '',
+    answerSource: 'none',
+    rubric: [],
     parts: (q.parts ?? []).map((p) => ({
       ...p,
       answerLatex: '',
       analysisLatex: '',
+      rubric: [],
     })),
+  }));
+}
+
+function sanitizePartsForWorksheet(
+  parts: readonly QuestionPart[],
+  includeAnswers: boolean,
+): QuestionPart[] {
+  if (includeAnswers) return [...parts];
+  return parts.map((p) => ({
+    ...p,
+    answerLatex: '',
+    analysisLatex: '',
+    rubric: [],
   }));
 }
 
@@ -726,12 +787,14 @@ const worksheetExportBody = z
 export function paperExportRoutes(ctx: Context) {
   const { app, teacher, own, workflow } = ctx;
   const { db, storage } = workflow.deps;
+  const limitExport = createExportRateLimiter();
 
   app.post(
     prefix + '/exports/worksheet',
     { schema: { body: worksheetExportBody } },
     async (req, reply) => {
       const a = await teacher(req);
+      limitExport(a.id);
       const { title, format, includeAnswers, mistakeIds, questionResultIds, questionIds } = req.body;
 
       const exportItems: ExportablePaperItem[] = [];
@@ -759,13 +822,14 @@ export function paperExportRoutes(ctx: Context) {
         const poolQById = new Map(poolQs.map((q) => [q.id, q]));
 
         orderedMistakes.forEach((m, idx) => {
-          const pq = m.paperQuestionId ? pqById.get(m.paperQuestionId) : undefined;
-          const safePq = pq && pq.ownerId === m.ownerId ? pq : undefined;
+          const rawPq = m.paperQuestionId ? pqById.get(m.paperQuestionId) : undefined;
+          const ownedPq = rawPq && rawPq.ownerId === m.ownerId ? rawPq : undefined;
+          const safePq = matchingSlot(m.questionId, ownedPq);
           const poolQ = m.questionId ? poolQById.get(m.questionId) : undefined;
           const safePoolQ = poolQ && poolQ.ownerId === m.ownerId ? poolQ : undefined;
           const itemKey = `m:${m.id}:${idx}`;
           const stemLatex = m.stemLatex.trim() || safePq?.stemLatex?.trim() || safePoolQ?.stemLatex?.trim() || '';
-          const parts: QuestionPart[] = safePq?.parts?.length
+          const rawParts: QuestionPart[] = safePq?.parts?.length
             ? safePq.parts
             : (safePoolQ?.parts ?? []);
           const structuredOptions: StructuredOption[] = safePq?.structuredOptions?.length
@@ -791,14 +855,14 @@ export function paperExportRoutes(ctx: Context) {
             optionsJson,
             structuredOptions,
             optionLayout,
-            parts,
+            parts: sanitizePartsForWorksheet(rawParts, includeAnswers),
             answerLatex: includeAnswers
               ? (safePq?.answerLatex?.trim() || safePoolQ?.answerLatex?.trim() || '')
               : '',
             analysisLatex: includeAnswers
               ? (m.analysisLatex.trim() || safePq?.analysisLatex?.trim() || safePoolQ?.analysisLatex?.trim() || '')
               : '',
-            answerSource: safePq?.answerSource ?? safePoolQ?.answerSource ?? 'none',
+            answerSource: includeAnswers ? (safePq?.answerSource ?? safePoolQ?.answerSource ?? 'none') : 'none',
             figureKind: safePq?.figureKind ?? safePoolQ?.figureKind ?? 'none',
             diagramSpec: safePq?.diagramSpec ?? safePoolQ?.diagramSpec ?? null,
             figureSvg: m.figureSvg ?? safePq?.figureSvg ?? safePoolQ?.figureSvg ?? null,
@@ -807,7 +871,7 @@ export function paperExportRoutes(ctx: Context) {
             figureImageKey: m.figureImageKey ?? safePq?.figureImageKey ?? safePoolQ?.figureImageKey ?? null,
             figureMode: m.figureMode ?? safePq?.figureMode ?? safePoolQ?.figureMode ?? 'auto',
             knowledgePoints: safePq?.knowledgePoints ?? safePoolQ?.knowledgePoints ?? [],
-            rubric: safePq?.rubric ?? safePoolQ?.rubric ?? [],
+            rubric: includeAnswers ? (safePq?.rubric ?? safePoolQ?.rubric ?? []) : [],
           });
         });
       } else if (questionResultIds && questionResultIds.length > 0) {
@@ -847,16 +911,32 @@ export function paperExportRoutes(ctx: Context) {
           if (r.questionId) poolQIds.add(r.questionId);
         }
 
-        const [pqs, rawMistakes] = await Promise.all([
+        const pqs =
           pqIds.size > 0
-            ? listIn(db, 'paperQuestions', 'id', [...pqIds], {}, { lite: true })
-            : Promise.resolve([]),
-          listIn(db, 'mistakes', 'ownerId', [...ownerIds], {}, { lite: true }),
-        ]);
+            ? await listIn(db, 'paperQuestions', 'id', [...pqIds], {}, { lite: true })
+            : [];
         const pqById = new Map(pqs.map((pq) => [pq.id, pq]));
         for (const pq of pqs) {
           if (pq.questionId) poolQIds.add(pq.questionId);
         }
+
+        // 按请求的 questionResultIds 与关联 poolQIds 精确过滤查询，禁止按 ownerId 全表扫描
+        const [rawMistakesByQr, rawMistakesByQ] = await Promise.all([
+          uniqueQrIds.length > 0
+            ? listIn(db, 'mistakes', 'questionResultId', uniqueQrIds, {}, { lite: true })
+            : Promise.resolve([]),
+          poolQIds.size > 0
+            ? listIn(db, 'mistakes', 'questionId', [...poolQIds], {}, { lite: true })
+            : Promise.resolve([]),
+        ]);
+        const seenMistakeIds = new Set<string>();
+        const rawMistakes: Mistake[] = [];
+        for (const m of [...rawMistakesByQr, ...rawMistakesByQ]) {
+          if (!ownerIds.has(m.ownerId) || seenMistakeIds.has(m.id)) continue;
+          seenMistakeIds.add(m.id);
+          rawMistakes.push(m);
+        }
+
         const mistakeByOwnerAndQr = new Map<string, Mistake>();
         const mistakeByOwnerAndQid = new Map<string, Mistake>();
         for (const m of rawMistakes) {
@@ -911,7 +991,7 @@ export function paperExportRoutes(ctx: Context) {
             r.wrongExcerptLatex?.trim() ||
             dq?.stemLatex?.trim() ||
             '';
-          const parts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
+          const rawParts = pq?.parts?.length ? pq.parts : (poolQ?.parts ?? []);
           const structuredOptions = pq?.structuredOptions?.length
             ? pq.structuredOptions
             : (poolQ?.structuredOptions ?? []);
@@ -920,8 +1000,8 @@ export function paperExportRoutes(ctx: Context) {
             pq?.optionLayout && pq.optionLayout !== 'auto'
               ? pq.optionLayout
               : (poolQ?.optionLayout ?? pq?.optionLayout ?? 'auto');
-          const studentWrong =
-            r.studentAnswerLatex?.trim() || linkedMistake?.studentWrongLatex?.trim() || '';
+          // 严格取自当前学生本次答卷的 studentAnswerLatex，严禁回退到教师聚合错题行导致跨生错解串味
+          const studentWrong = r.studentAnswerLatex?.trim() || '';
 
           if (includeAnswers && studentWrong) {
             studentWrongByKey.set(itemKey, studentWrong);
@@ -936,7 +1016,7 @@ export function paperExportRoutes(ctx: Context) {
             optionsJson,
             structuredOptions,
             optionLayout,
-            parts,
+            parts: sanitizePartsForWorksheet(rawParts, includeAnswers),
             answerLatex: includeAnswers
               ? (pq?.answerLatex?.trim() || poolQ?.answerLatex?.trim() || dq?.answerLatex?.trim() || '')
               : '',
@@ -947,7 +1027,7 @@ export function paperExportRoutes(ctx: Context) {
                   dq?.analysisLatex?.trim() ||
                   '')
               : '',
-            answerSource: pq?.answerSource ?? poolQ?.answerSource ?? 'none',
+            answerSource: includeAnswers ? (pq?.answerSource ?? poolQ?.answerSource ?? 'none') : 'none',
             figureKind: pq?.figureKind ?? poolQ?.figureKind ?? 'none',
             diagramSpec: pq?.diagramSpec ?? poolQ?.diagramSpec ?? null,
             figureSvg: pq?.figureSvg ?? poolQ?.figureSvg ?? linkedMistake?.figureSvg ?? null,
@@ -957,7 +1037,7 @@ export function paperExportRoutes(ctx: Context) {
               pq?.figureImageKey ?? poolQ?.figureImageKey ?? linkedMistake?.figureImageKey ?? null,
             figureMode: pq?.figureMode ?? poolQ?.figureMode ?? linkedMistake?.figureMode ?? 'auto',
             knowledgePoints: pq?.knowledgePoints ?? poolQ?.knowledgePoints ?? [],
-            rubric: pq?.rubric ?? poolQ?.rubric ?? dq?.rubric ?? [],
+            rubric: includeAnswers ? (pq?.rubric ?? poolQ?.rubric ?? dq?.rubric ?? []) : [],
           });
         });
       } else if (questionIds && questionIds.length > 0) {
@@ -977,10 +1057,10 @@ export function paperExportRoutes(ctx: Context) {
             optionsJson: q.optionsJson,
             structuredOptions: q.structuredOptions,
             optionLayout: q.optionLayout,
-            parts: q.parts,
+            parts: sanitizePartsForWorksheet(q.parts, includeAnswers),
             answerLatex: includeAnswers ? q.answerLatex : '',
             analysisLatex: includeAnswers ? q.analysisLatex : '',
-            answerSource: q.answerSource,
+            answerSource: includeAnswers ? q.answerSource : 'none',
             figureKind: q.figureKind,
             diagramSpec: q.diagramSpec,
             figureSvg: q.figureSvg,
@@ -989,7 +1069,7 @@ export function paperExportRoutes(ctx: Context) {
             figureImageKey: q.figureImageKey,
             figureMode: q.figureMode,
             knowledgePoints: q.knowledgePoints,
-            rubric: q.rubric,
+            rubric: includeAnswers ? q.rubric : [],
           });
         });
       } else {

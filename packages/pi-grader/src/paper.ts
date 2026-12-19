@@ -1996,12 +1996,12 @@ export function stripDuplicatePartsFromStem(
     }
   }
 
-  // 2) 单行内联拼接检测：母题末尾紧接 "(1) ..." 且后续包含全部小问正文
+  // 2) 单行内联拼接检测：母题末尾（含中文标点后无空格）紧接 "(1) ..." 且后续包含全部小问正文
   const escapedLabel = firstLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const labelPattern = escapedLabel
     .replace(/\\\(/g, '[（(]')
     .replace(/\\\)/g, '[）)]');
-  const inlineRe = new RegExp(`(?:^|\\s)(${labelPattern})`, 'gu');
+  const inlineRe = new RegExp(`(?:^|[\\s。；：，,.;:?!？！])(${labelPattern})`, 'gu');
   for (const match of trimmedStem.matchAll(inlineRe)) {
     const startIdx = (match.index ?? 0) + (match[0].length - match[1].length);
     const tail = trimmedStem.slice(startIdx);
@@ -2101,7 +2101,7 @@ function renderLatexOptionsBlock(
       });
     }
     const boxWidth = cols === 4 ? '0.22\\textwidth' : '0.45\\textwidth';
-    const imgWidth = cols === 4 ? '0.21\\textwidth' : '0.42\\textwidth';
+    const imgWidth = '0.95\\linewidth';
     const imgHeight = cols === 4 ? '2.8cm' : '3.8cm';
     const rows: string[] = [];
     for (let i = 0; i < options.length; i += cols) {
@@ -2171,25 +2171,56 @@ interface CollectedAnswerEntry {
   analysisLatex: string;
 }
 
+/**
+ * 在执行 NFKC 前剥离小问编号（如 (1)①、（1）、①–⑳）及常见“答：/解：”前缀，
+ * 避免 NFKC 将带圈数字转为 ASCII 数字或短数字答案误替换括号内编号。
+ */
+function stripSolutionMarkersBeforeNfkc(raw: string): string {
+  return raw
+    .replace(/^\s*(?:参考答案|标准答案|答案|解析|答|解)\s*[:：]\s*/u, '')
+    .replace(/(?<![A-Za-z0-9\\])(?:[（(]\s*\d+\s*[）)]\s*[\u2460-\u2473]?|[\u2460-\u2473])(?:\s*(?:答|解)\s*[:：])?/gu, ' ')
+    .replace(/\[\s*\d+(?:\.\d+)?\s*分\s*\]/gu, ' ');
+}
+
+function normalizeAnswerPayloadForDedupe(raw: string): string {
+  return stripSolutionMarkersBeforeNfkc(raw)
+    .normalize('NFKC')
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/\\par\b/g, '')
+    .replace(/[\s;；,，。:：、]+/gu, '')
+    .trim();
+}
+
 function isParentTextDuplicatedByParts(
   parentText: string,
   partTexts: readonly string[],
 ): boolean {
-  const normParent = normalizeForDedupe(parentText);
-  if (!normParent) return true;
-  const nonEmptyParts = partTexts.map((t) => normalizeForDedupe(t)).filter(Boolean);
-  if (nonEmptyParts.length === 0) return false;
-  if (nonEmptyParts.some((p) => p === normParent)) return true;
-  const joined = nonEmptyParts.join('');
-  if (joined === normParent) return true;
-  // 若母题文本去除了小问编号后全部已被各小问文本覆盖，视为冗余汇总
-  let stripped = normParent;
-  for (const p of nonEmptyParts) {
-    stripped = stripped.replace(p, '');
+  const normParentRaw = normalizeForDedupe(parentText);
+  if (!normParentRaw) return true;
+  const nonEmptyPartsRaw = partTexts.map((t) => normalizeForDedupe(t)).filter(Boolean);
+  if (nonEmptyPartsRaw.length === 0) return false;
+  if (nonEmptyPartsRaw.some((p) => p === normParentRaw)) return true;
+
+  const parentPayload = normalizeAnswerPayloadForDedupe(parentText);
+  if (!parentPayload) return true;
+
+  const partPayloads = partTexts
+    .map((t) => normalizeAnswerPayloadForDedupe(t))
+    .filter(Boolean);
+  if (partPayloads.length === 0) return false;
+
+  if (partPayloads.some((p) => p === parentPayload)) return true;
+  if (partPayloads.join('') === parentPayload) return true;
+
+  // 按小问答案长度降序逐个剥离（已先去除全部小问编号），防止短数字误伤较长项
+  let stripped = parentPayload;
+  for (const p of [...partPayloads].sort((a, b) => b.length - a.length)) {
+    const idx = stripped.indexOf(p);
+    if (idx !== -1) {
+      stripped = stripped.slice(0, idx) + stripped.slice(idx + p.length);
+    }
   }
-  stripped = stripped
-    .replace(/(?:\(\d+\)|[\u2460-\u2473]|[;；,，。:：、])+/gu, '')
-    .trim();
   return stripped.length === 0;
 }
 
@@ -2297,9 +2328,9 @@ export function paperTex(
 
     const items: Array<string | null | undefined | false> = [
       `\\paragraph{${texText(q.no)}} ${cleanedStem}`.trimEnd(),
-      ...optBlocks,
       mainFigureBlock,
       q.figureCaption && '\\par ' + texText(q.figureCaption),
+      ...optBlocks,
     ];
 
     if (parts.length > 0) {
@@ -2375,6 +2406,7 @@ export function paperTex(
     '% Compile with XeLaTeX',
     '\\documentclass{article}',
     '\\usepackage[UTF8]{ctex}',
+    '\\xeCJKDeclareCharClass{CJK}{"2460 -> "2473}',
     '\\usepackage{amsmath,amssymb,tikz}',
     ...(usesIncludeGraphics ? ['\\usepackage{graphicx}'] : []),
   ];
@@ -2438,9 +2470,9 @@ export function paperMarkdown(
     const items: Array<string | null | undefined | false> = [
       '## ' + q.no,
       cleanedStem,
-      ...optBlocks,
       mainFigureMd,
       q.figureCaption,
+      ...optBlocks,
     ];
 
     if (parts.length > 0) {

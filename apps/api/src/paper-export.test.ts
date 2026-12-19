@@ -374,6 +374,7 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
 
     const paperTexContent = texEntries['paper.tex'].toString('utf8');
     expect(paperTexContent).toContain('\\usepackage{graphicx}');
+    expect(paperTexContent).toContain('\\xeCJKDeclareCharClass{CJK}{"2460 -> "2473}');
 
     const [questionsPart, answersPart] = paperTexContent.split('\\clearpage');
     expect(answersPart).toBeDefined();
@@ -383,7 +384,7 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
     expect(questionsPart).not.toContain('解析：');
     expect(questionsPart).not.toContain('沿竖直中轴线对折');
 
-    // 验证 Q1 四个选项按 A->B->C->D 顺序出现且带 0.21\textwidth 限宽
+    // 验证 Q1 四个选项按 A->B->C->D 顺序出现，minipage 占 0.22\textwidth 且内图按 0.95\linewidth 渲染（杜绝二次缩小）
     const q1Block = questionsPart.slice(
       questionsPart.indexOf('\\paragraph{1}'),
       questionsPart.indexOf('\\paragraph{2}'),
@@ -396,18 +397,20 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
     expect(idxB).toBeGreaterThan(idxA);
     expect(idxC).toBeGreaterThan(idxB);
     expect(idxD).toBeGreaterThan(idxC);
-    const q1Imgs = [...q1Block.matchAll(/\\includegraphics\[width=0\.21\\textwidth[^\]]*\]\{(figures\/[^}]+)\}/g)];
+    expect(q1Block.match(/\\begin\{minipage\}\[t\]\{0\.22\\textwidth\}/g)).toHaveLength(4);
+    const q1Imgs = [...q1Block.matchAll(/\\includegraphics\[width=0\.95\\linewidth,height=2\.8cm,keepaspectratio\]\{(figures\/[^}]+)\}/g)];
     expect(q1Imgs).toHaveLength(4);
     for (const m of q1Imgs) {
       expect(texEntries[m[1]]).toBeDefined();
     }
 
-    // 验证 Q2 grid-2 使用 0.42\textwidth 且 4 选项均有原图
+    // 验证 Q2 grid-2 使用 0.45\textwidth minipage + 内图 0.95\linewidth，且 4 选项均有原图
     const q2Block = questionsPart.slice(
       questionsPart.indexOf('\\paragraph{2}'),
       questionsPart.indexOf('\\paragraph{3}'),
     );
-    const q2Imgs = [...q2Block.matchAll(/\\includegraphics\[width=0\.42\\textwidth[^\]]*\]\{(figures\/[^}]+)\}/g)];
+    expect(q2Block.match(/\\begin\{minipage\}\[t\]\{0\.45\\textwidth\}/g)).toHaveLength(4);
+    const q2Imgs = [...q2Block.matchAll(/\\includegraphics\[width=0\.95\\linewidth,height=3\.8cm,keepaspectratio\]\{(figures\/[^}]+)\}/g)];
     expect(q2Imgs).toHaveLength(4);
 
     // 验证 Q3 in_stem_figure 保留整块原图且无空壳选项
@@ -640,7 +643,7 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
     const optImgKey = `papers/${paperId}/opt_ok.png`;
     env.storage.set(optImgKey, PNG_A);
 
-    // Q1: 缺少题干原图（figureKind='geometry' 且无图）
+    // Q1: 缺少题干原图（figureKind='geometry' 且无图）且包含母题与小问 rubric（验证 showAnswers=false 彻底剥离）
     const pq1 = await env.db.put(
       'paperQuestions',
       makeBasePq({
@@ -654,6 +657,23 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
         figureKind: 'geometry',
         answerLatex: 'SECRET_ANSWER_1',
         analysisLatex: 'SECRET_ANALYSIS_1',
+        rubric: [{ id: 'r-parent', step: 'SECRET_RUBRIC_PARENT', points: 5, rule: 'SECRET_RUBRIC_RULE' }],
+        parts: [
+          {
+            id: 'p-secret-1',
+            partNo: '(1)',
+            kind: 'written',
+            maxScore: 5,
+            stemLatex: '求证 $AB=AC$。',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: 'SECRET_PART_ANSWER',
+            analysisLatex: 'SECRET_PART_ANALYSIS',
+            rubric: [{ id: 'r-part', step: 'SECRET_RUBRIC_PART', points: 5, rule: '' }],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+        ],
       }),
     );
 
@@ -719,7 +739,18 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
       expect(textToInspect).not.toContain('SECRET_ANSWER_1');
       expect(textToInspect).not.toContain('SECRET_ANALYSIS_1');
       expect(textToInspect).not.toContain('SECRET_ANSWER_2');
+      expect(textToInspect).not.toContain('SECRET_PART_ANSWER');
+      expect(textToInspect).not.toContain('SECRET_PART_ANALYSIS');
+      expect(textToInspect).not.toContain('SECRET_RUBRIC_PARENT');
+      expect(textToInspect).not.toContain('SECRET_RUBRIC_RULE');
+      expect(textToInspect).not.toContain('SECRET_RUBRIC_PART');
       expect(textToInspect).not.toContain('参考答案与解析');
+      if (fmt === 'json') {
+        const parsed = res.json();
+        expect(parsed.questions[0].rubric).toEqual([]);
+        expect(parsed.questions[0].answerSource).toBe('none');
+        expect(parsed.questions[0].parts[0].rubric).toEqual([]);
+      }
     }
 
     // 3. 错题练习卷导出 POST /api/exports/worksheet（带完整选项、原图、卷末答案，且 includeAnswers=false 零泄题）
@@ -960,4 +991,527 @@ describe('Issue #72 P0: 未重绘保留原图 ZIP 打包 + 卷末换页答案解
       expect(idorRes.statusCode).toBe(403);
     },
   );
+
+  it('对抗审查全量回归：NFKC/短数字/中文标点去重、预检零误报与共存漏报、防跨生串味、槽位重绑隔离、损坏图降级与边界校验', async () => {
+    const env = await setupEnv(false);
+
+    // 1. 去重回归：中文标点无空格紧接（1）、(1)① NFKC、短数字答案 (1) 1；(2) 2、答：前缀
+    const dedupPaperId = randomUUID();
+    const dedupQs: PaperQuestion[] = [
+      makeBasePq({
+        id: 'pq-dedup-1',
+        paperId: dedupPaperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 0,
+        no: '24',
+        stemLatex: '已知抛物线 $y=ax^2+bx+c$ 过点 $A(1,0)$。（1）求解析式；（2）求顶点坐标。',
+        parts: [
+          {
+            id: 'd1-1',
+            partNo: '(1)',
+            kind: 'written',
+            maxScore: 4,
+            stemLatex: '求解析式；',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: '1',
+            analysisLatex: '代入得 1',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+          {
+            id: 'd1-2',
+            partNo: '(2)',
+            kind: 'written',
+            maxScore: 4,
+            stemLatex: '求顶点坐标。',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: '2',
+            analysisLatex: '配方得 2',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+        ],
+        answerLatex: '答：(1) 1；(2) 2',
+        analysisLatex: '',
+      }),
+      makeBasePq({
+        id: 'pq-dedup-2',
+        paperId: dedupPaperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 1,
+        no: '25',
+        stemLatex: '综合探究题干。',
+        parts: [
+          {
+            id: 'd2-1',
+            partNo: '(1)①',
+            kind: 'written',
+            maxScore: 2,
+            stemLatex: '第一细问',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: 'A',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+          {
+            id: 'd2-2',
+            partNo: '(1)②',
+            kind: 'written',
+            maxScore: 2,
+            stemLatex: '第二细问',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: 'B',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+          {
+            id: 'd2-3',
+            partNo: '(1)③',
+            kind: 'written',
+            maxScore: 2,
+            stemLatex: '第三细问',
+            structuredOptions: [],
+            optionLayout: 'auto',
+            answerLatex: 'C',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+        ],
+        answerLatex: '(1)① A；(1)② B；(1)③ C',
+        analysisLatex: '',
+      }),
+    ];
+    const dedupTex = renderPaperFullLatex('去重回归卷', dedupQs);
+    const [dedupQPart, dedupAPart] = dedupTex.split('\\clearpage');
+    expect(dedupQPart.match(/求解析式；/g)).toHaveLength(1);
+    expect(dedupQPart.match(/求顶点坐标。/g)).toHaveLength(1);
+    const dedupHeadings = [...dedupAPart.matchAll(/\\paragraph\{([^}]+)\}/g)].map((m) => m[1]);
+    expect(dedupHeadings).toEqual([
+      '第 24 题 (1)',
+      '第 24 题 (2)',
+      '第 25 题 (1)①',
+      '第 25 题 (1)②',
+      '第 25 题 (1)③',
+    ]);
+
+    // 2. 预检精准度 + 题干图排在选项前 + figureMode='image' 覆盖 SVG/TikZ + 损坏图降级 + 复合题小问配图打包
+    const paperId = randomUUID();
+    await env.db.put('papers', {
+      id: paperId,
+      ownerId: env.teacher1.id,
+      title: '精准预检与边界卷',
+      subject: '数学',
+      sourceKind: 'library',
+      sourceFiles: [],
+      pageCount: 2,
+      status: 'done',
+      fullLatex: '',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const okPngKey = `papers/${paperId}/ok.png`;
+    const partPngKey = `papers/${paperId}/part.png`;
+    const brokenKey = `papers/${paperId}/broken.png`;
+    env.storage.set(okPngKey, PNG_A);
+    env.storage.set(partPngKey, PNG_B);
+    env.storage.set(brokenKey, Buffer.from('not-an-image-bytes'));
+
+    // 纯文字题（含统计图 / 下列图形 / 函数图象，0 误报）
+    await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 0,
+        no: '1',
+        kind: 'choice',
+        stemLatex: '要反映一周气温变化趋势应选用的统计图是（ ）',
+        optionsJson: ['A. 条形统计图', 'B. 折线统计图', 'C. 扇形统计图', 'D. 直方图'],
+        figureKind: 'none',
+      }),
+    );
+    await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 1,
+        no: '2',
+        kind: 'choice',
+        stemLatex: '下列图形中一定是轴对称图形的是（ ）',
+        optionsJson: ['A. 三角形', 'B. 平行四边形', 'C. 矩形', 'D. 梯形'],
+        figureKind: 'none',
+      }),
+    );
+    await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 2,
+        no: '3',
+        kind: 'written',
+        stemLatex: '已知二次函数的函数图象经过点 $(1,2)$，求解析式。',
+        figureKind: 'none',
+      }),
+    );
+    // 题干图 + 选项图并存：4 个选项有图但题干主图缺失 -> 必须报缺题干原图
+    const coExistPq = await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 3,
+        no: '4',
+        kind: 'choice',
+        stemLatex: '如图，该几何体的主视图是（ ）',
+        optionLayout: 'inline-4',
+        structuredOptions: [
+          { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: okPngKey },
+          { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: okPngKey },
+          { key: 'C', contentLatex: '', figureSvg: null, figureImageKey: okPngKey },
+          { key: 'D', contentLatex: '', figureSvg: null, figureImageKey: okPngKey },
+        ],
+        figureKind: 'geometry',
+      }),
+    );
+    // 复合题：母题有原图 + 小问(1)自带原图与选项图 + 小问(2) 为 in_stem_figure 但无图 -> 小问(2) 必须报缺图
+    const compPq = await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 4,
+        no: '5',
+        kind: 'written',
+        stemLatex: '已知矩形 $ABCD$ 如图。',
+        figureImageKey: okPngKey,
+        figureSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="5" height="5"/></svg>',
+        figureTikz: '\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}',
+        figureMode: 'image',
+        figureKind: 'geometry',
+        parts: [
+          {
+            id: 'cp-1',
+            partNo: '(1)',
+            kind: 'choice',
+            maxScore: 3,
+            stemLatex: '选出正确图形',
+            structuredOptions: [
+              { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: partPngKey },
+              { key: 'B', contentLatex: '', figureSvg: null, figureImageKey: partPngKey },
+            ],
+            optionLayout: 'grid-2',
+            answerLatex: 'A',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: partPngKey,
+          },
+          {
+            id: 'cp-2',
+            partNo: '(2)',
+            kind: 'choice',
+            maxScore: 3,
+            stemLatex: '选出对称图案',
+            structuredOptions: [],
+            optionLayout: 'in_stem_figure',
+            answerLatex: 'B',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+        ],
+      }),
+    );
+    // 带题干图与文字选项的选择题 + 损坏图测试（不 500）
+    await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 5,
+        no: '6',
+        kind: 'choice',
+        stemLatex: '如图，求角度值。',
+        optionsJson: ['A. 30°', 'B. 45°', 'C. 60°', 'D. 90°'],
+        figureImageKey: okPngKey,
+        figureKind: 'geometry',
+      }),
+    );
+    await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        orderIndex: 6,
+        no: '7',
+        kind: 'written',
+        stemLatex: '损坏图优雅降级测试',
+        figureImageKey: brokenKey,
+        figureKind: 'none',
+      }),
+    );
+
+    const pf = (
+      await env.app.inject({
+        method: 'GET',
+        url: `/api/papers/${paperId}/export-preflight`,
+        headers: { cookie: env.t1Cookie },
+      })
+    ).json();
+    const issueNos = pf.issues.map((i: { no: string; target: string; partNo?: string }) => `${i.no}:${i.target}:${i.partNo ?? ''}`);
+    // Q1/Q2/Q3 纯文字零误报；Q4 检出缺题干图；Q5(2) 检出缺小问图；Q7 检出损坏原图
+    expect(issueNos).not.toContain('1:stem:');
+    expect(issueNos).not.toContain('2:stem:');
+    expect(issueNos).not.toContain('3:stem:');
+    expect(issueNos).toContain('4:stem:');
+    expect(issueNos).toContain('5:part:(2)');
+    expect(pf.issues.some((i: { paperQuestionId: string }) => i.paperQuestionId === coExistPq.id)).toBe(true);
+    expect(pf.issues.some((i: { paperQuestionId: string }) => i.paperQuestionId === compPq.id)).toBe(true);
+
+    // 导出 tex_zip：损坏图不 500；Q5 figureMode='image' 优先使用原图而非 TikZ；Q5(1) 小问图与选项图打包进 figures/；Q6 题干图在选项上方
+    const zipRes = await env.app.inject({
+      method: 'GET',
+      url: `/api/papers/${paperId}/export?format=tex_zip`,
+      headers: { cookie: env.t1Cookie },
+    });
+    expect(zipRes.statusCode).toBe(200);
+    const entries = readZipEntries(zipRes.rawPayload);
+    const tex = entries['paper.tex'].toString('utf8');
+    const q5Tex = tex.slice(tex.indexOf('\\paragraph{5}'), tex.indexOf('\\paragraph{6}'));
+    expect(q5Tex).toContain('\\includegraphics');
+    expect(q5Tex).not.toContain('\\begin{tikzpicture}');
+    expect(q5Tex).toContain('(1)');
+    const q6Tex = tex.slice(tex.indexOf('\\paragraph{6}'), tex.indexOf('\\paragraph{7}'));
+    expect(q6Tex.indexOf('\\includegraphics')).toBeLessThan(q6Tex.indexOf('A. 30°'));
+
+    // 3. 双学生防串味（questionResultIds）+ 槽位重绑防串题（mistakeIds）+ questionIds 权限/404/>200 边界
+    const poolQOrig = await env.db.put('questions', {
+      id: randomUUID(),
+      ownerId: env.teacher1.id,
+      poolStatus: 'verified',
+      subject: '数学',
+      kind: 'written',
+      defaultMaxScore: 5,
+      stemLatex: '原题干_ORIG',
+      optionsJson: [],
+      structuredOptions: [],
+      optionLayout: 'auto',
+      parts: [],
+      answerLatex: '原答案_ORIG',
+      analysisLatex: '原解析_ORIG',
+      answerSource: 'official',
+      figureKind: 'none',
+      diagramSpec: null,
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: null,
+      figureImageKey: null,
+      figureMode: 'auto',
+      knowledgePoints: [],
+      rubric: [],
+      contentFingerprint: 'fp-orig',
+      variantOfId: null,
+      usageCount: 1,
+      normalizedText: '原题干',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const poolQOther = await env.db.put('questions', {
+      ...poolQOrig,
+      id: randomUUID(),
+      stemLatex: '被重绑的新题_REBOUND',
+      answerLatex: '错误答案_REBOUND',
+      contentFingerprint: 'fp-rebound',
+    });
+    const foreignPoolQ = await env.db.put('questions', {
+      ...poolQOrig,
+      id: randomUUID(),
+      ownerId: env.teacher2.id,
+      stemLatex: '教师2私有题',
+      contentFingerprint: 'fp-foreign',
+    });
+
+    // 重绑槽位：slot.questionId 指向 poolQOther，而 mistake.questionId 指向 poolQOrig
+    const reboundSlot = await env.db.put(
+      'paperQuestions',
+      makeBasePq({
+        id: randomUUID(),
+        paperId,
+        ownerId: env.teacher1.id,
+        questionId: poolQOther.id,
+        orderIndex: 7,
+        no: '8',
+        stemLatex: '被重绑的新题_REBOUND',
+        answerLatex: '错误答案_REBOUND',
+      }),
+    );
+    const reboundMistake = await env.db.put('mistakes', {
+      id: randomUUID(),
+      ownerId: env.teacher1.id,
+      title: '重绑防串题错题',
+      stemLatex: '原题干_ORIG',
+      studentWrongLatex: 'STUDENT_A_WRONG',
+      analysisLatex: '原解析_ORIG',
+      figureSvg: null,
+      figureImageKey: null,
+      figureMode: 'auto',
+      topicIds: [],
+      favorite: false,
+      mastered: false,
+      paperQuestionId: reboundSlot.id,
+      questionId: poolQOrig.id,
+      questionResultId: null,
+      attemptCount: 2,
+      historyResultIds: [],
+      corrections: [],
+      similarItems: [],
+      normalizedText: '原题干',
+      embedding: null,
+      embeddingSpace: '',
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+
+    const reboundWs = await env.app.inject({
+      method: 'POST',
+      url: '/api/exports/worksheet',
+      headers: { cookie: env.t1Cookie, origin: ORIGIN },
+      payload: {
+        title: '防串题卷',
+        format: 'tex',
+        includeAnswers: true,
+        mistakeIds: [reboundMistake.id],
+      },
+    });
+    expect(reboundWs.statusCode).toBe(200);
+    expect(reboundWs.body).toContain('原题干_ORIG');
+    expect(reboundWs.body).toContain('原答案_ORIG');
+    expect(reboundWs.body).not.toContain('错误答案_REBOUND');
+
+    // 双学生同题：学生 B 未作答，绝不能串味显示教师聚合错题中来自学生 A 的 STUDENT_A_WRONG
+    const batch = await env.db.put('batches', {
+      id: randomUUID(),
+      ownerId: env.teacher1.id,
+      title: '双生隔离批次',
+      paperId,
+      createdAt: env.at,
+    });
+    const subB = await env.db.put('submissions', {
+      id: randomUUID(),
+      batchId: batch.id,
+      label: '学生B',
+      sourceFiles: [{ key: okPngKey, mime: 'image/png', name: 'b.png', bytes: PNG_A.length }],
+      status: 'done',
+      pageCount: 1,
+      createdAt: env.at,
+      updatedAt: env.at,
+    });
+    const qrB = await env.db.put('questionResults', {
+      id: randomUUID(),
+      submissionId: subB.id,
+      questionId: poolQOrig.id,
+      questionNo: '8',
+      orderIndex: 0,
+      page: 1,
+      status: 'ok',
+      verdict: 'blank',
+      score: 0,
+      maxScore: 5,
+      studentAnswerLatex: '',
+      studentSteps: [],
+      comment: '未作答',
+      stepScores: [],
+      updatedAt: env.at,
+    });
+
+    const subBWs = await env.app.inject({
+      method: 'POST',
+      url: '/api/exports/worksheet',
+      headers: { cookie: env.t1Cookie, origin: ORIGIN },
+      payload: {
+        title: '学生B错题卷',
+        format: 'tex',
+        includeAnswers: true,
+        questionResultIds: [qrB.id],
+      },
+    });
+    expect(subBWs.statusCode).toBe(200);
+    expect(subBWs.body).not.toContain('STUDENT_A_WRONG');
+
+    // questionIds 跨教师 403、混合 [owned, foreign] 403、不存在 404、>200 题 400
+    expect(
+      (
+        await env.app.inject({
+          method: 'POST',
+          url: '/api/exports/worksheet',
+          headers: { cookie: env.t1Cookie, origin: ORIGIN },
+          payload: { title: '越权', format: 'tex', includeAnswers: false, questionIds: [foreignPoolQ.id] },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await env.app.inject({
+          method: 'POST',
+          url: '/api/exports/worksheet',
+          headers: { cookie: env.t1Cookie, origin: ORIGIN },
+          payload: {
+            title: '混合越权',
+            format: 'tex',
+            includeAnswers: false,
+            questionIds: [poolQOrig.id, foreignPoolQ.id],
+          },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await env.app.inject({
+          method: 'POST',
+          url: '/api/exports/worksheet',
+          headers: { cookie: env.t1Cookie, origin: ORIGIN },
+          payload: { title: '不存在', format: 'tex', includeAnswers: false, questionIds: [randomUUID()] },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await env.app.inject({
+          method: 'POST',
+          url: '/api/exports/worksheet',
+          headers: { cookie: env.t1Cookie, origin: ORIGIN },
+          payload: {
+            title: '超限',
+            format: 'tex',
+            includeAnswers: false,
+            questionIds: Array.from({ length: 201 }, () => poolQOrig.id),
+          },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
 });

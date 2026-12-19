@@ -125,6 +125,12 @@ export function ClassesPage() {
   const [exportingWorksheet, setExportingWorksheet] = useState(false);
   const worksheetExportAbortRef = useRef<AbortController | null>(null);
 
+  const abortWorksheetExport = useCallback(() => {
+    worksheetExportAbortRef.current?.abort();
+    worksheetExportAbortRef.current = null;
+    setExportingWorksheet(false);
+  }, []);
+
   useEffect(() => {
     return () => {
       worksheetExportAbortRef.current?.abort();
@@ -170,6 +176,18 @@ export function ClassesPage() {
       patchSearchParams(setSearchParams, { classId: null, tab: null, assignmentId: null });
     }
   }, [classesQuery.isSuccess, urlClassId, classes, setSearchParams]);
+
+  // 退出打印模式、切换学生/班级或关闭档案抽屉时立即中止在途导出，防止跨学生误下载
+  useEffect(() => {
+    if (!printMode || !profileStudent) {
+      abortWorksheetExport();
+    }
+    return () => {
+      worksheetExportAbortRef.current?.abort();
+      worksheetExportAbortRef.current = null;
+      setExportingWorksheet(false);
+    };
+  }, [printMode, profileStudent?.id, selectedId, abortWorksheetExport]);
 
   // 切换班级或路由变化时立即清空名册搜索词、关闭单人移出弹窗与旧班级学生档案抽屉，彻底杜绝跨班误操作
   useEffect(() => {
@@ -758,6 +776,7 @@ export function ClassesPage() {
         open={Boolean(profileStudent)}
         onOpenChange={(open) => {
           if (!open) {
+            abortWorksheetExport();
             setProfileStudent(null);
             setPrintMode(false);
           }
@@ -770,6 +789,7 @@ export function ClassesPage() {
               ? `${activeClass.name} · 仅统计本班测评与作业错题`
               : '仅统计本班测评与作业错题'
           }
+          descriptionClassName={printMode ? 'max-sm:hidden' : undefined}
           widthClass="max-w-3xl"
           headerRight={
             profileStudent && activeClass ? (
@@ -780,12 +800,15 @@ export function ClassesPage() {
                       size="sm"
                       variant="secondary"
                       className="max-sm:min-h-[40px]"
-                      onClick={() => setPrintMode(false)}
+                      onClick={() => {
+                        abortWorksheetExport();
+                        setPrintMode(false);
+                      }}
                     >
                       <ArrowLeft className="h-3.5 w-3.5" />
                       返回档案
                     </Button>
-                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none max-sm:min-h-[40px] max-sm:py-1">
                       <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
                       <span>含答案与解析（卷末换页）</span>
                     </label>
@@ -807,6 +830,7 @@ export function ClassesPage() {
                         <DropdownMenuItem
                           disabled={exportingWorksheet || profileItems.length === 0}
                           onSelect={() => {
+                            const includeAnswers = printWithAnswers;
                             worksheetExportAbortRef.current?.abort();
                             const controller = new AbortController();
                             worksheetExportAbortRef.current = controller;
@@ -816,13 +840,19 @@ export function ClassesPage() {
                                 {
                                   title: studentWorksheetHeading,
                                   format: 'tex_zip' satisfies WorksheetExportFormat,
-                                  includeAnswers: printWithAnswers,
+                                  includeAnswers,
                                   questionResultIds: profileItems.map((item) => item.questionResultId),
                                 },
                                 { signal: controller.signal },
                               )
                               .then(() => {
-                                push('已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                                if (controller.signal.aborted) return;
+                                push(
+                                  includeAnswers
+                                    ? '已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案）'
+                                    : '已打包导出 LaTeX 含图压缩包（纯试题版，含 figures/ 目录）',
+                                  'success',
+                                );
                               })
                               .catch((err) => {
                                 if (
@@ -846,6 +876,7 @@ export function ClassesPage() {
                         <DropdownMenuItem
                           disabled={exportingWorksheet || profileItems.length === 0}
                           onSelect={() => {
+                            const includeAnswers = printWithAnswers;
                             worksheetExportAbortRef.current?.abort();
                             const controller = new AbortController();
                             worksheetExportAbortRef.current = controller;
@@ -855,13 +886,19 @@ export function ClassesPage() {
                                 {
                                   title: studentWorksheetHeading,
                                   format: 'md_zip' satisfies WorksheetExportFormat,
-                                  includeAnswers: printWithAnswers,
+                                  includeAnswers,
                                   questionResultIds: profileItems.map((item) => item.questionResultId),
                                 },
                                 { signal: controller.signal },
                               )
                               .then(() => {
-                                push('已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                                if (controller.signal.aborted) return;
+                                push(
+                                  includeAnswers
+                                    ? '已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）'
+                                    : '已打包导出 Markdown 含图压缩包（纯试题版，含 figures/ 目录）',
+                                  'success',
+                                );
                               })
                               .catch((err) => {
                                 if (

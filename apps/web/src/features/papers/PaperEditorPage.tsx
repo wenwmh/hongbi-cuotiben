@@ -387,6 +387,7 @@ function QuestionEditorPane({
   nextQuestion,
   focusPartRequest,
   recropRequest,
+  onConsumeRecropRequest,
   onDeleted,
   onStaleReload,
   onSelectQuestion,
@@ -407,6 +408,7 @@ function QuestionEditorPane({
     partNo?: string;
     seq: number;
   } | null;
+  onConsumeRecropRequest?: (seq: number) => void;
   onDeleted: (questionId: string) => void;
   onStaleReload: () => Promise<void> | void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
@@ -506,6 +508,7 @@ function QuestionEditorPane({
     if (!recropRequest || recropRequest.paperQuestionId !== question.id) return;
     if (consumedRecropSeqRef.current === recropRequest.seq) return;
     consumedRecropSeqRef.current = recropRequest.seq;
+    onConsumeRecropRequest?.(recropRequest.seq);
 
     if (recropRequest.partId) {
       const partEl = document.getElementById(`part-editor-${recropRequest.partId}`);
@@ -529,7 +532,7 @@ function QuestionEditorPane({
         setRecropOpen(true);
       }
     }
-  }, [recropRequest, question.id, pageCount]);
+  }, [recropRequest, question.id, pageCount, onConsumeRecropRequest]);
 
   const buildSavePayload = () => {
     const rawMaxScore = Number(maxScoreText);
@@ -3678,6 +3681,8 @@ export function PaperEditorPage() {
     preflight: null,
   });
   const preflightAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const pendingJumpFocusRef = useRef<{ partId?: string } | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   const [showFullLatex, setShowFullLatex] = useState(false);
   const [copiedTex, setCopiedTex] = useState(false);
@@ -3710,6 +3715,9 @@ export function PaperEditorPage() {
     setRecropRequest(null);
     preflightAbortRef.current?.abort();
     preflightAbortRef.current = null;
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
+    pendingJumpFocusRef.current = null;
     setExportingFormat(null);
     setPreflightDialog((prev) => ({ ...prev, open: false, preflight: null, error: undefined }));
     lastAutoSortSigRef.current = '';
@@ -3738,6 +3746,8 @@ export function PaperEditorPage() {
     return () => {
       preflightAbortRef.current?.abort();
       preflightAbortRef.current = null;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
     };
   }, []);
 
@@ -3746,24 +3756,47 @@ export function PaperEditorPage() {
     format: PaperExportFormat,
     showAnswers: boolean,
   ) => {
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExportingFormat(format);
     try {
       await paperExportApi.downloadPaperExport(targetPaper.id, format, targetPaper.title, {
         showAnswers,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       if (format === 'tex_zip') {
-        push('已打包导出 LaTeX 含图压缩包（含 figures/ 目录，解压可直接 XeLaTeX 编译）', 'success');
+        push(
+          showAnswers
+            ? '已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案，解压可直接 XeLaTeX 编译）'
+            : '已打包导出纯试题 LaTeX 含图压缩包（不含答案，含 figures/ 目录）',
+          'success',
+        );
       } else if (format === 'md_zip') {
-        push('已打包导出 Markdown 含图压缩包（含 figures/ 目录）', 'success');
+        push(
+          showAnswers
+            ? '已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）'
+            : '已打包导出纯试题 Markdown 含图压缩包（不含答案，含 figures/ 目录）',
+          'success',
+        );
       }
       setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
     } catch (e) {
-      if (e instanceof StaleSessionError || (e as { name?: string })?.name === 'AbortError') return;
+      if (
+        controller.signal.aborted ||
+        e instanceof StaleSessionError ||
+        (e as { name?: string })?.name === 'AbortError'
+      ) {
+        return;
+      }
       const msg = (e as Error).message || '导出失败';
       setPreflightDialog((prev) => (prev.open ? { ...prev, error: msg } : prev));
       push(msg, 'error');
     } finally {
-      setExportingFormat(null);
+      if (exportAbortRef.current === controller) {
+        setExportingFormat(null);
+      }
     }
   };
 
@@ -3794,7 +3827,11 @@ export function PaperEditorPage() {
               : 'Markdown (.md)';
 
       if (preflight.missingCount > 0) {
-        setExportingFormat(null);
+        if (preflightAbortRef.current === controller) {
+          setExportingFormat(null);
+        }
+        // 关闭底层「整卷 LaTeX 源码」弹窗，避免与预检弹窗叠压形成双重遮罩
+        setShowFullLatex(false);
         setPreflightDialog({
           open: true,
           format: resolvedFormat,
@@ -3808,39 +3845,18 @@ export function PaperEditorPage() {
 
       await executePaperExport(paper, resolvedFormat, showAnswers);
     } catch (e) {
-      if (controller.signal.aborted || e instanceof StaleSessionError || (e as { name?: string })?.name === 'AbortError') {
+      if (
+        controller.signal.aborted ||
+        e instanceof StaleSessionError ||
+        (e as { name?: string })?.name === 'AbortError'
+      ) {
         return;
       }
-      setExportingFormat(null);
+      if (preflightAbortRef.current === controller) {
+        setExportingFormat(null);
+      }
       push((e as Error).message || '导出预检失败', 'error');
     }
-  };
-
-  const handleJumpToPreflightIssue = (issue: PaperExportPreflightIssue) => {
-    setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
-    setSelectedQid(issue.paperQuestionId);
-    setSelectionAnchorQid(issue.paperQuestionId);
-    setNarrowPane('editor');
-    setMobileOutlineOpen(false);
-    if (issue.partId) {
-      setFocusPartRequest({ partId: issue.partId, seq: Date.now() });
-    }
-    setRecropRequest({
-      paperQuestionId: issue.paperQuestionId,
-      target: issue.target,
-      optionKey: issue.optionKey,
-      partId: issue.partId,
-      partNo: issue.partNo,
-      seq: Date.now(),
-    });
-    requestAnimationFrame(() => {
-      const targetBtn = document.querySelector<HTMLElement>(
-        `#paper-outline-tree-list button[aria-current="true"]`,
-      );
-      if (targetBtn && typeof targetBtn.scrollIntoView === 'function') {
-        targetBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    });
   };
   const questions = paper?.questions ?? [];
   const extractTemplates = extractTemplatesQuery.data ?? [];
@@ -3901,6 +3917,55 @@ export function PaperEditorPage() {
   }, [questions, selectedQids.length, selectionAnchorQid, multiSelectMode]);
 
   const outline = useMemo(() => buildQuestionOutline(questions), [questions]);
+
+  const handleJumpToPreflightIssue = (issue: PaperExportPreflightIssue) => {
+    setShowFullLatex(false);
+    setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
+    setSelectedQid(issue.paperQuestionId);
+    setSelectionAnchorQid(issue.paperQuestionId);
+    setNarrowPane('editor');
+    setMobileOutlineOpen(false);
+
+    // 展开所属折叠大纲组及小问列表，确保目标节点在 DOM 中可见并可滚动定位
+    const parentGroup = outline.nodes.find(
+      (n): n is OutlineGroupNode<PaperQuestion> =>
+        n.kind === 'group' && n.children.some((c) => c.question.id === issue.paperQuestionId),
+    );
+    if (parentGroup || issue.partId) {
+      setCollapsedGroups((prev) => {
+        const next = { ...prev };
+        if (parentGroup) next[parentGroup.key] = false;
+        if (issue.partId) next[`parts:${issue.paperQuestionId}`] = false;
+        return next;
+      });
+    }
+
+    const willOpenRecrop =
+      Boolean(paper && paper.pageCount > 0) &&
+      (issue.target === 'stem' ||
+        ((issue.target === 'option' || issue.target === 'part_option') && Boolean(issue.optionKey)));
+    pendingJumpFocusRef.current = willOpenRecrop ? null : { partId: issue.partId };
+
+    if (issue.partId) {
+      setFocusPartRequest({ partId: issue.partId, seq: Date.now() });
+    }
+    setRecropRequest({
+      paperQuestionId: issue.paperQuestionId,
+      target: issue.target,
+      optionKey: issue.optionKey,
+      partId: issue.partId,
+      partNo: issue.partNo,
+      seq: Date.now(),
+    });
+    requestAnimationFrame(() => {
+      const targetBtn = document.querySelector<HTMLElement>(
+        `#paper-outline-tree-list button[aria-current="true"]`,
+      );
+      if (targetBtn && typeof targetBtn.scrollIntoView === 'function') {
+        targetBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  };
   const selectedQidSet = useMemo(() => new Set(selectedQids), [selectedQids]);
   const pickedForBatch = useMemo(
     () => questions.filter((q) => selectedQidSet.has(q.id)),
@@ -4350,6 +4415,7 @@ export function PaperEditorPage() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    loading={Boolean(exportingFormat)}
                     className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                   >
                     <Download className="h-3.5 w-3.5" />
@@ -4378,11 +4444,7 @@ export function PaperEditorPage() {
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={Boolean(exportingFormat)}
-                    onSelect={() =>
-                      void api
-                        .downloadPaperExport(paper.id, 'json', paper.title)
-                        .catch((e) => push((e as Error).message, 'error'))
-                    }
+                    onSelect={() => void executePaperExport(paper, 'json', true)}
                   >
                     导出结构化数据 (.json)
                   </DropdownMenuItem>
@@ -5162,6 +5224,9 @@ export function PaperEditorPage() {
                   nextQuestion={questions[questions.findIndex((x) => x.id === activeQ.id) + 1] ?? null}
                   focusPartRequest={focusPartRequest}
                   recropRequest={recropRequest}
+                  onConsumeRecropRequest={(seq) =>
+                    setRecropRequest((prev) => (prev?.seq === seq ? null : prev))
+                  }
                   editorHandleRef={activeEditorHandleRef}
                   onDeleted={(deletedId) => {
                     const index = questions.findIndex((item) => item.id === deletedId);
@@ -5293,6 +5358,24 @@ export function PaperEditorPage() {
         onOpenChange={(open) =>
           setPreflightDialog((prev) => ({ ...prev, open, error: open ? prev.error : undefined }))
         }
+        onCloseAutoFocus={(event) => {
+          const pending = pendingJumpFocusRef.current;
+          pendingJumpFocusRef.current = null;
+          if (!pending) return;
+          const partTarget = pending.partId
+            ? (document.querySelector<HTMLElement>(
+                `#part-editor-${pending.partId} textarea, #part-editor-${pending.partId} input, #part-editor-${pending.partId} button`,
+              ) ?? document.getElementById(`part-editor-${pending.partId}`))
+            : null;
+          const outlineTarget = document.querySelector<HTMLElement>(
+            '#paper-outline-tree-list button[aria-current="true"]',
+          );
+          const focusEl = partTarget ?? outlineTarget;
+          if (focusEl && focusEl.isConnected) {
+            event.preventDefault();
+            focusEl.focus({ preventScroll: false });
+          }
+        }}
         formatLabel={preflightDialog.formatLabel}
         preflight={preflightDialog.preflight}
         exporting={Boolean(exportingFormat)}

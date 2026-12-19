@@ -109,6 +109,7 @@ import {
 } from './deletion-guards.js';
 import {
   buildExportBundle,
+  createExportRateLimiter,
   inspectPaperExportPreflight,
   stripPaperAnswersForJson,
 } from './paper-export.js';
@@ -125,6 +126,7 @@ const IMAGE_MIME_EXT: Record<'image/jpeg' | 'image/png' | 'image/webp', string> 
 export function paperRoutes(ctx: Context) {
   const { app, teacher, own, workflow, enqueue, limitAi, limitUpload, recordAiUsage } = ctx,
     { db, storage, events } = workflow.deps;
+  const limitExport = createExportRateLimiter();
   async function read(a: Actor, id: string) {
     const p = exists(await db.get('papers', id));
     own(a, p.ownerId);
@@ -3113,7 +3115,9 @@ export function paperRoutes(ctx: Context) {
     prefix + '/papers/:id/export-preflight',
     { schema: { params: one } },
     async (req) => {
-      const p = await read(await teacher(req), req.params.id);
+      const a = await teacher(req);
+      limitExport(a.id);
+      const p = await read(a, req.params.id);
       const qs = await questions(p.id);
       return inspectPaperExportPreflight(storage, p, qs);
     },
@@ -3130,7 +3134,9 @@ export function paperRoutes(ctx: Context) {
       },
     },
     async (req, reply) => {
-      const p = await read(await teacher(req), req.params.id),
+      const a = await teacher(req);
+      limitExport(a.id);
+      const p = await read(a, req.params.id),
         qs = await questions(p.id),
         f = req.query.format,
         showAnswers = req.query.showAnswers !== 'false';

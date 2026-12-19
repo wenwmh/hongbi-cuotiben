@@ -3124,14 +3124,25 @@ export function MistakesPage() {
       <MistakeBulkDeleteDialog bulkDelete={bulkDelete} />
 
       {/* 印刷级错题练习卷打印与导出抽屉 */}
-      <Sheet open={printOpen} onOpenChange={setPrintOpen}>
+      <Sheet
+        open={printOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            worksheetExportAbortRef.current?.abort();
+            worksheetExportAbortRef.current = null;
+            setExportingWorksheet(false);
+          }
+          setPrintOpen(open);
+        }}
+      >
         <SheetContent
           title={`${worksheetHeading}（共 ${worksheetItems.length} 题）`}
           description="高清公式与清晰配图排版，支持直接打印为 A4 PDF 或导出源码"
+          descriptionClassName="max-sm:hidden"
           widthClass="max-w-4xl"
           headerRight={
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none max-sm:min-h-[40px] max-sm:py-1">
                 <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
                 <span>含答案与解析（卷末换页）</span>
               </label>
@@ -3153,6 +3164,7 @@ export function MistakesPage() {
                   <DropdownMenuItem
                     disabled={exportingWorksheet || worksheetItems.length === 0}
                     onSelect={() => {
+                      const includeAnswers = printWithAnswers;
                       worksheetExportAbortRef.current?.abort();
                       const controller = new AbortController();
                       worksheetExportAbortRef.current = controller;
@@ -3162,13 +3174,19 @@ export function MistakesPage() {
                           {
                             title: worksheetHeading,
                             format: 'tex_zip' satisfies WorksheetExportFormat,
-                            includeAnswers: printWithAnswers,
+                            includeAnswers,
                             mistakeIds: worksheetItems.map((m) => m.id),
                           },
                           { signal: controller.signal },
                         )
                         .then(() => {
-                          push('已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                          if (controller.signal.aborted) return;
+                          push(
+                            includeAnswers
+                              ? '已打包导出 LaTeX 含图压缩包（含 figures/ 目录与卷末答案）'
+                              : '已打包导出 LaTeX 含图压缩包（纯试题版，含 figures/ 目录）',
+                            'success',
+                          );
                         })
                         .catch((err) => {
                           if (
@@ -3192,6 +3210,7 @@ export function MistakesPage() {
                   <DropdownMenuItem
                     disabled={exportingWorksheet || worksheetItems.length === 0}
                     onSelect={() => {
+                      const includeAnswers = printWithAnswers;
                       worksheetExportAbortRef.current?.abort();
                       const controller = new AbortController();
                       worksheetExportAbortRef.current = controller;
@@ -3201,13 +3220,19 @@ export function MistakesPage() {
                           {
                             title: worksheetHeading,
                             format: 'md_zip' satisfies WorksheetExportFormat,
-                            includeAnswers: printWithAnswers,
+                            includeAnswers,
                             mistakeIds: worksheetItems.map((m) => m.id),
                           },
                           { signal: controller.signal },
                         )
                         .then(() => {
-                          push('已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）', 'success');
+                          if (controller.signal.aborted) return;
+                          push(
+                            includeAnswers
+                              ? '已打包导出 Markdown 含图压缩包（含 figures/ 目录与卷末答案）'
+                              : '已打包导出 Markdown 含图压缩包（纯试题版，含 figures/ 目录）',
+                            'success',
+                          );
                         })
                         .catch((err) => {
                           if (

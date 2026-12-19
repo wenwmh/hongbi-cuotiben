@@ -13,6 +13,7 @@ import type {
 export interface PaperExportPreflightDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   formatLabel: string;
   preflight: PaperExportPreflightResponse | null;
   exporting?: boolean;
@@ -25,6 +26,7 @@ export interface PaperExportPreflightDialogProps {
 export function PaperExportPreflightDialog({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   formatLabel,
   preflight,
   exporting = false,
@@ -39,6 +41,7 @@ export function PaperExportPreflightDialog({
     <ModalDialog
       open={open}
       preventClose={exporting}
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(next) => {
         if (!next && exporting) return;
         onOpenChange(next);
@@ -88,45 +91,61 @@ export function PaperExportPreflightDialog({
           data-slot="preflight-issue-list"
           className="max-h-[46vh] divide-y divide-[var(--border-default)] overflow-y-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
         >
-          {issues.map((issue, idx) => (
-            <li
-              key={`${issue.paperQuestionId}-${issue.target}-${issue.optionKey ?? ''}-${issue.partId ?? ''}-${idx}`}
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
-            >
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
-                    第 {issue.no} 题
-                  </span>
-                  {issue.optionKey && (
-                    <span className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0 font-mono-data text-[11px] font-medium text-[var(--brand-ink)]">
-                      选项 {issue.optionKey}
-                    </span>
-                  )}
-                </div>
-                <p className="break-words text-xs text-[var(--ink-secondary)]">
-                  {issue.reason}
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={exporting}
-                className={cn(
-                  'min-h-[40px] shrink-0 whitespace-nowrap',
-                )}
-                onClick={() => onJumpToQuestion(issue)}
+          {issues.map((issue, idx) => {
+            const supportsDirectRecrop =
+              canRecrop &&
+              (issue.target === 'stem' ||
+                issue.target === 'option' ||
+                issue.target === 'part_option');
+            const actionLabel = supportsDirectRecrop
+              ? '去重框该题'
+              : issue.target === 'part'
+                ? '去定位该问'
+                : '去定位该题';
+
+            return (
+              <li
+                key={`${issue.paperQuestionId}-${issue.target}-${issue.optionKey ?? ''}-${issue.partId ?? ''}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
               >
-                {canRecrop ? (
-                  <Crop className="h-3.5 w-3.5 text-[var(--brand)]" />
-                ) : (
-                  <MapPin className="h-3.5 w-3.5 text-[var(--brand)]" />
-                )}
-                {canRecrop ? '去重框该题' : '去定位该题'}
-              </Button>
-            </li>
-          ))}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
+                      第 {issue.no} 题
+                    </span>
+                    {issue.partNo && (
+                      <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0 font-mono-data text-[11px] font-medium text-[var(--ink-secondary)]">
+                        小问 {issue.partNo}
+                      </span>
+                    )}
+                    {issue.optionKey && (
+                      <span className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0 font-mono-data text-[11px] font-medium text-[var(--brand-ink)]">
+                        选项 {issue.optionKey}
+                      </span>
+                    )}
+                  </div>
+                  <p className="break-words text-xs text-[var(--ink-secondary)]">
+                    {issue.reason}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={exporting}
+                  className={cn('min-h-[40px] shrink-0 whitespace-nowrap')}
+                  onClick={() => onJumpToQuestion(issue)}
+                >
+                  {supportsDirectRecrop ? (
+                    <Crop className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  ) : (
+                    <MapPin className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  )}
+                  {actionLabel}
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </ModalDialog>

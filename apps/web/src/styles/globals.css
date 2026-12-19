@@ -501,7 +501,8 @@
     color: #111111 !important;
   }
 
-  body[data-scroll-locked] {
+  html body[data-scroll-locked],
+  html body.hb-printing-worksheet[data-scroll-locked] {
     overflow: visible !important;
     position: static !important;
     margin-right: 0 !important;
@@ -548,6 +549,8 @@
   .worksheet-answer-section {
     break-before: page;
     page-break-before: always;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
   }
 }
 

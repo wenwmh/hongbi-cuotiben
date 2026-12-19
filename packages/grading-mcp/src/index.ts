@@ -80,10 +80,13 @@ export interface TranscodedLatexRaster {
   mime: 'image/png' | 'image/jpeg';
 }
 
+export const EXPORT_FIGURE_MAX_INPUT_PIXELS = 36_000_000;
+export const EXPORT_FIGURE_MAX_EDGE = 2400;
+
 /**
  * 将栅格图规范化为 XeLaTeX \includegraphics 原生支持的 PNG / JPEG：
  * - 已是 PNG 或 JPEG 时零损耗直通；
- * - WebP 等其他格式通过 sharp 扶正铺白底转为标准 PNG。
+ * - WebP 等其他格式通过 sharp 扶正铺白底并限制输入像素与输出最大边后转为标准 PNG。
  */
 export async function transcodeRasterForLatex(buffer: Buffer): Promise<TranscodedLatexRaster> {
   if (
@@ -98,23 +101,35 @@ export async function transcodeRasterForLatex(buffer: Buffer): Promise<Transcode
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return { buffer, ext: 'jpg', mime: 'image/jpeg' };
   }
-  const pngBuffer = await sharp(buffer, { limitInputPixels: MAX_SHARP_INPUT_PIXELS })
+  const pngBuffer = await sharp(buffer, { limitInputPixels: EXPORT_FIGURE_MAX_INPUT_PIXELS })
     .rotate()
     .flatten({ background: '#ffffff' })
+    .resize({
+      width: EXPORT_FIGURE_MAX_EDGE,
+      height: EXPORT_FIGURE_MAX_EDGE,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
     .png()
     .toBuffer();
   return { buffer: pngBuffer, ext: 'png', mime: 'image/png' };
 }
 
 /**
- * 将净化后的 SVG 矢量图按高分辨率栅格化为白底 PNG，供 XeLaTeX \includegraphics 直接编译。
+ * 将净化后的 SVG 矢量图按安全像素与尺寸上限栅格化为白底 PNG，供 XeLaTeX \includegraphics 直接编译。
  */
 export async function rasterizeSvgToPng(svg: string): Promise<Buffer> {
   return sharp(Buffer.from(svg, 'utf8'), {
     density: 200,
-    limitInputPixels: MAX_SHARP_INPUT_PIXELS,
+    limitInputPixels: EXPORT_FIGURE_MAX_INPUT_PIXELS,
   })
     .flatten({ background: '#ffffff' })
+    .resize({
+      width: EXPORT_FIGURE_MAX_EDGE,
+      height: EXPORT_FIGURE_MAX_EDGE,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
     .png()
     .toBuffer();
 }
